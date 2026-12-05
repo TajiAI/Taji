@@ -19,8 +19,9 @@ pub struct Kernel {
     pub root: tempfile::TempDir,
 }
 
-/// The sources the hub seats on no key (`Seat::keyless`), each reading the network.
-const KEYLESS: [&str; 4] = ["yahoo", "edgar", "cboe-daily", "ssga"];
+/// The sources the hub seats on no key (`Seat::keyless`), each reading the
+/// network; `routes`' `the_harness_switches_off_every_keyless_source` holds it.
+pub const KEYLESS: [&str; 4] = ["yahoo", "edgar", "cboe-daily", "ssga"];
 
 /// A settings file switching every [`KEYLESS`] source's data off but `on`'s.
 pub fn data_settings(on: &[&str]) -> String {

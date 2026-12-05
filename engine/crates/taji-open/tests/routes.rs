@@ -157,6 +157,47 @@ const PLUGIN_IDS: [&str; 23] = [
     "yahoo",
 ];
 
+/// The harness's default switches off every source the build seats on no key,
+/// so a keyless source added later reaches no test's network: this table is
+/// every source the build seats (`Ties.seat`), and the keyless among it are the
+/// harness's.
+#[test]
+fn the_harness_switches_off_every_keyless_source() {
+    let facts: [&taji_plugin::vendor::Facts; 14] = [
+        &taji_alpaca::source::FACTS,
+        &cboe_daily::source::FACTS,
+        &ssga::source::FACTS,
+        &taji_massive::source::FACTS,
+        &taji_fred::source::FACTS,
+        &taji_databento::source::FACTS,
+        &taji_robinhood::source::FACTS,
+        &taji_robinhood_web::source::FACTS,
+        &taji_schwab::source::FACTS,
+        &taji_yahoo::source::FACTS,
+        &taji_edgar::source::FACTS,
+        &taji_ibkr::source::FACTS,
+        &taji_tradovate::source::FACTS,
+        &taji_tradestation::source::FACTS,
+    ];
+    let mut ids: Vec<&str> = facts.iter().map(|f| f.id).collect();
+    let mut seated = taji_open_ties::BUILD.seat.to_vec();
+    ids.sort_unstable();
+    seated.sort_unstable();
+    assert_eq!(
+        ids, seated,
+        "a source the build seats is missing from the table"
+    );
+    let mut keyless: Vec<&str> = facts
+        .iter()
+        .filter(|f| f.seat.keyless())
+        .map(|f| f.id)
+        .collect();
+    let mut off = kernel::KEYLESS.to_vec();
+    keyless.sort_unstable();
+    off.sort_unstable();
+    assert_eq!(keyless, off);
+}
+
 /// A kernel that dies before its wire answers fails the boot at once, with its
 /// logs, rather than at the backstop: `TAJI_SYMBOL` that is no symbol exits 2.
 #[test]
