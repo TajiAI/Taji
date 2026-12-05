@@ -62,7 +62,7 @@ vendor = [
 # A plugin's `test-support`: the brokerage's loopback sign-in (`egress::harness`).
 egress-harness = ["vendor", "taji-brokerage/egress-harness"]
 
-# `script::write_script`, a test's executable script.
+# `script::write_script`, a test's executable script; `harness::run`, a `harness = false` test's runner.
 test-support = []
 
 [dev-dependencies]

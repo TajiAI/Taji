@@ -29,6 +29,8 @@ mod dts;
 pub mod remote;
 pub mod report;
 
+#[cfg(feature = "test-support")]
+pub mod harness;
 #[cfg(all(unix, feature = "test-support"))]
 pub mod script;
 

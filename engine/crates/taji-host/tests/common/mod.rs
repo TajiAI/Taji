@@ -1,7 +1,4 @@
-//! The runner of a `harness = false` test binary: in order, each test whose
-//! name holds a filter, or every test given none. An argument it does not
-//! understand (any flag), or a filter naming no test, fails the run rather
-//! than passing it empty.
+//! What this crate's `harness = false` test binaries share.
 
 use std::path::{Path, PathBuf};
 
@@ -15,28 +12,4 @@ pub fn real(path: &Path) -> PathBuf {
     }
 }
 
-pub fn run(tests: &[(&str, fn())]) -> ! {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
-        eprintln!("unknown flag `{flag}`: this runner takes test-name filters only");
-        std::process::exit(2);
-    }
-    if let Some(filter) = args
-        .iter()
-        .find(|f| !tests.iter().any(|(name, _)| name.contains(f.as_str())))
-    {
-        eprintln!("`{filter}` names no test");
-        std::process::exit(2);
-    }
-    let mut failed = 0;
-    for (name, test) in tests {
-        if !args.is_empty() && !args.iter().any(|f| name.contains(f.as_str())) {
-            continue;
-        }
-        let ok = std::panic::catch_unwind(*test).is_ok();
-        println!("test {name} ... {}", if ok { "ok" } else { "FAILED" });
-        failed += i32::from(!ok);
-    }
-    println!("test result: {failed} failed");
-    std::process::exit(failed)
-}
+pub use taji_plugin::harness::run;
