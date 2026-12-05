@@ -97,6 +97,24 @@ test("a flick follows its direction: up from half to full short of the middle, d
   expect(down.said).toEqual(["half"]);
 });
 
+test("the click a drag's release leaves on the grabber is no tap of it, however late; the next tap and a key's click are", () => {
+  const { said, dialog } = open();
+  const click = (detail: number) => act(() => void grabber(dialog).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail })));
+  drag(grabber(dialog), 444, [[400, 100], [144, 1100]]);
+  // A busy phone delivers the release's click a quarter second on.
+  click(1);
+  expect(said).toEqual(["full"]);
+  // Enter on the grabber, with no press before it.
+  click(0);
+  expect(said).toEqual(["full", "half"]);
+  // A drag released off the head leaves no click; the tap after it is its own.
+  drag(grabber(dialog), 444, [[400, 100], [144, 1100]]);
+  act(() => void grabber(dialog).dispatchEvent(pointer("pointerdown", 44, 2000)));
+  act(() => void document.dispatchEvent(pointer("pointerup", 44, 2050)));
+  click(1);
+  expect(said).toEqual(["full", "half", "full", "half"]);
+});
+
 test("a drag that starts in the body moves nothing: the body scrolls itself", () => {
   const { said, dialog } = open();
   act(() => void dialog.querySelector(".body")!.dispatchEvent(pointer("pointerdown", 600, 0)));
