@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "type-check": "tsc --noEmit",
-    "test": "bun test --isolate"
+    "test": "bun test --parallel"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

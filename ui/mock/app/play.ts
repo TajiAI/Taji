@@ -57,12 +57,9 @@ export async function play(page: Page, scene: Scene, o: { states?: boolean } = {
     }
     found ??= (await anywhere(true)) ?? (await anywhere(false));
     const target = (found ?? page.getByRole("button", { name })).first();
-    // A found control is no stale name: acting on it waits as the page's settling does, not a caller's short default
-    // (reach's 5 s), which a loaded runner's click on a present button outlasted.
-    const act = found ? { timeout: 15_000 } : {};
-    const opens = (await target.getAttribute("aria-haspopup", act)) !== null;
-    const box = await target.boundingBox(act);
-    await target.click(act);
+    const opens = (await target.getAttribute("aria-haspopup")) !== null;
+    const box = await target.boundingBox();
+    await target.click();
     // A trigger's menu is open before the next press looks for its item: until then a button of that name elsewhere answers.
     if (opens) await open.first().waitFor({ timeout: 5000 }).catch(() => {});
     // The menu opened under the pointer: its item there takes the hover (and the highlight) on a move, which the browser

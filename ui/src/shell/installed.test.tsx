@@ -69,15 +69,17 @@ async function open(frames: boolean, plugins: PluginRow[] = [OUTSIDER]) {
   await settle();
 }
 /** Inside act, a turn at a time, until `done` holds and a turn passes with no read in flight or landing: an answer
- *  reaches the page on a timer after it lands, and the render it causes may read again. */
+ *  reaches the page on a timer after it lands, and the render it causes may read again. Throws after 500 turns. */
 async function settle(done: () => boolean = () => true) {
   let moved = true;
   const off = queryClient.getQueryCache().subscribe(() => (moved = true));
   try {
-    while (moved || !done() || queryClient.isFetching() > 0) {
+    for (let turn = 0; turn < 500; turn++) {
+      if (!moved && done() && queryClient.isFetching() === 0) return;
       moved = false;
       await until(() => true);
     }
+    throw new Error(`settle: not quiet after 500 turns, ${queryClient.isFetching()} reads in flight`);
   } finally {
     off();
   }

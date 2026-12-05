@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { colouredPairs, pathOf, toSeries, type DrawnLine, type Meta } from "./marks";
-import { indicatorRows, install, live, sent } from "@taji/plugin/test";
+import { indicatorRows, install, live, reopen, sent } from "@taji/plugin/test";
 const { drawn, drawnOf, indicatorsOf, versionOf, watchIndicators } = await import("./indicators");
 const flush = () => new Promise((wake) => setTimeout(wake, 40));
 
@@ -9,6 +9,7 @@ const CHART = "desk/d1/chart/1";
 const stops: (() => void)[] = [];
 beforeEach(install);
 afterEach(async () => {
+  jest.useRealTimers();
   for (const stop of stops.splice(0)) stop();
   await flush();
   sent.length = 0;
@@ -333,8 +334,9 @@ test("a reopened socket streams again and its first frame replaces every binding
   live().frame({ type: "rows", id, binding: "gone" }, indicatorRows({}, volume, [10], [[1]]));
   await flush();
   sent.length = 0;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   const again = sent.find((one) => one.type === "stream")!;
   expect(again.chart).toBe(CHART);
   live().frame({ type: "rows", id: again.id, binding: "kept" }, indicatorRows({}, volume, [10], [[2]]));
@@ -364,8 +366,9 @@ test("a reopen keeps what it held until the kernel answers: no frame after it, t
   await flush();
   const rows = [bar(10), bar(20)];
   const before = indicatorsOf(CHART, rows)!;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   expect(sent.filter((one) => one.type === "stream" && one.chart === CHART).length).toBeGreaterThan(1);
   // Not blanked: the pane would draw no Vol, no subplot and no Remove row until the kernel resends.
   expect(indicatorsOf(CHART, rows)).toEqual(before);
@@ -377,8 +380,9 @@ test("after a reopen, the kernel's answer replaces a held binding whole and drop
   live().frame({ type: "rows", id, binding: "gone" }, indicatorRows({}, volume, [10], [[9]]));
   await flush();
   sent.length = 0;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   const again = sent.find((one) => one.type === "stream")!;
   // Its first row later than the held one's: nothing older is kept.
   live().frame({ type: "rows", id: again.id, binding: "kept" }, indicatorRows({}, volume, [20, 30], [[5, 6]]));
