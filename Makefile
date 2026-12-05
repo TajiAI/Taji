@@ -77,14 +77,15 @@ sidecar:
 whatsapp:
 	mkdir -p $(OUT) && bun build --compile --minify plugins/whatsapp/sidecar/main.ts --outfile $(OUT)/taji-whatsapp$(EXE_SUFFIX)
 
-## TypeScript tests, then the phone scenes in WebKit (an iPhone's engine; `playwright-core install webkit`)
+## TypeScript tests (TEST_ARGS to bun, e.g. --changed=<rev>), the clip encode through Pillow, then the phone scenes in WebKit (an iPhone's engine; `playwright-core install webkit`)
 test:
-	pnpm test
+	pnpm test $(TEST_ARGS)
+	pnpm --filter @taji/ui run test:clip
 	pnpm --filter @taji/ui exec bun run mock/app/reach.ts $(CURDIR)/target/reach-webkit --engine webkit
 
 BASE ?= origin/main
 
-## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), then the changed TypeScript tests
+## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), then TypeScript: every test when a stylesheet or config changed (ts_full), else the tests importing the changed files
 test-changed:
 	@set -eu; \
 	out=$$(git diff --name-only $$(git merge-base $(BASE) HEAD) | python3 -I .github/scripts/changes.py); \
@@ -93,8 +94,10 @@ test-changed:
 		filter=$$(pick filter); \
 		cargo nextest run --locked --workspace --no-tests=warn $${filter:+-E "$$filter"}; \
 	fi; \
-	if [ "$$(pick ts)" = true ]; then \
-		pnpm -r --no-bail --filter '!docs-site' run test --parallel --changed; \
+	if [ "$$(pick ts_full)" = true ]; then \
+		$(MAKE) test; \
+	elif [ "$$(pick ts)" = true ]; then \
+		$(MAKE) test TEST_ARGS=--changed=$$(git merge-base $(BASE) HEAD); \
 	fi
 
 ## TypeScript type-check

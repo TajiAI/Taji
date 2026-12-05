@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "type-check": "tsc --noEmit",
-    "test": "bun test --parallel"
+    "test": "bun test --parallel --timeout 90000"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

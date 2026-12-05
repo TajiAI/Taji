@@ -125,6 +125,7 @@ Rust tests run under [cargo-nextest](https://nexte.st) with the `ci` profile in 
 
 - A test running past 30 seconds is named slow; after three such periods, 90 seconds, it is killed and fails.
 - Each test gets one retry, and a test that passes only on its retry fails the run as flaky. A slow or flaky test is fixed at its cause; the file holds no exception.
+- TypeScript tests are killed at 90 seconds too: every package's `test` script passes `--timeout 90000`, since bunfig has no such key. Bun has no slow notice and no retry that fails as flaky.
 - The profile does not stop at the first failure and prints each failure as it happens and again at the end.
 - Each test runs in its own process. A test leaning on another test's setup in the same process fails, and a `harness = false` binary runs through `taji_plugin::harness::run` so nextest can list it.
 - On Linux, `test-linux` slices the tests four ways, `--partition slice:N/4` (one slice when narrowed). On macOS and Windows the archive is built once and each shard extracts it into the checkout (`--extract-to`, `D:/` on Windows, where the tests hold `target/` paths) and runs `--partition hash:N/3`.
@@ -172,7 +173,7 @@ The `release` environment allows deployments from `main` and `v*` tags only, and
 
 ## How do I run a CI job on my machine?
 
-`make check` runs most of what CI runs on Linux in one command. To run what a pull request would, `make test-changed` feeds `git diff` since `origin/main` (set `BASE` to change it) to `changes.py` and runs nextest on the affected crates with the workspace's features, then the changed TypeScript tests. It skips the docs, gates and lint jobs.
+`make check` runs most of what CI runs on Linux in one command. To run what a pull request would, `make test-changed` feeds `git diff` since `origin/main` (set `BASE` to change it) to `changes.py` and runs nextest on the affected crates with the workspace's features, then the tests importing the changed TypeScript files since the merge base, or every TypeScript test when a stylesheet or config changed (`make test`, as `test-ts` runs it). It skips the docs, gates and lint jobs.
 
 To run one Linux shard, as CI does (`make setup` and the page build first, [Checks a change needs](testing.md#build-the-kernel)):
 
