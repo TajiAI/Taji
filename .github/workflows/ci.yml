@@ -211,6 +211,8 @@ jobs:
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo test --locked --no-run
         working-directory: substrate/taji-indicators-wasm
+      # The doc tests' dependencies, which no build above fetched.
+      - run: cargo fetch --locked
       - *offline
       - run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
       - if: needs.changes.outputs.substrate == 'true'
