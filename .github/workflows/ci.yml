@@ -13,8 +13,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # A newer push to a pull request supersedes its run; every push to main runs to the end.
+  # A newer push to a pull request supersedes its run. Elsewhere the group is the commit: one group holds one running and one
+  # pending run and cancels an older pending one, so a shared group per ref would drop a commit on main, which release.yml
+  # then refuses to release.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:

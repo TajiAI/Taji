@@ -53,7 +53,7 @@ What a narrowed run cannot catch:
 
 ## What runs on a push to main?
 
-Everything. A push to `main`, and a maintainer's dispatch of `ci.yml`, skip `changes.py`: every switch is on, `test-linux` runs four shards, and its `--workspace` run covers every crate. No run on `main` is cancelled by a later one.
+Everything. A push to `main`, and a maintainer's dispatch of `ci.yml`, skip `changes.py`: every switch is on, `test-linux` runs four shards, and its `--workspace` run covers every crate. Each commit on `main` is its own concurrency group, so every commit gets a run of its own: none is cancelled or dropped by a later one.
 
 `main` is also the only writer of the Actions build cache: `test-linux`'s first shard saves it and `lint` saves its own, while every other job and every pull request only reads. A pull request cannot write an entry `main` would read.
 
