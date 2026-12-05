@@ -24,7 +24,12 @@ if (new URLSearchParams(location.search).get("titlebar") === "1" && window === w
 } else {
 // A phone's browser: Safari on an iPhone (the engine's own under reach's WebKit leg, not spoofed over), below the passkey floor when `old`.
 if (scene.phone && !/iPhone/.test(navigator.userAgent)) Object.defineProperty(navigator, "userAgent", { value: IPHONE });
-if (scene.phone?.old) delete (PublicKeyCredential as { parseCreationOptionsFromJSON?: unknown }).parseCreationOptionsFromJSON;
+// An engine with no passkeys of its own (WebKit on Linux has no `PublicKeyCredential`) is given the floor's name, so a phone
+// scene draws the fields a phone at the floor draws; no scene reaches the passkey sheet (`Scene.answers` end it first).
+const passkeys = (globalThis as { PublicKeyCredential?: { parseCreationOptionsFromJSON?: unknown } }).PublicKeyCredential;
+if (scene.phone?.old) delete passkeys?.parseCreationOptionsFromJSON;
+else if (scene.phone && !(passkeys && "parseCreationOptionsFromJSON" in passkeys))
+  Object.defineProperty(globalThis, "PublicKeyCredential", { configurable: true, value: Object.assign(passkeys ?? function PublicKeyCredential() {}, { parseCreationOptionsFromJSON: (options: unknown) => options }) });
 // The scene's settings, under `__settings`.
 scene.settings = {
   ...scene.settings,
