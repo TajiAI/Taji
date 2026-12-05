@@ -247,8 +247,6 @@ test("a second socket on one path is refused scope; another path opens", async (
   expect([again.path, again.status, (again.body as { error: string }).error]).toEqual(["/ws/market", 403, "scope"]);
   await new Promise<void>((done) => void frame.call("openSocket", "/ws/live", { frame() {}, opened: () => done(), down() {} }));
   expect(sockets.size).toBe(2);
-  // The frame's answer to `opened` lands before the channel closes.
-  await new Promise((done) => setTimeout(done, 10));
 });
 
 /** The frame's `/ws/live`, opened through the host, and every frame it hears. */
@@ -540,6 +538,20 @@ test("a call the frame never answers fails with the frame is gone once the host 
   );
   host.close();
   expect(await Promise.race([pending, new Promise((done) => setTimeout(() => done("still pending"), 100))])).toBe("the frame is gone");
+});
+
+test("a socket event in flight when the frame closes is dropped, raising nothing", async () => {
+  const unhandled: unknown[] = [];
+  const hear = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", hear);
+  try {
+    await changes();
+    host.close();
+    await new Promise((done) => setTimeout(done, 20));
+  } finally {
+    process.off("unhandledRejection", hear);
+  }
+  expect(unhandled).toEqual([]);
 });
 
 test("API is taji_plugin::API's major, as schema/taji.json's version names it", () => {
