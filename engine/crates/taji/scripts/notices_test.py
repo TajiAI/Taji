@@ -50,7 +50,7 @@ class Notices(unittest.TestCase):
             plugin = binary.split("/")[1]
             write(meta / f"plugin-{plugin}.json", json.dumps(crates("serde", "1.0.0", "MIT")))
             write(t / "plugins" / plugin / "Cargo.lock", lock({e["crate"]: e["version"] for e in MANIFEST if binary in e.get("binaries", [])}))
-        for f in ["LICENSING.md", "LICENSE-APACHE", "ui/src/first/OFL.txt", "ui/src/components/ui/LICENSE",
+        for f in ["LICENSING.md", "LICENSE-APACHE", "ui/src/components/ui/LICENSE",
                   "ui/src/components/assistant-ui/LICENSE", "packages/kit/liquikit/LICENSE", "packages/kit/ui/flags/THIRD-PARTY.md",
                   "engine/crates/taji-trading/assets/listings.LICENSE", "plugins/whatsapp/sidecar/main.ts"]:
             (t / f).parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +110,7 @@ class Notices(unittest.TestCase):
 
     def test_in_tree_third_party_files_ship_with_their_licences(self):
         text = self.run_notices()
-        for want in ["SIL Open Font License", "EB Garamond Project Authors", "Copyright (c) 2023 shadcn", "AgentbaseAI Inc.",
+        for want in ["Copyright (c) 2023 shadcn", "AgentbaseAI Inc.",
                      "Himanshu Aggarwal", "HatScripts", "Jeroen Bouma", "Copyright (c) 2026 OpenClaw Foundation",
                      "Lucide Icons and Contributors", "Anthropic, PBC", "Apache License"]:
             self.assertIn(want, text)

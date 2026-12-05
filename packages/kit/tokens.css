@@ -65,7 +65,7 @@
   --accent-soft: color-mix(in oklch, var(--accent) 14%, transparent);
   --accent-grip: color-mix(in srgb, var(--accent) 20%, transparent);  /* a pane separator's grip under the pointer */
   --focus:       var(--accent);
-  --gold:        #C9A961;  /* the landing's lockup gold, the first run's wordmark: not the app accent */
+  --gold:        #C9A961;  /* the brand's gold, the mark's and the wordmark's: not the app accent */
 
   /* money: real money at stake (the Live stage, its edge, the ticket's notice); an order's send is its side's colour */
   --money:      #f2a20d;
@@ -223,7 +223,6 @@
   --sans: "Geist", ui-sans-serif, system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-sans: var(--sans);  /* liquikit's type rules name it; unset, their `font` shorthands are void */
-  --serif: "EB Garamond", Georgia, serif;  /* the first run's wordmark, italic (first.css); the landing's */
   /* 11px is the floor: a 10px condensed uppercase label renders 1px stems */
   --fs-micro: 11px;  --fs-dense: 12px;  --fs-body: 13px;  --fs-ui: 14px;
   --fs-title: 16px;  --fs-figure: 22px;

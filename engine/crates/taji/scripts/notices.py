@@ -56,7 +56,6 @@ KNOWN = [
 # lines beginning with it after the line containing `after`, the prefix removed (a licence in a comment or a blockquote).
 # The lead goes first: the copyright a licence text leaves blank.
 IN_TREE = [
-    ("EB Garamond (ui/src/first/eb-garamond-italic.woff2)", "bin/taji (its page)", "SIL Open Font License 1.1", "ui/src/first/OFL.txt", None, None, ""),
     ("shadcn/ui (ui/src/components/ui)", "bin/taji (its page)", "MIT", "ui/src/components/ui/LICENSE", None, None, ""),
     ("assistant-ui (ui/src/components/assistant-ui)", "bin/taji (its page)", "MIT", "ui/src/components/assistant-ui/LICENSE", None, None, ""),
     ("liquikit (packages/kit/liquikit)", "bin/taji (its page)", "MIT", "packages/kit/liquikit/LICENSE", None, None, ""),
