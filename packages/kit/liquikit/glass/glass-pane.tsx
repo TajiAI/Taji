@@ -172,9 +172,8 @@ export function GlassPane({
 		measure();
 		if (typeof ResizeObserver === "undefined") return;
 		let frame = 0;
+		// The motion values size the pane's layers: set here they would resize an observed element inside this delivery.
 		const observer = new ResizeObserver(() => {
-			paneWidth.set(root.offsetWidth);
-			paneHeight.set(root.offsetHeight);
 			cancelAnimationFrame(frame);
 			frame = requestAnimationFrame(measure);
 		});

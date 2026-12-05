@@ -15,7 +15,7 @@ import { openSocket, type Greeting, type Header } from "../state/socket";
 import { pluginUrl, read, Refused, verb, verbOnLeave } from "../state/wire";
 import { bound, noteLine, pickSymbol, usePickedAccount } from "../ui/host";
 import { useOverlay } from "../ui/overlays";
-import { API, connect, type Channel } from "./channel";
+import { API, connect, Gone, type Channel } from "./channel";
 import { floor, floorLive, floorRead, settingsFor } from "./floor";
 
 /** `home`: a plugin's hidden frame, drawing nothing, where its items run. */
@@ -135,17 +135,25 @@ export function serve(seat: Seat, sockets: Set<{ close(): void }>) {
     openSocket: after("openSocket", (path: string, on: { frame(header: Omit<Header, "seq">, arrow: Uint8Array | null): void } & Omit<Parameters<typeof openSocket>[1], "frame">) => {
       if (!SOCKETS.includes(path) || opened.has(path)) throw new Refused(path, 403, { error: "scope", reason: `A framed pane may not open ${path}` });
       opened.add(path);
+      // The frame's handlers are events: one still crossing when the frame closes has no one to hear it.
+      const tell =
+        <A extends unknown[]>(f: (...a: A) => unknown) =>
+        (...a: A) =>
+          void Promise.resolve(f(...a)).catch((e: unknown) => {
+            if (!(e instanceof Gone)) throw e;
+          });
+      const to = { frame: tell(on.frame), opened: tell(on.opened), down: tell(on.down) };
       const socket = openSocket(
         path,
         path !== "/ws/live"
-          ? on
+          ? to
           : {
               frame(header) {
                 const out = floorLive(header, held, at());
-                if (out) on.frame(out as Header, null);
+                if (out) to.frame(out as Header, null);
               },
-              opened: (again, hello) => on.opened(again, floorLive(hello, held, at()) as Greeting),
-              down: on.down,
+              opened: (again, hello) => to.opened(again, floorLive(hello, held, at()) as Greeting),
+              down: to.down,
             },
       );
       sockets.add(socket);
@@ -153,7 +161,7 @@ export function serve(seat: Seat, sockets: Set<{ close(): void }>) {
       return {
         send(msg: object) {
           const refused = refusedAsk(msg, seat.grant, seat.chart());
-          if (refused) on.frame(refused, null);
+          if (refused) to.frame(refused, null);
           else socket.send(msg);
         },
         close: () => socket.close(),

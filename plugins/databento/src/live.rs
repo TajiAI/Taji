@@ -190,6 +190,8 @@ pub struct DatabentoStream {
     login: Login,
     /// The gateway's address; `None` is the vendor's own for the dataset.
     gateway: Option<String>,
+    /// [`SILENCE`], but in tests.
+    silence: Duration,
     state: Arc<Mutex<State>>,
     status: broadcast::Sender<StreamStatus>,
 }
@@ -208,6 +210,7 @@ impl DatabentoStream {
         Self {
             login,
             gateway: None,
+            silence: SILENCE,
             state: Arc::new(Mutex::new(State::new())),
             status: broadcast::channel(DEPTH).0,
         }
@@ -326,6 +329,7 @@ impl DatabentoStream {
                 tokio::spawn(session_loop(
                     self.login.clone(),
                     self.gateway.clone(),
+                    self.silence,
                     dataset.to_string(),
                     self.state.clone(),
                     self.status.clone(),
@@ -533,6 +537,7 @@ enum Over {
 async fn session_loop(
     login: Login,
     gateway: Option<String>,
+    silence: Duration,
     dataset: String,
     state: Arc<Mutex<State>>,
     status: broadcast::Sender<StreamStatus>,
@@ -544,6 +549,7 @@ async fn session_loop(
         let connection = run(
             &login,
             gateway.as_deref(),
+            silence,
             &dataset,
             &state,
             &status,
@@ -568,6 +574,7 @@ async fn session_loop(
 async fn run(
     login: &Login,
     gateway: Option<&str>,
+    silence: Duration,
     dataset: &str,
     state: &Mutex<State>,
     status: &broadcast::Sender<StreamStatus>,
@@ -604,8 +611,8 @@ async fn run(
         let step = tokio::select! {
             order = orders.recv() => Step::Order(order),
             _ = prunes.tick() => Step::Prune,
-            () = tokio::time::sleep_until(last_read + SILENCE) => {
-                Step::Lost(format!("no record in {}s", SILENCE.as_secs()))
+            () = tokio::time::sleep_until(last_read + silence) => {
+                Step::Lost(format!("no record in {silence:?}"))
             }
             read = client.next_record() => {
                 last_read = tokio::time::Instant::now();
@@ -1333,14 +1340,19 @@ mod tests {
     #[tokio::test]
     async fn a_silent_gateway_is_redialled() {
         let gateway = Gateway::bind().await;
-        let stream = DatabentoStream::at(crate::tests::login(KEY, LOOPBACK), &gateway.addr());
+        // Past one `PRUNE`, so a prune lands inside the silence.
+        let silence = PRUNE + Duration::from_secs(1);
+        let stream = DatabentoStream {
+            silence,
+            ..DatabentoStream::at(crate::tests::login(KEY, LOOPBACK), &gateway.addr())
+        };
         let mut ticks = trades(&stream, "ESZ6").await;
         let mut conn = gateway.accept(OK).await;
         conn.start().await;
         conn.print("ESZ6").await;
         assert!(matches!(heard(&mut ticks).await, Ok(Tick::Record(_))));
 
-        let redial = tokio::time::timeout(SILENCE + PATIENCE, gateway.0.accept()).await;
+        let redial = tokio::time::timeout(silence + PATIENCE, gateway.0.accept()).await;
         assert!(redial.is_ok(), "no redial after a silent gateway");
         drop(conn);
     }

@@ -127,6 +127,8 @@ impl AsyncWrite for Tcp {
 
 /// The largest message a client may send; every one is a few hundred bytes of JSON.
 const CLIENT_MAX: usize = 64 << 10;
+/// How long a socket has to send its first message, the [`Auth`].
+pub(super) const AUTH_WITHIN: Duration = Duration::from_secs(5);
 /// How often a `/ws/live` socket compares the `rate_limits` rows.
 const LIMITS_TICK: Duration = Duration::from_secs(1);
 /// How often a `/ws/live` socket sends a `beat` frame so a silent socket is caught.
@@ -336,11 +338,16 @@ pub struct Auth {
     hidden: Option<bool>,
 }
 
-/// The first message, within 5 s, is an [`Auth`] holding a token `door`
+/// The first message, within `within` ([`AUTH_WITHIN`]), is an [`Auth`] holding a token `door`
 /// hears; the token's scope and the message, or `None` when the socket is
 /// closed 4401, or 4400 for one over [`CLIENT_MAX`].
-pub(super) async fn authed(ws: &mut Socket, tokens: &Tokens, door: &Door) -> Option<(Scope, Auth)> {
-    let first = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+pub(super) async fn authed(
+    ws: &mut Socket,
+    tokens: &Tokens,
+    door: &Door,
+    within: Duration,
+) -> Option<(Scope, Auth)> {
+    let first = tokio::time::timeout(within, ws.next()).await;
     if let Ok(Some(Err(tungstenite::Error::Capacity(_)))) = first {
         close(ws, 4400, "unparseable").await;
         return None;
@@ -948,7 +955,7 @@ pub(super) type Gone = Arc<dyn Fn(Scope, String) + Send + Sync>;
 /// A page socket whose auth carries `"hidden":true` hears capture asks but is
 /// no window.
 pub(super) async fn live(mut ws: Socket, tokens: Arc<Tokens>, door: Door, live: Live, gone: Gone) {
-    let Some((scope, auth)) = authed(&mut ws, &tokens, &door).await else {
+    let Some((scope, auth)) = authed(&mut ws, &tokens, &door, AUTH_WITHIN).await else {
         return;
     };
     let client = uuid::Uuid::now_v7().to_string();
@@ -958,7 +965,7 @@ pub(super) async fn live(mut ws: Socket, tokens: Arc<Tokens>, door: Door, live: 
     if window {
         live.pages.fetch_add(1, Ordering::Relaxed);
     }
-    serve_live(&mut ws, &client, auth.since, &live, asks, &door).await;
+    serve_live(&mut ws, &client, auth.since, &live, asks, &door, BEAT_TICK).await;
     if window {
         live.pages.fetch_sub(1, Ordering::Relaxed);
     }
@@ -1051,7 +1058,8 @@ impl Frames {
 }
 
 /// A page's socket also hears `asks`, each capture's `changed ui/capture`,
-/// with no `seq`: it changes no node a `since` would reread.
+/// with no `seq`: it changes no node a `since` would reread. A silent socket
+/// hears a `beat` every `beat` ([`BEAT_TICK`]).
 async fn serve_live(
     ws: &mut Socket,
     client: &str,
@@ -1059,6 +1067,7 @@ async fn serve_live(
     live: &Live,
     mut asks: Option<broadcast::Receiver<super::capture::CaptureAsk>>,
     door: &Door,
+    beat: Duration,
 ) {
     let (mut frames, hello) = Frames::opened(live, client, since);
     if !send(ws, frame(&hello, None)).await {
@@ -1069,8 +1078,7 @@ async fn serve_live(
     let mut limits_tick = tokio::time::interval(LIMITS_TICK);
     limits_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut limits_sent = super::limits::Sent::default();
-    let mut beat_tick =
-        tokio::time::interval_at(tokio::time::Instant::now() + BEAT_TICK, BEAT_TICK);
+    let mut beat_tick = tokio::time::interval_at(tokio::time::Instant::now() + beat, beat);
     beat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut peer = Peer::new(PING);
     loop {
@@ -1278,7 +1286,7 @@ impl ChatAsk {
 /// socket 4409. A frame queued for a subscription since replaced or ended is
 /// never sent, its lag included.
 pub(super) async fn agent(mut ws: Socket, tokens: Arc<Tokens>, door: Door, agent: Arc<Agent>) {
-    match authed(&mut ws, &tokens, &door).await {
+    match authed(&mut ws, &tokens, &door, AUTH_WITHIN).await {
         Some((scope, _)) if super::routes::get_scopes("ws/agent").contains(&scope) => {}
         Some(_) => return close(&mut ws, 4403, "scope").await,
         None => return,
@@ -3654,7 +3662,7 @@ pub(super) async fn market(
 ) {
     let scope = match by_header {
         Some(scope) => scope,
-        None => match authed(&mut ws, &tokens, &door).await {
+        None => match authed(&mut ws, &tokens, &door, AUTH_WITHIN).await {
             Some((scope, _)) => scope,
             None => return,
         },
@@ -4047,17 +4055,20 @@ mod tests {
     fn next_with<S: std::io::Read + Write>(socket: &mut WebSocket<S>) -> (Value, Vec<u8>) {
         loop {
             match socket.read().unwrap() {
-                Message::Binary(bytes) => {
-                    let length = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-                    return (
-                        serde_json::from_slice(&bytes[4..4 + length]).unwrap(),
-                        bytes[4 + length..].to_vec(),
-                    );
-                }
+                Message::Binary(bytes) => return split(&bytes),
                 Message::Ping(_) => {}
                 other => panic!("a binary frame, not {other:?}"),
             }
         }
+    }
+
+    /// A binary frame's JSON header and Arrow tail.
+    fn split(bytes: &[u8]) -> (Value, Vec<u8>) {
+        let length = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        (
+            serde_json::from_slice(&bytes[4..4 + length]).unwrap(),
+            bytes[4 + length..].to_vec(),
+        )
     }
 
     /// `market` over `pipeline` and `answer`, on one socket, as `connection` upgrades it.
@@ -4109,6 +4120,7 @@ mod tests {
         let answer: Arc<dyn Fn(Request) -> Reply + Send + Sync> = Arc::new(answer);
         let ended = Arc::new(AtomicBool::new(false));
         let ending = ended.clone();
+        let rt = runtime();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let request = read_request(&mut std::io::BufReader::new(&stream), &Door::Local, |_| {
@@ -4116,25 +4128,19 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            upgrade(
-                stream,
-                &request.ws_key.unwrap(),
-                &runtime(),
-                None,
-                move |socket| {
-                    Box::pin(async move {
-                        market(
-                            socket,
-                            (Arc::new(tokens()), Door::Local, None),
-                            pipeline,
-                            views,
-                            answer,
-                        )
-                        .await;
-                        ending.store(true, Ordering::SeqCst);
-                    })
-                },
-            );
+            upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                Box::pin(async move {
+                    market(
+                        socket,
+                        (Arc::new(tokens()), Door::Local, None),
+                        pipeline,
+                        views,
+                        answer,
+                    )
+                    .await;
+                    ending.store(true, Ordering::SeqCst);
+                })
+            });
         });
         (addr, ended)
     }
@@ -4215,6 +4221,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let stamped = Live::new(changes.clone(), Carried::default());
+        let rt = runtime();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -4225,25 +4232,19 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let (token, agent, stamped) = (Arc::new(tokens()), agent.clone(), stamped.clone());
-                upgrade(
-                    stream,
-                    &request.ws_key.unwrap(),
-                    &runtime(),
-                    None,
-                    move |socket| {
-                        if request.path == "/ws/live" {
-                            Box::pin(live(
-                                socket,
-                                token,
-                                Door::Local,
-                                stamped,
-                                Arc::new(|_, _| {}),
-                            ))
-                        } else {
-                            Box::pin(super::agent(socket, token, Door::Local, agent))
-                        }
-                    },
-                );
+                upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                    if request.path == "/ws/live" {
+                        Box::pin(live(
+                            socket,
+                            token,
+                            Door::Local,
+                            stamped,
+                            Arc::new(|_, _| {}),
+                        ))
+                    } else {
+                        Box::pin(super::agent(socket, token, Door::Local, agent))
+                    }
+                });
             }
         });
         addr
@@ -4260,7 +4261,6 @@ mod tests {
     #[cfg(unix)]
     fn chat_says(socket: &mut Client, ask: &Value) {
         socket.send(Message::text(ask.to_string())).unwrap();
-        // After the send: the first check builds the validators, slower than the auth's 5 s.
         chat_conforms("client", ask);
     }
 
@@ -4288,6 +4288,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (heard, hear) = std::sync::mpsc::channel::<String>();
+        let rt = runtime();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -4303,13 +4304,9 @@ mod tests {
                 });
                 let token = Arc::new(tokens());
                 let stamped = Live::new(Stamper::booted(), Carried::default());
-                upgrade(
-                    stream,
-                    &request.ws_key.unwrap(),
-                    &runtime(),
-                    None,
-                    move |socket| Box::pin(live(socket, token, Door::Local, stamped, gone)),
-                );
+                upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                    Box::pin(live(socket, token, Door::Local, stamped, gone))
+                });
             }
         });
         let mut socket = dial_at(addr, "/ws/live", None).unwrap();
@@ -4410,7 +4407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_token_and_a_late_one_are_closed_4401() {
+    fn a_wrong_token_is_closed_4401() {
         let addr = quiet();
         let mut wrong = dial(addr, None).unwrap();
         wrong
@@ -4427,8 +4424,35 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(closed(&mut same_length), (4401, "unauthorized".into()));
-        let mut late = dial(addr, None).unwrap();
-        assert_eq!(closed(&mut late), (4401, "unauthorized".into()));
+    }
+
+    /// A socket that sends nothing within `within` is closed 4401, not before.
+    #[tokio::test]
+    async fn a_late_first_message_is_closed_4401() {
+        const WITHIN: Duration = Duration::from_millis(200);
+        let (mut server, mut client) = socket_pair().await;
+        // Before the socket is served, so before its timer starts.
+        let opened = std::time::Instant::now();
+        let task = tokio::spawn(async move {
+            super::authed(&mut server, &tokens(), &Door::Local, WITHIN)
+                .await
+                .is_none()
+        });
+        let Some(Ok(Message::Close(Some(close)))) = client.next().await else {
+            panic!("a close frame");
+        };
+        assert!(
+            opened.elapsed() >= WITHIN,
+            "no close before its wait: {:?}",
+            opened.elapsed()
+        );
+        assert_eq!(
+            (u16::from(close.code), &*close.reason),
+            (4401, "unauthorized")
+        );
+        // Answers the close, so the server's closing handshake ends at once.
+        assert!(client.next().await.is_none());
+        assert!(task.await.unwrap(), "no auth");
     }
 
     /// `/ws/market` takes the token on the upgrade as an HTTP route does:
@@ -4496,6 +4520,7 @@ mod tests {
     fn live_wire(live: Live) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let rt = runtime();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -4506,21 +4531,15 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let (token, live) = (Arc::new(tokens()), live.clone());
-                upgrade(
-                    stream,
-                    &request.ws_key.unwrap(),
-                    &runtime(),
-                    None,
-                    move |socket| {
-                        Box::pin(super::live(
-                            socket,
-                            token,
-                            Door::Local,
-                            live,
-                            Arc::new(|_, _| {}),
-                        ))
-                    },
-                );
+                upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                    Box::pin(super::live(
+                        socket,
+                        token,
+                        Door::Local,
+                        live,
+                        Arc::new(|_, _| {}),
+                    ))
+                });
             }
         });
         addr
@@ -4530,8 +4549,6 @@ mod tests {
     fn begun(addr: SocketAddr) -> (Client, u64) {
         let mut socket = dial(addr, None).unwrap();
         let auth = json!({ "type": "auth", "token": TOKEN });
-        // Sent before the first check, which builds the validators: under load
-        // that outlasts the auth's 5 s.
         socket.send(Message::text(auth.to_string())).unwrap();
         live_conforms("client", &auth);
         let hello = next(&mut socket);
@@ -4543,8 +4560,6 @@ mod tests {
     fn resumed(addr: SocketAddr, since: u64) -> (Client, Value) {
         let mut socket = dial(addr, None).unwrap();
         let auth = json!({ "type": "auth", "token": TOKEN, "since": since });
-        // Sent before the first check, which builds the validators: under load
-        // that outlasts the auth's 5 s.
         socket.send(Message::text(auth.to_string())).unwrap();
         live_conforms("client", &auth);
         let mut hello = next(&mut socket);
@@ -4936,30 +4951,31 @@ mod tests {
     #[test]
     fn an_event_sent_between_subscribe_and_hello_is_heard_exactly_once() {
         const SENT: u64 = 3000;
+        const SOCKETS: u64 = 10;
         let changes = Stamper::booted();
         let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
         let (_, boot) = begun(addr);
+        // Each batch streams while the next socket opens, and the next waits
+        // on its hello: every socket opens mid-stream, however loaded the box.
+        let (opened, hellos) = std::sync::mpsc::channel();
         let producer = std::thread::spawn({
             let changes = changes.clone();
             move || {
                 for at in 1..=SENT {
                     // Path `at` is stamped `boot + at`: nothing else sends here.
                     let _ = changes.send(changed(&format!("e/{at}")));
-                    if at % 10 == 0 {
-                        std::thread::sleep(Duration::from_micros(300));
+                    if at % (SENT / SOCKETS) == 0 {
+                        hellos.recv().unwrap();
                     }
                 }
             }
         });
         let mut sockets = Vec::new();
-        while !producer.is_finished() {
+        for _ in 0..SOCKETS {
             sockets.push(resumed(addr, boot));
+            opened.send(()).unwrap();
         }
-        assert!(
-            sockets.len() > 5,
-            "{} sockets opened mid-stream",
-            sockets.len()
-        );
+        producer.join().unwrap();
         for (mut socket, hello) in sockets {
             let from = hello["seq"].as_u64().unwrap() - boot;
             let mut heard = Vec::new();
@@ -5042,20 +5058,14 @@ mod tests {
         assert_eq!(databento[0]["limits"].as_array().unwrap().len(), 6);
     }
 
-    /// A silent `/ws/live` socket hears a `beat` with no `seq` after 10 s, and
-    /// subsequent changes keep their numbered sequence. Real time: paused time
-    /// auto-advances while the socket's I/O is pending, racing the 10 s timer.
-    #[tokio::test]
-    async fn a_live_socket_hears_a_beat_with_no_seq_after_10_s_of_silence() {
-        let changes = Stamper::booted();
-        let live = Live::new(changes.clone(), Carried::default());
+    /// A connected server and client socket over loopback, past any upgrade.
+    async fn socket_pair() -> (Socket, WebSocketStream<tokio::net::TcpStream>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (accepted, connected) =
             tokio::join!(listener.accept(), tokio::net::TcpStream::connect(addr),);
         let (server_stream, _) = accepted.unwrap();
-        let client_stream = connected.unwrap();
-        let mut server = WebSocketStream::from_raw_socket(
+        let server = WebSocketStream::from_raw_socket(
             Tcp {
                 tcp: server_stream,
                 ending: None,
@@ -5064,9 +5074,24 @@ mod tests {
             None,
         )
         .await;
-        let mut client = WebSocketStream::from_raw_socket(client_stream, Role::Client, None).await;
+        let client = WebSocketStream::from_raw_socket(connected.unwrap(), Role::Client, None).await;
+        (server, client)
+    }
+
+    /// A silent `/ws/live` socket hears a `beat` with no `seq` once its beat
+    /// interval passes, and subsequent changes keep their numbered sequence.
+    /// Real time on a short beat: paused time would auto-advance while the
+    /// socket's I/O is pending.
+    #[tokio::test]
+    async fn a_live_socket_hears_a_beat_with_no_seq_after_its_interval_of_silence() {
+        const BEAT: Duration = Duration::from_millis(200);
+        let changes = Stamper::booted();
+        let live = Live::new(changes.clone(), Carried::default());
+        let (mut server, mut client) = socket_pair().await;
+        // Before the socket is served, so before its beat timer starts.
+        let opened = std::time::Instant::now();
         let task = tokio::spawn(async move {
-            serve_live(&mut server, "test", None, &live, None, &Door::Local).await;
+            serve_live(&mut server, "test", None, &live, None, &Door::Local, BEAT).await;
         });
         let read_header = |message: Option<Result<Message, tungstenite::Error>>| {
             let Message::Binary(bytes) = message.unwrap().unwrap() else {
@@ -5078,34 +5103,36 @@ mod tests {
             header
         };
 
-        let heard = client.next().await;
-        // Before the first schema check, which can take seconds under load.
-        let silent_since = std::time::Instant::now();
-        let hello = read_header(heard);
+        let hello = read_header(client.next().await);
         assert_eq!(hello["type"], "hello");
         let boot = hello["seq"].as_u64().unwrap();
 
-        // The beat lands at 10 s, never before 9 s; the wide bound only absorbs load.
         let beat = read_header(
             tokio::time::timeout(Duration::from_secs(30), client.next())
                 .await
                 .expect("a beat"),
         );
         assert!(
-            silent_since.elapsed() >= Duration::from_secs(9),
-            "no beat before 10 s: {:?}",
-            silent_since.elapsed()
+            opened.elapsed() >= BEAT,
+            "no beat before its interval: {:?}",
+            opened.elapsed()
         );
         assert_eq!(beat, json!({ "type": "beat" }));
         assert!(beat.get("seq").is_none(), "{beat}");
 
-        // A change after the beat keeps the numbered run undisturbed.
+        // A change after the beat keeps the numbered run undisturbed; on a
+        // short beat, more beats may come first.
         let _ = changes.send(changed("ui"));
-        let change = read_header(
-            tokio::time::timeout(Duration::from_secs(10), client.next())
-                .await
-                .expect("change frame"),
-        );
+        let change = loop {
+            let frame = read_header(
+                tokio::time::timeout(Duration::from_secs(10), client.next())
+                    .await
+                    .expect("change frame"),
+            );
+            if frame != json!({ "type": "beat" }) {
+                break frame;
+            }
+        };
         assert_eq!(
             change,
             json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "ui" }] })
@@ -5378,9 +5405,7 @@ mod tests {
         ask(socket, sent);
     }
 
-    /// An auth then `hello`, each held to the contract before the dial: the
-    /// first check builds the validators, which under load outlasts the auth's
-    /// 5 s and, for a test that reads nothing, the socket's unanswered-ping bound.
+    /// An auth then `hello`, each held to the contract.
     fn market_authed(addr: SocketAddr) -> Client {
         market_conforms("client", &json!({ "type": "auth", "token": TOKEN }));
         market_conforms("kernel", &json!({ "type": "hello", "seq": 0 }));
@@ -6739,14 +6764,35 @@ mod tests {
         }
     }
 
-    /// The next frame of subscription `id`, header and Arrow.
+    /// The next frame of subscription `id`, header and Arrow, held to the
+    /// contract, within ten seconds: past them, a panic naming every header
+    /// seen meanwhile. The socket's read timeout is left as it was.
     fn next_of(socket: &mut Client, id: &str) -> (Value, Vec<u8>) {
-        loop {
-            let (header, arrow) = market_next_with(socket);
-            if header["id"] == id {
-                return (header, arrow);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let before = socket.get_ref().read_timeout().unwrap();
+        let mut seen = Vec::new();
+        let found = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break Err("the deadline passed".to_string());
             }
-        }
+            socket.get_mut().set_read_timeout(Some(left)).unwrap();
+            match socket.read() {
+                Ok(Message::Binary(bytes)) => {
+                    let (header, arrow) = split(&bytes);
+                    market_conforms("kernel", &header);
+                    if header["id"] == id {
+                        break Ok((header, arrow));
+                    }
+                    seen.push(header);
+                }
+                Ok(Message::Ping(_)) => {}
+                Ok(other) => break Err(format!("a {other:?}")),
+                Err(error) => break Err(error.to_string()),
+            }
+        };
+        socket.get_mut().set_read_timeout(before).unwrap();
+        found.unwrap_or_else(|why| panic!("no frame of {id} ({why}); seen: {seen:?}"))
     }
 
     /// A depth, trades and status stream each answer an Arrow `rows` frame on
@@ -7475,11 +7521,11 @@ mod tests {
             .collect()
     }
 
-    /// The UTC second of the slice of `every` s after the clock's: a row pushed there is never
-    /// of a slice before the seed's.
+    /// The UTC second of a slice of `every` s an hour past the clock's: however slow the test, the
+    /// seed, which opens the clock's slice, holds none of its rows and the clock closes none.
     fn next_slice(every: i64) -> i64 {
         let now = jiff::Timestamp::now().as_second();
-        now - now.rem_euclid(every) + every
+        now - now.rem_euclid(every) + 3600
     }
 
     #[test]
@@ -7621,12 +7667,14 @@ mod tests {
         use super::super::data::tests::prints_of;
         use taji_trading::hub::TickEvent;
         let a = 100 * 10_000_000_000;
-        let at = (jiff::Timestamp::now().as_millisecond().div_euclid(250) + 4) * 250;
-        let stored = prints_of("ws-sum-clock", &[(at, a, 2.0, 1), (at + 10, a, 3.0, 1)]);
+        let none = prints_of("ws-sum-clock", &[]);
         let product = DataProduct::of_wire("toy-heat.ws-sum-clock").unwrap();
-        let (tx, mut socket) = fold_socket(product, stored.clone(), "index:$TOY");
+        let (tx, mut socket) = fold_socket(product, none, "index:$TOY");
         ask_every(&mut socket, product.wire(), json!("0.25"));
-        tx.send(TickEvent::Batch(stored)).unwrap();
+        // Timed off the ask, not the socket's setup, so the seed's slice is not yet past it.
+        let at = (jiff::Timestamp::now().as_millisecond().div_euclid(250) + 4) * 250;
+        let pushed = prints_of("ws-sum-clock", &[(at, a, 2.0, 1), (at + 10, a, 3.0, 1)]);
+        tx.send(TickEvent::Batch(pushed)).unwrap();
         assert_eq!(next_marks(&mut socket), [(at, a, 1, 5.0, false)]);
     }
 
@@ -8218,8 +8266,6 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         use taji_trading::hub::TickEvent;
         let d = rust_decimal::Decimal::new;
-        // Builds the contract's validators, which would leave the client unreading past a ping.
-        market_conforms("kernel", &json!({ "type": "hello", "seq": 0 }));
         let (feed, held) = Feed::fed(
             DataProduct::Quotes,
             &crate::it("equity:AAPL"),
@@ -9050,6 +9096,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (pause, paused) = tokio::sync::oneshot::channel::<()>();
         let (ended, end) = std::sync::mpsc::channel();
+        let handle = runtime();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let request = read_request(&mut std::io::BufReader::new(&stream), &Door::Local, |_| {
@@ -9066,7 +9113,7 @@ mod tests {
                 Vec::new,
                 crate::views::tests::unlinked(),
                 Stamper::booted(),
-                runtime(),
+                handle,
             );
             let (done, served) = tokio::sync::oneshot::channel();
             upgrade(
@@ -9397,6 +9444,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (said, heard) = std::sync::mpsc::channel();
+        let rt = runtime();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let request = read_request(&mut std::io::BufReader::new(&stream), &Door::Local, |_| {
@@ -9404,16 +9452,10 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            upgrade(
-                stream,
-                &request.ws_key.unwrap(),
-                &runtime(),
-                None,
-                move |socket| {
-                    let _ = said.send(socket.get_ref().tcp.nodelay().unwrap());
-                    Box::pin(async {})
-                },
-            );
+            upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                let _ = said.send(socket.get_ref().tcp.nodelay().unwrap());
+                Box::pin(async {})
+            });
         });
         let _socket = dial_at(addr, "/ws/market", None).unwrap();
         assert!(heard.recv_timeout(Duration::from_secs(5)).unwrap());

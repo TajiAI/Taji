@@ -23,7 +23,7 @@ seed="$tmp/seed"
 mkdir -p "$seed/.github"
 git -C "$seed" init -q
 echo "taji-release namespaces=\"git,file\" $(cut -d' ' -f1,2 "$HOME/release_key.pub")" > "$seed/.github/allowed_signers"
-printf '# Changelog\n\n## 0.1.0 - 2026-01-02\n\nFirst.\n' > "$seed/CHANGELOG.md"
+printf '# Changelog\n\n## [0.1.0] - 2026-01-02\n\nFirst.\n' > "$seed/CHANGELOG.md"
 printf '[workspace.package]\nversion = "0.1.0"\n' > "$seed/Cargo.toml"
 printf '{\n  "version": "0.1.0",\n}\n' > "$seed/package.json"
 git -C "$seed" add -A

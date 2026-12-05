@@ -14886,7 +14886,7 @@ description = "a Desk's seats"
         // A `rate_limits` frame carries no `seq` and rides its own 1 Hz tick
         // whenever another test in the binary has seated a login's limits
         // (`arms.rs`' process-wide tables), as `wire::tests::event` skips it;
-        // a `beat` carries none either, and queues while the socket's first check builds the validators;
+        // a `beat` carries none either;
         // `changed flows` follows a link frame from its own task, alone or merged into the next.
         let mut framed = || loop {
             match socket.read().expect("a frame") {

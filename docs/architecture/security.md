@@ -128,7 +128,7 @@ A proxied process's loopback grant opens only its proxy's port, but its `private
 
 Win32k stays unlocked: the kernel and bundled CPython's `libcrypto-3.dll` (`ssl`) import `user32.dll`, whose DLL init fails when it is locked. The job bars the clipboard and input injection.
 
-Stopping a process, or killing its host, ends its children and clears its container's `LOCALAPPDATA` and temp (`engine/crates/taji-host/tests/sandbox.rs`: `stop_leaves_no_grandchild`, `a_killed_host_leaves_no_child`, `a_spawned_child_sees_only_the_policys_env`, `a_confined_child_writes_in_its_temp_dir`; the release workflow runs them on Windows arm64, `.github/workflows/platforms.yml`).
+Stopping a process, or killing its host, ends its children and clears its container's `LOCALAPPDATA` and temp (`engine/crates/taji-host/tests/sandbox.rs`: `stop_leaves_no_grandchild`, `a_killed_host_leaves_no_child`, `a_spawned_child_sees_only_the_policys_env`, `a_confined_child_writes_in_its_temp_dir`; `.github/workflows/platforms.yml` runs them on Windows arm64, nightly and before a release).
 
 ## What can an indicator script do?
 

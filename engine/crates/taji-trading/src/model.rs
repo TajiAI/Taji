@@ -20251,7 +20251,7 @@ mod tests {
     }
 
     /// A seat the venue has partly executed is cancelled all the same.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn disarm_cancels_a_partly_executed_seat() {
         use stadium::event::EventKind;
         use taji_brokerage::FillSource;
@@ -21398,7 +21398,7 @@ mod tests {
     /// A stale seat whose cancel the venue does not confirm stops the re-seat
     /// before anything is placed: the plan, its binding and the venue are as
     /// they were.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unresolved_cancel_leaves_the_plan_unedited() {
         let dir = tempfile::tempdir().unwrap();
         let model = fed_model(dir.path(), crate::arms::Refuses::CancelUnresolved).await;
@@ -22316,7 +22316,7 @@ mod tests {
     /// A fallback's cancel the venue confirms only after its wait placed
     /// nothing, and once the venue's orders show it cancelled the row and
     /// the outcome say so, never "may still be working".
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_fallback_cancel_confirmed_late_says_nothing_replaced_it() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) = streamed(dir.path(), crate::arms::Refuses::Replace).await;
@@ -22715,7 +22715,7 @@ mod tests {
 
     /// A cancel the venue never confirmed may have left the old order
     /// working: a replacement beside it would be two live orders.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancel_left_unresolved_places_no_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let (model, first) = resting_over(dir.path(), crate::arms::Refuses::CancelUnresolved).await;
@@ -22946,7 +22946,7 @@ mod tests {
 
     /// A modify whose cancel the venue never confirmed places nothing, keeps
     /// the old order's line, and says so once, on that order.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unconfirmed_cancel_modifies_nothing_and_says_so_once() {
         // A new size takes cancel-then-place; a new price alone the replace,
         // which this venue refuses and so falls back to the same cancel.
@@ -23529,7 +23529,7 @@ mod tests {
 
     /// A cancel the venue never confirmed may still fill: the close sends
     /// nothing rather than a market order beside it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn close_aborts_on_an_unresolved_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let model = held_with_exit(crate::arms::Refuses::CancelUnresolved, dir.path()).await;
@@ -23557,7 +23557,7 @@ mod tests {
 
     /// A client waits on the id the close's 202 named: a close that sends
     /// nothing frames its refusal there too, and one that sends places under it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn close_position_answers_on_its_own_order() {
         let dir = tempfile::tempdir().unwrap();
         let refused = held_with_exit(crate::arms::Refuses::CancelUnresolved, dir.path()).await;
@@ -26993,7 +26993,7 @@ mod tests {
     /// confirmed in the wait toasted "Limit order rejected" and nothing
     /// followed when it landed. Until a pass reads its end the row says
     /// cancelling, never rejected; the pass lands it cancelled, said once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unresolved_cancel_is_cancelling_then_lands_cancelled() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) = streamed(dir.path(), crate::arms::Refuses::Nothing).await;
@@ -27043,7 +27043,7 @@ mod tests {
     /// A cancel left unresolved over an order the venue then lists cancelled
     /// with 4 of 10 filled lands as cancelled with what filled, never as
     /// filled before the cancel.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unresolved_cancel_over_a_partial_lands_cancelled_with_its_fill() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) =
@@ -27122,7 +27122,7 @@ mod tests {
 
     /// A cancel left unresolved whose order a pass then reads working lands
     /// once as still working, framed, never as cancelled.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unresolved_cancel_the_venue_still_works_lands_still_working() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) = streamed(dir.path(), crate::arms::Refuses::LostCancel).await;
@@ -27161,7 +27161,7 @@ mod tests {
     /// `pending_cancel`, an order still open. While the venue lists it so,
     /// the row stays cancelling, never "still working"; the pass that lists
     /// it cancelled lands it once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancel_the_venue_lists_pending_stays_cancelling_until_it_lands() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) =
@@ -27211,7 +27211,7 @@ mod tests {
     /// seconds, said "Spread order rejected" and stayed working until a later
     /// pass. The pass its unresolved cancel runs lands it cancelled, and
     /// nothing says rejected.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unresolved_spread_cancel_converges_on_its_pass() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) = streamed(dir.path(), crate::arms::Refuses::Nothing).await;
@@ -27272,7 +27272,7 @@ mod tests {
     /// While a cancel the venue left unknown stays so, as it
     /// does while every read of the venue fails, a move on its order is
     /// refused, and the refusal frames why.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_move_after_an_unconfirmed_cancel_while_reads_fail_frames_why() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) = streamed(dir.path(), crate::arms::Refuses::LostCancel).await;
@@ -27309,7 +27309,7 @@ mod tests {
     /// it. The order is refused asks until a pass has read the venue; a
     /// second cancel still goes out; after the pass, the order the venue
     /// still holds moves.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_ask_after_an_unconfirmed_cancel_waits_for_a_pass() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _stream) = streamed(dir.path(), crate::arms::Refuses::LostCancel).await;
@@ -32283,8 +32283,10 @@ mod tests {
 
     /// After hours a close is a market DAY the venue queues for the next open.
     /// It rests, so it is a row of `orders` — no price, a line state and a
-    /// resting size — and it cancels by intent id.
-    #[tokio::test]
+    /// resting size — and it cancels by intent id. On a paused clock: the
+    /// sim never fills it, so the place and the cancel each wait out stadium's
+    /// deadline.
+    #[tokio::test(start_paused = true)]
     async fn a_resting_market_order_is_a_row_with_no_price() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         // The venue takes it and never fills it: an order queued for an open
@@ -34571,7 +34573,7 @@ mod tests {
 
     /// A fresh seat whose cancel is not confirmed may still rest, so the
     /// pre-edit seat is not placed beside it: nothing armed.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn lone_put_back_restores_nothing_on_unconfirmed_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_over(dir.path(), crate::arms::Refuses::LostCancel).await;
@@ -34600,7 +34602,7 @@ mod tests {
     /// The OCO a re-seat sends is taken but answered ambiguously, so it may
     /// rest: the limit it replaced is not placed again beside it, and the
     /// plan names it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn lone_unconfirmed_seat_blocks_the_put_back() {
         let dir = tempfile::tempdir().unwrap();
         let (model, _) = lone_armed(

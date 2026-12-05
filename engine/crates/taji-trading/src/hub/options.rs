@@ -352,12 +352,13 @@ mod tests {
         let release = crate::hub::tests::hold_writer(&store);
         let (done, answered) = std::sync::mpsc::channel();
         let reader = store.clone();
-        std::thread::spawn(move || {
+        let reading = std::thread::spawn(move || {
             let part = spy_part(Source::Vendor, true);
             let _ = done.send(chain_part(part, None, &reader, &ChainKeep::default()));
         });
         let read = answered.recv_timeout(std::time::Duration::from_secs(2));
         release.send(()).expect("the writer waits");
+        reading.join().expect("the reader");
         let part = read
             .expect("the read waited on the writer")
             .expect("the chain answers");

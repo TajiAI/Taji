@@ -19,6 +19,13 @@ type Msg =
   | { answer: number; value?: unknown; refused?: { path: string; status: number; body: unknown }; thrown?: string }
   | { release: number };
 
+/** What a call still waiting when its channel closes fails with. */
+export class Gone extends Error {
+  constructor() {
+    super("the frame is gone");
+  }
+}
+
 export type Channel = { call(name: string, ...args: unknown[]): Promise<unknown>; close(): void };
 
 export function connect(port: MessagePort, serve: Record<string, Fn>): Channel {
@@ -88,7 +95,7 @@ export function connect(port: MessagePort, serve: Record<string, Fn>): Channel {
     call: (name, ...args) => send(name, args),
     close() {
       port.close();
-      for (const w of waiting.values()) w.fail(new Error("the frame is gone"));
+      for (const w of waiting.values()) w.fail(new Gone());
       waiting.clear();
       local.clear();
     },

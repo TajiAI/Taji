@@ -1,6 +1,7 @@
 // The render-test harness: the fake `/ws/market` and pending verbs, framed mode's floor, the watchers a test drives by
 // hand, the decoders and the kernel's Arrow builders a test feeds fixtures through, the kernel's fixtures, the settings' first read, and the look follower.
 export { install, live, sent } from "./state/market.fake";
+export { reopen } from "./state/reopen.fake";
 export { withPending } from "./state/pending.fake";
 export { framed } from "./frame/framed.fake";
 export { bookAccount } from "./state/account";

@@ -49,7 +49,10 @@ function framed(header: object, arrow: Uint8Array<ArrayBuffer> = new Uint8Array(
 let jitter: ReturnType<typeof spyOn> | null = null;
 const jittered = (value: number) => void (jitter = spyOn(Math, "random").mockReturnValue(value));
 const tick = () => new Promise((wake) => setTimeout(wake, 0));
-const retried = () => new Promise((wake) => setTimeout(wake, 1100));
+const retried = async () => {
+  jest.advanceTimersByTime(1_000);
+  await Promise.resolve();
+};
 const closers: (() => void)[] = [];
 afterEach(() => {
   jest.useRealTimers();
@@ -94,8 +97,9 @@ test("auth first, opened at hello, then frames; a send waits for hello", async (
 });
 
 test("a hang-up reconnects within a second, opened again", async () => {
+  jest.useFakeTimers();
   const { log } = heard();
-  await tick();
+  await Promise.resolve();
   opened[0]!.frame({ type: "hello", seq: 0 });
   opened[0]!.close(1006);
   expect(log).toEqual(["opened false", "down"]);
@@ -106,8 +110,9 @@ test("a hang-up reconnects within a second, opened again", async () => {
 });
 
 test("4403, a scope refusal, reconnects within a second", async () => {
+  jest.useFakeTimers();
   const { log } = heard();
-  await tick();
+  await Promise.resolve();
   opened[0]!.frame({ type: "hello", seq: 0 });
   opened[0]!.close(4403);
   await retried();
@@ -116,8 +121,9 @@ test("4403, a scope refusal, reconnects within a second", async () => {
 });
 
 test("4401 stops reconnecting", async () => {
+  jest.useFakeTimers();
   const { log } = heard();
-  await tick();
+  await Promise.resolve();
   opened[0]!.close(4401);
   await retried();
   expect(opened.length).toBe(1);
@@ -125,8 +131,9 @@ test("4401 stops reconnecting", async () => {
 });
 
 test("a seq gap on /ws/market closes and reconnects", async () => {
+  jest.useFakeTimers();
   const { log } = heard("/ws/market");
-  await tick();
+  await Promise.resolve();
   opened[0]!.frame({ type: "hello", seq: 0 });
   opened[0]!.frame({ type: "rows", seq: 2, id: "q" });
   expect(log).toEqual(["opened false", "down"]);
@@ -135,8 +142,9 @@ test("a seq gap on /ws/market closes and reconnects", async () => {
 });
 
 test("a seq gap on /ws/live is a merged frame, heard on the open socket; a seq that falls closes it", async () => {
+  jest.useFakeTimers();
   const { log } = heard();
-  await tick();
+  await Promise.resolve();
   opened[0]!.frame({ type: "hello", seq: 1_790_000_000_000_000 });
   opened[0]!.frame({ type: "changed", seq: 1_790_000_000_000_003, paths: [{ path: "ui" }] });
   opened[0]!.frame({ type: "lagged", seq: 1_790_000_000_000_007 });
@@ -149,8 +157,9 @@ test("a seq gap on /ws/live is a merged frame, heard on the open socket; a seq t
 });
 
 test("a rate_limits frame has no seq: heard, it closes nothing and moves neither the run nor the since", async () => {
+  jest.useFakeTimers();
   const { log } = heard();
-  await tick();
+  await Promise.resolve();
   opened[0]!.frame({ type: "hello", seq: 5 });
   opened[0]!.frame({ type: "rate_limits", logins: [] });
   opened[0]!.frame({ type: "changed", seq: 6, paths: [{ path: "ui" }] });
@@ -163,8 +172,9 @@ test("a rate_limits frame has no seq: heard, it closes nothing and moves neither
 });
 
 test("a capture's ask has no seq: heard, it closes nothing and moves neither the run nor the since", async () => {
+  jest.useFakeTimers();
   const { log } = heard();
-  await tick();
+  await Promise.resolve();
   opened[0]!.frame({ type: "hello", seq: 5 });
   opened[0]!.frame({ type: "changed", path: "ui/capture", record: { id: "a", of: "pane", pane: null } });
   opened[0]!.frame({ type: "changed", seq: 6, paths: [{ path: "ui" }] });
@@ -176,9 +186,10 @@ test("a capture's ask has no seq: heard, it closes nothing and moves neither the
 });
 
 test("the capture page's hidden rides every /ws/live auth, beside a reopen's since", async () => {
+  jest.useFakeTimers();
   const socket = openSocket("/ws/live", { frame() {}, opened() {}, down() {} }, { hidden: true });
   closers.push(socket.close);
-  await tick();
+  await Promise.resolve();
   expect(opened[0]!.sent).toEqual([{ type: "auth", token: "", hidden: true }]);
   opened[0]!.frame({ type: "hello", seq: 7 });
   opened[0]!.close(1006);
@@ -187,9 +198,10 @@ test("the capture page's hidden rides every /ws/live auth, beside a reopen's sin
 });
 
 test("a reopen's auth on /ws/live carries the last seq heard as since; /ws/market's never does", async () => {
+  jest.useFakeTimers();
   const live = heard();
   const market = heard("/ws/market");
-  await tick();
+  await Promise.resolve();
   const [ws, mws] = opened as [Fake, Fake];
   expect(ws.sent).toEqual([{ type: "auth", token: "" }]);
   ws.frame({ type: "hello", seq: 1000 });
@@ -212,12 +224,13 @@ test("a reopen's auth on /ws/live carries the last seq heard as since; /ws/marke
 });
 
 test("4401 of a token a step-up has since replaced reopens under the held one and is not terminal", async () => {
+  jest.useFakeTimers();
   const downs: boolean[] = [];
   holdToken("old");
   try {
     const socket = openSocket("/ws/live", { frame() {}, opened() {}, down: (terminal) => downs.push(terminal) });
     closers.push(socket.close);
-    await tick();
+    await Promise.resolve();
     expect(opened[0]!.sent).toEqual([{ type: "auth", token: "old" }]);
     holdToken("new");
     opened[0]!.close(4401);

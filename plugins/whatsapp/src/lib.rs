@@ -404,7 +404,6 @@ fn unreached(e: impl std::fmt::Display) -> Failed {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use taji_plugin::report::Said;
 
@@ -421,14 +420,10 @@ mod tests {
         fn new(script: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("taji-whatsapp");
-            std::fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\nn=0\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.commands\"\n  case \"$line\" in\n{script}\n  esac\ndone\n"
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let body = format!(
+                "#!/bin/sh\nn=0\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.commands\"\n  case \"$line\" in\n{script}\n  esac\ndone\n"
+            );
+            taji_plugin::script::write_script(&path, &body);
             Self { dir }
         }
 
@@ -488,6 +483,9 @@ mod tests {
         let runner = arm.clone();
         let run = tokio::spawn(async move { runner.run(Secret::new(), inbox).await });
         while arm.live.lock().unwrap().is_none() {
+            if run.is_finished() {
+                panic!("run ended before its door opened: {:?}", run.await);
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         run
@@ -554,6 +552,9 @@ mod tests {
             async move { arm.unlink().await }
         });
         while hangs.commands().len() < 2 {
+            if unlinking.is_finished() {
+                panic!("unlink ended before its logout: {:?}", unlinking.await);
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         // Paused, the clock jumps to the next timer once the sidecar is silent: the arm's, else this hour's.

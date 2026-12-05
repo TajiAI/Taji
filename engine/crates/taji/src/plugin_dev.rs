@@ -554,11 +554,12 @@ mod tests {
         assert_eq!(envs.get("TAJI_SNAPSHOT_OUT"), Some(&None), "{envs:?}");
         assert_eq!(envs.get("TAJI_PYTHON"), None, "kept as inherited: {envs:?}");
         assert_eq!(envs.get("HOME"), None, "{envs:?}");
+        let under = |leaf: &str| dev.join(leaf).to_string_lossy().into_owned();
         for (name, value) in [
-            ("TAJI_STATE_DIR", "/p/target/dev/state"),
-            ("TAJI_STORE_DIR", "/p/target/dev/store"),
-            ("TAJI_HOME", "/p/target/dev/home"),
-            ("TAJI_PLUGINS", "/p/target/dev/plugins"),
+            ("TAJI_STATE_DIR", under("state").as_str()),
+            ("TAJI_STORE_DIR", under("store").as_str()),
+            ("TAJI_HOME", under("home").as_str()),
+            ("TAJI_PLUGINS", under("plugins").as_str()),
             ("TAJI_WIRE", "0"),
             ("TAJI_HEADLESS", "1"),
             ("TAJI_LOGO_URL", ""),
@@ -569,6 +570,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn closed_port() -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()

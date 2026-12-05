@@ -41,14 +41,16 @@ const ENTITY_TYPES: [&str; 10] = [
 /// One `()` per sync answer (so a reconnect wakes once) and per `props`
 /// event on `account`, until the receiver is dropped.
 pub fn wake(session: Arc<Session>, url: String, account: i64) -> broadcast::Receiver<()> {
-    wake_within(session, url, account, READ_DEADLINE)
+    wake_within(session, url, account, READ_DEADLINE, SYNC_FLOOR)
 }
 
+/// [`wake`] with its read deadline and its redial floor after a sync.
 fn wake_within(
     session: Arc<Session>,
     url: String,
     account: i64,
     deadline: Duration,
+    floor: Duration,
 ) -> broadcast::Receiver<()> {
     let (tx, rx) = broadcast::channel(64);
     tokio::spawn(async move {
@@ -58,7 +60,7 @@ fn wake_within(
             loop {
                 let ended = sync(&session, &url, account, &tx, deadline, ticket).await;
                 if ended.synced {
-                    backoff = SYNC_FLOOR;
+                    backoff = floor;
                 }
                 ticket = ended.ticket;
                 let wait = backoff.max(ended.wait);
@@ -271,7 +273,8 @@ mod tests {
         let session = session_on(&rest, "t1").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let mut woke = wake_within(session, url, 41, Duration::from_millis(300));
+        let (deadline, floor) = (Duration::from_millis(300), Duration::from_millis(10));
+        let mut woke = wake_within(session, url, 41, deadline, floor);
         let five = Duration::from_secs(5);
 
         let (tcp, _) = listener.accept().await.unwrap();
@@ -415,11 +418,13 @@ mod tests {
         let session = session_on(&rest, "t1").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let _woke = wake(session, url, 41);
+        // Past `BACKOFF_MIN`, so a redial that skipped the floor is seen.
+        let floor = BACKOFF_MIN * 2;
+        let _woke = wake_within(session, url, 41, READ_DEADLINE, floor);
         serve_once(&listener, &[]).await;
         let dropped = std::time::Instant::now();
         listener.accept().await.unwrap();
-        assert!(dropped.elapsed() >= SYNC_FLOOR, "{:?}", dropped.elapsed());
+        assert!(dropped.elapsed() >= floor, "{:?}", dropped.elapsed());
     }
 
     #[tokio::test]
@@ -458,7 +463,7 @@ mod tests {
         let session = session_on(&rest, "t1").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let mut woke = wake(session, url, 41);
+        let mut woke = wake_within(session, url, 41, READ_DEADLINE, Duration::from_millis(10));
         let props = r#"a[{"e":"props","d":{"entityType":"order","eventType":"Updated","entity":{"id":1}}}]"#;
         let session_stats = r#"a[{"e":"props","d":{"entityType":"userSessionStats","eventType":"Updated","entity":{"id":2}}}]"#;
 

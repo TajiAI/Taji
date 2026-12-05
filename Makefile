@@ -2,7 +2,7 @@
 # on wire port 7790 so it never attaches to a kernel already on 7780.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup dev bundled check unlock sidecar whatsapp test type-check lint docs docs-dev docs-capture reset down clean
+.PHONY: help setup dev bundled check unlock sidecar whatsapp test test-changed type-check lint docs docs-dev docs-capture reset down clean
 
 BUNDLED := $(CURDIR)/target/bundled
 FRESH_ENV := TAJI_STATE_DIR=$(CURDIR)/target/fresh/state TAJI_STORE_DIR=$(CURDIR)/target/fresh/store TAJI_HOME=$(CURDIR)/target/fresh/home TAJI_WIRE=7790
@@ -20,6 +20,8 @@ setup:
 	cd window/node_modules/electron && node install.js
 	pnpm --filter @taji/ui exec playwright-core install chromium-headless-shell webkit
 	bash engine/crates/taji/scripts/python.sh .python
+	# The clip tests' Pillow, fetched here so they run offline.
+	uv run --with pillow python -I -c 'import PIL'
 
 ## Build the page, the window, the kernel and the shipped plugins, then open Taji's window (FRESH=1)
 dev:
@@ -47,6 +49,8 @@ OUT ?= $(shell cargo metadata --no-deps --format-version 1 | sed -n 's/\\\\/\//g
 # The kernel looks for its sidecars as `taji-<name>.exe` on Windows (`std::env::consts::EXE_SUFFIX`); Go's -o adds no suffix, so both paths spell it.
 ifeq ($(OS),Windows_NT)
 EXE_SUFFIX := .exe
+# The phone's engine is iOS Safari; Playwright's Windows WebKit has no Web Audio, so macOS and Linux check the phone scenes.
+PHONE_REACH :=
 # duckdb-sys compiles against V8's libc++ (libcxx.sh says why).
 LIBCXX := source engine/crates/taji/scripts/libcxx.sh &&
 endif
@@ -75,10 +79,30 @@ sidecar:
 whatsapp:
 	mkdir -p $(OUT) && bun build --compile --minify plugins/whatsapp/sidecar/main.ts --outfile $(OUT)/taji-whatsapp$(EXE_SUFFIX)
 
-## TypeScript tests, then the phone scenes in WebKit (an iPhone's engine; `playwright-core install webkit`)
+## TypeScript tests (TEST_ARGS to bun, e.g. --changed=<rev>), the clip encode through Pillow, then the phone scenes in WebKit (an iPhone's engine; `playwright-core install webkit`)
 test:
-	pnpm test
-	pnpm --filter @taji/ui exec bun run mock/app/reach.ts $(CURDIR)/target/reach-webkit --engine webkit
+	pnpm test $(TEST_ARGS)
+	pnpm --filter @taji/ui run test:clip
+	$(PHONE_REACH)
+
+PHONE_REACH ?= pnpm --filter @taji/ui exec bun run mock/app/reach.ts $(CURDIR)/target/reach-webkit --engine webkit
+
+BASE ?= origin/main
+
+## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), then TypeScript: every test when a stylesheet or config changed (ts_full), else the tests importing the changed files
+test-changed:
+	@set -eu; \
+	out=$$(git diff --name-only $$(git merge-base $(BASE) HEAD) | python3 -I .github/scripts/changes.py); \
+	pick() { printf '%s\n' "$$out" | sed -n "s/^$$1=//p"; }; \
+	if [ "$$(pick rust)" = true ]; then \
+		filter=$$(pick filter); \
+		cargo nextest run --locked --workspace --no-tests=warn $${filter:+-E "$$filter"}; \
+	fi; \
+	if [ "$$(pick ts_full)" = true ]; then \
+		$(MAKE) test; \
+	elif [ "$$(pick ts)" = true ]; then \
+		$(MAKE) test TEST_ARGS=--changed=$$(git merge-base $(BASE) HEAD); \
+	fi
 
 ## TypeScript type-check
 type-check:

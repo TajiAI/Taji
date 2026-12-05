@@ -3474,12 +3474,13 @@ mod tests {
         let release = crate::hub::tests::hold_writer(&hub.store);
         let (done, answered) = std::sync::mpsc::channel();
         let (reader, handle) = (hub.clone(), rt.handle().clone());
-        std::thread::spawn(move || {
+        let reading = std::thread::spawn(move || {
             let g = ask(day(0), day(2) + SESSION, None);
             let _ = done.send(handle.block_on(read_at(&reader, &g, LATER)));
         });
         let read = answered.recv_timeout(Duration::from_secs(2));
         release.send(()).expect("the writer waits");
+        reading.join().expect("the reader");
         let part = read
             .expect("the read waited on the writer")
             .expect("composed");

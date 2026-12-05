@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use taji_brokerage::egress::LoginId;
 use taji_host::proxy::Hosts;
-use taji_host::relay::Relay;
+use taji_host::relay::{PING, Relay};
 use taji_host::{Backend, Process, Spec, sandbox};
 
 #[path = "common/alive.rs"]
@@ -630,6 +630,7 @@ fn a_confined_child_reaches_its_relay() {
         posts: Vec::new(),
         token: None,
         refused: Arc::new(|_: &LoginId, _: String| {}),
+        ping: PING,
     }));
     let answer = block_on(async {
         let p = Process::new(spec, &Ok(HERE));

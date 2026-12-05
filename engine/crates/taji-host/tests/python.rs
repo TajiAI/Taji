@@ -158,9 +158,10 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// A plugin with a `lock` lays its environment from PyPI: `python_gate.sh`'s online legs start those.
 #[test]
 #[ignore = "runs Python: python_gate.sh"]
-fn every_python_plugin_in_the_tree_says_hello() {
+fn every_lockless_python_plugin_in_the_tree_says_hello() {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
     let mut found: Vec<PathBuf> = std::fs::read_dir(&tree)
         .unwrap()
@@ -170,13 +171,14 @@ fn every_python_plugin_in_the_tree_says_hello() {
             std::fs::read_to_string(dir.join("taji-plugin.toml"))
                 .ok()
                 .and_then(|text| taji_plugin::Manifest::try_parse(&text).ok())
-                .is_some_and(|m| m.process.is_some_and(|p| p.python.is_some()))
+                .and_then(|m| m.process?.python)
+                .is_some_and(|python| python.lock.is_none())
         })
         .collect();
     found.sort();
     assert!(
         !found.is_empty(),
-        "no Python plugin under {}",
+        "no lockless Python plugin under {}",
         tree.display()
     );
     let mut failed = Vec::new();
@@ -343,6 +345,12 @@ fn a_restarted_worker_answers_no_module() {
     let process = worker(state.path());
     let w = Worker::over(Arc::new(process.clone()));
     let unloaded = json!({ "module": "taji_lanes", "lane": "fore", "name": "add", "args": [1, 2] });
+    let (exited, mut exits) = tokio::sync::mpsc::unbounded_channel();
+    process.on_life(move |life| {
+        if matches!(life, taji_host::process::Life::Exited) {
+            let _ = exited.send(());
+        }
+    });
     block_on(async {
         let refused = process.call("call", unloaded.clone()).await.unwrap_err();
         assert_eq!((refused.status, refused.error.as_str()), (404, "no_module"));
@@ -362,12 +370,22 @@ fn a_restarted_worker_answers_no_module() {
             .stdout(std::process::Stdio::null())
             .status();
         assert!(killed.unwrap().success());
-        // Its exit is seen, then its one-second backoff passes.
+        // Seen, not assumed: under bwrap the pid may be the wrapper's, its Python still answering a moment.
+        tokio::time::timeout(WAIT, exits.recv())
+            .await
+            .unwrap()
+            .unwrap();
         let gone = process.call("call", unloaded.clone()).await.unwrap_err();
-        assert_eq!(gone.status, 502, "{gone:?}");
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!((gone.status, gone.error.as_str()), (502, "plugin_exited"));
 
-        let refused = process.call("call", unloaded).await.unwrap_err();
+        let end = tokio::time::Instant::now() + WAIT;
+        let refused = loop {
+            let refused = process.call("call", unloaded.clone()).await.unwrap_err();
+            if refused.error != "plugin_exited" || tokio::time::Instant::now() > end {
+                break refused;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert_eq!((refused.status, refused.error.as_str()), (404, "no_module"));
         let sum: i64 = w.call(&LANES, "add", json!([1, 2]), WAIT).await.unwrap();
         assert_eq!(sum, 3);

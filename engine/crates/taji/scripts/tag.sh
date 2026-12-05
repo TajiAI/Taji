@@ -37,12 +37,12 @@ git fetch -q origin main
 
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && refuse "tag $tag exists"
 heading="$(grep -m1 '^## ' CHANGELOG.md || true)"
-date="${heading#"## $version - "}"
+date="${heading#"## [$version] - "}"
 iso_date() {
   case "$1" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) return 1 ;; esac
   [ "$(date -j -f %Y-%m-%d "$1" +%Y-%m-%d 2>/dev/null || date -d "$1" +%Y-%m-%d 2>/dev/null)" = "$1" ]
 }
-iso_date "$date" || refuse "CHANGELOG.md's first section is not '## $version - <YYYY-MM-DD>' with a real date"
+iso_date "$date" || refuse "CHANGELOG.md's first section is not '## [$version] - <YYYY-MM-DD>' with a real date"
 cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
 [ "$cargo_version" = "$version" ] || refuse "Cargo.toml's [workspace.package] is version $cargo_version"
 package_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head -1)"

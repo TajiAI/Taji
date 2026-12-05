@@ -2,15 +2,15 @@
 // `frames`) the pane wears the row's label and draws its frame; `changed plugins` with the row gone unmounts it and the
 // pane says it is not installed, and with the row back it mounts again; on a phone's host it frames the row under the
 // phone's frame key; in a local plain browser no frame is made and the pane says where it runs.
-import { registerDom } from "@taji/kit/test/dom";
+import { registerDom, until } from "@taji/kit/test/dom";
 import { allowConsoleError } from "@taji/kit/test/quiet";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { Scene } from "../../mock/app/scenes";
 import type { PluginRow } from "./installed";
 
 registerDom("http://localhost/app/?n=mock");
-// The fake kernel has no link or ui read; the pane under test asks them anyway.
-allowConsoleError(/mock kernel: no GET \/read\/(link|ui)/);
+// The fake kernel has no link read; the pane under test asks it anyway.
+allowConsoleError(/mock kernel: no GET \/read\/link/);
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
@@ -60,18 +60,28 @@ function Page() {
 
 let root: ReturnType<typeof createRoot> | null = null;
 async function open(frames: boolean, plugins: PluginRow[] = [OUTSIDER]) {
-  install({ id: "installed-test", title: "", url: "", tree: { plugins, "desk/d/layout": grid(["watchlist", "outsider.levels"]) }, ...(!frames && { browser: true }) } as Scene);
+  // `ui` is served: unanswered, it is asked again without end (`state/stage.ts`), and `settle` would never see no read in flight.
+  install({ id: "installed-test", title: "", url: "", tree: { plugins, ui: { stage: "paper" }, "desk/d/layout": grid(["watchlist", "outsider.levels"]) }, ...(!frames && { browser: true }) } as Scene);
   await boot();
   connect();
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => root!.render(<QueryClientProvider client={queryClient}><Page /></QueryClientProvider>));
   await settle();
 }
-/** Until `done` holds, its reads and frames answered. */
+/** Inside act, a turn at a time, until `done` holds and a turn passes with no read in flight or landing: an answer
+ *  reaches the page on a timer after it lands, and the render it causes may read again. Throws after 500 turns. */
 async function settle(done: () => boolean = () => true) {
-  for (let i = 0; i < 50; i++) {
-    await act(() => new Promise<void>((wake) => setTimeout(wake, 20)));
-    if (done()) return;
+  let moved = true;
+  const off = queryClient.getQueryCache().subscribe(() => (moved = true));
+  try {
+    for (let turn = 0; turn < 500; turn++) {
+      if (!moved && done() && queryClient.isFetching() === 0) return;
+      moved = false;
+      await until(() => true);
+    }
+    throw new Error(`settle: not quiet after 500 turns, ${queryClient.isFetching()} reads in flight`);
+  } finally {
+    off();
   }
 }
 const pane = () => document.querySelector('[data-kind="outsider.levels"]')!;

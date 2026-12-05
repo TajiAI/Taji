@@ -51,14 +51,16 @@ async function mount(pcts: Record<string, string>) {
   const host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => {
+  await act(async () =>
     root!.render(
       <QueryClientProvider client={queryClient}>
         <Watchlist deskId="d" chart={null} />
       </QueryClientProvider>,
-    );
-    await tick();
-  });
+    ),
+  );
+  // Past SymbolSearch's 150 ms pause, whose timer sets state: it starts at the commit above (an async act renders once
+  // its callback returns), so it fires inside this act however slow the machine.
+  await act(async () => void (await new Promise((wake) => setTimeout(wake, 200))));
 }
 afterEach(async () => {
   await act(async () => root?.unmount());

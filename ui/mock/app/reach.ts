@@ -27,11 +27,12 @@
 // `phone` twice (the default backend, then `&gl=1`, the WebGL2 fallback), `mount` and `touch` rows only. It catches
 // engine-level faults; a pass on a real iPhone stays the gate for iOS behaviour.
 //
-//   bun run mock/app/reach.ts <out dir> [--scenes <glob>[,<glob>…]] [--pages 4] [--scale 1] [--engine webkit]     exit code = FAIL count
+//   bun run mock/app/reach.ts <out dir> [--scenes <glob>[,<glob>…]] [--pages <cores, at most 4>] [--scale 1] [--engine webkit]     exit code = FAIL count
 //
 // One line per row, PASS or FAIL with each violation by rule and its first targets, then one `cause` line per distinct
 // failure with the rows it fails; the exit code is the FAIL count.
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { chromium, devices, webkit, type Browser, type Page } from "playwright-core";
 import { calmAnimations, seedRandoms } from "./eidrows";
@@ -42,15 +43,16 @@ import { NOW, SCENES, type Scene } from "./scenes";
 const args = process.argv.slice(2);
 const flag = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const out = args[0];
-if (!out || out.startsWith("--")) throw new Error("usage: reach.ts <out dir> [--scenes <glob>[,<glob>…]] [--pages 4] [--scale 1] [--engine webkit]");
+if (!out || out.startsWith("--")) throw new Error("usage: reach.ts <out dir> [--scenes <glob>[,<glob>…]] [--pages <cores, at most 4>] [--scale 1] [--engine webkit]");
 const glob = flag("--scenes");
 const matches = (glob?.split(",") ?? ["*"]).map((one) => new RegExp(`^${one.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")}$`));
-const PAGES = Number(flag("--pages") ?? 4);
+// No more pages than cores: a 3-vCPU runner starved four pages' clicks past their wait.
+const PAGES = Number(flag("--pages") ?? Math.min(4, availableParallelism()));
 const SCALE = Number(flag("--scale") ?? 1);
 const WEBKIT = flag("--engine") === "webkit";
 const SETTLE_MS = 30_000;
 // A step of `play` whose target the page does not have (a stale selector) fails at once, not after Playwright's 30 s; the
-// shots and axe after it keep the long wait, as a busy run of four pages needs it.
+// shots and axe after it keep the long wait, as a busy run of several pages needs it.
 const STEP_MS = 5_000;
 const AXE = fileURLToPath(import.meta.resolve("axe-core/axe.min.js"));
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -298,11 +300,13 @@ const touchFails = (found: Record<Check, string[]>) =>
   (Object.keys(found) as Check[]).filter((check) => found[check].length).map((check) => `${TOUCH_LABEL[check]} x${found[check].length}: ${found[check].slice(0, 4).join(" | ")}`);
 const TOUCH_LABEL: Record<Check, string> = { overflow: "sideways overflow", cut: "figure cut", small: "target under 44x44", tight: "targets too close", plot: "plot under its share of the height", dead: "target a tap misses" };
 
-/** An error's first line, and the locator it was waiting for when Playwright names one. */
+/** An error's first line, the locator it was waiting for, and the call log's last step, the one that stalled. */
 const first = (e: unknown) => {
   const lines = String(e instanceof Error ? e.message : e).replace(/\x1b\[[0-9;]*m/g, "").split("\n");
   const waiting = lines.find((line) => line.includes("waiting for"))?.trim();
-  return waiting ? `${lines[0]} (${waiting})` : lines[0]!;
+  const last = lines.findLast((line) => line.trim().startsWith("- "))?.trim();
+  const steps = [waiting, last !== waiting ? last : undefined].filter(Boolean).join("; ");
+  return steps ? `${lines[0]} (${steps})` : lines[0]!;
 };
 const shot = (id: string, mode: Mode | null) => `${out}/${id}${mode ? `.${mode}` : ""}.png`;
 

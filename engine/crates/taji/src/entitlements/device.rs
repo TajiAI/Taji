@@ -110,10 +110,8 @@ pub(crate) fn set_test_helper(helper: Option<&std::path::Path>, ask: Duration) {
 /// arguments, for [`set_test_helper`].
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) fn stub_helper(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = dir.join("taji-unlock");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("the stub writes");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("the stub runs");
+    taji_plugin::script::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 

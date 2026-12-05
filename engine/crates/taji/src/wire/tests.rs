@@ -503,11 +503,35 @@ fn spawner() -> impl Fn(Pin<Box<dyn Future<Output = ()> + Send>>) + Send + Sync 
     }
 }
 
-/// The runtime the test wires serve `/ws/live` on, one for the binary.
+/// The runtime the test wires serve on, one per test thread and dropped as the
+/// thread ends, which libtest joins before it exits: every task, and the hub or
+/// store it holds, is gone before DuckDB's statics are torn down at exit. A
+/// thread a test spawns takes the test's handle with it, never calls this.
 pub(super) fn runtime() -> tokio::runtime::Handle {
-    static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
-        std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().expect("a runtime"));
-    RUNTIME.handle().clone()
+    thread_local! {
+        static RUNTIME: tokio::runtime::Runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    }
+    RUNTIME.with(|rt| rt.handle().clone())
+}
+
+/// A hub a test's task still holds when the test ends is dropped with the test,
+/// not by a worker racing the process's exit.
+#[test]
+fn a_hub_a_task_holds_drops_as_its_test_ends() {
+    let held = std::thread::spawn(|| {
+        let hub = runtime().block_on(async {
+            taji_trading::hub::fake::hub_over(taji_trading::hub::fake::FakeStream::new())
+        });
+        let held = Arc::downgrade(&hub);
+        runtime().spawn(async move {
+            let _hub = hub;
+            std::future::pending::<()>().await;
+        });
+        held
+    })
+    .join()
+    .expect("the test thread");
+    assert_eq!(held.strong_count(), 0);
 }
 
 /// No async verb is coming: a sync test that reaches this has grown one.
@@ -559,8 +583,6 @@ fn stream_authed(addr: SocketAddr, auth: Value) -> Events {
         socket,
         queued: Default::default(),
     };
-    // Sent before the first check, which builds the validators: under load
-    // that outlasts the auth's 5 s.
     events
         .send(tungstenite::Message::text(auth.to_string()))
         .expect("the auth goes out");
@@ -596,6 +618,18 @@ pub(super) fn event(events: &mut Events) -> (String, Value) {
             // The kernel's ping, which the next read answers.
             tungstenite::Message::Ping(_) => {}
             other => panic!("a binary frame, not {other:?}"),
+        }
+    }
+}
+
+/// [`event`], past any `changed flows`: `frame_flows` sends one after each
+/// `channels`, `remote`, `link` or `agent` frame off its own task, and a socket
+/// frames each path once at its newest, so where it lands is not fixed.
+pub(super) fn event_past_flows(events: &mut Events) -> (String, Value) {
+    loop {
+        let next = event(events);
+        if next != ("changed".to_string(), json!({ "path": "flows" })) {
+            return next;
         }
     }
 }
@@ -1968,14 +2002,14 @@ fn a_link_verdict_frames_its_record() {
         });
     }
     assert_eq!(
-        event(&mut events),
+        event_past_flows(&mut events),
         (
             "failed".to_string(),
             json!({"path": "link", "err": "unreachable", "record": "ibkr"})
         )
     );
     assert_eq!(
-        event(&mut events),
+        event_past_flows(&mut events),
         (
             "changed".to_string(),
             json!({"path": "link", "record": "ibkr"})
@@ -5554,7 +5588,7 @@ async fn the_account_reads_its_money() {
         .set_read_timeout(Some(Duration::from_millis(300)))
         .expect("a bounded read");
     // `event` passes `rate_limits` over, as the process-wide registries it
-    // reads belong to every test.
+    // reads belong to every test, and a `beat`, which a slow test meets.
     loop {
         match events.read() {
             Err(tungstenite::Error::Io(e))
@@ -5570,7 +5604,10 @@ async fn the_account_reads_its_money() {
                 let header: Value =
                     serde_json::from_slice(&bytes[4..4 + length]).expect("a JSON header");
                 live_conforms("kernel", &header);
-                assert_eq!(header["type"], "rate_limits", "silence, not {header}");
+                assert!(
+                    matches!(header["type"].as_str(), Some("rate_limits" | "beat")),
+                    "silence, not {header}"
+                );
             }
             other => panic!("silence, not {other:?}"),
         }
@@ -14915,7 +14952,7 @@ fn a_secret_never_leaves_the_link_verb() {
         r#"{"venue":"alpaca","key":"key-9f3a","secret":"sec-9f3a"}"#,
     );
     let linked = event(&mut events);
-    let refused = event(&mut events);
+    let refused = event_past_flows(&mut events);
     let (_, unlocked) = post(addr, "/verb/link/vault/unlock", r#"{"password":"PW-9f3a"}"#);
     let (_, rekeyed) = post(
         addr,
@@ -15761,7 +15798,7 @@ impl HistoryPlane for EveryProvider {
     ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
     {
         // A store that holds nothing: every span is the plane's to read.
-        let empty = Store::new(std::env::temp_dir().join("taji-empty-store"));
+        let empty = Store::temp();
         taji_trading::hub::answer(self, &empty, g, policy, now).await
     }
 
@@ -27411,15 +27448,13 @@ mod ui_window {
     /// that is a socket, and environment to `<dir>/seen`, and a line to its
     /// standard error.
     fn stub(dir: &std::path::Path) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("window");
         let seen = dir.join("seen");
         let body = format!(
             "#!/bin/sh\n{{ printf 'args:%s\\n' \"$*\"; printf 'stdin:%s\\n' \"$(cat)\"; if test -S /dev/stdin; then echo socket; else echo other; fi; env; }} > '{0}.part'\nmv '{0}.part' '{0}'\necho stub-stderr >&2\n",
             seen.display()
         );
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        taji_plugin::script::write_script(&path, &body);
         path
     }
 
@@ -27519,16 +27554,13 @@ mod ui_window {
         let (state, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         // It stays up: a gone process has no responsible one to ask for.
         let window = bin.path().join("window");
-        std::fs::write(
+        taji_plugin::script::write_script(
             &window,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"pid:$$\" > '{0}.part'\nmv '{0}.part' '{0}'\nsleep 30\n",
                 bin.path().join("seen").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&window, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        );
         crate::subcommands::set_test_window(Some(&window));
         env.unset("TAJI_UI_DIR");
         let (status, _) = open(state.path(), r#"{"args": []}"#);
@@ -28064,18 +28096,15 @@ mod remote {
     #[cfg(target_os = "macos")]
     #[test]
     fn serving_holds_the_mac_awake() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (fake, said) = (dir.path().join("caffeinate"), dir.path().join("said"));
-        std::fs::write(
+        taji_plugin::script::write_script(
             &fake,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$$ $*\" > '{}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 600\n",
                 said.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let arm = arm(false, None);
         let (local, wire, _state) = armed(&arm);
         (wire.remote.as_ref().expect("an arm")).keep_awake_with(&fake);
@@ -28516,7 +28545,6 @@ mod remote {
     fn read_remote_shows_the_open_page_while_linking() {
         let arm = arm(true, None);
         let (local, wire, _state) = armed(&arm);
-        // Outside `until`'s 5 s: the first read builds `conforms`' validators.
         assert_eq!(remote_node(local)["state"], "unset");
         let linking = {
             let wire = wire.clone();

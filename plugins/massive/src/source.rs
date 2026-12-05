@@ -745,6 +745,9 @@ pub struct Massive {
     /// Where the stream dials in a test (real-time, delayed); `None` is the
     /// vendor's ([`hosts`]).
     ws: Option<(String, String)>,
+    /// How long a test's socket may take per handshake frame; `None` is
+    /// [`crate::live::HANDSHAKE`].
+    handshake: Option<std::time::Duration>,
 }
 
 /// The one client bars, products and the REST probe share, and the one
@@ -778,6 +781,15 @@ impl Massive {
         }
     }
 
+    /// Its sockets given up after `wait` per handshake frame. Tests only.
+    #[must_use]
+    pub fn handshake(self, wait: std::time::Duration) -> Self {
+        Self {
+            handshake: Some(wait),
+            ..self
+        }
+    }
+
     /// Where its client dials.
     fn base(&self) -> &str {
         self.url.as_deref().unwrap_or(crate::BASE_URL)
@@ -793,7 +805,12 @@ impl Massive {
     }
 
     fn live(&self, login: Login) -> MassiveStream {
-        MassiveStream::new(login, self.sockets())
+        MassiveStream::with_waits(
+            login,
+            self.sockets(),
+            crate::live::READ_DEADLINE,
+            self.handshake.unwrap_or(crate::live::HANDSHAKE),
+        )
     }
 
     /// Seat `client` alone, no stream. Tests only.

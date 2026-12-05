@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { install, live, sent } from "./market.fake";
+import { reopen } from "./reopen.fake";
 const { markNote, marksNote, positionsOf, usePositions, watchPositions } = await import("./positions");
 const { subscribeBars } = await import("./bars");
 const tick = () => new Promise((wake) => setTimeout(wake, 0));
@@ -9,6 +10,7 @@ const tick = () => new Promise((wake) => setTimeout(wake, 0));
 const stops: (() => void)[] = [];
 beforeEach(install);
 afterEach(async () => {
+  jest.useRealTimers();
   for (const stop of stops.splice(0)) stop();
   await tick();
   sent.length = 0;
@@ -74,8 +76,9 @@ test("two readers share one stream, unsubscribed when the last stops", async () 
 test("a reopened socket streams again and its first frame replaces every row", async () => {
   await watched(aapl("312.00", "1.71"), totals("312.00"));
   sent.length = 0;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   const again = sent.find((one) => one.type === "stream")!;
   expect(again.accounts).toEqual([ACCT]);
   // Closed while the socket was down: the new stream's first frame no longer holds it.
@@ -86,12 +89,13 @@ test("a reopened socket streams again and its first frame replaces every row", a
 
 test("a closed socket marks every shown row's mark stale, keeping its figures; the reopened stream's first frame replaces them", async () => {
   const id = await watched(aapl("312.00", "1.71"), totals("312.00"));
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
   const shown = positionsOf(ACCT)!;
   expect(shown.rows.map((row) => [row.unrealized, row.liveness])).toEqual([["312.00", "stale"]]);
   expect(shown.totals).toEqual(totals("312.00").body);
   expect(marksNote(shown.rows)!.liveness).toBe("stale");
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   const again = sent.filter((one) => one.type === "stream").at(-1)!;
   expect(again.id).toBe(id);
   rows(id, aapl("313.00", "1.72"), totals("313.00"));
@@ -112,8 +116,9 @@ test("a refused stream drops the rows it had shown, and asks again on the next o
   live().frame({ type: "error", id, status: 404, error: `no account ${ACCT}` });
   expect(positionsOf(ACCT)).toBeUndefined();
   sent.length = 0;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   expect(sent.filter((one) => one.type === "stream" && one.product === "positions").map((one) => one.accounts)).toEqual([[ACCT]]);
 });
 
@@ -121,8 +126,9 @@ test("one reopen of the shared socket streams both the bars and the positions ag
   stops.push(subscribeBars("AAPL", "5m", undefined, undefined, undefined, () => {}));
   await watched(totals("0"));
   sent.length = 0;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   const streamed = sent.filter((one) => one.type === "stream").map((one) => `${one.product} ${one.symbols ?? one.accounts}`);
   expect(streamed.sort()).toEqual(["bars AAPL", `positions ${ACCT}`]);
 });

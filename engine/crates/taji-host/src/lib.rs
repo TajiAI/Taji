@@ -580,6 +580,7 @@ fn relay(
             log::warn!("plugin login {id}: {why}");
             refused.refused(id, &why);
         }),
+        ping: relay::PING,
     })
 }
 

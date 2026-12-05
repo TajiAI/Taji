@@ -137,23 +137,22 @@ fn settings() {
         assert!(Instant::now() < deadline, "no persist pass in 10 s");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let only_yahoo = json!({ "data.yahoo": false });
-    assert_eq!(read(), only_yahoo);
+    let defaults: Value = serde_json::from_str(&kernel::data_settings(&[])).unwrap();
+    assert_eq!(read(), defaults);
 
     let set = |body: Value| kernel.json("POST", "/verb/ui/settings/set", &body.to_string());
     let (code, said) = set(json!({ "key": "ui.theme", "value": { "dark": true } }));
     assert_eq!(code, 200, "{said}");
     assert_eq!(said["key"], "ui.theme", "{said}");
     assert!(said["seq"].is_u64(), "{said}");
-    assert_eq!(
-        read(),
-        json!({ "data.yahoo": false, "ui.theme": { "dark": true } })
-    );
+    let mut themed = defaults.clone();
+    themed["ui.theme"] = json!({ "dark": true });
+    assert_eq!(read(), themed);
     assert_eq!(set(json!({ "key": "ui.theme", "value": "light" })).0, 200);
     assert_eq!(read()["ui.theme"], "light");
 
     assert_eq!(set(json!({ "key": "ui.theme", "value": null })).0, 200);
-    assert_eq!(read(), only_yahoo);
+    assert_eq!(read(), defaults);
 
     for bad in [
         json!({ "key": "Bad Key", "value": 1 }),
@@ -164,7 +163,7 @@ fn settings() {
     }
     let (code, said) = set(json!({ "key": "ui.big", "value": "x".repeat(300 * 1024) }));
     assert_eq!((code, &said["error"]), (413, &json!("too_large")), "{said}");
-    assert_eq!(read(), only_yahoo);
+    assert_eq!(read(), defaults);
 }
 
 /// The display zone, the stage, the cursor and the agent's point, the user's

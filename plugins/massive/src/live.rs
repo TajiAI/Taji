@@ -53,10 +53,10 @@ const OPTION_CONTRACTS: u32 = 1_000;
 /// No frame (a pong counts) in this long and the socket is redialled: a client
 /// ping every third of it draws the server's pong, so a quiet cluster stays
 /// connected and a half-open one (sleep, a network change) is noticed.
-const READ_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const READ_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long the socket may take to answer one handshake frame.
-const HANDSHAKE: Duration = Duration::from_secs(10);
+pub(crate) const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// How long the next minute's forming bar waits for the last minute's `AM`.
 /// The hub's relay closes a minute on the next one's first forming frame, so
@@ -267,6 +267,8 @@ struct Inner {
     status: HashMap<Cluster, broadcast::Sender<StreamStatus>>,
     /// [`READ_DEADLINE`], but in tests.
     deadline: Duration,
+    /// [`HANDSHAKE`], but in tests.
+    handshake: Duration,
 }
 
 impl Inner {
@@ -295,10 +297,15 @@ impl MassiveStream {
     /// it. Nothing connects until the first subscription or probe.
     #[must_use]
     pub fn new(login: Login, hosts: (String, String)) -> Self {
-        Self::with_deadline(login, hosts, READ_DEADLINE)
+        Self::with_waits(login, hosts, READ_DEADLINE, HANDSHAKE)
     }
 
-    fn with_deadline(login: Login, hosts: (String, String), deadline: Duration) -> Self {
+    pub(crate) fn with_waits(
+        login: Login,
+        hosts: (String, String),
+        deadline: Duration,
+        handshake: Duration,
+    ) -> Self {
         let status = Cluster::ALL
             .into_iter()
             .map(|c| (c, broadcast::channel(DEPTH).0))
@@ -309,6 +316,7 @@ impl MassiveStream {
             state: Mutex::default(),
             status,
             deadline,
+            handshake,
         }))
     }
 
@@ -376,7 +384,7 @@ impl MassiveStream {
                     _ => {}
                 }
             }
-            if waited >= HANDSHAKE.as_millis() {
+            if waited >= self.0.handshake.as_millis() {
                 return None;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -564,11 +572,11 @@ type Source = futures_util::stream::SplitStream<Ws>;
 async fn handshake(inner: &Inner, host: &str, cluster: Cluster) -> Result<(Sink, Source), Session> {
     let url = format!("{host}/{}", cluster.path());
     let lost = |e: &dyn std::fmt::Display| Session::Lost(format!("{url}: {e}"));
-    let mut socket = tokio::time::timeout(HANDSHAKE, inner.login.dial(url.as_str(), None))
+    let mut socket = tokio::time::timeout(inner.handshake, inner.login.dial(url.as_str(), None))
         .await
         .map_err(|e| lost(&e))?
         .map_err(|e| lost(&e))?;
-    let (status, words) = status_frame(socket.ws()).await?;
+    let (status, words) = status_frame(socket.ws(), inner.handshake).await?;
     if status != "connected" {
         return Err(lost(&format!("{status}: {words}")));
     }
@@ -578,7 +586,7 @@ async fn handshake(inner: &Inner, host: &str, cluster: Cluster) -> Result<(Sink,
         .await
         .map_err(|e| lost(&e))?;
     let (tx, mut rx) = socket.into_ws().split();
-    match status_frame(&mut rx).await? {
+    match status_frame(&mut rx, inner.handshake).await? {
         (status, _) if status == "auth_success" => Ok((tx, rx)),
         (status, words) if status == "auth_failed" => Err(Session::Auth(words)),
         (status, words) if status == "max_connections" => {
@@ -591,9 +599,10 @@ async fn handshake(inner: &Inner, host: &str, cluster: Cluster) -> Result<(Sink,
 /// The next status element's `status` and `message`.
 async fn status_frame(
     rx: &mut (impl Stream<Item = Result<Message, tungstenite::Error>> + Unpin),
+    wait: Duration,
 ) -> Result<(String, String), Session> {
     loop {
-        let frame = tokio::time::timeout(HANDSHAKE, rx.next())
+        let frame = tokio::time::timeout(wait, rx.next())
             .await
             .map_err(|_| Session::Lost("no handshake frame".into()))?
             .ok_or_else(|| Session::Lost("closed in the handshake".into()))?

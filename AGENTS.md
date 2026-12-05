@@ -24,12 +24,12 @@ Which checks a change needs: `docs/contribute/testing.md`.
 | Build | `pnpm --filter @taji/ui build`, then `cargo build --locked -p taji-open`: the page is embedded at compile time |
 | Run | `FRESH=1 make dev`: empty state, store and home under `target/fresh`, port 7790 |
 | Run headless | Export `TAJI_STATE_DIR`, `TAJI_STORE_DIR`, `TAJI_HOME` as new `mktemp -d` dirs and `TAJI_WIRE=0`, then `TAJI_HEADLESS=1 target/debug/taji`. Port: `<state dir>/wire-port`; send `x-taji-token` from `wire-token` there (`docs/reference/wire.md`); stop: `target/debug/taji quit` |
-| Rust tests | `cargo test -p <crate>` while you work; before a push, `cargo test --workspace`, also in `substrate/`. Never `-- --ignored` across a workspace: the vendor legs rest a paper order wherever a key is found |
+| Rust tests | `make test-changed` for what your change can break (nextest, workspace features), or `cargo test -p <crate>` while you work; before a push, `cargo test --workspace`, also in `substrate/`. Never `-- --ignored` across a workspace: the vendor legs rest a paper order wherever a key is found |
 | Rust lint | `cargo fmt --all`, `cargo clippy --locked --workspace --all-targets -- -D warnings`; also in `substrate/`, `substrate/taji-indicators-wasm`, `plugins/outsider` and `plugins/keyed` (own workspaces) |
 | TypeScript | `make test`, `make type-check`, `make lint` |
 | Docs site | `make docs` builds and checks it; `make docs-dev` serves it |
 | Docs examples | `make docs-capture EXAMPLE=<dir>` (every example when unset) writes an example's outputs and its page's fences. It builds nothing: it needs the kernel built, `ui/dist`, `.python`, `jq`, `bun` and the network, no key |
-| The wire fixture | `cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored` when `the_wire_fixture_is_the_kernels` says stale, then `pnpm --filter @taji/wire gen`. They write `schema/wire.json`, `packages/wire/wire.ts`, `engine/crates/taji/tests/fixtures/wire/` and `docs/reference/coverage/`: never hand-edit them |
+| The wire fixture | `cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored` when `the_wire_fixture_is_the_kernels` says stale. It writes `schema/wire.json`, `packages/wire/wire.ts`, `engine/crates/taji/tests/fixtures/wire/` and `docs/reference/coverage/`: never hand-edit them |
 | Plugin gates | `plugin_gate.sh`, `process_gate.sh`, `outsider_gate.sh`, `plugin_install_gate.sh`; exit code = FAIL count. `process_gate.sh` needs `cargo build -p taji-open -p echo -p probe` first and `plugin_install_gate.sh` `-p taji-open -p echo` (`plugin_gate.sh` builds them) |
 | Window gates | `ui_gate.sh`, `frame_gate.sh`; `ui_walk.sh` screenshots pages |
 | Python | `python_gate.sh` |
@@ -49,4 +49,4 @@ Which checks a change needs: `docs/contribute/testing.md`.
 - **An API change is declared, never a side effect** (`CONTRIBUTING.md`). Then tell your person what `git diff schema/` shows and whether `docs/reference/compatibility.md` calls it breaking.
 - **Evidence before claims:** read a command's output before saying it passes.
 - **Apache-2.0 throughout**; third-party files: `LICENSING.md`.
-- **Pull requests are not accepted** (`CONTRIBUTING.md`): asked to open one, say so and offer an issue. File nothing your person did not ask for, and nothing carrying a key, token, account handle, balance or position.
+- **A pull request follows `CONTRIBUTING.md`.** File nothing your person did not ask for, and nothing carrying a key, token, account handle, balance or position.

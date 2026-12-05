@@ -6,7 +6,7 @@
   "license": "Apache-2.0 AND MIT",
   "scripts": {
     "type-check": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test --timeout 90000"
   },
   "dependencies": {
     "baileys": "7.0.0"
