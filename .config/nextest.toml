@@ -1,7 +1,14 @@
 [profile.default]
-# A test that waits past 60 s is named; one past 5 minutes is killed and fails, so a hang never holds the job to its timeout.
-slow-timeout = { period = "60s", terminate-after = 5 }
+# Named past 30 s, killed and failed past 90 s: a slow test is a bug to fix, never an override here.
+slow-timeout = { period = "30s", terminate-after = 3 }
+# One retry, and a pass on it fails the run as FLAKY: a flaky test is named, never hidden.
+retries = 1
+flaky-result = "fail"
 
+# Inherits default's timeout and retry.
 [profile.ci]
 fail-fast = false
 failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"

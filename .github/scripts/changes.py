@@ -3,8 +3,13 @@
 Reads changed paths on stdin, one per line; prints `key=value` lines for $GITHUB_OUTPUT:
   rust       the root workspace's tests run
   filter     a nextest filterset of what the change can break; empty runs every test
+  scope      cargo's package arguments: `--workspace`, or with a filter `-p` for each package it names and every
+             member depending on them, so a narrowed pull request builds those alone
+  shards     test-linux's matrix: four shards, or one for a narrowed pull request
   substrate  substrate/'s own workspace runs
   ts         the TypeScript tests, type-check and lint run
+  ts_full    every TypeScript test runs; false narrows them to those importing a changed `.ts`/`.tsx` (`bun test --changed`)
+  gates      the kernel-booting gates run: every test runs, or a gate script or a plugin's Python changed
   docs       the docs site builds and tests
 A path no rule names runs everything: an unknown path costs time, never a miss. A push to main runs it all.
 """
@@ -51,23 +56,66 @@ def members(root=ROOT):
     return out
 
 
-def suites(paths, packages):
-    rust = ts = substrate = full = docs = False
-    tests = set()
+def dependents(root=ROOT):
+    """Each root workspace member's package name mapped to the members depending on it directly, by any table or target."""
+    with open(os.path.join(root, "Cargo.toml"), "rb") as f:
+        shared = tomllib.load(f)["workspace"].get("dependencies", {})
+    names = members(root)
+    out = {name: set() for name in names.values()}
+    for directory, name in names.items():
+        with open(os.path.join(root, directory, "Cargo.toml"), "rb") as f:
+            manifest = tomllib.load(f)
+        tables = [manifest] + list(manifest.get("target", {}).values())
+        for table in tables:
+            for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for key, dep in table.get(kind, {}).items():
+                    if not isinstance(dep, dict):
+                        continue
+                    if dep.get("workspace"):
+                        dep, base = shared.get(key, {}), root
+                    else:
+                        base = os.path.join(root, directory)
+                    if isinstance(dep, dict) and "path" in dep:
+                        target = os.path.relpath(os.path.normpath(os.path.join(base, dep["path"])), root) + "/"
+                        if target in names:
+                            out[names[target]].add(name)
+    return out
+
+
+def closure(names, graph):
+    seen, todo = set(), list(names)
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(graph.get(name, ()))
+    return seen
+
+
+def suites(paths, packages, graph):
+    rust = ts = substrate = full = docs = ts_full = gates = False
+    tests, owners, alone = set(), set(), set()
     for path in paths:
         if matches(path, EVERYTHING):
-            return {"rust": True, "filter": "", "substrate": True, "ts": True, "docs": True}
+            return {"rust": True, "filter": "", "scope": "--workspace", "shards": "[1, 2, 3, 4]", "substrate": True, "ts": True, "ts_full": True, "docs": True, "gates": True}
+        # The gates' scripts, and the Python they boot.
+        if path.startswith("engine/crates/taji/scripts/") or (path.startswith("plugins/") and path.endswith(".py")):
+            gates = True
         # A plugin's code is not the docs site's; its manifest, golden pictures and pages are.
         if matches(path, DOCS_SITE) or not (matches(path, NOT_DOCS_SITE) or (path.startswith("plugins/") and path.endswith(".rs"))):
             docs = True
         if matches(path, NEITHER):
             continue
-        ts = ts or not matches(path, RUST_ONLY)
+        if not matches(path, RUST_ONLY):
+            ts = True
+            # bun's --changed follows imports alone: a manifest, lockfile, stylesheet or fixture runs every file.
+            ts_full = ts_full or not path.endswith((".ts", ".tsx"))
         if matches(path, TS_ONLY):
             continue
         rust = True
         if matches(path, DOCS):
             tests.add("binary_id(taji::docs)")
+            alone.add("taji")
         if path.startswith("substrate/"):
             # Its crates are the root workspace's path dependencies too.
             substrate = full = True
@@ -75,12 +123,24 @@ def suites(paths, packages):
         owner = max((d for d in packages if path.startswith(d)), key=len, default=None)
         if owner is not None:
             tests.add(f"rdeps({packages[owner]})")
+            owners.add(packages[owner])
         elif not matches(path, DOCS):
             full = True
-    return {"rust": rust, "filter": "" if full else " | ".join(sorted(tests)), "substrate": substrate, "ts": ts, "docs": docs}
+    narrowed = not full and bool(tests)
+    return {
+        "rust": rust,
+        "filter": " | ".join(sorted(tests)) if narrowed else "",
+        "scope": " ".join(f"-p {name}" for name in sorted(alone | closure(owners, graph))) if narrowed else "--workspace",
+        "shards": "[1]" if narrowed else "[1, 2, 3, 4]",
+        "substrate": substrate,
+        "ts": ts,
+        "ts_full": ts_full,
+        "docs": docs,
+        "gates": gates or (rust and not narrowed),
+    }
 
 
 if __name__ == "__main__":
-    result = suites([line.strip() for line in sys.stdin if line.strip()], members())
+    result = suites([line.strip() for line in sys.stdin if line.strip()], members(), dependents())
     for key, value in result.items():
         print(f"{key}={str(value).lower() if isinstance(value, bool) else value}")

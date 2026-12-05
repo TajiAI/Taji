@@ -18,7 +18,8 @@
 #     from PyPI) against `fake_vendor.py`, a key the gate makes and never prints: its row enabled, `link/data/link`
 #     200, its January read answers the vendor's rows, `index:$WS` gets three frames within 15 s, the key is in no
 #     file under its plugin dir, and its log holds no `refused`. The vendor is stopped on exit.
-# A given `KERNEL` skips (a) and (d)'s tree, which hold the workspace.
+# A given `KERNEL` skips (a) and (d)'s tree, which hold the workspace; `GATE_CARGO_TESTS=0` (CI, whose test-linux runs
+# them) skips (a)'s cargo tests.
 # Builds nothing but (a)'s tests. Exit code = FAIL count.
 # Under Git Bash `C:/…`, the one spelling bash, the kernel and a native Python all read.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
@@ -81,12 +82,14 @@ case "${TAJI_UNSANDBOXED:-}:$(uname -s)" in
 esac
 
 if [ -z "$PACKAGE" ]; then
-  say "(a) taji-host's Python tests"
-  (cd "$ROOT" && cargo test -p taji-host --test python -- --ignored > "$GATE/host.log" 2>&1)
-  ok=$?
-  check $ok "cargo test -p taji-host --test python -- --ignored: $(grep '^test result' "$GATE/host.log")"
-  [ $ok = 0 ] || sed -n '/^failures:$/,/^test result/p' "$GATE/host.log"
-  for leg in "$ROOT"/plugins/*/scripts/python_gate.sh; do . "$leg"; done
+  if [ "${GATE_CARGO_TESTS:-1}" != 0 ]; then
+    say "(a) taji-host's Python tests"
+    (cd "$ROOT" && cargo test -p taji-host --test python -- --ignored > "$GATE/host.log" 2>&1)
+    ok=$?
+    check $ok "cargo test -p taji-host --test python -- --ignored: $(grep '^test result' "$GATE/host.log")"
+    [ $ok = 0 ] || sed -n '/^failures:$/,/^test result/p' "$GATE/host.log"
+    for leg in "$ROOT"/plugins/*/scripts/python_gate.sh; do . "$leg"; done
+  fi
   for t in read_gate_test ws_gate_test frame_scrub_test agent_walk_test remote_walk_test contend_test; do
     [ "$t" = contend_test ] && [ "$(uname -s)" != Linux ] && continue
     "$JSON" "$ROOT/engine/crates/taji/scripts/$t.py" > "$GATE/$t.log" 2>&1
