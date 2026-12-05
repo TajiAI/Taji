@@ -49,6 +49,8 @@ OUT ?= $(shell cargo metadata --no-deps --format-version 1 | sed -n 's/\\\\/\//g
 # The kernel looks for its sidecars as `taji-<name>.exe` on Windows (`std::env::consts::EXE_SUFFIX`); Go's -o adds no suffix, so both paths spell it.
 ifeq ($(OS),Windows_NT)
 EXE_SUFFIX := .exe
+# The phone's engine is iOS Safari; Playwright's Windows WebKit has no Web Audio, so macOS and Linux check the phone scenes.
+PHONE_REACH :=
 # duckdb-sys compiles against V8's libc++ (libcxx.sh says why).
 LIBCXX := source engine/crates/taji/scripts/libcxx.sh &&
 endif
@@ -81,7 +83,9 @@ whatsapp:
 test:
 	pnpm test $(TEST_ARGS)
 	pnpm --filter @taji/ui run test:clip
-	pnpm --filter @taji/ui exec bun run mock/app/reach.ts $(CURDIR)/target/reach-webkit --engine webkit
+	$(PHONE_REACH)
+
+PHONE_REACH ?= pnpm --filter @taji/ui exec bun run mock/app/reach.ts $(CURDIR)/target/reach-webkit --engine webkit
 
 BASE ?= origin/main
 

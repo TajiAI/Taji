@@ -14940,7 +14940,11 @@ fn a_secret_never_leaves_the_link_verb() {
         r#"{"venue":"alpaca","key":"key-9f3a","secret":"sec-9f3a"}"#,
     );
     let linked = event(&mut events);
-    let refused = event(&mut events);
+    // `frame_flows` relays `changed flows` off the `link` frame on its own task,
+    // so the relay may come before or after the venue's refusal.
+    let refused = std::iter::repeat_with(|| event(&mut events))
+        .find(|(_, body)| body["path"] != "flows")
+        .expect("a frame");
     let (_, unlocked) = post(addr, "/verb/link/vault/unlock", r#"{"password":"PW-9f3a"}"#);
     let (_, rekeyed) = post(
         addr,
