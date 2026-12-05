@@ -19,15 +19,27 @@ pub struct Kernel {
     pub root: tempfile::TempDir,
 }
 
+/// The sources the hub seats on no key (`Seat::keyless`), each reading the network.
+const KEYLESS: [&str; 4] = ["yahoo", "edgar", "cboe-daily", "ssga"];
+
+/// A settings file switching every [`KEYLESS`] source's data off but `on`'s.
+pub fn data_settings(on: &[&str]) -> String {
+    let switches: serde_json::Map<String, serde_json::Value> = KEYLESS
+        .iter()
+        .map(|id| (format!("data.{id}"), on.contains(id).into()))
+        .collect();
+    serde_json::Value::Object(switches).to_string()
+}
+
 /// `exe` headless on `root`'s `state`, `store` and `home`, `TAJI_WIRE=0`, stderr kept in `root/kernel.log`.
-/// A fresh state dir gets `data.yahoo` off, so no answer depends on Yahoo; a
-/// relaunch keeps the settings it finds.
+/// A fresh state dir gets [`data_settings`] with none on, so no test reads the
+/// network; a relaunch keeps the settings it finds.
 pub fn command(exe: &Path, root: &Path) -> Command {
     let state = root.join("state");
     let settings = state.join("settings.json");
     if !settings.exists() {
         std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(settings, r#"{"data.yahoo":false}"#).unwrap();
+        std::fs::write(settings, data_settings(&[])).unwrap();
     }
     let mut command = Command::new(exe);
     command
