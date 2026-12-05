@@ -3,7 +3,8 @@ name: platforms
 # macOS and Windows tests, which ci.yml (Linux) leaves out. release.yml runs them on a v* tag and a dispatch unless
 # a run here already passed on the same commit.
 # Per OS (after Codex's rust-ci-full-nextest-platform.yml): one job builds a nextest archive and three shards run it;
-# clippy, the gates and the TypeScript suite run beside them. Each OS has one build cache, saved by main's runs alone.
+# clippy, the gates and the TypeScript suite run beside them. Each OS has one rust-cache entry, saved by main's runs alone,
+# and its own prefix in sccache's bucket.
 on:
   # Nightly, so a platform break shows before a release finds it.
   schedule:
@@ -18,6 +19,11 @@ env:
   CARGO_INCREMENTAL: "0"
   # Full debuginfo overflowed a hosted runner's disk (ld SIGBUS, ENOSPC).
   CARGO_PROFILE_DEV_DEBUG: "0"
+  # sccache as in ci.yml: the bucket under a prefix per OS and rustc where the key is set, else the Actions cache
+  # (release.yml's call passes no secret). Rust and, through cc's RUSTC_WRAPPER detection, duckdb's and aws-lc's C and
+  # C++, clang-cl's on Windows included.
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_IDLE_TIMEOUT: "0"
 
 jobs:
   build-macos:
@@ -27,6 +33,7 @@ jobs:
     env: &macos-env
       # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
       RUSTY_V8_ARCHIVE_SHA256: a4a5484444ad4b5f10dc7bed141236dd9dbeabf2006d14520f19b935d4db4227
+      RUSTC_WRAPPER: sccache
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +54,20 @@ jobs:
       # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
       - &toolchain
         run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - &sccache-action
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: "v0.21.0"
+      # Before any cargo call starts a server of its own; the server alone holds the key.
+      - &sccache-server
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_S3_KEY_ID != '' && vars.SCCACHE_BUCKET || '' }}
+          SCCACHE_ENDPOINT: ${{ vars.SCCACHE_ENDPOINT }}
+          SCCACHE_REGION: ${{ vars.SCCACHE_REGION }}
+          SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET }}
+        run: SCCACHE_S3_KEY_PREFIX="$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
       - &setup
         run: make setup
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -65,6 +86,9 @@ jobs:
           path: ${{ runner.temp }}/nextest-macos.tar.zst
           archive: false
           retention-days: 1
+      - &sccache-stats
+        if: always()
+        run: sccache --show-stats
 
   test-macos:
     needs: build-macos
@@ -98,6 +122,8 @@ jobs:
       - *checkout
       - *macos-mise
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       - &macos-cache-read
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -113,6 +139,7 @@ jobs:
       - &test-substrate
         run: cargo nextest run --locked --config-file ../.config/nextest.toml --profile ci --workspace && cargo test --locked --doc --workspace
         working-directory: substrate
+      - *sccache-stats
 
   # What needs the built kernel, the window server and Chrome.
   gates-macos:
@@ -124,6 +151,8 @@ jobs:
       - *macos-mise
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       - *setup
       - *macos-cache-read
       - run: pnpm --filter @taji/ui build
@@ -138,6 +167,7 @@ jobs:
       - run: bash engine/crates/taji/scripts/plugin_install_gate.sh
       - run: bash engine/crates/taji/scripts/frame_gate.sh
       - run: bash engine/crates/taji/scripts/ui_gate.sh
+      - *sccache-stats
 
   ts-macos:
     runs-on: macos-26
@@ -160,6 +190,7 @@ jobs:
       CARGO_TARGET_DIR: 'D:\target'
       # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
       RUSTY_V8_ARCHIVE_SHA256: 0b17ca072bae37dd4ff00e6014d2b413becb031c9342ee11cb8226a5881f62b2
+      RUSTC_WRAPPER: sccache
     defaults: &windows-defaults
       run:
         shell: bash
@@ -175,6 +206,8 @@ jobs:
           install_args: node pnpm bun go
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       # GNU make is absent from the image.
       - &make
         run: choco install make -y
@@ -215,6 +248,7 @@ jobs:
           archive: false
           retention-days: 1
       - run: git diff --exit-code
+      - *sccache-stats
 
   test-windows:
     needs: build-windows
@@ -256,6 +290,8 @@ jobs:
       - *checkout
       - *windows-mise
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       - *llvm
       - *libcxx
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -268,6 +304,7 @@ jobs:
       - *clippy
       - *clippy-substrate
       - *test-substrate
+      - *sccache-stats
 
   ts-windows:
     runs-on: windows-2025

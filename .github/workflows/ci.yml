@@ -26,12 +26,11 @@ env:
   CARGO_INCREMENTAL: "0"
   # Full debuginfo overflowed a hosted runner's disk (ld SIGBUS, ENOSPC).
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # sccache on the Actions cache, beside rust-cache's target dir: it caches each rustc call that links nothing, so a
-  # pull request's narrowed feature set still hits main's dependencies. Only main writes; a pull request (a fork's too)
-  # reads. Clippy's calls pass through it uncached.
+  # sccache, beside rust-cache's target dir: it caches each rustc call that links nothing, so a pull request's narrowed
+  # feature set still hits main's dependencies, and, through cc's RUSTC_WRAPPER detection, the C and C++ that duckdb
+  # and aws-lc compile. Clippy's calls pass through it uncached. The Actions cache serves a job without the bucket's key.
   SCCACHE_GHA_ENABLED: "true"
-  SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
-  # Never exits between steps: a server restarted under the offline group could not reach the cache.
+  # Never exits between steps: a server restarted under the offline group, or without the key, could not reach the cache.
   SCCACHE_IDLE_TIMEOUT: "0"
 
 jobs:
@@ -97,9 +96,22 @@ jobs:
           version: "0.13.10"
       # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
       - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - &sccache-action
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.21.0"
+      # Before any cargo call starts a server of its own. The server alone holds the key: with it (main, a dispatch, this
+      # repo's pull request) the shared bucket, read and written, under a prefix per OS and rustc; without it (a fork's
+      # pull request) the Actions cache, in that pull request's own scope (S3 wins when both are set).
+      - &sccache-server
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_S3_KEY_ID != '' && vars.SCCACHE_BUCKET || '' }}
+          SCCACHE_ENDPOINT: ${{ vars.SCCACHE_ENDPOINT }}
+          SCCACHE_REGION: ${{ vars.SCCACHE_REGION }}
+          SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET }}
+        run: SCCACHE_S3_KEY_PREFIX="$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # One entry for every shard and the extras, saved by main's first shard alone: a pull request reads
@@ -141,6 +153,9 @@ jobs:
           PYTHON_TESTS: binary_id(taji-host::python) | (package(taji-edgar) & kind(lib)) | (package(taji-yahoo) & kind(lib))
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --partition "$PARTITION" --no-tests=warn --run-ignored only -E "($PYTHON_TESTS)${FILTER:+ & ($FILTER)}"
       - run: git diff --exit-code
+      - &sccache-stats
+        if: always()
+        run: sccache --show-stats
 
   # What nextest does not run, beside the shards: doc tests, substrate's own workspaces, and the gates.
   test-extras:
@@ -165,11 +180,8 @@ jobs:
           version: "0.13.10"
       # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
       - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.21.0"
-      # Up before any build, so the doc tests, which compile offline, reach a server that reaches the cache.
-      - run: sccache --start-server
+      - *sccache-action
+      - *sccache-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # test-linux's entry, which its first shard saves.
@@ -212,6 +224,7 @@ jobs:
       - if: needs.changes.outputs.gates == 'true'
         run: offline bash engine/crates/taji/scripts/register_gate.sh
       - run: git diff --exit-code
+      - *sccache-stats
 
   test-ts:
     needs: changes
@@ -297,9 +310,8 @@ jobs:
           persist-credentials: false
       # The toolchain and the rustfmt and clippy components rust-toolchain.toml pins.
       - run: rustup toolchain install
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.21.0"
+      - *sccache-action
+      - *sccache-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Saved by main alone, so a pull request reads main's cache and cannot write one main would read.
@@ -324,6 +336,7 @@ jobs:
         working-directory: plugins/keyed
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: substrate/taji-indicators-wasm
+      - *sccache-stats
 
   licences:
     runs-on: ubuntu-24.04
