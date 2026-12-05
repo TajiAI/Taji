@@ -4113,6 +4113,7 @@ mod tests {
         let answer: Arc<dyn Fn(Request) -> Reply + Send + Sync> = Arc::new(answer);
         let ended = Arc::new(AtomicBool::new(false));
         let ending = ended.clone();
+        let rt = runtime();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let request = read_request(&mut std::io::BufReader::new(&stream), &Door::Local, |_| {
@@ -4120,25 +4121,19 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            upgrade(
-                stream,
-                &request.ws_key.unwrap(),
-                &runtime(),
-                None,
-                move |socket| {
-                    Box::pin(async move {
-                        market(
-                            socket,
-                            (Arc::new(tokens()), Door::Local, None),
-                            pipeline,
-                            views,
-                            answer,
-                        )
-                        .await;
-                        ending.store(true, Ordering::SeqCst);
-                    })
-                },
-            );
+            upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                Box::pin(async move {
+                    market(
+                        socket,
+                        (Arc::new(tokens()), Door::Local, None),
+                        pipeline,
+                        views,
+                        answer,
+                    )
+                    .await;
+                    ending.store(true, Ordering::SeqCst);
+                })
+            });
         });
         (addr, ended)
     }
@@ -4219,6 +4214,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let stamped = Live::new(changes.clone(), Carried::default());
+        let rt = runtime();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -4229,25 +4225,19 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let (token, agent, stamped) = (Arc::new(tokens()), agent.clone(), stamped.clone());
-                upgrade(
-                    stream,
-                    &request.ws_key.unwrap(),
-                    &runtime(),
-                    None,
-                    move |socket| {
-                        if request.path == "/ws/live" {
-                            Box::pin(live(
-                                socket,
-                                token,
-                                Door::Local,
-                                stamped,
-                                Arc::new(|_, _| {}),
-                            ))
-                        } else {
-                            Box::pin(super::agent(socket, token, Door::Local, agent))
-                        }
-                    },
-                );
+                upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                    if request.path == "/ws/live" {
+                        Box::pin(live(
+                            socket,
+                            token,
+                            Door::Local,
+                            stamped,
+                            Arc::new(|_, _| {}),
+                        ))
+                    } else {
+                        Box::pin(super::agent(socket, token, Door::Local, agent))
+                    }
+                });
             }
         });
         addr
@@ -4291,6 +4281,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (heard, hear) = std::sync::mpsc::channel::<String>();
+        let rt = runtime();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -4306,13 +4297,9 @@ mod tests {
                 });
                 let token = Arc::new(tokens());
                 let stamped = Live::new(Stamper::booted(), Carried::default());
-                upgrade(
-                    stream,
-                    &request.ws_key.unwrap(),
-                    &runtime(),
-                    None,
-                    move |socket| Box::pin(live(socket, token, Door::Local, stamped, gone)),
-                );
+                upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                    Box::pin(live(socket, token, Door::Local, stamped, gone))
+                });
             }
         });
         let mut socket = dial_at(addr, "/ws/live", None).unwrap();
@@ -4499,6 +4486,7 @@ mod tests {
     fn live_wire(live: Live) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let rt = runtime();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -4509,21 +4497,15 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let (token, live) = (Arc::new(tokens()), live.clone());
-                upgrade(
-                    stream,
-                    &request.ws_key.unwrap(),
-                    &runtime(),
-                    None,
-                    move |socket| {
-                        Box::pin(super::live(
-                            socket,
-                            token,
-                            Door::Local,
-                            live,
-                            Arc::new(|_, _| {}),
-                        ))
-                    },
-                );
+                upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                    Box::pin(super::live(
+                        socket,
+                        token,
+                        Door::Local,
+                        live,
+                        Arc::new(|_, _| {}),
+                    ))
+                });
             }
         });
         addr
@@ -9075,6 +9057,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (pause, paused) = tokio::sync::oneshot::channel::<()>();
         let (ended, end) = std::sync::mpsc::channel();
+        let handle = runtime();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let request = read_request(&mut std::io::BufReader::new(&stream), &Door::Local, |_| {
@@ -9091,7 +9074,7 @@ mod tests {
                 Vec::new,
                 crate::views::tests::unlinked(),
                 Stamper::booted(),
-                runtime(),
+                handle,
             );
             let (done, served) = tokio::sync::oneshot::channel();
             upgrade(
@@ -9422,6 +9405,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (said, heard) = std::sync::mpsc::channel();
+        let rt = runtime();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let request = read_request(&mut std::io::BufReader::new(&stream), &Door::Local, |_| {
@@ -9429,16 +9413,10 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            upgrade(
-                stream,
-                &request.ws_key.unwrap(),
-                &runtime(),
-                None,
-                move |socket| {
-                    let _ = said.send(socket.get_ref().tcp.nodelay().unwrap());
-                    Box::pin(async {})
-                },
-            );
+            upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
+                let _ = said.send(socket.get_ref().tcp.nodelay().unwrap());
+                Box::pin(async {})
+            });
         });
         let _socket = dial_at(addr, "/ws/market", None).unwrap();
         assert!(heard.recv_timeout(Duration::from_secs(5)).unwrap());

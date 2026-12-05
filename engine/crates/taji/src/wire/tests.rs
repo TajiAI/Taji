@@ -503,11 +503,35 @@ fn spawner() -> impl Fn(Pin<Box<dyn Future<Output = ()> + Send>>) + Send + Sync 
     }
 }
 
-/// The runtime the test wires serve `/ws/live` on, one for the binary.
+/// The runtime the test wires serve on, one per test thread and dropped as the
+/// thread ends, which libtest joins before it exits: every task, and the hub or
+/// store it holds, is gone before DuckDB's statics are torn down at exit. A
+/// thread a test spawns takes the test's handle with it, never calls this.
 pub(super) fn runtime() -> tokio::runtime::Handle {
-    static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
-        std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().expect("a runtime"));
-    RUNTIME.handle().clone()
+    thread_local! {
+        static RUNTIME: tokio::runtime::Runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    }
+    RUNTIME.with(|rt| rt.handle().clone())
+}
+
+/// A hub a test's task still holds when the test ends is dropped with the test,
+/// not by a worker racing the process's exit.
+#[test]
+fn a_hub_a_task_holds_drops_as_its_test_ends() {
+    let held = std::thread::spawn(|| {
+        let hub = runtime().block_on(async {
+            taji_trading::hub::fake::hub_over(taji_trading::hub::fake::FakeStream::new())
+        });
+        let held = Arc::downgrade(&hub);
+        runtime().spawn(async move {
+            let _hub = hub;
+            std::future::pending::<()>().await;
+        });
+        held
+    })
+    .join()
+    .expect("the test thread");
+    assert_eq!(held.strong_count(), 0);
 }
 
 /// No async verb is coming: a sync test that reaches this has grown one.
