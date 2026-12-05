@@ -198,6 +198,32 @@ fn the_harness_switches_off_every_keyless_source() {
     assert_eq!(keyless, off);
 }
 
+/// nextest kills a test at `period` x `terminate-after`; a backstop past that
+/// kill never prints its kernel's log.
+#[test]
+fn the_backstop_fires_before_nextest_kills_the_test() {
+    let config = include_str!("../../../../.config/nextest.toml");
+    let line = config
+        .lines()
+        .find(|line| line.starts_with("slow-timeout"))
+        .expect("nextest.toml sets slow-timeout");
+    let number = |key: &str| -> u64 {
+        let rest = line
+            .split(key)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{key} in {line}"));
+        let digits: String = rest
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().unwrap()
+    };
+    let kill = std::time::Duration::from_secs(number("period") * number("terminate-after"));
+    let backstop = kernel::BACKSTOP;
+    assert!(backstop < kill, "{backstop:?} >= {kill:?}");
+}
+
 /// A kernel that dies before its wire answers fails the boot at once, with its
 /// logs, rather than at the backstop: `TAJI_SYMBOL` that is no symbol exits 2.
 #[test]

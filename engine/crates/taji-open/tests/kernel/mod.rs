@@ -9,7 +9,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const BACKSTOP: Duration = Duration::from_secs(300);
+/// Under nextest's 90 s kill (`.config/nextest.toml`), so a hung boot's panic prints the kernel's log.
+pub const BACKSTOP: Duration = Duration::from_secs(60);
 
 /// Kills the kernel however the test ends.
 pub struct Kernel {
