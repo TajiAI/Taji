@@ -66,7 +66,7 @@ jobs:
           [ "$cargo_version" = "$version" ] || refuse "Cargo.toml's [workspace.package] is version $cargo_version, not $version"
           package_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head -1)"
           [ "$package_version" = "$version" ] || refuse "package.json is version $package_version, not $version"
-          grep -q "^## $version - " CHANGELOG.md || refuse "CHANGELOG.md has no '## $version - <date>' section"
+          grep -q -F "## [$version] - " CHANGELOG.md || refuse "CHANGELOG.md has no '## [$version] - <date>' section"
       - name: The commit passed ci.yml; platforms.yml's pass, if any
         id: runs
         env:

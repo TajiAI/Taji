@@ -407,6 +407,9 @@ jobs:
           collect: workflows
           advanced-security: false
       - run: python3 -I .github/scripts/changes_test.py
+      # release.yml's signing split and tag.sh's checks, held here as no release run can hold them before a tag.
+      - run: python3 -I engine/crates/taji/scripts/release_test.py
+      - run: bash engine/crates/taji/scripts/tag_test.sh
       # rhysd/actionlint 1.7.12.
       - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
 
