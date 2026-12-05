@@ -7113,7 +7113,7 @@ mod tests {
 
     /// Exits open no 1m bars: a hub whose bars are refused still holds a
     /// level and an activation, on their prints.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn exits_open_no_bars_subscription() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -9033,7 +9033,7 @@ mod tests {
     /// A stop placed while the stream was down is noted only on the gap's
     /// bars from its hold: the minute that traded through before it existed
     /// spares it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_level_placed_during_a_lapse_spares_the_bars_before_it() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = Flaky::refusing(0);
@@ -9743,7 +9743,7 @@ mod tests {
     /// A stream whose only source turned delayed is never reopened onto it:
     /// it stays lapsed, nothing judged, until a live source answers a later
     /// reopen; then the first live print through fires.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reopen_onto_a_delayed_only_source_stays_lapsed_until_a_live_one() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -9867,7 +9867,7 @@ mod tests {
     /// A release that ends the symbol's feed while a trip's submit is out
     /// never drops that submit: its latch clears on the answer, so nothing
     /// waits on it for good.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_release_mid_submit_never_strands_its_latch() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -10024,7 +10024,7 @@ mod tests {
     /// Two levels trip on one print and Taji crashes while the first's submit
     /// is out: the relaunch holds both tranches again, suspended, the second
     /// never sized.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_crash_holds_again_every_tranche_one_print_tripped() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -10109,7 +10109,7 @@ mod tests {
 
     /// Defect 5: an exit decided and written before a crash, its submit never
     /// answered, is framed `unresolved` at relaunch and never sent again.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unanswered_latch_is_unresolved_at_relaunch() {
         let dir = tempfile::tempdir().unwrap();
         let id = Uuid::now_v7();
@@ -10138,7 +10138,7 @@ mod tests {
     /// account and a saved entry that does not read is `notices` on the
     /// exits read, not a frame: a client that joins long after boot reads
     /// all of it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn boots_notices_are_read_after_the_boot_by_a_late_client() {
         let dir = tempfile::tempdir().unwrap();
         let id = Uuid::now_v7();
@@ -11483,7 +11483,7 @@ mod tests {
 
     /// Item 4: a spread close answered, the crash before its tranche is
     /// marked sent: the relaunch frames it unresolved and never sends it again.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_crash_after_a_spread_close_never_sends_it_twice() {
         let dir = tempfile::tempdir().unwrap();
         let nets = Arc::new(Nets::default());
@@ -11959,7 +11959,7 @@ mod tests {
         upstream(slot).await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_print_on_another_symbol_closes_the_position_once() {
         let dir = tempfile::tempdir().unwrap();
         let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
@@ -11988,7 +11988,7 @@ mod tests {
         assert_eq!(exits_sent(&root, "SIM").len(), 1, "fired once");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_quote_judge_reads_only_its_side() {
         let dir = tempfile::tempdir().unwrap();
         let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
@@ -12032,7 +12032,7 @@ mod tests {
         assert_eq!(feed["product"], "quotes", "{node}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn two_accounts_share_one_stream() {
         let dir = tempfile::tempdir().unwrap();
         let (root, slot) = spx_root(dir.path(), &["SIM", "SIM0000"]).await;
@@ -12256,7 +12256,7 @@ mod tests {
 
     /// A print on another symbol stamped outside the position's own session
     /// is neither judged nor flagged; the next one inside it fires.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_print_outside_the_positions_session_is_not_judged() {
         let dir = tempfile::tempdir().unwrap();
         let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
@@ -12389,7 +12389,7 @@ mod tests {
     /// An option's own stop is judged on its quotes, none of which pairs a
     /// print: a bid alone through it judges nothing, the whole quote through
     /// it (the ask) fires.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_option_stop_fires_when_its_whole_quote_crosses() {
         let dir = tempfile::tempdir().unwrap();
         let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
@@ -12463,7 +12463,7 @@ mod tests {
 
     /// Guard 4: a tick level's quote stream that carried no print for
     /// [`PROBE_WAIT`] is framed once; nothing is judged.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn quotes_with_no_print_under_a_tick_level_are_framed_once() {
         let dir = tempfile::tempdir().unwrap();
         let (root, slot) = spx_root(dir.path(), &["SIM"]).await;

@@ -195,14 +195,37 @@ mod tests {
 
     const GUARD: Duration = Duration::from_secs(10);
 
-    fn pool() -> Arc<Pool> {
+    /// A pool that closes and joins its workers on drop, as a root's does.
+    struct Started {
+        pool: Arc<Pool>,
+        threads: Vec<JoinHandle<()>>,
+    }
+
+    impl std::ops::Deref for Started {
+        type Target = Arc<Pool>;
+        fn deref(&self) -> &Arc<Pool> {
+            &self.pool
+        }
+    }
+
+    impl Drop for Started {
+        fn drop(&mut self) {
+            self.pool.close();
+            for thread in self.threads.drain(..) {
+                thread.join().unwrap();
+            }
+        }
+    }
+
+    fn pool() -> Started {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(&format!(
             "ATTACH ':memory:' AS {}",
             super::super::db::CATALOG
         ))
         .unwrap();
-        Pool::start(&c, [1, 1, 1], &Arc::default()).unwrap().0
+        let (pool, threads) = Pool::start(&c, [1, 1, 1], &Arc::default()).unwrap();
+        Started { pool, threads }
     }
 
     fn thread_name() -> String {
