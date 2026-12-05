@@ -1,10 +1,11 @@
-import { afterAll, afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, jest, setSystemTime, test } from "bun:test";
 import { QueryClient, QueryClientProvider, QueryObserver, type QueryFunction } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { settled } from "../../../ui/src/link/forms";
 import type { LinkNode } from "./account";
 import { connect, FIGURES_STALE_MS, heard, invalidate, lastHeard, lastSeq, onFrame, queryClient, rereadAll, rereadWhere, useConnection, useLastHeard, useNode, useNodes, whenSeen } from "./store";
+import { reopen } from "./reopen.fake";
 import { read } from "./wire";
 
 // A kernel behind `fetch`: each read answers what `served` held when it was asked, after `hold` (if set) lets it go.
@@ -26,6 +27,7 @@ const fake = (async (input: RequestInfo | URL, init?: RequestInit) => {
 beforeAll(() => void (globalThis.fetch = fake));
 afterAll(() => void (globalThis.fetch = real));
 afterEach(() => {
+  jest.useRealTimers();
   queryClient.clear();
   served = {};
   hold = null;
@@ -422,8 +424,9 @@ test("a reopen's hello rereads the paths it names and no other, resync rereads e
   // The first open: every read predates the socket.
   expect([...reads].sort()).toEqual(["desks", "link", "ui"]);
   sockets[0]!.frame({ type: "changed", seq: 104, paths: [{ path: "desks" }] });
+  jest.useFakeTimers();
   sockets[0]!.close(1006);
-  await Bun.sleep(1100);
+  await reopen();
   expect(sockets[1]!.sent).toEqual([{ type: "auth", token: "", since: 104 }]);
   await tick();
   reads.length = 0;
@@ -431,8 +434,9 @@ test("a reopen's hello rereads the paths it names and no other, resync rereads e
   sockets[1]!.frame({ type: "hello", seq: 110, client: "c", paths: ["ui", "trading/a1/orders/o1"] });
   await tick();
   expect(reads).toEqual(["ui"]);
+  jest.useFakeTimers();
   sockets[1]!.close(1006);
-  await Bun.sleep(1100);
+  await reopen();
   await tick();
   reads.length = 0;
   sockets[2]!.frame({ type: "hello", seq: 3, client: "c", resync: true });
@@ -545,8 +549,9 @@ test("a reopen's since paths resolve a waiter its hello's seq reaches once they 
   await tick();
   const seq = lastSeq() + 20;
   const missed = whenSeen(seq);
+  jest.useFakeTimers();
   sockets.at(-1)!.close(1006);
-  await Bun.sleep(1100);
+  await reopen();
   const go = held();
   sockets.at(-1)!.frame({ type: "hello", seq: seq + 1, client: "c", paths: ["ui"] });
   expect(await settledYet(missed)).toBe(false);
@@ -554,14 +559,15 @@ test("a reopen's since paths resolve a waiter its hello's seq reaches once they 
   await missed;
   expect(lastSeq()).toBe(seq + 1);
   const beyond = whenSeen(seq + 1000);
+  jest.useFakeTimers();
   sockets.at(-1)!.close(1006);
-  await Bun.sleep(1100);
+  await reopen();
   sockets.at(-1)!.frame({ type: "hello", seq: 5, client: "c", resync: true });
   expect(await settledYet(beyond)).toBe(true);
   stop();
 });
 
-test("useLastHeard tracks the time of the last /ws/live frame including beat and keeps it when down", () => {
+test("useLastHeard tracks the time of the last /ws/live frame including beat and keeps it when down", async () => {
   const show = () => renderToStaticMarkup(createElement(() => createElement("span", null, `${useConnection()}:${useLastHeard().at}`)));
   try {
     setSystemTime(new Date(1_790_000_000_000));
@@ -574,17 +580,18 @@ test("useLastHeard tracks the time of the last /ws/live frame including beat and
     expect(lastHeard()).toBe(1_790_000_010_000);
     expect(show()).toBe("<span>open:1790000010000</span>");
 
+    jest.useFakeTimers();
     sockets.at(-1)!.close(1006);
     expect(lastHeard()).toBe(1_790_000_010_000);
     expect(show()).toBe("<span>down:1790000010000</span>");
   } finally {
     setSystemTime();
   }
+  await reopen();
 });
 
 test("the figures read stale once the last beat is 15 s old, the socket still open", async () => {
   const show = () => renderToStaticMarkup(createElement(() => createElement("span", null, `${useConnection()}:${useLastHeard().stale}`)));
-  await Bun.sleep(1100);
   sockets.at(-1)!.frame({ type: "hello", seq: lastSeq(), client: "c", paths: [] });
   try {
     setSystemTime(new Date(1_790_000_100_000));
@@ -603,6 +610,7 @@ test("a reopen's hello rereads a read that failed while down, once, and none a n
   served.link = { n: 1 };
   const open = [watched("desks"), watched("link")];
   await tick();
+  jest.useFakeTimers();
   sockets.at(-1)!.close(1006);
   // Both fail while down; the reopen names `desks` alone.
   globalThis.fetch = (() => Promise.reject(new TypeError("fetch failed"))) as unknown as typeof fetch;
@@ -611,7 +619,7 @@ test("a reopen's hello rereads a read that failed while down, once, and none a n
   expect(queryClient.getQueryState(["read", "link"])?.status).toBe("error");
   globalThis.fetch = fake;
   served.link = { n: 2 };
-  await Bun.sleep(1100);
+  await reopen();
   await tick();
   reads.length = 0;
   sockets.at(-1)!.frame({ type: "hello", seq: lastSeq() + 1, client: "c", paths: ["desks"] });

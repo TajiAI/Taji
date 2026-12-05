@@ -157,11 +157,17 @@ export default function Connections({ link, board = false, onAgent }: { link: Li
       setClear(occupied !== null ? Math.max(32, box.getBoundingClientRect().right - (window.innerWidth - occupied)) : null);
     };
     measure();
-    const watch = new ResizeObserver(measure);
+    // `clear` moves the observed box: a frame later, not inside the delivery.
+    let frame = 0;
+    const watch = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
     watch.observe(box);
     window.addEventListener("resize", measure);
     return () => {
       watch.disconnect();
+      cancelAnimationFrame(frame);
       window.removeEventListener("resize", measure);
     };
   }, [sheet, beside]);
@@ -201,10 +207,18 @@ export default function Connections({ link, board = false, onAgent }: { link: Li
       else if (r.right > b.right - pad) bar.scrollLeft += r.right - (b.right - pad);
     };
     fit();
-    const watch = new ResizeObserver(fit);
+    // `fit` writes layout the observed column and track depend on (`data-over`, the bar's scroll): a frame later, not inside the delivery.
+    let frame = 0;
+    const watch = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
     watch.observe(column);
     watch.observe(track);
-    return () => watch.disconnect();
+    return () => {
+      watch.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [cls, bar]);
 
   if (node.error) {

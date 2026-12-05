@@ -1,4 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
+
+import { reopen } from "./reopen.fake";
+
+afterEach(() => void jest.useRealTimers());
 
 // The page's globals, as much of them as `boot()` touches.
 const page = { pathname: "/app/", search: "?n=", hash: "" };
@@ -270,8 +274,9 @@ test("two chats opened before the hello each subscribe after it, framed open", a
 });
 
 test("a close and reopen subscribes both chats again under their ids, each held until its replay begins", async () => {
+  jest.useFakeTimers();
   sockets[0]!.close(1006);
-  await Bun.sleep(1100);
+  await reopen();
   expect(sockets).toHaveLength(2);
   const ws = sockets[1]!;
   expect(subscribed(ws)).toEqual([]);

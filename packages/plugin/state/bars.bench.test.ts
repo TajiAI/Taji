@@ -1,4 +1,4 @@
-// `bars.bench.ts` in Bun (JSC), skipped unless `TAJI_BENCH=1`: `TAJI_BENCH=1 bun test --isolate state/bars.bench.test.ts`
+// `bars.bench.ts` in Bun (JSC), skipped unless `TAJI_BENCH=1`: `TAJI_BENCH=1 bun test --parallel state/bars.bench.test.ts`
 // prints its ms p50/p95. The window runs V8: `bun run state/bars.bench.chrome.ts` is the same bench in Chrome.
 import { expect, test } from "bun:test";
 import { benchBars } from "./bars.bench";
