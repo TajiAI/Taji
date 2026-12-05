@@ -183,6 +183,8 @@ cargo nextest archive --locked --profile ci --workspace --archive-file nextest.t
 cargo nextest run --profile ci --archive-file nextest.tar.zst --extract-to . --extract-overwrite --partition hash:1/3
 ```
 
+Locally, Cargo's `target/` is the only build cache. With [sccache](https://github.com/mozilla/sccache) installed, `export RUSTC_WRAPPER=sccache` caches compiled dependencies, DuckDB's and aws-lc's C and C++ included, on your disk across every checkout and worktree; your own crates stay on Cargo's incremental builds, which sccache skips. Optional: the repository does not set it.
+
 A test you suspect is flaky runs with `--retries 0`, so its first failure shows. Your own machine has network: to see what CI's offline group would refuse, run the test with the network off. Which gate or check a change needs: [Checks a change needs](testing.md#by-what-you-changed).
 
 ## See also
