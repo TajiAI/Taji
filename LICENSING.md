@@ -11,7 +11,6 @@ Under a licence stated in the tree (each is also in a binary's `THIRD_PARTY_NOTI
 - `packages/kit/liquikit/`: MIT, `LICENSE` beside it.
 - `ui/src/components/assistant-ui/` and `ui/src/hooks/use-copy-to-clipboard.ts`: assistant-ui's registry, MIT, `LICENSE` in `ui/src/components/assistant-ui/`.
 - `ui/src/components/ui/`: shadcn/ui, MIT, `LICENSE` beside it.
-- `ui/src/first/eb-garamond-italic.woff2`: SIL OFL 1.1, `OFL.txt` beside it.
 - `engine/crates/taji-trading/assets/listings.parquet`: MIT, `listings.LICENSE` beside it.
 - `packages/kit/ui/flags/*.svg` (71): circle-flags 2.8.3, MIT, `THIRD-PARTY.md` beside them.
 - `substrate/taji-python/licenses/`: the licence texts and source offers of the libraries inside the Python runtime's wheels, and CPython's incorporated-software notices, each under its own licence; `python.sh` copies them to a release's `python/licenses/`.
@@ -20,13 +19,11 @@ Under a licence stated in the tree (each is also in a binary's `THIRD_PARTY_NOTI
 
 A built `taji-whatsapp` (`make whatsapp`) bundles Baileys' `libsignal`, GPL-3.0, so that binary is distributed as a separate program under GPL-3.0, its source `plugins/whatsapp/sidecar` at the same commit; the kernel only speaks to it over a pipe.
 
-`ui/src/first/eb-garamond-italic.woff2`: EB Garamond, SIL OFL 1.1, its licence `ui/src/first/OFL.txt`.
-
 The project's own, binary:
 
 - `packages/kit/trade/sounds/*.wav` (9): rendered by `render.ts` beside them.
 - `ui/src/agent/voices/` (57 `.mp3`): voice clips generated 2026-12-02 on the owner's own API keys by OpenAI's `gpt-realtime-2.1-mini` (`openai/`, 30) and Google's `gemini-4-live` (`gemini/`, 27); OpenAI's Services Agreement assigns API Output to the customer and Google claims no ownership of generated content, and each clip's voice is AI-generated, which the picker discloses.
-- `window/Taji.icns`, `window/Taji.ico`, `window/tray/*.png` (3), `ui/public/icon-*.png` (3), `.github/readme/logo.svg`: Taji's icon.
+- `window/Taji.icns`, `window/Taji.ico`, `window/tray/*.png` (3), `ui/public/icon-*.png` (4), `docs-site/static/img/taji.png`, `.github/readme/logo.svg`: Taji's icon.
 - `plugins/imessage/ui/mark.svg`: a generic speech bubble drawn for Taji; the service is named in words only.
 - `plugins/tailscale/ui/mark.svg`: a generic phone drawn for Taji; the service is named in words only.
 - `plugins/fred/ui/mark.svg`: a generic line chart drawn for Taji; the service is named in words only.

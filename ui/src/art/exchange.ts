@@ -10,7 +10,8 @@ import * as T from "three/webgpu";
 import { colorOf } from "@taji/kit/chart/colorOf";
 import { drawingBuffer, park } from "@taji/kit/chart/buffer";
 import { directOutput } from "@taji/kit/art/output";
-import { AGENTS, FACE, PROVIDERS, type Mark } from "./marks";
+import { FACE } from "@taji/kit/shell/Mark";
+import { AGENTS, PROVIDERS, type Mark } from "./marks";
 
 type Side = -1 | 1;
 type F = T.Node<"float">;
@@ -150,11 +151,12 @@ export function mountExchange(slot: HTMLElement, forceWebGL = false): { dispose(
   const core = (() => {
     const size = 0.55, add = { blending: T.AdditiveBlending };
     const halo = sprite(glow, col(GOLD), size * 3.2, { ...add, opacity: 0.22 }), halo2 = sprite(glow, col(GOLD), size * 1.5, { ...add, opacity: 0.18 });
-    const N = 512, [c, g] = canvas2d(N), s = N / 160;
-    g.scale(s, s); g.translate(-70, -70);
-    g.strokeStyle = "#fff"; g.fillStyle = "#fff"; g.lineWidth = 3.6;
-    g.beginPath(); g.arc(150, 150, 72, 0, TAU); g.stroke();
-    g.translate(90, 93.2); g.scale(5, 5); g.fill(new Path2D(FACE));
+    // `Mark`'s drawing (kit): the ring, then the cat inside it, in a 512 box
+    const N = 512, [c, g] = canvas2d(N);
+    g.strokeStyle = "#fff"; g.fillStyle = "#fff"; g.lineWidth = 28;
+    g.beginPath(); g.arc(256, 256, 223, 0, TAU); g.stroke();
+    g.translate(256, 256); g.scale(0.9415, 0.9415); g.translate(-256, -256);
+    g.beginPath(); g.arc(256, 256, 205, 0, TAU); g.clip(); g.fill(new Path2D(FACE), "evenodd");
     const mark = sprite(texture(c), col(GOLD), size * 0.5);
     mark.renderOrder = 6;
     sys.add(halo, halo2, mark);
