@@ -9,7 +9,7 @@ use taji_types::Timeframe;
 use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Channel, Cluster, MassiveStream};
+use super::{Channel, Cluster, HANDSHAKE, MassiveStream};
 use taji_brokerage::egress::harness::fixed;
 
 fn it(text: &str) -> taji_brokerage::Subject {
@@ -760,8 +760,12 @@ async fn a_silent_socket_is_redialled() {
         .expect("a local port");
     let host = format!("ws://{}", listener.local_addr().expect("bound"));
     let (_, login) = fixed("massive", &["key"], &[("key", KEY)]);
-    let live =
-        MassiveStream::with_deadline(login, (host.clone(), host), Duration::from_millis(300));
+    let live = MassiveStream::with_waits(
+        login,
+        (host.clone(), host),
+        Duration::from_millis(300),
+        HANDSHAKE,
+    );
     let _trades = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("subscribed");

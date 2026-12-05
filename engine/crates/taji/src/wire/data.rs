@@ -8024,7 +8024,7 @@ pub(super) mod tests {
             policy: &Policy,
             now: i64,
         ) -> Result<Result<Answer, taji_brokerage::Miss>, ReadError> {
-            let empty = Store::new(std::env::temp_dir().join("taji-empty-store"));
+            let empty = Store::temp();
             taji_trading::hub::answer(self, &empty, g, policy, now).await
         }
 
@@ -8873,7 +8873,7 @@ pub(super) mod tests {
                 policy: &Policy,
                 now: i64,
             ) -> Result<Result<Answer, taji_brokerage::Miss>, ReadError> {
-                let empty = Store::new(std::env::temp_dir().join("taji-empty-store"));
+                let empty = Store::temp();
                 taji_trading::hub::answer(self, &empty, g, policy, now).await
             }
 

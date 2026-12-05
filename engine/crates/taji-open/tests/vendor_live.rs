@@ -475,11 +475,11 @@ fn leg(vendor: &Vendor) {
         prepare(&root.path().join("home"));
     }
     if matches!(vendor.kind, Kind::Data) {
-        // The harness's default turns Yahoo off; only the vendor's own leg wants it.
+        // The harness's default turns every keyless source off; only the vendor's own leg wants it.
         std::fs::create_dir_all(root.path().join("state")).unwrap();
         std::fs::write(
             root.path().join("state/settings.json"),
-            json!({"data.yahoo": vendor.id == "yahoo"}).to_string(),
+            kernel::data_settings(&[vendor.id]),
         )
         .unwrap();
     }

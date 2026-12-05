@@ -1,6 +1,6 @@
 # Checks a change needs
 
-Source of truth: the `Makefile`, the headers of `engine/crates/taji/scripts/*.sh` and `.github/workflows/ci.yml`; each command's own flags stay in [`AGENTS.md`](../../AGENTS.md#commands), and `paths_resolve` in `engine/crates/taji/tests/docs.rs` holds the paths here. Find your change in the table below and run its row before you push.
+Source of truth: the `Makefile`, the headers of `engine/crates/taji/scripts/*.sh` and `.github/workflows/`; each command's own flags stay in [`AGENTS.md`](../../AGENTS.md#commands), and `paths_resolve` in `engine/crates/taji/tests/docs.rs` holds the paths here. Find your change in the table below and run its row before you push.
 
 ## Build the kernel
 
@@ -33,7 +33,7 @@ TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel
 | A wire route or answer (`engine/crates/taji/src/wire/`) | `cargo test -p taji --lib wire::`. Every route is a row of `wire/mod.rs`'s `//!` header (`every_dispatched_route_literal_is_in_the_header`). A new trading verb with no gate is named in `routes.rs` `STAGED` or `REGROUPS`, and a request type an answer shares takes `#[serde(deny_unknown_fields)]` (`answers_are_open_and_bodies_closed`). A new route is claimed by a flow's `COVERS` in `engine/crates/taji-open/tests/headless/`: `cargo build -p taji-open --example headless`, then `cargo test -p taji-open --test headless coverage::completeness` (the suite runs that example, which `--test` never rebuilds) | A stale fixture needs [its rewrite](#rewrite-a-stale-wire-fixture) |
 | The plugin contract (`schema/taji.json`, `taji-plugin`, a manifest) | `cargo test -p taji-plugin` (pins the schema's hash and version; a breaking change bumps it: [Compatibility](../reference/compatibility.md)); `plugin_gate.sh`; `outsider_gate.sh` when the schema moves | The gates' [needs](#gates); `outsider_gate.sh` builds its plugins offline against `schema/taji.json` alone |
 | A provider (`plugins/<id>`) | `cargo test -p <name>` (mostly `taji-<id>`) and `cargo test -p taji --lib coverage` (it counts every provider's rows); a product no provider served before is a route, claimed as the wire row says; where `plugins/<id>/tests/live.rs` exists, `cargo test -p taji-<id> --test live -- --ignored --test-threads=1`. Then [the fixture](#rewrite-a-stale-wire-fixture): coverage is read off the adapter and the README's measured sections | The live suite needs that vendor's key; with none, report it skipped |
-| A pane or the window (`ui/`, `window/`, `packages/`, `plugins/*/ui`) | A pane reading a platform product is a `PANELS` and a `FIRST_PAINT` row of `engine/crates/taji/src/wire/coverage/panels.rs` (`cargo test -p taji --lib coverage`, then [the fixture](#rewrite-a-stale-wire-fixture)); `make test` (ends with every phone scene in Playwright's iPhone WebKit, WebGPU and `gl=1` WebGL2; a real iPhone is checked by hand), `make type-check`, `ui_gate.sh`; a landing that touches `.ts` or `.tsx` also `make lint`. A package's tests run as its script does, `bun test --isolate`: bare `bun test plugins/chart/ui` fails on Happy DOM's double registration. New surfaces start as scenes ([UI](ui.md)) | `make setup`'s headless browsers; `ui_gate.sh` also Chrome with a GPU |
+| A pane or the window (`ui/`, `window/`, `packages/`, `plugins/*/ui`) | A pane reading a platform product is a `PANELS` and a `FIRST_PAINT` row of `engine/crates/taji/src/wire/coverage/panels.rs` (`cargo test -p taji --lib coverage`, then [the fixture](#rewrite-a-stale-wire-fixture)); `make test` (ends with every phone scene in Playwright's iPhone WebKit, WebGPU and `gl=1` WebGL2, except on Windows, whose WebKit has no Web Audio; a real iPhone is checked by hand), `make type-check`, `ui_gate.sh`; a landing that touches `.ts` or `.tsx` also `make lint`. A package's tests run as its script does, `bun test --parallel`: bare `bun test plugins/chart/ui` fails on Happy DOM's double registration. New surfaces start as scenes ([UI](ui.md)) | `make setup`'s headless browsers; `ui_gate.sh` also Chrome with a GPU |
 | A scene's mounts, accessibility, preferences or phone touch | `pnpm --filter @taji/ui mock:app:reach <out dir> [--scenes <glob>]`: clean mounts, axe, preferences and phone touch per scene; the exit code is the FAIL count | Chrome |
 | The top bar | `pnpm --filter @taji/ui mock:app:toolbar [scene id...]`: the bar's fold at every window width | Chrome |
 | The chart's speed | `pnpm --filter @taji/ui mock:app:perf <out.json>`: frames, first paint, chart idle wakes, tick commits; in `ui_gate.sh` | Chrome with a GPU |
@@ -70,30 +70,30 @@ Gate scripts are in `engine/crates/taji/scripts/` and exit non-zero on failure, 
 cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored
 ```
 
-It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json` and `docs/reference/coverage/`. Then:
+It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`, `packages/wire/wire.ts` and `docs/reference/coverage/`. Then:
 
 1. Read `git diff schema/wire.json`: declare every change ([Contributing](../../CONTRIBUTING.md#api-changes)).
-2. `pnpm --filter @taji/wire gen` regenerates `packages/wire/wire.ts` (`make test` fails while stale); `make type-check` then catches a client a changed type breaks.
+2. `make type-check` catches a client a changed type breaks.
 3. Commit them with it.
 
 ## What CI covers
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main`, every push to it, a `v*` tag and a maintainer's dispatch; `main` takes a change only through a pull request whose checks pass. macOS and Windows are tested only by [`platforms.yml`](../../.github/workflows/platforms.yml), which `release.yml` runs beside its installer builds on a `v*` tag and a dispatch: a break on either shows up there, not on the pull request.
+[`ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main` (what its changed files can break) and every push to it (everything); [`platforms.yml`](../../.github/workflows/platforms.yml) tests macOS and Windows nightly and at release. [How Taji is built, tested and released](ci.md) holds the triggers, the narrowing, the test rules, the caches and the release; this table says which job runs which check.
 
 | Check | CI | You |
 |---|---|---|
-| `cargo fmt --check`, `cargo clippy -D warnings` | `lint`, both workspaces and `taji-indicators-wasm`; `platforms` also runs clippy on macOS and Windows x64, for their own code | [Format and lint](#format-and-lint) |
-| `cargo test --locked --workspace` | Linux, both workspaces and `taji-indicators-wasm`; `platforms`, both workspaces on macOS | the kernel row, wire, schema and docs tests included |
-| `cargo test --locked --workspace`, `make test`, `make type-check`, a clean tree on Windows x64; `taji-host`'s sandbox suite on Windows arm64 | `platforms` | those rows, on Windows |
-| `make test`, `make type-check` | Linux; `platforms` on macOS | the pane row |
-| `make lint` | Linux | the same |
-| A clean tree after tests | Linux (`git diff --exit-code`) | `git status` after the fixture rewrite |
-| `cargo deny check`, `cargo vet --locked`; `notices_test.py` and `stage_check_test.py`, the vendored notices held to the lockfiles | `licences`, both workspaces | the dependency and packaging rows |
+| `cargo fmt --check`, `cargo clippy -D warnings` | `lint`, the root workspace, `substrate/` and the out-of-tree `taji-indicators-wasm`, `plugins/outsider` and `plugins/keyed`; `platforms` also runs clippy on macOS and Windows x64, for their own code | [Format and lint](#format-and-lint) |
+| `cargo nextest run --workspace` and `cargo test --doc` | `test-linux`, the root workspace in four shards (a narrowed pull request: its packages, in one), the Python tests in a second pass; `test-extras`, its doc tests, `substrate/` and `taji-indicators-wasm`; `platforms`, the root workspace's nextest archive in three shards per OS, and `substrate/`'s nextest and doc tests beside clippy | the kernel row, wire, schema and docs tests included |
+| `cargo nextest run --workspace` (minus `taji-host`'s sandbox and Python suites), `make test`, `make type-check`, a clean tree on Windows x64; `taji-host`'s sandbox suite on Windows arm64 | `platforms` | those rows, on Windows |
+| `make test`, `make type-check` | `test-ts`; `platforms` on macOS and Windows | the pane row |
+| `make lint` | `test-ts` | the same |
+| A clean tree after tests | `test-linux`, `test-extras` and `test-ts`; on Windows, `platforms` (`git diff --exit-code`) | `git status` after the fixture rewrite |
+| `cargo deny check` in the root, `substrate/` and `taji-indicators-wasm`; `cargo vet --locked` in the root and `substrate/`; `notices_test.py` and `stage_check_test.py`, the vendored notices held to the lockfiles | `licences` | the dependency and packaging rows |
 | The Tailscale sidecar (`plugins/tailscale/sidecar`): `go mod verify`, `go mod tidy -diff`, `go vet`, `go test -race`, a build for each release target, `govulncheck` | `sidecar` | those commands there |
 | `make docs`: the docs site's build, tests and type-check | `docs` | the docs row |
-| zizmor and actionlint over the workflows | `workflows` | none |
+| zizmor and actionlint over the workflows; `changes_test.py` | `workflows` | none |
 | osv-scanner over both `pnpm-lock.yaml` (the root's and `docs-site/`'s), both `requirements.lock`, `go.mod`; `cargo deny check advisories` in all five Cargo workspaces | `advisories` | none |
-| `python_gate.sh` offline (no `GATE_ONLINE`), `desk_gate.sh`, `register_gate.sh` | Linux; `platforms` on macOS | the Python, pane and agent rows |
+| `python_gate.sh` offline (no `GATE_ONLINE`), `desk_gate.sh`, `register_gate.sh` | `test-extras` when it runs every test or a gate's script or a plugin's Python changed; `platforms` on macOS | the Python, pane and agent rows |
 | `pnpm --filter @taji/ui mock:app:reach <dir> --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'` (a sample of the scenes; exit = FAIL count) | `scenes`, Linux | the scene row, over the scenes you touched |
 | `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh`, `ui_gate.sh` | `platforms`, macOS | the plugin and window rows |
 | Live suites, `python_gate.sh` with `GATE_ONLINE=1` | not run | the provider and Python rows |

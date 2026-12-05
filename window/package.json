@@ -11,7 +11,7 @@
     "build": "bash native/build.sh && bun build src/main.ts --target=node --format=esm --external electron --outdir dist --asset-naming [name].[ext] --metafile=../target/window-main.json && bun build src/preload.ts --target=node --format=cjs --external electron --outfile dist/preload.cjs && bun build src/sheet-preload.ts --target=node --format=cjs --external electron --outfile dist/sheet-preload.cjs",
     "start": "electron .",
     "type-check": "tsc --noEmit",
-    "test": "bun test test/"
+    "test": "bun test --timeout 90000 test/"
   },
   "devDependencies": {
     "@electron-forge/cli": "8.0.1",

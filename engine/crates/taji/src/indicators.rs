@@ -10922,8 +10922,7 @@ export default indicator({{ name: \"Boom\", pane: \"own\", plots: {{ v: plot.lin
             now: i64,
         ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
         {
-            let empty =
-                taji_trading::hub::store::Store::new(std::env::temp_dir().join("taji-empty-store"));
+            let empty = taji_trading::hub::store::Store::temp();
             taji_trading::hub::answer(self, &empty, g, policy, now).await
         }
 

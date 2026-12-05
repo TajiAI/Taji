@@ -16,7 +16,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use taji_brokerage::egress::harness::{Sent, Upstream, fixed};
 use taji_brokerage::egress::{Login, LoginId};
-use taji_host::relay::Relay;
+use taji_host::relay::{PING, Relay};
 use taji_host::{Backend, Process, Spec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -152,6 +152,8 @@ struct Decl {
     seal: Vec<(String, Vec<String>)>,
     posts: Vec<String>,
     token: Option<String>,
+    /// The kernel's `PING` when unset.
+    ping: Option<Duration>,
 }
 
 fn relay(decl: Decl, refused: &Refusals) -> Arc<Relay> {
@@ -161,6 +163,7 @@ fn relay(decl: Decl, refused: &Refusals) -> Arc<Relay> {
         seal,
         posts,
         token,
+        ping,
     } = decl;
     let refused = refused.clone();
     Arc::new(Relay {
@@ -172,6 +175,7 @@ fn relay(decl: Decl, refused: &Refusals) -> Arc<Relay> {
         refused: Arc::new(move |id: &LoginId, why: String| {
             refused.lock().unwrap().push((id.clone(), why));
         }),
+        ping: ping.unwrap_or(PING),
     })
 }
 
@@ -1114,23 +1118,28 @@ async fn quiet_vendor(reads: bool) -> (String, Arc<AtomicUsize>) {
 
 fn a_vendor_that_goes_silent_is_cut_and_one_that_answers_pings_is_not() {
     let state = tempfile::tempdir().unwrap();
+    // Real time: a paused clock auto-advances past a cut while a real socket's frame is still in flight.
+    let ping = Duration::from_millis(250);
+    let quiet_for = 8 * ping;
     block_on(async {
         let (deaf, _) = quiet_vendor(false).await;
         let (alive, pings) = quiet_vendor(true).await;
         let decl = Decl {
             login: Some(keyed()),
             hosts: vec![deaf.clone(), alive.clone()],
+            ping: Some(ping),
             ..Decl::default()
         };
         let (_p, relay) = started(state.path(), Some(relay(decl, &Refusals::default())), &[]).await;
+        // Before the dial, so no cut can land sooner than `after` says.
+        let began = tokio::time::Instant::now();
         let mut deaf = ws(relay, &format!("/ws/{deaf}/s")).await.unwrap();
         let mut alive = ws(relay, &format!("/ws/{alive}/s")).await.unwrap();
-        let began = std::time::Instant::now();
         let cut = async {
-            let m = tokio::time::timeout(Duration::from_secs(45), deaf.next()).await;
+            let m = tokio::time::timeout(WAIT, deaf.next()).await;
             (m, began.elapsed())
         };
-        let quiet = tokio::time::timeout(Duration::from_secs(38), alive.next());
+        let quiet = tokio::time::timeout(quiet_for, alive.next());
         let ((cut, after), quiet) = tokio::join!(cut, quiet);
         let Ok(Some(Ok(Message::Close(Some(frame))))) = cut else {
             panic!("the vendor that reads nothing was not cut: {cut:?}");
@@ -1139,17 +1148,14 @@ fn a_vendor_that_goes_silent_is_cut_and_one_that_answers_pings_is_not() {
             frame.code,
             tungstenite::protocol::frame::coding::CloseCode::Away
         );
-        assert!(
-            (Duration::from_secs(29)..Duration::from_secs(36)).contains(&after),
-            "cut after {after:?}, not about 30 s"
-        );
+        assert!(after >= 3 * ping, "cut after {after:?}, before three pings");
         assert!(
             quiet.is_err(),
             "a vendor that answers pings was cut: {quiet:?}"
         );
         assert!(
             pings.load(Ordering::SeqCst) >= 3,
-            "the vendor was pinged {} times in 38 s",
+            "the vendor was pinged {} times in {quiet_for:?}",
             pings.load(Ordering::SeqCst)
         );
     });

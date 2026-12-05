@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { dayQuotesArrow, type DayJson } from "../test/data";
 import { mockModule } from "@taji/kit/test/mockModule";
 import { install, live, sent } from "./market.fake";
+import { reopen } from "./reopen.fake";
 
 /** One hook mounted outside React: its hooks by call order, effects run after each render, and a store's wake rendering
  *  again only when its snapshot moved, as React does; `wakes` counts the store's calls of the wake. */
@@ -77,6 +78,7 @@ const tick = () => new Promise((wake) => setTimeout(wake, 0));
 const stops: (() => void)[] = [];
 beforeEach(install);
 afterEach(async () => {
+  jest.useRealTimers();
   for (const stop of stops.splice(0)) stop();
   await tick();
   sent.length = 0;
@@ -197,10 +199,11 @@ test("a closed socket marks each stream lapsed, a quiet one too, so a row shows 
   stops.push(watchQuote("equity:AAPL"), watchQuote("equity:MSFT"));
   await tick();
   rows(sent.find((one) => one.symbols?.[0] === "equity:AAPL")!.id, day0("AAPL"));
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
   expect(quoteOf("equity:AAPL")).toMatchObject({ last: null, lapsed: "disconnected" });
   expect(quoteOf("equity:MSFT")).toMatchObject({ last: null, lapsed: "disconnected" });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   rows(sent.find((one) => one.symbols?.[0] === "equity:AAPL")!.id, day0("AAPL"));
   expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
 });

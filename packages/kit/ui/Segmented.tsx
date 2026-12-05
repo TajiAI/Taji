@@ -29,11 +29,19 @@ export function useTabBar(value: string | null) {
   useEffect(() => {
     const host = group.current;
     if (!host || typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(measure);
+    // `measure` moves the bar the observed items sit under: a frame later, not inside the delivery.
+    let frame = 0;
+    const watch = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
     watch.observe(host);
     const el = value !== null ? items.current.get(value) : undefined;
     if (el) watch.observe(el);
-    return () => watch.disconnect();
+    return () => {
+      watch.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [measure, value]);
 
   const itemRef = useCallback(

@@ -14,12 +14,23 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
  * is held to the fixture only under the names the fixture has. A plugin row's `ui`, an installed window half's, is held
  * nowhere: the fixture's kernel composes the built-in plugins, none with one (its keys: `plugin.rs` `ui_row`).
  */
+const KINDS = new WeakMap<unknown[], Map<string, unknown>>();
+const MISMATCHES: string[] = [];
+
 function sameShape(mock: unknown, wire: unknown, at: string) {
   if (Array.isArray(mock) && Array.isArray(wire)) {
     // A row of a kind the fixture holds (a watchlist's section among its symbols, a crypto row, a provider's class row) is
     // held to that kind's row: the same keys, class and provider, so a Yahoo option row is not held to Alpaca's depths; a plugin row's `ui` is no part of its kind.
     const kind = (one: unknown) => (isObject(one) ? `${Object.keys(one).filter((key) => key !== "ui").sort().join()}:${String(one.class)}:${String(one.provider)}` : "");
-    if (wire.length > 0) mock.forEach((one, i) => sameShape(one, wire.find((row) => kind(row) === kind(one)) ?? wire[i] ?? wire[0], `${at}[${i}]`));
+    if (wire.length === 0) return;
+    // Each kind's first row, indexed once: a scan per row was quadratic on a chain's or a series' thousands of rows.
+    let first = KINDS.get(wire);
+    if (!first) {
+      first = new Map();
+      for (const row of wire) if (!first.has(kind(row))) first.set(kind(row), row);
+      KINDS.set(wire, first);
+    }
+    mock.forEach((one, i) => sameShape(one, first.get(kind(one)) ?? wire[i] ?? wire[0], `${at}[${i}]`));
     return;
   }
   if (!isObject(mock) || !isObject(wire) || Object.keys(wire).length === 0 || Object.keys(mock).length === 0) return;
@@ -29,8 +40,10 @@ function sameShape(mock: unknown, wire: unknown, at: string) {
     for (const name of Object.keys(wire)) sameShape(mock[name], wire[name], `${at}.${name}`);
     return;
   }
-  const keys = Object.keys(mock).filter((key) => !(key === "ui" && /:plugins\[\d+\]$/.test(at)));
-  expect({ at, keys: keys.sort() }).toEqual({ at, keys: Object.keys(wire).sort() });
+  const keys = Object.keys(mock).filter((key) => !(key === "ui" && /:plugins\[\d+\]$/.test(at))).sort().join();
+  const wireKeys = Object.keys(wire).sort().join();
+  // Collected, then held once: an expect per node was most of this test's time.
+  if (keys !== wireKeys) MISMATCHES.push(`${at}: ${keys} | the kernel's: ${wireKeys}`);
   for (const key of Object.keys(wire)) sameShape(mock[key], wire[key], `${at}.${key}`);
 }
 
@@ -42,6 +55,7 @@ test("every node a scene adds or patches has the kernel's keys where it has a fi
       if (wire !== undefined) sameShape(node, wire, `${scene.id}:${path || "/"}`);
     }
   }
+  expect(MISMATCHES).toEqual([]);
 });
 
 test("every connections scene answers every read the page makes", () => {

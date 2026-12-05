@@ -45,6 +45,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+taji-plugin = { path = "../taji-plugin", features = ["vendor", "test-support"] }
 # `tests/process.rs` runs `taji_sdk::serve` as a child.
 taji-sdk = { path = "../../../packages/taji-rs" }
 jsonschema = { version = "0.64", default-features = false }

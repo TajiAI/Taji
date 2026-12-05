@@ -107,15 +107,12 @@ fn no_register_is_platforms_null_and_501() {
 #[cfg(unix)]
 #[test]
 fn each_verb_answers_the_registration_off_the_list_the_register_prints() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("a temp dir");
     let script = dir.path().join("taji-register");
-    std::fs::write(
+    taji_plugin::script::write_script(
         &script,
-        format!("#!/bin/sh\ncase \"$1\" in list) echo '{}';; esac\n", rows()),
-    )
-    .expect("the script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        &format!("#!/bin/sh\ncase \"$1\" in list) echo '{}';; esac\n", rows()),
+    );
     let at = agents(dir.path(), Some(script), EXE);
     let changes = Stamper::booted();
     for name in ["detect", "connect", "disconnect"] {
@@ -319,7 +316,6 @@ fn read_agent_serves_a_held_chats_hand_as_its_flow_does_highest_first() {
 #[cfg(unix)]
 #[test]
 fn repair_repoints_stale_rows_only_and_skips_when_bridge_missing_or_translocated() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("a temp dir");
     let bridge = dir.path().join("taji-mcp");
     std::fs::write(&bridge, b"").expect("bridge");
@@ -337,9 +333,9 @@ fn repair_repoints_stale_rows_only_and_skips_when_bridge_missing_or_translocated
         {"id": "codex", "name": "Codex", "config": "~/.codex/config.toml", "registered": false, "command": null},
     ]);
     let script = dir.path().join("taji-register");
-    std::fs::write(
+    taji_plugin::script::write_script(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\n  list) if [ -f '{}' ]; then echo '{}'; else echo '{}'; fi ;;\n  mcp) : > '{}' ;;\nesac\n",
             log.display(),
             flag.display(),
@@ -347,9 +343,7 @@ fn repair_repoints_stale_rows_only_and_skips_when_bridge_missing_or_translocated
             before,
             flag.display(),
         ),
-    )
-    .expect("script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
 
     let skill = dir.path().join("home/.taji/skills/taji");
     let mut at = agents(dir.path(), Some(script.clone()), EXE);
@@ -403,20 +397,17 @@ fn repair_repoints_stale_rows_only_and_skips_when_bridge_missing_or_translocated
 #[cfg(unix)]
 #[test]
 fn skill_resync_copies_only_to_rows_running_this_bridge() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("a temp dir");
     let log = dir.path().join("calls.log");
     let script = dir.path().join("taji-register");
-    std::fs::write(
+    taji_plugin::script::write_script(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in list) echo '{}';; esac\n",
             log.display(),
             rows(),
         ),
-    )
-    .expect("script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
 
     super::resync(&script, Path::new(BRIDGE), &[], dir.path()).expect("resync");
     let calls: Vec<String> = std::fs::read_to_string(&log)

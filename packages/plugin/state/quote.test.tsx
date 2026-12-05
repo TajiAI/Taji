@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { dayQuotesArrow, type DayJson } from "../test/data";
 import { install, live, sent, sockets } from "./market.fake";
+import { reopen } from "./reopen.fake";
 const { useQuote } = await import("./data");
 const { watchQuote } = await import("./quotes");
 const { socketGet } = await import("./get");
@@ -11,6 +12,7 @@ const tick = () => new Promise((wake) => setTimeout(wake, 0));
 const stops: (() => void)[] = [];
 beforeEach(install);
 afterEach(async () => {
+  jest.useRealTimers();
   for (const stop of stops.splice(0)) stop();
   await tick();
   sent.length = 0;
@@ -73,9 +75,9 @@ test("a quote is delayed where its row says so or the stream's status does, and 
 });
 
 const reopened = async () => {
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  await new Promise((wake) => setTimeout(wake, 1100));
-  await tick();
+  await reopen();
 };
 
 test("a feed that is disconnected or failed shows no book, not the last one as live; its next row shows again", async () => {

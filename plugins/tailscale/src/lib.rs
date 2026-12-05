@@ -336,7 +336,6 @@ fn unreached(e: impl std::fmt::Display) -> Failed {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use taji_plugin::report::Said;
 
@@ -359,14 +358,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("taji-tailscale");
             let events: String = events.iter().map(|e| format!("{e}\n")).collect();
-            std::fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\nprintf '1\\n' >> \"$0.spawns\"\nprintf '%s\\n' \"$@\" > \"$0.args\"\nenv > \"$0.env\"\n{events}while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.commands\"\n  case \"$line\" in logout|quit) exit 0;; esac\ndone\n"
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let body = format!(
+                "#!/bin/sh\nprintf '1\\n' >> \"$0.spawns\"\nprintf '%s\\n' \"$@\" > \"$0.args\"\nenv > \"$0.env\"\n{events}while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"$0.commands\"\n  case \"$line\" in logout|quit) exit 0;; esac\ndone\n"
+            );
+            taji_plugin::script::write_script(&path, &body);
             Self { dir }
         }
 

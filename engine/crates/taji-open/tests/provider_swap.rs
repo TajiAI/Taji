@@ -1,9 +1,9 @@
 //! A provider swapped while a chart is open loads that chart again, through
 //! the providers as they now stand: its data switched on or off
 //! (`ui/settings/set` `data.<provider>`) and a class's data preference
-//! (`link/prefer`). A headless kernel on empty dirs, Yahoo off so nothing here
-//! reads the network, its one desk on a store this test seeds; and that desk,
-//! a fresh install's, on no store.
+//! (`link/prefer`). A headless kernel on empty dirs, every keyless source off
+//! so nothing here reads the network, its one desk on a store this test seeds;
+//! and that desk, a fresh install's, on no store.
 
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -105,11 +105,12 @@ fn stream(kernel: &Kernel, chart: &str) -> Socket {
     socket
 }
 
-/// The headers of the frames `socket` hears within `wait`.
+/// The headers of the frames `socket` hears within `wait`, up to the first
+/// `status`, which ends every load: only a load's absence takes all of `wait`.
 fn heard(socket: &mut Socket, wait: Duration) -> Vec<Value> {
     let deadline = Instant::now() + wait;
-    let mut headers = Vec::new();
-    while Instant::now() < deadline {
+    let mut headers: Vec<Value> = Vec::new();
+    while Instant::now() < deadline && !headers.iter().any(|h| h["type"] == "status") {
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
                 let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;

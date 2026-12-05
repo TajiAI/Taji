@@ -4046,8 +4046,8 @@ impl Hub {
         self.runtime.spawn(left);
     }
 
-    /// The instant the daily closers schedule by.
-    fn wall(&self) -> i64 {
+    /// The hub's now: the wall clock, or a test's held one ([`Hub::clock_at`]).
+    pub(crate) fn wall(&self) -> i64 {
         #[cfg(any(test, feature = "test-support"))]
         if let Some((at, read)) = *lock(&self.clock) {
             return at + i64::try_from(read.elapsed().as_secs()).unwrap_or(i64::MAX);

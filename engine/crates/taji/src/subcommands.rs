@@ -1463,8 +1463,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn spawn_window_rotates_oversized_window_log() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().unwrap();
         let log_path = tmp.path().join("window.log");
         let existing = std::fs::File::create(&log_path).unwrap();
@@ -1472,12 +1470,10 @@ mod tests {
         drop(existing);
 
         let stub = tmp.path().join("stub.sh");
-        std::fs::write(
+        taji_plugin::script::write_script(
             &stub,
             "#!/bin/sh\n[ -f /dev/stderr ] && echo 'window stderr line' >&2\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         set_test_window(Some(&stub));
         let res = spawn_window(&[], None, 12345, tmp.path());

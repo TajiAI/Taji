@@ -138,8 +138,11 @@ export default function PhoneSheet({
   // The drag, followed on the document rather than by capture: a tap on the grabber stays its click, and a mouse may
   // leave the head.
   const drag = useRef<Drag | null>(null);
-  const dropped = useRef(-Infinity);
+  // A drag's release leaves its click owed to nobody: the next click from a pointer is that one, however late a busy
+  // phone delivers it, until another press begins.
+  const dragged = useRef(false);
   const press = (event: ReactPointerEvent) => {
+    dragged.current = false;
     if (event.button !== 0 || (event.target as Element).closest(".ks-close")) return;
     drag.current = { id: event.pointerId, y: event.clientY, h: box.current!.getBoundingClientRect().height, ly: event.clientY, lt: event.timeStamp, vy: 0, on: false };
   };
@@ -166,7 +169,7 @@ export default function PhoneSheet({
       if (one?.id !== event.pointerId) return;
       drag.current = null;
       if (!one.on) return;
-      dropped.current = event.timeStamp;
+      dragged.current = true;
       const { height: from, held, keys, onHeight, onClose } = now.current;
       const h = dialog.getBoundingClientRect().height;
       const [half, full] = [probe("half"), probe("full")];
@@ -228,7 +231,9 @@ export default function PhoneSheet({
           onPointerDown={press}
           // A drag released over a head act is no press of it.
           onClickCapture={(event) => {
-            if (event.timeStamp - dropped.current >= 60) return;
+            // A key's click (`detail` 0) follows no drag.
+            if (!dragged.current || event.detail === 0) return;
+            dragged.current = false;
             event.preventDefault();
             event.stopPropagation();
           }}

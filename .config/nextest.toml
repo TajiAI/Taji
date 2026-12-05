@@ -1,0 +1,21 @@
+[profile.default]
+# Named past 30 s, killed and failed past 90 s: a slow test is a bug to fix, never an override here.
+slow-timeout = { period = "30s", terminate-after = 3 }
+# One retry, and a pass on it fails the run as FLAKY: a flaky test is named, never hidden.
+retries = 1
+flaky-result = "fail"
+
+# Inherits default's timeout and retry.
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# The headless suite boots the `headless` example, which an archive holds only when named; one OS's spelling is absent.
+[profile.ci.archive]
+include = [
+    { path = "debug/examples/headless", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "debug/examples/headless.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
+]

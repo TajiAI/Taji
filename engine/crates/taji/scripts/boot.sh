@@ -3,6 +3,12 @@
 # it is ready once its wire answers under that token, and a dead kernel fails
 # the boot at once. 300 s bounds only a hung kernel.
 
+# within <seconds> <command…>: runs the command, killed at <seconds>. GNU `timeout`
+# is not on macOS; an alarm set before exec outlives it.
+within() {
+  perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"
+}
+
 # taji_boot <state dir> <log> <command…>: the rule above; sets PID, PORT, TOKEN.
 # Returns 1 after printing the tails of <log> and <state dir>/taji.log.
 taji_boot() {

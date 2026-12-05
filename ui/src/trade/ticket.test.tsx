@@ -1,4 +1,4 @@
-import { registerDom } from "@taji/kit/test/dom";
+import { holdWire, registerDom } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { AccountRow } from "@taji/plugin";
 
@@ -8,12 +8,7 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver;
-globalThis.fetch = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
-// The market socket never opens, as `fetch` never answers: no stream lapsing on a refused connect redraws a quote reader outside `act`.
-globalThis.WebSocket = class {
-  close() {}
-  send() {}
-} as unknown as typeof WebSocket;
+holdWire();
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");

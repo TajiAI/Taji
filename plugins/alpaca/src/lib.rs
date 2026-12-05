@@ -346,6 +346,9 @@ impl AlpacaClient {
     /// Build a new client. `trading_url` is the login's own trading host,
     /// [`PAPER_TRADING_URL`] or [`LIVE_TRADING_URL`]. `limits` is the login's
     /// budget set, shared by every client on the login.
+    ///
+    /// # Panics
+    /// Outside a Tokio runtime: the client's request-rate log runs on it.
     pub fn new(login: Login, trading_url: &str, limits: Arc<ratelimit::RateLimits>) -> Self {
         start_rate_reporter();
         Self {
@@ -1339,8 +1342,8 @@ mod tests {
 
     /// A client's data and streaming hosts are the ones a login on the pair
     /// is granted, and nothing else is; the trading hosts are the venue arm's.
-    #[test]
-    fn every_url_the_client_dials_is_on_a_declared_host() {
+    #[tokio::test]
+    async fn every_url_the_client_dials_is_on_a_declared_host() {
         fn host(url: &str) -> &str {
             url.split_once("://").map_or(url, |(_, rest)| rest)
         }

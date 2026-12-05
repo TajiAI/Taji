@@ -9,6 +9,16 @@ export function answerSettings(): void {
   globalThis.fetch = ((input, init) => (String(input).endsWith("/verb/ui/settings/set") ? Promise.resolve(Response.json({})) : send(input, init))) as typeof fetch;
 }
 
+/** Nothing the page asks for answers: every read stays in flight and every socket stays opening, so no refused connect
+ * lapses a stream and redraws its reader outside `act`. */
+export function holdWire(): void {
+  globalThis.fetch = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+  globalThis.WebSocket = class {
+    close() {}
+    send() {}
+  } as unknown as typeof WebSocket;
+}
+
 const mounted: { root: Root; host: HTMLElement }[] = [];
 let hooked = false;
 

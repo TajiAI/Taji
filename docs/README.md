@@ -146,6 +146,7 @@ The configuration, the vocabulary and what each provider serves, each held by th
 Change Taji: what to read first, how to send a change, the checks, and the rules for docs and the window.
 
 - [Testing](contribute/testing.md): which checks a change needs, and how to run them.
+- [How Taji is built, tested and released](contribute/ci.md): what CI runs on a pull request, on `main`, nightly and at release, and how to rerun a job.
 - [Writing Taji docs](contribute/docs.md): the page types, templates and rules.
 - [The window's UI](contribute/ui.md): what the window may compute, scene first, tokens, parts, accessibility and copy.
 - [Shoot a README clip or still](contribute/media.md): the reels and scenes behind the README's media, and how to add one.

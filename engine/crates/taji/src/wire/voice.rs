@@ -2092,7 +2092,7 @@ impl Voices {
         agent: Arc<Agent>,
         app: Answer,
     ) {
-        match ws::authed(&mut ws, &tokens, &door).await {
+        match ws::authed(&mut ws, &tokens, &door, ws::AUTH_WITHIN).await {
             Some((scope, _)) if super::routes::get_scopes("ws/voice").contains(&scope) => {}
             Some(_) => return ws::close(&mut ws, 4403, "scope").await,
             None => return,

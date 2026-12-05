@@ -1,7 +1,7 @@
 // The page's `/ws/market` for the state tests: auth answered `hello`, every
 // later message kept in `sent`. One class for a test file, since the page holds
 // one socket (`market.ts`) whichever test opens it first; each file has its own
-// (`bun test --isolate`, package.json), so one that closes it for good (4401)
+// (`bun test --parallel`, package.json), so one that closes it for good (4401)
 // leaves the next file a live one. `install` before each test, so a reconnect
 // opens this class whatever the file put in `WebSocket`.
 export type Ask = {

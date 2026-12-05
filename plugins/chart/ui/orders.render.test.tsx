@@ -84,7 +84,7 @@ test("a sent line's word is not clickable", () => {
 });
 
 /** AAPL long 100 at 182.10 on the account's positions stream, as the kernel frames it; the stream's stop. The ask is
- *  taken out of `sent`, which the other files' tests read in a run without `--isolate`. */
+ *  taken out of `sent`, so a test's own reads start clean. */
 async function held(): Promise<() => Promise<void>> {
   const stop = watchPositions(ACCOUNT);
   await tick();

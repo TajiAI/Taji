@@ -10437,6 +10437,8 @@ pub(crate) mod fixture;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod typescript;
+#[cfg(test)]
 mod view_tests;
 
 #[cfg(test)]

@@ -1,4 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
+
+import { reopen } from "./reopen.fake";
+
+afterEach(() => void jest.useRealTimers());
 
 class Fake {
   binaryType = "blob";
@@ -28,8 +32,9 @@ test("a socket closed 4401 returns a phone to /app/, and the window's loopback p
   at("taji.tail-test.ts.net");
   connect();
   await tick();
+  jest.useFakeTimers();
   opened[0]!.close(1006);
-  await Bun.sleep(1100);
+  await reopen();
   expect(replaced).toEqual([]);
   opened[1]!.close(4401);
   expect(replaced).toEqual(["/app/"]);

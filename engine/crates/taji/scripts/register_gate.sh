@@ -151,7 +151,8 @@ cp -R "$HOME_DIR" "$GATE/home.before"
 say "boot: $KERNEL under HOME=$HOME_DIR"
 export TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 TAJI_STORE_DIR=$STORE TAJI_HOME=$TAJI_HOME_DIR
 export TAJI_REGISTER=$BIN/taji-register TAJI_BRIDGE=$BIN/taji-mcp
-taji_boot "$STATE" "$GATE/boot.log" env HOME="$HOME_DIR" "$KERNEL"
+# XDG_CONFIG_HOME too: on Linux Muse and Claude Desktop read it before HOME, and a CI runner sets it to its own.
+taji_boot "$STATE" "$GATE/boot.log" env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" "$KERNEL"
 [ -n "$TOKEN" ]; check $? "the kernel answers on its port"
 [ -n "$TOKEN" ] || { echo "VERDICT: FAIL ($FAILED)"; exit "$FAILED"; }
 

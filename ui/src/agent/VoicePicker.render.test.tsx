@@ -1,6 +1,6 @@
 // The voice picker over scripted clips: what it shows, what each key and act does, and what it plays when.
 import { press, registerDom } from "@taji/kit/test/dom";
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 
 registerDom("http://localhost/app/");
 globalThis.fetch = window.fetch = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
@@ -36,10 +36,13 @@ const VOICES = [
   { id: "sage", name: "Sage", tone: null },
 ];
 const after = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)));
+/** `ms` on fake timers: the 250 ms first-clip wait, held exactly however slow the run. */
+const later = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
 
 let unmount = async () => {};
 afterEach(async () => {
   await unmount();
+  jest.useRealTimers();
   heard.length = 0;
   hold("voice.volume", null);
 });
@@ -108,10 +111,11 @@ test("Esc closes and uses nothing; a click outside leaves it open", async () => 
 
 test("the first clip plays 250 ms after opening at the kept volume, from a random start; each move stops the last and plays the new voice's next clip; Use stops it", async () => {
   hold("voice.volume", 40);
+  jest.useFakeTimers();
   const { find, picker, said } = await open({ kept: "cedar" });
-  await after(150);
+  await later(249);
   expect(heard).toEqual([]);
-  await after(200);
+  await later(1);
   // Math.random is 0.5: of three clips, the second.
   expect(heard).toEqual(["play cedar_2 0.4"]);
   await press(picker, "ArrowLeft");
@@ -129,8 +133,9 @@ test("the first clip plays 250 ms after opening at the kept volume, from a rando
 });
 
 test("Close stops the clip; closed before 250 ms, nothing plays", async () => {
+  jest.useFakeTimers();
   const first = await open();
-  await after(300);
+  await later(250);
   await press(first.find("voice.picker.close")!);
   expect(heard).toEqual(["play marin_2 1", "pause"]);
   expect(first.said).toEqual(["close"]);
@@ -138,6 +143,6 @@ test("Close stops the clip; closed before 250 ms, nothing plays", async () => {
   heard.length = 0;
   const second = await open();
   await press(second.find("voice.picker.close")!);
-  await after(300);
+  await later(300);
   expect(heard.filter((one) => one.startsWith("play"))).toEqual([]);
 });

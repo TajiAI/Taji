@@ -183,6 +183,15 @@ test("the window's page posts no vault verb that makes, types, proves or voids t
   expect([...seen].filter((file) => file !== typed && VERB.test(readFileSync(file, "utf8"))).map(at)).toEqual([]);
 });
 
+// While a sheet loads, WebKit's rendering lays out with styles a script's layout read then resolves anew: a ResizeObserver
+// callback's read changed sizes just delivered, and the phone scenes' loop ended undelivered.
+test("the phone's `import()` of the sheet's forms links no stylesheet the page's own import closure has not", () => {
+  const sheets = (entry: string, skip: string[] = []) =>
+    new Set([...closure([entry], false, skip).seen].flatMap((file) => imports(file, false).filter((spec) => spec.endsWith(".css")).map((spec) => at(resolveSpec(file, spec)))));
+  const linked = sheets(join(REPO, "ui/src/app.tsx"), [FORMS]);
+  expect([...sheets(FORMS)].filter((sheet) => !linked.has(sheet))).toEqual([]);
+});
+
 test("the sheet's forms are imported outside `ui/src/sheet/` by `link/Sheet.tsx` alone, and by `import()` alone", () => {
   const importers = ["ui/src", "plugins", "packages"]
     .flatMap((dir) => files(join(REPO, dir)))

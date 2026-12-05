@@ -20,6 +20,10 @@ import type { FlowsNode } from "./flows";
 import type { Form } from "@taji/kit/link/forms";
 import { SHEET_GLASS } from "@taji/kit/ui/Float";
 import "./sheet.css";
+// The phone's forms' sheets, linked with the page so their `import()` loads none (why: `boundaries.test.ts`).
+import "./steps.css";
+import "./wipe.css";
+import "../sheet/install.css";
 
 // ── which form is open: page state, reachable from Connections ──
 let open: Form | null | undefined;

@@ -116,7 +116,7 @@ curl -s -H "x-taji-token: $TOKEN" "localhost:$PORT/" > "$GATE/root.json"
 say "the bridge's describe finds hello/wave off GET /read/routes"
 # stdin held open until the answer is read: the bridge aborts what is in flight when its stdin ends.
 mkfifo "$GATE/mcp.in" "$GATE/mcp.out"
-(cd "$ROOT" && exec timeout 60 bun run agent/src/mcp/stdio.ts < "$GATE/mcp.in" > "$GATE/mcp.out" 2> "$GATE/mcp.err") &
+(cd "$ROOT" && within 60 bun run agent/src/mcp/stdio.ts < "$GATE/mcp.in" > "$GATE/mcp.out" 2> "$GATE/mcp.err") &
 exec 6> "$GATE/mcp.in" 7< "$GATE/mcp.out"
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"route":"verb/hello/wave"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' >&6
 while IFS= read -r -t 60 line <&7; do
@@ -193,7 +193,7 @@ check $? "process_gate.sh ($GATE/process.log): $(grep VERDICT "$GATE/process.log
 
 say "the suites"
 (cd "$ROOT" && cargo test -p taji --lib plugin > "$GATE/test-plugin.log" 2>&1); check $? "cargo test -p taji --lib plugin: $(grep -E '^test result' "$GATE/test-plugin.log" | head -1)"
-(cd "$ROOT" && make test > "$GATE/make-test.log" 2>&1); check $? "make test: $(grep -E '^(agent|ui|window) test: +[0-9]+ (pass|fail)' "$GATE/make-test.log" | tr '\n' ' ')"
+(cd "$ROOT" && make test > "$GATE/make-test.log" 2>&1); check $? "make test: $(grep -E '^(agent|ui|window) test: +([0-9]+ (pass|fail)|\(fail\))' "$GATE/make-test.log" | tr '\n' ' ')"
 
 echo
 echo "VERDICT: $([ "$FAILED" = 0 ] && echo PASS || echo "FAIL ($FAILED)")"

@@ -114,7 +114,7 @@ Taji is local-only: no account, telemetry, analytics or crash reporting, and no 
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) states the policy: issues are welcome; pull requests aren't accepted yet. [AGENTS.md](AGENTS.md) has the build and test commands and the rules for working in the repository.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to report an issue and send a pull request; both are welcome. [AGENTS.md](AGENTS.md) has the build and test commands and the rules for working in the repository.
 
 ## Licence
 

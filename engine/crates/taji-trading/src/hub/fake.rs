@@ -524,8 +524,8 @@ impl Hub {
     /// [`Hub::fetch`] at the clock with each running bar cut and `g.at`
     /// unread: what a test reads closed bars with.
     pub async fn fetch_cut(&self, g: &Get, policy: &Policy) -> Result<Answer, ReadError> {
-        let now = jiff::Timestamp::now().as_second();
-        self.read_cut(g, policy, &Paid::default(), true, now).await
+        self.read_cut(g, policy, &Paid::default(), true, self.wall())
+            .await
     }
 }
 
@@ -1119,6 +1119,15 @@ pub fn chain_body(
 /// As the hub's chain read refuses it.
 pub fn chain_part(part: Part, store: &Store, keep: &ChainKeep) -> Result<Part, ReadError> {
     options::chain_part(part, None, store, keep)
+}
+
+/// `facts` admitted to the process's table as a hub seating their source admits
+/// them: a store opened with no hub replays its pulls through that source's parse.
+///
+/// # Panics
+/// Other facts held under their id.
+pub fn admit(facts: &'static taji_plugin::vendor::Facts) {
+    super::plugin::admit(&[facts]).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The facts the process's table holds for `p`'s source.

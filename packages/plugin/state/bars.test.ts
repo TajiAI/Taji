@@ -1,13 +1,15 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { Bool, Decimal, makeData, makeVector, Table, TimestampMicrosecond, Uint64, Utf8, tableToIPC, vectorFromArray } from "apache-arrow";
 
 import { install, live, sent } from "./market.fake";
+import { reopen } from "./reopen.fake";
 const { feedBars, getBars, subscribeBars } = await import("./bars");
 const tick = () => new Promise((wake) => setTimeout(wake, 0));
 
 const stops: (() => void)[] = [];
 beforeEach(install);
 afterEach(() => {
+  jest.useRealTimers();
   for (const stop of stops.splice(0)) stop();
   sent.length = 0;
 });
@@ -93,8 +95,9 @@ test("every open streams each wire again, from its feeds' first held bar", async
   stops.push(feedBars("MSFT", "D", undefined, undefined, undefined, { history: () => {}, live: () => {}, status: () => {}, from: () => 1_700_000_000 }));
   await tick();
   sent.length = 0;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1000 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   expect(sent.map((msg) => [msg.type, msg.symbols?.[0], msg.timeframe, msg.from])).toEqual([
     ["stream", "AAPL", "1m", undefined],
     ["stream", "MSFT", "D", 1_700_000_000],
@@ -249,9 +252,10 @@ test("a closed socket marks each pane's feed disconnected, keeping the facts it 
   const { pair, id } = await joined("AAPL", "5m");
   const said = (liveness: string) => live().frame({ type: "status", id, symbol: "AAPL", provider: "alpaca", liveness, delay_s: null, last_tick_utc: 1_700_000_000, session: "regular", adjusted: true, error: null });
   said("live");
+  jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
   expect(pair.node()).toMatchObject({ liveness: "disconnected", source: "alpaca", last_tick_utc: 1_700_000_000 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   said("live");
   expect(pair.node()?.liveness).toBe("live");
 });
@@ -316,8 +320,9 @@ test("a reopened socket streams from the first held bar, and its history replace
   const { pair, id } = await joined("equity:TSLA", "1m");
   live().frame({ type: "rows", id, history: true }, batch([[600, 1n, 1n, true], [660, 1n, 1n, true]]));
   sent.length = 0;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1000 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   expect(sent.find((ask) => ask.symbols?.[0] === "equity:TSLA")).toEqual({ type: "stream", id, product: "bars", symbols: ["equity:TSLA"], timeframe: "1m", session: "regular", from: 600 } as never);
   live().frame({ type: "rows", id, history: true }, batch([[600, 2n, 1n, true], [660, 2n, 1n, true], [720, 2n, 1n, false]]));
   expect(pair.node()?.rows?.map((row) => row.t)).toEqual([600, 660, 720]);
@@ -520,8 +525,9 @@ test("a reopened styled stream's first history frame replaces the held rows, so 
   // A pan-back's older reach held: four bars.
   live().frame({ type: "rows", id, history: true }, batch([[60, 1n, 1n, true], [120, 2n, 1n, true], [180, 3n, 1n, true], [240, 4n, 1n, false]]));
   const epoch = styled.node()!.epoch;
+  jest.useFakeTimers();
   live().onclose?.({ code: 1000 });
-  await new Promise((wake) => setTimeout(wake, 1100));
+  await reopen();
   // The kernel's series afresh is its own reach: two bars, then a tick of the last from n 1.
   live().frame({ type: "rows", id, history: true }, batch([[180, 5n, 1n, true], [240, 6n, 1n, false]]));
   live().frame({ type: "rows", id, from: 1 }, batch([[240, 7n, 1n, false]]));
