@@ -127,6 +127,8 @@ impl AsyncWrite for Tcp {
 
 /// The largest message a client may send; every one is a few hundred bytes of JSON.
 const CLIENT_MAX: usize = 64 << 10;
+/// How long a socket has to send its first message, the [`Auth`].
+pub(super) const AUTH_WITHIN: Duration = Duration::from_secs(5);
 /// How often a `/ws/live` socket compares the `rate_limits` rows.
 const LIMITS_TICK: Duration = Duration::from_secs(1);
 /// How often a `/ws/live` socket sends a `beat` frame so a silent socket is caught.
@@ -336,11 +338,16 @@ pub struct Auth {
     hidden: Option<bool>,
 }
 
-/// The first message, within 5 s, is an [`Auth`] holding a token `door`
+/// The first message, within `within` ([`AUTH_WITHIN`]), is an [`Auth`] holding a token `door`
 /// hears; the token's scope and the message, or `None` when the socket is
 /// closed 4401, or 4400 for one over [`CLIENT_MAX`].
-pub(super) async fn authed(ws: &mut Socket, tokens: &Tokens, door: &Door) -> Option<(Scope, Auth)> {
-    let first = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+pub(super) async fn authed(
+    ws: &mut Socket,
+    tokens: &Tokens,
+    door: &Door,
+    within: Duration,
+) -> Option<(Scope, Auth)> {
+    let first = tokio::time::timeout(within, ws.next()).await;
     if let Ok(Some(Err(tungstenite::Error::Capacity(_)))) = first {
         close(ws, 4400, "unparseable").await;
         return None;
@@ -948,7 +955,7 @@ pub(super) type Gone = Arc<dyn Fn(Scope, String) + Send + Sync>;
 /// A page socket whose auth carries `"hidden":true` hears capture asks but is
 /// no window.
 pub(super) async fn live(mut ws: Socket, tokens: Arc<Tokens>, door: Door, live: Live, gone: Gone) {
-    let Some((scope, auth)) = authed(&mut ws, &tokens, &door).await else {
+    let Some((scope, auth)) = authed(&mut ws, &tokens, &door, AUTH_WITHIN).await else {
         return;
     };
     let client = uuid::Uuid::now_v7().to_string();
@@ -1279,7 +1286,7 @@ impl ChatAsk {
 /// socket 4409. A frame queued for a subscription since replaced or ended is
 /// never sent, its lag included.
 pub(super) async fn agent(mut ws: Socket, tokens: Arc<Tokens>, door: Door, agent: Arc<Agent>) {
-    match authed(&mut ws, &tokens, &door).await {
+    match authed(&mut ws, &tokens, &door, AUTH_WITHIN).await {
         Some((scope, _)) if super::routes::get_scopes("ws/agent").contains(&scope) => {}
         Some(_) => return close(&mut ws, 4403, "scope").await,
         None => return,
@@ -3655,7 +3662,7 @@ pub(super) async fn market(
 ) {
     let scope = match by_header {
         Some(scope) => scope,
-        None => match authed(&mut ws, &tokens, &door).await {
+        None => match authed(&mut ws, &tokens, &door, AUTH_WITHIN).await {
             Some((scope, _)) => scope,
             None => return,
         },
@@ -4400,7 +4407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_token_and_a_late_one_are_closed_4401() {
+    fn a_wrong_token_is_closed_4401() {
         let addr = quiet();
         let mut wrong = dial(addr, None).unwrap();
         wrong
@@ -4417,8 +4424,35 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(closed(&mut same_length), (4401, "unauthorized".into()));
-        let mut late = dial(addr, None).unwrap();
-        assert_eq!(closed(&mut late), (4401, "unauthorized".into()));
+    }
+
+    /// A socket that sends nothing within `within` is closed 4401, not before.
+    #[tokio::test]
+    async fn a_late_first_message_is_closed_4401() {
+        const WITHIN: Duration = Duration::from_millis(200);
+        let (mut server, mut client) = socket_pair().await;
+        // Before the socket is served, so before its timer starts.
+        let opened = std::time::Instant::now();
+        let task = tokio::spawn(async move {
+            super::authed(&mut server, &tokens(), &Door::Local, WITHIN)
+                .await
+                .is_none()
+        });
+        let Some(Ok(Message::Close(Some(close)))) = client.next().await else {
+            panic!("a close frame");
+        };
+        assert!(
+            opened.elapsed() >= WITHIN,
+            "no close before its wait: {:?}",
+            opened.elapsed()
+        );
+        assert_eq!(
+            (u16::from(close.code), &*close.reason),
+            (4401, "unauthorized")
+        );
+        // Answers the close, so the server's closing handshake ends at once.
+        assert!(client.next().await.is_none());
+        assert!(task.await.unwrap(), "no auth");
     }
 
     /// `/ws/market` takes the token on the upgrade as an HTTP route does:
@@ -5024,6 +5058,26 @@ mod tests {
         assert_eq!(databento[0]["limits"].as_array().unwrap().len(), 6);
     }
 
+    /// A connected server and client socket over loopback, past any upgrade.
+    async fn socket_pair() -> (Socket, WebSocketStream<tokio::net::TcpStream>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted, connected) =
+            tokio::join!(listener.accept(), tokio::net::TcpStream::connect(addr),);
+        let (server_stream, _) = accepted.unwrap();
+        let server = WebSocketStream::from_raw_socket(
+            Tcp {
+                tcp: server_stream,
+                ending: None,
+            },
+            Role::Server,
+            None,
+        )
+        .await;
+        let client = WebSocketStream::from_raw_socket(connected.unwrap(), Role::Client, None).await;
+        (server, client)
+    }
+
     /// A silent `/ws/live` socket hears a `beat` with no `seq` once its beat
     /// interval passes, and subsequent changes keep their numbered sequence.
     /// Real time on a short beat: paused time would auto-advance while the
@@ -5033,22 +5087,7 @@ mod tests {
         const BEAT: Duration = Duration::from_millis(200);
         let changes = Stamper::booted();
         let live = Live::new(changes.clone(), Carried::default());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (accepted, connected) =
-            tokio::join!(listener.accept(), tokio::net::TcpStream::connect(addr),);
-        let (server_stream, _) = accepted.unwrap();
-        let client_stream = connected.unwrap();
-        let mut server = WebSocketStream::from_raw_socket(
-            Tcp {
-                tcp: server_stream,
-                ending: None,
-            },
-            Role::Server,
-            None,
-        )
-        .await;
-        let mut client = WebSocketStream::from_raw_socket(client_stream, Role::Client, None).await;
+        let (mut server, mut client) = socket_pair().await;
         // Before the socket is served, so before its beat timer starts.
         let opened = std::time::Instant::now();
         let task = tokio::spawn(async move {
