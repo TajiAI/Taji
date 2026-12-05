@@ -1004,7 +1004,7 @@ dependencies = [
  "arrow",
  "bytes",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "reqwest 0.13.5",
  "rust_decimal",
  "serde_json",
@@ -1992,7 +1992,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "env_filter",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
 ]
 
@@ -3059,12 +3059,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.3"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
- "jiff-core 1.0.2",
- "jiff-static 1.0.3",
+ "jiff-core 1.1.0",
+ "jiff-static 1.1.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -3084,9 +3084,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.0.2"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
 dependencies = [
  "log",
 ]
@@ -3105,11 +3105,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.3"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
 dependencies = [
- "jiff-core 1.0.2",
+ "jiff-core 1.1.0",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -6196,7 +6196,7 @@ dependencies = [
  "indexmap 1.9.3",
  "indexmap 2.14.2",
  "jiff 0.2.46",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
@@ -6439,7 +6439,7 @@ dependencies = [
  "arrow",
  "bytes",
  "calamine",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "reqwest 0.13.5",
  "rust_decimal",
  "serde_json",
@@ -6476,7 +6476,7 @@ name = "stadium"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -7003,7 +7003,7 @@ dependencies = [
  "hello",
  "hmac",
  "indicators",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "jsonschema",
  "junction",
  "libc",
@@ -7080,7 +7080,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rmp-serde",
@@ -7108,7 +7108,7 @@ dependencies = [
  "chrono",
  "form_urlencoded",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "libm",
  "log",
  "reqwest 0.13.5",
@@ -7133,7 +7133,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -7167,7 +7167,7 @@ dependencies = [
  "bytes",
  "chrono",
  "databento",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
@@ -7201,7 +7201,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "rust_decimal",
  "serde",
@@ -7220,7 +7220,7 @@ name = "taji-fred"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
@@ -7256,7 +7256,7 @@ dependencies = [
  "arrow",
  "base64 0.23.1",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "jsonschema",
  "libc",
  "log",
@@ -7286,7 +7286,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "ibapi",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "rust_decimal",
  "serde",
@@ -7325,7 +7325,7 @@ name = "taji-indicators-host"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "jsonschema",
  "proc-macro2",
  "serde",
@@ -7342,7 +7342,7 @@ dependencies = [
 name = "taji-live"
 version = "0.1.0"
 dependencies = [
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "rust_decimal",
  "serde_json",
  "taji-brokerage",
@@ -7360,7 +7360,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rusqlite",
@@ -7387,7 +7387,7 @@ dependencies = [
  "env_logger",
  "hello",
  "indicators",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "reqwest 0.13.5",
  "rust_decimal",
  "serde",
@@ -7494,7 +7494,7 @@ dependencies = [
  "chrono",
  "dirs",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "jsonschema",
  "log",
  "rust_decimal",
@@ -7529,7 +7529,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
@@ -7552,7 +7552,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "rust_decimal",
  "serde_json",
  "taji-plugin",
@@ -7567,7 +7567,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
@@ -7597,7 +7597,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
@@ -7690,7 +7690,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
@@ -7723,7 +7723,7 @@ dependencies = [
  "duckdb",
  "dunce",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "jsonschema",
  "log",
  "rcgen",
@@ -7779,7 +7779,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
@@ -7804,7 +7804,7 @@ name = "taji-types"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "rust_decimal",
  "schemars 1.2.3",
@@ -7846,7 +7846,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.0",
  "log",
  "rust_decimal",
  "serde",
