@@ -27,16 +27,18 @@ flowchart LR
     changes --> scenes
     changes --> docs
     changes --> lint
+    changes --> workspaces
     always[licences, sidecar, workflows, advisories]
-    linux & extras & ts & scenes & docs & lint & always --> pass[ci-pass]
+    linux & extras & ts & scenes & docs & lint & workspaces & always --> pass[ci-pass]
 ```
 
 `changes.py` decides by path:
 
-- A change under one crate builds that crate and every workspace member that depends on it, by any Cargo path dependency (`-p` each). It runs their tests (`cargo nextest run -E 'rdeps(<crate>)'`) in one shard, their doc tests and their clippy.
-- A docs page or a `*.md` file adds `taji`'s `docs` test. The `docs` job (the site's build and tests) runs for any path the site reads and for any path no rule excludes from it.
+- A change under one crate builds that crate and every workspace member that depends on it, by any Cargo path dependency (`-p` each). It runs their tests (`cargo nextest run -E 'rdeps(<crate>)'`), their doc tests and their clippy. That runs in one shard, or in all four when it holds `taji`'s tests, most of the suite's time.
+- A docs page, a `*.md` file, or any file under a root `taji`'s `docs` test scans for `TAJI_*` variables (`engine/`, `window/`, `agent/src/`, `substrate/`, `plugins/`) adds that test. A file `the_wire_fixture_is_the_kernels` writes (`docs/reference/coverage/`, `schema/wire.json`, `packages/wire/wire.ts`, `taji`'s `tests/fixtures/wire/`) adds that test. The `docs` job (the site's build and tests) runs for any path the site reads and for any path no rule excludes from it.
 - A script under `engine/crates/taji/scripts/` or a plugin's Python runs the gates in `test-extras`: `python_gate.sh`, `desk_gate.sh` and `register_gate.sh`.
-- A change under `window/` or `packages/kit/` runs the TypeScript jobs alone. Their tests are the files importing a changed `.ts` or `.tsx` (`bun test --changed`), then the phone scenes in WebKit; any other TypeScript-side file (a manifest, a stylesheet, a fixture) runs every test.
+- A change under `ui/`, `packages/kit/`, `packages/plugin/`, `packages/wire/`, a plugin's `ui/` or `agent/` runs `taji`'s tests and its dependents' (`taji` embeds the page built from them and runs the agent bridge), with the TypeScript jobs; `window/` runs the TypeScript jobs and the `docs` test alone. The TypeScript tests are the files importing a changed `.ts` or `.tsx` (`bun test --changed`), then the phone scenes in WebKit; any other TypeScript-side file (a manifest, a stylesheet, a fixture) runs every test.
+- A change under `packages/taji-rs`, `plugins/taji-gex`, `plugins/taji-darkpool` or `plugins/taji-orderflow`, each its own Cargo workspace, runs the `workspaces` job: rustfmt, clippy, tests and cargo-deny in each. `packages/taji-rs` also runs the root workspace in full, which builds it as `taji-host`'s dependency.
 - A change under `substrate/` also runs `substrate/`'s own workspace and the `taji-indicators-wasm` crate, which no root run reaches, and everything in the root workspace.
 - A change to the Makefile, a lockfile, `Cargo.toml`, the toolchain pins, `.github/workflows/`, `.github/scripts/`, `.cargo/` or `.config/`, and any path no rule names, runs everything. A pull request that touches 3,000 files or more, where the files API stops, does too. An unknown path costs time, never a miss.
 
@@ -45,7 +47,7 @@ flowchart LR
 What a narrowed run cannot catch:
 
 - A break that shows only under the whole workspace's Cargo feature unification. A narrowed run unifies features over its packages alone, so that break shows on `main`'s full run, not on the pull request.
-- A dependency Cargo does not record. `changes.py` follows `path` dependencies between members; a test that runs another crate's binary or reads another crate's files, with no Cargo edge, is not followed.
+- A dependency Cargo does not record. `changes.py` follows `path` dependencies between members and the reads its `READERS` names; any other test that runs another crate's binary or reads another crate's files, with no Cargo edge, is not followed.
 - macOS and Windows. A break there shows in the nightly or at release, not on the pull request.
 - A file an import graph does not reach. `bun --changed` follows imports alone.
 
@@ -59,7 +61,7 @@ Everything. A push to `main`, and a maintainer's dispatch of `ci.yml`, skip `cha
 
 ## What gates a merge?
 
-`ci-pass` is a job that waits on every other job (`changes`, `test-linux`, `test-extras`, `test-ts`, `scenes`, `docs`, `lint`, `licences`, `sidecar`, `workflows`, `advisories`) and fails if any ended other than success or skipped. A job a narrowed pull request does not need is skipped, which is why a docs-only change passes without a Rust test. A cancelled or failed job fails it. The ruleset requires `ci-pass`, so a job added to `ci.yml` must be added to its `needs`, or nothing gates on it.
+`ci-pass` is a job that waits on every other job (`changes`, `test-linux`, `test-extras`, `test-ts`, `scenes`, `docs`, `lint`, `workspaces`, `licences`, `sidecar`, `workflows`, `advisories`) and fails if any ended other than success or skipped. A job a narrowed pull request does not need is skipped, which is why a docs-only change passes without a Rust test. A cancelled or failed job fails it. The ruleset requires `ci-pass`, so a job added to `ci.yml` must be added to its `needs`, or nothing gates on it.
 
 The `main` ruleset is a GitHub setting, not a file in the tree: it takes squash merges only, keeps a linear history, and requires `ci-pass`. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests) tells a contributor the same, and that `main` stays one commit per change.
 

@@ -52,6 +52,7 @@ jobs:
       ts_full: ${{ steps.pick.outputs.ts_full }}
       docs: ${{ steps.pick.outputs.docs }}
       gates: ${{ steps.pick.outputs.gates }}
+      workspaces: ${{ steps.pick.outputs.workspaces }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,7 +63,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          everything() { printf 'rust=true\nfilter=\nscope=--workspace\nshards=[1, 2, 3, 4]\nsubstrate=true\nts=true\nts_full=true\ndocs=true\ngates=true\n' >> "$GITHUB_OUTPUT"; }
+          everything() { printf 'rust=true\nfilter=\nscope=--workspace\nshards=[1, 2, 3, 4]\nsubstrate=true\nts=true\nts_full=true\ndocs=true\ngates=true\nworkspaces=true\n' >> "$GITHUB_OUTPUT"; }
           [ -n "$PR" ] || { everything; exit 0; }
           files="$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')"
           # The files API stops at 3,000.
@@ -358,6 +359,44 @@ jobs:
         working-directory: substrate/taji-indicators-wasm
       - *sccache-stats
 
+  # The separate Cargo workspaces Dependabot bumps, which no root run reaches (changes.py's WORKSPACES).
+  workspaces:
+    needs: changes
+    if: needs.changes.outputs.workspaces == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [packages/taji-rs, plugins/taji-gex, plugins/taji-darkpool, plugins/taji-orderflow]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain and the rustfmt and clippy components the root's rust-toolchain.toml pins, at the channel each pins.
+      - run: rustup toolchain install
+        working-directory: .
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ matrix.dir }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-deny@0.22.1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-run
+      - *offline
+      - run: offline cargo test --locked
+      - run: cargo deny --manifest-path "$GITHUB_WORKSPACE/$DIR/Cargo.toml" --config "$GITHUB_WORKSPACE/deny.toml" check
+        env:
+          DIR: ${{ matrix.dir }}
+      - run: git diff --exit-code
+
   licences:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -458,7 +497,7 @@ jobs:
 
   ci-pass:
     if: always()
-    needs: [changes, test-linux, test-extras, test-ts, scenes, docs, lint, licences, sidecar, workflows, advisories]
+    needs: [changes, test-linux, test-extras, test-ts, scenes, docs, lint, workspaces, licences, sidecar, workflows, advisories]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
