@@ -4260,7 +4260,6 @@ mod tests {
     #[cfg(unix)]
     fn chat_says(socket: &mut Client, ask: &Value) {
         socket.send(Message::text(ask.to_string())).unwrap();
-        // After the send: the first check builds the validators, slower than the auth's 5 s.
         chat_conforms("client", ask);
     }
 
@@ -4530,8 +4529,6 @@ mod tests {
     fn begun(addr: SocketAddr) -> (Client, u64) {
         let mut socket = dial(addr, None).unwrap();
         let auth = json!({ "type": "auth", "token": TOKEN });
-        // Sent before the first check, which builds the validators: under load
-        // that outlasts the auth's 5 s.
         socket.send(Message::text(auth.to_string())).unwrap();
         live_conforms("client", &auth);
         let hello = next(&mut socket);
@@ -4543,8 +4540,6 @@ mod tests {
     fn resumed(addr: SocketAddr, since: u64) -> (Client, Value) {
         let mut socket = dial(addr, None).unwrap();
         let auth = json!({ "type": "auth", "token": TOKEN, "since": since });
-        // Sent before the first check, which builds the validators: under load
-        // that outlasts the auth's 5 s.
         socket.send(Message::text(auth.to_string())).unwrap();
         live_conforms("client", &auth);
         let mut hello = next(&mut socket);
@@ -5378,9 +5373,7 @@ mod tests {
         ask(socket, sent);
     }
 
-    /// An auth then `hello`, each held to the contract before the dial: the
-    /// first check builds the validators, which under load outlasts the auth's
-    /// 5 s and, for a test that reads nothing, the socket's unanswered-ping bound.
+    /// An auth then `hello`, each held to the contract.
     fn market_authed(addr: SocketAddr) -> Client {
         market_conforms("client", &json!({ "type": "auth", "token": TOKEN }));
         market_conforms("kernel", &json!({ "type": "hello", "seq": 0 }));
@@ -7475,11 +7468,11 @@ mod tests {
             .collect()
     }
 
-    /// The UTC second of the slice of `every` s after the clock's: a row pushed there is never
-    /// of a slice before the seed's.
+    /// The UTC second of a slice of `every` s an hour past the clock's: however slow the test, the
+    /// seed, which opens the clock's slice, holds none of its rows and the clock closes none.
     fn next_slice(every: i64) -> i64 {
         let now = jiff::Timestamp::now().as_second();
-        now - now.rem_euclid(every) + every
+        now - now.rem_euclid(every) + 3600
     }
 
     #[test]
@@ -7621,12 +7614,14 @@ mod tests {
         use super::super::data::tests::prints_of;
         use taji_trading::hub::TickEvent;
         let a = 100 * 10_000_000_000;
-        let at = (jiff::Timestamp::now().as_millisecond().div_euclid(250) + 4) * 250;
-        let stored = prints_of("ws-sum-clock", &[(at, a, 2.0, 1), (at + 10, a, 3.0, 1)]);
+        let none = prints_of("ws-sum-clock", &[]);
         let product = DataProduct::of_wire("toy-heat.ws-sum-clock").unwrap();
-        let (tx, mut socket) = fold_socket(product, stored.clone(), "index:$TOY");
+        let (tx, mut socket) = fold_socket(product, none, "index:$TOY");
         ask_every(&mut socket, product.wire(), json!("0.25"));
-        tx.send(TickEvent::Batch(stored)).unwrap();
+        // Timed off the ask, not the socket's setup, so the seed's slice is not yet past it.
+        let at = (jiff::Timestamp::now().as_millisecond().div_euclid(250) + 4) * 250;
+        let pushed = prints_of("ws-sum-clock", &[(at, a, 2.0, 1), (at + 10, a, 3.0, 1)]);
+        tx.send(TickEvent::Batch(pushed)).unwrap();
         assert_eq!(next_marks(&mut socket), [(at, a, 1, 5.0, false)]);
     }
 
@@ -8218,8 +8213,6 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         use taji_trading::hub::TickEvent;
         let d = rust_decimal::Decimal::new;
-        // Builds the contract's validators, which would leave the client unreading past a ping.
-        market_conforms("kernel", &json!({ "type": "hello", "seq": 0 }));
         let (feed, held) = Feed::fed(
             DataProduct::Quotes,
             &crate::it("equity:AAPL"),

@@ -70,30 +70,30 @@ Gate scripts are in `engine/crates/taji/scripts/` and exit non-zero on failure, 
 cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored
 ```
 
-It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json` and `docs/reference/coverage/`. Then:
+It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`, `packages/wire/wire.ts` and `docs/reference/coverage/`. Then:
 
 1. Read `git diff schema/wire.json`: declare every change ([Contributing](../../CONTRIBUTING.md#api-changes)).
-2. `pnpm --filter @taji/wire gen` regenerates `packages/wire/wire.ts` (`make test` fails while stale); `make type-check` then catches a client a changed type breaks.
+2. `make type-check` catches a client a changed type breaks.
 3. Commit them with it.
 
 ## What CI covers
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main`, every push to it, a `v*` tag and a maintainer's dispatch; `main` takes a change only through a pull request whose checks pass. macOS and Windows are tested only by [`platforms.yml`](../../.github/workflows/platforms.yml), which `release.yml` runs beside its installer builds on a `v*` tag and a dispatch: a break on either shows up there, not on the pull request.
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main`, every push to it and a maintainer's dispatch; `main` takes a change only through a pull request whose `ci-pass` check passes. A push to `main` runs everything. A pull request runs what its changed files can break, as [`.github/scripts/changes.py`](../../.github/scripts/changes.py) decides: a crate's change runs that crate's tests and its dependents' (`cargo nextest run -E 'rdeps(<crate>)'`), a docs page `taji`'s `docs` test, the window and `packages/kit` the TypeScript suite alone; a lockfile, toolchain or workflow change, and any path it does not name, runs everything. Rust tests run under `cargo-nextest` ([`.config/nextest.toml`](../../.config/nextest.toml)) in four parallel shards, on a build cache only `main` writes; it kills a test hung past 5 minutes. Each test runs in its own process there: one that leans on another test's setup in the same process fails, and a `harness = false` binary runs through `taji_plugin::harness::run` so nextest can list it. macOS and Windows are tested only by [`platforms.yml`](../../.github/workflows/platforms.yml), nightly and from `release.yml` beside its installer builds: a break on either shows up there, not on the pull request.
 
 | Check | CI | You |
 |---|---|---|
 | `cargo fmt --check`, `cargo clippy -D warnings` | `lint`, both workspaces and `taji-indicators-wasm`; `platforms` also runs clippy on macOS and Windows x64, for their own code | [Format and lint](#format-and-lint) |
-| `cargo test --locked --workspace` | Linux, both workspaces and `taji-indicators-wasm`; `platforms`, both workspaces on macOS | the kernel row, wire, schema and docs tests included |
+| `cargo nextest run --workspace` and `cargo test --doc` | `test-linux`, the root workspace in four shards; `test-extras`, its doc tests, `substrate/` and `taji-indicators-wasm`; `platforms`, `cargo test` in both workspaces on macOS | the kernel row, wire, schema and docs tests included |
 | `cargo test --locked --workspace`, `make test`, `make type-check`, a clean tree on Windows x64; `taji-host`'s sandbox suite on Windows arm64 | `platforms` | those rows, on Windows |
-| `make test`, `make type-check` | Linux; `platforms` on macOS | the pane row |
-| `make lint` | Linux | the same |
-| A clean tree after tests | Linux (`git diff --exit-code`) | `git status` after the fixture rewrite |
+| `make test`, `make type-check` | `test-ts`; `platforms` on macOS | the pane row |
+| `make lint` | `test-ts` | the same |
+| A clean tree after tests | `test-linux`, `test-extras` and `test-ts` (`git diff --exit-code`) | `git status` after the fixture rewrite |
 | `cargo deny check`, `cargo vet --locked`; `notices_test.py` and `stage_check_test.py`, the vendored notices held to the lockfiles | `licences`, both workspaces | the dependency and packaging rows |
 | The Tailscale sidecar (`plugins/tailscale/sidecar`): `go mod verify`, `go mod tidy -diff`, `go vet`, `go test -race`, a build for each release target, `govulncheck` | `sidecar` | those commands there |
 | `make docs`: the docs site's build, tests and type-check | `docs` | the docs row |
-| zizmor and actionlint over the workflows | `workflows` | none |
+| zizmor and actionlint over the workflows; `changes_test.py` | `workflows` | none |
 | osv-scanner over both `pnpm-lock.yaml` (the root's and `docs-site/`'s), both `requirements.lock`, `go.mod`; `cargo deny check advisories` in all five Cargo workspaces | `advisories` | none |
-| `python_gate.sh` offline (no `GATE_ONLINE`), `desk_gate.sh`, `register_gate.sh` | Linux; `platforms` on macOS | the Python, pane and agent rows |
+| `python_gate.sh` offline (no `GATE_ONLINE`), `desk_gate.sh`, `register_gate.sh` | `test-extras` when it runs every test; `platforms` on macOS | the Python, pane and agent rows |
 | `pnpm --filter @taji/ui mock:app:reach <dir> --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'` (a sample of the scenes; exit = FAIL count) | `scenes`, Linux | the scene row, over the scenes you touched |
 | `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh`, `ui_gate.sh` | `platforms`, macOS | the plugin and window rows |
 | Live suites, `python_gate.sh` with `GATE_ONLINE=1` | not run | the provider and Python rows |

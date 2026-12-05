@@ -4948,6 +4948,8 @@ scopes = ["local", "agent"]
             ..Facts::NONE
         };
 
+        // The kernel's vendors: `span` asks a quote now only where a provider with bars reads one.
+        let _vendors = crate::wire::fixture::composed();
         let rt = tokio::runtime::Runtime::new().expect("a runtime");
         let state = tempfile::tempdir().expect("a state dir");
         let (wake, lanes) = crate::data::wake_lanes();

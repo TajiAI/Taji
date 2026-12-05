@@ -311,7 +311,7 @@ mod tests {
         let (name, release, _done) = park(&pool, Lane::Interactive);
         name.recv_timeout(GUARD).unwrap();
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
+        let reading = std::thread::spawn(move || {
             let inner = root.clone();
             let out = on(Lane::Live, || {
                 super::super::db::read(&root, move |_| {
@@ -325,6 +325,7 @@ mod tests {
         });
         assert_eq!(rx.recv_timeout(GUARD).expect("no deadlock"), Ok(1));
         release.send(()).unwrap();
+        reading.join().unwrap();
     }
 
     #[test]
@@ -366,7 +367,7 @@ mod tests {
         let vendor = Arc::new(Slow::new(Duration::ZERO));
         let (tx, rx) = channel();
         let seen = vendor.clone();
-        std::thread::spawn(move || {
+        let hub = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -386,5 +387,7 @@ mod tests {
         for (_, release, _) in held {
             release.send(()).unwrap();
         }
+        // The store drops on that thread, closing DuckDB: an exit before it ends crashes.
+        hub.join().unwrap();
     }
 }

@@ -2332,11 +2332,12 @@ fn a_read_answers_while_a_write_is_held() {
     .expect("queued");
     inside.recv().expect("the writer busy");
     let (done, answered) = mpsc::channel();
-    std::thread::spawn(move || {
+    let reading = std::thread::spawn(move || {
         let _ = done.send(read_one(&hub, &daily_ask(D0, D0 + 10 * DAY), None));
     });
     let read = answered.recv_timeout(Duration::from_secs(2));
     release.send(()).expect("the writer waits");
+    reading.join().expect("the reader");
     let part = read
         .expect("the read waited on the writer")
         .expect("the store answers");
@@ -14824,11 +14825,6 @@ fn a_silent_socket_host_never_takes_history_away() {
     };
 
     let first = tempfile::tempdir().expect("a state dir");
-    let hub = probed(first.path());
-    assert_eq!(equity(&hub), None, "unknown: no socket answered");
-    let part = massive_aapl_rows(&hub).expect("unknown history is served");
-    assert_eq!(part.source, Source::Vendor, "{part:?}");
-
     let again = tempfile::tempdir().expect("a state dir");
     std::fs::create_dir_all(again.path().join("sources")).expect("sources");
     std::fs::write(
@@ -14836,9 +14832,23 @@ fn a_silent_socket_host_never_takes_history_away() {
         r#"{"massive":{"equity":{"access":"realtime"}}}"#,
     )
     .expect("written");
-    let hub = probed(again.path());
-    std::thread::sleep(Duration::from_secs(11));
-    assert_eq!(equity(&hub), Some(Access::Realtime));
+    // The two hubs share nothing, so their handshake waits overlap.
+    let (unknown, held) = std::thread::scope(|s| {
+        let unknown = s.spawn(|| probed(first.path()));
+        let held = s.spawn(|| {
+            let hub = probed(again.path());
+            std::thread::sleep(Duration::from_secs(11));
+            hub
+        });
+        (
+            unknown.join().expect("probed"),
+            held.join().expect("probed"),
+        )
+    });
+    assert_eq!(equity(&unknown), None, "unknown: no socket answered");
+    let part = massive_aapl_rows(&unknown).expect("unknown history is served");
+    assert_eq!(part.source, Source::Vendor, "{part:?}");
+    assert_eq!(equity(&held), Some(Access::Realtime));
 }
 
 fn equity(hub: &Hub) -> Option<Access> {
@@ -16039,10 +16049,12 @@ async fn a_relink_on_the_same_gateway_keeps_its_warm_timer() {
 async fn bars_client_off_runtime(hub: &Arc<Hub>) -> Result<Arc<dyn HistoricalData>, TradingError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let hub = hub.clone();
-    std::thread::spawn(move || {
+    let asking = std::thread::spawn(move || {
         let _ = tx.send(hub.bars_client(taji_ibkr::provider()));
     });
-    rx.await.expect("the asking thread answered")
+    let answer = rx.await.expect("the asking thread answered");
+    asking.join().expect("the asking thread");
+    answer
 }
 
 /// IBKR's real history dial, off the record and a linking row with nothing
@@ -18137,7 +18149,7 @@ fn an_instrument_read_does_not_wait_on_a_history_fetch() {
         .expect("an unclaimed series");
     let (sent, answer) = std::sync::mpsc::channel();
     let reader = Arc::clone(&hub);
-    std::thread::spawn(move || {
+    let reading = std::thread::spawn(move || {
         let _ = sent.send(
             instrument(
                 &*reader,
@@ -18150,6 +18162,7 @@ fn an_instrument_read_does_not_wait_on_a_history_fetch() {
     });
     let answered = answer.recv_timeout(Duration::from_secs(2));
     drop(writer);
+    reading.join().expect("the reader");
     assert_eq!(
         answered
             .expect("answered while a history held the writer")

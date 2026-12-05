@@ -1,0 +1,7 @@
+[profile.default]
+# A test that waits past 60 s is named; one past 5 minutes is killed and fails, so a hang never holds the job to its timeout.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"

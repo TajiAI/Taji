@@ -1346,35 +1346,65 @@ pub(super) fn columns(schema: &arrow::datatypes::Schema) -> Value {
 }
 
 /// Every `TYPED` row's validator (by key and status), objects closed, the open
-/// [`Refusal`]'s, and each [`ASKS`] row's, built once off the document's components.
+/// [`Refusal`]'s, and each [`ASKS`] row's, off the document's components.
 #[cfg(test)]
 struct Validators {
-    answers: Vec<(&'static str, u16, jsonschema::Validator)>,
+    components: Value,
+    /// [`Self::components`], every object but the refusals' closed.
+    closed: Value,
+    answers: Vec<(&'static str, u16, Rooted)>,
     /// Each operation's key, `{x}` spelled, with the media types its responses declare by status.
     media: Vec<(String, Vec<(u16, String)>)>,
-    refusal: jsonschema::Validator,
-    plugin_refusal: jsonschema::Validator,
-    bodies: Vec<(&'static str, jsonschema::Validator)>,
+    refusal: Rooted,
+    plugin_refusal: Rooted,
+    bodies: Vec<(&'static str, Rooted)>,
     /// By socket, side and kind; a kernel's objects closed.
-    frames: Vec<(
-        &'static str,
-        &'static str,
-        &'static str,
-        jsonschema::Validator,
-    )>,
+    frames: Vec<(&'static str, &'static str, &'static str, Rooted)>,
+}
+
+/// A component's validator, compiled on first use: compiling them all takes
+/// seconds, which a test process that checks one should not pay.
+#[cfg(test)]
+struct Rooted {
+    name: String,
+    closed: bool,
+    validator: std::sync::OnceLock<jsonschema::Validator>,
+}
+
+#[cfg(test)]
+impl Rooted {
+    fn new(name: String, closed: bool) -> Self {
+        Self {
+            name,
+            closed,
+            validator: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Validators {
+    fn of<'a>(&'a self, rooted: &'a Rooted) -> &'a jsonschema::Validator {
+        rooted.validator.get_or_init(|| {
+            let schemas = if rooted.closed {
+                &self.closed
+            } else {
+                &self.components
+            };
+            let root = json!({
+                "$ref": format!("#/components/schemas/{}", rooted.name),
+                "components": { "schemas": schemas },
+            });
+            jsonschema::validator_for(&root)
+                .unwrap_or_else(|e| panic!("{}'s schema compiles: {e}", rooted.name))
+        })
+    }
 }
 
 #[cfg(test)]
 static VALIDATORS: std::sync::LazyLock<Validators> = std::sync::LazyLock::new(|| {
     let document = document(&crate::plugin::Registry::default());
     let components = document["components"]["schemas"].clone();
-    let rooted = |name: &str, components: &Value| {
-        let root = json!({
-            "$ref": format!("#/components/schemas/{name}"),
-            "components": { "schemas": components },
-        });
-        jsonschema::validator_for(&root).unwrap_or_else(|e| panic!("{name}'s schema compiles: {e}"))
-    };
     let mut closed = components.clone();
     for (name, schema) in closed.as_object_mut().into_iter().flatten() {
         if name != "Refusal" && name != "PluginRefusal" {
@@ -1396,19 +1426,19 @@ static VALIDATORS: std::sync::LazyLock<Validators> = std::sync::LazyLock::new(||
                 .expect("a key is a method and a route");
             let body = &document["paths"][templated(route)][method.to_lowercase()]["requestBody"];
             let schema = &body["content"]["application/json"]["schema"];
-            (a.key, rooted(&named(schema, a.key), &components))
+            (a.key, Rooted::new(named(schema, a.key), false))
         })
         .collect();
     let frames = (FRAMES.iter())
         .map(|f| {
             let reference = &document["x-taji"]["sockets"][f.socket][f.side][f.kind];
-            let schemas = if f.side == "client" {
-                &components
-            } else {
-                &closed
-            };
             let name = named(reference, f.kind);
-            (f.socket, f.side, f.kind, rooted(&name, schemas))
+            (
+                f.socket,
+                f.side,
+                f.kind,
+                Rooted::new(name, f.side != "client"),
+            )
         })
         .collect();
     let media = (document["paths"].as_object().into_iter().flatten())
@@ -1425,24 +1455,21 @@ static VALIDATORS: std::sync::LazyLock<Validators> = std::sync::LazyLock::new(||
             })
         })
         .collect();
+    let answers = (TYPED.iter())
+        .map(|t| {
+            let name = named(&(t.schema)(&mut generator).to_value(), t.key);
+            (t.key, t.status, Rooted::new(name, true))
+        })
+        .collect();
     Validators {
+        components,
+        closed,
+        answers,
+        media,
         bodies,
         frames,
-        media,
-        answers: (TYPED.iter())
-            .map(|t| {
-                (
-                    t.key,
-                    t.status,
-                    rooted(
-                        &named(&(t.schema)(&mut generator).to_value(), t.key),
-                        &closed,
-                    ),
-                )
-            })
-            .collect(),
-        refusal: rooted("Refusal", &components),
-        plugin_refusal: rooted("PluginRefusal", &components),
+        refusal: Rooted::new("Refusal".into(), false),
+        plugin_refusal: Rooted::new("PluginRefusal".into(), false),
     }
 });
 
@@ -1595,7 +1622,7 @@ pub fn conforms(
     {
         let sent = if sent.is_empty() { "{}" } else { sent };
         match serde_json::from_str::<Value>(sent) {
-            Ok(sent) => faults.extend((validator.iter_errors(&sent)).map(|e| {
+            Ok(sent) => faults.extend((VALIDATORS.of(validator).iter_errors(&sent)).map(|e| {
                 format!(
                     "the body sent breaks {key}'s: {e} (at {})",
                     e.instance_path()
@@ -1642,7 +1669,7 @@ pub fn conforms(
                     (name, validator)
                 };
                 faults.extend(
-                    (validator.iter_errors(&body))
+                    (VALIDATORS.of(validator).iter_errors(&body))
                         .map(|e| format!("breaks {name}: {e} (at {})", e.instance_path())),
                 );
                 if name == "Refusal"
@@ -1687,7 +1714,7 @@ pub fn frame_conforms(socket: &str, side: &str, header: &Value) -> Result<(), St
             ))
         };
     };
-    let faults: Vec<String> = (validator.iter_errors(header))
+    let faults: Vec<String> = (VALIDATORS.of(validator).iter_errors(header))
         .map(|e| format!("{e} (at {})", e.instance_path()))
         .collect();
     if faults.is_empty() {

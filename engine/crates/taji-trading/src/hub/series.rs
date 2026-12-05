@@ -2250,11 +2250,12 @@ mod tests {
             from: T0 - 3_600,
         };
         let mut series = hub.series(&ask, &Policy::default());
-        std::thread::spawn(move || {
+        let loading = std::thread::spawn(move || {
             let _ = done.send(handle.block_on(next(&mut series)));
         });
         let first = loaded.recv_timeout(Duration::from_secs(2));
         release.send(()).expect("the writer waits");
+        loading.join().expect("the load");
         match first.expect("the load waited on the writer") {
             SeriesEvent::History { gaps, .. } => assert_eq!(gaps, [], "{gaps:?}"),
             other => panic!("{other:?}"),

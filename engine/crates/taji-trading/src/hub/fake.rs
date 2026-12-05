@@ -1121,6 +1121,15 @@ pub fn chain_part(part: Part, store: &Store, keep: &ChainKeep) -> Result<Part, R
     options::chain_part(part, None, store, keep)
 }
 
+/// `facts` admitted to the process's table as a hub seating their source admits
+/// them: a store opened with no hub replays its pulls through that source's parse.
+///
+/// # Panics
+/// Other facts held under their id.
+pub fn admit(facts: &'static taji_plugin::vendor::Facts) {
+    super::plugin::admit(&[facts]).unwrap_or_else(|e| panic!("{e}"));
+}
+
 /// The facts the process's table holds for `p`'s source.
 #[must_use]
 pub fn facts(p: ProviderId) -> Option<&'static taji_plugin::vendor::Facts> {

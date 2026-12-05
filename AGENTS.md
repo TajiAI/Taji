@@ -29,7 +29,7 @@ Which checks a change needs: `docs/contribute/testing.md`.
 | TypeScript | `make test`, `make type-check`, `make lint` |
 | Docs site | `make docs` builds and checks it; `make docs-dev` serves it |
 | Docs examples | `make docs-capture EXAMPLE=<dir>` (every example when unset) writes an example's outputs and its page's fences. It builds nothing: it needs the kernel built, `ui/dist`, `.python`, `jq`, `bun` and the network, no key |
-| The wire fixture | `cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored` when `the_wire_fixture_is_the_kernels` says stale, then `pnpm --filter @taji/wire gen`. They write `schema/wire.json`, `packages/wire/wire.ts`, `engine/crates/taji/tests/fixtures/wire/` and `docs/reference/coverage/`: never hand-edit them |
+| The wire fixture | `cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored` when `the_wire_fixture_is_the_kernels` says stale. It writes `schema/wire.json`, `packages/wire/wire.ts`, `engine/crates/taji/tests/fixtures/wire/` and `docs/reference/coverage/`: never hand-edit them |
 | Plugin gates | `plugin_gate.sh`, `process_gate.sh`, `outsider_gate.sh`, `plugin_install_gate.sh`; exit code = FAIL count. `process_gate.sh` needs `cargo build -p taji-open -p echo -p probe` first and `plugin_install_gate.sh` `-p taji-open -p echo` (`plugin_gate.sh` builds them) |
 | Window gates | `ui_gate.sh`, `frame_gate.sh`; `ui_walk.sh` screenshots pages |
 | Python | `python_gate.sh` |

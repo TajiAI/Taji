@@ -1923,8 +1923,7 @@ scopes = ["local"]
             std::fs::write(dir.join(MANIFEST), toml).unwrap();
             let id = Manifest::parse(toml).id;
             let bin = dir.join("bin");
-            std::fs::write(&bin, program(&id)).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            taji_plugin::script::write_script(&bin, &program(&id));
             for (path, text) in files {
                 let path = dir.join(path);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -1778,14 +1778,15 @@ Trade%20OptionSpreads%20Matrix",
         let _ = tls.read_to_string(&mut page);
     }
 
-    /// The pasted-redirect slot is one per process: every test that waits on
-    /// a Schwab loopback holds this.
-    static TLS_WAIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn tls_wait() -> std::sync::MutexGuard<'static, ()> {
-        TLS_WAIT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The pasted-redirect slot is one per process and Schwab's callback port
+    /// one per machine: every test that waits on a Schwab loopback holds this
+    /// file lock, which a test in another process (nextest's) waits on too.
+    fn tls_wait() -> std::fs::File {
+        let lock =
+            std::fs::File::create(std::env::temp_dir().join("taji-test-schwab-loopback.lock"))
+                .expect("the lock file");
+        lock.lock().expect("the loopback lock");
+        lock
     }
 
     /// A pasted URL is checked as the loopback checks it: no sign-in waiting

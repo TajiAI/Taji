@@ -18,8 +18,8 @@ before(async () => {
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
-  await browser.close();
   server.close();
+  await browser?.close();
 });
 
 test('each Try it recipe takes the pointer on its own panel', async () => {

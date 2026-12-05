@@ -78,16 +78,7 @@ fn main() {
             a_plugins_form_posts_its_sign_in_verb,
         ),
     ];
-    let only: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
-    for (name, test) in tests {
-        if only.is_empty() || only.iter().any(|o| name.contains(o.as_str())) {
-            test();
-            println!("test {name} ... ok");
-        }
-    }
+    taji_plugin::harness::run(&tests);
 }
 
 /// `taji-plugin/1`'s plugin side: every call answered, a read with no rows;
