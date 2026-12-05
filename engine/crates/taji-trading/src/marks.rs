@@ -498,7 +498,7 @@ fn backoff(wait: Duration, delivered: bool) -> Duration {
 
 /// The store's newest closed 1m bar on `symbol`, fetching nothing.
 async fn stored(hub: &Hub, symbol: &str) -> Option<taji_types::OHLCV> {
-    let now = jiff::Timestamp::now().as_second();
+    let now = hub.wall();
     let g = Get {
         timeframe: Some(Timeframe::OneMinute),
         limit: Some(1),
@@ -546,9 +546,10 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().expect("a runtime");
         let tmp = tempfile::tempdir().expect("a temp cache");
         let store = crate::hub::store::Store::new(tmp.path().join("store"));
-        let forming = crate::hub::tests::fresh_minute();
+        let forming = crate::hub::fake::MINUTE;
         crate::hub::tests::stored_minutes(&store, "AAPL", &[forming - 60, forming]);
         let hub = Hub::stored(Vec::new(), rt.handle().clone(), store);
+        crate::hub::tests::hold_in(&hub, forming);
         let stored = rt.block_on(stored(&hub, "AAPL"));
         assert_eq!(stored.map(|bar| bar.time), Some(forming - 60));
     }

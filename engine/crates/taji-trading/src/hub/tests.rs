@@ -2061,16 +2061,11 @@ pub(crate) async fn read_body(
     body
 }
 
-/// The running minute's open, read between its :05 and :50 so the minute is
-/// still forming when the test reads it (the exits' gap fill, read to now at
-/// a minute's :00, missed that minute).
-pub(crate) fn fresh_minute() -> i64 {
-    let second = jiff::Timestamp::now().as_second() % 60;
-    if !(5..50).contains(&second) {
-        std::thread::sleep(Duration::from_secs(((65 - second) % 60).unsigned_abs()));
-    }
-    let now = jiff::Timestamp::now().as_second();
-    now - now % 60
+/// `hub`'s clock held a second into `minute`, so the minute forms however
+/// long the test runs (the exits' gap fill, read to now at a minute's :00,
+/// missed that minute).
+pub(crate) fn hold_in(hub: &Hub, minute: i64) {
+    hub.clock_at(minute + 1);
 }
 
 /// A clock held at noon in New York on a Wednesday the market is open.
@@ -4942,16 +4937,13 @@ fn a_tail_skips_the_forming_row_before_the_limit() {
     let (base, _lines) = fake_vendor(1, |_| (200, "{}"));
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let hub = hub_on(&rt, &base);
-    let forming = fresh_minute();
+    let forming = MINUTE;
+    hold_in(&hub, forming);
     stored_minutes(&hub.store, SYMBOL, &[forming - 60, forming]);
     let ask = Get {
         timeframe: Some(Timeframe::OneMinute),
         limit: Some(1),
-        ..Get::new(
-            DataProduct::Bars,
-            vec![item(SYMBOL)],
-            jiff::Timestamp::now().as_second(),
-        )
+        ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], hub.wall())
     };
     let answer = hub
         .fetch_cut(&ask, &store_only())
@@ -4980,11 +4972,11 @@ fn a_hubless_planes_bars_keep_the_forming_row() {
     #[async_trait::async_trait]
     impl HistoryPlane for Held {
         async fn fetch(&self, g: &Get, policy: &Policy, _: &Paid) -> Result<Answer, ReadError> {
-            read::held_bars(&self.0, g, policy, g.at.is_some())
+            read::held_bars_at(&self.0, g, policy, g.at.is_some(), MINUTE + 1)
         }
     }
     let (_tmp, store) = store();
-    let forming = fresh_minute();
+    let forming = MINUTE;
     stored_minutes(&store, SYMBOL, &[forming - 60, forming]);
     let plane = Held(store);
     let ask = products::Unit {
@@ -14806,21 +14798,28 @@ fn a_massive_key_is_probed_on_unlock_as_basic() {
 #[test]
 fn a_silent_socket_host_never_takes_history_away() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let host = format!("ws://{}", silent.local_addr().expect("bound"));
     let probed = |dir: &Path| {
+        let (host, ended) = silent_host();
         let (base, seen) = fake_vendor(20, massive_vendor);
-        let ws = Some((host.clone(), host.clone()));
-        let (hub, pass, _) = locked_hub_with_a_massive_key(&rt, dir, (base, ws));
+        let massive = taji_massive::source::Massive::at(base, Some((host.clone(), host)))
+            .handshake(Duration::from_millis(100));
+        let fred = Arc::new(taji_fred::source::Fred::default());
+        let (hub, pass) = locked_hub(&rt, dir, vec![Arc::new(massive), fred]);
+        let id = taji_secrets::ProviderId::new("massive").expect("an id");
+        pass.store(&id, &SecretBytes::from_slice(MASSIVE_KEY.as_bytes()))
+            .expect("the key sealed");
         hub.unlocked(Some(&pass));
         seen.recv_timeout(Duration::from_secs(5))
             .expect("the REST probe");
-        // The socket probe gives up after its 10 s handshake.
-        let landed = std::time::Instant::now() + Duration::from_secs(12);
-        while std::time::Instant::now() < landed && equity(&hub).is_none() {
-            std::thread::sleep(Duration::from_millis(50));
+        // The probe has given up once every cluster's socket it dialled is closed.
+        let clusters = (taji_massive::CLASSES.into_iter())
+            .filter_map(taji_massive::live::Cluster::of)
+            .count();
+        for _ in 0..clusters {
+            ended
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a probe socket given up");
         }
-        std::thread::sleep(Duration::from_secs(1));
         hub
     };
 
@@ -14832,23 +14831,32 @@ fn a_silent_socket_host_never_takes_history_away() {
         r#"{"massive":{"equity":{"access":"realtime"}}}"#,
     )
     .expect("written");
-    // The two hubs share nothing, so their handshake waits overlap.
-    let (unknown, held) = std::thread::scope(|s| {
-        let unknown = s.spawn(|| probed(first.path()));
-        let held = s.spawn(|| {
-            let hub = probed(again.path());
-            std::thread::sleep(Duration::from_secs(11));
-            hub
-        });
-        (
-            unknown.join().expect("probed"),
-            held.join().expect("probed"),
-        )
-    });
+    let unknown = probed(first.path());
+    let held = probed(again.path());
     assert_eq!(equity(&unknown), None, "unknown: no socket answered");
     let part = massive_aapl_rows(&unknown).expect("unknown history is served");
     assert_eq!(part.source, Source::Vendor, "{part:?}");
     assert_eq!(equity(&held), Some(Access::Realtime));
+}
+
+/// A loopback host that takes every socket and never answers on it: the
+/// receiver hears each one end, once its dialler gives it up.
+fn silent_host() -> (String, std::sync::mpsc::Receiver<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let host = format!("ws://{}", listener.local_addr().expect("bound"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let (Ok(mut socket), tx) = (socket, tx.clone()) else {
+                return;
+            };
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut socket, &mut std::io::sink());
+                let _ = tx.send(());
+            });
+        }
+    });
+    (host, rx)
 }
 
 fn equity(hub: &Hub) -> Option<Access> {
@@ -21818,7 +21826,9 @@ fn an_at_past_now_answers_no_running_bar() {
     let (_tmp, store) = store();
     let hub = stored_hub(&runtime, &store);
     hub.seat(taji_alpaca::provider(), Arc::new(Minutes));
-    let open = fresh_minute();
+    // Whenever in its minute this runs, the range holds the running bar.
+    let now = jiff::Timestamp::now().as_second();
+    let open = now - now % 60;
     let g = Get {
         class: Some(InstrumentClass::Crypto),
         symbols: vec!["crypto:BTC/USD".parse().unwrap()],

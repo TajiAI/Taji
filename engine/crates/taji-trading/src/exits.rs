@@ -1425,7 +1425,7 @@ impl Exits {
             )));
         }
         let key = stream_key(&on.symbol, on.judge);
-        let now = jiff::Timestamp::now().as_second();
+        let now = self.hub.wall();
         {
             let mut held = self.lock();
             self.stream_on(&key, false)?;
@@ -3329,7 +3329,7 @@ impl Exits {
             stream.state = StreamState::Lapsed(why.to_string());
             stream
                 .lapsed_at
-                .get_or_insert_with(|| (jiff::Timestamp::now().as_second(), why.to_string()));
+                .get_or_insert_with(|| (self.hub.wall(), why.to_string()));
             stream.last.clear();
             (stream.printed, stream.quoted) = (false, None);
         }
@@ -3356,7 +3356,7 @@ impl Exits {
             key.0,
             key.1.wire()
         );
-        let now = jiff::Timestamp::now().as_second();
+        let now = self.hub.wall();
         if let Some(stream) = self.streams().get_mut(key) {
             let from = (stream.last.iter())
                 .filter_map(|(update, _)| stamp(update))
@@ -3382,7 +3382,7 @@ impl Exits {
     /// suspended, that a bar ending after it was held reached is noted once,
     /// never fired; a failed read is framed once, never retried.
     async fn note_gap(&self, key: &StreamKey, provider: ProviderId, from: i64) {
-        let now = jiff::Timestamp::now().as_second();
+        let now = self.hub.wall();
         // Raw is the tape the levels are judged on; a provider stating no raw
         // is read on its own basis, never one it does not serve.
         let basis = if crate::hub::bars_cap(provider)
@@ -7460,10 +7460,10 @@ mod tests {
 
     /// A reopen's gap bars that pass a held activation's rule note it, never
     /// send it: the live print after them does not pass.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_gap_notes_an_activation_crossed_in_its_bars() {
         let dir = tempfile::tempdir().unwrap();
-        let forming = crate::hub::tests::fresh_minute();
+        let forming = MINUTE;
         let store = crate::hub::store::Store::new(dir.path().join("store"));
         let raw = taji_types::Adjustment::Raw;
         crate::hub::tests::stored_minutes_on(
@@ -7483,6 +7483,7 @@ mod tests {
             tokio::runtime::Handle::current(),
             store,
         );
+        crate::hub::tests::hold_in(&hub, forming);
         let root = TradingRoot::boot(&config(dir.path(), &["SIM"], hub))
             .await
             .expect("the sim arms");
@@ -8629,7 +8630,7 @@ mod tests {
     /// judges, else on that provider's own basis, the running minute
     /// included: its low noted once against a held stop, never fired nor
     /// suspended, whichever provider streams, raw, split-spinoff only or split.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_gap_read_notes_a_cross_on_the_providers_basis() {
         use taji_types::Adjustment::{Raw, Split, SplitSpinoff};
         let (mut tripped, mut expected) = (Vec::new(), Vec::new());
@@ -8641,7 +8642,7 @@ mod tests {
             (taji_ibkr::provider(), Split),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let forming = crate::hub::tests::fresh_minute();
+            let forming = MINUTE;
             let store = crate::hub::store::Store::new(dir.path().join("store"));
             crate::hub::tests::stored_minutes_on(&store, "AMD", &[forming], provider, basis);
             // The store covers the gap: no vendor is asked.
@@ -8655,6 +8656,7 @@ mod tests {
                 store,
             );
             hub.serve_ticks();
+            crate::hub::tests::hold_in(&hub, forming);
             if provider == taji_massive::provider() {
                 crate::hub::tests::linked_on(
                     &hub,
@@ -8715,7 +8717,7 @@ mod tests {
     async fn a_lagged_stream_reads_what_it_lost_as_a_gap() {
         let dir = tempfile::tempdir().unwrap();
         let alpaca = taji_alpaca::provider();
-        let forming = crate::hub::tests::fresh_minute();
+        let forming = MINUTE;
         let store = crate::hub::store::Store::new(dir.path().join("store"));
         crate::hub::tests::stored_minutes_on(&store, "AMD", &[forming], alpaca, Adjustment::Raw);
         let hub = Hub::sourced(
@@ -8728,6 +8730,7 @@ mod tests {
             store,
         );
         let slot = hub.serve_ticks();
+        crate::hub::tests::hold_in(&hub, forming);
         let root = TradingRoot::boot(&config(dir.path(), &["SIM"], hub))
             .await
             .expect("the sim arms");
@@ -8746,7 +8749,7 @@ mod tests {
         // Sent with no await between: the stream's task reads none of them yet.
         let tx = upstream(&slot).await;
         for _ in 0..200 {
-            tx.send(amd_tick(alpaca, 100.0, now(), Some(false)))
+            tx.send(amd_tick(alpaca, 100.0, forming + 1, Some(false)))
                 .unwrap();
         }
         let said = until_noted(&mut heard).await;

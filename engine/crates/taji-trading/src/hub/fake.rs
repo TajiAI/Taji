@@ -524,8 +524,8 @@ impl Hub {
     /// [`Hub::fetch`] at the clock with each running bar cut and `g.at`
     /// unread: what a test reads closed bars with.
     pub async fn fetch_cut(&self, g: &Get, policy: &Policy) -> Result<Answer, ReadError> {
-        let now = jiff::Timestamp::now().as_second();
-        self.read_cut(g, policy, &Paid::default(), true, now).await
+        self.read_cut(g, policy, &Paid::default(), true, self.wall())
+            .await
     }
 }
 
