@@ -193,7 +193,7 @@ check $? "process_gate.sh ($GATE/process.log): $(grep VERDICT "$GATE/process.log
 
 say "the suites"
 (cd "$ROOT" && cargo test -p taji --lib plugin > "$GATE/test-plugin.log" 2>&1); check $? "cargo test -p taji --lib plugin: $(grep -E '^test result' "$GATE/test-plugin.log" | head -1)"
-(cd "$ROOT" && make test > "$GATE/make-test.log" 2>&1); check $? "make test: $(grep -E '^(agent|ui|window) test: +[0-9]+ (pass|fail)' "$GATE/make-test.log" | tr '\n' ' ')"
+(cd "$ROOT" && make test > "$GATE/make-test.log" 2>&1); check $? "make test: $(grep -E '^(agent|ui|window) test: +([0-9]+ (pass|fail)|\(fail\))' "$GATE/make-test.log" | tr '\n' ' ')"
 
 echo
 echo "VERDICT: $([ "$FAILED" = 0 ] && echo PASS || echo "FAIL ($FAILED)")"

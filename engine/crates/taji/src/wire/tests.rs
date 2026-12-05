@@ -622,6 +622,18 @@ pub(super) fn event(events: &mut Events) -> (String, Value) {
     }
 }
 
+/// [`event`], past any `changed flows`: `frame_flows` sends one after each
+/// `channels`, `remote`, `link` or `agent` frame off its own task, and a socket
+/// frames each path once at its newest, so where it lands is not fixed.
+pub(super) fn event_past_flows(events: &mut Events) -> (String, Value) {
+    loop {
+        let next = event(events);
+        if next != ("changed".to_string(), json!({ "path": "flows" })) {
+            return next;
+        }
+    }
+}
+
 /// `header`, sent on `/ws/live` by `side`, held to the contract.
 fn live_conforms(side: &str, header: &Value) {
     super::answers::frame_conforms("/ws/live", side, header)
@@ -1990,14 +2002,14 @@ fn a_link_verdict_frames_its_record() {
         });
     }
     assert_eq!(
-        event(&mut events),
+        event_past_flows(&mut events),
         (
             "failed".to_string(),
             json!({"path": "link", "err": "unreachable", "record": "ibkr"})
         )
     );
     assert_eq!(
-        event(&mut events),
+        event_past_flows(&mut events),
         (
             "changed".to_string(),
             json!({"path": "link", "record": "ibkr"})
@@ -14940,11 +14952,7 @@ fn a_secret_never_leaves_the_link_verb() {
         r#"{"venue":"alpaca","key":"key-9f3a","secret":"sec-9f3a"}"#,
     );
     let linked = event(&mut events);
-    // `frame_flows` relays `changed flows` off the `link` frame on its own task,
-    // so the relay may come before or after the venue's refusal.
-    let refused = std::iter::repeat_with(|| event(&mut events))
-        .find(|(_, body)| body["path"] != "flows")
-        .expect("a frame");
+    let refused = event_past_flows(&mut events);
     let (_, unlocked) = post(addr, "/verb/link/vault/unlock", r#"{"password":"PW-9f3a"}"#);
     let (_, rekeyed) = post(
         addr,
