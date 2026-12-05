@@ -15762,7 +15762,7 @@ impl HistoryPlane for EveryProvider {
     ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
     {
         // A store that holds nothing: every span is the plane's to read.
-        let empty = Store::new(std::env::temp_dir().join("taji-empty-store"));
+        let empty = Store::temp();
         taji_trading::hub::answer(self, &empty, g, policy, now).await
     }
 

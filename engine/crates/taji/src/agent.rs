@@ -12301,6 +12301,30 @@ esac; done"#,
         assert_eq!(answer, Err(quit_error()));
     }
 
+    /// A line that is not UTF-8 is passed over: the reader goes on to the answer after it.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_that_is_not_utf8_is_passed_over() {
+        let (mut child, _group) =
+            fake(r#"read l; printf '\377\n'; echo '{"jsonrpc":"2.0","id":0,"result":"read on"}'"#);
+        let rpc = Arc::new(Rpc {
+            stdin: Mutex::new(child.stdin.take().unwrap()),
+            next: AtomicU64::new(0),
+            waiting: Mutex::new(Some(HashMap::new())),
+        });
+        let (answer, answered) = mpsc::channel();
+        let asking = rpc.clone();
+        std::thread::spawn(move || answer.send(asking.request("session/prompt", json!({}))));
+        read(
+            child.stdout.take().unwrap(),
+            &rpc,
+            &Mutex::default(),
+            None,
+            &untitled(),
+        );
+        assert_eq!(answered.recv().unwrap(), Ok(json!("read on")));
+    }
+
     /// A `PATH` of a fake `npm` that logs its install, `claude` when `cli`, and
     /// `node`, reporting `node` as its version, else logging its launch and
     /// running `adapter`, over the real one less any directory holding those:

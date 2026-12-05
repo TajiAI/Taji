@@ -4047,17 +4047,20 @@ mod tests {
     fn next_with<S: std::io::Read + Write>(socket: &mut WebSocket<S>) -> (Value, Vec<u8>) {
         loop {
             match socket.read().unwrap() {
-                Message::Binary(bytes) => {
-                    let length = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-                    return (
-                        serde_json::from_slice(&bytes[4..4 + length]).unwrap(),
-                        bytes[4 + length..].to_vec(),
-                    );
-                }
+                Message::Binary(bytes) => return split(&bytes),
                 Message::Ping(_) => {}
                 other => panic!("a binary frame, not {other:?}"),
             }
         }
+    }
+
+    /// A binary frame's JSON header and Arrow tail.
+    fn split(bytes: &[u8]) -> (Value, Vec<u8>) {
+        let length = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        (
+            serde_json::from_slice(&bytes[4..4 + length]).unwrap(),
+            bytes[4 + length..].to_vec(),
+        )
     }
 
     /// `market` over `pipeline` and `answer`, on one socket, as `connection` upgrades it.
@@ -6732,14 +6735,35 @@ mod tests {
         }
     }
 
-    /// The next frame of subscription `id`, header and Arrow.
+    /// The next frame of subscription `id`, header and Arrow, held to the
+    /// contract, within ten seconds: past them, a panic naming every header
+    /// seen meanwhile. The socket's read timeout is left as it was.
     fn next_of(socket: &mut Client, id: &str) -> (Value, Vec<u8>) {
-        loop {
-            let (header, arrow) = market_next_with(socket);
-            if header["id"] == id {
-                return (header, arrow);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let before = socket.get_ref().read_timeout().unwrap();
+        let mut seen = Vec::new();
+        let found = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break Err("the deadline passed".to_string());
             }
-        }
+            socket.get_mut().set_read_timeout(Some(left)).unwrap();
+            match socket.read() {
+                Ok(Message::Binary(bytes)) => {
+                    let (header, arrow) = split(&bytes);
+                    market_conforms("kernel", &header);
+                    if header["id"] == id {
+                        break Ok((header, arrow));
+                    }
+                    seen.push(header);
+                }
+                Ok(Message::Ping(_)) => {}
+                Ok(other) => break Err(format!("a {other:?}")),
+                Err(error) => break Err(error.to_string()),
+            }
+        };
+        socket.get_mut().set_read_timeout(before).unwrap();
+        found.unwrap_or_else(|why| panic!("no frame of {id} ({why}); seen: {seen:?}"))
     }
 
     /// A depth, trades and status stream each answer an Arrow `rows` frame on
