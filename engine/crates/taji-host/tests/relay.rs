@@ -1125,7 +1125,9 @@ fn a_vendor_that_goes_silent_is_cut_and_one_that_answers_pings_is_not() {
         let (_p, relay) = started(state.path(), Some(relay(decl, &Refusals::default())), &[]).await;
         let mut deaf = ws(relay, &format!("/ws/{deaf}/s")).await.unwrap();
         let mut alive = ws(relay, &format!("/ws/{alive}/s")).await.unwrap();
-        let began = std::time::Instant::now();
+        // Paused once the child is up: its hello and calls wait on a real process.
+        tokio::time::pause();
+        let began = tokio::time::Instant::now();
         let cut = async {
             let m = tokio::time::timeout(Duration::from_secs(45), deaf.next()).await;
             (m, began.elapsed())

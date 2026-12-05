@@ -138,6 +138,8 @@ struct Inner {
     changed: Notify,
     /// [`READ_DEADLINE`], but in tests.
     deadline: Duration,
+    /// [`BASE_BACKOFF`], but in tests.
+    backoff: Duration,
 }
 
 /// The process's one Yahoo socket. Nothing connects until a subscription.
@@ -164,15 +166,16 @@ fn locked(held: &Mutex<Held>) -> std::sync::MutexGuard<'_, Held> {
 impl Stream {
     #[must_use]
     pub fn new(url: &str) -> Self {
-        Self::with_deadline(url, READ_DEADLINE)
+        Self::with_waits(url, READ_DEADLINE, BASE_BACKOFF)
     }
 
-    fn with_deadline(url: &str, deadline: Duration) -> Self {
+    fn with_waits(url: &str, deadline: Duration, backoff: Duration) -> Self {
         Self(Arc::new(Inner {
             url: url.to_string(),
             held: Mutex::default(),
             changed: Notify::new(),
             deadline,
+            backoff,
         }))
     }
 
@@ -211,8 +214,8 @@ fn held(inner: &Inner) -> Option<BTreeSet<String>> {
     Some(held.fans.keys().cloned().collect())
 }
 
-fn backoff(attempt: u32) -> Duration {
-    (BASE_BACKOFF * (1 << attempt.saturating_sub(1).min(10))).min(MAX_BACKOFF)
+fn backoff(base: Duration, attempt: u32) -> Duration {
+    (base * (1 << attempt.saturating_sub(1).min(10))).min(MAX_BACKOFF)
 }
 
 /// Why a connection ended.
@@ -243,7 +246,7 @@ async fn session(inner: Arc<Inner>) {
             }
         };
         log::warn!("yahoo stream: {why}; reconnecting");
-        tokio::time::sleep(backoff(attempt)).await;
+        tokio::time::sleep(backoff(inner.backoff, attempt)).await;
         if held(&inner).is_none() {
             return;
         }
@@ -382,7 +385,7 @@ mod tests {
             .await
             .expect("a port");
         let url = format!("ws://{}", listener.local_addr().expect("an address"));
-        let stream = Stream::with_deadline(&url, Duration::from_millis(300));
+        let stream = Stream::with_waits(&url, Duration::from_millis(300), BASE_BACKOFF);
         let _rx = stream.subscribe("AAPL");
 
         let (socket, _) = listener.accept().await.expect("a dial");
@@ -408,7 +411,7 @@ mod tests {
             .await
             .expect("a port");
         let url = format!("ws://{}", listener.local_addr().expect("an address"));
-        let stream = Stream::with_deadline(&url, Duration::from_millis(300));
+        let stream = Stream::with_waits(&url, Duration::from_millis(300), BASE_BACKOFF);
         let _rx = stream.subscribe("AAPL");
 
         let (socket, _) = listener.accept().await.expect("a dial");
@@ -442,7 +445,7 @@ mod tests {
             .await
             .expect("a port");
         let url = format!("ws://{}", listener.local_addr().expect("an address"));
-        let stream = Stream::with_deadline(&url, deadline);
+        let stream = Stream::with_waits(&url, deadline, Duration::from_millis(10));
         let _rx = stream.subscribe("AAPL");
 
         let mut lived = Vec::new();

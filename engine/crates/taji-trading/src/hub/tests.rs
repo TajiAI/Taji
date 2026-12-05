@@ -14824,11 +14824,6 @@ fn a_silent_socket_host_never_takes_history_away() {
     };
 
     let first = tempfile::tempdir().expect("a state dir");
-    let hub = probed(first.path());
-    assert_eq!(equity(&hub), None, "unknown: no socket answered");
-    let part = massive_aapl_rows(&hub).expect("unknown history is served");
-    assert_eq!(part.source, Source::Vendor, "{part:?}");
-
     let again = tempfile::tempdir().expect("a state dir");
     std::fs::create_dir_all(again.path().join("sources")).expect("sources");
     std::fs::write(
@@ -14836,9 +14831,23 @@ fn a_silent_socket_host_never_takes_history_away() {
         r#"{"massive":{"equity":{"access":"realtime"}}}"#,
     )
     .expect("written");
-    let hub = probed(again.path());
-    std::thread::sleep(Duration::from_secs(11));
-    assert_eq!(equity(&hub), Some(Access::Realtime));
+    // The two hubs share nothing, so their handshake waits overlap.
+    let (unknown, held) = std::thread::scope(|s| {
+        let unknown = s.spawn(|| probed(first.path()));
+        let held = s.spawn(|| {
+            let hub = probed(again.path());
+            std::thread::sleep(Duration::from_secs(11));
+            hub
+        });
+        (
+            unknown.join().expect("probed"),
+            held.join().expect("probed"),
+        )
+    });
+    assert_eq!(equity(&unknown), None, "unknown: no socket answered");
+    let part = massive_aapl_rows(&unknown).expect("unknown history is served");
+    assert_eq!(part.source, Source::Vendor, "{part:?}");
+    assert_eq!(equity(&held), Some(Access::Realtime));
 }
 
 fn equity(hub: &Hub) -> Option<Access> {
