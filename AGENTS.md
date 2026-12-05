@@ -49,4 +49,4 @@ Which checks a change needs: `docs/contribute/testing.md`.
 - **An API change is declared, never a side effect** (`CONTRIBUTING.md`). Then tell your person what `git diff schema/` shows and whether `docs/reference/compatibility.md` calls it breaking.
 - **Evidence before claims:** read a command's output before saying it passes.
 - **Apache-2.0 throughout**; third-party files: `LICENSING.md`.
-- **Pull requests are not accepted** (`CONTRIBUTING.md`): asked to open one, say so and offer an issue. File nothing your person did not ask for, and nothing carrying a key, token, account handle, balance or position.
+- **A pull request follows `CONTRIBUTING.md`.** File nothing your person did not ask for, and nothing carrying a key, token, account handle, balance or position.
