@@ -168,7 +168,7 @@ Repository secrets and variables, by name. A workflow never prints one, and a jo
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | secret, `release` environment | `windows-sign`: an identity federated to the `release` environment |
 | `TAJI_SIGN_ALIAS` | variable | `windows-sign`: the Trusted Signing `<account>/<profile>` |
 
-The `release` environment allows deployments from `main` and `v*` tags only. The workflows' own token (`github.token`) reads pull-request files in `changes`, lists runs in `check` and writes the draft in `draft`, each with the narrowest permission its job declares; `release.yml` sets none at the top.
+The `release` environment allows deployments from `main` and `v*` tags only, and each sign job waits there until a required reviewer, the owner, approves it in the run. The repository's releases are immutable: once published, a release's tag and assets cannot change. The workflows' own token (`github.token`) reads pull-request files in `changes`, lists runs in `check` and writes the draft in `draft`, each with the narrowest permission its job declares; `release.yml` sets none at the top.
 
 ## How do I run a CI job on my machine?
 
