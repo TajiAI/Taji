@@ -55,7 +55,7 @@ What a narrowed run cannot catch:
 
 Everything. A push to `main`, and a maintainer's dispatch of `ci.yml`, skip `changes.py`: every switch is on, `test-linux` runs four shards, and its `--workspace` run covers every crate. Each commit on `main` is its own concurrency group, so every commit gets a run of its own: none is cancelled or dropped by a later one.
 
-`main` is also the only writer of the Actions build cache: `test-linux`'s first shard saves it and `lint` saves its own, while every other job and every pull request only reads. A pull request cannot write an entry `main` would read.
+`main` is also the only writer of the Actions build cache: `test-linux`'s first shard saves it and `lint` saves its own, while every other job and every pull request only reads, so a pull request cannot write an Actions cache entry `main` would read. The sccache bucket is different: a pull request from a branch of this repository writes it too (below), so anyone with write access can put an entry there.
 
 ## What gates a merge?
 
@@ -131,7 +131,7 @@ Rust tests run under [cargo-nextest](https://nexte.st) with the `ci` profile in 
 
 ## Why do no tests use the network?
 
-A test that dials out is a test that fails when a vendor or a runner's network does. The test steps of `test-linux`, `test-extras` and `test-ts` run through `offline`, a command that runs its arguments in a group whose egress `iptables` and `ip6tables` refuse, loopback aside; the runner's own connections and the caches' saves, outside the group, stay up. A test that dials out fails.
+A test that dials out is a test that fails when a vendor or a runner's network does. The test steps of `test-linux`, `test-extras`, `test-ts`, `scenes` and `docs` run through `offline`, a command that runs its arguments in a group whose egress `iptables` and `ip6tables` refuse, loopback aside; the runner's own connections and the caches' saves, outside the group, stay up. A test that dials out fails.
 
 So that tests read offline, what they need is fetched before the group starts:
 
@@ -146,8 +146,10 @@ macOS and Windows run no such group; their tests read what `make setup` fetched,
 
 Two caches serve builds, and the second is the shared one.
 
-- **rust-cache** keeps cargo's `target/` as an Actions cache entry: one for `test-linux` and its extras, one for `lint`, one per OS in `platforms.yml`. Only `main` writes it (`save-if`); a pull request reads it.
-- **sccache** caches each rustc call that links nothing, so a narrowed pull request, whose feature set differs from `main`'s, still hits `main`'s dependencies. Under `RUSTC_WRAPPER=sccache` it also catches the C and C++ that cc-rs compiles for DuckDB and aws-lc, wrapped through cc-rs's wrapper detection, so those compile once per OS and rustc version rather than every run. Clippy's calls pass through it uncached. The server never exits between steps (`SCCACHE_IDLE_TIMEOUT=0`), since a restart under the offline group, or without the key, could not reach the cache.
+- **rust-cache** keeps cargo's `target/`, less the workspace's own crates, which it drops, as an Actions cache entry: one for `test-linux` and its extras, one for `lint`, one per OS in `platforms.yml`. Only `main` writes it (`save-if`); a pull request reads it.
+- **sccache** caches each rustc call that links nothing, so a narrowed pull request, whose feature set differs from `main`'s, still hits `main`'s dependencies. Under `RUSTC_WRAPPER=sccache` it also catches the C and C++ that cc-rs compiles for DuckDB and aws-lc, wrapped through cc-rs's wrapper detection, so those compile once per OS and rustc version rather than every run. The server never exits between steps (`SCCACHE_IDLE_TIMEOUT=0`), since a restart under the offline group, or without the key, could not reach the cache.
+
+A cold run, with neither cache, spends 13 to 15 minutes of each Rust job compiling DuckDB's bundled C++ (`libduckdb-sys` at `opt-level = 3`); the first runs after a toolchain bump, which changes the key prefix, pay it again. The organisation's free plan runs at most 20 jobs at once and a full `ci.yml` run takes 14, so a push to `main` and a pull request at the same time queue.
 
 sccache's store is an S3-compatible bucket on Railway, under the key prefix `<OS>-<rustc version>`. The workflows' sccache-server step names the bucket only when the key secret is set, and only the sccache server holds the key, since it starts before any cargo call. Runs with the key read and write the bucket: pushes to `main`, a dispatch, pull requests from a branch of this repository, and `platforms.yml`'s nightly and dispatches. Runs without it use the Actions cache, in their own ref's scope, which `main` never reads: a fork's pull request, and `platforms.yml` called from `release.yml` (the call passes no secrets).
 
