@@ -1,0 +1,7 @@
+http POST /oauth2/token/
+accept: application/json
+accept-encoding: gzip
+content-length: 128
+content-type: application/x-www-form-urlencoded
+body grant_type=refresh_token&client_id=CID-TEST&refresh_token=RT-TEST-ONE&resource=https%3A%2F%2Fagent.robinhood.com%2Fmcp%2Ftrading
+

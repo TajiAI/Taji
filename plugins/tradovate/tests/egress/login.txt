@@ -1,0 +1,7 @@
+http POST /v1/auth/accesstokenrequest
+accept: */*
+accept-encoding: gzip
+content-length: 142
+content-type: application/json
+body {"appId":"Taji","appVersion":"0.1.0","cid":"cid-test","deviceId":"device-test","name":"name-test","password":"pw-test-login","sec":"sec-test"}
+

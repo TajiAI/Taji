@@ -1,0 +1,186 @@
+{
+  "columns": [
+    "last",
+    "change",
+    "change_pct",
+    "ext"
+  ],
+  "flags": {},
+  "lists": [
+    {
+      "name": "Watchlist",
+      "symbols": 5
+    }
+  ],
+  "logo": true,
+  "name": "Watchlist",
+  "rows": [
+    {
+      "change": "2.50",
+      "change_pct": "1.0952902519167579408543264",
+      "class": "equity",
+      "ext_change": "0.75",
+      "ext_change_pct": "0.325027085590465872156013",
+      "instrument": {
+        "class": "equity",
+        "facts": {
+          "min_qty": "1",
+          "multiplier": "1",
+          "qty_step": "1",
+          "ticks": [
+            {
+              "from": "0",
+              "increment": "0.0001"
+            },
+            {
+              "from": "1",
+              "increment": "0.01"
+            }
+          ]
+        },
+        "item": "equity:AAPL",
+        "price_format": "decimal",
+        "trades_as": {
+          "Equity": {
+            "symbol": "AAPL"
+          }
+        }
+      },
+      "last": "231.5",
+      "prev_close": "228.25",
+      "refused": null,
+      "session_close": "230.75",
+      "source": "alpaca",
+      "symbol": "equity:AAPL",
+      "volume": "41250118"
+    },
+    {
+      "section": "Futures",
+      "symbol": "###Futures"
+    },
+    {
+      "change": null,
+      "change_pct": null,
+      "class": "future",
+      "ext_change": null,
+      "ext_change_pct": null,
+      "instrument": {
+        "class": "future",
+        "facts": {
+          "min_qty": "1",
+          "multiplier": "50",
+          "qty_step": "1",
+          "ticks": [
+            {
+              "from": "0",
+              "increment": "0.25"
+            }
+          ]
+        },
+        "item": "continuous:ES.c.0",
+        "price_format": "decimal",
+        "trades_as": null
+      },
+      "last": "6012.25",
+      "prev_close": null,
+      "refused": null,
+      "session_close": null,
+      "source": "databento",
+      "symbol": "continuous:ES.c.0",
+      "volume": null
+    },
+    {
+      "change": null,
+      "change_pct": null,
+      "class": "crypto",
+      "ext_change": null,
+      "ext_change_pct": null,
+      "instrument": {
+        "class": "crypto",
+        "facts": {
+          "multiplier": "1"
+        },
+        "item": "crypto:BTC/USD",
+        "price_format": "decimal",
+        "trades_as": {
+          "Crypto": {
+            "pair": "BTC/USD"
+          }
+        }
+      },
+      "last": null,
+      "prev_close": null,
+      "refused": "no linked provider streams quotes",
+      "session_close": null,
+      "source": null,
+      "symbol": "crypto:BTC/USD",
+      "volume": null
+    },
+    {
+      "change": null,
+      "change_pct": null,
+      "class": "option",
+      "ext_change": null,
+      "ext_change_pct": null,
+      "instrument": {
+        "class": "option",
+        "facts": {
+          "expiry": "2026-09-25",
+          "min_qty": "1",
+          "multiplier": "100",
+          "qty_step": "1",
+          "ticks": [
+            {
+              "from": "0",
+              "increment": "0.01"
+            },
+            {
+              "from": "3",
+              "increment": "0.05"
+            }
+          ]
+        },
+        "item": "option:AAPL260925C00120000",
+        "price_format": "decimal",
+        "trades_as": {
+          "Option": {
+            "expiry": "2026-09-25",
+            "right": "Call",
+            "root": "AAPL",
+            "strike": "120"
+          }
+        },
+        "underlying": "equity:AAPL"
+      },
+      "last": null,
+      "prev_close": null,
+      "refused": null,
+      "session_close": null,
+      "source": null,
+      "symbol": "option:AAPL260925C00120000",
+      "volume": null
+    },
+    {
+      "change": null,
+      "change_pct": null,
+      "class": "index",
+      "ext_change": null,
+      "ext_change_pct": null,
+      "instrument": {
+        "class": "index",
+        "facts": {},
+        "item": "index:$SPX",
+        "price_format": "decimal",
+        "trades_as": null
+      },
+      "last": null,
+      "prev_close": null,
+      "refused": null,
+      "session_close": null,
+      "source": null,
+      "symbol": "index:$SPX",
+      "volume": null
+    }
+  ],
+  "show": "symbol"
+}

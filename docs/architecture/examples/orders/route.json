@@ -1,0 +1,17 @@
+{
+  "account": "taji_sim",
+  "alias": "sim",
+  "live": false,
+  "rule": "auto",
+  "why": "taji_sim: fee not measured",
+  "fee": null,
+  "rows": [
+    {
+      "account": "taji_sim",
+      "alias": "sim",
+      "verdict": "chosen",
+      "reason": null,
+      "fee": null
+    }
+  ]
+}

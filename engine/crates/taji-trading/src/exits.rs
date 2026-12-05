@@ -1,0 +1,12756 @@
+//! Every order Taji works itself, on every account, for every source: the legs
+//! and stops no venue holds. ONE per process ([`crate::TradingRoot::exits`]).
+//!
+//! Whether a print or a quote reached a level is `taji_brokerage::supervisor`,
+//! pure. What is here is the rest: one live-only hub stream per (feed symbol,
+//! product) however many accounts, owners and levels read it, a market exit
+//! placed through [`TradingRoot::place_as`] as `Exit(owner)` (the gate, the
+//! journal and the FSM see it as any order), `<state dir>/exits.json` so a
+//! relaunch re-holds what is owed, and a frame on `trading/exits` for every
+//! outcome. Nothing here reads a desk, a pane or the window. While a level, an
+//! activation or a spread tranche is watched the kernel holds one assertion
+//! against idle sleep ([`Awake`]), window or none.
+//!
+//! A level is judged on each update of its feed as it arrives ([`feed_of`]):
+//! its `on`'s symbol and judge (a plan tranche's stop on another symbol), else
+//! its own position's prints, but an option's quotes, the side that crosses
+//! it last (a stop below on the ask, a level above on the bid); the price its
+//! judge reads ([`supervisor::price_of`]) through [`seen_print`].
+//!
+//! A spread's exits are judged on its net instead ([`Exits::supervise`]):
+//! from its entry's first fill, on each row of its `spread:` quotes stream
+//! ([`spread_key`]), `fill::judge(SpreadStop)` over its net bar, and a trip
+//! places the reversed spread at its natural through `place_as`. A leg not
+//! live disconnects the stream: no net, nothing judged, the gap framed once
+//! its rows return. Its tranches' states are kept beside the levels, so
+//! a relaunch re-holds a spread still supervised, its legs and exits read off
+//! the order in the read model.
+//!
+//! The rules every close keeps:
+//! - Sized at the trip, one function for every `Exit` close
+//!   ([`Exits::room`]): the position on the closing side, no more than a
+//!   venue listing read after the book's last fill there holds, less what
+//!   every order of the book and every order the venue works outside Taji
+//!   still trades on that side, less every exit decided here the book does
+//!   not hold yet, on a book refolded then, under one lock; nothing while a
+//!   break is open on the symbol. An equity's or an option's close says it
+//!   closes (`effect: close`). Nothing left: nothing sent,
+//!   framed why; where only an open break, the listing or an order
+//!   reconcile lost leaves nothing, the level is suspended naming it
+//!   instead, the position may still be there. A
+//!   spread's legs are each sized so; legs that no longer form the combo
+//!   send nothing and fail the tranche.
+//! - Bound to the position it was held over ([`Bound`]), a mark that never
+//!   moves: one binding per account and symbol, made by an arm even when the
+//!   venue holds every pair, and kept, with its owner, by an edit whoever
+//!   makes it ([`Bind::Keep`]); an edit with none, or over an ended one, is
+//!   refused. A flat or reversing step after it, ours or the venue's, or a
+//!   venue listing flat after a pass after it, ends that position; its levels,
+//!   its binding and its spread's supervision are released, `released: flat`,
+//!   and never fire on a position opened after. Released on its next print or
+//!   quote row, or, where no fill ended it (the venue's word adopted: a
+//!   symbol change, an option's adjustment) or a spread's legs are flat, on
+//!   the change of its account's book ([`Exits::on_book`]), so a symbol that
+//!   never prints again holds nothing. A relaunch holding levels or
+//!   bindings reads the venue at once.
+//! - Never fired on a cross while Taji was closed ([`seen`]): watching
+//!   a level restarts at a boot and its read back's landing. A print stamped
+//!   before that which reached the level suspends it, as does the first print
+//!   after it beyond the level; a print stamped before the hold is not the
+//!   level's. While the read back is out, nothing fires and a cross suspends.
+//!   A suspension is framed `flagged` once, kept in `exits.json`, carried by
+//!   every hold of that tranche's leg, and lifts only by the edit that moves
+//!   it ([`Exits::lift`]). A spread's first net after a relaunch or its read
+//!   back that is past an exit suspends that tranche until its position ends.
+//! - Suspended, never rescaled, across a corporate action: the first update
+//!   of a New York day that judges anything held on an equity (an option's,
+//!   its underlying) reads that equity's corporate actions first
+//!   ([`Exits::screen`]), and a split, reverse split or symbol change ex that
+//!   day suspends every level, activation and spread tranche held on it
+//!   before the day, framed `flagged`. Where no provider answers within
+//!   [`ACTIONS_WAIT`], that is framed once, they stay live, and their rows
+//!   say so (`ExitRow::actions_unchecked`) until a read answers. A short or
+//!   an excess reconcile adopts that no fill Taji saw explains suspends the
+//!   account's levels and activations held on that symbol before it
+//!   ([`Exits::unseen`]).
+//! - Judged inside its position's own session only (an equity's or option's
+//!   regular hours, a future's Globex day): a print outside it is neither judged nor
+//!   flagged, and the first one inside it past the level fires.
+//! - Fired on the first live print through a level while Taji runs, however
+//!   far past: a feed's lapse, or its prints lost behind (`Update::Lost`),
+//!   restarts nothing; the gap's 1m bars are read once on the next row and a
+//!   cross only they show is noted, never fired. No close waiting on its
+//!   answer holds up its feed.
+//!   While the account's close is out ([`Exits::park`]) nothing fires; once it
+//!   ends, the next print through does.
+//! - A close refused before its submit holds its tranche again, live: said
+//!   once per reason, asked again by a print in a later second.
+//! - A close the venue refuses, no order made, holds its tranche again; a
+//!   level whose own close, or its position's, was refused before is
+//!   suspended instead, the venue's reason its words. That count is this
+//!   run's, never saved: a relaunch allows one more.
+//! - A close whose outcome is unknown, its answer lost, keeps its tranche out
+//!   and fires nothing more of its account's on the symbol until the venue's
+//!   orders say ([`settled`]): filled, it is done; lost or ended unfilled,
+//!   its tranche is held again as a refused close's is. Meanwhile
+//!   `exits.json` holds that tranche, its level suspended, so a relaunch
+//!   holds it so.
+//! - Judged on a live feed only: every stream is opened live-only, never on
+//!   a plugin's process, and a hold with none is refused; a delayed tick
+//!   lapses its stream, nothing judged until a live source answers its
+//!   reopen. A level saved with none is held at boot lapsed, framed once. A tick level whose quotes carry no last is
+//!   framed once, and arming a new one is refused.
+//! - Fired once: the decision is written to `exits.json` before its submit and
+//!   cleared on the answer, a spread's in the save that marks its tranche; one
+//!   found at boot is noticed `unresolved`, never sent again, and a level's
+//!   tranche, kept beside it, is held again suspended.
+//! - Never dropped silently: an entry of `exits.json` that does not read is
+//!   noticed at boot.
+//! - What boot says (an unresolved exit, an unbound account's level, a
+//!   dropped entry, an expired activation, a spread not in the book) is the
+//!   exits read's `notices`, kept for the run: no client has joined to hear a
+//!   frame of it.
+//!
+//! An arm or a move of an `on` stop reads the feed's live price first
+//! ([`Exits::current`]) and is refused when the level is already past it or
+//! there is none.
+//!
+//! An order whose `activate` price rule no venue of its account holds, or
+//! whose rule names a `judge`, is held here too ([`Exits::activate`]), judged
+//! as a level is: on its rule symbol's live-only stream per its judge (when it
+//! names none, as a level's own: a print, an option's crossing quote side),
+//! only inside the order instrument's own session, by
+//! [`seen`]. Its hold reads the live price first and is refused when the rule
+//! already passes or there is none. The first update from its hold on that
+//! passes places it once, the rule cleared, under its own id; a relaunch's
+//! first update past it suspends it instead, framed `flagged`, kept in
+//! `exits.json` and never sent until a cancel or its time in force ends it;
+//! a gap's 1m bars that pass it are noted, never fired. One wake ends it at
+//! its time in force. It fires only while Taji runs. One that ended unsent is
+//! kept in `exits.json` for [`ENDED_KEPT`], so its id still answers.
+
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use rust_decimal::Decimal;
+use serde_json::{Map, Value, json};
+use stadium::actor::SubmitOutcome;
+use stadium::halt::HaltController;
+use stadium::lifecycle::OrderState;
+use stadium::projection::source_key;
+use taji_brokerage::capabilities::held_rule;
+use taji_brokerage::fill::{self, Model, Verdict};
+use taji_brokerage::intent::{
+    self, NetPrice, OrderIntent, OrderKind, OrderSource, PositionIntentEffect, Predicate,
+    PriceRule, Side, Tif, Tranche,
+};
+use taji_brokerage::order::Leg;
+use taji_brokerage::reference::Caev;
+use taji_brokerage::spread::NetQuote;
+use taji_brokerage::supervisor::{
+    self, Judge, On, QuoteSide, SupervisedLevel, TriggerDirection, reached, trips,
+};
+use taji_brokerage::trips::Step;
+use taji_brokerage::{
+    DataProduct, EquitySession, Policy, ProviderId, StreamAsk, Subject, Update, VenueReads,
+};
+use taji_types::{Adjustment, Timeframe};
+use tokio::sync::broadcast;
+use tokio::task::AbortHandle;
+use uuid::Uuid;
+
+use crate::commands::{HumanOrder, Placed, Track};
+use crate::error::TradingError;
+use crate::hub::{Feed, Hub, reference};
+use crate::journal::NotifyingJournal;
+use crate::model::ModelEvent;
+use crate::read_model::{AccountView, OrderView, ReadModel, listed_id};
+use crate::root::TradingRoot;
+
+const NODE: &str = "trading/exits";
+/// The wait before a reopen after a refused one, or after a lapse with
+/// nothing delivered since its open, doubling to [`MAX_WAIT`].
+const FIRST_WAIT: Duration = Duration::from_millis(250);
+/// The longest wait before a reopen (an exit never waits long for its
+/// feed).
+const MAX_WAIT: Duration = Duration::from_secs(5);
+/// A spread tranche's note, and every frame's lead, once its position is gone.
+const RELEASED: &str = "released: flat";
+/// How a release frame says a position ended, unless no fill ended it.
+const FLAT: &str = "is flat or was closed since";
+
+/// How long a relaunch's read back ([`Exits::read_back`]) waits for the
+/// venue's first listing, in steps.
+const LISTING_WAITS: u32 = 120;
+const LISTING_WAIT: Duration = Duration::from_millis(250);
+
+/// `(account, owner key)`: one owner's levels in one account.
+type Key = (String, String);
+
+/// `(account, symbol)`: the position one binding is held over.
+type Item = (String, String);
+
+/// `(feed symbol, product)`: one live-only hub stream levels are judged on.
+pub(crate) type StreamKey = (Subject, DataProduct);
+
+/// How long `current` waits on a probe for a live price, and how long a tick
+/// reader's quote stream may quote with no print before it is framed.
+const PROBE_WAIT: Duration = Duration::from_secs(3);
+/// The longest a corporate-actions read holds a day's first update or a
+/// reconcile pass: a stop at the open never waits on a slow provider.
+pub(crate) const ACTIONS_WAIT: Duration = Duration::from_secs(2);
+/// How old the registry's last update may be for `current` to price off it.
+const FRESH_S: i64 = 10;
+
+/// One registry stream ([`Exits::streams`]).
+struct Stream {
+    task: AbortHandle,
+    /// The last update's own, not `Feed::provider` (stale after a reroute).
+    provider: Option<ProviderId>,
+    state: StreamState,
+    /// The last quote and the last print, each with the UTC second it
+    /// arrived: `current` prices them with the asking judge. Both, since a
+    /// provider sends an index's print and quote as a pair. Cleared by a lapse.
+    last: Vec<(Update, i64)>,
+    /// The UTC second it first lapsed and why, taken by the first update
+    /// after its reopen, which reads the gap ([`Exits::note_gap`]).
+    lapsed_at: Option<(i64, String)>,
+    /// A print came since it opened or last lapsed.
+    printed: bool,
+    /// When its first quote since it opened or last lapsed came.
+    quoted: Option<tokio::time::Instant>,
+    /// Its quotes were framed carrying no last price.
+    said_unpriced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StreamState {
+    Opening,
+    Live,
+    Lapsed(String),
+}
+
+/// The position a [`Exits::hold`] binds its levels to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bind {
+    /// The position held now, for this owner: a plan armed, a new bracket.
+    Fresh(OrderSource),
+    /// The one the account's binding on the symbol is held over, under that
+    /// binding's owner, whoever edits: a price move or a size edit.
+    Keep,
+}
+
+/// Every order Taji works itself, on every account, for every source: brackets'
+/// legs and stops no venue holds. ONE per process; one hub stream per symbol
+/// and product its levels, activations and spreads' legs read, however many
+/// accounts and owners hold them.
+pub struct Exits {
+    held: Mutex<BTreeMap<String, Held>>,
+    /// The accounts the root bound.
+    accounts: BTreeSet<String>,
+    /// Set by the root once it is shared; an exit places through it.
+    root: OnceLock<Weak<TradingRoot>>,
+    /// What boot found in `exits.json` and could not work: set once, read for the run.
+    notices: OnceLock<Vec<String>>,
+    /// Each account's own net, which bounds every exit.
+    read_model: Arc<ReadModel>,
+    hub: Arc<Hub>,
+    /// What a stream task's panic halts.
+    halt: Arc<HaltController<NotifyingJournal>>,
+    path: PathBuf,
+    events: broadcast::Sender<ModelEvent>,
+    runtime: tokio::runtime::Handle,
+    me: Weak<Exits>,
+    /// Each supervised spread, by the entry's id.
+    spreads: Mutex<HashMap<Uuid, Spread>>,
+    /// `exits.json`'s spreads of an account this root did not bind, written
+    /// back unworked.
+    kept: Map<String, Value>,
+    /// Each chase crossing a spread, by the order's intent id: its legs,
+    /// whose `spread:` stream it reads.
+    crossing: Mutex<HashMap<Uuid, Vec<intent::Leg>>>,
+    /// Each activation that passed, from its pass until its place answers.
+    firing: Mutex<HashMap<Uuid, (OrderIntent, Firing)>>,
+    /// Each activation that ended with no order the read model holds
+    /// (released, expired, refused before the venue), saved for
+    /// [`ENDED_KEPT`], so `orders/<id>` still answers and a claim of its id
+    /// is `Known`.
+    ended: Mutex<HashMap<Uuid, Ended>>,
+    /// Set by [`Self::quiesce`]: nothing is judged, placed or written again.
+    quiet: std::sync::atomic::AtomicBool,
+    /// Each exit decided and not yet answered, by the id it is sent under.
+    fired: Mutex<BTreeMap<Uuid, Latch>>,
+    /// Each position an arm bound, with or without levels Taji holds, and
+    /// its owner: what a [`Bind::Keep`] keeps; gone once released flat.
+    bindings: Mutex<BTreeMap<Item, (Bound, OrderSource)>>,
+    /// Each account's position steps over the outside fills read once at
+    /// boot back to its earliest binding ([`Self::read_back`]), apart from
+    /// the book.
+    back: Mutex<BTreeMap<String, Vec<Step>>>,
+    /// The accounts whose read back is out: none of their bindings is judged.
+    reading: Mutex<BTreeSet<String>>,
+    /// Held while a close is sized and latched: two trips never size off the
+    /// same shares.
+    sizing: tokio::sync::Mutex<()>,
+    /// Each equity's New York day its corporate actions were last read for
+    /// ([`Self::screen`]): held across the read, so no update is judged
+    /// before it lands.
+    screened: tokio::sync::Mutex<BTreeMap<Subject, jiff::civil::Date>>,
+    /// Each equity whose last corporate-actions read got no answer, with its
+    /// notice: what its `trading/exits` rows carry until a read answers.
+    unchecked: Mutex<BTreeMap<Subject, String>>,
+    /// One live-only stream per (feed symbol, product) a level, an
+    /// activation or a spread's leg reads; locked after `held` and
+    /// `spreads`, never across an await.
+    streams: Mutex<BTreeMap<StreamKey, Stream>>,
+    /// Wakes the one task that ends activations at their time in force
+    /// ([`Self::spawn_wake`]).
+    wake: Arc<tokio::sync::Notify>,
+    /// The assertion that keeps this computer from idle sleep while anything
+    /// is held ([`Self::keep_awake`]); locked last.
+    awake: Mutex<Awake>,
+    /// A test's gate between an activation's pass and its place.
+    #[cfg(test)]
+    fire_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// A test's gate between a level's latch and its submit.
+    #[cfg(test)]
+    pub(crate) exit_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// A test's gate between a spread close's answer and its tranche's save.
+    #[cfg(test)]
+    close_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// A test's gate before a day's corporate-actions read: a hung provider.
+    #[cfg(test)]
+    actions_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// A test's panic in each stream task on its next update.
+    #[cfg(test)]
+    panics: std::sync::atomic::AtomicBool,
+}
+
+/// One assertion against idle sleep, held while Taji holds an exit: the
+/// kernel's, so it stands with no window open. macOS runs `caffeinate -i -w
+/// <this process>` (`-s` holds only on AC), which ends if the kernel dies;
+/// Windows sets a system-required power request. A closed lid is beyond
+/// either. Linux holds nothing yet.
+struct Awake {
+    /// The program that holds it, where one does (not Windows).
+    #[cfg(not(windows))]
+    program: Option<PathBuf>,
+    held: Option<Hold>,
+}
+
+impl Awake {
+    fn new() -> Self {
+        Self {
+            #[cfg(not(windows))]
+            program: (cfg!(target_os = "macos") && !cfg!(test))
+                .then(|| "/usr/bin/caffeinate".into()),
+            held: None,
+        }
+    }
+
+    /// Takes or drops the assertion to match `want`; one already so is left.
+    fn set(&mut self, want: bool) {
+        if !want {
+            self.held = None;
+        } else if self.held.is_none() {
+            self.held = self.start();
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn start(&self) -> Option<Hold> {
+        let program = self.program.as_ref()?;
+        let pid = std::process::id().to_string();
+        match std::process::Command::new(program)
+            .args(["-i", "-w", &pid])
+            .stdin(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => Some(Hold(child)),
+            Err(e) => {
+                log::warn!(
+                    "exits: {} did not start ({e}); the computer may sleep while Taji holds an exit",
+                    program.display()
+                );
+                None
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn start(&self) -> Option<Hold> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Power::{
+            PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest,
+        };
+        use windows_sys::Win32::System::Threading::{
+            POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+        };
+        let mut why: Vec<u16> = "Taji holds an exit".encode_utf16().chain([0]).collect();
+        let context = REASON_CONTEXT {
+            Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+            Reason: REASON_CONTEXT_0 {
+                SimpleReasonString: why.as_mut_ptr(),
+            },
+            ..Default::default()
+        };
+        // SAFETY: `context` and its string outlive the call, which copies both.
+        let request = unsafe { PowerCreateRequest(&context) };
+        if request == INVALID_HANDLE_VALUE {
+            log::warn!(
+                "exits: PowerCreateRequest failed; the computer may sleep while Taji holds an exit"
+            );
+            return None;
+        }
+        // SAFETY: `request` is the handle just made.
+        if unsafe { PowerSetRequest(request, PowerRequestSystemRequired) } == 0 {
+            log::warn!(
+                "exits: PowerSetRequest failed; the computer may sleep while Taji holds an exit"
+            );
+            // SAFETY: `request` is the handle just made, closed once here.
+            unsafe { CloseHandle(request) };
+            return None;
+        }
+        Some(Hold(request))
+    }
+}
+
+/// The assertion, ended when dropped.
+#[cfg(not(windows))]
+struct Hold(std::process::Child);
+
+#[cfg(not(windows))]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // A kill of one already gone fails; the wait reaps it either way.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(windows)]
+struct Hold(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+// SAFETY: a power request handle is a plain kernel handle, usable from any thread.
+unsafe impl Send for Hold {}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Power::{PowerClearRequest, PowerRequestSystemRequired};
+        // SAFETY: the handle is this hold's own, closed once.
+        unsafe {
+            PowerClearRequest(self.0, PowerRequestSystemRequired);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// The position an owner's levels on a symbol are held over: the second its
+/// first level there was held, and how many flat or reversing steps the book
+/// showed in that second then. A step after it, one more in it, or a venue
+/// listing flat after a pass after it, ends that position ([`Exits::ended`]);
+/// what is read later about before it never does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Bound {
+    since: i64,
+    seen: usize,
+}
+
+/// An exit decided and not yet answered, written before its submit: a crash
+/// between the two is noticed `unresolved` at relaunch, never sent again.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Latch {
+    account: String,
+    /// What fired, as its frames name it.
+    what: String,
+    /// `(symbol, side, qty)` per leg it closes: in flight until the book
+    /// holds its order.
+    legs: Vec<(String, Side, Decimal)>,
+    /// The spread tranche it closes.
+    spread: Option<(Uuid, usize)>,
+    /// The held tranche it closes, which `exits.json` holds suspended until
+    /// the answer ([`Exits::save`]): a crash in between holds it so.
+    #[serde(skip)]
+    tranche: Option<Unconfirmed>,
+}
+
+/// What a close on one side of one symbol may still send ([`Exits::room`]).
+pub(crate) struct Room {
+    held: Decimal,
+    /// What the book alone holds, which the venue's word may lower.
+    book: Decimal,
+    working: Decimal,
+    flight: Decimal,
+    /// The open break on the symbol, which leaves nothing held.
+    broken: Option<Uuid>,
+    /// The orders working on that side: ours by id, the venue's by its own.
+    pub(crate) orders: Vec<String>,
+}
+
+impl Room {
+    pub(crate) fn free(&self) -> Decimal {
+        (self.held - self.working - self.flight).max(Decimal::ZERO)
+    }
+
+    pub(crate) fn held(&self) -> Decimal {
+        self.held
+    }
+
+    /// Why nothing is free where the book alone would leave some: the venue
+    /// is in doubt, not the position gone.
+    fn doubt(&self) -> Option<String> {
+        if !self.free().is_zero() || self.book <= self.working + self.flight {
+            return None;
+        }
+        Some(match self.broken {
+            Some(id) => format!("break {id} is open"),
+            None => format!("the venue lists {} held, the book {}", self.held, self.book),
+        })
+    }
+}
+
+impl std::fmt::Display for Room {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(id) = self.broken {
+            return write!(f, "break {id} is open");
+        }
+        write!(
+            f,
+            "held {}, working {}, in flight {}",
+            self.held, self.working, self.flight
+        )
+    }
+}
+
+/// A level tripped, its latch written under `id`, held over `bound`; `held`
+/// its tranche's levels as they were held, for a refused close to restore.
+struct Tripped {
+    id: Uuid,
+    account: String,
+    owner: OrderSource,
+    level: SupervisedLevel,
+    bound: Bound,
+    held: Vec<HeldLevel>,
+    /// The exit's reference price and its instant.
+    ref_price: Decimal,
+    asof: jiff::Timestamp,
+    /// The print or quote that tripped it.
+    print: Print,
+}
+
+/// What tripped a level: its feed's price, that update's instant, and when it
+/// arrived.
+struct Print {
+    price: Decimal,
+    at: i64,
+    arrived: std::time::Instant,
+}
+
+/// Where a passed activation is between its pass and the venue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Firing {
+    Pending,
+    /// A cancel released it before its submit: it sends nothing.
+    Released,
+    /// Past the last check: a cancel now goes to the venue.
+    Sent,
+}
+
+/// One exit tranche of a spread as `orders/<id>` shows it: `take` and `stop`
+/// in the entry's word, `net` the spread's quote last judged, `sent` the
+/// reversed spread's intent id.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct SpreadTranche {
+    /// Its index among the spread's tranches.
+    pub tranche: usize,
+    /// The combos it exits.
+    pub qty: Decimal,
+    /// The take net price; `null` on a runner.
+    pub take: Option<Decimal>,
+    /// The stop net price.
+    pub stop: Decimal,
+    pub state: TrancheState,
+    /// The spread's quote last judged; `null` before one.
+    pub net: Option<NetQuote>,
+    /// The intent id of the reversed spread it sent; `null` until it sends.
+    #[schemars(with = "Option<String>")]
+    pub sent: Option<Uuid>,
+    /// Why it was suspended, failed or ended, or why no quote judged it; `null` otherwise.
+    pub note: Option<String>,
+}
+
+/// Where an exit tranche of a spread stands.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TrancheState {
+    Supervised,
+    /// Its net was past an exit when Taji began watching again, or a leg's
+    /// equity has a split, reverse split or symbol change ex today (`note`
+    /// says which): never judged again, held until its position ends.
+    Suspended,
+    Sent,
+    Failed,
+    Ended,
+}
+
+impl TrancheState {
+    /// Still Taji's: supervised, or suspended until its position ends.
+    fn held(self) -> bool {
+        matches!(self, Self::Supervised | Self::Suspended)
+    }
+}
+
+/// One spread's exit tranches, whose they are, and what they are judged on:
+/// its `spread:` quotes stream, each row ([`Exits::spread_update`]).
+#[derive(Clone)]
+struct Spread {
+    account: String,
+    owner: OrderSource,
+    rows: Vec<SpreadTranche>,
+    legs: Vec<intent::Leg>,
+    net: NetPrice,
+    exits: Vec<Tranche>,
+    /// Watching began again (a boot, or its account's read back landing)
+    /// and no net is judged since: a net past an exit suspends its tranche.
+    first: bool,
+    /// The tranches whose close is decided and not yet saved sent or failed:
+    /// no other update trips them meanwhile.
+    closing: BTreeSet<usize>,
+}
+
+impl Spread {
+    /// Its exits off `kind`'s, `None` for any other kind.
+    fn of(
+        account: &str,
+        owner: OrderSource,
+        kind: &OrderKind,
+        rows: Vec<SpreadTranche>,
+        first: bool,
+    ) -> Option<Self> {
+        let OrderKind::Spread {
+            legs, net, exits, ..
+        } = kind
+        else {
+            return None;
+        };
+        Some(Self {
+            account: account.to_string(),
+            owner,
+            rows,
+            legs: legs.clone(),
+            net: net.clone(),
+            exits: exits.clone(),
+            first,
+            closing: BTreeSet::new(),
+        })
+    }
+
+    /// Its `spread:` quotes stream while a tranche is still Taji's.
+    fn keys(&self) -> impl Iterator<Item = StreamKey> {
+        let held = self.rows.iter().any(|r| r.state.held());
+        held.then(|| spread_key(&self.legs)).into_iter()
+    }
+}
+
+/// An order held until its one price rule passes, as composed; watched as a
+/// [`HeldLevel`] is ([`seen`]).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Activation {
+    intent: OrderIntent,
+    track: Track,
+    /// When it was held: its time in force runs from here.
+    held_utc: i64,
+    /// The first second watched: when it was held, or when a relaunch held
+    /// it again.
+    #[serde(skip)]
+    from_utc: i64,
+    /// Why it is not judged: crossed while Taji was closed, or a corporate
+    /// action ([`Exits::screen`], [`Exits::unseen`]). Saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suspended: Option<String>,
+    /// The first update judged since a boot is not yet seen.
+    #[serde(skip)]
+    first: bool,
+}
+
+/// An activation that ended with no order the read model holds, as
+/// `exits.json` keeps it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Ended {
+    intent: OrderIntent,
+    state: ActivationState,
+    why: String,
+    ended_utc: i64,
+}
+
+/// How long an ended activation is kept: the longest an order lives.
+const ENDED_KEPT: i64 = 90 * 86_400;
+
+/// One level held, and how Taji watches it ([`seen_print`]).
+#[derive(Debug, Clone)]
+struct HeldLevel {
+    level: SupervisedLevel,
+    /// UTC second first held at this price: no print before it is this level's.
+    at: i64,
+    /// UTC second Taji last began watching it: `at`, raised by a boot or a
+    /// read back landing.
+    from: i64,
+    /// Watching restarted at `from` and no print since is judged yet.
+    first: bool,
+    /// Why it is not judged: a cross while Taji was closed, the venue
+    /// refusing its close twice, or a corporate action ([`Exits::screen`],
+    /// [`Exits::unseen`]).
+    suspended: Option<String>,
+    /// The venue refused a close of it, or of its account's position, once:
+    /// a refusal of its own close next suspends it ([`Exits::send_level`]).
+    refused: bool,
+    /// Why its last close was refused before its submit, and the second of
+    /// the print that tripped it: no reach stamped by then fires, the same
+    /// reason is said once, and a send clears it.
+    unsent: Option<(String, i64)>,
+}
+
+/// What one print is to one held level.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Skip,
+    Suspend,
+    Fire,
+}
+
+/// Why a cross before watching restarted suspends a level.
+const CLOSED: &str = "Taji was closed";
+
+#[derive(Default)]
+struct Held {
+    /// Each owner's levels and the position they are held over.
+    owners: BTreeMap<Key, (OrderSource, Vec<HeldLevel>, Bound)>,
+    /// The accounts whose close on this symbol is out ([`Exits::park`]).
+    parked: BTreeSet<String>,
+    /// Each exit sent here whose outcome is unknown, by its id: none of its
+    /// account's levels here fires meanwhile.
+    out: BTreeMap<Uuid, Unconfirmed>,
+    /// The orders in this symbol held until their rule passes, by intent id.
+    activations: BTreeMap<Uuid, Activation>,
+}
+
+/// A tranche whose close is decided and not known done, as `exits.json`
+/// holds it meanwhile: its level suspended, so a relaunch holds it so
+/// ([`Exits::save`]).
+#[derive(Debug, Clone)]
+struct Unconfirmed {
+    account: String,
+    owner: OrderSource,
+    bound: Bound,
+    levels: Vec<HeldLevel>,
+}
+
+impl Unconfirmed {
+    /// `held`, the tranche `level`'s close `id` closes, `level` suspended.
+    fn of(
+        id: Uuid,
+        account: &str,
+        owner: &OrderSource,
+        bound: Bound,
+        held: Vec<HeldLevel>,
+        level: &SupervisedLevel,
+    ) -> Self {
+        let why = format!("its close {id} was not confirmed when Taji closed; move or close it");
+        Self {
+            account: account.to_string(),
+            owner: owner.clone(),
+            bound,
+            levels: suspended_at(held, level, &why),
+        }
+    }
+}
+
+impl Exits {
+    /// Reads `<state_dir>/exits.json`, re-holds every level in it, and opens
+    /// one feed per symbol; re-holds every spread with a tranche still
+    /// supervised whose order the read model holds. A level or spread of an
+    /// account this root did not bind stays on disk, unworked, noticed once
+    /// per account; a feed that will not open is framed and retried; an entry
+    /// that does not read is noticed and not held.
+    pub(crate) fn boot(
+        accounts: BTreeSet<String>,
+        read_model: Arc<ReadModel>,
+        hub: Arc<Hub>,
+        halt: Arc<HaltController<NotifyingJournal>>,
+        state_dir: &Path,
+    ) -> Arc<Self> {
+        let path = state_dir.join("exits.json");
+        let mut dropped = Vec::new();
+        let mut saved = match std::fs::read(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Value::Null,
+            read => read
+                .map_err(|err| err.to_string())
+                .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|err| err.to_string()))
+                .unwrap_or_else(|err| {
+                    dropped.push(format!("the whole file ({err})"));
+                    Value::Null
+                }),
+        };
+        let saved_spreads = saved
+            .as_object_mut()
+            .and_then(|file| file.remove("spreads"))
+            .unwrap_or_default();
+        let saved_activations = saved
+            .as_object_mut()
+            .and_then(|file| file.remove("activations"))
+            .unwrap_or_default();
+        let now = jiff::Timestamp::now().as_second();
+        let mut ended = HashMap::new();
+        let saved_ended = saved
+            .as_object_mut()
+            .and_then(|file| file.remove("ended"))
+            .unwrap_or_default();
+        for (id, saved) in saved_ended.as_object().into_iter().flatten() {
+            match serde_json::from_value::<Ended>(saved.clone()) {
+                Ok(end) if now - end.ended_utc > ENDED_KEPT => {}
+                Ok(end) => {
+                    ended.insert(end.intent.intent_id, end);
+                }
+                Err(_) => dropped.push(format!("ended activation {id}")),
+            }
+        }
+        let unresolved: BTreeMap<Uuid, Latch> = saved
+            .as_object_mut()
+            .and_then(|file| file.remove("fired"))
+            .map(|fired| {
+                serde_json::from_value(fired).unwrap_or_else(|_| {
+                    dropped.push("the exits decided and not yet answered".into());
+                    BTreeMap::new()
+                })
+            })
+            .unwrap_or_default();
+        let mut bindings = BTreeMap::new();
+        let saved_bindings = saved
+            .as_object_mut()
+            .and_then(|file| file.remove("bindings"))
+            .unwrap_or_default();
+        for (key, entry) in saved_bindings.as_object().into_iter().flatten() {
+            let read = key.split_once('|').and_then(|(account, symbol)| {
+                let bound = Bound {
+                    since: entry["since"].as_i64()?,
+                    seen: usize::try_from(entry["seen"].as_u64()?).ok()?,
+                };
+                let owner = entry["owner"].as_str().and_then(owner_of)?;
+                Some(((account.to_string(), symbol.to_string()), (bound, owner)))
+            });
+            match read {
+                Some((item, binding)) => {
+                    bindings.insert(item, binding);
+                }
+                None => dropped.push(format!("binding {key}")),
+            }
+        }
+        let mut unbound = BTreeSet::new();
+        let mut expired_at_boot = Vec::new();
+        let mut kept = Map::new();
+        let mut found = Vec::new();
+        for (key, entry) in saved_spreads.as_object().into_iter().flatten() {
+            let Some((account, id)) = key.split_once('|') else {
+                dropped.push(format!("spread {key}"));
+                continue;
+            };
+            if !accounts.contains(account) {
+                unbound.insert(account.to_string());
+                kept.insert(key.clone(), entry.clone());
+                continue;
+            }
+            match (
+                id.parse::<Uuid>(),
+                entry["owner"].as_str().and_then(owner_of),
+            ) {
+                (Ok(id), Some(owner)) => {
+                    found.push((account.to_string(), id, owner, &entry["tranches"]));
+                }
+                _ => dropped.push(format!("spread {key}")),
+            }
+        }
+        let exits = Arc::new_cyclic(|me| Self {
+            held: Mutex::default(),
+            accounts,
+            root: OnceLock::new(),
+            notices: OnceLock::new(),
+            read_model,
+            crossing: Mutex::default(),
+            hub,
+            halt,
+            path,
+            events: broadcast::channel(64).0,
+            runtime: tokio::runtime::Handle::current(),
+            me: me.clone(),
+            spreads: Mutex::default(),
+            kept,
+            firing: Mutex::default(),
+            ended: Mutex::new(ended),
+            quiet: std::sync::atomic::AtomicBool::new(false),
+            // Kept until boot serves it as a notice, counted in flight meanwhile.
+            fired: Mutex::new(unresolved.clone()),
+            bindings: Mutex::new(bindings),
+            back: Mutex::default(),
+            reading: Mutex::default(),
+            sizing: tokio::sync::Mutex::new(()),
+            screened: tokio::sync::Mutex::default(),
+            unchecked: Mutex::default(),
+            streams: Mutex::default(),
+            awake: Mutex::new(Awake::new()),
+            wake: Arc::default(),
+            #[cfg(test)]
+            fire_gate: Mutex::default(),
+            #[cfg(test)]
+            exit_gate: Mutex::default(),
+            #[cfg(test)]
+            close_gate: Mutex::default(),
+            #[cfg(test)]
+            actions_gate: Mutex::default(),
+            #[cfg(test)]
+            panics: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (mut held_again, mut gone) = (0, Vec::new());
+        let aside: Option<PathBuf>;
+        {
+            let mut held = exits.lock();
+            for (symbol, owners) in saved.as_object().into_iter().flatten() {
+                let Some(owners) = owners.as_object() else {
+                    dropped.push(format!("held exits on {symbol}"));
+                    continue;
+                };
+                for (key, entry) in owners {
+                    let read = key.split_once('|').and_then(|(account, owner)| {
+                        Some((
+                            account,
+                            owner,
+                            owner_of(owner)?,
+                            levels_of(&entry["levels"], now)?,
+                            Bound {
+                                since: entry["since"].as_i64()?,
+                                seen: usize::try_from(entry["seen"].as_u64()?).ok()?,
+                            },
+                        ))
+                    });
+                    let Some((account, owner, source, levels, bound)) = read else {
+                        dropped.push(format!("held exits {key} on {symbol}"));
+                        continue;
+                    };
+                    if levels.is_empty() {
+                        continue;
+                    }
+                    if !exits.accounts.contains(account) {
+                        unbound.insert(account.to_string());
+                    }
+                    let key = (account.to_string(), owner.to_string());
+                    (held.entry(symbol.clone()).or_default().owners)
+                        .insert(key, (source, levels, bound));
+                }
+            }
+            for (id, saved) in saved_activations.as_object().into_iter().flatten() {
+                let read = serde_json::from_value::<Activation>(saved.clone())
+                    .ok()
+                    .filter(|a| activation_key(a).is_some());
+                let Some(mut activation) = read else {
+                    dropped.push(format!("held activation {id}"));
+                    continue;
+                };
+                if expired(&activation, now) {
+                    expired_at_boot.push(activation.intent);
+                    continue;
+                }
+                (activation.from_utc, activation.first) = (now, true);
+                if !exits.accounts.contains(&activation.intent.account) {
+                    unbound.insert(activation.intent.account.clone());
+                }
+                held.entry(activation.intent.kind.instrument().id().to_string())
+                    .or_default()
+                    .activations
+                    .insert(activation.intent.intent_id, activation);
+            }
+            let mut spreads = exits.spreads();
+            for (account, id, owner, tranches) in found {
+                let Some(view) = exits.read_model.order(&account, id) else {
+                    gone.push(id);
+                    continue;
+                };
+                let Some(mut rows) =
+                    unsupervised(&view.intent.kind).and_then(|rows| restored(rows, tranches))
+                else {
+                    dropped.push(format!("spread {account}|{id}"));
+                    continue;
+                };
+                // A close decided before the crash is never decided again.
+                for (latch_id, latch) in &unresolved {
+                    if let Some(row) = latch
+                        .spread
+                        .filter(|(spread, _)| *spread == id)
+                        .and_then(|(_, tranche)| rows.get_mut(tranche))
+                    {
+                        row.state = TrancheState::Failed;
+                        row.note = Some(unresolved_frame(*latch_id, latch));
+                    }
+                }
+                if rows.iter().any(|r| r.state.held())
+                    && let Some(spread) = Spread::of(&account, owner, &view.intent.kind, rows, true)
+                {
+                    spreads.insert(id, spread);
+                    held_again += 1;
+                }
+            }
+            for key in exits.read_keys(&held, &spreads) {
+                exits
+                    .stream_on(&key, true)
+                    .expect("a boot's refused stream retries");
+            }
+            // The file as read outlives the save that drops what did not read.
+            let stamp = jiff::Timestamp::now().as_millisecond();
+            aside = (!dropped.is_empty())
+                .then(|| {
+                    exits
+                        .path
+                        .with_file_name(format!("exits.json.unread-{stamp}"))
+                })
+                .filter(|aside| std::fs::rename(&exits.path, aside).is_ok());
+            for intent in &expired_at_boot {
+                exits.end_activation(intent.clone(), ActivationState::Expired, expiry(intent));
+            }
+            exits.save(&held, &spreads);
+        }
+        let mut notices: Vec<String> = expired_at_boot.iter().map(expired_frame).collect();
+        notices.extend(
+            unresolved
+                .iter()
+                .map(|(id, latch)| unresolved_frame(*id, latch)),
+        );
+        notices.extend(
+            dropped.into_iter().map(|what| {
+                format!("dropped at boot: {what} in exits.json does not read; not held")
+            }),
+        );
+        notices
+            .extend(aside.map(|aside| {
+                format!("exits.json did not read whole; kept as {}", aside.display())
+            }));
+        notices.extend(unbound.into_iter().map(|account| {
+            format!("held exits on {account} are not worked: the account is not bound")
+        }));
+        notices.extend(
+            gone.into_iter()
+                .map(|id| format!("spread {id} not in the book")),
+        );
+        for notice in &notices {
+            log::warn!("exits: {notice}");
+        }
+        exits.notices.set(notices).expect("boot sets them once");
+        // Served now, so no longer in flight.
+        for id in unresolved.keys() {
+            exits.unlatch(*id);
+        }
+        if held_again > 0 {
+            // A tick later, so the subscribers the boot hands the frame to hear it.
+            let me = exits.me.clone();
+            exits.runtime.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Some(exits) = me.upgrade() {
+                    exits.changed();
+                }
+            });
+        }
+        exits.spawn_wake();
+        exits
+    }
+
+    /// One task for every activation's time in force: asleep until the
+    /// earliest ends ([`Self::expire`]), or until an activation is held.
+    fn spawn_wake(&self) {
+        let (me, wake) = (self.me.clone(), self.wake.clone());
+        self.runtime.spawn(async move {
+            let mut due = None;
+            loop {
+                // Upgraded only between waits: a strong `Exits` held across
+                // one would keep its `Drop` from ever running.
+                let next = {
+                    let Some(exits) = me.upgrade() else {
+                        return;
+                    };
+                    if let Some(end) = due.take() {
+                        exits.expire(end);
+                    }
+                    exits.next_expiry()
+                };
+                let woken = wake.notified();
+                match next {
+                    Some(end) => {
+                        let left = end - jiff::Timestamp::now().as_second();
+                        let wait = Duration::from_secs(u64::try_from(left).unwrap_or_default());
+                        tokio::select! {
+                            () = woken => {}
+                            () = tokio::time::sleep(wait) => due = Some(end),
+                        }
+                    }
+                    None => woken.await,
+                }
+            }
+        });
+    }
+
+    /// When the earliest held activation's time in force ends.
+    fn next_expiry(&self) -> Option<i64> {
+        if self.quiet() {
+            return None;
+        }
+        (self.lock().values())
+            .flat_map(|entry| entry.activations.values())
+            .filter_map(|a| expires_utc(&a.intent.kind, a.held_utc))
+            .min()
+    }
+
+    /// Ends unsent each activation whose time in force ended by `end`, or by
+    /// now if later: framed `expired`, its stream dropped once nothing reads it.
+    fn expire(&self, end: i64) {
+        if self.quiet() {
+            return;
+        }
+        let now = end.max(jiff::Timestamp::now().as_second());
+        let ended = {
+            let mut held = self.lock();
+            let mut ended = Vec::new();
+            for entry in held.values_mut() {
+                entry.activations.retain(|_, a| {
+                    let gone = expired(a, now);
+                    if gone {
+                        ended.push(a.intent.clone());
+                    }
+                    !gone
+                });
+            }
+            if ended.is_empty() {
+                return;
+            }
+            held.retain(|_, entry| !entry.is_empty());
+            for intent in &ended {
+                self.end_activation(intent.clone(), ActivationState::Expired, expiry(intent));
+            }
+            self.save(&held, &self.spreads());
+            ended
+        };
+        for intent in ended {
+            self.failed(&expired_frame(&intent));
+        }
+    }
+
+    /// A change of `account`'s book: each position of it that ended on a
+    /// step no fill made, the venue's word adopted (a symbol change, an
+    /// option's adjustment), releases what was held over it, framed so,
+    /// never waiting on a print its symbol may not carry again; and each
+    /// spread of it past judging ends ([`Self::spread_over`]), never waiting
+    /// on a row of its quotes. Nothing while its read back is out.
+    pub(crate) fn on_book(&self, account: &str) {
+        if self.quiet() || !self.accounts.contains(account) || self.reading_back(account) {
+            return;
+        }
+        let adopted: Vec<(String, Key, OrderSource, Bound, Step)> = {
+            let held = self.lock();
+            let ended = self.read_model.with(account, |view| {
+                let mut ended = Vec::new();
+                for (symbol, entry) in held.iter() {
+                    for (key, (owner, _, bound)) in &entry.owners {
+                        if key.0 == account
+                            && let Some(step) = ended_by(&view.steps, symbol, *bound)
+                            && step.execution_id.is_none()
+                        {
+                            ended.push((
+                                symbol.clone(),
+                                key.clone(),
+                                owner.clone(),
+                                *bound,
+                                step.clone(),
+                            ));
+                        }
+                    }
+                }
+                ended
+            });
+            ended.unwrap_or_default()
+        };
+        let mut released = false;
+        for (symbol, key, owner, bound, step) in adopted {
+            let levels = self.release_bound(&symbol, &key, bound);
+            if !levels.is_empty() {
+                let why = format!(
+                    "went {} to {} at {} with no fill Taji saw",
+                    step.before,
+                    step.after,
+                    utc(step.at)
+                );
+                self.failed(&released_frame(account, &owner, &symbol, &levels, &why));
+                released = true;
+            }
+        }
+        let spreads: Vec<(Uuid, Spread)> = (self.spreads().iter())
+            .filter(|(_, s)| s.account == account && s.rows.iter().any(|r| r.state.held()))
+            .map(|(id, s)| (*id, s.clone()))
+            .collect();
+        for (id, s) in spreads {
+            self.spread_over(id, &s);
+        }
+        if released {
+            self.changed();
+        }
+    }
+
+    /// The root an exit places through, once it is shared.
+    pub(crate) fn bind(&self, root: Weak<TradingRoot>) {
+        let _ = self.root.set(root);
+    }
+
+    /// The bound accounts with a level or a supervised spread held.
+    pub(crate) fn held_accounts(&self) -> BTreeSet<String> {
+        let mut accounts: BTreeSet<String> = (self.lock().values())
+            .flat_map(|entry| entry.owners.keys().map(|(account, _)| account.clone()))
+            .collect();
+        accounts.extend(self.spreads().values().map(|s| s.account.clone()));
+        accounts.extend(self.bindings().keys().map(|(account, _)| account.clone()));
+        accounts.retain(|account| self.accounts.contains(account));
+        accounts
+    }
+
+    /// Stop judging for good, as a drop would: every stream aborted, nothing
+    /// judged, no exit placed and `exits.json` never written again, so the
+    /// next root's [`Self::boot`] reads the last save whole.
+    pub(crate) fn quiesce(&self) {
+        self.quiet.store(true, std::sync::atomic::Ordering::SeqCst);
+        for stream in self.streams().values() {
+            stream.task.abort();
+        }
+        self.awake.lock().expect("never poisoned").set(false);
+    }
+
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Replace what is held on `symbol` in `account` (a rebuild, never a
+    /// merge). `bind` names the position the levels are held over ([`Bound`])
+    /// and their owner: a [`Bind::Fresh`] hold binds them to the one held now,
+    /// even with no levels (an arm whose every pair the venue holds); a
+    /// [`Bind::Keep`] keeps the account's binding there, its owner and how
+    /// each level left where it was is watched, and is refused with
+    /// `released: flat; arm again`, nothing changed, where no binding is held
+    /// or its position has ended, unless it holds no level. So an edit never
+    /// carries levels onto a position opened since. Either way a tranche's
+    /// leg the owner held suspended stays suspended ([`Self::lift`]); while
+    /// the account's close is out ([`Self::park`]), a level at the price,
+    /// leg and direction of any it held there keeps that one's suspension and
+    /// when it was held.
+    /// Opens each level's live stream ([`feed_of`]) none holds yet:
+    /// `Err(TradingError::NoSource(why))` when the hub opens none, nothing held.
+    pub fn hold(
+        &self,
+        account: &str,
+        symbol: &str,
+        levels: Vec<SupervisedLevel>,
+        bind: Bind,
+    ) -> Result<(), TradingError> {
+        let now = jiff::Timestamp::now().as_second();
+        let seen = self
+            .read_model
+            .with(account, |view| {
+                ends(&view.steps, symbol).filter(|s| s.at == now).count()
+            })
+            .unwrap_or_default();
+        let item = (account.to_string(), symbol.to_string());
+        {
+            let mut held = self.lock();
+            let (bound, owner, kept) = match bind {
+                // Dropping every level carries nothing onto a new position.
+                Bind::Keep => match self.kept(&held, account, symbol) {
+                    Ok((bound, owner)) => (bound, owner, true),
+                    Err(_) if levels.is_empty() => return Ok(()),
+                    Err(err) => return Err(err),
+                },
+                Bind::Fresh(owner) => (Bound { since: now, seen }, owner, false),
+            };
+            let key = (account.to_string(), source_key(&owner));
+            if levels.is_empty() {
+                if let Some(entry) = held.get_mut(symbol) {
+                    entry.owners.remove(&key);
+                }
+                end_if_empty(&mut held, symbol);
+            } else {
+                held.entry(symbol.to_string()).or_default();
+                let opened = keys_of(symbol, &levels)
+                    .and_then(|keys| keys.iter().try_for_each(|key| self.stream_on(key, false)));
+                if let Err(err) = opened {
+                    end_if_empty(&mut held, symbol);
+                    self.prune_streams(&held, &self.spreads());
+                    return Err(err);
+                }
+                let entry = held.get_mut(symbol).expect("inserted above");
+                let before = (entry.owners.get(&key)).map_or(&[][..], |(_, held, _)| held);
+                // While the account's close is out, a re-arm may renumber its
+                // tranches: a level's suspension and when it was held follow
+                // its price, whichever of the account's holds it was in.
+                let parked = entry.closing(account);
+                let carried: Vec<&HeldLevel> = (entry.owners.iter())
+                    .filter(|(k, _)| **k == key || (parked && k.0 == account))
+                    .flat_map(|(_, (_, held, _))| held)
+                    .collect();
+                let levels: Vec<HeldLevel> = levels
+                    .into_iter()
+                    .map(|level| {
+                        let same = |h: &HeldLevel| {
+                            if parked {
+                                (h.level.leg, h.level.level, h.level.direction)
+                                    == (level.leg, level.level, level.direction)
+                            } else {
+                                h.level.tranche_id == level.tranche_id && h.level.leg == level.leg
+                            }
+                        };
+                        let suspended = (carried.iter())
+                            .filter(|h| same(h))
+                            .find_map(|h| h.suspended.clone());
+                        let still = before.iter().find(|h| {
+                            kept && h.level.tranche_id == level.tranche_id
+                                && h.level.leg == level.leg
+                                && h.level.level == level.level
+                                && h.level.direction == level.direction
+                        });
+                        let carry = parked.then(|| carried.iter().copied().find(|h| same(h)));
+                        let (at, from, first, refused) = (still.or(carry.flatten()))
+                            .map_or((now, now, false, false), |h| {
+                                (h.at, h.from, h.first, h.refused)
+                            });
+                        HeldLevel {
+                            level,
+                            at,
+                            from,
+                            first,
+                            suspended,
+                            refused,
+                            unsent: None,
+                        }
+                    })
+                    .collect();
+                entry.owners.insert(key, (owner.clone(), levels, bound));
+            }
+            self.bindings().insert(item, (bound, owner));
+            self.save(&held, &self.spreads());
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Whether an edit may keep `account`'s binding on `symbol`
+    /// ([`Bind::Keep`]): `Err` `released: flat; arm again` where none is held
+    /// or the position it was held over has ended.
+    pub(crate) fn keeps(&self, account: &str, symbol: &str) -> Result<(), TradingError> {
+        self.kept(&self.lock(), account, symbol).map(|_| ())
+    }
+
+    /// [`Self::keeps`] under `held`'s lock: the binding kept; an ended one is
+    /// dropped.
+    fn kept(
+        &self,
+        held: &BTreeMap<String, Held>,
+        account: &str,
+        symbol: &str,
+    ) -> Result<(Bound, OrderSource), TradingError> {
+        let item = (account.to_string(), symbol.to_string());
+        let kept = self.bindings().get(&item).cloned();
+        let refused = || TradingError::Refused(format!("{RELEASED}; arm again"));
+        let (bound, owner) = kept.ok_or_else(refused)?;
+        if self.read_model.with(account, |view| {
+            !self.same_position(account, view, symbol, bound)
+        }) == Some(true)
+        {
+            self.bindings().remove(&item);
+            self.save(held, &self.spreads());
+            return Err(refused());
+        }
+        Ok((bound, owner))
+    }
+
+    /// Drops `account`'s binding on `symbol` where it is still `bound`.
+    fn unbind(&self, account: &str, symbol: &str, bound: Bound) -> bool {
+        let mut bindings = self.bindings();
+        let item = (account.to_string(), symbol.to_string());
+        let ended = bindings.get(&item).is_some_and(|(have, _)| *have == bound);
+        if ended {
+            bindings.remove(&item);
+        }
+        ended
+    }
+
+    /// Hold `intent` until its one price rule ([`held_rule`]) passes on a
+    /// live update of the rule symbol's stream its judge reads ([`held_on`]),
+    /// stamped from now on inside the order instrument's session, then place
+    /// it through [`TradingRoot::place_as`] under its own id, the rule
+    /// cleared, tracked as `track`; its time in force ends it unsent
+    /// ([`Self::expire`]). The rule's live price is read first
+    /// ([`Self::current`], outside every lock): `Err(TradingError::NoSource)`
+    /// with none, `Err(TradingError::Refused)` where it already passes, as
+    /// when the hub refuses the stream; nothing held.
+    pub(crate) async fn activate(
+        &self,
+        intent: OrderIntent,
+        track: Track,
+    ) -> Result<(), TradingError> {
+        let Some(rule) = held_rule(&intent.kind).cloned() else {
+            return Err(TradingError::Config(
+                "Taji holds one price rule with no trigger".into(),
+            ));
+        };
+        let on = held_on(&rule).ok_or_else(|| not_a_symbol(&rule.symbol))?;
+        let (price, _) = self.current(&on).await?;
+        if passes(&rule, price) {
+            return Err(TradingError::Refused(format!(
+                "{} {} is {price}, already past the rule {} {}; nothing held",
+                rule.symbol,
+                judge_word(on.judge),
+                op_word(rule.predicate),
+                rule.price
+            )));
+        }
+        let key = stream_key(&on.symbol, on.judge);
+        let now = jiff::Timestamp::now().as_second();
+        {
+            let mut held = self.lock();
+            self.stream_on(&key, false)?;
+            let symbol = intent.kind.instrument().id().to_string();
+            let activation = Activation {
+                intent,
+                track,
+                held_utc: now,
+                from_utc: now,
+                suspended: None,
+                first: false,
+            };
+            (held.entry(symbol).or_default().activations)
+                .insert(activation.intent.intent_id, activation);
+            self.save(&held, &self.spreads());
+        }
+        self.wake.notify_one();
+        self.changed();
+        Ok(())
+    }
+
+    /// Releases `id` where it is an activation of `account` held, or passed
+    /// and not yet sent: `None` when it is neither, `Err` when `source` is a
+    /// seat that does not own it.
+    pub(crate) fn release_activation(
+        &self,
+        source: &OrderSource,
+        account: &str,
+        id: Uuid,
+    ) -> Option<Result<(), TradingError>> {
+        let owns = |owner: &OrderSource| match source {
+            OrderSource::Seat(seat) if owner != source => {
+                Err(TradingError::Config(format!("{id} is not {seat}'s")))
+            }
+            _ => Ok(()),
+        };
+        {
+            let mut held = self.lock();
+            let found = held.iter().find_map(|(symbol, entry)| {
+                entry
+                    .activations
+                    .get(&id)
+                    .filter(|a| a.intent.account == account)
+                    .map(|a| (symbol.clone(), a.intent.clone()))
+            });
+            if let Some((symbol, intent)) = found {
+                if let Err(err) = owns(&intent.source) {
+                    return Some(Err(err));
+                }
+                if let Some(entry) = held.get_mut(&symbol) {
+                    entry.activations.remove(&id);
+                }
+                end_if_empty(&mut held, &symbol);
+                self.end_activation(
+                    intent,
+                    ActivationState::Cancelled,
+                    "released before it fired".into(),
+                );
+                self.save(&held, &self.spreads());
+            } else {
+                let mut firing = self.firing();
+                let (intent, state) = firing.get_mut(&id).filter(|(intent, state)| {
+                    intent.account == account && *state != Firing::Sent
+                })?;
+                if let Err(err) = owns(&intent.source) {
+                    return Some(Err(err));
+                }
+                *state = Firing::Released;
+            }
+        }
+        self.changed();
+        Some(Ok(()))
+    }
+
+    /// Whether `id`'s place goes on: `false` for an activation a cancel
+    /// released after it passed. Past this answer a cancel goes to the venue.
+    pub(crate) fn sends(&self, id: Uuid) -> bool {
+        match self.firing().get_mut(&id) {
+            Some((_, Firing::Released)) => false,
+            Some((_, state)) => {
+                *state = Firing::Sent;
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// Whether Taji holds `id` on `account` until its rule passes.
+    pub fn holds_activation(&self, account: &str, id: Uuid) -> bool {
+        self.lock().values().any(|entry| {
+            entry
+                .activations
+                .get(&id)
+                .is_some_and(|a| a.intent.account == account)
+        })
+    }
+
+    /// The activation under `id` on any account, while Taji holds it, sends
+    /// it, or after it ended with no order the read model holds.
+    pub(crate) fn activation(&self, id: Uuid) -> Option<OrderIntent> {
+        let held = (self.lock().values())
+            .find_map(|entry| entry.activations.get(&id).map(|a| a.intent.clone()));
+        held.or_else(|| self.firing().get(&id).map(|(intent, _)| intent.clone()))
+            .or_else(|| {
+                (self.ended.lock())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&id)
+                    .map(|end| end.intent.clone())
+            })
+    }
+
+    /// The ids Taji holds on `account` until their rules pass.
+    pub fn activation_ids(&self, account: &str) -> Vec<Uuid> {
+        self.lock()
+            .values()
+            .flat_map(|entry| entry.activations.values())
+            .filter(|a| a.intent.account == account)
+            .map(|a| a.intent.intent_id)
+            .collect()
+    }
+
+    /// The `orders` rows of what Taji holds on `account`.
+    pub fn activation_rows(&self, account: &str) -> Vec<HeldOrder> {
+        self.lock()
+            .values()
+            .flat_map(|entry| entry.activations.values())
+            .filter(|a| a.intent.account == account)
+            .map(|a| held_order(&a.intent, ActivationState::Held, None, a.suspended.as_ref()))
+            .collect()
+    }
+
+    /// `id`'s `orders` row while Taji holds it, sends it, or after it ended
+    /// with no order the read model holds.
+    pub fn activation_row(&self, account: &str, id: Uuid) -> Option<HeldOrder> {
+        let ours = |intent: &OrderIntent| intent.account == account;
+        if let Some(a) = self.lock().values().find_map(|entry| {
+            entry
+                .activations
+                .get(&id)
+                .filter(|a| ours(&a.intent))
+                .cloned()
+        }) {
+            return Some(held_order(
+                &a.intent,
+                ActivationState::Held,
+                None,
+                a.suspended.as_ref(),
+            ));
+        }
+        if let Some((intent, _)) = self.firing().get(&id).filter(|(intent, _)| ours(intent)) {
+            return Some(held_order(intent, ActivationState::Sending, None, None));
+        }
+        self.ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            .filter(|end| ours(&end.intent))
+            .map(|end| held_order(&end.intent, end.state, Some(&end.why), None))
+    }
+
+    /// Records `intent` ended now; the caller saves.
+    fn end_activation(&self, intent: OrderIntent, state: ActivationState, why: String) {
+        let ended_utc = jiff::Timestamp::now().as_second();
+        self.ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                intent.intent_id,
+                Ended {
+                    intent,
+                    state,
+                    why,
+                    ended_utc,
+                },
+            );
+    }
+
+    fn firing(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, (OrderIntent, Firing)>> {
+        self.firing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `(symbol, account)` for every close out ([`Held::closing`]).
+    #[cfg(test)]
+    pub(crate) fn parked(&self) -> Vec<(String, String)> {
+        (self.lock().iter())
+            .flat_map(|(symbol, entry)| {
+                (entry
+                    .parked
+                    .iter()
+                    .chain(entry.out.values().map(|o| &o.account)))
+                .map(|a| (symbol.clone(), a.clone()))
+                .collect::<BTreeSet<_>>()
+            })
+            .collect()
+    }
+
+    /// Backdates `id`'s hold to `utc`, as if placed then.
+    #[cfg(test)]
+    pub(crate) fn held_at(&self, id: Uuid, utc: i64) {
+        let mut held = self.lock();
+        for entry in held.values_mut() {
+            if let Some(a) = entry.activations.get_mut(&id) {
+                a.held_utc = utc;
+                a.from_utc = utc;
+            }
+        }
+        self.save(&held, &self.spreads());
+        self.wake.notify_one();
+    }
+
+    /// Whether [`Self::hold`] could hold `levels` on `symbol`: each level's
+    /// live stream ([`feed_of`]); asked before any venue call so a refusal
+    /// leaves the venue untouched. The probes' `Feed`s drop at once (the hold
+    /// reopens).
+    pub fn feed_check(&self, symbol: &str, levels: &[SupervisedLevel]) -> Result<(), TradingError> {
+        for key in keys_of(symbol, levels)? {
+            self.open_stream(&key)?;
+        }
+        Ok(())
+    }
+
+    /// Drops what `owner` holds on `symbol` in `account`, and the binding
+    /// there where it is `owner`'s.
+    pub fn release(&self, account: &str, owner: &OrderSource, symbol: &str) {
+        {
+            let mut held = self.lock();
+            let levels = (held.get_mut(symbol))
+                .and_then(|entry| (entry.owners).remove(&(account.to_string(), source_key(owner))))
+                .is_some();
+            let item = (account.to_string(), symbol.to_string());
+            let bound = {
+                let mut bindings = self.bindings();
+                let theirs = bindings.get(&item).is_some_and(|(_, by)| by == owner);
+                theirs && bindings.remove(&item).is_some()
+            };
+            if !levels && !bound {
+                return;
+            }
+            end_if_empty(&mut held, symbol);
+            self.save(&held, &self.spreads());
+        }
+        self.changed();
+    }
+
+    pub fn held(&self, account: &str, symbol: &str) -> Vec<(OrderSource, Vec<SupervisedLevel>)> {
+        self.lock()
+            .get(symbol)
+            .map(|entry| {
+                entry
+                    .owners
+                    .iter()
+                    .filter(|((held_by, _), _)| held_by == account)
+                    .map(|(_, (owner, levels, _))| {
+                        (
+                            owner.clone(),
+                            levels.iter().map(|h| h.level.clone()).collect(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The stop levels Taji holds itself over `account`'s `symbol`, every
+    /// owner's, as `(level, qty)`: a suspended one, which nothing sends, left
+    /// out.
+    pub fn stops(&self, account: &str, symbol: &str) -> Vec<(Decimal, Decimal)> {
+        self.lock()
+            .get(symbol)
+            .map(|entry| {
+                entry
+                    .owners
+                    .iter()
+                    .filter(|((held_by, _), _)| held_by == account)
+                    .flat_map(|(_, (_, levels, _))| levels)
+                    .filter(|h| matches!(h.level.leg, Leg::Stop) && h.suspended.is_none())
+                    .map(|h| (h.level.level, h.level.qty))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The `trading/exits` node: one row per symbol, every account in it.
+    pub fn node(&self) -> Value {
+        let held = self.lock();
+        let streams = self.streams();
+        let unchecked = self.unchecked();
+        let rows: Vec<ExitRow> = held
+            .iter()
+            .map(|(symbol, entry)| ExitRow {
+                symbol: symbol.clone(),
+                actions_unchecked: {
+                    let equities: BTreeSet<Subject> = held_items(symbol, entry)
+                        .filter_map(|i| equity_of(&i))
+                        .collect();
+                    let words: Vec<&str> = (equities.iter())
+                        .filter_map(|e| unchecked.get(e))
+                        .map(String::as_str)
+                        .collect();
+                    (!words.is_empty()).then(|| words.join("; "))
+                },
+                owners: entry
+                    .owners
+                    .iter()
+                    .map(|((account, owner), (_, levels, _))| ExitOwner {
+                        account: account.clone(),
+                        owner: owner.clone(),
+                        legs: levels
+                            .iter()
+                            .map(|h| ExitLeg {
+                                level: ExitLevel::from(&h.level),
+                                suspended: h.suspended.clone(),
+                                feed: feed_of(symbol, &h.level).and_then(|(item, judge)| {
+                                    let key = stream_key(&item, judge);
+                                    Some(streams.get(&key)?.feed(judge, key.1))
+                                }),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                activations: entry
+                    .activations
+                    .values()
+                    .map(|a| ExitActivation {
+                        order: held_order(
+                            &a.intent,
+                            ActivationState::Held,
+                            None,
+                            a.suspended.as_ref(),
+                        ),
+                        feed: held_rule(&a.intent.kind).and_then(held_on).and_then(|on| {
+                            let key = stream_key(&on.symbol, on.judge);
+                            Some(streams.get(&key)?.feed(on.judge, key.1))
+                        }),
+                    })
+                    .collect(),
+            })
+            .collect();
+        json!(HeldExits {
+            rows,
+            notices: self.notices(),
+        })
+    }
+
+    /// What boot found in `exits.json` and could not work, for the run.
+    fn notices(&self) -> Vec<String> {
+        self.notices.get().cloned().unwrap_or_default()
+    }
+
+    /// Frames on `trading/exits`.
+    pub fn subscribe(&self) -> broadcast::Receiver<ModelEvent> {
+        self.events.subscribe()
+    }
+
+    /// Each trip's latch, written beside the held set it left, under its
+    /// lock, before any submit: a crash between the two never sends it again.
+    fn latch_trips(&self, symbol: &str, trips: &[Tripped]) {
+        let mut fired = self.fired();
+        for t in trips {
+            let held = t.held.clone();
+            let latch = trip_latch(t.id, &t.account, &t.owner, symbol, &t.level, t.bound, held);
+            fired.insert(t.id, latch);
+        }
+    }
+
+    /// Each account's latched trips' closes, then its passed activations, one
+    /// after another in a task of the account's own: the feed judges its next
+    /// update while they wait on their answers, and a release that ends this
+    /// feed, aborting its task, never drops a send between its latch and its
+    /// answer. Answers the tasks; only a test awaits them.
+    fn send_trips(
+        &self,
+        symbol: &str,
+        tripped: Vec<Tripped>,
+        passed: Vec<Activation>,
+    ) -> Vec<tokio::task::JoinHandle<()>> {
+        let Some(me) = self.me.upgrade() else {
+            return Vec::new();
+        };
+        let mut accounts: BTreeMap<String, (Vec<Tripped>, Vec<Activation>)> = BTreeMap::new();
+        for t in tripped {
+            accounts.entry(t.account.clone()).or_default().0.push(t);
+        }
+        for a in passed {
+            accounts
+                .entry(a.intent.account.clone())
+                .or_default()
+                .1
+                .push(a);
+        }
+        let symbol = symbol.to_string();
+        (accounts.into_values())
+            .map(|(trips, passed)| {
+                // Each binding's trips this update: a release frames them all once.
+                let mut bindings: BTreeMap<(Key, Bound), Vec<SupervisedLevel>> = BTreeMap::new();
+                for t in &trips {
+                    let key = (t.account.clone(), source_key(&t.owner));
+                    bindings
+                        .entry((key, t.bound))
+                        .or_default()
+                        .push(t.level.clone());
+                }
+                let (me, symbol) = (me.clone(), symbol.clone());
+                self.runtime.spawn(async move {
+                    for trip in trips {
+                        me.send_level(trip, &symbol, &mut bindings).await;
+                    }
+                    // After the account's exits, so none of its stops waits on an activation's place.
+                    for activation in passed {
+                        me.fire(activation).await;
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// One update of `key`'s registry stream: recorded, its day's corporate
+    /// actions read first for what it judges ([`Self::screen`]), then every
+    /// level reading it judged by [`seen_print`] on the price its judge reads,
+    /// each held position's owners released flat first, then every spread it
+    /// quotes ([`Self::spread_update`]). The first update after a reopen
+    /// reads the gap ([`Self::note_gap`]) and frames it once for each such
+    /// spread; a tick level's quotes that carried no print for
+    /// [`PROBE_WAIT`] are framed once. Answers the tasks its closes and
+    /// activations are sent in ([`Self::send_trips`]), which the stream's
+    /// task never awaits and a test does ([`Self::judged`]).
+    pub(crate) async fn on_tick(
+        &self,
+        key: &StreamKey,
+        update: Update,
+    ) -> Vec<tokio::task::JoinHandle<()>> {
+        if self.quiet() {
+            return Vec::new();
+        }
+        let arrived = std::time::Instant::now();
+        let now = jiff::Timestamp::now().as_second();
+        let (symbols, ticked) = {
+            let held = self.lock();
+            let mut symbols = Vec::new();
+            let mut ticked = false;
+            for (symbol, entry) in held.iter() {
+                let judges: Vec<Judge> = (entry.owners.values())
+                    .flat_map(|(_, levels, _)| levels)
+                    .filter_map(|h| feed_of(symbol, &h.level))
+                    .filter(|(item, judge)| stream_key(item, *judge) == *key)
+                    .map(|(_, judge)| judge)
+                    .collect();
+                let activated: Vec<Judge> = (entry.activations.values())
+                    .filter(|a| activation_key(a).as_ref() == Some(key))
+                    .filter_map(|a| Some(held_on(held_rule(&a.intent.kind)?)?.judge))
+                    .collect();
+                ticked |= activated.contains(&Judge::Tick) || judges.contains(&Judge::Tick);
+                let activated = !activated.is_empty();
+                if activated || !judges.is_empty() {
+                    symbols.push(symbol.clone());
+                }
+            }
+            (symbols, ticked)
+        };
+        let spreads: Vec<(Uuid, String)> = (self.spreads().iter())
+            .filter(|(_, s)| s.keys().any(|k| k == *key))
+            .map(|(id, s)| (*id, s.account.clone()))
+            .collect();
+        let (gap, unpriced) = {
+            let mut streams = self.streams();
+            match streams.get_mut(key) {
+                None => (None, None),
+                Some(stream) => {
+                    stream.provider = match &update {
+                        Update::Quote(q) => Some(q.provider),
+                        Update::Trade(t) => Some(t.provider),
+                        _ => stream.provider,
+                    };
+                    stream.state = StreamState::Live;
+                    let kind = std::mem::discriminant(&update);
+                    stream
+                        .last
+                        .retain(|(last, _)| std::mem::discriminant(last) != kind);
+                    stream.last.push((update.clone(), now));
+                    let mut unpriced = false;
+                    match &update {
+                        Update::Trade(_) => stream.printed = true,
+                        _ => {
+                            let since =
+                                *stream.quoted.get_or_insert_with(tokio::time::Instant::now);
+                            unpriced = key.1 == DataProduct::Quotes
+                                && ticked
+                                && !stream.printed
+                                && !stream.said_unpriced
+                                && since.elapsed() >= PROBE_WAIT;
+                            stream.said_unpriced |= unpriced;
+                        }
+                    }
+                    (
+                        stream.lapsed_at.take().zip(stream.provider),
+                        unpriced.then_some(stream.provider),
+                    )
+                }
+            }
+        };
+        if let Some(provider) = unpriced {
+            self.failed(&unpriced_words(&key.0, provider));
+        }
+        if let Some(((from, why), _)) = &gap {
+            for (id, account) in &spreads {
+                self.failed(&format!(
+                    "spread {id} on {account}: not judged from {} to {}: {why}; a cross in it is not read back",
+                    utc(*from),
+                    utc(now)
+                ));
+            }
+        }
+        if let (Some(((from, _), provider)), Some(me), false) =
+            (gap, self.me.upgrade(), symbols.is_empty())
+        {
+            let key = key.clone();
+            // Its own task: live prints never wait on the vendor.
+            self.runtime
+                .spawn(async move { me.note_gap(&key, provider, from).await });
+        }
+        if let Some(at) = stamp(&update) {
+            self.screen(&symbols, &spreads, at).await;
+        }
+        let mut sends = Vec::new();
+        for symbol in symbols {
+            sends.extend(self.on_print(&symbol, key, &update, arrived).await);
+        }
+        for (id, _) in spreads {
+            sends.extend(self.spread_update(id, arrived));
+        }
+        sends
+    }
+
+    /// [`Self::on_tick`], then every task it sent in answered.
+    #[cfg(test)]
+    pub(crate) async fn judged(&self, key: &StreamKey, update: Update) {
+        for send in self.on_tick(key, update).await {
+            send.await.expect("the send ran");
+        }
+    }
+
+    /// [`Self::on_tick`] for what is held on `symbol`: the levels held over
+    /// its position, and the activations whose rule it is. A print stamped
+    /// outside the symbol's own session is neither judged nor flagged.
+    async fn on_print(
+        &self,
+        symbol: &str,
+        key: &StreamKey,
+        update: &Update,
+        arrived: std::time::Instant,
+    ) -> Vec<tokio::task::JoinHandle<()>> {
+        let closed = self.closed_owners(symbol).await;
+        let (mut released, mut flags) = (Vec::new(), Vec::new());
+        let (tripped, passed) = {
+            let mut held = self.lock();
+            let Some(entry) = held.get_mut(symbol) else {
+                return Vec::new();
+            };
+            entry.owners.retain(|key, (owner, levels, bound)| {
+                let gone = closed.contains(&(key.clone(), *bound));
+                if gone {
+                    let levels: Vec<_> = levels.iter().map(|h| h.level.clone()).collect();
+                    released.push(released_frame(&key.0, owner, symbol, &levels, FLAT));
+                    self.unbind(&key.0, symbol, *bound);
+                }
+                !gone
+            });
+            let closing: BTreeSet<String> = (entry.owners.keys())
+                .map(|(account, _)| account.clone())
+                .filter(|account| entry.closing(account))
+                .collect();
+            let class = taji_brokerage::InstrumentClass::of_symbol(symbol);
+            let mut out = Vec::new();
+            for (owned, (owner, levels, bound)) in entry.owners.iter_mut() {
+                let account = &owned.0;
+                // Unworked until its account binds, never dropped; its close
+                // out, nothing fires, and once it ends the next print through does.
+                if !self.accounts.contains(account) || closing.contains(account) {
+                    continue;
+                }
+                let watching = !self.reading_back(account);
+                let mut reached = Vec::new();
+                for held in levels.iter_mut() {
+                    if held.suspended.is_none()
+                        && let Some(why) = self.unseen(account, symbol, held.at)
+                    {
+                        flags.push(flagged_frame(account, owner, symbol, &held.level, &why));
+                        held.suspended = Some(why);
+                    }
+                    let Some((_, judge)) = feed_of(symbol, &held.level)
+                        .filter(|(item, judge)| stream_key(item, *judge) == *key)
+                    else {
+                        continue;
+                    };
+                    let Some((price, at)) = supervisor::price_of(judge, update) else {
+                        continue;
+                    };
+                    let session = EquitySession::default_for(class, Timeframe::OneMinute);
+                    if crate::hub::chart_session(symbol, class, session, at).is_none() {
+                        continue;
+                    }
+                    match seen_print(held, price, at, watching) {
+                        Seen::Skip => {}
+                        Seen::Suspend => {
+                            let reason = crossed(&held.level, at, CLOSED);
+                            flags.push(flagged_frame(account, owner, symbol, &held.level, &reason));
+                            held.suspended = Some(reason);
+                        }
+                        Seen::Fire => reached.push((held.level.clone(), price, at)),
+                    }
+                }
+                // One exit per tranche: a tranche's legs are an OCO, so the
+                // one that fires takes its siblings with it.
+                let mut fired = BTreeSet::new();
+                reached.retain(|(l, ..)| fired.insert(l.tranche_id.clone()));
+                let (gone, kept) = std::mem::take(levels)
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|h| fired.contains(&h.level.tranche_id));
+                *levels = kept;
+                let mark = (self.read_model.book(account).into_iter())
+                    .find(|row| row.symbol() == symbol)
+                    .and_then(|row| row.mark)
+                    .filter(|mark| *mark > Decimal::ZERO);
+                out.extend(reached.into_iter().map(|(level, price, at)| {
+                    Tripped {
+                        id: Uuid::now_v7(),
+                        account: account.clone(),
+                        owner: owner.clone(),
+                        held: (gone.iter())
+                            .filter(|h| h.level.tranche_id == level.tranche_id)
+                            .cloned()
+                            .collect(),
+                        level,
+                        bound: *bound,
+                        ref_price: mark.unwrap_or(price),
+                        asof: jiff::Timestamp::from_second(at)
+                            .unwrap_or_else(|_| jiff::Timestamp::now()),
+                        print: Print { price, at, arrived },
+                    }
+                }));
+            }
+            entry.owners.retain(|_, (_, levels, _)| !levels.is_empty());
+            self.latch_trips(symbol, &out);
+            // A passed activation leaves the held set BEFORE its submit, so
+            // no outcome can re-fire it; never judged before boot binds it.
+            let mut passed = Vec::new();
+            let now = jiff::Timestamp::now().as_second();
+            let mut firing = self.firing();
+            entry.activations.retain(|id, a| {
+                let Some((rule, on)) = held_rule(&a.intent.kind)
+                    .and_then(|rule| Some((rule.clone(), held_on(rule)?)))
+                    .filter(|(_, on)| stream_key(&on.symbol, on.judge) == *key)
+                else {
+                    return true;
+                };
+                let Some((price, at)) = supervisor::price_of(on.judge, update) else {
+                    return true;
+                };
+                let session = EquitySession::default_for(class, Timeframe::OneMinute);
+                if crate::hub::chart_session(symbol, class, session, at).is_none()
+                    || self.root.get().is_none()
+                    || expired(a, now)
+                    || !self.accounts.contains(&a.intent.account)
+                {
+                    return true;
+                }
+                let watching = !self.reading_back(&a.intent.account);
+                if a.suspended.is_none()
+                    && let Some(why) = self.unseen(&a.intent.account, symbol, a.held_utc)
+                {
+                    flags.push(activation_flag(*id, &a.intent.account, &why));
+                    a.suspended = Some(why);
+                }
+                let suspended = a.suspended.is_some();
+                let reached = passes(&rule, price);
+                match seen(
+                    reached,
+                    a.held_utc,
+                    a.from_utc,
+                    &mut a.first,
+                    suspended,
+                    at,
+                    watching,
+                ) {
+                    Seen::Skip => true,
+                    Seen::Suspend => {
+                        let why = format!(
+                            "{} crossed {} {} at {} while {CLOSED}",
+                            rule.symbol,
+                            op_word(rule.predicate),
+                            rule.price,
+                            utc(at)
+                        );
+                        flags.push(activation_flag(*id, &a.intent.account, &why));
+                        a.suspended = Some(why);
+                        true
+                    }
+                    Seen::Fire => {
+                        firing.insert(*id, (a.intent.clone(), Firing::Pending));
+                        passed.push(a.clone());
+                        false
+                    }
+                }
+            });
+            drop(firing);
+            if !out.is_empty() || !passed.is_empty() || !released.is_empty() || !flags.is_empty() {
+                self.save(&held, &self.spreads());
+            }
+            (out, passed)
+        };
+        for frame in released.into_iter().chain(flags) {
+            self.failed(&frame);
+        }
+        let sends = self.send_trips(symbol, tripped, passed);
+        // A close out here is held again into an entry made anew ([`Self::restore`]).
+        end_if_empty(&mut self.lock(), symbol);
+        sends
+    }
+
+    /// Why what `account` held on `symbol` at `since` is suspended: a short
+    /// or an excess reconcile adopted after it that no fill Taji saw explains.
+    fn unseen(&self, account: &str, symbol: &str, since: i64) -> Option<String> {
+        let adopted = self.read_model.with(account, |view| {
+            let a = view.unseen_change(symbol, since)?;
+            Some(format!(
+                "{symbol} went {} to {} at {} with no fill Taji saw; move or close it",
+                a.expected, a.actual, a.ts
+            ))
+        });
+        adopted.flatten()
+    }
+
+    /// Before the first update of a New York day judges what is held on an
+    /// equity (an option's, its underlying), that equity's corporate actions
+    /// are read once ([`reference::actions_since`]): a split, a reverse split
+    /// or a symbol change ex that day suspends what was held on it before the
+    /// day ([`Self::suspend_over`]), never rescaled. Where no provider answers
+    /// within [`ACTIONS_WAIT`] it is framed once and what is held stays live.
+    async fn screen(&self, symbols: &[String], spreads: &[(Uuid, String)], at: i64) {
+        let Ok(day) = jiff::Timestamp::from_second(at)
+            .and_then(|t| t.in_tz("America/New_York"))
+            .and_then(|t| t.start_of_day())
+        else {
+            return;
+        };
+        let equities = self.equities(symbols, spreads);
+        let mut screened = self.screened.lock().await;
+        for equity in equities {
+            if screened.get(&equity) == Some(&day.date()) {
+                continue;
+            }
+            let now = jiff::Timestamp::now().as_second();
+            #[cfg(test)]
+            let gate = (self.actions_gate.lock())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let read = async {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    let _ = gate.acquire().await;
+                }
+                reference::actions_since(&self.hub, &equity, at, now).await
+            };
+            let read = (tokio::time::timeout(ACTIONS_WAIT, read).await)
+                .unwrap_or_else(|_| Err(format!("no answer in {}s", ACTIONS_WAIT.as_secs())));
+            screened.insert(equity.clone(), day.date());
+            let ex = day.date().to_string();
+            match read {
+                Ok(actions) => {
+                    self.unchecked().remove(&equity);
+                    let moved = (actions.iter())
+                        .filter(|(_, on)| on.is_some_and(|on| on.to_string() == ex))
+                        .find_map(|(caev, _)| moves_levels(*caev));
+                    if let Some(word) = moved {
+                        let why = format!("{} {word} ex {ex}; move or close it", equity.key());
+                        self.suspend_over(&equity, day.timestamp().as_second(), &why);
+                    }
+                }
+                Err(why) => {
+                    let notice = format!(
+                        "{}: corporate actions ex {ex} not checked: {why}; what Taji holds on it stays live",
+                        equity.key()
+                    );
+                    self.unchecked().insert(equity.clone(), notice.clone());
+                    self.failed(&notice);
+                }
+            }
+        }
+    }
+
+    /// The equities [`Self::screen`] reads for `symbols`' held entries and
+    /// `spreads`: each position's, its levels' `on` symbols', its
+    /// activations' rule symbols' and each spread leg's.
+    fn equities(&self, symbols: &[String], spreads: &[(Uuid, String)]) -> BTreeSet<Subject> {
+        let held = self.lock();
+        let mut items: Vec<Subject> = Vec::new();
+        for symbol in symbols {
+            if let Some(entry) = held.get(symbol) {
+                items.extend(held_items(symbol, entry));
+            }
+        }
+        let held = self.spreads();
+        items.extend(
+            (spreads.iter())
+                .filter_map(|(id, _)| held.get(id))
+                .flat_map(|s| s.legs.iter())
+                .map(|leg| Subject::Instrument(leg.instrument.clone())),
+        );
+        items.iter().filter_map(equity_of).collect()
+    }
+
+    /// Suspends for `why` every level, activation and spread tranche held on
+    /// `equity` before `since` (an option's through its underlying), each
+    /// framed `flagged` once and saved.
+    fn suspend_over(&self, equity: &Subject, since: i64, why: &str) {
+        let on = |item: Option<Subject>| item.and_then(|i| equity_of(&i)).as_ref() == Some(equity);
+        let mut flags = Vec::new();
+        {
+            let mut held = self.lock();
+            let mut spreads = self.spreads();
+            for (symbol, entry) in held.iter_mut() {
+                let own = on(crate::hub::untyped_item(symbol));
+                for ((account, _), (owner, levels, _)) in &mut entry.owners {
+                    for h in levels.iter_mut().filter(|h| {
+                        h.suspended.is_none()
+                            && h.at < since
+                            && (own || on(h.level.on.as_ref().map(|o| o.symbol.clone())))
+                    }) {
+                        flags.push(flagged_frame(account, owner, symbol, &h.level, why));
+                        h.suspended = Some(why.to_string());
+                    }
+                }
+                for (id, a) in &mut entry.activations {
+                    let rule = held_rule(&a.intent.kind).and_then(held_on);
+                    if a.suspended.is_none()
+                        && a.held_utc < since
+                        && (own || on(rule.map(|r| r.symbol)))
+                    {
+                        flags.push(activation_flag(*id, &a.intent.account, why));
+                        a.suspended = Some(why.to_string());
+                    }
+                }
+            }
+            for (id, s) in spreads.iter_mut() {
+                if !(s.legs.iter()).any(|l| on(Some(Subject::Instrument(l.instrument.clone())))) {
+                    continue;
+                }
+                for row in (s.rows.iter_mut()).filter(|r| r.state == TrancheState::Supervised) {
+                    flags.push(format!(
+                        "flagged: spread {id} tranche {} on {} {why}; not sent: close it",
+                        row.tranche, s.account
+                    ));
+                    row.state = TrancheState::Suspended;
+                    row.note = Some(why.to_string());
+                }
+            }
+            if !flags.is_empty() {
+                self.save(&held, &spreads);
+            }
+        }
+        for frame in flags {
+            self.failed(&frame);
+        }
+    }
+
+    /// The owners on `symbol` whose position is no longer the one their
+    /// levels were held over, each with that binding: suspected off the
+    /// folded book, confirmed on one refolded now, so a fold that lags a fill
+    /// never releases a level.
+    async fn closed_owners(&self, symbol: &str) -> BTreeSet<(Key, Bound)> {
+        let suspects: Vec<(Key, Bound)> = {
+            let held = self.lock();
+            let Some(entry) = held.get(symbol) else {
+                return BTreeSet::new();
+            };
+            entry
+                .owners
+                .iter()
+                .filter(|(key, (.., bound))| {
+                    self.accounts.contains(&key.0)
+                        && !self.reading_back(&key.0)
+                        && self.read_model.with(&key.0, |view| {
+                            self.same_position(&key.0, view, symbol, *bound)
+                        }) == Some(false)
+                })
+                .map(|(key, (.., bound))| (key.clone(), *bound))
+                .collect()
+        };
+        let mut closed = BTreeSet::new();
+        for (key, bound) in suspects {
+            if let Some(view) = self.read_model.refolded(&key.0).await
+                && !self.same_position(&key.0, &view, symbol, bound)
+            {
+                closed.insert((key, bound));
+            }
+        }
+        closed
+    }
+
+    /// Whether `view`'s account still holds the position `bound` names in
+    /// `symbol`, the venue's listing beside the book.
+    fn same_position(&self, account: &str, view: &AccountView, symbol: &str, bound: Bound) -> bool {
+        let net = (view.positions.iter())
+            .find(|p| p.instrument.id() == symbol)
+            .map_or(Decimal::ZERO, |p| p.qty);
+        !net.is_zero() && !self.ended(account, view, symbol, bound)
+    }
+
+    /// Whether `account`'s position in `symbol` held at `bound` has ended
+    /// ([`Bound`]).
+    fn ended(&self, account: &str, view: &AccountView, symbol: &str, bound: Bound) -> bool {
+        let listed = self.read_model.venue_held().ended_after(account, symbol);
+        let back = self.back();
+        let back = back.get(account).map_or(&[][..], Vec::as_slice);
+        ends(&view.steps, symbol).any(|s| s.at > bound.since)
+            || ends(back, symbol).any(|s| s.at > bound.since)
+            || ends(&view.steps, symbol)
+                .filter(|s| s.at == bound.since)
+                .count()
+                > bound.seen
+            || listed.is_some_and(|after| after.as_second() > bound.since)
+    }
+
+    /// Sends a tripped level's market exit as its owner's under its latched
+    /// id: sized at the trip by [`Self::room`] on a book refolded then, the
+    /// latch rewritten at that size before the submit and cleared on the
+    /// answer. Nothing is sent when the position is not the one it was held
+    /// over, or nothing is left to close. A close refused before its submit
+    /// is held again, live.
+    /// A position found ended releases the owner's whole binding with one
+    /// frame, `bindings` naming the binding's trips this update.
+    async fn send_level(
+        &self,
+        trip: Tripped,
+        symbol: &str,
+        bindings: &mut BTreeMap<(Key, Bound), Vec<SupervisedLevel>>,
+    ) {
+        let Tripped {
+            id,
+            account,
+            owner,
+            mut level,
+            bound,
+            held,
+            ref_price: close,
+            asof,
+            print,
+        } = trip;
+        let what = level_latch(&account, &owner, symbol, &level).what;
+        let sized = {
+            let _one = self.sizing.lock().await;
+            match self.read_model.refolded(&account).await {
+                None => Err(Some(format!("{what} did not fire: {account} has no book"))),
+                Some(view) if !self.same_position(&account, &view, symbol, bound) => {
+                    let key = (account.clone(), source_key(&owner));
+                    // Framed by the binding's first trip this update, else not again.
+                    Err(bindings.remove(&(key.clone(), bound)).map(|mut levels| {
+                        levels.extend(self.release_bound(symbol, &key, bound));
+                        released_frame(&account, &owner, symbol, &levels, FLAT)
+                    }))
+                }
+                Some(view) => {
+                    let room = self.room(&account, &view, id, symbol, level.side);
+                    level.qty = level.qty.min(room.free());
+                    let lost: Vec<(Uuid, Decimal)> = (view.orders.values())
+                        .filter(|order| order.lifecycle.state == OrderState::Unknown)
+                        .map(|order| {
+                            (
+                                order.intent.intent_id,
+                                working(order, &view, symbol, level.side),
+                            )
+                        })
+                        .filter(|(_, qty)| !qty.is_zero())
+                        .collect();
+                    let unlost = Room {
+                        working: room.working - lost.iter().map(|(_, qty)| *qty).sum::<Decimal>(),
+                        orders: Vec::new(),
+                        ..room
+                    };
+                    let doubt = unlost.doubt().or_else(|| {
+                        let ids: Vec<String> = lost.iter().map(|(id, _)| id.to_string()).collect();
+                        (!unlost.free().is_zero()).then(|| {
+                            format!("close {} was lost and may still fill", ids.join(", "))
+                        })
+                    });
+                    if level.qty.is_zero()
+                        && let Some(why) = doubt
+                    {
+                        self.suspend(&account, &owner, symbol, &level, bound, held.clone(), &why);
+                        Err(None)
+                    } else if level.qty.is_zero() {
+                        Err(Some(format!("{what}: nothing sent: {room}")))
+                    } else {
+                        let latch =
+                            trip_latch(id, &account, &owner, symbol, &level, bound, held.clone());
+                        self.latch(id, latch);
+                        Ok(())
+                    }
+                }
+            }
+        };
+        if let Err(why) = sized {
+            self.unlatch(id);
+            if let Some(why) = why {
+                self.failed(&why);
+            }
+            return;
+        }
+        #[cfg(test)]
+        let gate = self
+            .exit_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            let _ = gate.acquire().await;
+        }
+        let root = self.root.get().and_then(Weak::upgrade);
+        // `Err((why, refused))`: `refused` when no order exists, so the close
+        // may be asked again.
+        let placed = match (root, exit_order(&account, symbol, &level, close, asof)) {
+            (None, _) => Err(("the root is gone".to_string(), false)),
+            (_, Err(refused)) => Err((refused.to_string(), false)),
+            (Some(root), Ok(order)) => {
+                let source = OrderSource::Exit(Box::new(owner.clone()));
+                if let Some((item, judge)) = feed_of(symbol, &level) {
+                    log::info!(
+                        "exits: {what} tripped on {item} {} {} at {}; submitted {} ms after the update arrived",
+                        judge_word(judge),
+                        print.price,
+                        utc(print.at),
+                        print.arrived.elapsed().as_millis()
+                    );
+                }
+                match root.place_as(source, id, order, Track::Terminal).await {
+                    Ok(placed) => match placed.outcome {
+                        SubmitOutcome::Accepted { .. } => Ok(()),
+                        SubmitOutcome::Rejected(why)
+                        | SubmitOutcome::WireRejected { reason: why, .. } => {
+                            Err((why.to_string(), true))
+                        }
+                    },
+                    Err(err) => {
+                        let view = self.read_model.refolded(&account).await;
+                        match Closing::of(view.as_ref().and_then(|v| v.orders.get(&id))) {
+                            Closing::Unsent => Err((err.to_string(), false)),
+                            Closing::Filled => Ok(()),
+                            Closing::Ended(word) => {
+                                Err((format!("its close {id} ended {word}"), true))
+                            }
+                            Closing::Lost => Err((format!("its close {id} ended lost"), true)),
+                            Closing::Out => {
+                                self.unconfirmed(id, &account, owner, symbol, level, bound, held);
+                                self.unlatch(id);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        match placed {
+            Ok(()) => {
+                self.unlatch(id);
+                self.changed();
+            }
+            // Held again before the latch clears: the latch keeps its feed open.
+            Err((why, true)) => {
+                self.refused(&account, &owner, symbol, &level, bound, held, &why);
+                self.unlatch(id);
+            }
+            // Nothing reached the venue: held again, so a print in a later
+            // second asks again; a reason already said is not said again.
+            Err((outcome, false)) => {
+                let mut held = held;
+                let mut said = false;
+                for h in &mut held {
+                    if (&h.level.tranche_id, h.level.leg) == (&level.tranche_id, level.leg) {
+                        said = h.unsent.as_ref().is_some_and(|(why, _)| *why == outcome);
+                        h.unsent = Some((outcome.clone(), print.at));
+                    }
+                }
+                let restored = self.restore(&account, &owner, symbol, bound, held);
+                self.unlatch(id);
+                // A level gone with its position is said even if its reason was.
+                if !said || !restored {
+                    self.failed(&if restored {
+                        format!("{what} did not fire: {outcome}; still watching")
+                    } else {
+                        format!("{what} did not fire: {outcome}")
+                    });
+                }
+                if restored {
+                    self.changed();
+                }
+            }
+        }
+    }
+
+    /// `level`'s close went out as `id` and the venue's answer was lost: its
+    /// tranche stays out and none of `account`'s levels on `symbol` fires
+    /// until the venue's orders say ([`settled`]); lost or ended unfilled,
+    /// the tranche is held again as a refused close's is ([`Self::refused`]).
+    /// Meanwhile `exits.json` holds it, `level` suspended: a relaunch before
+    /// they say never leaves the position with no level.
+    #[allow(clippy::too_many_arguments)]
+    fn unconfirmed(
+        &self,
+        id: Uuid,
+        account: &str,
+        owner: OrderSource,
+        symbol: &str,
+        level: SupervisedLevel,
+        bound: Bound,
+        held: Vec<HeldLevel>,
+    ) {
+        let what = level_latch(account, &owner, symbol, &level).what;
+        {
+            let mut guard = self.lock();
+            let out = Unconfirmed::of(id, account, &owner, bound, held.clone(), &level);
+            guard
+                .entry(symbol.to_string())
+                .or_default()
+                .out
+                .insert(id, out);
+            self.save(&guard, &self.spreads());
+        }
+        self.failed(&format!(
+            "{what}: its close {id} is not confirmed; nothing more fires on {symbol} for {account} until the venue's orders say"
+        ));
+        let (Some(me), Some(root)) = (self.me.upgrade(), self.root.get().and_then(Weak::upgrade))
+        else {
+            return;
+        };
+        let (account, symbol) = (account.to_string(), symbol.to_string());
+        self.runtime.spawn(async move {
+            let closing = settled(&root, &account, id).await;
+            // The journal closed first: `exits.json` keeps the tranche.
+            if closing == Closing::Out {
+                return;
+            }
+            // Filled, the tranche is closed.
+            let word = match closing {
+                Closing::Ended(word) => Some(word),
+                Closing::Lost => Some("lost"),
+                Closing::Unsent | Closing::Filled | Closing::Out => None,
+            };
+            if let Some(word) = word {
+                let why = format!("its close {id} ended {word}");
+                me.refused(&account, &owner, &symbol, &level, bound, held, &why);
+            }
+            {
+                let mut held = me.lock();
+                if let Some(entry) = held.get_mut(&symbol) {
+                    entry.out.remove(&id);
+                }
+                me.save(&held, &me.spreads());
+                end_if_empty(&mut held, &symbol);
+            }
+            me.changed();
+        });
+    }
+
+    /// The venue refused `level`'s close and no order exists: its tranche is
+    /// held again as it was, watched on, the first time; the second, `level`
+    /// is suspended with the venue's reason. Nothing is held again where its
+    /// binding was released or replaced meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    fn refused(
+        &self,
+        account: &str,
+        owner: &OrderSource,
+        symbol: &str,
+        level: &SupervisedLevel,
+        bound: Bound,
+        mut again: Vec<HeldLevel>,
+        why: &str,
+    ) {
+        let what = level_latch(account, owner, symbol, level).what;
+        let same =
+            |h: &HeldLevel| h.level.tranche_id == level.tranche_id && h.level.leg == level.leg;
+        let twice = again.iter().any(|h| same(h) && h.refused);
+        let reason = format!("the venue refused the close twice: {why}; move or close it");
+        for h in &mut again {
+            (h.refused, h.unsent) = (true, None);
+            if twice && same(h) {
+                h.suspended = Some(reason.clone());
+            }
+        }
+        let restored = self.restore(account, owner, symbol, bound, again);
+        self.failed(&match (restored, twice) {
+            (false, _) => format!("{what} did not fire: {why}"),
+            (true, false) => format!("{what} did not fire: {why}; still watching"),
+            (true, true) => format!("flagged: {what} {reason}"),
+        });
+        if restored {
+            self.changed();
+        }
+    }
+
+    /// `level` tripped with nothing to send but for `why`, which may yet
+    /// leave some (an open break, a listing below the book, an order
+    /// reconcile lost that the venue may still fill): its tranche is held
+    /// again, `level` suspended naming it, as a second refusal's is
+    /// ([`Self::refused`]).
+    #[allow(clippy::too_many_arguments)]
+    fn suspend(
+        &self,
+        account: &str,
+        owner: &OrderSource,
+        symbol: &str,
+        level: &SupervisedLevel,
+        bound: Bound,
+        again: Vec<HeldLevel>,
+        why: &str,
+    ) {
+        let what = level_latch(account, owner, symbol, level).what;
+        let reason = format!("{why}; move or close it");
+        let again = suspended_at(again, level, &reason);
+        if self.restore(account, owner, symbol, bound, again) {
+            self.failed(&format!("flagged: {what} {reason}"));
+            self.changed();
+        } else {
+            self.failed(&format!("{what} did not fire: {reason}"));
+        }
+    }
+
+    /// `again` held on `symbol` for `owner` once more ([`held_again`]),
+    /// unless its binding was released or replaced meanwhile: whether it was.
+    fn restore(
+        &self,
+        account: &str,
+        owner: &OrderSource,
+        symbol: &str,
+        bound: Bound,
+        again: Vec<HeldLevel>,
+    ) -> bool {
+        let mut held = self.lock();
+        let ours = self.binds(account, symbol, bound, owner);
+        let entry = held.entry(symbol.to_string()).or_default();
+        let restored = held_again(&mut entry.owners, account, owner, bound, ours, again);
+        if restored {
+            self.save(&held, &self.spreads());
+        } else {
+            end_if_empty(&mut held, symbol);
+        }
+        restored
+    }
+
+    /// Whether `account`'s position in `symbol` is still bound as `bound`, for `owner`.
+    fn binds(&self, account: &str, symbol: &str, bound: Bound, owner: &OrderSource) -> bool {
+        let item = (account.to_string(), symbol.to_string());
+        self.bindings().get(&item) == Some(&(bound, owner.clone()))
+    }
+
+    /// The levels `key` still holds on `symbol` under `bound`, released with
+    /// the binding.
+    fn release_bound(&self, symbol: &str, key: &Key, bound: Bound) -> Vec<SupervisedLevel> {
+        let mut held = self.lock();
+        let unbound = self.unbind(&key.0, symbol, bound);
+        let levels = match held.get_mut(symbol) {
+            Some(entry) if entry.owners.get(key).is_some_and(|(.., b)| *b == bound) => {
+                entry.owners.remove(key).map(|(_, levels, _)| levels)
+            }
+            _ => None,
+        };
+        end_if_empty(&mut held, symbol);
+        if unbound || levels.is_some() {
+            self.save(&held, &self.spreads());
+        }
+        levels.into_iter().flatten().map(|h| h.level).collect()
+    }
+
+    /// Places a passed activation as composed, its rule cleared, under its
+    /// own id, unless a cancel released it first; a refusal is framed and
+    /// nothing is held again.
+    async fn fire(&self, activation: Activation) {
+        #[cfg(test)]
+        let gate = self
+            .fire_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            let _ = gate.acquire().await;
+        }
+        let Activation { intent, track, .. } = activation;
+        let (id, account) = (intent.intent_id, intent.account.clone());
+        if self.quiet() {
+            self.failed(&format!(
+                "held activation {id} on {account} was not sent: its root is being replaced"
+            ));
+            return;
+        }
+        let placed = match self.root.get().and_then(Weak::upgrade) {
+            None => Err(TradingError::Config("the root is gone".into())),
+            Some(root) => {
+                let order = HumanOrder {
+                    account: intent.account.clone(),
+                    kind: unconditioned(intent.kind.clone()),
+                    ref_price: intent.ref_price,
+                    ref_price_asof: intent.ref_price_asof,
+                    hedge_ref: intent.hedge_ref.clone(),
+                };
+                root.place_as(intent.source.clone(), id, order, track).await
+            }
+        };
+        let released = self
+            .firing()
+            .remove(&id)
+            .is_some_and(|(_, state)| state == Firing::Released);
+        let outcome = match placed {
+            _ if released => {
+                self.end_activation(
+                    intent,
+                    ActivationState::Cancelled,
+                    "released before it was sent".into(),
+                );
+                self.save(&self.lock(), &self.spreads());
+                self.changed();
+                return;
+            }
+            Ok(placed) if matches!(placed.outcome, SubmitOutcome::Accepted { .. }) => {
+                self.changed();
+                return;
+            }
+            // The venue may hold it: reconcile reads it, never re-sent.
+            Err(TradingError::AmbiguousSubmit { detail, .. }) => {
+                self.failed(&format!(
+                    "held activation {id} on {account} was sent, unconfirmed: {detail}"
+                ));
+                return;
+            }
+            Ok(placed) => format!("{:?}", placed.outcome),
+            Err(err) => err.to_string(),
+        };
+        self.failed(&format!(
+            "held activation {id} on {account} did not fire: {outcome}"
+        ));
+        self.end_activation(intent, ActivationState::Rejected, outcome);
+        self.save(&self.lock(), &self.spreads());
+    }
+
+    /// What a close on `side` may still send of `symbol` on `account`: the
+    /// book's own position on the other side, no more than the venue's last
+    /// listing holds there where that listing was read after the book's last
+    /// fill on `symbol`, less what every order of the book and every order
+    /// the venue works outside Taji still trades on `side`, less every exit
+    /// decided here whose order `view` does not hold yet but `except`, the
+    /// one being sized. Nothing while a break is open on `symbol`. The one
+    /// sizing every `Exit` close takes, under [`Self::sizing`].
+    pub(crate) fn room(
+        &self,
+        account: &str,
+        view: &AccountView,
+        except: Uuid,
+        symbol: &str,
+        side: Side,
+    ) -> Room {
+        let on_side = |net: Decimal| match side {
+            Side::Sell => net,
+            Side::Buy => -net,
+        };
+        let net = view
+            .positions
+            .iter()
+            .find(|p| p.instrument.id() == symbol)
+            .map_or(Decimal::ZERO, |p| p.qty);
+        let filled = (view.steps.iter())
+            .filter(|s| s.instrument.id() == symbol)
+            .map(|s| s.at)
+            .max();
+        let venue = self.read_model.venue_held();
+        // Its time read before its positions: a pass seated between the two
+        // only makes the listing look older than it is.
+        let after_fill = (venue.as_of(account))
+            .is_some_and(|at| filled.is_none_or(|filled| at.as_second() > filled));
+        let listed = (venue.seated(account))
+            .filter(|_| after_fill)
+            .map(|listed| {
+                (listed.iter())
+                    .find(|p| listed_id(&p.instrument_id) == symbol)
+                    .map_or(Decimal::ZERO, |p| p.side_quantity)
+            });
+        let broken = (view.breaks.iter())
+            .find(|b| listed_id(&b.instrument) == symbol)
+            .map(|b| b.break_id);
+        let held = match (broken, listed) {
+            (Some(_), _) => Decimal::ZERO,
+            (None, Some(listed)) => on_side(net).min(on_side(listed)),
+            (None, None) => on_side(net),
+        };
+        let ours = (view.orders.values())
+            .filter(|order| !order.lifecycle.is_terminal())
+            .map(|order| {
+                let id = order.intent.intent_id.to_string();
+                (id, working(order, view, symbol, side))
+            });
+        let theirs = (self.read_model.venue_held().orders(account).into_iter()).map(|order| {
+            (
+                order.order_id.clone(),
+                outside_working(&order, symbol, side),
+            )
+        });
+        let by_order: Vec<(String, Decimal)> = ours
+            .chain(theirs)
+            .filter(|(_, qty)| !qty.is_zero())
+            .collect();
+        let flight = self
+            .fired()
+            .iter()
+            .filter(|(id, l)| **id != except && l.account == account)
+            .filter(|(id, _)| !view.orders.contains_key(id))
+            .flat_map(|(_, l)| &l.legs)
+            .filter(|(on, s, _)| on == symbol && *s == side)
+            .map(|(_, _, qty)| *qty)
+            .sum();
+        Room {
+            held: held.max(Decimal::ZERO),
+            book: on_side(net).max(Decimal::ZERO),
+            working: by_order.iter().map(|(_, qty)| *qty).sum(),
+            flight,
+            broken,
+            orders: by_order.into_iter().map(|(id, _)| id).collect(),
+        }
+    }
+
+    /// `latch` written to `exits.json` under `id`, before its submit.
+    fn latch(&self, id: Uuid, latch: Latch) {
+        let held = self.lock();
+        let spreads = self.spreads();
+        self.fired().insert(id, latch);
+        self.save(&held, &spreads);
+    }
+
+    /// `id`'s latch cleared: its submit answered.
+    fn unlatch(&self, id: Uuid) {
+        let held = self.lock();
+        let spreads = self.spreads();
+        if self.fired().remove(&id).is_some() {
+            self.save(&held, &spreads);
+        }
+    }
+
+    fn fired(&self) -> std::sync::MutexGuard<'_, BTreeMap<Uuid, Latch>> {
+        self.fired
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// [`Self::read_back`] in the background; nothing on `account` is judged
+    /// until it lands or is framed.
+    pub(crate) fn read_back_soon(&self, account: String, reads: Arc<dyn VenueReads>) {
+        self.reading().insert(account.clone());
+        let me = self.me.clone();
+        self.runtime.spawn(async move {
+            if let Some(exits) = me.upgrade() {
+                exits.read_back(&account, reads.as_ref()).await;
+                exits.landed(&account);
+            }
+        });
+    }
+
+    /// One read at relaunch of `account`'s fills from its earliest binding, a
+    /// level's, a supervised spread's or a binding's, to the venue's listing: their flat or
+    /// reversing steps end a binding ([`Self::ended`]), never seated in the
+    /// book. Where the venue serves none, each binding's levels are framed
+    /// once and judged as before.
+    pub(crate) async fn read_back(&self, account: &str, reads: &dyn VenueReads) {
+        let mut bound: Vec<(String, i64)> = (self.lock().iter())
+            .flat_map(|(symbol, entry)| {
+                (entry.owners.iter())
+                    .filter(|((held_by, _), _)| held_by == account)
+                    .flat_map(move |(_, (owner, levels, bound))| {
+                        levels.iter().map(move |h| {
+                            (
+                                level_latch(account, owner, symbol, &h.level).what,
+                                bound.since,
+                            )
+                        })
+                    })
+            })
+            .collect();
+        let spreads: Vec<Uuid> = (self.spreads().iter())
+            .filter(|(_, spread)| spread.account == account)
+            .map(|(id, _)| *id)
+            .collect();
+        bound.extend(spreads.into_iter().filter_map(|id| {
+            let since = self.spread_bound(account, id)?.since;
+            Some((format!("spread {id} on {account}"), since))
+        }));
+        // A binding with every pair at the venue: an edit holding a leg keeps it.
+        let levelled: BTreeSet<String> = (self.lock().iter())
+            .filter(|(_, entry)| entry.owners.keys().any(|(held_by, _)| held_by == account))
+            .map(|(symbol, _)| symbol.clone())
+            .collect();
+        bound.extend(
+            (self.bindings().iter())
+                .filter(|((held_by, symbol), _)| held_by == account && !levelled.contains(symbol))
+                .map(|((_, symbol), (b, _))| (format!("binding {symbol} on {account}"), b.since)),
+        );
+        let Some(since) = bound.iter().map(|(_, since)| *since).min() else {
+            return;
+        };
+        let mut asked = None;
+        for _ in 0..LISTING_WAITS {
+            asked = self.read_model.venue_held().as_of(account);
+            if asked.is_some() {
+                break;
+            }
+            tokio::time::sleep(LISTING_WAIT).await;
+        }
+        let steps = match (asked, self.read_model.venue_listing(account)) {
+            (Some(asked), Some(listed)) => match reads.fills(account, since).await {
+                Ok(Some(fills)) => {
+                    let asked = asked.as_second();
+                    let fills: Vec<_> = fills.into_iter().filter(|f| f.at <= asked).collect();
+                    let anchor = crate::read_model::FillsAnchor {
+                        since: crate::read_model::Since::At(since),
+                        asked_utc: asked,
+                        nets: (listed.into_iter())
+                            .map(|p| (p.instrument, (p.qty, p.basis)))
+                            .collect(),
+                    };
+                    self.read_model
+                        .steps_over(account, &fills, &anchor)
+                        .await
+                        .ok()
+                }
+                Ok(None) | Err(_) => None,
+            },
+            _ => None,
+        };
+        if self.quiet() {
+            return;
+        }
+        match steps {
+            Some(steps) => {
+                self.back().insert(account.to_string(), steps);
+            }
+            None => {
+                let now = jiff::Timestamp::now();
+                for (what, _) in bound {
+                    self.failed(&format!(
+                        "{what}: outside trades before {now} not readable; bound as held"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn reading(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.reading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `account`'s read back at relaunch is still out.
+    fn reading_back(&self, account: &str) -> bool {
+        self.reading().contains(account)
+    }
+
+    /// The read back on `account` landed: watching its levels and spreads
+    /// restarts now, so a print from before that which reached one suspends
+    /// it ([`seen_print`]), as a first net past a spread's exit does. Under
+    /// `held`'s lock before `reading`'s, as [`Self::on_print`] takes them, so
+    /// no print is judged between the two.
+    fn landed(&self, account: &str) {
+        let mut held = self.lock();
+        for spread in self.spreads().values_mut() {
+            spread.first |= spread.account == account;
+        }
+        self.reading().remove(account);
+        let now = jiff::Timestamp::now().as_second();
+        for entry in held.values_mut() {
+            entry.restart(account, now);
+        }
+    }
+
+    /// A close of `account`'s position in `symbol` is out: until
+    /// [`Self::unpark`], none of the account's levels there fires, while
+    /// every hold still replaces them. Answers each of them, its owner's and
+    /// why it is suspended, if it is.
+    pub(crate) fn park(
+        &self,
+        account: &str,
+        symbol: &str,
+    ) -> Vec<(OrderSource, SupervisedLevel, Option<String>)> {
+        let mut held = self.lock();
+        let Some(entry) = held.get_mut(symbol) else {
+            return Vec::new();
+        };
+        entry.parked.insert(account.to_string());
+        (entry.owners.iter())
+            .filter(|((by, _), _)| by == account)
+            .flat_map(|(_, (owner, levels, _))| {
+                levels
+                    .iter()
+                    .map(|h| (owner.clone(), h.level.clone(), h.suspended.clone()))
+            })
+            .collect()
+    }
+
+    /// The close is over: the next print through one of `account`'s levels on
+    /// `symbol` fires it.
+    pub(crate) fn unpark(&self, account: &str, symbol: &str) {
+        if let Some(entry) = self.lock().get_mut(symbol) {
+            entry.parked.remove(account);
+        }
+    }
+
+    /// The venue refused `account`'s close of `symbol`: a refusal of a level's
+    /// own close there next suspends it.
+    pub(crate) fn close_refused(&self, account: &str, symbol: &str) {
+        let mut held = self.lock();
+        let Some(entry) = held.get_mut(symbol) else {
+            return;
+        };
+        for ((by, _), (_, levels, _)) in &mut entry.owners {
+            if by == account {
+                for held in levels {
+                    held.refused = true;
+                }
+            }
+        }
+    }
+
+    /// Whether an exit of `account`'s on `symbol` is decided and its submit
+    /// not answered yet, or found so at boot and not yet noticed `unresolved`.
+    pub fn in_flight(&self, account: &str, symbol: &str) -> bool {
+        self.fired()
+            .values()
+            .any(|latch| latch.account == account && latch.legs.iter().any(|(on, ..)| on == symbol))
+    }
+
+    /// Every level watched afresh from now, as a relaunch holds it again.
+    #[cfg(test)]
+    pub(crate) fn watch_afresh(&self) {
+        let now = jiff::Timestamp::now().as_second();
+        for entry in self.lock().values_mut() {
+            for (_, levels, _) in entry.owners.values_mut() {
+                for held in levels {
+                    (held.from, held.first) = (now, true);
+                }
+            }
+        }
+    }
+
+    /// The user's or agent's edit moved `account`'s `tranche` `leg` on
+    /// `symbol` to `level`: held there suspended, the suspension lifts and
+    /// it is watched from now. `false`, nothing changed, otherwise.
+    pub fn lift(
+        &self,
+        account: &str,
+        symbol: &str,
+        tranche: &str,
+        leg: Leg,
+        level: Decimal,
+    ) -> bool {
+        {
+            let mut held = self.lock();
+            let now = jiff::Timestamp::now().as_second();
+            let Some(lifted) = (held.get_mut(symbol).into_iter())
+                .flat_map(|entry| entry.owners.iter_mut())
+                .filter(|((by, _), _)| by == account)
+                .flat_map(|(_, (_, levels, _))| levels.iter_mut())
+                .find(|h| {
+                    h.level.tranche_id == tranche
+                        && h.level.leg == leg
+                        && h.level.level == level
+                        && h.suspended.is_some()
+                })
+            else {
+                return false;
+            };
+            (lifted.suspended, lifted.refused) = (None, false);
+            (lifted.at, lifted.from, lifted.first) = (now, now, false);
+            self.save(&held, &self.spreads());
+        }
+        self.changed();
+        true
+    }
+
+    /// Why `account`'s `tranche` `leg` held on `symbol` is suspended, if it is.
+    pub fn suspension(
+        &self,
+        account: &str,
+        symbol: &str,
+        tranche: &str,
+        leg: Leg,
+    ) -> Option<String> {
+        let held = self.lock();
+        (held.get(symbol)?.owners.iter())
+            .filter(|((by, _), _)| by == account)
+            .flat_map(|(_, (_, levels, _))| levels)
+            .find(|h| h.level.tranche_id == tranche && h.level.leg == leg)?
+            .suspended
+            .clone()
+    }
+
+    fn streams(&self) -> std::sync::MutexGuard<'_, BTreeMap<StreamKey, Stream>> {
+        self.streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Locked after `held`, never across an await.
+    fn unchecked(&self) -> std::sync::MutexGuard<'_, BTreeMap<Subject, String>> {
+        self.unchecked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Every registry stream a level in `held` reads (one held, out, or
+    /// decided and not yet answered, held again if refused), each
+    /// activation's, each leg's of a spread in `spreads` with a tranche
+    /// still Taji's, and each crossing chase's spread.
+    fn read_keys(
+        &self,
+        held: &BTreeMap<String, Held>,
+        spreads: &HashMap<Uuid, Spread>,
+    ) -> BTreeSet<StreamKey> {
+        let mut keys: BTreeSet<StreamKey> = spreads.values().flat_map(Spread::keys).collect();
+        keys.extend(self.crossing().values().map(|legs| spread_key(legs)));
+        for (symbol, entry) in held {
+            let levels = (entry.owners.values().flat_map(|(_, levels, _)| levels))
+                .chain(entry.out.values().flat_map(|o| &o.levels));
+            keys.extend(levels.filter_map(|h| key_of(symbol, &h.level)));
+            keys.extend(entry.activations.values().filter_map(activation_key));
+        }
+        for latch in self.fired().values() {
+            if let (Some((symbol, ..)), Some(tranche)) = (latch.legs.first(), &latch.tranche) {
+                keys.extend((tranche.levels.iter()).filter_map(|h| key_of(symbol, &h.level)));
+            }
+        }
+        keys
+    }
+
+    /// Aborts and drops every registry stream nothing in `held` or `spreads`
+    /// reads.
+    fn prune_streams(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) {
+        let read = self.read_keys(held, spreads);
+        self.streams().retain(|key, stream| {
+            let kept = read.contains(key);
+            if !kept {
+                stream.task.abort();
+            }
+            kept
+        });
+    }
+
+    /// `key`'s registry stream, opened if none. A refusal is `Err` with
+    /// nothing registered, unless `retry` (a boot's): then it is framed and
+    /// registered lapsed, its task reopening.
+    fn stream_on(&self, key: &StreamKey, retry: bool) -> Result<(), TradingError> {
+        if self.streams().contains_key(key) {
+            return Ok(());
+        }
+        let (feed, state) = match self.open_stream(key) {
+            Ok(feed) => (Some(feed), StreamState::Opening),
+            Err(err) if retry => {
+                self.failed(&format!("feed for {} did not open: {err}; retrying", key.0));
+                (None, StreamState::Lapsed(err.to_string()))
+            }
+            Err(err) => return Err(err),
+        };
+        let stream = Stream {
+            provider: feed.as_ref().map(Feed::provider),
+            task: self.spawn_stream(key.clone(), feed),
+            state,
+            last: Vec::new(),
+            lapsed_at: None,
+            printed: false,
+            quoted: None,
+            said_unpriced: false,
+        };
+        self.streams().insert(key.clone(), stream);
+        Ok(())
+    }
+
+    /// `key`'s live-only hub stream, never pinned: the hub refuses a plugin's
+    /// process and a plan that streams it only delayed, lapses it on a
+    /// delayed tick and reroutes only to a live provider.
+    fn open_stream(&self, key: &StreamKey) -> Result<Feed, TradingError> {
+        let ask = StreamAsk {
+            product: key.1,
+            symbols: vec![key.0.clone()],
+            timeframe: None,
+            since_utc: None,
+            // An exit acts on every print its position's item makes.
+            session: Some(EquitySession::H24),
+            words: BTreeMap::new(),
+        };
+        let policy = Policy {
+            live_only: true,
+            ..Policy::default()
+        };
+        self.hub
+            .stream(&ask, &policy)
+            .map_err(|e| TradingError::NoSource(format!("{}: {}", key.0, crate::hub::reason(&e))))
+    }
+
+    /// One task per registry stream: each print or quote judged as it
+    /// arrives; a lapse, a refusal or a closed upstream framed once and
+    /// reopened, never pinned: at once if it delivered since its open, else,
+    /// as on each refused reopen, after [`FIRST_WAIT`] doubling to
+    /// [`MAX_WAIT`]. Ends once nothing reads it.
+    fn spawn_stream(&self, key: StreamKey, feed: Option<Feed>) -> AbortHandle {
+        let me = self.me.clone();
+        let what = format!("the exits' {} stream", key.0);
+        let _entered = self.runtime.enter();
+        crate::root::supervised(
+            what,
+            self.halt.clone(),
+            async move {
+                let mut feed = feed;
+                let mut wait = Duration::ZERO;
+                let mut delivered = false;
+                loop {
+                    let got = match feed.as_mut() {
+                        Some(open) => Some(open.recv().await),
+                        None => {
+                            tokio::time::sleep(wait).await;
+                            None
+                        }
+                    };
+                    let Some(exits) = me.upgrade() else {
+                        return;
+                    };
+                    if exits.unread(&key) {
+                        return;
+                    }
+                    #[cfg(test)]
+                    assert!(
+                        !exits.panics.load(std::sync::atomic::Ordering::SeqCst),
+                        "a test's panic"
+                    );
+                    let lapsed = match got {
+                        Some(Some(update @ (Update::Quote(_) | Update::Trade(_)))) => {
+                            delivered = true;
+                            // Its sends answer on their own: the next update is judged meanwhile.
+                            drop(exits.on_tick(&key, update).await);
+                            None
+                        }
+                        Some(Some(Update::Lapsed { reason, .. })) => Some(reason),
+                        // A lapse whose feed stays open: its next row resumes it.
+                        Some(Some(Update::Shut { reason, .. })) => {
+                            exits.lapsed(&key, &reason, "resumes with its next row");
+                            None
+                        }
+                        Some(Some(Update::Refused(missing))) => {
+                            Some(crate::hub::reason(&missing.error).to_string())
+                        }
+                        Some(Some(Update::Lost { n, .. })) => {
+                            exits.fell_behind(&key, n);
+                            None
+                        }
+                        Some(None) => Some("closed".to_string()),
+                        Some(Some(_)) => None,
+                        None => {
+                            match exits.open_stream(&key) {
+                                Ok(open) => {
+                                    (feed, delivered) = (Some(open), false);
+                                    if let Some(stream) = exits.streams().get_mut(&key) {
+                                        stream.state = StreamState::Opening;
+                                    }
+                                    exits.changed();
+                                }
+                                Err(err) => {
+                                    log::warn!("exits: {} stream refused: {err}", key.0);
+                                    wait = (wait * 2).clamp(FIRST_WAIT, MAX_WAIT);
+                                }
+                            }
+                            None
+                        }
+                    };
+                    if let Some(why) = lapsed {
+                        feed = None;
+                        wait = if delivered {
+                            Duration::ZERO
+                        } else {
+                            (wait * 2).clamp(FIRST_WAIT, MAX_WAIT)
+                        };
+                        exits.lapsed(&key, &why, "reopening");
+                    }
+                }
+            },
+            || {},
+        )
+    }
+
+    /// `key`'s stream lapsed for `why`: nothing it held is a price, and the
+    /// first lapse's second is kept for the reopen's gap read; framed with
+    /// what follows, `then`.
+    fn lapsed(&self, key: &StreamKey, why: &str, then: &str) {
+        if let Some(stream) = self.streams().get_mut(key) {
+            stream.state = StreamState::Lapsed(why.to_string());
+            stream
+                .lapsed_at
+                .get_or_insert_with(|| (jiff::Timestamp::now().as_second(), why.to_string()));
+            stream.last.clear();
+            (stream.printed, stream.quoted) = (false, None);
+        }
+        let lapsed: Vec<Uuid> = (self.spreads().iter())
+            .filter(|(_, s)| s.keys().any(|k| k == *key))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in lapsed {
+            self.edit_spread(id, |row| row.note = Some(format!("no net quote: {why}")));
+        }
+        self.failed(&format!(
+            "feed for {} {} lapsed: {why}; {then}",
+            key.0,
+            key.1.wire()
+        ));
+    }
+
+    /// `key`'s stream's task fell `lost` prints behind what the hub keeps: a
+    /// gap from its last row's stamp, read on its next row as a reopen's is
+    /// ([`Self::note_gap`]), the stream still live.
+    fn fell_behind(&self, key: &StreamKey, lost: u64) {
+        log::warn!(
+            "exits: {} {} lost {lost} prints behind",
+            key.0,
+            key.1.wire()
+        );
+        let now = jiff::Timestamp::now().as_second();
+        if let Some(stream) = self.streams().get_mut(key) {
+            let from = (stream.last.iter())
+                .filter_map(|(update, _)| stamp(update))
+                .max();
+            (stream.lapsed_at)
+                .get_or_insert_with(|| (from.unwrap_or(now), format!("{lost} prints lost behind")));
+        }
+    }
+
+    /// Whether nothing reads `key`'s stream any more; then it leaves the
+    /// registry, under `held`'s lock so no hold reuses it meanwhile.
+    fn unread(&self, key: &StreamKey) -> bool {
+        let held = self.lock();
+        let read = self.read_keys(&held, &self.spreads()).contains(key);
+        if !read {
+            self.streams().remove(key);
+        }
+        !read
+    }
+
+    /// The gap `key`'s stream lapsed over, from `from` to now, read once as
+    /// `provider`'s 1m bars: each level and activation reading it, not
+    /// suspended, that a bar ending after it was held reached is noted once,
+    /// never fired; a failed read is framed once, never retried.
+    async fn note_gap(&self, key: &StreamKey, provider: ProviderId, from: i64) {
+        let now = jiff::Timestamp::now().as_second();
+        // Raw is the tape the levels are judged on; a provider stating no raw
+        // is read on its own basis, never one it does not serve.
+        let basis = if crate::hub::bars_cap(provider)
+            .is_some_and(|cap| cap.adjustments.contains(&Adjustment::Raw))
+        {
+            Adjustment::Raw
+        } else {
+            crate::hub::products::basis(Some(provider))
+        };
+        let g = taji_brokerage::Get {
+            timeframe: Some(Timeframe::OneMinute),
+            adjustment: Some(basis),
+            from: Some(from.div_euclid(60) * 60),
+            ..taji_brokerage::Get::new(DataProduct::Bars, vec![key.0.clone()], now)
+        };
+        let policy = Policy {
+            provider: Some(provider),
+            buy: true,
+            lane: taji_brokerage::Lane::Live,
+            ..Policy::default()
+        };
+        let read = async {
+            let paid = self.gap_price(&g, &policy, provider).await?;
+            crate::hub::sole_part(self.hub.fetch(&g, &policy, &paid).await)
+        };
+        let why = match std::panic::AssertUnwindSafe(read).catch_unwind().await {
+            Ok(Ok(found)) => {
+                let bars = (found.rows.batch())
+                    .map(taji_brokerage::read::ohlcv)
+                    .unwrap_or_default();
+                let mut notes = Vec::new();
+                for (symbol, entry) in self.lock().iter() {
+                    for ((account, _), (owner, levels, _)) in &entry.owners {
+                        let reading = (levels.iter())
+                            .filter(|h| h.suspended.is_none())
+                            .filter(|h| key_of(symbol, &h.level).as_ref() == Some(key));
+                        for h in reading {
+                            let level = std::slice::from_ref(&h.level);
+                            let Some(bar) = bars.iter().find(|bar| {
+                                bar.time + 60 > from
+                                    && bar.time + 60 > h.at
+                                    && !trips(level, bar.low, bar.high).is_empty()
+                            }) else {
+                                continue;
+                            };
+                            let what = level_latch(account, owner, symbol, &h.level).what;
+                            notes.push(format!(
+                                "{what}'s prints crossed {} during a feed gap at {}; not fired, still watching",
+                                h.level.level,
+                                utc(bar.time)
+                            ));
+                        }
+                    }
+                    let reading = (entry.activations.values())
+                        .filter(|a| a.suspended.is_none())
+                        .filter(|a| activation_key(a).as_ref() == Some(key));
+                    for a in reading {
+                        let Some(rule) = held_rule(&a.intent.kind) else {
+                            continue;
+                        };
+                        let Some(bar) = bars.iter().find(|bar| {
+                            bar.time + 60 > from
+                                && bar.time + 60 > a.held_utc
+                                && (passes(rule, bar.low) || passes(rule, bar.high))
+                        }) else {
+                            continue;
+                        };
+                        notes.push(format!(
+                            "held activation {} on {}: {} crossed {} {} during a feed gap at {}; not sent, still watching",
+                            a.intent.intent_id,
+                            a.intent.account,
+                            rule.symbol,
+                            op_word(rule.predicate),
+                            rule.price,
+                            utc(bar.time)
+                        ));
+                    }
+                }
+                for note in notes {
+                    self.failed(&note);
+                }
+                return;
+            }
+            Ok(Err(err)) => err,
+            Err(_) => taji_brokerage::ReadError::Unknowable {
+                reason: "it panicked".into(),
+            },
+        };
+        self.failed(&format!(
+            "the gap on {} was not read, a stop may have traded through unseen: {}",
+            key.0,
+            crate::hub::reason(&why)
+        ));
+    }
+
+    /// `on`'s live price now, for an arm or a move of its level: the
+    /// registry's last update when its stream is live and the update under
+    /// [`FRESH_S`] old, else a probe stream's first update `on.judge` reads,
+    /// awaited up to [`PROBE_WAIT`]. Outside every lock.
+    ///
+    /// # Errors
+    /// [`TradingError::NoSource`]: the hub's refusal, a lapse, or no live
+    /// price in time, named as quotes carrying no last where a tick's
+    /// quotes came with no print.
+    pub async fn current(&self, on: &On) -> Result<(Decimal, i64), TradingError> {
+        let now = jiff::Timestamp::now().as_second();
+        let key = stream_key(&on.symbol, on.judge);
+        let fresh = self.streams().get(&key).and_then(|stream| {
+            (stream.state == StreamState::Live)
+                .then(|| stream.priced(on.judge))
+                .flatten()
+                .filter(|(_, _, arrived)| now - arrived < FRESH_S)
+        });
+        if let Some((price, at, _)) = fresh {
+            return Ok((price, at));
+        }
+        let mut probe = self.open_stream(&key)?;
+        let no_source = |why: &str| TradingError::NoSource(format!("{}: {why}", on.symbol));
+        let mut quoted = None;
+        let read = tokio::time::timeout(PROBE_WAIT, async {
+            loop {
+                match probe.recv().await {
+                    Some(update @ (Update::Quote(_) | Update::Trade(_))) => {
+                        if let Some(price) = supervisor::price_of(on.judge, &update) {
+                            return Ok(price);
+                        }
+                        if let Update::Quote(q) = &update {
+                            quoted = Some(q.provider);
+                        }
+                    }
+                    Some(Update::Lapsed { reason, .. } | Update::Shut { reason, .. }) => {
+                        return Err(no_source(&reason));
+                    }
+                    Some(Update::Refused(missing)) => {
+                        return Err(no_source(crate::hub::reason(&missing.error)));
+                    }
+                    None => return Err(no_source("its stream closed")),
+                    Some(_) => {}
+                }
+            }
+        })
+        .await;
+        read.unwrap_or_else(|_| {
+            Err(match quoted.filter(|_| on.judge == Judge::Tick) {
+                Some(provider) => {
+                    TradingError::NoSource(unpriced_words(&on.symbol, Some(provider)))
+                }
+                None => no_source(&format!("no live {} price yet", judge_word(on.judge))),
+            })
+        })
+    }
+
+    fn bindings(&self) -> std::sync::MutexGuard<'_, BTreeMap<Item, (Bound, OrderSource)>> {
+        self.bindings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn back(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<Step>>> {
+        self.back
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What the gap read `g` buys for, so its pull carries the spend, held to
+    /// the device ceiling. A metered quote that fails refuses the read: an
+    /// unpriced buy would understate spend.
+    async fn gap_price(
+        &self,
+        g: &taji_brokerage::Get,
+        policy: &Policy,
+        provider: ProviderId,
+    ) -> Result<crate::hub::store::Paid, taji_brokerage::ReadError> {
+        let mut paid = crate::hub::store::Paid::default();
+        if crate::hub::products::metered(provider) {
+            let quote = Policy {
+                dry_run: true,
+                ..*policy
+            };
+            let quoted = crate::hub::sole_part(self.hub.fetch(g, &quote, &paid).await)?;
+            paid.cost_usd = quoted.cost_usd.unwrap_or_default();
+            paid.reserved = self.hub.hold_buy(paid.cost_usd, provider)?;
+        }
+        Ok(paid)
+    }
+
+    /// Holds the idle-sleep assertion while [`holding`] names anything, and
+    /// drops it when it names nothing. Called with every save, so the set it
+    /// reads is the one just written.
+    fn keep_awake(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) {
+        let watched = !holding(held, spreads, &str::to_string).is_empty();
+        self.awake.lock().expect("never poisoned").set(watched);
+    }
+
+    /// What Taji watches itself and stops watching while it is closed,
+    /// [`holding`]'s lines, `alias` naming each account.
+    pub fn holding(&self, alias: &dyn Fn(&str) -> String) -> Vec<String> {
+        let held = self.lock();
+        holding(&held, &self.spreads(), alias)
+    }
+
+    #[cfg(all(test, unix))]
+    fn keep_awake_with(&self, program: &Path) {
+        self.awake.lock().expect("never poisoned").program = Some(program.into());
+    }
+
+    /// `<state dir>/exits.json`, written whole and durably
+    /// (`taji_persist::write_atomic`): the levels by symbol, each tranche whose close is decided and not known done among
+    /// them as an ended close would hold it again, under `bindings` each
+    /// position bound, under `spreads` each spread with a tranche still
+    /// supervised, and under `ended` each activation ended unsent. Called
+    /// under both locks, `held`'s first, so two writers never interleave.
+    fn save(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) {
+        if self.quiet() {
+            return;
+        }
+        self.prune_streams(held, spreads);
+        self.keep_awake(held, spreads);
+        let deciding: Vec<(String, Unconfirmed)> = (self.fired().values())
+            .filter_map(|latch| Some((latch.legs.first()?.0.clone(), latch.tranche.clone()?)))
+            .collect();
+        let mut file: Map<String, Value> = Map::new();
+        // A decided tranche's symbol may hold nothing else meanwhile.
+        let none = Held::default();
+        let symbols: BTreeSet<&String> = held
+            .keys()
+            .chain(deciding.iter().map(|(on, _)| on))
+            .collect();
+        for symbol in symbols {
+            let entry = held.get(symbol).unwrap_or(&none);
+            let mut owners = entry.owners.clone();
+            let deciding = (deciding.iter())
+                .filter(|(on, _)| on == symbol)
+                .map(|(_, tranche)| tranche);
+            for out in entry.out.values().chain(deciding) {
+                let ours = self.binds(&out.account, symbol, out.bound, &out.owner);
+                let again = out.levels.clone();
+                held_again(
+                    &mut owners,
+                    &out.account,
+                    &out.owner,
+                    out.bound,
+                    ours,
+                    again,
+                );
+            }
+            if owners.is_empty() {
+                continue;
+            }
+            let owners: Map<String, Value> = owners
+                .iter()
+                .map(|((account, owner), (_, levels, bound))| {
+                    let levels: Vec<Value> = levels.iter().map(saved_level).collect();
+                    (
+                        format!("{account}|{owner}"),
+                        json!({"since": bound.since, "seen": bound.seen, "levels": levels}),
+                    )
+                })
+                .collect();
+            file.insert(symbol.clone(), Value::Object(owners));
+        }
+        let activations: Map<String, Value> = held
+            .values()
+            .flat_map(|entry| entry.activations.iter())
+            .filter_map(|(id, a)| Some((id.to_string(), serde_json::to_value(a).ok()?)))
+            .collect();
+        if !activations.is_empty() {
+            file.insert("activations".into(), Value::Object(activations));
+        }
+        let ended = self
+            .ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !ended.is_empty() {
+            file.insert("ended".into(), json!(*ended));
+        }
+        drop(ended);
+        let bindings: Map<String, Value> = (self.bindings().iter())
+            .map(|((account, symbol), (bound, owner))| {
+                let saved =
+                    json!({"since": bound.since, "seen": bound.seen, "owner": source_key(owner)});
+                (format!("{account}|{symbol}"), saved)
+            })
+            .collect();
+        if !bindings.is_empty() {
+            file.insert("bindings".into(), Value::Object(bindings));
+        }
+        let mut saved = self.kept.clone();
+        for (id, spread) in spreads {
+            if spread.rows.iter().any(|r| r.state.held()) {
+                let tranches: Vec<Value> = spread
+                    .rows
+                    .iter()
+                    .map(|r| json!({"state": r.state, "sent": r.sent, "note": r.note}))
+                    .collect();
+                saved.insert(
+                    format!("{}|{id}", spread.account),
+                    json!({"owner": source_key(&spread.owner), "tranches": tranches}),
+                );
+            }
+        }
+        if !saved.is_empty() {
+            file.insert("spreads".into(), Value::Object(saved));
+        }
+        let fired = self.fired();
+        if !fired.is_empty() {
+            file.insert("fired".into(), json!(*fired));
+        }
+        drop(fired);
+        let written = serde_json::to_vec(&Value::Object(file))
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| taji_persist::write_atomic(&self.path, &bytes));
+        if let Err(e) = written {
+            log::error!("the held exits were not written to {:?}: {e}", self.path);
+        }
+    }
+
+    fn changed(&self) {
+        let _ = self.events.send(ModelEvent::Changed { path: NODE.into() });
+    }
+
+    fn failed(&self, err: &str) {
+        log::warn!("exits: {err}");
+        let _ = self.events.send(ModelEvent::Failed {
+            path: NODE.into(),
+            err: err.to_string(),
+        });
+    }
+
+    /// Judges a placed spread's exits on its `spread:` quotes from its
+    /// entry's first fill, that stream opened first; nothing for a spread
+    /// without exits, any other kind, or an id already held. `true` when this
+    /// call registered `id`.
+    ///
+    /// # Errors
+    /// [`TradingError::NoSource`] where the hub streams the spread no live
+    /// quotes, naming the leg it refused: nothing registered.
+    pub(crate) fn supervise(
+        &self,
+        account: &str,
+        id: Uuid,
+        owner: OrderSource,
+        kind: &OrderKind,
+    ) -> Result<bool, TradingError> {
+        let rows = unsupervised(kind).map(|rows| {
+            rows.into_iter()
+                .map(|t| SpreadTranche {
+                    state: TrancheState::Supervised,
+                    note: None,
+                    ..t
+                })
+                .collect()
+        });
+        let Some(spread) = rows.and_then(|rows| Spread::of(account, owner, kind, rows, false))
+        else {
+            return Ok(false);
+        };
+        let held = self.lock();
+        let mut spreads = self.spreads();
+        if spreads.contains_key(&id) {
+            return Ok(false);
+        }
+        if let Err(err) = self.stream_on(&spread_key(&spread.legs), false) {
+            self.prune_streams(&held, &spreads);
+            return Err(err);
+        }
+        spreads.insert(id, spread);
+        self.save(&held, &spreads);
+        Ok(true)
+    }
+
+    /// Forgets `id` as if never supervised: its submit was answered that no
+    /// order exists. An ambiguous answer keeps it: reconcile may adopt it,
+    /// and an entry it finds lost ends it unfilled ([`Self::spread_update`]).
+    pub(crate) fn unsupervise(&self, id: Uuid) {
+        let held = self.lock();
+        let mut spreads = self.spreads();
+        spreads.remove(&id);
+        self.save(&held, &spreads);
+    }
+
+    /// `id`'s exit tranches as this kernel judges them; `None` for a spread
+    /// it never supervised.
+    #[must_use]
+    pub fn spread_tranches(&self, id: Uuid) -> Option<Vec<SpreadTranche>> {
+        self.spreads().get(&id).map(|s| s.rows.clone())
+    }
+
+    /// Ends `id`'s supervision, if it runs, with `note` on every tranche
+    /// still supervised or suspended.
+    pub(crate) fn end_spread(&self, id: Uuid, note: &str) {
+        let held = self.lock();
+        let mut spreads = self.spreads();
+        let Some(spread) = spreads.get_mut(&id) else {
+            return;
+        };
+        for row in spread.rows.iter_mut().filter(|r| r.state.held()) {
+            row.state = TrancheState::Ended;
+            row.note = Some(note.to_string());
+        }
+        self.save(&held, &spreads);
+    }
+
+    /// The position spread `id`'s supervision is bound to: every leg closed
+    /// since the entry's first fill, a spread opened after on the same legs
+    /// is not this one. That fill's own second is never judged: the legs'
+    /// own fills are in it.
+    fn spread_bound(&self, account: &str, id: Uuid) -> Option<Bound> {
+        let since = (self.read_model.order_fills(account, id).iter())
+            .map(|f| f.at)
+            .min()?;
+        Some(Bound {
+            since,
+            seen: usize::MAX,
+        })
+    }
+
+    /// Whether spread `id` is not to be judged: nothing filled (its entry
+    /// ended so ends it), or its legs flat or closed since, which releases
+    /// it, framed.
+    fn spread_over(&self, id: Uuid, s: &Spread) -> bool {
+        let Some(view) = self.read_model.order(&s.account, id) else {
+            return true;
+        };
+        let filled: Decimal = view.lifecycle.legs.values().map(|l| l.filled_qty).sum();
+        if filled.is_zero() {
+            if let Some((state, _)) = view.terminal {
+                self.end_spread(id, &format!("entry {state:?} unfilled").to_lowercase());
+            }
+            return true;
+        }
+        let book = self.read_model.book(&s.account);
+        let flat = s.legs.iter().all(|leg| {
+            let id = leg.instrument.id();
+            book.iter()
+                .filter(|row| row.symbol() == id && !row.venue_held)
+                .all(|row| row.net.is_zero())
+        });
+        let reopened = self.spread_bound(&s.account, id).is_some_and(|bound| {
+            self.read_model
+                .with(&s.account, |view| {
+                    (s.legs.iter())
+                        .all(|leg| self.ended(&s.account, view, &leg.instrument.id(), bound))
+                })
+                .unwrap_or(false)
+        });
+        if flat || reopened {
+            self.end_spread(id, RELEASED);
+            self.failed(&format!(
+                "{RELEASED}: spread {id} on {}: its legs are flat or were closed since",
+                s.account
+            ));
+            return true;
+        }
+        false
+    }
+
+    /// One row of spread `id`'s quotes, judged where [`Self::spread_over`]
+    /// leaves it: each tranche still supervised is judged on the row's net
+    /// ([`Self::spread_net`]) by the backtest's own rule, a net past an exit
+    /// closing it at the natural, or suspending it when no net was judged
+    /// since watching began again ([`Spread::first`]). Nothing is judged
+    /// while its account's read back is out, nor without a net: the rows say
+    /// why. The closes are sent one after another in a task of their own, as
+    /// [`Self::send_trips`] sends a level's, which it answers.
+    fn spread_update(
+        &self,
+        id: Uuid,
+        arrived: std::time::Instant,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let s = self.spreads().get(&id).cloned()?;
+        if self.quiet() || self.reading_back(&s.account) || self.spread_over(id, &s) {
+            return None;
+        }
+        let quote = match self.spread_net(&s.legs) {
+            Ok(net) => net,
+            Err(why) => {
+                self.edit_spread(id, |row| row.note = Some(format!("no net quote: {why}")));
+                return None;
+            }
+        };
+        let bar = fill::net_bar(&quote, quote.ts.as_second().div_euclid(60) * 60);
+        let facts = taji_brokerage::facts::Facts::table(&s.legs[0].instrument);
+        let (mut tripped, mut flags) = (Vec::new(), Vec::new());
+        {
+            let held = self.lock();
+            let mut spreads = self.spreads();
+            let spread = spreads.get_mut(&id)?;
+            let first = std::mem::replace(&mut spread.first, false);
+            let Spread {
+                account,
+                rows,
+                net,
+                exits,
+                closing,
+                ..
+            } = spread;
+            for row in rows.iter_mut() {
+                if row.state != TrancheState::Supervised || closing.contains(&row.tranche) {
+                    continue;
+                }
+                row.net = Some(quote);
+                row.note = None;
+                let t = &exits[row.tranche];
+                // A net through both fires the stop.
+                let legs =
+                    std::iter::once((Leg::Stop, fill::Exec::Stop(t.stop.price), t.stop.price))
+                        .chain(t.take.map(|px| (Leg::Take, fill::Exec::Limit(px), px)));
+                let Some((leg, px)) = legs.into_iter().find_map(|(leg, exec, px)| {
+                    let mut r = fill::spread_exit(net, exec, t.qty, bar.open_at, facts.net_ticks());
+                    let verdict = fill::judge(Model::SpreadStop, &mut r, &bar);
+                    matches!(verdict, Verdict::Fill { .. }).then_some((leg, px))
+                }) else {
+                    continue;
+                };
+                if first {
+                    let at = utc(quote.ts.as_second());
+                    let reason =
+                        format!("crossed its {} {px} at {at} while {CLOSED}", leg_word(leg));
+                    flags.push(format!(
+                        "flagged: spread {id} tranche {} on {account} {reason}; not sent: close it",
+                        row.tranche
+                    ));
+                    row.state = TrancheState::Suspended;
+                    row.note = Some(reason);
+                } else {
+                    // Out of judging before any await: a second leg's update
+                    // never trips it again.
+                    closing.insert(row.tranche);
+                    tripped.push((row.tranche, t.qty));
+                }
+            }
+            if !flags.is_empty() {
+                self.save(&held, &spreads);
+            }
+        }
+        for frame in flags {
+            self.failed(&frame);
+        }
+        if tripped.is_empty() {
+            return None;
+        }
+        let me = self.me.upgrade()?;
+        Some(self.runtime.spawn(async move {
+            for (tranche, qty) in tripped {
+                me.close_tranche((id, &s), tranche, qty, (&quote, arrived))
+                    .await;
+            }
+        }))
+    }
+
+    /// Spread `id`'s `tranche` closed ([`Self::close_spread`]) and marked
+    /// with what was sent.
+    async fn close_tranche(
+        &self,
+        (id, s): (Uuid, &Spread),
+        tranche: usize,
+        qty: Decimal,
+        (quote, arrived): (&NetQuote, std::time::Instant),
+    ) {
+        let latch = Uuid::now_v7();
+        let closed = (self.close_spread((id, s), latch, tranche, qty, (quote, arrived))).await;
+        let (state, sent, note) = match closed {
+            Ok(placed) if matches!(placed.outcome, SubmitOutcome::Accepted { .. }) => {
+                (TrancheState::Sent, Some(placed.intent_id), None)
+            }
+            Ok(placed) => (
+                TrancheState::Failed,
+                None,
+                Some(format!("{:?}", placed.outcome)),
+            ),
+            Err(err) => (TrancheState::Failed, None, Some(err.to_string())),
+        };
+        #[cfg(test)]
+        let gate = self
+            .close_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            let _ = gate.acquire().await;
+        }
+        if let Some(note) = &note {
+            self.failed(&format!(
+                "spread {id} tranche {tranche} on {} did not close: {note}",
+                s.account
+            ));
+        }
+        // The latch cleared in the save that marks the tranche: a crash
+        // between the two would hold it again and send it twice.
+        let held = self.lock();
+        let mut spreads = self.spreads();
+        self.fired().remove(&latch);
+        if let Some(spread) = spreads.get_mut(&id) {
+            spread.closing.remove(&tranche);
+            if let Some(row) = spread.rows.get_mut(tranche) {
+                row.state = state;
+                row.sent = sent;
+                row.note = note;
+            }
+        }
+        self.save(&held, &spreads);
+    }
+
+    /// `legs`' net off its `spread:` stream's last row, or why there is none.
+    fn spread_net(&self, legs: &[intent::Leg]) -> Result<NetQuote, String> {
+        let streams = self.streams();
+        let stream = (streams.get(&spread_key(legs))).ok_or("its quotes are not streamed")?;
+        match &stream.state {
+            StreamState::Opening => return Err("no row yet".into()),
+            StreamState::Lapsed(why) => return Err(why.clone()),
+            StreamState::Live => {}
+        }
+        (stream.last.iter())
+            .find_map(|(update, _)| match update {
+                Update::Quote(row) => crate::hub::net_quote(row),
+                _ => None,
+            })
+            .ok_or_else(|| "its row is not two-sided".into())
+    }
+
+    /// The reversed spread, every leg closing, at the natural that crosses
+    /// now, placed as the owner's exit under `id`, its latch left for the
+    /// caller to clear. Sized at the trip as [`Self::room`] sizes each leg:
+    /// `qty` where every leg holds it, the combos every leg holds where they
+    /// hold equally, else nothing sent (`Refused`, naming the legs short of
+    /// it).
+    async fn close_spread(
+        &self,
+        (spread, w): (Uuid, &Spread),
+        id: Uuid,
+        tranche: usize,
+        qty: Decimal,
+        (quote, arrived): (&NetQuote, std::time::Instant),
+    ) -> Result<Placed, TradingError> {
+        let root = self
+            .root
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| TradingError::Config("the root is gone".into()))?;
+        let legs: Vec<intent::Leg> = w
+            .legs
+            .iter()
+            .map(|leg| intent::Leg {
+                side: match leg.side {
+                    Side::Buy => Side::Sell,
+                    Side::Sell => Side::Buy,
+                },
+                effect: Some(PositionIntentEffect::Close),
+                ..leg.clone()
+            })
+            .collect();
+        let qty = {
+            let _one = self.sizing.lock().await;
+            let view = (self.read_model.refolded(&w.account).await)
+                .ok_or_else(|| TradingError::Config(format!("{} has no book", w.account)))?;
+            let rooms: Vec<(String, Room)> = legs
+                .iter()
+                .map(|leg| {
+                    let symbol = leg.instrument.id();
+                    let room = self.room(&w.account, &view, id, &symbol, leg.side);
+                    (symbol, room)
+                })
+                .collect();
+            let combos: Vec<Decimal> = (rooms.iter().zip(&legs))
+                .map(|((_, room), leg)| (room.free() / Decimal::from(leg.ratio)).floor())
+                .collect();
+            let even = combos.windows(2).all(|pair| pair[0] == pair[1]);
+            let sized = if combos.iter().all(|c| *c >= qty) {
+                qty
+            } else if even && !combos[0].is_zero() {
+                combos[0]
+            } else {
+                let short: Vec<String> = (rooms.iter().zip(&combos))
+                    .filter(|(_, c)| **c < qty)
+                    .map(|((symbol, room), _)| format!("{symbol}: {room}"))
+                    .collect();
+                let why = if even {
+                    "nothing sent"
+                } else {
+                    "legs no longer form the combo"
+                };
+                return Err(TradingError::Refused(format!(
+                    "{why}: {}",
+                    short.join("; ")
+                )));
+            };
+            self.latch(
+                id,
+                Latch {
+                    account: w.account.to_string(),
+                    what: format!("spread {spread} tranche {tranche} on {}", w.account),
+                    legs: (legs.iter())
+                        .map(|leg| {
+                            (
+                                leg.instrument.id(),
+                                leg.side,
+                                sized * Decimal::from(leg.ratio),
+                            )
+                        })
+                        .collect(),
+                    spread: Some((spread, tranche)),
+                    tranche: None,
+                },
+            );
+            sized
+        };
+        // The reversed legs' ask is the entry legs' bid, negated.
+        let natural = -quote.bid;
+        let kind = OrderKind::Spread {
+            legs,
+            qty,
+            net: if natural > Decimal::ZERO {
+                NetPrice::Debit(natural)
+            } else if natural < Decimal::ZERO {
+                NetPrice::Credit(-natural)
+            } else {
+                NetPrice::Even
+            },
+            tif: Tif::Day,
+            session: EquitySession::Regular,
+            constraints: None,
+            chase: None,
+            exits: Vec::new(),
+        };
+        // A close's ref_price is its own net per share.
+        let order = HumanOrder {
+            hedge_ref: None,
+            account: w.account.to_string(),
+            ref_price: natural.abs(),
+            ref_price_asof: quote.ts,
+            kind,
+        };
+        let source = OrderSource::Exit(Box::new(w.owner.clone()));
+        log::info!(
+            "exits: spread {spread} tranche {tranche} on {} tripped on its net mid {} at {}; submitted {} ms after the update arrived",
+            w.account,
+            quote.mid,
+            quote.ts,
+            arrived.elapsed().as_millis()
+        );
+        root.place_as(source, id, order, Track::Ack).await
+    }
+
+    /// `legs`' net off their `spread:` stream, the one a spread's tranches
+    /// are judged on, held for chase `id` until [`Self::uncross`]; the first
+    /// call opens it, so answers why there is no net yet.
+    pub(crate) fn net_now(&self, id: Uuid, legs: &[intent::Leg]) -> Result<NetQuote, String> {
+        self.crossing().insert(id, legs.to_vec());
+        self.stream_on(&spread_key(legs), false)
+            .map_err(|e| e.to_string())?;
+        self.spread_net(legs)
+    }
+
+    /// Chase `id` crosses no more: its spread's stream is dropped unless
+    /// something else reads it.
+    pub(crate) fn uncross(&self, id: Uuid) {
+        if self.crossing().remove(&id).is_some() {
+            let held = self.lock();
+            self.prune_streams(&held, &self.spreads());
+        }
+    }
+
+    fn crossing(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Vec<intent::Leg>>> {
+        self.crossing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `edit` on each of `id`'s tranches still supervised.
+    fn edit_spread(&self, id: Uuid, mut edit: impl FnMut(&mut SpreadTranche)) {
+        if let Some(spread) = self.spreads().get_mut(&id) {
+            spread
+                .rows
+                .iter_mut()
+                .filter(|r| r.state == TrancheState::Supervised)
+                .for_each(&mut edit);
+        }
+    }
+
+    fn spreads(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Spread>> {
+        self.spreads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Held>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Drop for Exits {
+    fn drop(&mut self) {
+        self.wake.notify_one();
+        for stream in self.streams().values() {
+            stream.task.abort();
+        }
+    }
+}
+
+/// A spread's exit tranches as a kernel that is not supervising them shows
+/// them: `ended`, a relaunch's note; `None` for a kind without them.
+#[must_use]
+pub fn unsupervised(kind: &OrderKind) -> Option<Vec<SpreadTranche>> {
+    let OrderKind::Spread { exits, .. } = kind else {
+        return None;
+    };
+    if exits.is_empty() {
+        return None;
+    }
+    Some(
+        exits
+            .iter()
+            .enumerate()
+            .map(|(tranche, t): (usize, &Tranche)| SpreadTranche {
+                tranche,
+                qty: t.qty,
+                take: t.take,
+                stop: t.stop.price,
+                state: TrancheState::Ended,
+                net: None,
+                sent: None,
+                note: Some("not supervised: relaunch".into()),
+            })
+            .collect(),
+    )
+}
+
+/// `rows` with each tranche's saved `state`, `sent` and `note`; `None` when
+/// the saved tranches are not `rows`' own.
+fn restored(rows: Vec<SpreadTranche>, saved: &Value) -> Option<Vec<SpreadTranche>> {
+    let saved = saved.as_array().filter(|saved| saved.len() == rows.len())?;
+    rows.into_iter()
+        .zip(saved)
+        .map(|(row, s)| {
+            Some(SpreadTranche {
+                state: serde_json::from_value(s["state"].clone()).ok()?,
+                sent: serde_json::from_value(s["sent"].clone()).ok()?,
+                note: serde_json::from_value(s["note"].clone()).ok()?,
+                ..row
+            })
+        })
+        .collect()
+}
+
+/// Where an order sent to close a position stands in the fold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Closing {
+    /// The fold holds no order of it: nothing reached the venue.
+    Unsent,
+    /// The venue may still fill it.
+    Out,
+    Filled,
+    /// Done unfilled, partly or wholly: the word for it.
+    Ended(&'static str),
+    /// Reconcile's word for one the venue never listed, so it may have
+    /// rested and filled where the venue echoes no ref.
+    Lost,
+}
+
+impl Closing {
+    pub(crate) fn of(order: Option<&OrderView>) -> Self {
+        let Some(order) = order else {
+            return Self::Unsent;
+        };
+        match order.lifecycle.state {
+            OrderState::PendingIntent | OrderState::Acked | OrderState::PartiallyFilled => {
+                Self::Out
+            }
+            OrderState::Filled => Self::Filled,
+            OrderState::Rejected
+                if matches!(
+                    order.terminal,
+                    Some((_, stadium::event::TerminalSource::ReconcilerLostIntent))
+                ) =>
+            {
+                Self::Ended("not placed")
+            }
+            OrderState::Rejected => Self::Ended("rejected"),
+            OrderState::Canceled => Self::Ended("canceled"),
+            OrderState::Expired => Self::Ended("expired"),
+            OrderState::TerminalPartial => Self::Ended("partly filled"),
+            OrderState::Unknown => Self::Lost,
+        }
+    }
+}
+
+/// `account`'s order `id` as [`Closing::of`] says once it is not `Out`, the
+/// fold read again on each append; `Out` if the journal closes first.
+pub(crate) async fn settled(root: &TradingRoot, account: &str, id: Uuid) -> Closing {
+    let mut appends = root.subscribe();
+    loop {
+        let view = root.read_model().refolded(account).await;
+        let now = Closing::of(view.as_ref().and_then(|v| v.orders.get(&id)));
+        if now != Closing::Out {
+            return now;
+        }
+        if let Err(broadcast::error::RecvError::Closed) = appends.recv().await {
+            return Closing::Out;
+        }
+    }
+}
+
+/// `again` held once more among `owners` for `owner` on `account`, each
+/// level not held there already, where `owner` holds there under `bound`, or
+/// holds nothing there and `ours`, its binding still `bound`: whether it was.
+fn held_again(
+    owners: &mut BTreeMap<Key, (OrderSource, Vec<HeldLevel>, Bound)>,
+    account: &str,
+    owner: &OrderSource,
+    bound: Bound,
+    ours: bool,
+    again: Vec<HeldLevel>,
+) -> bool {
+    let levels = match owners.entry((account.to_string(), source_key(owner))) {
+        Entry::Occupied(theirs) if theirs.get().2 == bound => &mut theirs.into_mut().1,
+        Entry::Vacant(none) if ours => &mut none.insert((owner.clone(), Vec::new(), bound)).1,
+        _ => return false,
+    };
+    for h in again {
+        let there = |l: &HeldLevel| {
+            (&l.level.tranche_id, l.level.leg) == (&h.level.tranche_id, h.level.leg)
+        };
+        if !levels.iter().any(there) {
+            levels.push(h);
+        }
+    }
+    true
+}
+
+/// `levels` with `level`'s leg suspended for `reason`.
+fn suspended_at(
+    mut levels: Vec<HeldLevel>,
+    level: &SupervisedLevel,
+    reason: &str,
+) -> Vec<HeldLevel> {
+    for h in &mut levels {
+        if (&h.level.tranche_id, h.level.leg) == (&level.tranche_id, level.leg) {
+            h.suspended = Some(reason.to_string());
+        }
+    }
+    levels
+}
+
+/// Drop `symbol`'s entry when nothing is held there.
+fn end_if_empty(held: &mut BTreeMap<String, Held>, symbol: &str) {
+    if held.get(symbol).is_some_and(Held::is_empty) {
+        held.remove(symbol);
+    }
+}
+
+impl Held {
+    fn is_empty(&self) -> bool {
+        self.owners.is_empty() && self.activations.is_empty() && self.out.is_empty()
+    }
+
+    /// Whether a close of `account`'s here is out: a position's
+    /// ([`Exits::park`]) or an exit's whose outcome is unknown.
+    fn closing(&self, account: &str) -> bool {
+        self.parked.contains(account) || self.out.values().any(|o| o.account == account)
+    }
+
+    /// Watching `account`'s levels here restarts at `now`.
+    fn restart(&mut self, account: &str, now: i64) {
+        for ((by, _), (_, levels, _)) in &mut self.owners {
+            if account == by {
+                for held in levels {
+                    (held.from, held.first) = (now, true);
+                }
+            }
+        }
+    }
+}
+
+/// [`seen`] for a level at `price`.
+fn seen_print(held: &mut HeldLevel, price: Decimal, at: i64, watching: bool) -> Seen {
+    let reached = reached(held.level.level, held.level.direction, price);
+    if reached
+        && held
+            .unsent
+            .as_ref()
+            .is_some_and(|(_, second)| at <= *second)
+    {
+        return Seen::Skip;
+    }
+    let suspended = held.suspended.is_some();
+    seen(
+        reached,
+        held.at,
+        held.from,
+        &mut held.first,
+        suspended,
+        at,
+        watching,
+    )
+}
+
+/// What one update stamped `at`, `reached` or not, is to a level or an
+/// activation held at `held_at` and watched from `from`, in order: nothing
+/// while suspended or stamped before it was held; while its account's read
+/// back is out (`!watching`) a reach suspends it; a reach stamped before
+/// watching restarted suspends it, as does the first one after a restart
+/// (`first`: crossed while Taji was closed); then a reach fires. A lapse while
+/// Taji runs restarts nothing: the first live update through fires.
+fn seen(
+    reached: bool,
+    held_at: i64,
+    from: i64,
+    first: &mut bool,
+    suspended: bool,
+    at: i64,
+    watching: bool,
+) -> Seen {
+    if suspended || at < held_at {
+        return Seen::Skip;
+    }
+    if !watching || at < from {
+        return if reached { Seen::Suspend } else { Seen::Skip };
+    }
+    if std::mem::take(first) && reached {
+        return Seen::Suspend;
+    }
+    if reached { Seen::Fire } else { Seen::Skip }
+}
+
+/// Every step of the book that ended a position in `symbol`, flat or
+/// reversed: ours and the venue's fills, and the venue's midnight seed.
+fn ends<'a>(steps: &'a [Step], symbol: &'a str) -> impl Iterator<Item = &'a Step> {
+    steps
+        .iter()
+        .filter(move |s| s.instrument.id() == symbol && !s.before.is_zero())
+        .filter(|s| s.after.is_zero() || s.after.is_sign_negative() != s.before.is_sign_negative())
+}
+
+/// The step that ended `symbol`'s position held at `bound`: the first of
+/// [`ends`] past it ([`Bound`]).
+fn ended_by<'a>(steps: &'a [Step], symbol: &'a str, bound: Bound) -> Option<&'a Step> {
+    let mut in_second = 0;
+    ends(steps, symbol).find(|s| {
+        in_second += usize::from(s.at == bound.since);
+        s.at > bound.since || (s.at == bound.since && in_second > bound.seen)
+    })
+}
+
+/// What an order placed outside Taji still trades on `side` of `symbol`, as
+/// the venue lists it: its quantity where it trades that side or a take or
+/// stop of its group does, less what its legs executed on that side.
+fn outside_working(order: &taji_brokerage::OrderSnapshot, symbol: &str, side: Side) -> Decimal {
+    let Some(asked) = order
+        .asked
+        .as_ref()
+        .filter(|a| listed_id(&a.symbol) == symbol)
+    else {
+        return Decimal::ZERO;
+    };
+    let on_side = |leg: &&taji_brokerage::LegState| {
+        leg.side == side && listed_id(&leg.instrument_id) == symbol
+    };
+    let exits = order.legs.iter().filter(on_side).any(|leg| {
+        matches!(
+            leg.role,
+            Some(taji_brokerage::LegRole::Take | taji_brokerage::LegRole::Stop)
+        )
+    });
+    if asked.side != side && !exits {
+        return Decimal::ZERO;
+    }
+    let done: Decimal = (order.legs.iter().filter(on_side))
+        .flat_map(|leg| &leg.executions)
+        .map(|e| e.quantity.abs())
+        .sum();
+    (asked.qty - done).max(Decimal::ZERO)
+}
+
+/// What `order`, still working, has left to trade on `side` of `symbol`: its
+/// own quantity on that side, a bracket's exits over what its entry filled,
+/// a spread's legs on it; less what it already filled there.
+pub(crate) fn working(order: &OrderView, view: &AccountView, symbol: &str, side: Side) -> Decimal {
+    let id = order.intent.intent_id;
+    let filled = |on: Side| -> Decimal {
+        (view.fills.iter())
+            .filter(|f| f.id == id && f.side == on && f.instrument.id() == symbol)
+            .map(|f| f.qty.abs())
+            .sum()
+    };
+    let asked = match &order.intent.kind {
+        OrderKind::Order { instrument, .. } if instrument.id() != symbol => return Decimal::ZERO,
+        OrderKind::Order { side: s, qty, .. } if *s == side => *qty,
+        OrderKind::Order {
+            side: s,
+            entry: Some(_),
+            exits,
+            ..
+        } => exits.iter().map(|t| t.qty).sum::<Decimal>().min(filled(*s)),
+        OrderKind::Order { .. } => Decimal::ZERO,
+        OrderKind::Spread { legs, qty, .. } => (legs.iter())
+            .filter(|leg| leg.instrument.id() == symbol && leg.side == side)
+            .map(|leg| qty * Decimal::from(leg.ratio))
+            .sum(),
+    };
+    (asked - filled(side)).max(Decimal::ZERO)
+}
+
+/// A tripped level's latch at its quantity, `held`, the tranche it closes,
+/// kept beside it for `exits.json` to hold suspended until the answer.
+fn trip_latch(
+    id: Uuid,
+    account: &str,
+    owner: &OrderSource,
+    symbol: &str,
+    level: &SupervisedLevel,
+    bound: Bound,
+    held: Vec<HeldLevel>,
+) -> Latch {
+    Latch {
+        tranche: Some(Unconfirmed::of(id, account, owner, bound, held, level)),
+        ..level_latch(account, owner, symbol, level)
+    }
+}
+
+/// A tripped level's latch at its quantity.
+fn level_latch(account: &str, owner: &OrderSource, symbol: &str, level: &SupervisedLevel) -> Latch {
+    Latch {
+        account: account.to_string(),
+        what: format!(
+            "held {} {} {symbol} on {account} for {}",
+            level.tranche_id,
+            leg_word(level.leg),
+            source_key(owner)
+        ),
+        legs: vec![(symbol.to_string(), level.side, level.qty)],
+        spread: None,
+        tranche: None,
+    }
+}
+
+/// Why a level a print at `time` reached is suspended: `why` Taji did not watch it.
+fn crossed(level: &SupervisedLevel, time: i64, why: &str) -> String {
+    let crossed = format!("crossed {} at {} while {why}", level.level, utc(time));
+    match &level.on {
+        Some(on) => format!("{} {crossed}", on.symbol),
+        None => crossed,
+    }
+}
+
+/// `time` as the frames say an instant.
+fn utc(time: i64) -> String {
+    jiff::Timestamp::from_second(time).map_or(time.to_string(), |at| at.to_string())
+}
+
+/// A level suspended for `reason` ([`crossed`]): never sent, until the user
+/// closes the position or moves the level.
+fn flagged_frame(
+    account: &str,
+    owner: &OrderSource,
+    symbol: &str,
+    level: &SupervisedLevel,
+    reason: &str,
+) -> String {
+    let what = level_latch(account, owner, symbol, level).what;
+    // An `on` level's move past the market is refused, never sent.
+    let past = if level.on.is_some() {
+        ""
+    } else {
+        "; a move to a price the market is already past sends at market on the next print"
+    };
+    format!(
+        "flagged: {what} {reason}; not sent: close it, or move the level to watch it again{past}"
+    )
+}
+
+/// The levels `owner` held on `symbol` released, its position ended as `why` says.
+fn released_frame(
+    account: &str,
+    owner: &OrderSource,
+    symbol: &str,
+    levels: &[SupervisedLevel],
+    why: &str,
+) -> String {
+    let tranches: BTreeSet<&str> = levels.iter().map(|l| l.tranche_id.as_str()).collect();
+    format!(
+        "{RELEASED}: {symbol} on {account} {why}; held {} for {} released",
+        tranches.into_iter().collect::<Vec<_>>().join(", "),
+        source_key(owner)
+    )
+}
+
+/// An activation suspended for `why`: never sent, until a cancel ends it.
+fn activation_flag(id: Uuid, account: &str, why: &str) -> String {
+    format!(
+        "flagged: held activation {id} on {account}: {why}; not sent: cancel it, or cancel and place it again to watch"
+    )
+}
+
+/// `update`'s UTC second, delayed or not.
+fn stamp(update: &Update) -> Option<i64> {
+    let (event, init) = match update {
+        Update::Trade(t) => (t.ts_event, t.ts_init),
+        Update::Quote(q) => (q.ts_event, q.ts_init),
+        _ => return None,
+    };
+    Some(event.unwrap_or(init).div_euclid(1_000_000_000))
+}
+
+/// The equity whose corporate actions move `item`: itself, or an option's
+/// underlying equity.
+fn equity_of(item: &Subject) -> Option<Subject> {
+    let equity = |s: &Subject| s.class() == Some(taji_brokerage::InstrumentClass::Equity);
+    match item.class()? {
+        taji_brokerage::InstrumentClass::Equity => Some(item.clone()),
+        taji_brokerage::InstrumentClass::Option => item.underlying().filter(equity),
+        _ => None,
+    }
+}
+
+/// What `entry` on `symbol` is held on: the position's own item, its
+/// levels' `on` symbols and its activations' rule symbols.
+fn held_items<'a>(symbol: &str, entry: &'a Held) -> impl Iterator<Item = Subject> + 'a {
+    let levels = (entry.owners.values())
+        .flat_map(|(_, levels, _)| levels)
+        .filter_map(|h| Some(h.level.on.as_ref()?.symbol.clone()));
+    let rules = (entry.activations.values())
+        .filter_map(|a| Some(held_on(held_rule(&a.intent.kind)?)?.symbol));
+    crate::hub::untyped_item(symbol)
+        .into_iter()
+        .chain(levels)
+        .chain(rules)
+}
+
+/// The words of an action that moves a held price or size: a split, a
+/// reverse split, a symbol change.
+fn moves_levels(caev: Option<Caev>) -> Option<&'static str> {
+    match caev? {
+        Caev::Splf => Some("split"),
+        Caev::Splr => Some("reverse split"),
+        Caev::Chan => Some("symbol change"),
+        _ => None,
+    }
+}
+
+fn unresolved_frame(id: Uuid, latch: &Latch) -> String {
+    format!(
+        "unresolved: {} was decided as {id} and its submit never answered; not sent again, check the venue",
+        latch.what
+    )
+}
+
+/// Whether `price`, as `rule`'s judge reads it, passes `rule`.
+fn passes(rule: &PriceRule, price: Decimal) -> bool {
+    match rule.predicate {
+        Predicate::Lt => price < rule.price,
+        Predicate::Lte => price <= rule.price,
+        Predicate::Gt => price > rule.price,
+        Predicate::Gte => price >= rule.price,
+    }
+}
+
+fn op_word(predicate: Predicate) -> &'static str {
+    match predicate {
+        Predicate::Lt => "<",
+        Predicate::Lte => "<=",
+        Predicate::Gt => ">",
+        Predicate::Gte => ">=",
+    }
+}
+
+/// The stream `rule` is judged on, as an `on` stop's: its symbol and judge,
+/// [`own_judge`]'s when it names none. The predicate only names the stream
+/// for [`Exits::current`]; passing is always [`passes`].
+fn held_on(rule: &PriceRule) -> Option<On> {
+    let symbol = crate::hub::untyped_item(&rule.symbol)?;
+    let below = matches!(rule.predicate, Predicate::Lt | Predicate::Lte);
+    Some(On {
+        judge: rule.judge.unwrap_or_else(|| own_judge(&symbol, below)),
+        symbol,
+        predicate: if below {
+            supervisor::Predicate::Le
+        } else {
+            supervisor::Predicate::Ge
+        },
+    })
+}
+
+/// The registry stream `a` is judged on.
+fn activation_key(a: &Activation) -> Option<StreamKey> {
+    held_on(held_rule(&a.intent.kind)?).map(|on| stream_key(&on.symbol, on.judge))
+}
+
+/// `kind` with its `activate` rules cleared, what the venue is sent.
+fn unconditioned(mut kind: OrderKind) -> OrderKind {
+    let (OrderKind::Order { constraints, .. } | OrderKind::Spread { constraints, .. }) = &mut kind;
+    if let Some(c) = constraints {
+        c.activate.clear();
+        if !c.is_set() {
+            *constraints = None;
+        }
+    }
+    kind
+}
+
+/// One line per thing Taji watches itself, `alias` naming its account: each
+/// level not suspended, `<symbol> <leg> [<on> ]<level> on <account>`; each
+/// activation not suspended, `<symbol> held order on <account>`; each spread
+/// tranche supervised, `<root> stop <stop> on <account>`.
+fn holding(
+    held: &BTreeMap<String, Held>,
+    spreads: &HashMap<Uuid, Spread>,
+    alias: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (symbol, entry) in held {
+        for ((account, _), (_, levels, _)) in &entry.owners {
+            for h in levels.iter().filter(|h| h.suspended.is_none()) {
+                let on =
+                    (h.level.on.as_ref()).map_or(String::new(), |on| format!("{} ", on.symbol));
+                let leg = ExitLevel::from(&h.level).leg.word();
+                let level = h.level.level;
+                lines.push(format!("{symbol} {leg} {on}{level} on {}", alias(account)));
+            }
+        }
+        for a in entry.activations.values().filter(|a| a.suspended.is_none()) {
+            lines.push(format!(
+                "{symbol} held order on {}",
+                alias(&a.intent.account)
+            ));
+        }
+    }
+    for spread in spreads.values() {
+        let root = match spread.legs.first().map(|leg| &leg.instrument) {
+            Some(intent::Instrument::Option { root, .. }) => root.clone(),
+            Some(other) => other.id(),
+            None => "spread".into(),
+        };
+        for row in (spread.rows.iter()).filter(|row| row.state == TrancheState::Supervised) {
+            lines.push(format!(
+                "{root} stop {} on {}",
+                row.stop,
+                alias(&spread.account)
+            ));
+        }
+    }
+    lines
+}
+
+/// Where an order Taji holds for a price rule stands.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationState {
+    /// Held until its rule passes.
+    Held,
+    /// Its rule passed; the venue has not answered the place.
+    Sending,
+    /// Released before it fired.
+    Cancelled,
+    /// Its time in force ended while held.
+    Expired,
+    /// The place was refused.
+    Rejected,
+}
+
+/// An order Taji holds for a price rule, as the `orders` read and `trading/exits` show it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct HeldOrder {
+    /// The id the intent was journaled under.
+    pub intent_id: Uuid,
+    /// The handle of the row it will be placed on.
+    pub account: String,
+    /// The instrument's id.
+    pub symbol: String,
+    pub kind: OrderKind,
+    pub state: ActivationState,
+    pub held_by: HeldBy,
+    /// The rule it waits on, in words.
+    pub note: Option<String>,
+    /// How an ended one ended; `null` while held or sending.
+    pub why: Option<String>,
+    /// Why a held one is not judged.
+    pub suspended: Option<String>,
+}
+
+/// Who holds an order that waits on its rule: Taji, never a venue.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum HeldBy {
+    Taji,
+}
+
+/// An activation as the `orders` read and `trading/exits` show it.
+fn held_order(
+    intent: &OrderIntent,
+    state: ActivationState,
+    why: Option<&String>,
+    suspended: Option<&String>,
+) -> HeldOrder {
+    let symbol = intent.kind.instrument().id();
+    let note = held_rule(&intent.kind).map(|rule| {
+        let judge = match held_on(rule).map_or(Judge::Tick, |on| on.judge) {
+            Judge::Tick => "print",
+            judge => judge_word(judge),
+        };
+        format!(
+            "sent when {} {} {} on each live {judge}; judged in {symbol}'s session, only while Taji runs",
+            rule.symbol,
+            op_word(rule.predicate),
+            rule.price
+        )
+    });
+    HeldOrder {
+        intent_id: intent.intent_id,
+        account: intent.account.clone(),
+        symbol,
+        kind: intent.kind.clone(),
+        state,
+        held_by: HeldBy::Taji,
+        note,
+        why: why.cloned(),
+        suspended: suspended.cloned(),
+    }
+}
+
+/// What `GET /read/trading/exits` answers.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct HeldExits {
+    /// One row per symbol Taji holds levels or orders over, `[]` with none.
+    pub rows: Vec<ExitRow>,
+    /// What boot found in `exits.json` and could not resume, one line each,
+    /// kept for the run: nothing this run does resumes what one names.
+    /// `[]` with none.
+    pub notices: Vec<String>,
+}
+
+/// One symbol's row on `trading/exits`: what Taji holds over it, every account in it.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ExitRow {
+    /// The instrument's id.
+    pub symbol: String,
+    /// Why the day's corporate-actions check of an equity this row's exits
+    /// are held on (its own, an option's underlying, a level's `on` or a
+    /// rule's symbol) did not run, in its `failed` notice's words: what is
+    /// held stays live, unscreened. `null` once a check answers, or with no
+    /// equity.
+    pub actions_unchecked: Option<String>,
+    pub owners: Vec<ExitOwner>,
+    /// The orders in this symbol held until their rule passes.
+    pub activations: Vec<ExitActivation>,
+}
+
+/// The levels one owner holds over one account's position.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ExitOwner {
+    /// The handle of the account whose position the levels cover.
+    pub account: String,
+    /// `human`, `agent:<id>` or `seat:<desk>/<name>`.
+    pub owner: String,
+    pub legs: Vec<ExitLeg>,
+}
+
+/// A price level Taji watches and the order it sends when reached.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ExitLevel {
+    /// The id of the exit pair the level belongs to.
+    pub tranche: String,
+    pub leg: ExitKind,
+    /// The side of the order to send, never the position's: a long's exits sell.
+    pub side: Side,
+    /// The quantity the order sends.
+    pub qty: Decimal,
+    /// The price that trips it.
+    pub level: Decimal,
+    pub direction: ExitDirection,
+    /// The other symbol's stream it is judged on (a plan's stop on another symbol); `null` for its own.
+    pub on: Option<On>,
+}
+
+impl From<&SupervisedLevel> for ExitLevel {
+    fn from(level: &SupervisedLevel) -> Self {
+        Self {
+            tranche: level.tranche_id.clone(),
+            leg: match level.leg {
+                Leg::Take => ExitKind::Take,
+                Leg::Stop => ExitKind::Stop,
+            },
+            side: level.side,
+            qty: level.qty,
+            level: level.level,
+            direction: match level.direction {
+                TriggerDirection::AtOrBelow => ExitDirection::AtOrBelow,
+                TriggerDirection::AtOrAbove => ExitDirection::AtOrAbove,
+            },
+            on: level.on.clone(),
+        }
+    }
+}
+
+/// Which exit of a pair.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitKind {
+    Take,
+    Stop,
+}
+
+impl ExitKind {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Take => "take",
+            Self::Stop => "stop",
+        }
+    }
+}
+
+/// Which way price moves to reach a level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitDirection {
+    AtOrBelow,
+    AtOrAbove,
+}
+
+/// A level Taji holds and the stream it is judged on.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ExitLeg {
+    #[serde(flatten)]
+    pub level: ExitLevel,
+    /// Why Taji will not send this leg; `null` while it is judged.
+    pub suspended: Option<String>,
+    /// `null` where no stream is open for it.
+    pub feed: Option<ExitFeed>,
+}
+
+/// A held order and the stream its rule is judged on.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ExitActivation {
+    #[serde(flatten)]
+    pub order: HeldOrder,
+    /// `null` where the rule names no stream.
+    pub feed: Option<ExitFeed>,
+}
+
+/// The one hub stream per (symbol, product) a level or rule is judged on.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ExitFeed {
+    /// The data product's wire word, `trades` or `quotes`.
+    pub product: &'static str,
+    /// The provider's wire word, `null` before one is chosen.
+    pub provider: Option<&'static str>,
+    pub state: ExitFeedState,
+    /// Why a lapsed stream lapsed.
+    pub reason: Option<String>,
+    /// The newest judged print's UTC second.
+    pub last_utc: Option<i64>,
+}
+
+/// Whether a level's or rule's stream is delivering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitFeedState {
+    Opening,
+    Live,
+    Lapsed,
+}
+
+/// Whether `activation`'s time in force ended by `utc`.
+fn expired(activation: &Activation, utc: i64) -> bool {
+    expires_utc(&activation.intent.kind, activation.held_utc).is_some_and(|end| utc >= end)
+}
+
+/// When an order held at `held` stops being good: a `Gtd`'s instant or its
+/// date's close; a `Gtc` and a venue's week and month durations never here;
+/// any other the first US equities regular close after it was held.
+fn expires_utc(kind: &OrderKind, held: i64) -> Option<i64> {
+    let cal = taji_brokerage::calendar::SessionCalendar::UsEquities;
+    let ny = jiff::tz::TimeZone::get("America/New_York").ok()?;
+    let close_after = |from: jiff::civil::Date, after: i64| {
+        from.series(jiff::ToSpan::day(1))
+            .take(14)
+            .filter_map(|date| cal.session(date))
+            .map(|session| session.close.as_second())
+            .find(|close| *close > after)
+    };
+    match kind.tif() {
+        Tif::Gtc | Tif::EndOfWeek | Tif::EndOfMonth | Tif::NextEndOfMonth => None,
+        Tif::Gtd(intent::GoodTill::At(at)) => Some(at.as_second()),
+        Tif::Gtd(intent::GoodTill::Date(date)) => close_after(date, i64::MIN),
+        _ => close_after(
+            jiff::Timestamp::from_second(held)
+                .ok()?
+                .to_zoned_datetime(ny)
+                .date(),
+            held,
+        ),
+    }
+}
+
+fn expiry(intent: &OrderIntent) -> String {
+    format!("its {:?} time in force ended unsent", intent.kind.tif())
+}
+
+fn expired_frame(intent: &OrderIntent) -> String {
+    format!(
+        "held activation {} on {} expired: {}",
+        intent.intent_id,
+        intent.account,
+        expiry(intent)
+    )
+}
+
+/// The level is reached; the point is to be out, so the exit is the held
+/// class's plain market order.
+fn exit_order(
+    account: &str,
+    symbol: &str,
+    level: &SupervisedLevel,
+    close: Decimal,
+    asof: jiff::Timestamp,
+) -> Result<HumanOrder, taji_brokerage::intent::Unsupported> {
+    Ok(HumanOrder {
+        hedge_ref: None,
+        account: account.to_string(),
+        ref_price: close,
+        ref_price_asof: asof,
+        kind: OrderKind::closing(
+            symbol,
+            level.side,
+            level.qty,
+            intent::Exec::Market,
+            Tif::Day,
+        )?,
+    })
+}
+
+fn stream_key(symbol: &Subject, judge: Judge) -> StreamKey {
+    (symbol.clone(), supervisor::product(symbol, judge))
+}
+
+/// The symbol and judge `level`, held over `symbol`'s position, is judged on:
+/// its `on`'s, else the position's own prints, but where those ride its
+/// quotes (an option's) the side that crosses the level last, so the whole
+/// quote is through it: an option's prints are sparse and some quote streams
+/// pair none, and IBKR's and Robinhood's option stops trigger so.
+fn feed_of(symbol: &str, level: &SupervisedLevel) -> Option<(Subject, Judge)> {
+    if let Some(on) = &level.on {
+        return Some((on.symbol.clone(), on.judge));
+    }
+    let item = crate::hub::untyped_item(symbol)?;
+    let judge = own_judge(&item, level.direction == TriggerDirection::AtOrBelow);
+    Some((item, judge))
+}
+
+/// The judge a level or rule on `item` naming none reads: its prints, but
+/// an option's or future option's quotes, the side that crosses it last
+/// (`below` on the ask, above on the bid). An index's quotes carry its last
+/// and no sides, so it reads prints.
+fn own_judge(item: &Subject, below: bool) -> Judge {
+    match item.class() {
+        Some(
+            taji_brokerage::InstrumentClass::Option | taji_brokerage::InstrumentClass::FutureOption,
+        ) if below => Judge::Quote(QuoteSide::Ask),
+        Some(
+            taji_brokerage::InstrumentClass::Option | taji_brokerage::InstrumentClass::FutureOption,
+        ) => Judge::Quote(QuoteSide::Bid),
+        _ => Judge::Tick,
+    }
+}
+
+/// The `spread:` quotes stream a spread on `legs` reads, whatever each leg
+/// opens or closes.
+pub(crate) fn spread_key(legs: &[intent::Leg]) -> StreamKey {
+    let legs = (legs.iter())
+        .map(|leg| intent::Leg {
+            effect: None,
+            ..leg.clone()
+        })
+        .collect();
+    (Subject::Spread(legs), DataProduct::Quotes)
+}
+
+fn key_of(symbol: &str, level: &SupervisedLevel) -> Option<StreamKey> {
+    feed_of(symbol, level).map(|(item, judge)| stream_key(&item, judge))
+}
+
+/// The distinct streams `levels` held over `symbol` read.
+fn keys_of(symbol: &str, levels: &[SupervisedLevel]) -> Result<BTreeSet<StreamKey>, TradingError> {
+    levels
+        .iter()
+        .map(|level| key_of(symbol, level).ok_or_else(|| not_a_symbol(symbol)))
+        .collect()
+}
+
+fn not_a_symbol(symbol: &str) -> TradingError {
+    TradingError::NoSource(format!("{symbol} is not a symbol"))
+}
+
+/// A tick read off `symbol`'s quotes from `provider`, which carry no print.
+fn unpriced_words(symbol: &Subject, provider: Option<ProviderId>) -> String {
+    format!(
+        "{symbol}: {}'s quotes carry no last price; its tick levels are not judged: judge them on quote bid, ask or mid",
+        provider.map_or("its provider", ProviderId::wire)
+    )
+}
+
+/// A judge as the frames say it: `tick`, `quote bid`.
+pub(crate) fn judge_word(judge: Judge) -> &'static str {
+    match judge {
+        Judge::Tick => "tick",
+        Judge::Quote(QuoteSide::Bid) => "quote bid",
+        Judge::Quote(QuoteSide::Ask) => "quote ask",
+        Judge::Quote(QuoteSide::Mid) => "quote mid",
+    }
+}
+
+impl Stream {
+    /// `judge`'s price off the last update it reads, its instant, and when
+    /// that update arrived.
+    fn priced(&self, judge: Judge) -> Option<(Decimal, i64, i64)> {
+        self.last.iter().find_map(|(update, arrived)| {
+            supervisor::price_of(judge, update).map(|(price, at)| (price, at, *arrived))
+        })
+    }
+
+    /// A leg's `feed`, `product` this stream's, as `judge` reads it.
+    fn feed(&self, judge: Judge, product: DataProduct) -> ExitFeed {
+        let (state, reason) = match &self.state {
+            StreamState::Opening => (ExitFeedState::Opening, None),
+            StreamState::Live => (ExitFeedState::Live, None),
+            StreamState::Lapsed(why) => (ExitFeedState::Lapsed, Some(why.clone())),
+        };
+        ExitFeed {
+            product: product.wire(),
+            provider: self.provider.map(ProviderId::wire),
+            state,
+            reason,
+            last_utc: self.priced(judge).map(|(_, at, _)| at),
+        }
+    }
+}
+
+fn leg_word(leg: Leg) -> &'static str {
+    match leg {
+        Leg::Take => "take",
+        Leg::Stop => "stop",
+    }
+}
+
+/// `held` as `exits.json` keeps it: its node, when it was first held, and
+/// why it is suspended, if it is.
+fn saved_level(held: &HeldLevel) -> Value {
+    let mut row = json!(ExitLevel::from(&held.level));
+    row["held_utc"] = held.at.into();
+    if let Some(why) = &held.suspended {
+        row["suspended"] = why.as_str().into();
+    }
+    row
+}
+
+/// The levels `exits.json` keeps, watched from `now`.
+fn levels_of(rows: &Value, now: i64) -> Option<Vec<HeldLevel>> {
+    rows.as_array()?
+        .iter()
+        .map(|row| {
+            let level = SupervisedLevel {
+                tranche_id: row["tranche"].as_str()?.to_string(),
+                leg: match row["leg"].as_str()? {
+                    "take" => Leg::Take,
+                    "stop" => Leg::Stop,
+                    _ => return None,
+                },
+                side: serde_json::from_value::<Side>(row["side"].clone()).ok()?,
+                qty: row["qty"].as_str()?.parse().ok()?,
+                level: row["level"].as_str()?.parse().ok()?,
+                direction: match row["direction"].as_str()? {
+                    "at_or_below" => TriggerDirection::AtOrBelow,
+                    "at_or_above" => TriggerDirection::AtOrAbove,
+                    _ => return None,
+                },
+                on: match &row["on"] {
+                    Value::Null => None,
+                    on => Some(serde_json::from_value(on.clone()).ok()?),
+                },
+            };
+            let suspended = match &row["suspended"] {
+                Value::Null => None,
+                Value::String(why) => Some(why.clone()),
+                _ => return None,
+            };
+            Some(HeldLevel {
+                level,
+                at: row["held_utc"].as_i64()?,
+                from: now,
+                first: true,
+                suspended,
+                refused: false,
+                unsent: None,
+            })
+        })
+        .collect()
+}
+
+/// The owner a `source_key` names; only a human, an agent or a seat holds.
+fn owner_of(key: &str) -> Option<OrderSource> {
+    if key == "human" {
+        return Some(OrderSource::Human);
+    }
+    if let Some(id) = key.strip_prefix("agent:") {
+        return Some(OrderSource::Agent(id.to_string()));
+    }
+    key.strip_prefix("seat:")
+        .map(|id| OrderSource::Seat(id.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::LazyLock;
+    use taji_plugin::vendor::VendorError;
+
+    use super::*;
+    use crate::config::{AccountConfig, Arm, TradingConfig};
+    use crate::hub::tests::{FakeStream, hub_over, open_clock, settle};
+    use stadium::clock::Clock;
+    use taji_brokerage::InstrumentClass;
+    use taji_brokerage::intent::OrderIntent;
+    use taji_types::OHLCV;
+
+    fn d(v: f64) -> rust_decimal::Decimal {
+        taji_types::px::from_f64(v).unwrap()
+    }
+
+    /// 09:31 ET Tuesday 2026-09-15.
+    const MINUTE: i64 = 1_789_479_060;
+
+    /// The furthest past [`live_second`] a test stamps a print.
+    const LIVE_SPAN: i64 = 180;
+
+    fn config(dir: &Path, accounts: &[&str], hub: Arc<Hub>) -> TradingConfig {
+        TradingConfig {
+            carry: Some(
+                accounts
+                    .iter()
+                    .fold(crate::config::Carry::hub(hub), |c, a| {
+                        c.sim_armed(a, Some(dir))
+                    }),
+            ),
+            state_dir: dir.to_path_buf(),
+            vault: None,
+            egress: taji_brokerage::egress::Egress::new(),
+            accounts: accounts
+                .iter()
+                .map(|account| AccountConfig {
+                    account: (*account).to_string(),
+                    arm: Arm::Sim,
+                    hash: String::new(),
+                    tail: String::new(),
+                })
+                .collect(),
+            reconcile_cadence: Duration::from_secs(3600),
+            seat_gates: Vec::new(),
+        }
+    }
+
+    async fn root(dir: &Path, accounts: &[&str], vendor: &Arc<FakeStream>) -> Arc<TradingRoot> {
+        TradingRoot::boot(&config(dir, accounts, hub_over(vendor.clone())))
+            .await
+            .expect("the sim arms")
+    }
+
+    fn stop(at: i64) -> SupervisedLevel {
+        SupervisedLevel {
+            tranche_id: "run".into(),
+            leg: Leg::Stop,
+            side: Side::Sell,
+            qty: Decimal::ONE,
+            level: Decimal::new(at, 0),
+            direction: TriggerDirection::AtOrBelow,
+            on: None,
+        }
+    }
+
+    fn target(at: i64) -> SupervisedLevel {
+        SupervisedLevel {
+            leg: Leg::Take,
+            direction: TriggerDirection::AtOrAbove,
+            ..stop(at)
+        }
+    }
+
+    /// `qty` AMD bought on `account` at market, once the book holds it.
+    async fn hold_shares(root: &Arc<TradingRoot>, account: &str, qty: i64) {
+        hold_in(root, account, "AMD", qty).await;
+    }
+
+    /// `qty` of `symbol` held on `account` off a mark at 100, bought at
+    /// market or, an option the sim neither rests nor fills, a seeded fill
+    /// after the boot's pass, so that listing, which never holds it, is
+    /// older than the fill and bounds no close; once the book holds it.
+    async fn hold_in(root: &Arc<TradingRoot>, account: &str, symbol: &str, qty: i64) {
+        let model = crate::model::TradingModel::boot(root, account);
+        let (price, qty) = (Decimal::new(100, 0), Decimal::new(qty, 0));
+        model.mark(symbol, price, jiff::Timestamp::now());
+        let item = crate::hub::untyped_item(symbol).expect("a symbol");
+        if item.class() == Some(InstrumentClass::Option) {
+            settle("the boot's pass seated the venue", || {
+                root.read_model().venue_held().as_of(account).is_some()
+            })
+            .await;
+            model
+                .seed_fill(Uuid::now_v7(), symbol, qty, price, "x-open")
+                .await;
+        } else {
+            (model.place_at_market(&item, Side::Buy, qty, false).await)
+                .expect("the sim fills at market");
+        }
+        settle("the book holds it", || {
+            (root.read_model().book(account).iter())
+                .any(|row| row.symbol() == symbol && row.net == qty)
+        })
+        .await;
+    }
+
+    /// The exits Taji sent on `account`.
+    fn exits_sent(root: &TradingRoot, account: &str) -> Vec<OrderIntent> {
+        root.read_model()
+            .account(account)
+            .map(|view| {
+                view.orders
+                    .values()
+                    .filter(|order| matches!(order.intent.source, OrderSource::Exit(_)))
+                    .map(|order| order.intent.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The one exit the account's journal holds, once the read model has it.
+    async fn the_exit(root: &TradingRoot, account: &str) -> OrderIntent {
+        for _ in 0..100 {
+            let sent = exits_sent(root, account);
+            if !sent.is_empty() {
+                assert_eq!(sent.len(), 1, "one exit: {sent:?}");
+                return sent[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no exit reached {account}");
+    }
+
+    /// The journal folded into `account`'s read model now, not when the
+    /// append's notification gets there: a check that nothing was sent reads
+    /// every append, with no wall-clock wait.
+    async fn drained(root: &TradingRoot, account: &str) {
+        root.read_model().refolded(account).await;
+    }
+
+    /// Every `failed` frame on the node, the corporate-actions check's
+    /// notice aside: no test hub answers that check unless it holds actions,
+    /// and [`an_unanswered_corporate_actions_check_warns_and_keeps_the_stop`]
+    /// reads the notice.
+    fn failures(heard: &mut broadcast::Receiver<ModelEvent>) -> Vec<String> {
+        (notices(heard).into_iter())
+            .filter(|err| !err.contains(UNCHECKED))
+            .collect()
+    }
+
+    /// The words of the corporate-actions check's notice.
+    const UNCHECKED: &str = ": corporate actions ex ";
+
+    fn notices(heard: &mut broadcast::Receiver<ModelEvent>) -> Vec<String> {
+        frames(heard)
+            .into_iter()
+            .filter_map(|event| match event {
+                ModelEvent::Failed { path, err } if path == NODE => Some(err),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn frames(heard: &mut broadcast::Receiver<ModelEvent>) -> Vec<ModelEvent> {
+        std::iter::from_fn(|| heard.try_recv().ok()).collect()
+    }
+
+    /// The stream AMD's own levels read: its prints.
+    fn amd_key() -> StreamKey {
+        ("equity:AMD".parse().unwrap(), DataProduct::Trades)
+    }
+
+    /// `provider`'s AMD print at `price`, stamped `at`, `delayed` as it marks it.
+    fn amd_tick(
+        provider: ProviderId,
+        price: f64,
+        at: i64,
+        delayed: Option<bool>,
+    ) -> crate::hub::TickEvent {
+        crate::hub::TickEvent::Trade(taji_brokerage::TradeTick {
+            symbol: "AMD".into(),
+            class: taji_brokerage::InstrumentClass::Equity,
+            provider,
+            price: d(price),
+            size: None,
+            exchange: None,
+            conditions: Vec::new(),
+            ts_event: Some(at * 1_000_000_000),
+            ts_init: at * 1_000_000_000,
+            delayed,
+            last_eligible: None,
+            aggressor: None,
+            off_exchange: None,
+            bid: None,
+            ask: None,
+            side: None,
+        })
+    }
+
+    fn amd_print(provider: ProviderId, price: f64, at: i64) -> Update {
+        let crate::hub::TickEvent::Trade(trade) = amd_tick(provider, price, at, Some(false)) else {
+            unreachable!()
+        };
+        Update::Trade(trade)
+    }
+
+    /// A live Alpaca print of AMD at `price` stamped `at`, judged as its
+    /// stream's task judges it.
+    async fn print(exits: &Exits, price: f64, at: i64) {
+        (exits.judged(&amd_key(), amd_print(taji_alpaca::provider(), price, at))).await;
+    }
+
+    #[tokio::test]
+    async fn a_print_through_a_held_stop_trips_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        print(exits, 95.01, MINUTE).await;
+        drained(&root, "SIM").await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "short of the stop");
+        print(exits, 94.0, MINUTE + 1).await;
+
+        let exit = the_exit(&root, "SIM").await;
+        assert_eq!(exit.source, OrderSource::Exit(Box::new(OrderSource::Human)));
+        assert_eq!(exit.ref_price, d(94.0), "no mark: the print");
+        assert_eq!(exit.ref_price_asof.as_second(), MINUTE + 1, "the print's");
+        assert!(
+            exits.held("SIM", "AMD").is_empty(),
+            "the level left the set"
+        );
+        assert!(
+            frames(&mut heard).contains(&ModelEvent::Changed { path: NODE.into() }),
+            "the fire is framed"
+        );
+
+        print(exits, 90.0, MINUTE + 2).await;
+        drained(&root, "SIM").await;
+        assert_eq!(
+            exits_sent(&root, "SIM").len(),
+            1,
+            "a tripped level cannot refire"
+        );
+    }
+
+    /// 100 AMD with a sell stop at 90 over all of it, held the day before
+    /// [`MINUTE`].
+    async fn held_over_a_hundred(root: &Arc<TradingRoot>) {
+        hold_shares(root, "SIM", 100).await;
+        let exits = root.exits();
+        let level = SupervisedLevel {
+            qty: Decimal::ONE_HUNDRED,
+            ..stop(90)
+        };
+        (exits.hold("SIM", "AMD", vec![level], Bind::Fresh(OrderSource::Human)))
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 86_400);
+    }
+
+    /// A 2:1 split of AMD ex the print's day suspends the stop before that
+    /// day's first print is judged: the print at 50 sends nothing.
+    #[tokio::test]
+    async fn a_split_ex_today_suspends_a_held_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let amd: Subject = "equity:AMD".parse().unwrap();
+        crate::hub::reference::hold_actions(
+            root.hub(),
+            &amd,
+            &[("split", "forward", "2026-09-15", (1, 2))],
+        );
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        let mut heard = exits.subscribe();
+
+        print(exits, 50.0, MINUTE).await;
+        drained(&root, "SIM").await;
+        let said = failures(&mut heard);
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "nothing sent: {said:?}"
+        );
+        let why = exits.suspension("SIM", "AMD", "run", Leg::Stop);
+        assert!(why.as_ref().is_some_and(|w| w.contains("split")), "{why:?}");
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with("flagged:") && s.contains("split")),
+            "{said:?}"
+        );
+        assert!(
+            exits.node()["rows"][0]["actions_unchecked"].is_null(),
+            "checked"
+        );
+    }
+
+    /// Reconcile adopting 100 AMD more than Taji saw fill suspends the stop:
+    /// no corporate-actions provider needed, the print at 50 sends nothing.
+    #[tokio::test]
+    async fn an_unseen_quantity_change_suspends_a_held_stop() {
+        use stadium::discrepancy::{Discrepancy, DiscrepancyKind, QuietMark};
+        use stadium::event::{AdjustmentBody, EventKind, NewEvent, TerminalSource};
+        use stadium::journal::Journal;
+
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        let break_id = Uuid::now_v7();
+        let discrepancy = Discrepancy {
+            break_id,
+            account: "SIM".into(),
+            instrument: "AMD".into(),
+            owner: None,
+            kind: DiscrepancyKind::QuantityExcess,
+            expected: Decimal::ONE_HUNDRED,
+            actual: Decimal::new(200, 0),
+            structure: Vec::new(),
+        };
+        let quiet = QuietMark {
+            last_order_event: 0,
+            venue_cum: Decimal::ZERO,
+            in_flight: Decimal::ZERO,
+        };
+        let adopted = EventKind::PositionAdjusted {
+            source: TerminalSource::HumanReported,
+            reason: "adopt".into(),
+            adjustment_id: format!("adopt:{break_id}"),
+            body: AdjustmentBody::VenueAdopted {
+                instrument_id: "AMD".into(),
+                instrument: taji_brokerage::intent::Instrument::Equity {
+                    symbol: "AMD".into(),
+                },
+                quantity_delta: Decimal::ONE_HUNDRED,
+                venue_avg: None,
+            },
+        };
+        let now = jiff::Timestamp::now();
+        (root.journal())
+            .append_money(&[
+                NewEvent::new(
+                    "SIM",
+                    now,
+                    EventKind::DiscrepancyOpened { discrepancy, quiet },
+                ),
+                NewEvent::new("SIM", now, adopted),
+            ])
+            .await
+            .expect("the journal takes it");
+        settle("the book holds 200", || {
+            (root.read_model().book("SIM").iter())
+                .any(|row| row.symbol() == "AMD" && row.net == Decimal::new(200, 0))
+        })
+        .await;
+        let mut heard = exits.subscribe();
+
+        print(exits, 50.0, MINUTE).await;
+        drained(&root, "SIM").await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "nothing sent");
+        let why = exits.suspension("SIM", "AMD", "run", Leg::Stop);
+        assert!(why.as_ref().is_some_and(|w| w.contains("200")), "{why:?}");
+        let said = failures(&mut heard);
+        assert!(said.iter().any(|s| s.starts_with("flagged:")), "{said:?}");
+    }
+
+    /// No corporate-actions provider answering is framed once, in the words
+    /// the symbol's exits row carries, and keeps the stop armed: the first
+    /// print through fires it.
+    #[tokio::test]
+    async fn an_unanswered_corporate_actions_check_warns_and_keeps_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        let mut heard = exits.subscribe();
+
+        print(exits, 95.0, MINUTE).await;
+        let row = exits.node()["rows"][0]["actions_unchecked"].clone();
+        print(exits, 89.0, MINUTE + 1).await;
+        the_exit(&root, "SIM").await;
+        let said = notices(&mut heard);
+        let unchecked: Vec<&String> = (said.iter()).filter(|s| s.contains(UNCHECKED)).collect();
+        assert_eq!(unchecked.len(), 1, "framed once: {said:?}");
+        assert!(
+            unchecked[0].starts_with("AMD: corporate actions ex 2026-09-15 not checked: ")
+                && unchecked[0].ends_with("; what Taji holds on it stays live"),
+            "{said:?}"
+        );
+        assert_eq!(row.as_str(), Some(unchecked[0].as_str()), "the row says it");
+    }
+
+    /// A corporate-actions read that never answers holds the day's first
+    /// print no longer than [`ACTIONS_WAIT`]: framed not checked once, the
+    /// stop fires, and the next print does not wait again.
+    #[tokio::test]
+    async fn a_hung_corporate_actions_read_never_holds_a_stop_past_its_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        *exits.actions_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+        let mut heard = exits.subscribe();
+
+        let bound = ACTIONS_WAIT + Duration::from_secs(1);
+        let judged = tokio::time::timeout(bound, print(exits, 89.0, MINUTE)).await;
+        assert!(judged.is_ok(), "the print waited past {bound:?}");
+        the_exit(&root, "SIM").await;
+        let next = tokio::time::timeout(Duration::from_millis(500), print(exits, 88.0, MINUTE + 1));
+        assert!(next.await.is_ok(), "the next print waited again");
+        let said = notices(&mut heard);
+        let unchecked: Vec<&String> = (said.iter()).filter(|s| s.contains(UNCHECKED)).collect();
+        assert_eq!(unchecked.len(), 1, "framed once: {said:?}");
+        assert!(unchecked[0].contains("no answer in 2s"), "{said:?}");
+    }
+
+    /// A feed that lapses right after its open, as a subscription the vendor
+    /// refuses does, is reopened after [`FIRST_WAIT`] doubling, never at
+    /// once; one that delivered a print since its open is reopened at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_lapse_with_nothing_delivered_backs_off_until_a_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        let mut amd = upstream(&slot).await;
+        let mut waits = Vec::new();
+        for delivered in [false, false, false, true] {
+            if delivered {
+                (amd.send(amd_tick(
+                    taji_alpaca::provider(),
+                    100.0,
+                    live_second(),
+                    None,
+                )))
+                .unwrap();
+            }
+            *slot.lock().unwrap() = None;
+            amd.send(crate::hub::TickEvent::Lapsed("405 symbol limit".into()))
+                .unwrap();
+            let lapsed = tokio::time::Instant::now();
+            amd = upstream(&slot).await;
+            waits.push(lapsed.elapsed().as_millis() / 10 * 10);
+        }
+        assert!(
+            waits[0] >= 250 && waits[1] >= 500 && waits[2] >= 1_000 && waits[3] < 250,
+            "{waits:?}"
+        );
+    }
+
+    /// A panic in an exit stream's task halts trading rather than ending
+    /// the held exits with nothing said.
+    #[tokio::test]
+    async fn a_panicking_exit_stream_task_halts_trading() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        let amd = upstream(&slot).await;
+        exits
+            .panics
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        (amd.send(amd_tick(
+            taji_alpaca::provider(),
+            100.0,
+            live_second(),
+            None,
+        )))
+        .unwrap();
+
+        settle("trading is halted", || {
+            root.read_model()
+                .halt(&stadium::halt::HaltScope::Global)
+                .is_halted()
+        })
+        .await;
+        let (_, taxonomy) = (root.read_model().halt(&stadium::halt::HaltScope::Global))
+            .blocking
+            .expect("a global halt");
+        assert_eq!(taxonomy, stadium::halt::HaltTaxonomy::VenueRelayStopped);
+    }
+
+    /// A delayed AMD print lapses its stream and fires nothing; the first
+    /// live print through after the reopen does.
+    #[tokio::test]
+    async fn a_delayed_print_lapses_and_the_first_live_print_through_fires() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let amd = upstream(&slot).await;
+        let mut heard = exits.subscribe();
+
+        *slot.lock().unwrap() = None;
+        amd.send(amd_tick(taji_alpaca::provider(), 94.0, MINUTE, Some(true)))
+            .unwrap();
+        let reopened = upstream(&slot).await;
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "a delayed print judges nothing"
+        );
+        assert!(
+            failures(&mut heard)
+                .iter()
+                .any(|f| f.contains("feed for equity:AMD trades lapsed")),
+            "the lapse is framed"
+        );
+
+        reopened
+            .send(amd_tick(
+                taji_alpaca::provider(),
+                94.5,
+                MINUTE + 2,
+                Some(false),
+            ))
+            .unwrap();
+        the_exit(&root, "SIM").await;
+    }
+
+    #[tokio::test]
+    async fn two_accounts_and_owners_share_one_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM", "SIM0000"], &vendor).await;
+        let exits = root.exits();
+        let seat = OrderSource::Seat("d/s".into());
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        exits
+            .hold("SIM0000", "AMD", vec![stop(90)], Bind::Fresh(seat.clone()))
+            .expect("the same stream");
+        assert_eq!(
+            exits.streams().keys().cloned().collect::<Vec<_>>(),
+            [amd_key()],
+            "one stream: AMD's prints"
+        );
+        assert!(vendor.asked().is_empty(), "no 1m bars");
+        let node = exits.node()["rows"].clone();
+        assert_eq!(node[0]["symbol"], "AMD", "{node}");
+        assert_eq!(node[0]["feed"], Value::Null, "{node}");
+        assert_eq!(node[0]["owners"][0]["account"], "SIM", "{node}");
+        assert_eq!(node[0]["owners"][0]["owner"], "human", "{node}");
+        assert_eq!(node[0]["owners"][1]["owner"], "seat:d/s", "{node}");
+        assert_eq!(
+            node[0]["owners"][1]["legs"][0],
+            json!({"tranche": "run", "leg": "stop", "side": "Sell", "qty": "1",
+                   "level": "90", "direction": "at_or_below", "on": null, "suspended": null,
+                   "feed": {"product": "trades", "provider": "alpaca", "state": "opening",
+                            "reason": null, "last_utc": null}}),
+            "{node}"
+        );
+
+        exits.release("SIM", &OrderSource::Human, "AMD");
+        assert_eq!(exits.held("SIM0000", "AMD").len(), 1);
+        assert_eq!(exits.streams().len(), 1, "the other owner keeps the stream");
+
+        exits.release("SIM0000", &seat, "AMD");
+        assert!(exits.streams().is_empty(), "the stream dropped");
+    }
+
+    #[tokio::test]
+    async fn a_fired_refusal_frames_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::Exit);
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(vendor)),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(crate::journal::NotifyingJournal::in_memory()),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.0, MINUTE).await;
+
+        let failed = failures(&mut heard);
+        assert!(
+            failed
+                .iter()
+                .any(|err| err.contains("on SIM for human did not fire")),
+            "{failed:?}"
+        );
+    }
+
+    /// A held stop whose close the venue refuses is held again, live: the
+    /// next print through it sends its close again; refused twice, it is
+    /// suspended with the venue's reason, and a third print sends nothing.
+    #[tokio::test]
+    async fn a_refused_close_is_held_again_once_then_suspended() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::Exit);
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(vendor)),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(crate::journal::NotifyingJournal::in_memory()),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+
+        print(exits, 94.0, MINUTE).await;
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|s| s.contains("on SIM for human did not fire: ")
+                    && s.ends_with("; still watching")),
+            "{said:?}"
+        );
+        assert_eq!(exits.held("SIM", "AMD"), stopped, "held again");
+        assert!(suspended(exits).is_empty(), "held again live");
+
+        print(exits, 94.0, MINUTE + 60).await;
+        let why = (exits.suspension("SIM", "AMD", "run", Leg::Stop)).expect("refused twice");
+        assert!(
+            why.starts_with("the venue refused the close twice: ")
+                && why.ends_with("; move or close it"),
+            "{why}"
+        );
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with("flagged: ") && s.ends_with(&why)),
+            "{said:?}"
+        );
+
+        print(exits, 94.0, MINUTE + 2 * 60).await;
+        drained(&root, "SIM").await;
+        assert_eq!(failures(&mut heard), Vec::<String>::new(), "a third close");
+        assert_eq!(exits.held("SIM", "AMD"), stopped);
+        assert_eq!(exits_sent(&root, "SIM").len(), 2, "two closes sent");
+    }
+
+    /// A held stop whose close may have reached the venue, its answer lost:
+    /// nothing more of its account's fires on the symbol until the venue's
+    /// orders say; lost, the stop is held again, live.
+    #[tokio::test]
+    async fn an_unconfirmed_close_parks_its_account_until_the_venue_says() {
+        use stadium::event::{EventKind, NewEvent, TerminalSource, TerminalState};
+        use stadium::journal::Journal;
+
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::LostExit);
+        let journal = Arc::new(crate::journal::NotifyingJournal::in_memory());
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(vendor)),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal.clone(),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let other = SupervisedLevel {
+            tranche_id: "t2".into(),
+            ..stop(94)
+        };
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95), other.clone()],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.5, MINUTE).await;
+        root.read_model().refresh_all().await.expect("refolds");
+        let [close] = &exits_sent(&root, "SIM")[..] else {
+            panic!("one close: {:?}", exits_sent(&root, "SIM"));
+        };
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|s| s.contains(&format!("its close {} is not confirmed", close.intent_id))),
+            "{said:?}"
+        );
+        print(exits, 93.5, MINUTE + 60).await;
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![other.clone()])],
+            "nothing fires while it is out"
+        );
+
+        // Reconcile finds no row to adopt.
+        journal
+            .append_money(&[NewEvent::new(
+                "SIM",
+                jiff::Timestamp::now(),
+                EventKind::OrderTerminated {
+                    intent_id: close.intent_id,
+                    order_id: close.intent_id.to_string(),
+                    state: TerminalState::Unknown,
+                    terminal_source: TerminalSource::ReconcilerLostIntent,
+                    broker: "sim".into(),
+                    why: None,
+                },
+            )])
+            .await
+            .expect("the journal takes it");
+        settle("held again, nothing out", || {
+            exits.parked().is_empty()
+                && exits.held("SIM", "AMD")
+                    == vec![(OrderSource::Human, vec![other.clone(), stop(95)])]
+        })
+        .await;
+        assert!(suspended(exits).is_empty(), "held again live");
+    }
+
+    /// SIM holding one AMD under a human stop at 95 whose close, sent at a
+    /// cross, reconcile lost, the stop held again: the root and that close.
+    async fn a_lost_close_held_again() -> (tempfile::TempDir, Arc<TradingRoot>, Uuid) {
+        use stadium::event::{EventKind, NewEvent, TerminalSource, TerminalState};
+        use stadium::journal::Journal;
+
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::LostExit);
+        let journal = Arc::new(crate::journal::NotifyingJournal::in_memory());
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(vendor)),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal.clone(),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        print(exits, 94.5, MINUTE).await;
+        root.read_model().refresh_all().await.expect("refolds");
+        let [close] = &exits_sent(&root, "SIM")[..] else {
+            panic!("one close: {:?}", exits_sent(&root, "SIM"));
+        };
+        journal
+            .append_money(&[NewEvent::new(
+                "SIM",
+                jiff::Timestamp::now(),
+                EventKind::OrderTerminated {
+                    intent_id: close.intent_id,
+                    order_id: close.intent_id.to_string(),
+                    state: TerminalState::Unknown,
+                    terminal_source: TerminalSource::ReconcilerLostIntent,
+                    broker: "sim".into(),
+                    why: None,
+                },
+            )])
+            .await
+            .expect("the journal takes it");
+        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+        settle("held again, nothing out", || {
+            exits.parked().is_empty() && exits.held("SIM", "AMD") == stopped
+        })
+        .await;
+        let close = close.intent_id;
+        (dir, root, close)
+    }
+
+    /// A stop held again after its close was lost, crossed again while only
+    /// that close, which the venue may still fill, covers the position, is
+    /// held suspended naming it, never dropped, and nothing more is sent.
+    #[tokio::test]
+    async fn a_lost_close_suspends_its_tranche_and_never_drops_it() {
+        let (_dir, root, close) = a_lost_close_held_again().await;
+        let exits = root.exits();
+        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.0, MINUTE + 60).await;
+        assert_eq!(exits.held("SIM", "AMD"), stopped, "never dropped");
+        let why = exits
+            .suspension("SIM", "AMD", "run", Leg::Stop)
+            .expect("suspended");
+        assert!(why.contains(&format!("close {close} was lost")), "{why}");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with("flagged: ") && s.contains(&why)),
+            "{said:?}"
+        );
+        root.read_model().refresh_all().await.expect("refolds");
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "nothing more sent");
+    }
+
+    /// A break opened beside a lost close that covers the book: the stop,
+    /// crossed again, is held suspended naming the break, never dropped.
+    #[tokio::test]
+    async fn a_break_beside_a_lost_close_suspends_the_stop() {
+        let (_dir, root, _close) = a_lost_close_held_again().await;
+        let exits = root.exits();
+        let break_id = open_break(&root).await;
+
+        print(exits, 94.0, MINUTE + 60).await;
+        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+        assert_eq!(exits.held("SIM", "AMD"), stopped, "never dropped");
+        let why = exits
+            .suspension("SIM", "AMD", "run", Leg::Stop)
+            .expect("suspended");
+        assert!(why.contains(&format!("break {break_id} is open")), "{why}");
+        root.read_model().refresh_all().await.expect("refolds");
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "nothing more sent");
+    }
+
+    /// A held stop's close that a venue listing every placed
+    /// ref never listed ends not placed (reconcile's `Rejected`): its stop is held
+    /// again, and crossed again it sends a fresh close, never suspended over
+    /// an order that holds nothing.
+    #[tokio::test]
+    async fn a_stop_whose_close_was_not_placed_fires_again() {
+        use stadium::event::{EventKind, NewEvent, TerminalSource, TerminalState};
+        use stadium::journal::Journal;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::LostExit);
+        let journal = Arc::new(crate::journal::NotifyingJournal::in_memory());
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal.clone(),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+        print(exits, 94.5, MINUTE).await;
+        root.read_model().refresh_all().await.expect("refolds");
+        let [close] = &exits_sent(&root, "SIM")[..] else {
+            panic!("one close: {:?}", exits_sent(&root, "SIM"));
+        };
+        journal
+            .append_money(&[NewEvent::new(
+                "SIM",
+                jiff::Timestamp::now(),
+                EventKind::OrderTerminated {
+                    intent_id: close.intent_id,
+                    order_id: close.intent_id.to_string(),
+                    state: TerminalState::Rejected,
+                    terminal_source: TerminalSource::ReconcilerLostIntent,
+                    broker: "sim".into(),
+                    why: Some("not placed: sim has no such order".into()),
+                },
+            )])
+            .await
+            .expect("the journal takes it");
+        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+        settle("held again, nothing out", || {
+            exits.parked().is_empty() && exits.held("SIM", "AMD") == stopped
+        })
+        .await;
+        let said = failures(&mut heard);
+        assert!(
+            said.iter().any(|s| s.ends_with(&format!(
+                "its close {} ended not placed; still watching",
+                close.intent_id
+            ))),
+            "{said:?}"
+        );
+
+        print(exits, 94.0, MINUTE + 60).await;
+        root.read_model().refresh_all().await.expect("refolds");
+        assert_eq!(exits_sent(&root, "SIM").len(), 2, "a fresh close");
+        assert!(suspended(exits).is_empty(), "never suspended");
+    }
+
+    /// A relaunch while a held stop's close is unconfirmed holds its tranche
+    /// again, the stop suspended naming that close: the position is never
+    /// left with no level and no close the venue works.
+    #[tokio::test]
+    async fn an_unconfirmed_close_at_relaunch_holds_its_tranche_suspended() {
+        async fn launch(
+            dir: &Path,
+            ops: &Arc<dyn taji_brokerage::traits::ExecutionOps>,
+        ) -> Arc<TradingRoot> {
+            let config = config(dir, &["SIM"], hub_over(FakeStream::new()));
+            let paths = BTreeMap::from([("SIM".to_string(), config.journal_path("SIM"))]);
+            let journal = crate::journal::NotifyingJournal::on_disk(&paths).await.0;
+            TradingRoot::boot_with(
+                &config,
+                BTreeMap::from([("SIM".to_string(), ops.clone())]),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                Arc::new(journal),
+            )
+            .await
+            .expect("the double boots")
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::LostExit);
+        let first = launch(dir.path(), &ops).await;
+        hold_shares(&first, "SIM", 1).await;
+        first
+            .exits()
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(first.exits(), "AMD", MINUTE - 60);
+        print(first.exits(), 94.5, MINUTE).await;
+        first.read_model().refresh_all().await.expect("refolds");
+        let [close] = &exits_sent(&first, "SIM")[..] else {
+            panic!("one close: {:?}", exits_sent(&first, "SIM"));
+        };
+        let close = close.intent_id;
+        assert!(!first.exits().parked().is_empty(), "its close is out");
+        // The crash: nothing more of the first run is written.
+        first.exits().quiesce();
+        drop(first);
+
+        let second = launch(dir.path(), &ops).await;
+        second.read_model().refresh_all().await.expect("refolds");
+        let view = second.read_model().account("SIM").expect("a book");
+        let closing = Closing::of(view.orders.get(&close));
+        assert!(
+            matches!(closing, Closing::Out | Closing::Lost),
+            "{closing:?}"
+        );
+        assert!(
+            (second.read_model().book("SIM").iter())
+                .any(|row| row.symbol() == "AMD" && row.net == Decimal::ONE),
+            "the position is still held"
+        );
+        assert_eq!(
+            second.exits().held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stop(95)])],
+            "held again"
+        );
+        let why = second
+            .exits()
+            .suspension("SIM", "AMD", "run", Leg::Stop)
+            .expect("suspended");
+        assert!(
+            why.contains(&format!("its close {close} was not confirmed")),
+            "{why}"
+        );
+    }
+
+    /// An unconfirmed close's tranche, saved suspended while it is out,
+    /// leaves `exits.json` once the venue's orders say it filled.
+    #[tokio::test]
+    async fn an_unconfirmed_close_once_filled_is_saved_no_more() {
+        use stadium::event::{EventKind, NewEvent, TerminalSource, TerminalState};
+        use stadium::journal::Journal;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::LostExit);
+        let journal = Arc::new(crate::journal::NotifyingJournal::in_memory());
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal.clone(),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        print(exits, 94.5, MINUTE).await;
+        root.read_model().refresh_all().await.expect("refolds");
+        let [close] = &exits_sent(&root, "SIM")[..] else {
+            panic!("one close: {:?}", exits_sent(&root, "SIM"));
+        };
+        assert!(
+            exits_file(dir.path())["AMD"]["SIM|human"]["levels"][0]["suspended"].is_string(),
+            "{}",
+            exits_file(dir.path())
+        );
+
+        journal
+            .append_money(&[NewEvent::new(
+                "SIM",
+                jiff::Timestamp::now(),
+                EventKind::OrderTerminated {
+                    intent_id: close.intent_id,
+                    order_id: close.intent_id.to_string(),
+                    state: TerminalState::Filled,
+                    terminal_source: TerminalSource::BrokerWire,
+                    broker: "sim".into(),
+                    why: None,
+                },
+            )])
+            .await
+            .expect("the journal takes it");
+        settle("nothing out", || exits.parked().is_empty()).await;
+        assert!(exits.held("SIM", "AMD").is_empty());
+        assert_eq!(exits_file(dir.path()).get("AMD"), None);
+    }
+
+    /// A level held again while its account's close is out keeps the second
+    /// it was first held: a print through it stamped before the re-hold fires.
+    #[tokio::test]
+    async fn a_level_held_again_while_parked_keeps_when_it_was_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        exits.park("SIM", "AMD");
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("held again");
+        exits.unpark("SIM", "AMD");
+
+        print(exits, 94.0, MINUTE).await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "{:?}", watched(exits));
+    }
+
+    #[tokio::test]
+    async fn held_levels_survive_a_reboot() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let first = root(dir.path(), &["SIM", "SIM0000"], &vendor).await;
+        first
+            .exits()
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        first
+            .exits()
+            .hold(
+                "SIM0000",
+                "AMD",
+                vec![stop(90)],
+                Bind::Fresh(OrderSource::Agent("claude".into())),
+            )
+            .expect("the same feed");
+        drop(first);
+
+        let vendor = FakeStream::new();
+        let second = root(dir.path(), &["SIM", "SIM0000"], &vendor).await;
+        assert_eq!(
+            second.exits().held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stop(95)])]
+        );
+        assert_eq!(
+            second.exits().held("SIM0000", "AMD"),
+            vec![(OrderSource::Agent("claude".into()), vec![stop(90)])]
+        );
+        assert_eq!(
+            second.exits().streams().keys().cloned().collect::<Vec<_>>(),
+            [amd_key()],
+            "one stream for the symbol"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lapse_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        let mut heard = exits.subscribe();
+
+        exits.lapsed(&amd_key(), "socket closed", "reopening");
+        assert!(
+            failures(&mut heard)
+                .iter()
+                .any(|f| f == "feed for equity:AMD trades lapsed: socket closed; reopening"),
+            "the lapse is framed"
+        );
+        let feed = &exits.node()["rows"][0]["owners"][0]["legs"][0]["feed"];
+        assert_eq!(feed["state"], "lapsed", "{feed}");
+        assert_eq!(feed["reason"], "socket closed", "{feed}");
+        assert_eq!(exits.held("SIM", "AMD").len(), 1, "the levels stay held");
+    }
+
+    #[tokio::test]
+    async fn boot_keeps_an_unbound_accounts_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = json!({"AMD": {
+            "GONE|human": {"since": 0, "seen": 0, "levels": [saved(stop(95))]},
+            "SIM|human": {"since": 0, "seen": 0, "levels": [saved(stop(90))]},
+        }});
+        std::fs::write(dir.path().join("exits.json"), saved.to_string()).unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+
+        assert_eq!(root.exits().held("GONE", "AMD").len(), 1, "still held");
+        let file: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("exits.json")).unwrap()).unwrap();
+        assert!(
+            file["AMD"]["GONE|human"]["levels"].is_array(),
+            "still on disk: {file}"
+        );
+        let said = root.exits().notices();
+        assert!(
+            said.iter()
+                .any(|err| err.contains("on GONE are not worked: the account is not bound")),
+            "{said:?}"
+        );
+
+        print(root.exits(), 80.0, MINUTE).await;
+        assert_eq!(
+            root.exits().held("GONE", "AMD").len(),
+            1,
+            "an unbound account's level is not tripped away"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fired_level_takes_its_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![target(105), stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+
+        print(exits, 106.0, MINUTE).await;
+        let exit = the_exit(&root, "SIM").await;
+        assert_eq!(exit.ref_price_asof.as_second(), MINUTE, "the target fired");
+        assert!(exits.held("SIM", "AMD").is_empty(), "the stop went with it");
+
+        print(exits, 90.0, MINUTE + 1).await;
+        drained(&root, "SIM").await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "the stop never fires");
+    }
+
+    #[tokio::test]
+    async fn nothing_held_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "no exit sent");
+        assert!(exits.held("SIM", "AMD").is_empty(), "the level released");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.starts_with("released: flat: AMD on SIM")),
+            "{said:?}"
+        );
+    }
+
+    /// A print that crosses a level fires it as it arrives: no drain cadence
+    /// between the stream and the trip. The clock paused, a trip that waited on
+    /// a timer would move it.
+    #[tokio::test(start_paused = true)]
+    async fn a_print_trips_a_level_without_a_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits();
+        for round in 0..3 {
+            *slot.lock().unwrap() = None;
+            exits
+                .hold(
+                    "SIM",
+                    "AMD",
+                    vec![stop(95)],
+                    Bind::Fresh(OrderSource::Human),
+                )
+                .expect("the stream opens");
+            held_since(exits, "AMD", MINUTE - 60);
+            let amd = upstream(&slot).await;
+            let mut heard = exits.subscribe();
+            let sent = tokio::time::Instant::now();
+            amd.send(amd_tick(
+                taji_alpaca::provider(),
+                90.0,
+                MINUTE + round,
+                Some(false),
+            ))
+            .unwrap();
+            while !exits.held("SIM", "AMD").is_empty() {
+                // A hang guard, on the paused clock.
+                let said = tokio::time::timeout(Duration::from_secs(60), heard.recv()).await;
+                assert!(
+                    said.is_ok_and(|said| !matches!(
+                        said,
+                        Err(broadcast::error::RecvError::Closed)
+                    )),
+                    "round {round}: the exits went quiet"
+                );
+            }
+            assert_eq!(
+                sent.elapsed(),
+                Duration::ZERO,
+                "round {round}: the stop waited on a timer"
+            );
+            settle("the stream dropped", || exits.streams().is_empty()).await;
+        }
+    }
+
+    /// The last level on a symbol tripping drops its stream at once, as a
+    /// release does: no vendor slot is held for nothing.
+    #[tokio::test]
+    async fn a_last_tripped_level_drops_its_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let slot = root.hub().serve_ticks();
+        root.exits()
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        held_since(root.exits(), "AMD", MINUTE - 60);
+        let amd = upstream(&slot).await;
+        amd.send(amd_tick(taji_alpaca::provider(), 90.0, MINUTE, Some(false)))
+            .unwrap();
+
+        settle("the stream dropped", || root.exits().streams().is_empty()).await;
+        assert!(
+            root.exits().node()["rows"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        );
+    }
+
+    /// An SPY sell held until SPX trades below 5000, on an account whose
+    /// venue holds no activation rule.
+    fn spy_when_spx_below(account: &str) -> HumanOrder {
+        HumanOrder {
+            hedge_ref: None,
+            account: account.to_string(),
+            ref_price: Decimal::new(500, 0),
+            ref_price_asof: jiff::Timestamp::now(),
+            kind: OrderKind::Order {
+                instrument: intent::Instrument::Equity {
+                    symbol: "SPY".into(),
+                },
+                side: Side::Sell,
+                qty: Decimal::ONE,
+                entry: Some(intent::Exec::Limit(Decimal::new(400, 0))),
+                exits: vec![],
+                tif: Tif::Day,
+                session: EquitySession::Regular,
+                notional: None,
+                effect: None,
+                constraints: Some(intent::Constraints {
+                    activate: vec![intent::Rule::Price(intent::PriceRule {
+                        symbol: "SPX".into(),
+                        predicate: intent::Predicate::Lt,
+                        price: Decimal::new(5000, 0),
+                        join: intent::Join::And,
+                        trigger: None,
+                        judge: None,
+                    })],
+                    ..intent::Constraints::default()
+                }),
+                chase: None,
+            },
+        }
+    }
+
+    /// The stream the rule symbol `SPX`'s prints ride.
+    fn spx_key() -> StreamKey {
+        stream_key(&crate::hub::untyped_item("SPX").unwrap(), Judge::Tick)
+    }
+
+    /// A live print of the equity `symbol` at `price`, stamped `at`.
+    fn equity_print(symbol: &str, price: f64, at: i64) -> crate::hub::TickEvent {
+        crate::hub::TickEvent::Trade(taji_brokerage::TradeTick {
+            symbol: symbol.into(),
+            class: InstrumentClass::Equity,
+            provider: taji_alpaca::provider(),
+            price: d(price),
+            size: None,
+            exchange: None,
+            conditions: Vec::new(),
+            ts_event: Some(at * 1_000_000_000),
+            ts_init: at * 1_000_000_000,
+            delayed: Some(false),
+            last_eligible: None,
+            aggressor: None,
+            off_exchange: None,
+            bid: None,
+            ask: None,
+            side: None,
+        })
+    }
+
+    fn update_of(tick: crate::hub::TickEvent) -> Update {
+        match tick {
+            crate::hub::TickEvent::Trade(t) => Update::Trade(t),
+            crate::hub::TickEvent::Quote(q) => Update::Quote(q),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A live print of the rule symbol `SPX` at `price`, stamped `at`, as its
+    /// stream's task hands it on.
+    async fn rule_print(exits: &Exits, price: f64, at: i64) {
+        (exits.judged(&spx_key(), update_of(equity_print("SPX", price, at)))).await;
+    }
+
+    /// `hold` with the hold's live probe of `key` answered by `answer`: the
+    /// registry's stream made live by it where one is open, else the probe's
+    /// own upstream handed it.
+    async fn probed<T>(
+        root: &TradingRoot,
+        key: &StreamKey,
+        answer: crate::hub::TickEvent,
+        hold: impl std::future::Future<Output = T>,
+    ) -> T {
+        if root.exits().streams().contains_key(key) {
+            root.exits().judged(key, update_of(answer)).await;
+            return hold.await;
+        }
+        let slot = root.hub().serve_ticks();
+        let answered = async {
+            let _ = upstream(&slot).await.send(answer);
+        };
+        tokio::join!(hold, answered).0
+    }
+
+    /// `order` held by Taji, placed now, its probe of `key` answered by `answer`.
+    async fn held_order(
+        root: &Arc<TradingRoot>,
+        order: HumanOrder,
+        key: &StreamKey,
+        answer: crate::hub::TickEvent,
+    ) -> Uuid {
+        let placed = probed(root, key, answer, root.place_working(order.compose()))
+            .await
+            .expect("the root answers");
+        assert!(
+            placed.held && matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+        placed.intent_id
+    }
+
+    /// The SPY orders that reached `account`'s actor.
+    fn sent_spy(root: &TradingRoot, account: &str) -> Vec<OrderIntent> {
+        sent_in(root, account, "SPY")
+    }
+
+    /// The orders in `symbol` that reached `account`'s actor.
+    fn sent_in(root: &TradingRoot, account: &str, symbol: &str) -> Vec<OrderIntent> {
+        root.read_model()
+            .account(account)
+            .map(|view| {
+                view.orders
+                    .values()
+                    .filter(|order| order.intent.kind.instrument().id() == symbol)
+                    .map(|order| order.intent.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `order` held, good till cancelled, until `symbol` `predicate` `price`
+    /// on `judge`.
+    fn when(
+        mut order: HumanOrder,
+        symbol: &str,
+        predicate: intent::Predicate,
+        price: i64,
+        judge: Option<Judge>,
+    ) -> HumanOrder {
+        let OrderKind::Order {
+            tif, constraints, ..
+        } = &mut order.kind
+        else {
+            unreachable!()
+        };
+        *tif = Tif::Gtc;
+        *constraints = Some(intent::Constraints {
+            activate: vec![intent::Rule::Price(intent::PriceRule {
+                symbol: symbol.into(),
+                predicate,
+                price: Decimal::new(price, 0),
+                join: intent::Join::And,
+                trigger: None,
+                judge,
+            })],
+            ..intent::Constraints::default()
+        });
+        order
+    }
+
+    /// An MNQZ26 market buy on `SIM`, its rule [`when`]'s.
+    fn mnq_buy() -> HumanOrder {
+        let mut order = spy_when_spx_below("SIM");
+        order.ref_price = Decimal::new(21_000, 0);
+        let OrderKind::Order {
+            instrument,
+            side,
+            entry,
+            ..
+        } = &mut order.kind
+        else {
+            unreachable!()
+        };
+        *instrument = intent::Instrument::Future {
+            root: "MNQ".into(),
+            year: 2026,
+            month: 12,
+        };
+        (*side, *entry) = (Side::Buy, Some(intent::Exec::Market));
+        order
+    }
+
+    /// The stream `symbol`'s `judge` reads.
+    fn judged_key(symbol: &str, judge: Judge) -> StreamKey {
+        stream_key(&crate::hub::untyped_item(symbol).unwrap(), judge)
+    }
+
+    /// A live SPY quote, `bid` by `ask`, stamped `at`.
+    fn spy_quote(bid: i64, ask: i64, at: i64) -> crate::hub::TickEvent {
+        crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
+            symbol: "SPY".into(),
+            class: InstrumentClass::Equity,
+            provider: taji_alpaca::provider(),
+            bid_price: Some(Decimal::new(bid, 0)),
+            ask_price: Some(Decimal::new(ask, 0)),
+            bid_size: None,
+            ask_size: None,
+            ts_event: Some(at * 1_000_000_000),
+            ts_init: at * 1_000_000_000,
+            delayed: Some(false),
+            halted: None,
+            session: None,
+        })
+    }
+
+    /// Holds [`spy_when_spx_below`] on `account`, placed now, SPX printing 5001.
+    async fn held_spy(root: &Arc<TradingRoot>, account: &str) -> Uuid {
+        let answer = equity_print("SPX", 5_001.0, now());
+        held_order(root, spy_when_spx_below(account), &spx_key(), answer).await
+    }
+
+    fn order_row(root: &Arc<TradingRoot>, account: &str, id: Uuid) -> Value {
+        crate::model::TradingModel::boot(root, account)
+            .read(&format!("trading/{account}/orders/{id}"))
+            .unwrap_or_else(|| panic!("no orders/{id}"))
+    }
+
+    /// A cancel that lands after the rule passed and before the place sends
+    /// is answered and sends nothing.
+    #[tokio::test]
+    async fn a_cancel_while_an_activation_fires_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let id = held_spy(&root, "SIM").await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *root.exits().fire_gate.lock().unwrap() = Some(gate.clone());
+        let exits = root.exits().clone();
+        let firing = tokio::spawn(async move { rule_print(&exits, 4_999.0, next_open()).await });
+        settle("the rule passed", || {
+            !root.exits().holds_activation("SIM", id)
+        })
+        .await;
+        assert_eq!(order_row(&root, "SIM", id)["state"], "sending");
+
+        assert_eq!(
+            root.cancel_as(&OrderSource::Human, "SIM", id, "cancel")
+                .await
+                .expect("released"),
+            stadium::actor::CancelOutcome::Canceled
+        );
+        gate.add_permits(1);
+        firing.await.unwrap();
+        drained(&root, "SIM").await;
+        assert!(sent_spy(&root, "SIM").is_empty(), "nothing sent");
+        assert_eq!(order_row(&root, "SIM", id)["state"], "cancelled");
+    }
+
+    /// An `intent_id` Taji holds, or held until a cancel, is its order's to the
+    /// claim: the same order is `Placed` and other legs `Reused`, so a retry
+    /// after the cancel holds nothing again.
+    #[tokio::test]
+    async fn a_held_activations_intent_id_is_claimed() {
+        use crate::root::Known;
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let id = held_spy(&root, "SIM").await;
+        let spy = intent::Instrument::Equity {
+            symbol: "SPY".into(),
+        };
+        let (same, other) = ([(&spy, Side::Sell)], [(&spy, Side::Buy)]);
+        let placed = Some(Known::Placed {
+            account: "SIM".into(),
+        });
+        let human = OrderSource::Human;
+        for (when, cancel) in [("held", true), ("cancelled", false)] {
+            let known = root.claim(id, &human, Some("SIM"), Some(&same)).await;
+            assert_eq!(known.err(), placed, "{when}");
+            let known = root.claim(id, &human, Some("SIM"), Some(&other)).await;
+            assert!(matches!(known.err(), Some(Known::Reused(_))), "{when}");
+            if cancel {
+                root.cancel_as(&human, "SIM", id, "cancel")
+                    .await
+                    .expect("released");
+            }
+        }
+    }
+
+    /// A cancelled activation reads cancelled across a relaunch, and its
+    /// `intent_id` is still its order's to the claim: a retry places nothing.
+    #[tokio::test]
+    async fn an_ended_activation_answers_after_a_relaunch() {
+        use crate::root::Known;
+        let dir = tempfile::tempdir().unwrap();
+        let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let id = held_spy(&first, "SIM").await;
+        (first.cancel_as(&OrderSource::Human, "SIM", id, "cancel"))
+            .await
+            .expect("released");
+        drop(first);
+
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        assert_eq!(
+            root.exits().activation_row("SIM", id).map(|row| row.state),
+            Some(ActivationState::Cancelled)
+        );
+        let spy = intent::Instrument::Equity {
+            symbol: "SPY".into(),
+        };
+        let known = (root.claim(
+            id,
+            &OrderSource::Human,
+            Some("SIM"),
+            Some(&[(&spy, Side::Sell)]),
+        ))
+        .await;
+        assert_eq!(
+            known.err(),
+            Some(Known::Placed {
+                account: "SIM".into()
+            })
+        );
+    }
+
+    /// An ended activation is kept 90 days from its end: a boot drops one
+    /// ended 91 days ago and keeps one ended 89 days ago.
+    #[tokio::test]
+    async fn an_ended_activation_is_kept_ninety_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let (old, young) = (held_spy(&first, "SIM").await, held_spy(&first, "SIM").await);
+        for id in [old, young] {
+            (first.cancel_as(&OrderSource::Human, "SIM", id, "cancel"))
+                .await
+                .expect("released");
+        }
+        drop(first);
+        let mut file = exits_file(dir.path());
+        let now = jiff::Timestamp::now().as_second();
+        for (id, days) in [(old, 91), (young, 89)] {
+            file["ended"][id.to_string()]["ended_utc"] = json!(now - days * 86_400);
+        }
+        std::fs::write(dir.path().join("exits.json"), file.to_string()).unwrap();
+
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        assert!(root.exits().activation(old).is_none(), "pruned");
+        assert!(root.exits().activation(young).is_some(), "kept");
+        assert!(
+            root.exits().notices().is_empty(),
+            "{:?}",
+            root.exits().notices()
+        );
+    }
+
+    /// A fired activation whose place may rest at the venue is framed sent,
+    /// unconfirmed, and never ended rejected: reconcile reads it.
+    #[tokio::test]
+    async fn an_ambiguous_activation_is_unconfirmed_never_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::UnconfirmedPlaceAt(
+            Decimal::new(400, 0),
+        ));
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(crate::journal::NotifyingJournal::in_memory()),
+        )
+        .await
+        .expect("the double boots");
+        let id = held_spy(&root, "SIM").await;
+        let mut heard = root.exits().subscribe();
+        gate.open.add_permits(1);
+
+        rule_print(root.exits(), 4_999.0, next_open()).await;
+
+        let failed = failures(&mut heard);
+        assert!(
+            failed.iter().any(|f| f.starts_with(&format!(
+                "held activation {id} on SIM was sent, unconfirmed: "
+            ))),
+            "{failed:?}"
+        );
+        assert!(
+            !failed.iter().any(|f| f.contains("did not fire")),
+            "{failed:?}"
+        );
+        assert_ne!(order_row(&root, "SIM", id)["state"], "rejected");
+    }
+
+    /// A fired activation whose place is lost on the network after the request
+    /// left reads the same: it may rest at the venue.
+    #[tokio::test]
+    async fn a_lost_activation_is_unconfirmed_never_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ops) =
+            crate::arms::Refusing::arm(crate::arms::Refuses::LostPlaceAt(Decimal::new(400, 0)));
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(crate::journal::NotifyingJournal::in_memory()),
+        )
+        .await
+        .expect("the double boots");
+        let id = held_spy(&root, "SIM").await;
+        let mut heard = root.exits().subscribe();
+
+        rule_print(root.exits(), 4_999.0, next_open()).await;
+
+        let failed = failures(&mut heard);
+        assert!(
+            failed.iter().any(|f| f.starts_with(&format!(
+                "held activation {id} on SIM was sent, unconfirmed: "
+            ))),
+            "{failed:?}"
+        );
+        assert!(
+            !failed.iter().any(|f| f.contains("did not fire")),
+            "{failed:?}"
+        );
+        assert_ne!(order_row(&root, "SIM", id)["state"], "rejected");
+    }
+
+    /// A Day activation ends unsent at its session's close, from the wake or
+    /// at the next boot: the next morning's print never fires it.
+    #[tokio::test]
+    async fn a_day_activation_ends_at_the_close_and_at_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let first = root(dir.path(), &["SIM"], &vendor).await;
+        let mut heard = first.exits().subscribe();
+        let id = held_spy(&first, "SIM").await;
+        first.exits().held_at(id, MINUTE - 30);
+        settle("the wake ended it", || {
+            !first.exits().holds_activation("SIM", id)
+        })
+        .await;
+        // 09:31 ET the next day.
+        rule_print(first.exits(), 4_999.0, MINUTE + 86_400).await;
+        drained(&first, "SIM").await;
+        assert!(sent_spy(&first, "SIM").is_empty(), "never sent");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.contains(&format!("{id}")) && err.contains("expired")),
+            "{said:?}"
+        );
+        assert_eq!(order_row(&first, "SIM", id)["state"], "expired");
+
+        let at_boot = held_spy(&first, "SIM").await;
+        // Saved backdated, then nothing more runs: no await between.
+        first.exits().held_at(at_boot, MINUTE - 30);
+        first.exits().quiesce();
+        drop(first);
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        assert!(
+            !root.exits().holds_activation("SIM", at_boot),
+            "dropped at boot"
+        );
+        assert_eq!(order_row(&root, "SIM", at_boot)["state"], "expired");
+        assert!(exits_file(dir.path())["activations"][at_boot.to_string()].is_null());
+    }
+
+    /// One wake ends a held activation at its time in force, with no print:
+    /// the clock alone moves it.
+    #[tokio::test]
+    async fn an_activation_expires_from_the_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let mut intent = spy_when_spx_below("SIM").compose().intent().clone();
+        // On a whole second, as the wake reads it.
+        let end = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 3_600).unwrap();
+        let OrderKind::Order { tif, .. } = &mut intent.kind else {
+            unreachable!()
+        };
+        *tif = Tif::Gtd(intent::GoodTill::At(end));
+        let id = intent.intent_id;
+        let answer = equity_print("SPX", 5_001.0, now());
+        let hold = root.exits().activate(intent, Track::Ack);
+        (probed(&root, &spx_key(), answer, hold).await).expect("held");
+        let mut heard = root.exits().subscribe();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(root.exits().holds_activation("SIM", id));
+
+        // The wake is due once the clock reaches `end` (up to a second later:
+        // it sleeps whole seconds), and the paused clock stopped at a wall
+        // instant between these two readings, however long the hold took.
+        let before = jiff::Timestamp::now();
+        tokio::time::pause();
+        let after = jiff::Timestamp::now();
+        let to_end = |from: jiff::Timestamp| Duration::try_from(end.duration_since(from)).unwrap();
+        let short = to_end(after) - Duration::from_secs(1);
+        tokio::time::advance(short).await;
+        tokio::task::yield_now().await;
+        assert!(root.exits().holds_activation("SIM", id), "ended early");
+        tokio::time::advance(to_end(before) + Duration::from_secs(1) - short).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!root.exits().holds_activation("SIM", id), "still held");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.contains(&format!("{id}")) && err.contains("expired")),
+            "{said:?}"
+        );
+    }
+
+    /// An activation is held on a live stream only: a rule symbol only a
+    /// delayed source streams is refused, nothing held.
+    #[tokio::test]
+    async fn an_activation_on_a_delayed_only_source_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        delayed_equities(root.hub());
+        let intent = spy_when_spx_below("SIM").compose().intent().clone();
+        let id = intent.intent_id;
+        let err = (root.exits().activate(intent, Track::Ack).await).expect_err("delayed only");
+        assert!(
+            err.to_string().contains("only a delayed source streams it"),
+            "{err}"
+        );
+        assert!(!root.exits().holds_activation("SIM", id));
+        assert!(root.exits().streams().is_empty());
+    }
+
+    /// Exits open no 1m bars: a hub whose bars are refused still holds a
+    /// level and an activation, on their prints.
+    #[tokio::test]
+    async fn exits_open_no_bars_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        root.hub().learn_refusal(
+            taji_alpaca::provider(),
+            InstrumentClass::Equity,
+            DataProduct::Bars,
+            crate::hub::products::Span::Live,
+        );
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("held on its prints");
+        let id = held_spy(&root, "SIM").await;
+        assert!(exits.holds_activation("SIM", id));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            vendor.asked().is_empty(),
+            "a bars subscription: {:?}",
+            vendor.asked()
+        );
+        assert!(
+            (exits.streams().keys()).all(|(_, product)| *product == DataProduct::Trades),
+            "{:?}",
+            exits.streams().keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Only prints from the hold on are judged: one before it that crossed
+    /// before the order existed never fires it.
+    #[tokio::test]
+    async fn a_print_before_the_hold_never_fires_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let id = held_spy(&root, "SIM").await;
+        let at = next_open() + 30;
+        root.exits().held_at(id, at);
+        rule_print(root.exits(), 4_999.0, at - 1).await;
+        drained(&root, "SIM").await;
+        assert!(sent_spy(&root, "SIM").is_empty(), "a print before the hold");
+        assert!(root.exits().holds_activation("SIM", id));
+
+        rule_print(root.exits(), 4_999.0, at).await;
+        settle("the hold's own second fires it", || {
+            !sent_spy(&root, "SIM").is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_seat_activation_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let err = root
+            .place_as(
+                OrderSource::Seat("d/s".into()),
+                Uuid::now_v7(),
+                spy_when_spx_below("SIM"),
+                Track::Ack,
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(err.to_string(), "SIM does not hold activate for a seat");
+        assert!(
+            root.exits().node()["rows"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        );
+    }
+
+    /// The sim holds no activation rule, so Taji holds it: nothing reaches
+    /// the venue until an SPX regular-session low below 5000, then the order
+    /// goes once, under its own id, without the rule.
+    #[tokio::test]
+    async fn a_price_rule_no_venue_holds_is_held_by_taji() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let id = held_spy(&root, "SIM").await;
+        drained(&root, "SIM").await;
+        assert!(sent_spy(&root, "SIM").is_empty(), "held, not sent");
+        let model = crate::model::TradingModel::boot(&root, "SIM");
+        let orders = model.read("trading/SIM/orders").expect("the orders read");
+        let row = orders
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["intent_id"] == json!(id)))
+            .unwrap_or_else(|| panic!("no held row: {orders}"));
+        assert_eq!(row["state"], "held", "{row}");
+        assert_eq!(row["held_by"], "taji", "{row}");
+        assert_eq!(
+            row["note"],
+            "sent when SPX < 5000 on each live print; judged in SPY's session, only while Taji runs"
+        );
+        assert_eq!(row["suspended"], Value::Null, "{row}");
+        assert_eq!(exits_node_activations(root.exits(), "SPY"), 1);
+
+        rule_print(root.exits(), 5_001.0, next_open()).await;
+        // Before the regular session.
+        rule_print(root.exits(), 4_999.0, next_open() - 60).await;
+        drained(&root, "SIM").await;
+        assert!(
+            sent_spy(&root, "SIM").is_empty(),
+            "5001 is not below 5000, and a pre-market print is not judged"
+        );
+
+        rule_print(root.exits(), 4_999.0, next_open() + 1).await;
+        settle("the order was sent", || !sent_spy(&root, "SIM").is_empty()).await;
+        let sent = sent_spy(&root, "SIM");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].intent_id, id, "under its own id");
+        assert_eq!(sent[0].source, OrderSource::Human);
+        assert!(
+            sent[0].kind.constraints().is_none(),
+            "no rule at the venue: {:?}",
+            sent[0].kind
+        );
+        assert!(!root.exits().holds_activation("SIM", id));
+
+        rule_print(root.exits(), 4_990.0, next_open() + 2).await;
+        drained(&root, "SIM").await;
+        assert_eq!(
+            sent_spy(&root, "SIM").len(),
+            1,
+            "a fired activation never refires"
+        );
+    }
+
+    fn exits_node_activations(exits: &Exits, symbol: &str) -> usize {
+        exits.node()["rows"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["symbol"] == symbol))
+            .and_then(|row| row["activations"].as_array().map(Vec::len))
+            .unwrap_or_default()
+    }
+
+    /// A relaunch re-holds what Taji held, an unbound account's kept and
+    /// never fired; a cancel releases it and nothing fires after.
+    #[tokio::test]
+    async fn a_held_activation_survives_a_relaunch_and_a_cancel_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let first = root(dir.path(), &["SIM", "GONE"], &vendor).await;
+        let id = held_spy(&first, "SIM").await;
+        let gone = held_spy(&first, "GONE").await;
+        // Held now, so the relaunch finds them in force.
+        let now = jiff::Timestamp::now().as_second();
+        first.exits().held_at(id, now);
+        first.exits().held_at(gone, now);
+        drop(first);
+
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        assert!(root.exits().holds_activation("SIM", id), "re-held");
+        assert!(root.exits().holds_activation("GONE", gone), "kept");
+        settle("the stream reopened", || {
+            (root.exits().streams()).contains_key(&spx_key())
+        })
+        .await;
+
+        assert_eq!(
+            root.cancel_as(&OrderSource::Seat("d/s".into()), "SIM", id, "cancel")
+                .await
+                .expect_err("not the seat's")
+                .to_string(),
+            format!("config: {id} is not d/s's")
+        );
+        assert_eq!(
+            root.cancel_as(&OrderSource::Human, "SIM", id, "cancel")
+                .await
+                .expect("released"),
+            stadium::actor::CancelOutcome::Canceled
+        );
+        assert!(!root.exits().holds_activation("SIM", id));
+        rule_print(root.exits(), 4_999.0, next_open()).await;
+        drained(&root, "SIM").await;
+        assert!(
+            sent_spy(&root, "SIM").is_empty(),
+            "a released activation never fires"
+        );
+        assert!(
+            root.exits().holds_activation("GONE", gone),
+            "an unbound account's activation is not worked"
+        );
+        let file = exits_file(dir.path());
+        assert!(file["activations"][gone.to_string()].is_object(), "{file}");
+        assert!(file["activations"][id.to_string()].is_null(), "{file}");
+    }
+
+    /// `root`'s activations held now, saved, then nothing more runs; a
+    /// relaunch on `dir`.
+    async fn relaunched(root: Arc<TradingRoot>, ids: &[Uuid], dir: &Path) -> Arc<TradingRoot> {
+        let now = jiff::Timestamp::now().as_second();
+        for id in ids {
+            root.exits().held_at(*id, now);
+        }
+        root.exits().quiesce();
+        drop(root);
+        self::root(dir, &["SIM"], &FakeStream::new()).await
+    }
+
+    /// A rule crossed while Taji was closed: the relaunch's first update past
+    /// it suspends the activation, flagged and never sent, still suspended
+    /// after a second relaunch until a cancel releases it. A first update
+    /// after a relaunch not past it leaves the next one past it to fire, once.
+    #[tokio::test]
+    async fn a_relaunch_suspends_an_activation_crossed_while_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let id = held_spy(&first, "SIM").await;
+        let second = relaunched(first, &[id], dir.path()).await;
+        let mut heard = second.exits().subscribe();
+        rule_print(second.exits(), 4_999.0, next_open()).await;
+        rule_print(second.exits(), 4_990.0, next_open() + 1).await;
+        drained(&second, "SIM").await;
+        assert!(sent_spy(&second, "SIM").is_empty(), "crossed while closed");
+        assert!(second.exits().holds_activation("SIM", id), "kept");
+        let flagged = format!("flagged: held activation {id} on SIM: SPX crossed < 5000 at ");
+        let said = failures(&mut heard);
+        assert_eq!(
+            said.iter().filter(|f| f.starts_with(&flagged)).count(),
+            1,
+            "{said:?}"
+        );
+        assert!(
+            exits_file(dir.path())["activations"][id.to_string()]["suspended"].is_string(),
+            "saved suspended"
+        );
+
+        let third = relaunched(second, &[], dir.path()).await;
+        rule_print(third.exits(), 4_999.0, next_open() + 2).await;
+        drained(&third, "SIM").await;
+        assert!(sent_spy(&third, "SIM").is_empty(), "still suspended");
+        assert!(third.exits().holds_activation("SIM", id));
+        assert_eq!(
+            (third
+                .cancel_as(&OrderSource::Human, "SIM", id, "cancel")
+                .await)
+                .expect("released"),
+            stadium::actor::CancelOutcome::Canceled
+        );
+        assert!(!third.exits().holds_activation("SIM", id));
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let id = held_spy(&first, "SIM").await;
+        let root = relaunched(first, &[id], dir.path()).await;
+        rule_print(root.exits(), 5_001.0, next_open()).await;
+        rule_print(root.exits(), 4_999.0, next_open() + 1).await;
+        settle("the order was sent", || !sent_spy(&root, "SIM").is_empty()).await;
+        rule_print(root.exits(), 4_990.0, next_open() + 2).await;
+        drained(&root, "SIM").await;
+        assert_eq!(sent_spy(&root, "SIM").len(), 1, "sent once");
+    }
+
+    /// An MNQ buy held on SPY's quote mid fires on the first quote whose mid
+    /// passes, once; a print past the rule is not a quote.
+    #[tokio::test]
+    async fn an_activation_judges_its_quote_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let mid = Judge::Quote(QuoteSide::Mid);
+        let key = judged_key("SPY", mid);
+        let order = when(mnq_buy(), "SPY", intent::Predicate::Gte, 500, Some(mid));
+        let id = held_order(&root, order, &key, spy_quote(498, 499, now())).await;
+        root.exits().held_at(id, MINUTE - 60);
+
+        let print = update_of(equity_print("SPY", 510.0, MINUTE));
+        root.exits().judged(&key, print).await;
+        root.exits()
+            .judged(&key, update_of(spy_quote(499, 500, MINUTE)))
+            .await;
+        drained(&root, "SIM").await;
+        assert!(
+            sent_in(&root, "SIM", "MNQZ26").is_empty(),
+            "a print, a mid of 499.5"
+        );
+
+        root.exits()
+            .judged(&key, update_of(spy_quote(500, 501, MINUTE + 1)))
+            .await;
+        settle("the order was sent", || {
+            !sent_in(&root, "SIM", "MNQZ26").is_empty()
+        })
+        .await;
+        root.exits()
+            .judged(&key, update_of(spy_quote(502, 503, MINUTE + 2)))
+            .await;
+        drained(&root, "SIM").await;
+        let sent = sent_in(&root, "SIM", "MNQZ26");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].intent_id, id);
+    }
+
+    /// An activation is judged in its order instrument's session, not its
+    /// rule symbol's: an SPY print at 22:00 ET fires an MNQ buy (Globex), the
+    /// same hour's QQQ print not an SPY order, a print in Globex's 17:00 ET
+    /// halt neither.
+    #[tokio::test]
+    async fn an_activations_session_is_the_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let (spy_key, qqq_key) = (
+            judged_key("SPY", Judge::Tick),
+            judged_key("QQQ", Judge::Tick),
+        );
+        let gte = intent::Predicate::Gte;
+        let mnq = when(mnq_buy(), "SPY", gte, 500, None);
+        let mnq = held_order(&root, mnq, &spy_key, equity_print("SPY", 499.0, now())).await;
+        let spy = when(spy_when_spx_below("SIM"), "QQQ", gte, 400, None);
+        let spy = held_order(&root, spy, &qqq_key, equity_print("QQQ", 399.0, now())).await;
+        root.exits().held_at(mnq, MINUTE - 60);
+        root.exits().held_at(spy, MINUTE - 60);
+        let (halt, night) = (MINUTE + 115_140, MINUTE + 131_340);
+
+        let print = |symbol, at| update_of(equity_print(symbol, 501.0, at));
+        root.exits().judged(&spy_key, print("SPY", halt)).await;
+        root.exits().judged(&qqq_key, print("QQQ", night)).await;
+        drained(&root, "SIM").await;
+        assert!(
+            sent_in(&root, "SIM", "MNQZ26").is_empty(),
+            "the Globex halt"
+        );
+        assert!(
+            sent_spy(&root, "SIM").is_empty(),
+            "SPY's regular session is closed"
+        );
+
+        root.exits().judged(&spy_key, print("SPY", night)).await;
+        settle("the MNQ buy was sent", || {
+            !sent_in(&root, "SIM", "MNQZ26").is_empty()
+        })
+        .await;
+        assert!(root.exits().holds_activation("SIM", spy));
+        assert!(sent_spy(&root, "SIM").is_empty());
+    }
+
+    /// A reopen's gap bars that pass a held activation's rule note it, never
+    /// send it: the live print after them does not pass.
+    #[tokio::test]
+    async fn a_gap_notes_an_activation_crossed_in_its_bars() {
+        let dir = tempfile::tempdir().unwrap();
+        let forming = crate::hub::tests::fresh_minute();
+        let store = crate::hub::store::Store::new(dir.path().join("store"));
+        let raw = taji_types::Adjustment::Raw;
+        crate::hub::tests::stored_minutes_on(
+            &store,
+            "AMD",
+            &[forming],
+            taji_alpaca::provider(),
+            raw,
+        );
+        // The store covers the gap: no vendor is asked.
+        let hub = Hub::sourced(
+            vec![(
+                taji_alpaca::provider(),
+                FakeStream::new() as Arc<dyn taji_brokerage::traits::LiveStream>,
+            )],
+            crate::hub::tests::alpaca_on("http://127.0.0.1:9"),
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        let root = TradingRoot::boot(&config(dir.path(), &["SIM"], hub))
+            .await
+            .expect("the sim arms");
+        let order = when(
+            spy_when_spx_below("SIM"),
+            "AMD",
+            intent::Predicate::Lt,
+            95,
+            None,
+        );
+        let id = held_order(&root, order, &amd_key(), equity_print("AMD", 100.0, now())).await;
+        let exits = root.exits();
+        exits.lapsed(&amd_key(), "socket closed", "reopening");
+        let mut heard = exits.subscribe();
+
+        reopen(exits, taji_alpaca::provider()).await;
+        let said = until_noted(&mut heard).await;
+        let note = format!(
+            "held activation {id} on SIM: AMD crossed < 95 during a feed gap at {}; not sent, still watching",
+            utc(forming)
+        );
+        assert!(said.contains(&note), "{said:?}");
+        drained(&root, "SIM").await;
+        assert!(sent_spy(&root, "SIM").is_empty(), "the gap sent it");
+        assert!(exits.holds_activation("SIM", id));
+    }
+
+    /// A hold whose rule already passes on the live price is refused before
+    /// anything is held or saved.
+    #[tokio::test]
+    async fn an_activation_hold_already_past_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let intent = spy_when_spx_below("SIM").compose().intent().clone();
+        let id = intent.intent_id;
+        let hold = root.exits().activate(intent, Track::Ack);
+        let past = equity_print("SPX", 4_999.0, now());
+        let err = (probed(&root, &spx_key(), past, hold).await).expect_err("already past");
+        assert!(
+            err.to_string()
+                .ends_with("SPX tick is 4999, already past the rule < 5000; nothing held"),
+            "{err}"
+        );
+        assert!(!root.exits().holds_activation("SIM", id));
+        assert!(root.exits().streams().is_empty());
+        assert!(unsaved(dir.path(), id));
+    }
+
+    /// No live price in time: refused, nothing held or saved.
+    #[tokio::test]
+    async fn an_activation_hold_with_no_live_price_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let _silent = root.hub().serve_ticks();
+        let intent = spy_when_spx_below("SIM").compose().intent().clone();
+        let id = intent.intent_id;
+        let err = (root.exits().activate(intent, Track::Ack).await).expect_err("no price");
+        let TradingError::NoSource(why) = err else {
+            panic!("{err}");
+        };
+        assert_eq!(why, "equity:SPX: no live tick price yet");
+        assert!(!root.exits().holds_activation("SIM", id));
+        assert!(root.exits().streams().is_empty());
+        assert!(unsaved(dir.path(), id));
+    }
+
+    /// `exits.json` under `dir` holds no activation `id`.
+    fn unsaved(dir: &Path, id: Uuid) -> bool {
+        !dir.join("exits.json").exists() || exits_file(dir)["activations"][id.to_string()].is_null()
+    }
+
+    /// `trading/exits` puts an activation on its order instrument's row, with
+    /// the feed its rule is judged on.
+    #[tokio::test]
+    async fn an_activation_sits_on_its_orders_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let id = held_spy(&root, "SIM").await;
+        let node = root.exits().node()["rows"].clone();
+        let rows = node.as_array().expect("rows");
+        assert!(rows.iter().all(|row| row["symbol"] != "SPX"), "{node}");
+        let row = rows
+            .iter()
+            .find(|row| row["symbol"] == "SPY")
+            .expect("SPY's row");
+        let held = &row["activations"][0];
+        assert_eq!(held["intent_id"], json!(id), "{held}");
+        assert_eq!(held["suspended"], Value::Null, "{held}");
+        assert_eq!(held["feed"]["product"], "trades", "{held}");
+    }
+
+    /// Two puts' quotes, per contract `(bid, ask)`, dated a minute ahead so
+    /// the sim's net bar is never the placement minute: the sim fills off
+    /// them ([`quote`] also hands each to the supervisor, netted as the
+    /// hub's composed spread stream nets them: one per kernel, each reopen a
+    /// fresh one).
+    #[derive(Debug, Default)]
+    struct Nets(
+        std::sync::Mutex<BTreeMap<String, (i64, i64)>>,
+        std::sync::Mutex<Option<crate::hub::Composed>>,
+    );
+
+    impl Nets {
+        fn quote(&self, contract: &str, bid: i64, ask: i64) {
+            self.0.lock().unwrap().insert(contract.into(), (bid, ask));
+        }
+
+        fn of(&self, legs: &[intent::Leg]) -> Option<NetQuote> {
+            let quotes = &*self.0.lock().unwrap();
+            let (mut bid, mut ask) = (Decimal::ZERO, Decimal::ZERO);
+            for leg in legs {
+                let (b, a) = quotes.get(&leg.instrument.id())?;
+                let (b, a) = (Decimal::new(*b, 2), Decimal::new(*a, 2));
+                match leg.side {
+                    Side::Buy => (bid, ask) = (bid + b, ask + a),
+                    Side::Sell => (bid, ask) = (bid - a, ask - b),
+                }
+            }
+            let ts = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60);
+            Some(NetQuote {
+                bid,
+                ask,
+                mid: (bid + ask) / Decimal::TWO,
+                ts,
+            })
+        }
+    }
+
+    impl stadium::sim::Marks for Nets {
+        fn last(&self, _: &str) -> Option<stadium::sim::Mark> {
+            None
+        }
+
+        fn net<'a>(
+            &'a self,
+            legs: &'a [intent::Leg],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<stadium::sim::SpreadMark>> + Send + 'a>,
+        > {
+            let marked = self.of(legs).map(|net| {
+                let quotes = &self.0.lock().unwrap();
+                let mids = legs
+                    .iter()
+                    .map(|l| {
+                        let (b, a) = quotes[&l.instrument.id()];
+                        Decimal::new(b + a, 2) / Decimal::TWO
+                    })
+                    .collect();
+                (net, mids)
+            });
+            Box::pin(std::future::ready(marked))
+        }
+    }
+
+    /// The spread's legs: SPY puts a month past the clock the supervisor
+    /// reads, so no run outlives their expiry.
+    static SHORT: LazyLock<String> = LazyLock::new(|| put(500));
+    static LONG: LazyLock<String> = LazyLock::new(|| put(495));
+
+    /// SPY's `strike` put, OCC, expiring 31 days after today (ET).
+    fn put(strike: u32) -> String {
+        let expiry = jiff::Timestamp::now()
+            .in_tz("America/New_York")
+            .expect("the New York zone loads")
+            .date()
+            .checked_add(jiff::Span::new().days(31))
+            .expect("a date a month out");
+        format!("SPY{}P{:08}", expiry.strftime("%y%m%d"), strike * 1000)
+    }
+    /// A root on the sim row over `journal` whose spreads fill off `nets`,
+    /// its actors and chases on `clock`; the sim's book is kept in `dir`, so
+    /// a relaunch meets what it held.
+    async fn sim_root(
+        dir: &Path,
+        nets: &Arc<Nets>,
+        journal: &Arc<crate::journal::NotifyingJournal>,
+        clock: Clock,
+    ) -> Arc<TradingRoot> {
+        sim_root_over(
+            dir,
+            nets,
+            journal,
+            BTreeMap::new(),
+            hub_over(FakeStream::new()),
+            clock,
+        )
+        .await
+    }
+
+    /// [`sim_root`] over `hub`, whose venue answers reads off `reads`.
+    async fn sim_root_over(
+        dir: &Path,
+        nets: &Arc<Nets>,
+        journal: &Arc<crate::journal::NotifyingJournal>,
+        reads: BTreeMap<String, Arc<dyn VenueReads>>,
+        hub: Arc<Hub>,
+        clock: Clock,
+    ) -> Arc<TradingRoot> {
+        let (_, ops) = crate::arms::sim_arm(Some(nets.clone()), Some(dir.join("sim.json")))
+            .expect("the sim arm");
+        reopened(nets);
+        let config = TradingConfig {
+            reconcile_cadence: Duration::from_millis(50),
+            ..config(dir, &["SIM"], hub)
+        };
+        TradingRoot::boot_clocked(
+            &config,
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            reads,
+            BTreeMap::new(),
+            journal.clone(),
+            clock,
+        )
+        .await
+        .expect("the sim boots")
+    }
+
+    /// A [`sim_root`] and a put vertical sold for a 1.20 credit (500 at
+    /// 2.00/2.10, 495 at 0.80/0.90) carrying `exits`, filled, both legs'
+    /// quotes judged once since.
+    async fn credit_vertical(
+        dir: &Path,
+        nets: &Arc<Nets>,
+        journal: &Arc<crate::journal::NotifyingJournal>,
+        exits: Vec<Tranche>,
+        clock: Clock,
+    ) -> (Arc<TradingRoot>, Uuid) {
+        let root = sim_root(dir, nets, journal, clock).await;
+        nets.quote(&SHORT, 200, 210);
+        nets.quote(&LONG, 80, 90);
+        let placed = root
+            .place_working(vertical(exits).compose())
+            .await
+            .expect("the spread places");
+        assert!(
+            matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+        let id = placed.intent_id;
+        settle("the entry filled", || {
+            root.read_model()
+                .order("SIM", id)
+                .is_some_and(|v| v.terminal.is_some())
+        })
+        .await;
+        quote(root.exits(), nets, &SHORT, 200, 210).await;
+        quote(root.exits(), nets, &LONG, 80, 90).await;
+        (root, id)
+    }
+
+    /// The vertical's spread stream opened afresh: no leg quoted yet.
+    fn reopened(nets: &Nets) {
+        let legs = vertical_legs();
+        *nets.1.lock().unwrap() = Some(crate::hub::Composed::new(&legs, taji_alpaca::provider()));
+    }
+
+    /// `contract`'s live quote at `bid`/`ask` cents: the sim fills off it and
+    /// the supervisor judges the spread stream's event off it as that
+    /// stream's task does.
+    async fn quote(exits: &Exits, nets: &Nets, contract: &str, bid: i64, ask: i64) {
+        sided(exits, nets, contract, Some(bid), Some(ask)).await;
+    }
+
+    /// [`quote`] with a side perhaps absent, the sim's then 0.
+    async fn sided(exits: &Exits, nets: &Nets, contract: &str, bid: Option<i64>, ask: Option<i64>) {
+        nets.quote(contract, bid.unwrap_or(0), ask.unwrap_or(0));
+        let key = spread_key(&vertical_legs());
+        let now = i64::try_from(jiff::Timestamp::now().as_nanosecond()).expect("ns in i64");
+        let quote = taji_brokerage::QuoteTick {
+            symbol: contract.into(),
+            class: InstrumentClass::Option,
+            provider: taji_alpaca::provider(),
+            bid_price: bid.map(|bid| Decimal::new(bid, 2)),
+            ask_price: ask.map(|ask| Decimal::new(ask, 2)),
+            bid_size: None,
+            ask_size: None,
+            ts_event: Some(now),
+            ts_init: now,
+            delayed: Some(false),
+            halted: None,
+            session: None,
+        };
+        let event = (nets.1.lock().unwrap().as_mut())
+            .expect("a sim root")
+            .on(Update::Quote(quote));
+        match event {
+            Some(crate::hub::TickEvent::Quote(row)) => exits.judged(&key, Update::Quote(row)).await,
+            Some(crate::hub::TickEvent::Shut(why)) => {
+                exits.lapsed(&key, &why, "resumes with its next row")
+            }
+            _ => {}
+        }
+    }
+
+    /// The vertical's legs: the 500 put sold, the 495 bought, opening.
+    fn vertical_legs() -> Vec<intent::Leg> {
+        let leg = |contract: &str, side| intent::Leg {
+            instrument: intent::Instrument::of_symbol(contract).expect("OCC"),
+            side,
+            ratio: 1,
+            effect: Some(PositionIntentEffect::Open),
+        };
+        vec![leg(&SHORT, Side::Sell), leg(&LONG, Side::Buy)]
+    }
+
+    /// A put vertical on SIM sold for a 1.20 credit carrying `exits`.
+    fn vertical(exits: Vec<Tranche>) -> HumanOrder {
+        HumanOrder {
+            hedge_ref: None,
+            account: "SIM".into(),
+            kind: OrderKind::Spread {
+                legs: vertical_legs(),
+                qty: exits.iter().map(|t| t.qty).sum(),
+                net: NetPrice::Credit(Decimal::new(120, 2)),
+                tif: Tif::Day,
+                session: EquitySession::Regular,
+                constraints: None,
+                chase: None,
+                exits,
+            },
+            ref_price: Decimal::from(380),
+            ref_price_asof: jiff::Timestamp::now(),
+        }
+    }
+
+    /// A root on SIM over the double refusing `refuses`.
+    async fn double_root(dir: &Path, refuses: crate::arms::Refuses) -> Arc<TradingRoot> {
+        let (_, ops) = crate::arms::Refusing::arm(refuses);
+        TradingRoot::boot_with(
+            &config(dir, &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal(),
+        )
+        .await
+        .expect("the double boots")
+    }
+
+    /// The order is read while its POST is still out: its exits read
+    /// supervised, never a relaunch's note.
+    #[tokio::test]
+    async fn a_spreads_exits_read_supervised_while_its_submit_is_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = crate::arms::Refuses::SlowPlace(Duration::from_secs(30));
+        let root = double_root(dir.path(), slow).await;
+        let order = vertical(vec![tranche(None, 240)]).compose();
+        let id = order.intent_id();
+        let placing = tokio::spawn({
+            let root = root.clone();
+            async move { root.place_working(order).await }
+        });
+        settle("the order journaled", || {
+            root.read_model().order("SIM", id).is_some()
+        })
+        .await;
+        assert!(!placing.is_finished(), "the POST is still out");
+        let rows = root.exits().spread_tranches(id);
+        assert_eq!(
+            rows.map(|r| (r[0].state, r[0].note.clone())),
+            Some((TrancheState::Supervised, None))
+        );
+        placing.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_spread_leaves_no_supervision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = double_root(dir.path(), crate::arms::Refuses::Place).await;
+        let placed = root
+            .place_working(vertical(vec![tranche(None, 240)]).compose())
+            .await
+            .expect("the submit answers");
+        assert!(
+            !matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+        assert_eq!(root.exits().spread_tranches(placed.intent_id), None);
+        assert!(exits_file(dir.path()).get("spreads").is_none());
+    }
+
+    /// A [`sim_root`] over the gated double whose next submit is answered
+    /// `AckedUnconfirmed`, the venue taking it when `taken`: the put vertical
+    /// of [`credit_vertical`] placed on it, its legs quoted to fill. The root,
+    /// the sim, and the spread's id.
+    async fn ambiguous_vertical(
+        dir: &Path,
+        nets: &Arc<Nets>,
+        taken: bool,
+    ) -> (Arc<TradingRoot>, Arc<stadium::sim::SimBroker>, Uuid) {
+        let sim = Arc::new(stadium::sim::SimBroker::with_marks(
+            stadium::clock::Clock::Wall,
+            nets.clone(),
+        ));
+        let (gate, ops) =
+            crate::arms::Refusing::gated_on(sim.clone(), crate::arms::Refuses::Nothing);
+        *gate.next_place.lock().unwrap() = Some((
+            taken,
+            taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+                "timed out after the request left".into(),
+            ),
+        ));
+        reopened(nets);
+        let config = TradingConfig {
+            reconcile_cadence: Duration::from_millis(50),
+            ..config(dir, &["SIM"], hub_over(FakeStream::new()))
+        };
+        let root = TradingRoot::boot_with(
+            &config,
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal(),
+        )
+        .await
+        .expect("the double boots");
+        nets.quote(&SHORT, 200, 210);
+        nets.quote(&LONG, 80, 90);
+        let order = vertical(vec![tranche(None, 240)]).compose();
+        let id = order.intent_id();
+        let err = root
+            .place_working(order)
+            .await
+            .expect_err("its answer was ambiguous");
+        assert!(matches!(err, TradingError::AmbiguousSubmit { .. }), "{err}");
+        (root, sim, id)
+    }
+
+    /// The venue may hold a spread whose submit was answered ambiguously:
+    /// its exits stay supervised, on disk too.
+    #[tokio::test]
+    async fn an_ambiguous_spread_submit_keeps_its_exits_supervised() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, _, id) = ambiguous_vertical(dir.path(), &nets, false).await;
+        let held = row(&root, id);
+        assert_eq!((held.state, held.note), (TrancheState::Supervised, None));
+        assert!(
+            exits_file(dir.path())["spreads"][format!("SIM|{id}")].is_object(),
+            "not on disk"
+        );
+    }
+
+    /// The venue took it: reconcile adopts it, it fills, and its stop is
+    /// judged as an accepted spread's.
+    #[tokio::test]
+    async fn an_adopted_ambiguous_spread_has_its_exits_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, _, id) = ambiguous_vertical(dir.path(), &nets, true).await;
+        settle("the entry adopted and filled", || {
+            root.read_model()
+                .order("SIM", id)
+                .is_some_and(|v| v.terminal.is_some())
+        })
+        .await;
+        quote(root.exits(), &nets, &SHORT, 200, 210).await;
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        assert_eq!(row(&root, id).state, TrancheState::Supervised);
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        let close = the_close(&root, id).await;
+        assert_closes(&close, NetPrice::Debit(Decimal::new(260, 2)));
+    }
+
+    /// The venue never took it: once reconcile ends the entry lost, the
+    /// spread's next row ends its exits unfilled, nothing sent.
+    #[tokio::test]
+    async fn a_lost_ambiguous_spread_ends_its_exits_unfilled() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        use taji_brokerage::traits::ExecutionOps;
+        let (root, sim, id) = ambiguous_vertical(dir.path(), &nets, false).await;
+        let journal = root.journal().clone();
+        let ops: Arc<dyn stadium::reconcile_ops::ReconcileOps> = Arc::new(
+            stadium::reconcile_ops::ReconcileView::new(sim.clone() as Arc<dyn ExecutionOps>),
+        );
+        let halts = tempfile::tempdir().unwrap();
+        let halt = stadium::halt::HaltController::new(
+            journal.clone(),
+            halts.path().to_path_buf(),
+            stadium::clock::Clock::Wall,
+        );
+        // Past the in-flight window: the first pass sights it lost, the second confirms.
+        for secs in [61, 62] {
+            let listed = (sim
+                .orders_since("tok", "SIM", jiff::Timestamp::UNIX_EPOCH)
+                .await)
+                .expect("the sim lists");
+            stadium::reconcile::reconcile_pass(
+                "SIM",
+                &journal,
+                &ops,
+                &listed,
+                None,
+                "tok",
+                taji_brokerage::FillSource::BrokerWire,
+                None,
+                jiff::Timestamp::now() + jiff::SignedDuration::from_secs(secs),
+                &halt,
+            )
+            .await
+            .expect("the pass runs");
+        }
+        settle("the entry ended", || {
+            root.read_model()
+                .order("SIM", id)
+                .is_some_and(|v| v.terminal.is_some())
+        })
+        .await;
+        quote(root.exits(), &nets, &LONG, 80, 90).await;
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        let ended = row(&root, id);
+        assert_eq!(ended.state, TrancheState::Ended, "{ended:?}");
+        assert_eq!(ended.note.as_deref(), Some("entry rejected unfilled"));
+        assert!(exits_sent(&root, "SIM").is_empty(), "a close was sent");
+    }
+
+    /// Both legs of a supervised spread adopted flat with no fill (an OCC
+    /// adjustment renames the contracts): the book's change ends the
+    /// supervision, framed, with no row of its quotes to wait for.
+    #[tokio::test]
+    async fn a_spread_adopted_flat_ends_on_the_book_change() {
+        use stadium::discrepancy::{Discrepancy, DiscrepancyKind, QuietMark};
+        use stadium::event::{AdjustmentBody, EventKind, NewEvent, TerminalSource};
+        use stadium::journal::Journal;
+
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let journal = journal();
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal,
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let now = jiff::Timestamp::now();
+        let mut events = Vec::new();
+        for (contract, held) in [(&*SHORT, -Decimal::ONE), (&*LONG, Decimal::ONE)] {
+            let break_id = Uuid::now_v7();
+            let discrepancy = Discrepancy {
+                break_id,
+                account: "SIM".into(),
+                instrument: contract.clone(),
+                owner: None,
+                kind: DiscrepancyKind::PositionMissing,
+                expected: held,
+                actual: Decimal::ZERO,
+                structure: Vec::new(),
+            };
+            let quiet = QuietMark {
+                last_order_event: 0,
+                venue_cum: Decimal::ZERO,
+                in_flight: Decimal::ZERO,
+            };
+            let adopted = EventKind::PositionAdjusted {
+                source: TerminalSource::HumanReported,
+                reason: "adopt".into(),
+                adjustment_id: format!("adopt:{break_id}"),
+                body: AdjustmentBody::LegOffset {
+                    instrument_id: contract.clone(),
+                    instrument: intent::Instrument::of_symbol(contract).expect("OCC"),
+                    quantity_delta: -held,
+                },
+            };
+            events.push(NewEvent::new(
+                "SIM",
+                now,
+                EventKind::DiscrepancyOpened { discrepancy, quiet },
+            ));
+            events.push(NewEvent::new("SIM", now, adopted));
+        }
+        (root.journal().append_money(&events).await).expect("the journal takes it");
+        settle("both legs flat", || {
+            (root.read_model().book("SIM").iter())
+                .filter(|row| [&*SHORT, &*LONG].contains(&&row.symbol().to_string()))
+                .all(|row| row.net.is_zero())
+        })
+        .await;
+        let mut heard = root.exits().subscribe();
+
+        root.exits().on_book("SIM");
+
+        let ended = row(&root, id);
+        assert_eq!(ended.state, TrancheState::Ended, "{ended:?}");
+        assert_eq!(ended.note.as_deref(), Some(RELEASED));
+        let said = failures(&mut heard);
+        assert!(
+            said.contains(&format!(
+                "released: flat: spread {id} on SIM: its legs are flat or were closed since"
+            )),
+            "{said:?}"
+        );
+    }
+
+    /// Both legs of a supervised spread closed and opened again
+    /// outside while Taji was down, before the day the venue's day read
+    /// covers: the relaunch reads it back and the supervision ends, nothing
+    /// sent.
+    #[tokio::test]
+    async fn a_spread_closed_outside_while_down_ends_at_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let journal = journal();
+        let (first, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal,
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let since = (first.read_model().order_fills("SIM", id).iter())
+            .map(|f| f.at)
+            .min()
+            .expect("the entry filled");
+        drop(first);
+        while jiff::Timestamp::now().as_second() <= since + 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let fill = |contract: &str, side, after: i64, id: &str| taji_brokerage::VenueFill {
+            instrument: intent::Instrument::of_symbol(contract).expect("OCC"),
+            side,
+            qty: Decimal::ONE,
+            price: Decimal::ONE,
+            at: since + after,
+            order_id: format!("outside-{id}"),
+            execution_id: id.into(),
+        };
+        let trip = vec![
+            fill(&SHORT, Side::Buy, 1, "a"),
+            fill(&LONG, Side::Sell, 1, "b"),
+            fill(&SHORT, Side::Sell, 2, "c"),
+            fill(&LONG, Side::Buy, 2, "d"),
+        ];
+        let reads = VenueFills::new(Some(since), Some(trip));
+        let second = sim_root_over(
+            dir.path(),
+            &nets,
+            &journal,
+            BTreeMap::from([("SIM".to_string(), reads.clone() as Arc<dyn VenueReads>)]),
+            hub_over(FakeStream::new()),
+            Clock::Wall,
+        )
+        .await;
+        let mut heard = second.exits().subscribe();
+        settle("the read back landed", || {
+            !second.exits().reading_back("SIM")
+        })
+        .await;
+        quote(second.exits(), &nets, &SHORT, 200, 210).await;
+        quote(second.exits(), &nets, &LONG, 80, 90).await;
+
+        let said = failures(&mut heard);
+        assert!(
+            said.contains(&format!(
+                "released: flat: spread {id} on SIM: its legs are flat or were closed since"
+            )),
+            "{said:?}"
+        );
+        assert!(exits_sent(&second, "SIM").is_empty(), "a close was sent");
+    }
+
+    fn journal() -> Arc<crate::journal::NotifyingJournal> {
+        Arc::new(crate::journal::NotifyingJournal::in_memory())
+    }
+
+    fn tranche(take: Option<i64>, stop: i64) -> Tranche {
+        Tranche {
+            qty: Decimal::ONE,
+            take: take.map(|px| Decimal::new(px, 2)),
+            stop: intent::Stop {
+                price: Decimal::new(stop, 2),
+                limit: None,
+                adjust: None,
+            },
+            oca: intent::OcaMode::default(),
+        }
+    }
+
+    fn row(root: &TradingRoot, id: Uuid) -> SpreadTranche {
+        root.exits().spread_tranches(id).expect("supervised")[0].clone()
+    }
+
+    /// The reversed spread the tranche sent, once the read model has it.
+    async fn the_close(root: &TradingRoot, id: Uuid) -> OrderIntent {
+        settle("the tranche sent", || {
+            row(root, id).state == TrancheState::Sent
+        })
+        .await;
+        let sent = row(root, id).sent.expect("an id");
+        root.read_model()
+            .order("SIM", sent)
+            .expect("journaled")
+            .intent
+    }
+
+    /// The reversed legs, each closing, at `natural`.
+    fn assert_closes(close: &OrderIntent, natural: NetPrice) {
+        assert_eq!(
+            close.source,
+            OrderSource::Exit(Box::new(OrderSource::Human))
+        );
+        let OrderKind::Spread { legs, net, .. } = &close.kind else {
+            panic!("a spread: {close:?}");
+        };
+        let sides: Vec<_> = legs
+            .iter()
+            .map(|l| (l.instrument.id(), l.side, l.effect))
+            .collect();
+        let close_effect = Some(PositionIntentEffect::Close);
+        assert_eq!(
+            sides,
+            vec![
+                (SHORT.to_string(), Side::Buy, close_effect),
+                (LONG.to_string(), Side::Sell, close_effect),
+            ]
+        );
+        assert_eq!(*net, natural);
+    }
+
+    /// A 1.20 credit stopped at twice it: a 2.30 net mid is judged and
+    /// held, the quote moving it to 2.50 sends the reversed spread at its
+    /// natural, 2.60, once.
+    #[tokio::test]
+    async fn a_spread_stop_closes_at_the_natural_on_the_quote_the_net_crosses() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        quote(root.exits(), &nets, &SHORT, 280, 290).await;
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        let held = row(&root, id);
+        assert_eq!(held.state, TrancheState::Supervised, "{held:?}");
+        assert_eq!(held.net.map(|n| n.mid), Some(Decimal::new(-230, 2)));
+        assert!(exits_sent(&root, "SIM").is_empty(), "under the stop");
+
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        let close = the_close(&root, id).await;
+        assert_closes(&close, NetPrice::Debit(Decimal::new(260, 2)));
+        assert_eq!(
+            row(&root, id).net.map(|n| n.mid),
+            Some(Decimal::new(-250, 2))
+        );
+        quote(root.exits(), &nets, &LONG, 40, 50).await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "sent once");
+    }
+
+    /// The take of the same tranche, at 0.60: a 0.60 mid takes it at 0.70.
+    #[tokio::test]
+    async fn a_spread_take_closes_at_the_natural() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(Some(60), 240)],
+            Clock::Wall,
+        )
+        .await;
+        assert_eq!(row(&root, id).state, TrancheState::Supervised);
+        quote(root.exits(), &nets, &LONG, 10, 20).await;
+        quote(root.exits(), &nets, &SHORT, 70, 80).await;
+        let close = the_close(&root, id).await;
+        assert_closes(&close, NetPrice::Debit(Decimal::new(70, 2)));
+    }
+
+    /// The vertical sold for a 1.35 credit, walking 0.10 a second to 1.25
+    /// under `then: cross`: over the 1.20 mid, so it rests until it crosses.
+    fn crossing_vertical() -> HumanOrder {
+        let mut order = vertical(vec![]);
+        if let OrderKind::Spread {
+            qty, net, chase, ..
+        } = &mut order.kind
+        {
+            (*qty, *net) = (Decimal::ONE, NetPrice::Credit(Decimal::new(135, 2)));
+            *chase = Some(intent::Chase {
+                every_secs: 1,
+                step: Decimal::new(10, 2),
+                cap: Decimal::new(125, 2),
+                then: intent::ChaseEnd::Cross,
+            });
+        }
+        order
+    }
+
+    /// A crossing chase opens its spread's stream and drops it once
+    /// cancelled; beside a spread exit on the same legs, its fill leaves the
+    /// stream to the exit.
+    #[tokio::test]
+    async fn a_crossing_chase_holds_its_spread_stream_until_it_ends() {
+        let key = spread_key(&vertical_legs());
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let root = sim_root(dir.path(), &nets, &journal(), Clock::Virtual(open_clock())).await;
+        nets.quote(&SHORT, 200, 210);
+        nets.quote(&LONG, 80, 90);
+        let exits = root.exits();
+        let id = (root.place_working(crossing_vertical().compose()).await)
+            .expect("the spread places")
+            .intent_id;
+        settle("the chase crosses", || exits.streams().contains_key(&key)).await;
+        root.cancel_as(&OrderSource::Human, "SIM", id, "cancel")
+            .await
+            .expect("cancels");
+        settle("the stream dropped", || exits.streams().is_empty()).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, _) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Virtual(open_clock()),
+        )
+        .await;
+        let exits = root.exits();
+        let id = (root.place_working(crossing_vertical().compose()).await)
+            .expect("the spread places")
+            .intent_id;
+        settle("the chase crosses", || exits.crossing().contains_key(&id)).await;
+        settle("the cross fills", || {
+            root.read_model()
+                .order("SIM", id)
+                .is_some_and(|v| v.terminal.is_some())
+        })
+        .await;
+        settle("the chase ended", || exits.crossing().is_empty()).await;
+        assert_eq!(
+            exits.streams().keys().collect::<Vec<_>>(),
+            vec![&key],
+            "the exit keeps the stream"
+        );
+    }
+
+    /// A reopened spread whose leg asks nothing notes the tranche naming the
+    /// leg, with no row before it, and judges nothing.
+    #[tokio::test]
+    async fn a_reopened_spread_with_a_leg_asking_nothing_notes_the_leg() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let exits = root.exits();
+        reopened(&nets);
+        sided(exits, &nets, &LONG, Some(50), None).await;
+        quote(exits, &nets, &SHORT, 300, 310).await;
+        let noted = row(&root, id);
+        assert_eq!(noted.state, TrancheState::Supervised, "{noted:?}");
+        assert_eq!(noted.note, Some(format!("no net quote: {}: no ask", *LONG)));
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "judged with a leg unpriced"
+        );
+    }
+
+    /// A leg bidding nothing is judged at a 0.00 bid: the stop crosses on
+    /// the net that counts it so.
+    #[tokio::test]
+    async fn a_leg_bidding_nothing_is_judged_at_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let exits = root.exits();
+        reopened(&nets);
+        sided(exits, &nets, &LONG, None, Some(60)).await;
+        quote(exits, &nets, &SHORT, 300, 310).await;
+        let close = the_close(&root, id).await;
+        assert_closes(&close, NetPrice::Debit(Decimal::new(310, 2)));
+    }
+
+    /// A leg's quotes lapse the spread's: no net, the row says why, nothing judged
+    /// through the stop; the leg back live past it closes the tranche once,
+    /// the span framed once.
+    #[tokio::test]
+    async fn a_lapsed_leg_judges_nothing_and_back_live_past_the_stop_fires_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let exits = root.exits();
+        let mut heard = exits.subscribe();
+        let why = format!("{}: its quotes lapsed: closed", *LONG);
+        exits.lapsed(&spread_key(&vertical_legs()), &why, "reopening");
+        reopened(&nets);
+        let noted = row(&root, id);
+        assert_eq!(noted.state, TrancheState::Supervised, "{noted:?}");
+        assert_eq!(noted.note, Some(format!("no net quote: {why}")));
+        quote(exits, &nets, &SHORT, 300, 310).await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "judged with a leg out");
+        assert_eq!(row(&root, id).note, noted.note);
+
+        quote(exits, &nets, &LONG, 50, 60).await;
+        let close = the_close(&root, id).await;
+        assert_closes(&close, NetPrice::Debit(Decimal::new(260, 2)));
+        quote(exits, &nets, &LONG, 40, 50).await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "sent once");
+        let gaps: Vec<String> = (failures(&mut heard).into_iter())
+            .filter(|f| f.contains("not judged from"))
+            .collect();
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(
+            gaps[0].starts_with(&format!("spread {id} on SIM: not judged from "))
+                && gaps[0].ends_with(&format!(": {why}; a cross in it is not read back")),
+            "{gaps:?}"
+        );
+    }
+
+    /// Two legs' quotes through a two-lot spread's first stop back to back
+    /// while that close's answer is held, its lot already closed: the second
+    /// trips nothing (no second close, nothing refused), and the tranche is
+    /// marked sent by the first.
+    #[tokio::test]
+    async fn two_legs_through_the_stop_back_to_back_send_one_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let exits = vec![tranche(None, 240), tranche(None, 400)];
+        let (root, id) = credit_vertical(dir.path(), &nets, &journal(), exits, Clock::Wall).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *root.exits().close_gate.lock().unwrap() = Some(gate.clone());
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        let mut heard = root.exits().subscribe();
+        let first = tokio::spawn({
+            let (exits, nets) = (root.exits().clone(), nets.clone());
+            async move { quote(&exits, &nets, &SHORT, 300, 310).await }
+        });
+        settle("the close is out", || exits_sent(&root, "SIM").len() == 1).await;
+        quote(root.exits(), &nets, &LONG, 40, 50).await;
+        drained(&root, "SIM").await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "a second close");
+        assert_eq!(row(&root, id).state, TrancheState::Supervised);
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+
+        gate.add_permits(1);
+        first.await.unwrap();
+        let sent = row(&root, id);
+        assert_eq!(sent.state, TrancheState::Sent, "{sent:?}");
+        assert_eq!(sent.sent, Some(exits_sent(&root, "SIM")[0].intent_id));
+    }
+
+    /// A cancel ending a spread's supervision while its close is out aborts
+    /// its stream's task, never the close: once answered, its latch clears
+    /// and its tranche reads what was sent.
+    #[tokio::test]
+    async fn a_cancel_mid_close_never_strands_a_spread_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *root.exits().close_gate.lock().unwrap() = Some(gate.clone());
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        let judging = tokio::spawn({
+            let (exits, nets) = (root.exits().clone(), nets.clone());
+            async move { quote(&exits, &nets, &SHORT, 300, 310).await }
+        });
+        settle("the close is out", || exits_sent(&root, "SIM").len() == 1).await;
+
+        root.exits().end_spread(id, "cancelled");
+        // As the save's prune aborts the stream's task.
+        judging.abort();
+        gate.add_permits(1);
+        settle("its latch cleared", || root.exits().fired().is_empty()).await;
+        let sent = row(&root, id);
+        assert_eq!(sent.state, TrancheState::Sent, "{sent:?}");
+        assert_eq!(sent.sent, Some(exits_sent(&root, "SIM")[0].intent_id));
+    }
+
+    /// A spread whose leg the hub streams no live quotes for (Alpaca's
+    /// options seated delayed only) is refused before its submit: nothing
+    /// sent or held.
+    #[tokio::test]
+    async fn a_spread_whose_leg_streams_no_live_quotes_is_refused_before_submit() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let journal = journal();
+        let hub = hub_over(FakeStream::new());
+        hub.seat_grants(
+            taji_alpaca::provider(),
+            BTreeMap::from([(
+                InstrumentClass::Option,
+                Some(crate::hub::grants::ClassGrant {
+                    access: Some(taji_brokerage::data_request::Access::Delayed { late_s: 900 }),
+                    ..Default::default()
+                }),
+            )]),
+        );
+        let root = sim_root_over(
+            dir.path(),
+            &nets,
+            &journal,
+            BTreeMap::new(),
+            hub,
+            Clock::Wall,
+        )
+        .await;
+        nets.quote(&SHORT, 200, 210);
+        nets.quote(&LONG, 80, 90);
+        let order = vertical(vec![tranche(None, 240)]).compose();
+        let id = order.intent_id();
+        let err = root
+            .place_working(order)
+            .await
+            .expect_err("no live quotes to judge its exits on");
+        assert!(
+            matches!(err, TradingError::NoSource(_)) && err.to_string().contains(SHORT.as_str()),
+            "{err}"
+        );
+        assert!(root.read_model().order("SIM", id).is_none(), "sent");
+        assert_eq!(root.exits().spread_tranches(id), None);
+        assert!(root.exits().streams().is_empty());
+        assert!(exits_file(dir.path()).get("spreads").is_none());
+    }
+
+    fn exits_file(dir: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join("exits.json")).unwrap()).unwrap()
+    }
+
+    /// One tranche taken, one still supervised: a relaunch on the same
+    /// journal re-holds the second and never re-sends the first; an unbound
+    /// account's spread stays on disk.
+    #[tokio::test]
+    async fn a_supervised_spread_survives_a_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let journal = journal();
+        let (first, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal,
+            vec![tranche(Some(60), 240), tranche(None, 400)],
+            Clock::Wall,
+        )
+        .await;
+        quote(first.exits(), &nets, &LONG, 10, 20).await;
+        quote(first.exits(), &nets, &SHORT, 70, 80).await;
+        settle("the take sent", || {
+            first.exits().spread_tranches(id).expect("supervised")[0].state == TrancheState::Sent
+        })
+        .await;
+        let before = first.exits().spread_tranches(id).unwrap();
+        assert_eq!(before[1].state, TrancheState::Supervised, "{before:?}");
+        drop(first);
+        let gone = format!("GONE|{}", Uuid::now_v7());
+        let mut file = exits_file(dir.path());
+        file["spreads"][&gone] = json!({"owner": "human", "tranches": [{"state": "supervised", "sent": null, "note": null}]});
+        std::fs::write(dir.path().join("exits.json"), file.to_string()).unwrap();
+
+        let second = sim_root(dir.path(), &nets, &journal, Clock::Wall).await;
+        let after = second.exits().spread_tranches(id).expect("held again");
+        assert_eq!(after[0].state, TrancheState::Sent, "{after:?}");
+        assert_eq!(after[0].sent, before[0].sent, "{after:?}");
+        assert_eq!(after[1].state, TrancheState::Supervised, "{after:?}");
+        quote(second.exits(), &nets, &LONG, 10, 20).await;
+        quote(second.exits(), &nets, &SHORT, 70, 80).await;
+        assert_eq!(exits_sent(&second, "SIM").len(), 1, "never re-sent");
+        let file = exits_file(dir.path());
+        assert!(file["spreads"][&gone].is_object(), "still on disk: {file}");
+        assert!(file["spreads"][format!("SIM|{id}")].is_object(), "{file}");
+    }
+
+    #[tokio::test]
+    async fn an_ended_spread_is_not_held_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let journal = journal();
+        let (first, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal,
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        drop(first);
+        let mut file = exits_file(dir.path());
+        file["spreads"][format!("SIM|{id}")]["tranches"][0]["state"] = json!("ended");
+        std::fs::write(dir.path().join("exits.json"), file.to_string()).unwrap();
+
+        let second = sim_root(dir.path(), &nets, &journal, Clock::Wall).await;
+        assert_eq!(second.exits().spread_tranches(id), None);
+        let file = exits_file(dir.path());
+        assert!(file.get("spreads").is_none(), "{file}");
+    }
+
+    #[tokio::test]
+    async fn a_spread_not_in_the_book_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::now_v7();
+        let saved = json!({"spreads": {format!("SIM|{id}"): {"owner": "human",
+            "tranches": [{"state": "supervised", "sent": null, "note": null}]}}});
+        std::fs::write(dir.path().join("exits.json"), saved.to_string()).unwrap();
+        let root = sim_root(
+            dir.path(),
+            &Arc::new(Nets::default()),
+            &journal(),
+            Clock::Wall,
+        )
+        .await;
+
+        let said = root.exits().notices();
+        assert!(
+            said.contains(&format!("spread {id} not in the book")),
+            "{said:?}"
+        );
+        assert!(exits_file(dir.path()).get("spreads").is_none());
+    }
+
+    /// A reopen's gap read reads the stream's provider raw, as the tape it
+    /// judges, else on that provider's own basis, the running minute
+    /// included: its low noted once against a held stop, never fired nor
+    /// suspended, whichever provider streams, raw, split-spinoff only or split.
+    #[tokio::test]
+    async fn a_gap_read_notes_a_cross_on_the_providers_basis() {
+        use taji_types::Adjustment::{Raw, Split, SplitSpinoff};
+        let (mut tripped, mut expected) = (Vec::new(), Vec::new());
+        for (provider, basis) in [
+            (taji_alpaca::provider(), Raw),
+            (taji_massive::provider(), Raw),
+            (taji_databento::provider(), Raw),
+            (taji_tradestation::provider(), SplitSpinoff),
+            (taji_ibkr::provider(), Split),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let forming = crate::hub::tests::fresh_minute();
+            let store = crate::hub::store::Store::new(dir.path().join("store"));
+            crate::hub::tests::stored_minutes_on(&store, "AMD", &[forming], provider, basis);
+            // The store covers the gap: no vendor is asked.
+            let hub = Hub::sourced(
+                vec![(
+                    taji_alpaca::provider(),
+                    FakeStream::new() as Arc<dyn taji_brokerage::traits::LiveStream>,
+                )],
+                crate::hub::tests::alpaca_on("http://127.0.0.1:9"),
+                tokio::runtime::Handle::current(),
+                store,
+            );
+            hub.serve_ticks();
+            if provider == taji_massive::provider() {
+                crate::hub::tests::linked_on(
+                    &hub,
+                    taji_massive::provider(),
+                    BTreeMap::from([(
+                        taji_brokerage::InstrumentClass::Equity,
+                        Some(crate::hub::grants::ClassGrant {
+                            access: Some(taji_brokerage::Access::History),
+                            ..Default::default()
+                        }),
+                    )]),
+                );
+            }
+            if provider != taji_alpaca::provider() {
+                hub.seat(provider, Arc::new(crate::hub::tests::FakeHistory::new()));
+            }
+            let root = TradingRoot::boot(&config(dir.path(), &["SIM"], hub))
+                .await
+                .expect("the sim arms");
+            hold_shares(&root, "SIM", 1).await;
+            let exits = root.exits();
+            exits
+                .hold(
+                    "SIM",
+                    "AMD",
+                    vec![stop(95)],
+                    Bind::Fresh(OrderSource::Human),
+                )
+                .expect("the stream opens");
+            held_since(exits, "AMD", MINUTE - 60);
+            exits.lapsed(&amd_key(), "socket closed", "reopening");
+            let mut heard = exits.subscribe();
+
+            reopen(exits, provider).await;
+            let said = until_noted(&mut heard).await;
+            let notes = said.into_iter().filter(|f| f.contains("during a feed gap"));
+            tripped.push((provider, notes.collect::<Vec<_>>()));
+            expected.push((
+                provider,
+                vec![noted(&stop(95), &OrderSource::Human, forming)],
+            ));
+            assert!(
+                exits_sent(&root, "SIM").is_empty(),
+                "{provider:?}: the gap fired"
+            );
+            assert!(
+                suspended(exits).is_empty(),
+                "{provider:?}: the gap suspended"
+            );
+        }
+        assert_eq!(tripped, expected, "one note each, at the window's open");
+    }
+
+    /// A stream's task that falls further behind than the hub keeps reads
+    /// the rows it lost as a gap: a cross only they could show is noted,
+    /// never fired.
+    #[tokio::test]
+    async fn a_lagged_stream_reads_what_it_lost_as_a_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let alpaca = taji_alpaca::provider();
+        let forming = crate::hub::tests::fresh_minute();
+        let store = crate::hub::store::Store::new(dir.path().join("store"));
+        crate::hub::tests::stored_minutes_on(&store, "AMD", &[forming], alpaca, Adjustment::Raw);
+        let hub = Hub::sourced(
+            vec![(
+                alpaca,
+                FakeStream::new() as Arc<dyn taji_brokerage::traits::LiveStream>,
+            )],
+            crate::hub::tests::alpaca_on("http://127.0.0.1:9"),
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        let slot = hub.serve_ticks();
+        let root = TradingRoot::boot(&config(dir.path(), &["SIM"], hub))
+            .await
+            .expect("the sim arms");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        (exits.hold(
+            "SIM",
+            "AMD",
+            vec![stop(95)],
+            Bind::Fresh(OrderSource::Human),
+        ))
+        .expect("the stream opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        // Sent with no await between: the stream's task reads none of them yet.
+        let tx = upstream(&slot).await;
+        for _ in 0..200 {
+            tx.send(amd_tick(alpaca, 100.0, now(), Some(false)))
+                .unwrap();
+        }
+        let said = until_noted(&mut heard).await;
+        assert!(
+            said.contains(&noted(&stop(95), &OrderSource::Human, forming)),
+            "{said:?}"
+        );
+        assert!(exits_sent(&root, "SIM").is_empty(), "the gap fired");
+    }
+
+    /// The frames heard until one notes a cross in a feed gap.
+    async fn until_noted(heard: &mut broadcast::Receiver<ModelEvent>) -> Vec<String> {
+        let mut said = Vec::new();
+        settle("a gap's cross noted", || {
+            said.extend(failures(heard));
+            said.iter().any(|s| s.contains(" during a feed gap at "))
+        })
+        .await;
+        said
+    }
+
+    /// The note of `level`'s cross at `time`, read in a feed gap's bars.
+    fn noted(level: &SupervisedLevel, owner: &OrderSource, time: i64) -> String {
+        let what = level_latch("SIM", owner, "AMD", level).what;
+        format!(
+            "{what}'s prints crossed {} during a feed gap at {}; not fired, still watching",
+            level.level,
+            utc(time)
+        )
+    }
+
+    /// `AMD` held on a root over a hub reading Databento off `vendor`, its
+    /// stream lapsed since [`in_session`]: the next [`reopen`] buys the gap. A
+    /// stop at `level`, held since before the gap.
+    async fn lapsed_on_databento(
+        dir: &Path,
+        vendor: Arc<dyn taji_brokerage::traits::HistoricalData>,
+        level: i64,
+        ceiling: Decimal,
+    ) -> (Arc<TradingRoot>, Arc<Hub>) {
+        crate::hub::budget::set_device_at(dir, ceiling).expect("a ceiling");
+        // Databento streams no equity trades: TradeStation's stream lapses,
+        // its reopen's prints Databento's.
+        let hub = crate::hub::tests::tiered(
+            dir,
+            [taji_databento::provider(), taji_tradestation::provider()],
+            Some(taji_brokerage::Access::Realtime),
+        );
+        hub.serve_ticks();
+        hub.seat(taji_databento::provider(), vendor);
+        let root = TradingRoot::boot(&config(dir, &["SIM"], hub.clone()))
+            .await
+            .expect("the sim arms");
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(level)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        exits.lapsed(&amd_key(), "socket closed", "reopening");
+        exits
+            .streams()
+            .get_mut(&amd_key())
+            .expect("registered")
+            .lapsed_at = Some((in_session(), "socket closed".into()));
+        held_since(exits, "AMD", in_session() - 60);
+        (root, hub)
+    }
+
+    /// Every level held on `symbol` as if first held, and watched, from `at`.
+    fn held_since(exits: &Exits, symbol: &str, at: i64) {
+        let mut held = exits.lock();
+        let owners = &mut held.get_mut(symbol).expect("held").owners;
+        for (_, levels, _) in owners.values_mut() {
+            for held in levels {
+                (held.at, held.from, held.first) = (at, at, false);
+            }
+        }
+    }
+
+    /// Ten minutes before the newest regular close already past: a gap read
+    /// from there keeps its bars at any hour, a read cutting to the session.
+    fn in_session() -> i64 {
+        let now = jiff::Timestamp::now().as_second();
+        (0..10)
+            .find_map(|days| {
+                crate::hub::equity_bounds(EquitySession::Regular, now - days * 86_400)
+                    .filter(|&(_, close)| close <= now)
+            })
+            .map(|(_, close)| close - 600)
+            .expect("a session in ten days")
+    }
+
+    /// A metered gap read is a real buy: its pull carries the vendor's quote,
+    /// so spend moves.
+    #[tokio::test]
+    async fn a_metered_gap_read_records_its_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = Arc::new(crate::hub::fake::FakeHistory::new());
+        let (root, hub) = lapsed_on_databento(dir.path(), vendor.clone(), 1, Decimal::TEN).await;
+        hold_shares(&root, "SIM", 1).await;
+        let mut heard = root.exits().subscribe();
+
+        reopen(root.exits(), taji_databento::provider()).await;
+
+        settle("the gap was bought", || vendor.asked().len() == 1).await;
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+        assert_eq!(crate::hub::tests::spent(&hub), crate::hub::fake::FAKE_COST);
+        assert_eq!(exits_sent(&root, "SIM").len(), 0);
+    }
+
+    type VendorAnswer<'a, T> = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<T, taji_brokerage::BrokerageError>> + Send + 'a,
+        >,
+    >;
+
+    /// A vendor that refuses its first `refuse` quotes, then sells a gap that
+    /// traded down to 90.
+    #[derive(Default)]
+    struct Flaky {
+        refuse: std::sync::atomic::AtomicUsize,
+        reads: std::sync::atomic::AtomicUsize,
+        /// Each read answers once the test opens it.
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+    }
+
+    impl Flaky {
+        fn refusing(refuse: usize) -> Arc<Self> {
+            Arc::new(Self {
+                refuse: refuse.into(),
+                ..Self::default()
+            })
+        }
+
+        fn gated(gate: Arc<tokio::sync::Semaphore>) -> Arc<Self> {
+            Arc::new(Self {
+                gate: Some(gate),
+                ..Self::default()
+            })
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    impl taji_brokerage::traits::HistoricalData for Flaky {
+        fn get_bars(
+            &self,
+            _item: &taji_brokerage::Subject,
+            _timeframe: Timeframe,
+            start: i64,
+            _end: i64,
+        ) -> VendorAnswer<'_, Vec<OHLCV>> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let gate = self.gate.clone();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _open = gate.acquire().await;
+                }
+                Ok(vec![OHLCV {
+                    time: start - start % 60 + 60,
+                    open: Decimal::new(100, 0),
+                    high: Decimal::new(101, 0),
+                    low: Decimal::new(90, 0),
+                    close: Decimal::new(96, 0),
+                    ..OHLCV::default()
+                }])
+            })
+        }
+
+        fn get_bars_adjusted(
+            &self,
+            item: &taji_brokerage::Subject,
+            timeframe: Timeframe,
+            start: i64,
+            end: i64,
+            _adjustment: Adjustment,
+        ) -> VendorAnswer<'_, Vec<OHLCV>> {
+            self.get_bars(item, timeframe, start, end)
+        }
+
+        fn fetch_cost(
+            &self,
+            _item: &taji_brokerage::Subject,
+            _timeframe: Timeframe,
+            _start: i64,
+            _end: i64,
+        ) -> VendorAnswer<'_, Decimal> {
+            use std::sync::atomic::Ordering::Relaxed;
+            let refused = self
+                .refuse
+                .try_update(Relaxed, Relaxed, |left| left.checked_sub(1))
+                .is_ok();
+            Box::pin(async move {
+                if refused {
+                    return Err(taji_brokerage::BrokerageError::Provider("down".into()));
+                }
+                Ok(Decimal::ONE)
+            })
+        }
+    }
+
+    /// A gap read that fails is framed once and never asked again; a live
+    /// print through the stop after it fires; nothing was bought unpriced.
+    #[tokio::test]
+    async fn a_failed_gap_read_is_framed_once_never_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = Flaky::refusing(1);
+        let (root, hub) = lapsed_on_databento(dir.path(), vendor.clone(), 95, Decimal::TEN).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let mut heard = exits.subscribe();
+        let said = |heard: &mut broadcast::Receiver<ModelEvent>| {
+            failures(heard)
+                .iter()
+                .filter(|err| err.contains("the gap on equity:AMD was not read"))
+                .count()
+        };
+
+        reopen(exits, taji_databento::provider()).await;
+        let mut heard_once = 0;
+        settle("the failed read framed", || {
+            heard_once += said(&mut heard);
+            heard_once == 1
+        })
+        .await;
+        exits
+            .judged(
+                &amd_key(),
+                amd_print(taji_databento::provider(), 100.0, now()),
+            )
+            .await;
+        drained(&root, "SIM").await;
+        assert_eq!(said(&mut heard), 0, "said once, never asked again");
+        assert_eq!(vendor.reads(), 0, "no unpriced buy");
+        assert_eq!(crate::hub::tests::spent(&hub), Decimal::ZERO);
+        assert!(exits_sent(&root, "SIM").is_empty());
+
+        exits
+            .judged(
+                &amd_key(),
+                amd_print(taji_databento::provider(), 90.5, live_second()),
+            )
+            .await;
+        the_exit(&root, "SIM").await;
+    }
+
+    /// AMD's stream back on `provider`: its first update after the lapse, a
+    /// print at 100 now, which reads the gap in a task of its own.
+    async fn reopen(exits: &Exits, provider: ProviderId) {
+        (exits.judged(&amd_key(), amd_print(provider, 100.0, now()))).await;
+    }
+
+    fn now() -> i64 {
+        jiff::Timestamp::now().as_second()
+    }
+
+    /// A reopen reads its gap in a task of its own: the stream's next live
+    /// print never waits on the vendor.
+    #[tokio::test]
+    async fn a_reopen_never_waits_on_its_gap_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let vendor = Flaky::gated(gate.clone());
+        let (root, _hub) = lapsed_on_databento(dir.path(), vendor.clone(), 95, Decimal::TEN).await;
+        let exits = root.exits();
+
+        let reopened = tokio::time::timeout(
+            Duration::from_secs(2),
+            reopen(exits, taji_databento::provider()),
+        )
+        .await;
+        assert!(reopened.is_ok(), "the reopen waited on its gap read");
+        gate.add_permits(1);
+        settle("the gap was read", || vendor.reads() == 1).await;
+    }
+
+    /// A stop placed while the stream was down is noted only on the gap's
+    /// bars from its hold: the minute that traded through before it existed
+    /// spares it.
+    #[tokio::test]
+    async fn a_level_placed_during_a_lapse_spares_the_bars_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = Flaky::refusing(0);
+        let (root, _hub) = lapsed_on_databento(dir.path(), vendor.clone(), 50, Decimal::TEN).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("moved");
+
+        let mut heard = exits.subscribe();
+        reopen(exits, taji_databento::provider()).await;
+        settle("the gap was read", || vendor.reads() == 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(exits_sent(&root, "SIM").is_empty());
+        let said = failures(&mut heard);
+        assert!(
+            !said.iter().any(|s| s.contains("during a feed gap")),
+            "{said:?}"
+        );
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stop(95)])]
+        );
+    }
+
+    /// A stop re-held at a new quantity during a lapse is the same stop: its
+    /// cross in the gap is noted.
+    #[tokio::test]
+    async fn a_stop_re_held_at_a_new_qty_keeps_its_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = Flaky::refusing(0);
+        let (root, _hub) = lapsed_on_databento(dir.path(), vendor.clone(), 95, Decimal::TEN).await;
+        hold_shares(&root, "SIM", 2).await;
+        let exits = root.exits();
+        let mut heard = exits.subscribe();
+        let two = SupervisedLevel {
+            qty: Decimal::TWO,
+            ..stop(95)
+        };
+        exits
+            .hold("SIM", "AMD", vec![two], Bind::Keep)
+            .expect("re-held");
+
+        reopen(exits, taji_databento::provider()).await;
+        let said = until_noted(&mut heard).await;
+
+        assert!(exits_sent(&root, "SIM").is_empty());
+        assert!(suspended(exits).is_empty());
+        assert!(
+            said.iter()
+                .any(|s| s.contains("'s prints crossed 95 during a feed gap")),
+            "{said:?}"
+        );
+    }
+
+    /// A replaced root's exits judged on while
+    /// something still held it. Quiesced, a print through a held stop trips
+    /// nothing, its level stays as saved and `exits.json` is not rewritten.
+    #[tokio::test]
+    async fn a_quiet_exits_judges_no_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        let saved = std::fs::read(dir.path().join("exits.json")).expect("saved");
+
+        exits.quiesce();
+        print(exits, 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "nothing placed");
+        assert_eq!(exits.held("SIM", "AMD").len(), 1, "the level stays held");
+        assert_eq!(std::fs::read(dir.path().join("exits.json")).unwrap(), saved);
+    }
+
+    /// An activation whose rule passed as the root went quiet is framed
+    /// failed and places nothing, and `exits.json` stays as it was.
+    #[tokio::test]
+    async fn a_quiet_exits_fires_no_held_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let id = held_spy(&root, "SIM").await;
+        let mut heard = root.exits().subscribe();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *root.exits().fire_gate.lock().unwrap() = Some(gate.clone());
+        let exits = root.exits().clone();
+        let firing = tokio::spawn(async move { rule_print(&exits, 4_999.0, next_open()).await });
+        settle("the rule passed", || {
+            !root.exits().holds_activation("SIM", id)
+        })
+        .await;
+        let saved = std::fs::read(dir.path().join("exits.json")).expect("saved");
+
+        root.exits().quiesce();
+        gate.add_permits(1);
+        firing.await.unwrap();
+        drained(&root, "SIM").await;
+
+        assert!(sent_spy(&root, "SIM").is_empty(), "nothing sent");
+        let failed = failures(&mut heard);
+        assert!(
+            failed.iter().any(|f| f
+                == &format!(
+                    "held activation {id} on SIM was not sent: its root is being replaced"
+                )),
+            "{failed:?}"
+        );
+        assert_eq!(std::fs::read(dir.path().join("exits.json")).unwrap(), saved);
+    }
+
+    /// A supervised spread is judged no more once its exits are quiet: a net
+    /// through its stop sends no close and `exits.json` stays as it was.
+    #[tokio::test]
+    async fn a_quiet_exits_ends_a_spreads_supervision() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        assert_eq!(row(&root, id).state, TrancheState::Supervised);
+        let saved = std::fs::read(dir.path().join("exits.json")).expect("saved");
+
+        root.exits().quiesce();
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "no close sent");
+        assert_eq!(std::fs::read(dir.path().join("exits.json")).unwrap(), saved);
+    }
+
+    /// `account`'s AMD net moved by `qty` at market (a sell negative), once
+    /// the book shows `to`.
+    async fn trade_shares(root: &Arc<TradingRoot>, account: &str, qty: i64, to: i64) {
+        let model = crate::model::TradingModel::boot(root, account);
+        model.mark("AMD", Decimal::new(100, 0), jiff::Timestamp::now());
+        let side = if qty < 0 { Side::Sell } else { Side::Buy };
+        model
+            .place_at_market(
+                &"equity:AMD".parse().unwrap(),
+                side,
+                Decimal::new(qty.abs(), 0),
+                false,
+            )
+            .await
+            .expect("the sim fills at market");
+        settle("the book moved", || {
+            let net = root
+                .read_model()
+                .book(account)
+                .iter()
+                .find(|row| row.symbol() == "AMD")
+                .map_or(Decimal::ZERO, |row| row.net);
+            net == Decimal::new(to, 0)
+        })
+        .await;
+    }
+
+    /// A sell limit of `qty` AMD far above the market, resting on `account`.
+    async fn rest_sell(root: &Arc<TradingRoot>, account: &str, qty: i64) {
+        let placed = root
+            .place_working(
+                HumanOrder {
+                    hedge_ref: None,
+                    account: account.to_string(),
+                    ref_price: Decimal::new(100, 0),
+                    ref_price_asof: jiff::Timestamp::now(),
+                    kind: OrderKind::Order {
+                        instrument: intent::Instrument::Equity {
+                            symbol: "AMD".into(),
+                        },
+                        side: Side::Sell,
+                        qty: Decimal::new(qty, 0),
+                        entry: Some(intent::Exec::Limit(Decimal::new(200, 0))),
+                        exits: vec![],
+                        tif: Tif::Day,
+                        session: EquitySession::Regular,
+                        notional: None,
+                        effect: None,
+                        constraints: None,
+                        chase: None,
+                    },
+                }
+                .compose(),
+            )
+            .await
+            .expect("the root answers");
+        assert!(
+            matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+    }
+
+    /// Defect 1: a stop tripping while the user's own sell rests over the
+    /// same share sends nothing; both filling would leave the account short.
+    #[tokio::test]
+    async fn a_stop_never_sells_what_a_working_sell_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        rest_sell(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "never short");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.contains("nothing sent") && err.contains("working 1")),
+            "{said:?}"
+        );
+    }
+
+    /// A take's exit is still out (its POST answers late) when the other
+    /// tranche's stop trips: the stop sends nothing over the share the take
+    /// already sells.
+    #[tokio::test]
+    async fn a_stop_never_sells_what_an_in_flight_take_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = crate::arms::Refuses::SlowPlace(Duration::from_millis(600));
+        let root = double_root(dir.path(), slow).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits().clone();
+        let take = SupervisedLevel {
+            tranche_id: "a".into(),
+            ..target(105)
+        };
+        let stop = SupervisedLevel {
+            tranche_id: "b".into(),
+            ..stop(95)
+        };
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![take, stop],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(&exits, "AMD", MINUTE - 60);
+        let taking = tokio::spawn({
+            let exits = exits.clone();
+            async move { print(&exits, 106.0, MINUTE).await }
+        });
+        settle("the take is out", || {
+            exits.held("SIM", "AMD").iter().all(|(_, l)| l.len() == 1)
+        })
+        .await;
+        print(&exits, 94.0, MINUTE + 60).await;
+        taking.await.unwrap();
+        drained(&root, "SIM").await;
+
+        let sent = exits_sent(&root, "SIM");
+        assert_eq!(sent.len(), 1, "one exit for one share: {sent:?}");
+        assert!(matches!(
+            sent[0].kind,
+            OrderKind::Order {
+                side: Side::Sell,
+                ..
+            }
+        ));
+    }
+
+    /// Two owners' stops on one share trip on two prints judged at once: one
+    /// exit is sent.
+    #[tokio::test]
+    async fn two_owners_stops_tripping_on_concurrent_prints_send_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let agent = OrderSource::Agent("claude".into());
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        exits
+            .hold("SIM", "AMD", vec![stop(94)], Bind::Fresh(agent))
+            .expect("the same feed");
+        held_since(exits, "AMD", MINUTE - 60);
+
+        tokio::join!(print(exits, 94.5, MINUTE), print(exits, 93.0, MINUTE));
+        drained(&root, "SIM").await;
+
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "never short");
+    }
+
+    /// A stand-in for `caffeinate` that records its arguments and pid, then waits.
+    #[cfg(unix)]
+    fn fake_caffeinate(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("caffeinate");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" > {0}/args\necho $$ > {0}/pid\nexec sleep 60\n",
+            dir.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// The kernel keeps the computer from idle sleep while it holds a level,
+    /// with no window: `-i`, tied to this process, taken on the first hold
+    /// and dropped when the last is released.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_held_level_keeps_the_computer_awake_until_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let exits = root.exits();
+        exits.keep_awake_with(&fake_caffeinate(scratch.path()));
+        hold_shares(&root, "SIM", 1).await;
+        assert!(!scratch.path().join("args").exists(), "nothing held yet");
+
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        settle("the assertion is taken", || {
+            std::fs::read_to_string(scratch.path().join("pid")).is_ok_and(|pid| !pid.is_empty())
+        })
+        .await;
+        let args = std::fs::read_to_string(scratch.path().join("args")).unwrap();
+        assert_eq!(args.trim(), format!("-i -w {}", std::process::id()));
+        let pid = std::fs::read_to_string(scratch.path().join("pid"))
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(alive(&pid), "held while the level is");
+
+        exits.release("SIM", &OrderSource::Human, "AMD");
+        assert!(!alive(&pid), "dropped with the last level");
+    }
+
+    /// What Quit names as stopping with Taji: each level held, on its
+    /// account's alias; nothing once released.
+    #[tokio::test]
+    async fn holding_names_each_level_on_its_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let exits = root.exits();
+        let alias = |account: &str| format!("{account}-main");
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95), target(120)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        assert_eq!(
+            root.holding(&alias),
+            ["AMD stop 95 on SIM-main", "AMD take 120 on SIM-main"]
+        );
+
+        exits.release("SIM", &OrderSource::Human, "AMD");
+        assert!(root.holding(&alias).is_empty());
+    }
+
+    /// Defect 2: a hand flatten releases the levels held over the position,
+    /// framed, on the next update.
+    #[tokio::test]
+    async fn a_flatten_releases_the_levels() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        trade_shares(&root, "SIM", -1, 0).await;
+        let mut heard = exits.subscribe();
+
+        print(exits, 99.0, MINUTE).await;
+
+        assert!(exits.held("SIM", "AMD").is_empty(), "released");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter().any(|err| err.starts_with("released: flat")),
+            "{said:?}"
+        );
+        let file = exits_file(dir.path());
+        assert!(file.get("AMD").is_none(), "released on disk: {file}");
+    }
+
+    /// A position flattened and opened again between two updates is a new
+    /// position: the old stop never fires on it.
+    #[tokio::test]
+    async fn a_flatten_then_reopen_never_fires_the_old_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        trade_shares(&root, "SIM", -1, 0).await;
+        trade_shares(&root, "SIM", 1, 1).await;
+
+        print(exits, 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "the old stop fired");
+        assert!(exits.held("SIM", "AMD").is_empty(), "released");
+    }
+
+    /// Defect 3: a buy of the short put rests over its one contract, so the
+    /// legs no longer form the vertical: the stop sends nothing, the tranche
+    /// fails naming the leg, and the position stays flagged.
+    #[tokio::test]
+    async fn a_spread_close_never_sends_legs_not_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let (root, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let placed = root
+            .place_working(
+                HumanOrder {
+                    hedge_ref: None,
+                    account: "SIM".into(),
+                    ref_price: Decimal::new(2, 2),
+                    ref_price_asof: jiff::Timestamp::now(),
+                    kind: OrderKind::Order {
+                        instrument: intent::Instrument::of_symbol(&SHORT).expect("OCC"),
+                        side: Side::Buy,
+                        qty: Decimal::ONE,
+                        entry: Some(intent::Exec::Limit(Decimal::new(1, 2))),
+                        exits: vec![],
+                        tif: Tif::Day,
+                        session: EquitySession::Regular,
+                        notional: None,
+                        effect: Some(PositionIntentEffect::Close),
+                        constraints: None,
+                        chase: None,
+                    },
+                }
+                .compose(),
+            )
+            .await
+            .expect("the root answers");
+        assert!(
+            matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        settle("the stop tripped", || {
+            row(&root, id).state != TrancheState::Supervised
+        })
+        .await;
+
+        let tripped = row(&root, id);
+        assert_eq!(tripped.state, TrancheState::Failed, "{tripped:?}");
+        let note = tripped.note.unwrap_or_default();
+        assert!(note.contains(SHORT.as_str()), "{note}");
+        assert!(exits_sent(&root, "SIM").is_empty(), "nothing sent");
+    }
+
+    /// Defect 4: a level is never held on a delayed feed; the refusal names
+    /// the symbol and the delay, and nothing is held.
+    #[tokio::test]
+    async fn a_hold_on_a_delayed_feed_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        delayed_equities(root.hub());
+        let exits = root.exits();
+
+        let err = exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect_err("a delayed feed");
+        assert!(
+            err.to_string().contains("AMD") && err.to_string().contains("delayed"),
+            "{err}"
+        );
+        assert!(exits.held("SIM", "AMD").is_empty());
+        assert!(exits.node()["rows"].as_array().is_some_and(Vec::is_empty));
+        assert!(exits.streams().is_empty());
+        assert!(
+            exits.feed_check("AMD", &[stop(95)]).is_err(),
+            "the arm's check agrees"
+        );
+    }
+
+    /// An equity trades and quotes source of `facts`, streaming each as
+    /// `facts.live_access` says.
+    struct Relay(&'static crate::hub::plugin::Facts);
+
+    #[async_trait::async_trait]
+    impl crate::hub::plugin::Source for Relay {
+        fn facts(&self) -> &'static crate::hub::plugin::Facts {
+            self.0
+        }
+
+        fn seat(&self, _: &crate::hub::plugin::Cx) -> Option<crate::hub::plugin::Seated> {
+            None
+        }
+
+        async fn probe(&self, _: &crate::hub::plugin::Cx) -> Option<crate::hub::plugin::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &crate::hub::plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<serde_json::Value, VendorError> {
+            Err(VendorError::NoSource(self.0.id.into()))
+        }
+    }
+
+    /// A stop on AMD held over a hub whose only linked source is [`Relay`]
+    /// of `facts`: its refusal.
+    async fn held_on_relay(facts: &'static crate::hub::plugin::Facts) -> TradingError {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sources, _) = crate::hub::Vendors::builtin().seat();
+        sources.push(Arc::new(Relay(facts)));
+        let relay = ProviderId::register(facts.id).unwrap();
+        let hub = Hub::sourced(
+            vec![(relay, FakeStream::new())],
+            sources,
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        hub.serve_ticks();
+        let root = TradingRoot::boot(&config(dir.path(), &["SIM"], hub))
+            .await
+            .expect("the sim arms");
+        let exits = root.exits();
+        let err = exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect_err("no live source");
+        assert!(exits.held("SIM", "AMD").is_empty());
+        assert!(exits.streams().is_empty());
+        err
+    }
+
+    /// The only linked source declares its live reads 900 s late: a stop on
+    /// AMD is refused, nothing held.
+    #[tokio::test]
+    async fn a_hold_whose_only_source_declares_a_delay_is_refused() {
+        use crate::hub::plugin::Facts;
+        use crate::hub::products::Span;
+        use taji_brokerage::data_request::Access;
+        const LATE: Access = Access::Delayed { late_s: 900 };
+        static LATE_RELAY: Facts = Facts {
+            id: "exits-relay",
+            reads: &[
+                (InstrumentClass::Equity, DataProduct::Trades, Span::Live),
+                (InstrumentClass::Equity, DataProduct::Quotes, Span::Live),
+            ],
+            live_access: &[
+                (InstrumentClass::Equity, DataProduct::Trades, LATE),
+                (InstrumentClass::Equity, DataProduct::Quotes, LATE),
+            ],
+            permits: 2,
+            ..Facts::NONE
+        };
+        let err = held_on_relay(&LATE_RELAY).await;
+        assert!(
+            err.to_string().contains("only a delayed source streams it"),
+            "{err}"
+        );
+    }
+
+    /// The only linked source is a plugin's process whose manifest declares
+    /// its live reads `delay_s = 0`: a Taji-held exit never rides it, so a
+    /// stop on AMD is refused, nothing held.
+    #[tokio::test]
+    async fn a_hold_whose_only_source_is_a_plugins_process_is_refused() {
+        use crate::hub::plugin::Facts;
+        use crate::hub::products::Span;
+        use taji_brokerage::data_request::Access;
+        static PROCESS_RELAY: Facts = Facts {
+            id: "exits-process",
+            reads: &[
+                (InstrumentClass::Equity, DataProduct::Trades, Span::Live),
+                (InstrumentClass::Equity, DataProduct::Quotes, Span::Live),
+            ],
+            live_access: &[
+                (
+                    InstrumentClass::Equity,
+                    DataProduct::Trades,
+                    Access::Realtime,
+                ),
+                (
+                    InstrumentClass::Equity,
+                    DataProduct::Quotes,
+                    Access::Realtime,
+                ),
+            ],
+            permits: 2,
+            process: true,
+            ..Facts::NONE
+        };
+        let err = held_on_relay(&PROCESS_RELAY).await;
+        assert!(
+            err.to_string()
+                .contains("a plugin's process feeds no live-only stream"),
+            "{err}"
+        );
+    }
+
+    /// Alpaca's equities seated delayed only, or live again.
+    fn delayed_equities(hub: &Hub) {
+        equities_on(
+            hub,
+            taji_brokerage::data_request::Access::Delayed { late_s: 900 },
+        );
+    }
+
+    fn equities_on(hub: &Hub, access: taji_brokerage::data_request::Access) {
+        hub.seat_grants(
+            taji_alpaca::provider(),
+            BTreeMap::from([(
+                taji_brokerage::InstrumentClass::Equity,
+                Some(crate::hub::grants::ClassGrant {
+                    access: Some(access),
+                    ..Default::default()
+                }),
+            )]),
+        );
+    }
+
+    /// A stream whose only source turned delayed is never reopened onto it:
+    /// it stays lapsed, nothing judged, until a live source answers a later
+    /// reopen; then the first live print through fires.
+    #[tokio::test]
+    async fn a_reopen_onto_a_delayed_only_source_stays_lapsed_until_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let amd = upstream(&slot).await;
+
+        delayed_equities(root.hub());
+        *slot.lock().unwrap() = None;
+        amd.send(amd_tick(taji_alpaca::provider(), 94.0, MINUTE, Some(true)))
+            .unwrap();
+        settle("lapsed", || {
+            exits.streams()[&amd_key()].state != StreamState::Opening
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(
+            slot.lock().unwrap().is_none(),
+            "reopened onto a delayed source"
+        );
+        assert!(
+            matches!(exits.streams()[&amd_key()].state, StreamState::Lapsed(_)),
+            "still lapsed"
+        );
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "a delayed print judged"
+        );
+
+        equities_on(root.hub(), taji_brokerage::data_request::Access::Realtime);
+        // The next reopen waits out its doubled backoff.
+        let mut live = None;
+        for _ in 0..800 {
+            live = slot.lock().unwrap().clone();
+            if live.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let live = live.expect("reopened onto the live source");
+        live.send(amd_tick(
+            taji_alpaca::provider(),
+            94.0,
+            MINUTE + 120,
+            Some(false),
+        ))
+        .unwrap();
+        the_exit(&root, "SIM").await;
+    }
+
+    /// A crash after a trip's latch is written and before its submit: the
+    /// relaunch frames it `unresolved`, sends nothing and holds its tranche
+    /// again, the level suspended.
+    #[tokio::test]
+    async fn a_crash_between_latch_and_submit_is_unresolved_at_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let first = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&first, "SIM", 1).await;
+        first
+            .exits()
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(first.exits(), "AMD", MINUTE - 60);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *first.exits().exit_gate.lock().unwrap() = Some(gate);
+        let exits = first.exits().clone();
+        let firing = tokio::spawn(async move { print(&exits, 94.0, MINUTE).await });
+        settle("the latch is written", || {
+            exits_file(dir.path())["fired"]
+                .as_object()
+                .is_some_and(|fired| !fired.is_empty())
+        })
+        .await;
+        // The crash: nothing past the latch runs or is written.
+        first.exits().quiesce();
+        firing.abort();
+        drop(first);
+
+        let vendor = FakeStream::new();
+        let second = root(dir.path(), &["SIM"], &vendor).await;
+        let said = second.exits().notices();
+        assert!(
+            said.iter().any(|err| err
+                .starts_with("unresolved: held run stop AMD on SIM for human was decided as")),
+            "{said:?}"
+        );
+        drained(&second, "SIM").await;
+        assert!(exits_sent(&second, "SIM").is_empty(), "never sent");
+        assert_eq!(
+            second.exits().held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stop(95)])],
+            "held again"
+        );
+        let why = (second.exits())
+            .suspension("SIM", "AMD", "run", Leg::Stop)
+            .expect("suspended");
+        assert!(
+            why.contains("was not confirmed when Taji closed; move or close it"),
+            "{why}"
+        );
+        assert!(!second.exits().in_flight("SIM", "AMD"), "framed, so done");
+    }
+
+    /// A release that ends the symbol's feed while a trip's submit is out
+    /// never drops that submit: its latch clears on the answer, so nothing
+    /// waits on it for good.
+    #[tokio::test]
+    async fn a_release_mid_submit_never_strands_its_latch() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits().clone();
+        let keep = SupervisedLevel {
+            tranche_id: "keep".into(),
+            ..stop(80)
+        };
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95), keep],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(&exits, "AMD", MINUTE - 60);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.exit_gate.lock().unwrap() = Some(gate.clone());
+        (upstream(&slot).await)
+            .send(amd_tick(taji_alpaca::provider(), 94.0, MINUTE, Some(false)))
+            .unwrap();
+        settle("tripped", || exits.in_flight("SIM", "AMD")).await;
+
+        // The last level gone, the symbol's stream task is aborted.
+        exits.release("SIM", &OrderSource::Human, "AMD");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        gate.add_permits(1);
+        settle("answered", || !exits.in_flight("SIM", "AMD")).await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1);
+    }
+
+    /// One account's close waiting on its answer holds nothing else up on
+    /// its feed: another account's stop there trips on the next print.
+    #[tokio::test]
+    async fn a_close_waiting_on_its_answer_never_holds_up_its_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM", "SIM0000"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        hold_shares(&root, "SIM0000", 1).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits().clone();
+        for (account, level) in [("SIM", stop(95)), ("SIM0000", stop(90))] {
+            (exits.hold(account, "AMD", vec![level], Bind::Fresh(OrderSource::Human)))
+                .expect("the feed opens");
+        }
+        held_since(&exits, "AMD", MINUTE - 60);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.exit_gate.lock().unwrap() = Some(gate.clone());
+        let tx = upstream(&slot).await;
+        let alpaca = taji_alpaca::provider();
+        tx.send(amd_tick(alpaca, 94.0, MINUTE, Some(false)))
+            .unwrap();
+        settle("the first tripped", || exits.in_flight("SIM", "AMD")).await;
+
+        tx.send(amd_tick(alpaca, 89.0, MINUTE + 1, Some(false)))
+            .unwrap();
+        settle("the second tripped while the first waits", || {
+            exits.in_flight("SIM0000", "AMD")
+        })
+        .await;
+        gate.add_permits(2);
+        settle("both answered", || {
+            !exits.in_flight("SIM", "AMD") && !exits.in_flight("SIM0000", "AMD")
+        })
+        .await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1);
+        assert_eq!(exits_sent(&root, "SIM0000").len(), 1);
+    }
+
+    /// A refused close of the symbol's last level holds it again on a live
+    /// stream: the next print through it is judged, and refused again,
+    /// suspends it.
+    #[tokio::test]
+    async fn a_refused_close_of_the_last_level_is_watched_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = double_root(dir.path(), crate::arms::Refuses::Exit).await;
+        hold_shares(&root, "SIM", 1).await;
+        let slot = root.hub().serve_ticks();
+        let exits = root.exits().clone();
+        (exits.hold(
+            "SIM",
+            "AMD",
+            vec![stop(95)],
+            Bind::Fresh(OrderSource::Human),
+        ))
+        .expect("the feed opens");
+        held_since(&exits, "AMD", MINUTE - 60);
+        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+        let tx = upstream(&slot).await;
+        let alpaca = taji_alpaca::provider();
+
+        tx.send(amd_tick(alpaca, 94.0, MINUTE, Some(false)))
+            .unwrap();
+        settle("refused and held again", || {
+            exits_sent(&root, "SIM").len() == 1
+                && !exits.in_flight("SIM", "AMD")
+                && exits.held("SIM", "AMD") == stopped
+        })
+        .await;
+        assert!(exits.streams().contains_key(&amd_key()), "its stream ended");
+
+        tx.send(amd_tick(alpaca, 94.0, MINUTE + 60, Some(false)))
+            .unwrap();
+        settle("refused twice", || {
+            exits.suspension("SIM", "AMD", "run", Leg::Stop).is_some()
+        })
+        .await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 2);
+    }
+
+    /// An activation's end that empties what is held while a level's close
+    /// is out never costs that level: refused, it is held again.
+    #[tokio::test]
+    async fn a_refused_close_is_held_again_though_its_symbol_emptied_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = double_root(dir.path(), crate::arms::Refuses::Exit).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits().clone();
+        (exits.hold(
+            "SIM",
+            "AMD",
+            vec![stop(95)],
+            Bind::Fresh(OrderSource::Human),
+        ))
+        .expect("the feed opens");
+        held_since(&exits, "AMD", MINUTE - 60);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.exit_gate.lock().unwrap() = Some(gate.clone());
+        let firing = tokio::spawn({
+            let exits = exits.clone();
+            async move { print(&exits, 94.0, MINUTE).await }
+        });
+        settle("tripped", || exits.in_flight("SIM", "AMD")).await;
+
+        let id = held_spy(&root, "SIM").await;
+        exits.held_at(id, MINUTE - 30);
+        settle("the wake ended it", || !exits.holds_activation("SIM", id)).await;
+        assert!(!exits.lock().contains_key("AMD"), "AMD's entry is kept");
+        gate.add_permits(1);
+        firing.await.expect("the print is worked");
+        settle("answered", || !exits.in_flight("SIM", "AMD")).await;
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stop(95)])],
+            "held again"
+        );
+    }
+
+    /// Two levels trip on one print and Taji crashes while the first's submit
+    /// is out: the relaunch holds both tranches again, suspended, the second
+    /// never sized.
+    #[tokio::test]
+    async fn a_crash_holds_again_every_tranche_one_print_tripped() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let first = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&first, "SIM", 2).await;
+        let two = SupervisedLevel {
+            tranche_id: "two".into(),
+            ..stop(96)
+        };
+        first
+            .exits()
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95), two],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(first.exits(), "AMD", MINUTE - 60);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *first.exits().exit_gate.lock().unwrap() = Some(gate);
+        let exits = first.exits().clone();
+        let firing = tokio::spawn(async move { print(&exits, 94.0, MINUTE).await });
+        settle("both latches are written", || {
+            exits_file(dir.path())["fired"]
+                .as_object()
+                .is_some_and(|fired| fired.len() == 2)
+        })
+        .await;
+        // The first sizes and waits at the gate; the second is not sized.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        first.exits().quiesce();
+        firing.abort();
+        drop(first);
+
+        let vendor = FakeStream::new();
+        let second = root(dir.path(), &["SIM"], &vendor).await;
+        for tranche in ["run", "two"] {
+            let why = (second.exits()).suspension("SIM", "AMD", tranche, Leg::Stop);
+            assert!(
+                why.is_some_and(|why| why.contains("was not confirmed when Taji closed")),
+                "{tranche}: {:?}",
+                second.exits().held("SIM", "AMD")
+            );
+        }
+    }
+
+    /// An exit is in flight from its trip to its submit's answer, on its own
+    /// account and symbol alone.
+    #[tokio::test]
+    async fn an_exit_is_in_flight_from_its_trip_to_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM", "SIM0000"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits().clone();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(&exits, "AMD", MINUTE - 60);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.exit_gate.lock().unwrap() = Some(gate.clone());
+        assert!(!exits.in_flight("SIM", "AMD"));
+
+        let firing = tokio::spawn({
+            let exits = exits.clone();
+            async move { print(&exits, 94.0, MINUTE).await }
+        });
+        settle("tripped", || exits.in_flight("SIM", "AMD")).await;
+        assert!(!exits.in_flight("SIM0000", "AMD"));
+        assert!(!exits.in_flight("SIM", "MSFT"));
+        gate.add_permits(1);
+        firing.await.expect("the print is worked");
+        assert!(!exits.in_flight("SIM", "AMD"));
+        assert_eq!(exits_sent(&root, "SIM").len(), 1);
+    }
+
+    /// Defect 5: an exit decided and written before a crash, its submit never
+    /// answered, is framed `unresolved` at relaunch and never sent again.
+    #[tokio::test]
+    async fn an_unanswered_latch_is_unresolved_at_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::now_v7();
+        let saved = json!({"fired": {id.to_string(): {
+            "account": "SIM",
+            "what": "held run stop AMD on SIM for human",
+            "legs": [["AMD", "Sell", "1"]],
+            "spread": null,
+        }}});
+        std::fs::write(dir.path().join("exits.json"), saved.to_string()).unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+
+        let said = root.exits().notices();
+        assert!(
+            said.iter()
+                .any(|err| err.starts_with("unresolved") && err.contains(&id.to_string())),
+            "{said:?}"
+        );
+        assert!(exits_sent(&root, "SIM").is_empty(), "never re-sent");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(exits_file(dir.path()).get("fired").is_none(), "said once");
+    }
+
+    /// What boot says of a latch left unanswered, a level of an unbound
+    /// account and a saved entry that does not read is `notices` on the
+    /// exits read, not a frame: a client that joins long after boot reads
+    /// all of it.
+    #[tokio::test]
+    async fn boots_notices_are_read_after_the_boot_by_a_late_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::now_v7();
+        let saved = json!({
+            "fired": {id.to_string(): {
+                "account": "SIM",
+                "what": "held run stop AMD on SIM for human",
+                "legs": [["AMD", "Sell", "1"]],
+                "spread": null,
+            }},
+            "AMD": {"GONE|human": {"since": 0, "seen": 0, "levels": [saved(stop(95))]}},
+            "TSLA": {"SIM|human": [saved(stop(95))]},
+        });
+        std::fs::write(dir.path().join("exits.json"), saved.to_string()).unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        // Past any delay a broadcast of them could have had.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut late = root.exits().subscribe();
+        assert!(failures(&mut late).is_empty(), "nothing is broadcast");
+
+        let node = root.exits().node();
+        let said: Vec<String> = serde_json::from_value(node["notices"].clone()).unwrap_or_default();
+        let has = |words: &str| said.iter().any(|one| one.contains(words));
+        assert!(
+            has(&format!(
+                "unresolved: held run stop AMD on SIM for human was decided as {id}"
+            )),
+            "{node}"
+        );
+        assert!(
+            has("on GONE are not worked: the account is not bound"),
+            "{node}"
+        );
+        assert!(has("dropped at boot"), "{node}");
+        assert_eq!(
+            root.exits().node()["notices"],
+            node["notices"],
+            "read twice, the same"
+        );
+        assert!(
+            exits_file(dir.path()).get("fired").is_none(),
+            "latch cleared once served"
+        );
+    }
+
+    /// An AMD fill the venue reports that no journal of ours names.
+    fn outside(side: Side, at: i64, id: &str) -> taji_brokerage::VenueFill {
+        taji_brokerage::VenueFill {
+            instrument: intent::Instrument::Equity {
+                symbol: "AMD".into(),
+            },
+            side,
+            qty: Decimal::ONE,
+            price: Decimal::new(100, 0),
+            at,
+            order_id: format!("outside-{id}"),
+            execution_id: id.into(),
+        }
+    }
+
+    /// `fills` seated as SIM's day from `since`, polled at `asked` with AMD
+    /// listed at `net`, and the book refolded over them.
+    async fn read_outside(
+        root: &TradingRoot,
+        fills: Vec<taji_brokerage::VenueFill>,
+        since: i64,
+        asked: i64,
+        net: i64,
+    ) {
+        let anchor = crate::read_model::FillsAnchor {
+            since: crate::read_model::Since::At(since),
+            asked_utc: asked,
+            nets: BTreeMap::from([(
+                intent::Instrument::Equity {
+                    symbol: "AMD".into(),
+                },
+                (Decimal::new(net, 0), None),
+            )]),
+        };
+        root.read_model()
+            .money()
+            .set_fills("SIM", Some(fills), Some(anchor));
+        root.read_model().refolded("SIM").await;
+    }
+
+    /// SIM's reconcile pass has run and nothing more is written: what a test
+    /// seats on the venue's side next is not overwritten.
+    async fn passed(root: &TradingRoot) {
+        settle("the pass seated the venue", || {
+            root.read_model().venue_held().as_of("SIM").is_some()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    /// A venue whose fills read back to `since` answers `fills`, once `gate`
+    /// opens; any other read, the day's, answers none, as a venue does whose
+    /// fills fell before the day. `asked` is each read's `since`.
+    struct VenueFills {
+        since: Option<i64>,
+        fills: Option<Vec<taji_brokerage::VenueFill>>,
+        asked: Mutex<Vec<i64>>,
+        gate: tokio::sync::Semaphore,
+    }
+
+    impl VenueFills {
+        fn new(since: Option<i64>, fills: Option<Vec<taji_brokerage::VenueFill>>) -> Arc<Self> {
+            Self::with(since, fills, tokio::sync::Semaphore::MAX_PERMITS)
+        }
+
+        fn gated(since: i64, fills: Vec<taji_brokerage::VenueFill>) -> Arc<Self> {
+            Self::with(Some(since), Some(fills), 0)
+        }
+
+        fn with(
+            since: Option<i64>,
+            fills: Option<Vec<taji_brokerage::VenueFill>>,
+            permits: usize,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                since,
+                fills,
+                asked: Mutex::default(),
+                gate: tokio::sync::Semaphore::new(permits),
+            })
+        }
+
+        fn asked(&self, since: i64) -> bool {
+            self.asked.lock().unwrap().contains(&since)
+        }
+    }
+
+    impl VenueReads for VenueFills {
+        fn money(
+            &self,
+            _: &str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<taji_brokerage::Money, taji_brokerage::BrokerageError>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async { Err(taji_brokerage::BrokerageError::Network("unused".into())) })
+        }
+
+        fn clock(
+            &self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            Option<taji_brokerage::VenueClock>,
+                            taji_brokerage::BrokerageError,
+                        >,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn fills(
+            &self,
+            _: &str,
+            since: i64,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            Option<Vec<taji_brokerage::VenueFill>>,
+                            taji_brokerage::BrokerageError,
+                        >,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            self.asked.lock().unwrap().push(since);
+            Box::pin(async move {
+                if self.since.is_some_and(|at| at != since) {
+                    return Ok(Some(Vec::new()));
+                }
+                let _open = self.gate.acquire().await;
+                Ok(self.fills.clone())
+            })
+        }
+    }
+
+    /// A SIM root over `journal`, its book kept in `dir`, whose venue answers
+    /// reads off `reads`.
+    async fn reading_root(
+        dir: &Path,
+        journal: &Arc<crate::journal::NotifyingJournal>,
+        reads: Option<Arc<VenueFills>>,
+    ) -> Arc<TradingRoot> {
+        let hub = hub_over(FakeStream::new());
+        let (_, ops) = crate::arms::sim_arm(None, Some(dir.join("sim.json"))).expect("the sim arm");
+        let reads = (reads.into_iter())
+            .map(|reads| ("SIM".to_string(), reads as Arc<dyn VenueReads>))
+            .collect();
+        TradingRoot::boot_with(
+            &config(dir, &["SIM"], hub),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            reads,
+            BTreeMap::new(),
+            journal.clone(),
+        )
+        .await
+        .expect("the sim boots")
+    }
+
+    /// One AMD held on SIM under a human stop at 95, then a relaunch whose
+    /// venue answers the read back to the stop's binding with `trip`'s
+    /// fills, each seconds after it, made by then. The relaunched root, its
+    /// venue, and the binding's second.
+    async fn relaunched_over_a_stop(
+        dir: &Path,
+        trip: Option<&[(Side, i64)]>,
+        gated: bool,
+    ) -> (Arc<TradingRoot>, Arc<VenueFills>, i64) {
+        relaunched_over(dir, vec![stop(95)], trip, gated).await
+    }
+
+    /// [`relaunched_over_a_stop`] over `levels`, none for an arm whose every
+    /// pair the venue holds.
+    async fn relaunched_over(
+        dir: &Path,
+        levels: Vec<SupervisedLevel>,
+        trip: Option<&[(Side, i64)]>,
+        gated: bool,
+    ) -> (Arc<TradingRoot>, Arc<VenueFills>, i64) {
+        let journal = journal();
+        let first = reading_root(dir, &journal, None).await;
+        hold_shares(&first, "SIM", 1).await;
+        first
+            .exits()
+            .hold("SIM", "AMD", levels, Bind::Fresh(OrderSource::Human))
+            .expect("the feed opens");
+        let since = exits_file(dir)["bindings"]["SIM|AMD"]["since"]
+            .as_i64()
+            .expect("the binding's second");
+        drop(first);
+        let fills: Option<Vec<_>> = trip.map(|trip| {
+            (trip.iter().enumerate())
+                .map(|(n, (side, after))| outside(*side, since + after, &n.to_string()))
+                .collect()
+        });
+        // Past the hold's second, so the relaunch's watching starts after it.
+        let last = (fills.iter().flatten()).map(|f| f.at).fold(since, i64::max);
+        while jiff::Timestamp::now().as_second() <= last {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let reads = match (gated, fills) {
+            (true, Some(fills)) => VenueFills::gated(since, fills),
+            (_, fills) => VenueFills::new(Some(since), fills),
+        };
+        let second = reading_root(dir, &journal, Some(reads.clone())).await;
+        (second, reads, since)
+    }
+
+    /// A relaunch holding a level asks the venue's positions at once, not a
+    /// cadence later, and its fills back to the level's binding.
+    #[tokio::test]
+    async fn a_relaunch_holding_exits_reads_the_venue_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), false).await;
+        settle("the listing read at boot", || {
+            second.read_model().venue_held().as_of("SIM").is_some()
+        })
+        .await;
+        settle("the fills read back at boot", || reads.asked(since)).await;
+        settle("the read back landed", || {
+            !second.exits().reading_back("SIM")
+        })
+        .await;
+    }
+
+    /// Item 1, relaunch: while Taji is down the user sells AMD and buys it
+    /// back elsewhere, before the day the venue's day read covers. Only the
+    /// relaunch's read back sees it: the stop is released, never fired on
+    /// the new position.
+    #[tokio::test]
+    async fn an_outside_round_trip_while_down_releases_the_stop_at_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let trip = [(Side::Sell, 1), (Side::Buy, 2)];
+        let (second, _, _) = relaunched_over_a_stop(dir.path(), Some(&trip), false).await;
+        settle("the read back landed", || {
+            !second.exits().reading_back("SIM")
+        })
+        .await;
+        let mut heard = second.exits().subscribe();
+        print(second.exits(), 94.0, MINUTE).await;
+        drained(&second, "SIM").await;
+
+        assert!(exits_sent(&second, "SIM").is_empty(), "the old stop fired");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.starts_with("released: flat: AMD on SIM")),
+            "{said:?}"
+        );
+    }
+
+    /// An arm whose every pair the venue holds, and an
+    /// outside round trip while Taji is down. The read back covers its
+    /// binding: an edit holding a leg on the new position is refused.
+    #[tokio::test]
+    async fn a_relaunch_reads_back_a_binding_holding_no_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let trip = [(Side::Sell, 1), (Side::Buy, 2)];
+        let (second, reads, since) = relaunched_over(dir.path(), vec![], Some(&trip), false).await;
+        settle("the fills read back at boot", || reads.asked(since)).await;
+        settle("the read back landed", || {
+            !second.exits().reading_back("SIM")
+        })
+        .await;
+
+        let moved = second.exits().keeps("SIM", "AMD");
+        assert!(matches!(moved, Err(TradingError::Refused(_))), "{moved:?}");
+    }
+
+    /// A relaunch's first print gaps through the stop while the read
+    /// back is out. Nothing is judged until it lands; then the round trip it
+    /// read releases the stop, and nothing is ever sold.
+    #[tokio::test]
+    async fn a_print_before_the_read_back_lands_is_never_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let trip = [(Side::Sell, 1), (Side::Buy, 2)];
+        let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&trip), true).await;
+        settle("the read back is out", || reads.asked(since)).await;
+        let exits = second.exits();
+        let mut heard = exits.subscribe();
+
+        print(exits, 90.0, MINUTE).await;
+        drained(&second, "SIM").await;
+        assert!(
+            exits_sent(&second, "SIM").is_empty(),
+            "judged before the read"
+        );
+        assert_eq!(exits.held("SIM", "AMD").len(), 1, "still held");
+
+        reads.gate.add_permits(1);
+        settle("the read back landed", || !exits.reading_back("SIM")).await;
+        print(exits, 90.0, MINUTE).await;
+        drained(&second, "SIM").await;
+        assert!(exits_sent(&second, "SIM").is_empty(), "the old stop fired");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.starts_with("released: flat: AMD on SIM")),
+            "{said:?}"
+        );
+    }
+
+    /// SIM holding one AMD under a human stop at 95, the venue's listing then
+    /// seated at `nets`, one pass a second after now.
+    async fn listed_over_a_stop(nets: &[i64]) -> (tempfile::TempDir, Arc<TradingRoot>) {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        passed(&root).await;
+        root.exits()
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(root.exits(), "AMD", MINUTE - 60);
+        let now = jiff::Timestamp::now().as_second();
+        let venue = root.read_model().venue_held();
+        for (pass, net) in (2..).zip(nets) {
+            let listed = (*net != 0).then(|| taji_brokerage::InstrumentPosition {
+                instrument_id: "AMD".into(),
+                side_quantity: Decimal::new(*net, 0),
+                avg_entry_price: None,
+                current_price: None,
+            });
+            venue.seat(
+                "SIM",
+                listed.into_iter().collect(),
+                jiff::Timestamp::from_second(now + pass).unwrap(),
+            );
+        }
+        (dir, root)
+    }
+
+    /// Item 1, in session: the user sells AMD and buys it back elsewhere
+    /// after the hold, before the day's fills are read again; the venue's
+    /// listing read it flat on two passes in a row. The stop is released.
+    #[tokio::test]
+    async fn an_outside_round_trip_the_listing_saw_releases_the_stop() {
+        let (_dir, root) = listed_over_a_stop(&[1, 0, 0, 1]).await;
+        let exits = root.exits();
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "the old stop fired");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.starts_with("released: flat: AMD on SIM")),
+            "{said:?}"
+        );
+    }
+
+    /// The first regular-session open after now.
+    fn next_open() -> i64 {
+        let now = jiff::Timestamp::now().as_second();
+        (0..10)
+            .find_map(|days| {
+                crate::hub::equity_bounds(EquitySession::Regular, now + days * 86_400)
+                    .map(|(open, _)| open)
+                    .filter(|open| *open > now)
+            })
+            .expect("a session in ten days")
+    }
+
+    /// The first regular-session second after now whose session outlasts it
+    /// by [`LIVE_SPAN`]: a print Taji judges, as is every one a test stamps
+    /// up to that far past it.
+    fn live_second() -> i64 {
+        let now = jiff::Timestamp::now().as_second() + 1;
+        (0..10)
+            .find_map(|days| {
+                crate::hub::equity_bounds(EquitySession::Regular, now + days * 86_400)
+                    .map(|(open, close)| (open.max(now), close))
+                    .filter(|&(first, close)| close > first + LIVE_SPAN)
+                    .map(|(first, _)| first)
+            })
+            .expect("a session in ten days")
+    }
+
+    /// `level` as `exits.json` keeps it, held since the epoch.
+    fn saved(level: SupervisedLevel) -> Value {
+        let (at, from, first, suspended, refused) = (0, 0, false, None, false);
+        saved_level(&HeldLevel {
+            level,
+            at,
+            from,
+            first,
+            suspended,
+            refused,
+            unsent: None,
+        })
+    }
+
+    /// Every level held on AMD, every owner's, as Taji watches it.
+    fn watched(exits: &Exits) -> Vec<HeldLevel> {
+        (exits.lock().get("AMD").into_iter())
+            .flat_map(|entry| {
+                entry
+                    .owners
+                    .values()
+                    .flat_map(|(_, levels, _)| levels.clone())
+            })
+            .collect()
+    }
+
+    /// The levels suspended on AMD, every owner's.
+    fn suspended(exits: &Exits) -> Vec<SupervisedLevel> {
+        (watched(exits).into_iter())
+            .filter(|h| h.suspended.is_some())
+            .map(|h| h.level)
+            .collect()
+    }
+
+    /// The frame of `level` suspended by a print at `time` while Taji was closed.
+    fn flag(level: &SupervisedLevel, owner: &OrderSource, time: i64) -> String {
+        let reason = crossed(level, time, CLOSED);
+        flagged_frame("SIM", owner, "AMD", level, &reason)
+    }
+
+    /// Two prints that crossed the stop while the relaunch's read back was
+    /// out suspend it, flagged once at the first; the next live print through
+    /// it after the landing sends nothing.
+    #[tokio::test]
+    async fn a_cross_skipped_while_the_read_back_was_out_is_suspended() {
+        let dir = tempfile::tempdir().unwrap();
+        let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), true).await;
+        settle("the read back is out", || reads.asked(since)).await;
+        let exits = second.exits();
+        let mut heard = exits.subscribe();
+        let first = live_second();
+        for at in [first, first + 60] {
+            print(exits, 90.0, at).await;
+        }
+
+        reads.gate.add_permits(1);
+        settle("the read back landed", || !exits.reading_back("SIM")).await;
+        print(exits, 90.0, first + 120).await;
+        drained(&second, "SIM").await;
+
+        assert!(
+            exits_sent(&second, "SIM").is_empty(),
+            "the missed cross fired"
+        );
+        assert_eq!(exits.held("SIM", "AMD").len(), 1, "still held");
+        assert_eq!(
+            failures(&mut heard),
+            vec![flag(&stop(95), &OrderSource::Human, first)]
+        );
+        assert_eq!(
+            exits_file(dir.path())["AMD"]["SIM|human"]["levels"][0]["suspended"],
+            crossed(&stop(95), first, CLOSED)
+        );
+    }
+
+    /// A print skipped while the read back was out, from before the stop was
+    /// held, never suspends it.
+    #[tokio::test]
+    async fn a_skipped_print_before_the_hold_is_not_flagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), true).await;
+        settle("the read back is out", || reads.asked(since)).await;
+        let exits = second.exits();
+        let mut heard = exits.subscribe();
+        print(exits, 90.0, MINUTE).await;
+
+        reads.gate.add_permits(1);
+        settle("the read back landed", || !exits.reading_back("SIM")).await;
+
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+        assert!(suspended(exits).is_empty());
+    }
+
+    /// A relaunch whose first live print is past the stop: the cross while
+    /// Taji was down is suspended and flagged, never sent, nor on the next.
+    #[tokio::test]
+    async fn a_relaunch_whose_first_print_is_past_the_stop_suspends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (second, _, _) = relaunched_over_a_stop(dir.path(), Some(&[]), false).await;
+        let exits = second.exits();
+        settle("the read back landed", || !exits.reading_back("SIM")).await;
+        let mut heard = exits.subscribe();
+        let first = live_second();
+        for at in [first, first + 60] {
+            print(exits, 90.0, at).await;
+        }
+        drained(&second, "SIM").await;
+
+        assert!(exits_sent(&second, "SIM").is_empty(), "the gap fired");
+        assert_eq!(
+            failures(&mut heard),
+            vec![flag(&stop(95), &OrderSource::Human, first)]
+        );
+        assert_eq!(suspended(exits), vec![stop(95)]);
+    }
+
+    /// A relaunch whose first live print is short of the stop: the next
+    /// print past it fires, once.
+    #[tokio::test]
+    async fn a_relaunch_whose_first_print_is_short_fires_on_the_next_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let (second, _, _) = relaunched_over_a_stop(dir.path(), Some(&[]), false).await;
+        let exits = second.exits();
+        settle("the read back landed", || !exits.reading_back("SIM")).await;
+        let first = live_second();
+        print(exits, 96.0, first).await;
+        print(exits, 94.0, first + 1).await;
+
+        the_exit(&second, "SIM").await;
+        print(exits, 93.0, first + 2).await;
+        drained(&second, "SIM").await;
+        assert_eq!(exits_sent(&second, "SIM").len(), 1, "fired once");
+        assert!(suspended(exits).is_empty());
+    }
+
+    /// The first print after a lapse is past the stop: a lapse while Taji
+    /// runs restarts nothing, so it fires, as a venue's stop gapped through.
+    #[tokio::test]
+    async fn a_first_print_after_a_lapse_past_the_stop_fires_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        exits.lapsed(&amd_key(), "socket closed", "reopening");
+        let mut heard = exits.subscribe();
+        print(exits, 90.0, live_second()).await;
+
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(90.0));
+        assert!(suspended(exits).is_empty());
+        let said = failures(&mut heard);
+        assert!(!said.iter().any(|s| s.starts_with("flagged")), "{said:?}");
+    }
+
+    /// `AMD` held under a stop at 95 that a first print after a relaunch,
+    /// past it, suspended.
+    async fn suspended_stop(dir: &Path) -> Arc<TradingRoot> {
+        let vendor = FakeStream::new();
+        let root = root(dir, &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        exits.watch_afresh();
+        print(exits, 90.0, live_second()).await;
+        assert_eq!(suspended(exits), vec![stop(95)]);
+        root
+    }
+
+    /// A suspended stop stays suspended across a relaunch: a print through
+    /// it sends nothing.
+    #[tokio::test]
+    async fn a_suspended_stop_stays_suspended_after_a_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(suspended_stop(dir.path()).await);
+
+        let vendor = FakeStream::new();
+        let second = root(dir.path(), &["SIM"], &vendor).await;
+        assert_eq!(net(&second, "SIM"), Decimal::ONE);
+        print(second.exits(), 90.0, live_second() + 60).await;
+        drained(&second, "SIM").await;
+
+        assert!(
+            exits_sent(&second, "SIM").is_empty(),
+            "the suspended stop fired"
+        );
+        assert_eq!(suspended(second.exits()), vec![stop(95)]);
+    }
+
+    /// One pass listing AMD flat between two that list it held is
+    /// a transient answer, not a round trip: the stop stays bound and fires.
+    #[tokio::test]
+    async fn one_empty_listing_never_releases_the_stop() {
+        let (_dir, root) = listed_over_a_stop(&[1, 0, 1]).await;
+        print(root.exits(), 94.0, MINUTE).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(94.0));
+    }
+
+    /// SIM holding two AMD under a human stop at 95 for both.
+    async fn two_under_a_stop() -> (tempfile::TempDir, Arc<TradingRoot>) {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 2).await;
+        let level = SupervisedLevel {
+            qty: Decimal::TWO,
+            ..stop(95)
+        };
+        (root.exits())
+            .hold("SIM", "AMD", vec![level], Bind::Fresh(OrderSource::Human))
+            .expect("the feed opens");
+        held_since(root.exits(), "AMD", MINUTE - 60);
+        (dir, root)
+    }
+
+    /// The user sold one of two AMD outside Taji before Taji read the fill;
+    /// the venue's listing, read after the book's own fill, holds one. The
+    /// stop sends one, never a short of the other.
+    #[tokio::test]
+    async fn a_stop_closes_no_more_than_the_venue_lists() {
+        let (_dir, root) = two_under_a_stop().await;
+        listed_at(&root, 1, jiff::Timestamp::now().as_second() + 2).await;
+
+        print(root.exits(), 94.0, MINUTE).await;
+        assert_eq!(the_exit(&root, "SIM").await.kind.qty(), Decimal::ONE);
+    }
+
+    /// A listing read before the book's own fill bounds nothing: the stop
+    /// sends both.
+    #[tokio::test]
+    async fn a_listing_older_than_the_fill_bounds_nothing() {
+        let (_dir, root) = two_under_a_stop().await;
+        listed_at(&root, 1, jiff::Timestamp::now().as_second() - 60).await;
+
+        print(root.exits(), 94.0, MINUTE).await;
+        assert_eq!(the_exit(&root, "SIM").await.kind.qty(), Decimal::TWO);
+    }
+
+    /// A break opened on AMD on SIM, the venue short one, once the book
+    /// holds it open: its id.
+    async fn open_break(root: &TradingRoot) -> Uuid {
+        use stadium::discrepancy::{Discrepancy, DiscrepancyKind, QuietMark};
+        use stadium::event::{EventKind, NewEvent};
+        use stadium::journal::Journal;
+
+        // A refresh pass still owed (a fill asks one) would find the venue
+        // agreeing with the book and resolve this break before a read sees it.
+        root.sighted("SIM").await.expect("a pass");
+        let break_id = Uuid::now_v7();
+        let opened = EventKind::DiscrepancyOpened {
+            discrepancy: Discrepancy {
+                break_id,
+                account: "SIM".into(),
+                instrument: "AMD".into(),
+                owner: None,
+                kind: DiscrepancyKind::QuantityShort,
+                expected: Decimal::TWO,
+                actual: Decimal::ONE,
+                structure: Vec::new(),
+            },
+            quiet: QuietMark {
+                last_order_event: 0,
+                venue_cum: Decimal::ZERO,
+                in_flight: Decimal::ZERO,
+            },
+        };
+        (root.journal())
+            .append_money(&[NewEvent::new("SIM", jiff::Timestamp::now(), opened)])
+            .await
+            .expect("the journal takes it");
+        settle("the break is open", || {
+            !root.read_model().breaks("SIM").is_empty()
+        })
+        .await;
+        break_id
+    }
+
+    /// An open break on AMD, the book and the venue disagreeing, sends nothing
+    /// when the stop crosses and holds it suspended naming the break, so the
+    /// position keeps its stop once the break resolves.
+    #[tokio::test]
+    async fn a_stop_sends_nothing_while_a_break_is_open() {
+        let (_dir, root) = two_under_a_stop().await;
+        let break_id = open_break(&root).await;
+        let mut heard = root.exits().subscribe();
+
+        print(root.exits(), 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "nothing sent");
+        let stopped = SupervisedLevel {
+            qty: Decimal::TWO,
+            ..stop(95)
+        };
+        assert_eq!(
+            root.exits().held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stopped])],
+            "still held"
+        );
+        let why = (root.exits())
+            .suspension("SIM", "AMD", "run", Leg::Stop)
+            .expect("suspended");
+        assert!(why.contains(&format!("break {break_id} is open")), "{why}");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with("flagged: ") && s.contains(&why)),
+            "{said:?}"
+        );
+    }
+
+    /// One fresh pass listing AMD flat, which the next may list held again,
+    /// sends nothing when the stop crosses and holds it suspended naming
+    /// the listing.
+    #[tokio::test]
+    async fn a_flat_listing_holds_the_stop_suspended() {
+        let (_dir, root) = two_under_a_stop().await;
+        listed_at(&root, 0, jiff::Timestamp::now().as_second() + 2).await;
+
+        print(root.exits(), 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "nothing sent");
+        let stopped = SupervisedLevel {
+            qty: Decimal::TWO,
+            ..stop(95)
+        };
+        assert_eq!(
+            root.exits().held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stopped])],
+            "still held"
+        );
+        let why = (root.exits())
+            .suspension("SIM", "AMD", "run", Leg::Stop)
+            .expect("suspended");
+        assert!(why.contains("the venue lists 0"), "{why}");
+    }
+
+    /// AMD listed held at `net` on SIM as of `at`, after the pass.
+    async fn listed_at(root: &TradingRoot, net: i64, at: i64) {
+        passed(root).await;
+        let listed = taji_brokerage::InstrumentPosition {
+            instrument_id: "AMD".into(),
+            side_quantity: Decimal::new(net, 0),
+            avg_entry_price: None,
+            current_price: None,
+        };
+        root.read_model().venue_held().seat(
+            "SIM",
+            vec![listed],
+            jiff::Timestamp::from_second(at).unwrap(),
+        );
+    }
+
+    /// A venue that serves no fills back to a
+    /// level's binding frames that level once, and it stays held.
+    #[tokio::test]
+    async fn a_level_bound_before_what_the_venue_serves_is_framed_at_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95), target(110)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        let now = jiff::Timestamp::now().as_second();
+        listed_at(&root, 1, now + 100).await;
+        let mut heard = exits.subscribe();
+        exits
+            .read_back("SIM", VenueFills::new(None, None).as_ref())
+            .await;
+
+        let said = failures(&mut heard);
+        assert_eq!(said.len(), 2, "{said:?}");
+        for (frame, leg) in said.iter().zip(["stop", "take"]) {
+            assert!(
+                frame.starts_with(&format!(
+                    "held run {leg} AMD on SIM for human: outside trades before "
+                )) && frame.ends_with(" not readable; bound as held"),
+                "{said:?}"
+            );
+        }
+        assert_eq!(exits.held("SIM", "AMD")[0].1.len(), 2, "held");
+    }
+
+    /// Item 2: a sell limit placed outside Taji rests over the share; the
+    /// stop sends nothing.
+    #[tokio::test]
+    async fn a_stop_never_sells_what_an_outside_sell_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        passed(&root).await;
+        let resting = taji_brokerage::OrderSnapshot {
+            order_id: "outside-1".into(),
+            native_id: None,
+            ref_id: None,
+            state: "new".into(),
+            cancelable: true,
+            legs: Vec::new(),
+            asked: Some(taji_brokerage::Asked {
+                symbol: "AMD".into(),
+                side: Side::Sell,
+                qty: Decimal::ONE,
+                limit: Some(Decimal::new(200, 0)),
+                stop: None,
+                tif: Some(Tif::Gtc),
+                group: Vec::new(),
+                algo: None,
+                volatility: None,
+                effect: None,
+                legs: Vec::new(),
+                net: None,
+                fixed: None,
+            }),
+            why: None,
+        };
+        root.read_model()
+            .venue_held()
+            .set_orders("SIM", vec![resting]);
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "never short");
+        let said = failures(&mut heard);
+        assert!(
+            said.iter()
+                .any(|err| err.contains("nothing sent") && err.contains("working 1")),
+            "{said:?}"
+        );
+    }
+
+    /// Item 3: an entry `exits.json` cannot read (a format since replaced)
+    /// is not held, and is framed rather than dropped silently.
+    #[tokio::test]
+    async fn an_unreadable_saved_level_is_framed_at_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = json!({"AMD": {"SIM|human": [saved(stop(95))]}});
+        std::fs::write(dir.path().join("exits.json"), saved.to_string()).unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+
+        let said = root.exits().notices();
+        assert!(
+            said.iter().any(|err| err.starts_with("dropped at boot")
+                && err.contains("SIM|human")
+                && err.contains("AMD")),
+            "{said:?}"
+        );
+        assert!(root.exits().held("SIM", "AMD").is_empty());
+    }
+
+    /// A one-share AMD runner stopped at `stop`, over the position.
+    fn runner_plan(stop: i64) -> taji_brokerage::fsm::PlanState {
+        let plan = taji_brokerage::order::ExitPlan::from_tranches(
+            taji_brokerage::order::PlanAnchor::Position { qty: Decimal::ONE },
+            Side::Buy,
+            Decimal::ONE,
+            vec![taji_brokerage::order::Tranche::runner(
+                "run",
+                Decimal::ONE,
+                Decimal::new(stop, 0),
+            )],
+        )
+        .expect("the runner conserves");
+        let binding = taji_brokerage::fsm::PlanBinding::mint(&plan, None);
+        taji_brokerage::fsm::PlanState::attach(plan, binding)
+    }
+
+    /// The rules driver's re-arm replaces the plan whole, so it
+    /// binds to the position held now: after a round trip the new stop is
+    /// held and fires on the new position.
+    #[tokio::test]
+    async fn a_rules_re_arm_binds_the_position_held_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let mut driver = crate::RulesDriver::new(
+            &root,
+            "SIM",
+            "AMD",
+            taji_brokerage::capabilities::ProtectionCapability::default(),
+            taji_brokerage::capabilities::Tri::Unverified,
+            taji_brokerage::residency::ResidencyCtx {
+                class: taji_brokerage::InstrumentClass::Equity,
+                structure: taji_brokerage::residency::PositionStructure::SingleLeg,
+                placement_et_min: None,
+            },
+        )
+        .expect("SIM is bound");
+        driver.arm_plan(runner_plan(90), Vec::new());
+        assert_eq!(root.exits().held("SIM", "AMD")[0].1[0].level, d(90.0));
+        trade_shares(&root, "SIM", -1, 0).await;
+        trade_shares(&root, "SIM", 1, 1).await;
+
+        driver.arm_plan(runner_plan(95), Vec::new());
+        held_since(root.exits(), "AMD", MINUTE - 60);
+        let held = root.exits().held("SIM", "AMD");
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0].1[0].level, d(95.0), "{held:?}");
+        print(root.exits(), 94.0, MINUTE).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(94.0));
+    }
+
+    /// A trip whose send finds the position ended releases its
+    /// owner's whole binding at once: one frame naming every tranche, none
+    /// again on the next print.
+    #[tokio::test]
+    async fn a_release_at_the_send_is_framed_once_per_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let two = SupervisedLevel {
+            tranche_id: "two".into(),
+            ..stop(90)
+        };
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95), two],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        // Seated unfolded: the print's check reads the book as it was, the
+        // send's refold reads the round trip.
+        let now = jiff::Timestamp::now().as_second();
+        let anchor = crate::read_model::FillsAnchor {
+            since: crate::read_model::Since::At(now - 100),
+            asked_utc: now + 30,
+            nets: BTreeMap::from([(
+                intent::Instrument::Equity {
+                    symbol: "AMD".into(),
+                },
+                (Decimal::ONE, None),
+            )]),
+        };
+        root.read_model().money().set_fills(
+            "SIM",
+            Some(vec![
+                outside(Side::Sell, now + 10, "a"),
+                outside(Side::Buy, now + 20, "b"),
+            ]),
+            Some(anchor),
+        );
+        let mut heard = exits.subscribe();
+
+        print(exits, 94.0, MINUTE).await;
+        print(exits, 89.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "a stop fired");
+        let released: Vec<String> = failures(&mut heard)
+            .into_iter()
+            .filter(|err| err.starts_with("released: flat"))
+            .collect();
+        assert_eq!(
+            released,
+            vec![
+                "released: flat: AMD on SIM is flat or was closed since; held run, two for human released"
+                    .to_string()
+            ]
+        );
+        assert!(exits.held("SIM", "AMD").is_empty());
+    }
+
+    /// Item 8: a boot over an `exits.json` that does not read keeps the file
+    /// as read beside the fresh one, and notices where.
+    #[tokio::test]
+    async fn an_unreadable_exits_file_is_kept_aside_at_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("exits.json"), "{not json").unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let said = root.exits().notices();
+        let aside: Vec<PathBuf> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("exits.json.unread-"))
+            })
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), "{not json");
+        assert!(
+            said.iter()
+                .any(|err| err.contains(&format!("kept as {}", aside[0].display()))),
+            "{said:?}"
+        );
+    }
+
+    /// Item 5, a move: a stop moved after its position was flattened and
+    /// opened again is refused, never rebound; the old stop is released on
+    /// the next print, never fired on the new position, and a move after that
+    /// is refused too.
+    #[tokio::test]
+    async fn a_moved_stop_stays_bound_to_its_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        trade_shares(&root, "SIM", -1, 0).await;
+        trade_shares(&root, "SIM", 1, 1).await;
+        let moved = exits.hold("SIM", "AMD", vec![stop(96)], Bind::Keep);
+        assert!(
+            matches!(&moved, Err(TradingError::Refused(why)) if why == "released: flat; arm again"),
+            "{moved:?}"
+        );
+
+        print(exits, 94.0, MINUTE).await;
+        drained(&root, "SIM").await;
+
+        assert!(exits_sent(&root, "SIM").is_empty(), "the old stop fired");
+        assert!(exits.held("SIM", "AMD").is_empty(), "released");
+        let again = exits.hold("SIM", "AMD", vec![stop(96)], Bind::Keep);
+        assert!(matches!(again, Err(TradingError::Refused(_))), "{again:?}");
+        assert!(exits.held("SIM", "AMD").is_empty(), "rebound");
+    }
+
+    /// `account`'s AMD net as the book holds it.
+    fn net(root: &TradingRoot, account: &str) -> Decimal {
+        (root.read_model().book(account).iter())
+            .find(|row| row.symbol() == "AMD")
+            .map_or(Decimal::ZERO, |row| row.net)
+    }
+
+    /// An agent armed the stop; after an outside round trip
+    /// the human's edit finds the agent's binding ended and is refused.
+    #[tokio::test]
+    async fn a_keep_under_another_owner_finds_the_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Agent("claude".into())),
+            )
+            .expect("the feed opens");
+        trade_shares(&root, "SIM", -1, 0).await;
+        trade_shares(&root, "SIM", 1, 1).await;
+
+        let moved = exits.hold("SIM", "AMD", vec![stop(96)], Bind::Keep);
+        assert!(
+            matches!(&moved, Err(TradingError::Refused(why)) if why == "released: flat; arm again"),
+            "{moved:?}"
+        );
+    }
+
+    /// The human's edit of a stop the agent armed edits the
+    /// agent's levels in place, under the agent.
+    #[tokio::test]
+    async fn a_keep_by_the_human_edits_the_agents_levels() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let agent = OrderSource::Agent("claude".into());
+        exits
+            .hold("SIM", "AMD", vec![stop(95)], Bind::Fresh(agent.clone()))
+            .expect("the feed opens");
+
+        exits
+            .hold("SIM", "AMD", vec![stop(96)], Bind::Keep)
+            .expect("kept");
+        assert_eq!(exits.held("SIM", "AMD"), vec![(agent, vec![stop(96)])]);
+    }
+
+    /// The stop's trip used its last level and the position
+    /// closed; on a new position an edit finds the binding ended and is
+    /// refused.
+    #[tokio::test]
+    async fn a_keep_after_the_last_level_tripped_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        print(exits, 94.0, MINUTE).await;
+        the_exit(&root, "SIM").await;
+        settle("the exit filled", || net(&root, "SIM").is_zero()).await;
+        assert!(exits.held("SIM", "AMD").is_empty(), "every level used");
+        trade_shares(&root, "SIM", 1, 1).await;
+
+        let moved = exits.hold("SIM", "AMD", vec![stop(96)], Bind::Keep);
+        assert!(matches!(moved, Err(TradingError::Refused(_))), "{moved:?}");
+        assert!(exits.held("SIM", "AMD").is_empty(), "rebound");
+    }
+
+    /// A stop released flat before a crash stays
+    /// released after it: an edit on the new position is refused.
+    #[tokio::test]
+    async fn a_keep_after_a_relaunch_on_a_released_binding_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let first = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&first, "SIM", 1).await;
+        first
+            .exits()
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        trade_shares(&first, "SIM", -1, 0).await;
+        print(first.exits(), 99.0, MINUTE).await;
+        assert!(first.exits().held("SIM", "AMD").is_empty(), "released flat");
+        assert!(
+            exits_file(dir.path())["bindings"]["SIM|AMD"].is_null(),
+            "the release is on disk"
+        );
+        drop(first);
+
+        let vendor = FakeStream::new();
+        let second = root(dir.path(), &["SIM"], &vendor).await;
+        trade_shares(&second, "SIM", 1, 1).await;
+        let moved = second
+            .exits()
+            .hold("SIM", "AMD", vec![stop(96)], Bind::Keep);
+        assert!(matches!(moved, Err(TradingError::Refused(_))), "{moved:?}");
+        assert!(second.exits().held("SIM", "AMD").is_empty(), "rebound");
+    }
+
+    /// A position closed and entered again, its new bracket
+    /// armed before any print saw the close, is held over the new position
+    /// and fires on it.
+    #[tokio::test]
+    async fn a_new_bracket_on_a_reentry_fires_on_the_new_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        trade_shares(&root, "SIM", -1, 0).await;
+        trade_shares(&root, "SIM", 1, 1).await;
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(96)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("a new bracket");
+        held_since(exits, "AMD", MINUTE - 60);
+
+        print(exits, 94.0, MINUTE).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(94.0));
+        assert!(exits.held("SIM", "AMD").is_empty(), "fired");
+    }
+
+    /// Item 5, a late fold: a round trip the venue made before the hold,
+    /// read after it, does not end the position the stop was held over; the
+    /// stop still fires.
+    #[tokio::test]
+    async fn a_round_trip_read_after_the_hold_never_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        let now = jiff::Timestamp::now().as_second();
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let before = vec![
+            outside(Side::Buy, now - 40, "a"),
+            outside(Side::Sell, now - 30, "b"),
+        ];
+        read_outside(&root, before, now - 100, now + 5, 1).await;
+
+        print(exits, 94.0, MINUTE).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(94.0));
+    }
+
+    /// Item 7: a two-lot tranche whose legs each hold one lot clear of what
+    /// the book works: one combo is sent.
+    #[tokio::test]
+    async fn a_spread_close_sends_the_combos_every_leg_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let two = Tranche {
+            qty: Decimal::TWO,
+            ..tranche(None, 240)
+        };
+        let (root, id) =
+            credit_vertical(dir.path(), &nets, &journal(), vec![two], Clock::Wall).await;
+        for (contract, side, px) in [(&*SHORT, Side::Buy, 1), (&*LONG, Side::Sell, 500)] {
+            let placed = root
+                .place_working(
+                    HumanOrder {
+                        hedge_ref: None,
+                        account: "SIM".into(),
+                        ref_price: Decimal::new(px, 2),
+                        ref_price_asof: jiff::Timestamp::now(),
+                        kind: OrderKind::Order {
+                            instrument: intent::Instrument::of_symbol(contract).expect("OCC"),
+                            side,
+                            qty: Decimal::ONE,
+                            entry: Some(intent::Exec::Limit(Decimal::new(px, 2))),
+                            exits: vec![],
+                            tif: Tif::Day,
+                            session: EquitySession::Regular,
+                            notional: None,
+                            effect: Some(PositionIntentEffect::Close),
+                            constraints: None,
+                            chase: None,
+                        },
+                    }
+                    .compose(),
+                )
+                .await
+                .expect("the root answers");
+            assert!(
+                matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+                "{placed:?}"
+            );
+        }
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+
+        let close = the_close(&root, id).await;
+        let OrderKind::Spread { qty, .. } = close.kind else {
+            panic!("{close:?}");
+        };
+        assert_eq!(qty, Decimal::ONE, "the combos every leg holds");
+    }
+
+    /// Item 4: a spread close answered, the crash before its tranche is
+    /// marked sent: the relaunch frames it unresolved and never sends it again.
+    #[tokio::test]
+    async fn a_crash_after_a_spread_close_never_sends_it_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let journal = journal();
+        let (first, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal,
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *first.exits().close_gate.lock().unwrap() = Some(gate);
+        quote(first.exits(), &nets, &LONG, 50, 60).await;
+        tokio::spawn({
+            let (exits, nets) = (first.exits().clone(), nets.clone());
+            async move { quote(&exits, &nets, &SHORT, 300, 310).await }
+        });
+        settle("the close is out", || exits_sent(&first, "SIM").len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The crash: nothing past the answer runs or is written.
+        first.exits().quiesce();
+        drop(first);
+
+        let second = sim_root(dir.path(), &nets, &journal, Clock::Wall).await;
+        let said = second.exits().notices();
+        assert!(
+            said.iter().any(|err| err.starts_with(&format!(
+                "unresolved: spread {id} tranche 0 on SIM was decided as"
+            ))),
+            "{said:?}"
+        );
+        quote(second.exits(), &nets, &SHORT, 300, 310).await;
+        assert_eq!(exits_sent(&second, "SIM").len(), 1, "never sent twice");
+        assert_eq!(second.exits().spread_tranches(id), None, "never held again");
+    }
+
+    #[test]
+    fn the_seen_rule_table() {
+        use Seen::{Fire, Skip, Suspend};
+        let at = MINUTE + 30;
+        let held = |first: bool, from: i64, suspended: Option<&str>| HeldLevel {
+            level: stop(95),
+            at,
+            from,
+            first,
+            suspended: suspended.map(str::to_string),
+            refused: false,
+            unsent: None,
+        };
+        // (why, held, price, print's second, watching) → (seen, first after)
+        #[rustfmt::skip] // one row per case reads as the rule's table
+        let rows = [
+            ("suspended", held(false, at, Some("why")), 90, at + 60, true, Skip, false),
+            ("before the hold", held(false, at, None), 90, at - 1, true, Skip, false),
+            ("before the hold, the read back out", held(false, i64::MAX, None), 90, at - 1, false, Skip, false),
+            ("while the read back is out, past", held(false, i64::MAX, None), 90, at + 60, false, Suspend, false),
+            ("while the read back is out, short", held(false, i64::MAX, None), 96, at + 60, false, Skip, false),
+            ("before watching began, past", held(true, at + 90, None), 90, at + 60, true, Suspend, true),
+            ("the first print past", held(true, at + 90, None), 90, at + 90, true, Suspend, false),
+            ("the first print short", held(true, at + 90, None), 96, at + 90, true, Skip, false),
+            ("a later print past", held(false, at, None), 90, at + 120, true, Fire, false),
+            ("a later print short", held(false, at, None), 96, at + 120, true, Skip, false),
+        ];
+        for (why, mut held, price, print_at, watching, seen_as, first) in rows {
+            let price = Decimal::new(price, 0);
+            assert_eq!(
+                seen_print(&mut held, price, print_at, watching),
+                seen_as,
+                "{why}"
+            );
+            assert_eq!(held.first, first, "{why}: first");
+        }
+        let mut hold = held(true, at, None);
+        assert_eq!(seen_print(&mut hold, Decimal::new(96, 0), at, true), Skip);
+        assert_eq!(
+            seen_print(&mut hold, Decimal::new(94, 0), at + 1, true),
+            Fire,
+            "short, then past"
+        );
+    }
+
+    /// A read back's landing restarts watching every level of its
+    /// account; its first print past the stop suspends it.
+    #[tokio::test]
+    async fn a_read_back_landing_restarts_watching_and_its_print_suspends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), true).await;
+        settle("the read back is out", || reads.asked(since)).await;
+        let exits = second.exits();
+        let before = jiff::Timestamp::now().as_second();
+        // Watched since well before, so only the landing's restart moves `from`.
+        held_since(exits, "AMD", before - 120);
+        reads.gate.add_permits(1);
+        settle("the read back landed", || !exits.reading_back("SIM")).await;
+        let held = watched(exits);
+        assert!(held.iter().all(|h| h.from >= before && h.first), "{held:?}");
+
+        print(exits, 90.0, live_second()).await;
+        drained(&second, "SIM").await;
+        assert!(
+            exits_sent(&second, "SIM").is_empty(),
+            "the landing's first print fired"
+        );
+        assert_eq!(suspended(exits), vec![stop(95)]);
+    }
+
+    /// A stop held during a lapse is watched from its hold, and a reopen
+    /// restarts nothing: the reopen's first print past it fires it.
+    #[tokio::test]
+    async fn a_level_held_during_a_lapse_fires_on_a_first_print_past_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        exits.lapsed(&amd_key(), "socket closed", "reopening");
+        let agent = OrderSource::Agent("claude".into());
+        exits
+            .hold("SIM", "AMD", vec![stop(97)], Bind::Fresh(agent))
+            .expect("held during the lapse");
+        let before = watched(exits);
+        reopen(exits, taji_alpaca::provider()).await;
+        let held = watched(exits);
+        assert!(
+            (held.iter().zip(&before))
+                .all(|(h, b)| (h.from, h.first) == (b.from, b.first) && !h.first),
+            "{held:?}"
+        );
+
+        print(exits, 96.0, live_second() + 60).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(96.0));
+        assert!(suspended(exits).is_empty());
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stop(95)])]
+        );
+    }
+
+    /// An arm's fresh hold of a suspended stop keeps it suspended.
+    #[tokio::test]
+    async fn a_fresh_re_arm_keeps_a_suspended_stop_suspended() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = suspended_stop(dir.path()).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("re-armed");
+        print(exits, 90.0, live_second() + 120).await;
+        drained(&root, "SIM").await;
+
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "the re-armed suspended stop fired"
+        );
+        assert_eq!(suspended(exits), vec![stop(95)]);
+    }
+
+    /// An edit's hold carries a suspension to the moved stop; only the
+    /// edit's lift, at the price it moved to, lifts it, and a print through
+    /// the stop then fires it once.
+    #[tokio::test]
+    async fn a_moved_stop_stays_suspended_until_lifted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = suspended_stop(dir.path()).await;
+        let exits = root.exits();
+        exits
+            .hold("SIM", "AMD", vec![stop(97)], Bind::Keep)
+            .expect("moved");
+        assert_eq!(suspended(exits), vec![stop(97)]);
+        print(exits, 96.0, live_second() + 120).await;
+        drained(&root, "SIM").await;
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "a move lifted the suspension"
+        );
+
+        assert!(!exits.lift("SIM", "AMD", "run", Leg::Stop, Decimal::new(98, 0)));
+        assert_eq!(suspended(exits), vec![stop(97)]);
+        assert!(exits.lift("SIM", "AMD", "run", Leg::Stop, Decimal::new(97, 0)));
+        assert!(suspended(exits).is_empty());
+        print(exits, 96.0, live_second() + 180).await;
+        settle("the lifted stop fired", || {
+            !exits_sent(&root, "SIM").is_empty()
+        })
+        .await;
+        drained(&root, "SIM").await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1);
+    }
+
+    /// While its account's close is out, a cross neither fires a level nor
+    /// suspends it, and a re-arm keeps the park; once the close is over, the
+    /// next print through it fires.
+    #[tokio::test]
+    async fn a_parked_level_never_fires_and_fires_once_its_close_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 2).await;
+        let exits = root.exits();
+        let two = SupervisedLevel {
+            tranche_id: "two".into(),
+            ..stop(90)
+        };
+        let levels = vec![stop(95), two.clone()];
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                levels.clone(),
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        exits.park("SIM", "AMD");
+        let mut heard = exits.subscribe();
+        print(exits, 94.0, live_second() + 60).await;
+        drained(&root, "SIM").await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "a parked stop fired");
+        assert!(suspended(exits).is_empty(), "a parked stop suspended");
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+
+        exits
+            .hold("SIM", "AMD", levels, Bind::Fresh(OrderSource::Human))
+            .expect("re-armed");
+        assert!(exits.lock()["AMD"].parked.contains("SIM"), "still parked");
+
+        let held = watched(exits);
+        exits.unpark("SIM", "AMD");
+        let watching: Vec<_> = watched(exits).iter().map(|h| (h.from, h.first)).collect();
+        assert_eq!(
+            watching,
+            held.iter().map(|h| (h.from, h.first)).collect::<Vec<_>>()
+        );
+        print(exits, 94.0, live_second() + 120).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(94.0));
+        assert!(suspended(exits).is_empty());
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![two])]
+        );
+    }
+
+    /// `trading/exits` names a suspended leg's reason, null on the rest;
+    /// `exits.json` keeps the same words.
+    #[tokio::test]
+    async fn the_exits_node_names_a_suspended_level_and_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = suspended_stop(dir.path()).await;
+        let exits = root.exits();
+        exits
+            .hold("SIM", "AMD", vec![stop(95), target(120)], Bind::Keep)
+            .expect("a target added");
+        let why = exits
+            .suspension("SIM", "AMD", "run", Leg::Stop)
+            .expect("suspended");
+        assert!(
+            why.starts_with("crossed 95 at ") && why.ends_with(" while Taji was closed"),
+            "{why}"
+        );
+        assert_eq!(exits.suspension("SIM", "AMD", "run", Leg::Take), None);
+
+        let node = exits.node()["rows"].clone();
+        let legs = &node[0]["owners"][0]["legs"];
+        assert_eq!(legs[0]["suspended"], why.as_str(), "{node}");
+        assert_eq!(legs[1]["suspended"], Value::Null, "{node}");
+        let saved = &exits_file(dir.path())["AMD"]["SIM|human"]["levels"];
+        assert_eq!(saved[0]["suspended"], why.as_str(), "{saved}");
+        assert_eq!(saved[1].get("suspended"), None, "{saved}");
+    }
+
+    /// A relaunch's first net past a spread's stop suspends the tranche,
+    /// noted and flagged once, never closed; it stays suspended across the
+    /// next quote and another relaunch.
+    #[tokio::test]
+    async fn a_spreads_first_net_after_a_relaunch_beyond_its_stop_is_suspended() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let journal = journal();
+        let (first, id) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal,
+            vec![tranche(None, 240)],
+            Clock::Wall,
+        )
+        .await;
+        // The crash: nothing more is judged or written.
+        first.exits().quiesce();
+        drop(first);
+
+        let second = sim_root(dir.path(), &nets, &journal, Clock::Wall).await;
+        let mut heard = second.exits().subscribe();
+        quote(second.exits(), &nets, &LONG, 50, 60).await;
+        assert_eq!(
+            row(&second, id).state,
+            TrancheState::Supervised,
+            "one leg quoted"
+        );
+        quote(second.exits(), &nets, &SHORT, 300, 310).await;
+        assert_eq!(row(&second, id).state, TrancheState::Suspended);
+        let note = row(&second, id).note.expect("its reason");
+        assert!(
+            note.starts_with("crossed its stop 2.40 at ")
+                && note.ends_with(" while Taji was closed"),
+            "{note}"
+        );
+        quote(second.exits(), &nets, &LONG, 40, 50).await;
+        drained(&second, "SIM").await;
+        assert!(
+            exits_sent(&second, "SIM").is_empty(),
+            "the first net closed it"
+        );
+        assert_eq!(
+            failures(&mut heard),
+            vec![format!(
+                "flagged: spread {id} tranche 0 on SIM {note}; not sent: close it"
+            )]
+        );
+        second.exits().quiesce();
+        drop(second);
+
+        let third = sim_root(dir.path(), &nets, &journal, Clock::Wall).await;
+        quote(third.exits(), &nets, &LONG, 40, 50).await;
+        quote(third.exits(), &nets, &SHORT, 300, 310).await;
+        assert_eq!(row(&third, id).state, TrancheState::Suspended);
+        assert_eq!(row(&third, id).note, Some(note));
+        assert!(exits_sent(&third, "SIM").is_empty(), "a relaunch closed it");
+    }
+
+    /// A print from before a stop was held, past it, is not the stop's: it
+    /// never fires nor suspends it; the next print past it fires.
+    #[tokio::test]
+    async fn a_print_from_before_the_hold_never_fires_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE);
+        print(exits, 90.0, MINUTE - 1).await;
+        drained(&root, "SIM").await;
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "a print from before the hold fired it"
+        );
+        assert!(suspended(exits).is_empty());
+
+        print(exits, 94.0, MINUTE).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(94.0));
+    }
+
+    /// A root on a TradeStation hub whose tick upstreams the test drives
+    /// through the returned slot.
+    async fn spx_root(
+        dir: &Path,
+        accounts: &[&str],
+    ) -> (Arc<TradingRoot>, crate::hub::tests::TickSender) {
+        let (hub, slot) = crate::hub::tests::hub_serving_ticks(taji_tradestation::provider());
+        let root = TradingRoot::boot(&config(dir, accounts, hub))
+            .await
+            .expect("the sim arms");
+        (root, slot)
+    }
+
+    fn spx_on(predicate: supervisor::Predicate, judge: Judge) -> On {
+        On {
+            symbol: "index:SPX".parse().unwrap(),
+            judge,
+            predicate,
+        }
+    }
+
+    /// AMD's stop at SPX `at`, judged on `judge`'s side of `predicate`.
+    fn spx_stop(at: i64, predicate: supervisor::Predicate, judge: Judge) -> SupervisedLevel {
+        let on = spx_on(predicate, judge);
+        SupervisedLevel {
+            direction: on.direction(),
+            on: Some(on),
+            ..stop(at)
+        }
+    }
+
+    fn le_tick(at: i64) -> SupervisedLevel {
+        spx_stop(at, supervisor::Predicate::Le, Judge::Tick)
+    }
+
+    /// An SPX print at `price` stamped `at`, `delayed` as its vendor marks it.
+    fn spx_print(price: i64, at: i64, delayed: Option<bool>) -> crate::hub::TickEvent {
+        crate::hub::TickEvent::Trade(taji_brokerage::TradeTick {
+            symbol: "SPX".into(),
+            class: taji_brokerage::InstrumentClass::Index,
+            provider: taji_tradestation::provider(),
+            price: Decimal::new(price, 0),
+            size: None,
+            exchange: None,
+            conditions: Vec::new(),
+            ts_event: Some(at * 1_000_000_000),
+            ts_init: at * 1_000_000_000,
+            delayed,
+            last_eligible: None,
+            aggressor: None,
+            off_exchange: None,
+            bid: None,
+            ask: None,
+            side: None,
+        })
+    }
+
+    /// An SPX quote, `bid` by `ask`, stamped `at`.
+    fn spx_quote(bid: i64, ask: i64, at: i64) -> crate::hub::TickEvent {
+        crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
+            symbol: "SPX".into(),
+            class: taji_brokerage::InstrumentClass::Index,
+            provider: taji_tradestation::provider(),
+            bid_price: Some(Decimal::new(bid, 0)),
+            ask_price: Some(Decimal::new(ask, 0)),
+            bid_size: None,
+            ask_size: None,
+            ts_event: Some(at * 1_000_000_000),
+            ts_init: at * 1_000_000_000,
+            delayed: Some(false),
+            halted: None,
+            session: None,
+        })
+    }
+
+    /// The tick upstream opened since `slot` was last emptied.
+    async fn upstream(slot: &crate::hub::tests::TickSender) -> crate::hub::TickTx {
+        for _ in 0..200 {
+            if let Some(tx) = slot.lock().unwrap().clone() {
+                return tx;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no tick upstream opened");
+    }
+
+    /// `levels` held on `account`'s AMD as a human's, judged from
+    /// [`MINUTE`] on; the SPX upstream they opened.
+    async fn hold_on_spx(
+        root: &Arc<TradingRoot>,
+        slot: &crate::hub::tests::TickSender,
+        account: &str,
+        levels: Vec<SupervisedLevel>,
+    ) -> crate::hub::TickTx {
+        *slot.lock().unwrap() = None;
+        root.exits()
+            .hold(account, "AMD", levels, Bind::Fresh(OrderSource::Human))
+            .expect("the stream opens");
+        held_since(root.exits(), "AMD", MINUTE - 60);
+        upstream(slot).await
+    }
+
+    #[tokio::test]
+    async fn a_print_on_another_symbol_closes_the_position_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 3).await;
+        let three = SupervisedLevel {
+            qty: Decimal::new(3, 0),
+            ..le_tick(5800)
+        };
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![three]).await;
+
+        spx.send(spx_print(5801, MINUTE, Some(false))).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "above the level");
+        spx.send(spx_print(5800, MINUTE + 1, Some(false))).unwrap();
+
+        let exit = the_exit(&root, "SIM").await;
+        assert_eq!(exit.source, OrderSource::Exit(Box::new(OrderSource::Human)));
+        let OrderKind::Order { side, qty, .. } = exit.kind else {
+            panic!("a market close: {:?}", exit.kind);
+        };
+        assert_eq!((side, qty), (Side::Sell, Decimal::new(3, 0)));
+        assert!(root.exits().held("SIM", "AMD").is_empty());
+
+        let _ = spx.send(spx_print(5790, MINUTE + 2, Some(false)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "fired once");
+    }
+
+    #[tokio::test]
+    async fn a_quote_judge_reads_only_its_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 1).await;
+        let bid = spx_stop(
+            5800,
+            supervisor::Predicate::Le,
+            Judge::Quote(QuoteSide::Bid),
+        );
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![bid]).await;
+
+        spx.send(spx_print(5790, MINUTE, Some(false))).unwrap();
+        spx.send(spx_quote(5801, 5799, MINUTE + 1)).unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "a print and the ask judge nothing"
+        );
+
+        spx.send(spx_quote(5800, 5802, MINUTE + 2)).unwrap();
+        the_exit(&root, "SIM").await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_on_another_symbol_reads_that_symbols_stream_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        let exits = root.exits();
+        hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
+
+        assert_eq!(
+            exits.streams().keys().cloned().collect::<Vec<_>>(),
+            [("index:SPX".parse().unwrap(), DataProduct::Quotes)],
+            "one tick stream: an index's prints ride its quotes"
+        );
+        let node = exits.node()["rows"].clone();
+        let on = &node[0]["owners"][0]["legs"][0]["on"];
+        assert_eq!(on["symbol"], "index:$SPX", "{node}");
+        assert_eq!(on["predicate"], "le", "{node}");
+        let feed = &node[0]["owners"][0]["legs"][0]["feed"];
+        assert_eq!(feed["product"], "quotes", "{node}");
+    }
+
+    #[tokio::test]
+    async fn two_accounts_share_one_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM", "SIM0000"]).await;
+        hold_shares(&root, "SIM", 1).await;
+        hold_shares(&root, "SIM0000", 1).await;
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
+        *slot.lock().unwrap() = None;
+        root.exits()
+            .hold(
+                "SIM0000",
+                "AMD",
+                vec![le_tick(5790)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the same stream");
+        held_since(root.exits(), "AMD", MINUTE - 60);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(slot.lock().unwrap().is_none(), "no second upstream");
+        assert_eq!(root.exits().streams().len(), 1);
+
+        spx.send(spx_print(5785, MINUTE, Some(false))).unwrap();
+        the_exit(&root, "SIM").await;
+        the_exit(&root, "SIM0000").await;
+    }
+
+    #[tokio::test]
+    async fn a_delayed_only_feed_refuses_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, _slot) = spx_root(dir.path(), &["SIM"]).await;
+        root.hub().seat_grants(
+            taji_tradestation::provider(),
+            BTreeMap::from([(
+                taji_brokerage::InstrumentClass::Index,
+                Some(crate::hub::grants::ClassGrant {
+                    access: Some(taji_brokerage::data_request::Access::Delayed { late_s: 900 }),
+                    ..Default::default()
+                }),
+            )]),
+        );
+        let exits = root.exits();
+        let Err(TradingError::NoSource(why)) = exits.hold(
+            "SIM",
+            "AMD",
+            vec![le_tick(5800)],
+            Bind::Fresh(OrderSource::Human),
+        ) else {
+            panic!("a delayed-only feed held a stop");
+        };
+        assert!(why.contains("only a delayed source streams it"), "{why}");
+        assert!(exits.held("SIM", "AMD").is_empty());
+        assert!(exits.lock().is_empty(), "no entry");
+        assert!(exits.bindings().is_empty(), "no binding");
+        assert!(exits.streams().is_empty(), "no stream");
+    }
+
+    #[tokio::test]
+    async fn a_delayed_tick_lapses_and_the_first_live_print_through_fires() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
+        let mut heard = exits.subscribe();
+
+        *slot.lock().unwrap() = None;
+        spx.send(spx_print(5790, MINUTE, Some(true))).unwrap();
+        let reopened = upstream(&slot).await;
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "a delayed print judges nothing"
+        );
+        assert!(
+            failures(&mut heard)
+                .iter()
+                .any(|f| f.contains("feed for index:$SPX quotes lapsed")),
+            "the lapse is framed"
+        );
+
+        reopened
+            .send(spx_print(5795, MINUTE + 2, Some(false)))
+            .unwrap();
+        the_exit(&root, "SIM").await;
+    }
+
+    #[tokio::test]
+    async fn a_cross_while_taji_was_closed_is_flagged_never_fired() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&first, "SIM", 1).await;
+        hold_on_spx(&first, &slot, "SIM", vec![le_tick(5800)]).await;
+        drop(first);
+
+        let (second, slot) = spx_root(dir.path(), &["SIM"]).await;
+        let exits = second.exits();
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![le_tick(5800)])]
+        );
+        let spx = upstream(&slot).await;
+        spx.send(spx_print(5790, live_second(), Some(false)))
+            .unwrap();
+        settle("the cross is flagged", || {
+            exits.suspension("SIM", "AMD", "run", Leg::Stop).is_some()
+        })
+        .await;
+        let why = exits.suspension("SIM", "AMD", "run", Leg::Stop).unwrap();
+        assert!(why.starts_with("index:$SPX crossed 5800 at "), "{why}");
+        assert!(why.ends_with("while Taji was closed"), "{why}");
+        drained(&second, "SIM").await;
+        assert!(exits_sent(&second, "SIM").is_empty(), "never fired");
+        let saved = &exits_file(dir.path())["AMD"];
+        assert!(saved.to_string().contains("index:$SPX"), "{saved}");
+        assert!(
+            saved.to_string().contains("while Taji was closed"),
+            "{saved}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_flat_position_releases_the_stop_on_the_next_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
+        let model = crate::model::TradingModel::boot(&root, "SIM");
+        model.mark("AMD", Decimal::new(100, 0), jiff::Timestamp::now());
+        model
+            .place_at_market(
+                &"equity:AMD".parse().unwrap(),
+                Side::Sell,
+                Decimal::ONE,
+                false,
+            )
+            .await
+            .expect("the sim fills at market");
+        settle("flat", || {
+            !root
+                .read_model()
+                .book("SIM")
+                .iter()
+                .any(|row| row.symbol() == "AMD" && !row.net.is_zero())
+        })
+        .await;
+        let mut heard = exits.subscribe();
+
+        spx.send(spx_print(5805, MINUTE, Some(false))).unwrap();
+        settle("released", || exits.held("SIM", "AMD").is_empty()).await;
+        assert!(failures(&mut heard).iter().any(|f| f.contains("released")));
+        assert!(exits.streams().is_empty(), "its stream aborted");
+        assert!(exits_sent(&root, "SIM").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_print_never_judges_a_level_on_another_symbol() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 2).await;
+        let exits = root.exits();
+        let spx = SupervisedLevel {
+            tranche_id: "spx".into(),
+            ..le_tick(5800)
+        };
+        hold_on_spx(&root, &slot, "SIM", vec![stop(95), spx.clone()]).await;
+
+        print(exits, 1.0, MINUTE).await;
+        the_exit(&root, "SIM").await;
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![spx])],
+            "the print tripped its own stop only"
+        );
+    }
+
+    #[tokio::test]
+    async fn current_reads_the_live_price_or_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
+        // In SPX's session, not the clock's: the hub drops a print outside it.
+        spx.send(spx_print(5805, MINUTE, Some(false))).unwrap();
+        let on = spx_on(supervisor::Predicate::Le, Judge::Tick);
+        settle("live", || {
+            exits
+                .streams()
+                .values()
+                .any(|s| s.state == StreamState::Live)
+        })
+        .await;
+        assert_eq!(
+            exits.current(&on).await.unwrap(),
+            (Decimal::new(5805, 0), MINUTE)
+        );
+
+        let ndx = On {
+            symbol: "index:NDX".parse().unwrap(),
+            ..on.clone()
+        };
+        let Err(TradingError::NoSource(why)) = exits.current(&ndx).await else {
+            panic!("a silent feed priced");
+        };
+        assert_eq!(why, "index:$NDX: no live tick price yet");
+
+        root.hub().seat_grants(
+            taji_tradestation::provider(),
+            BTreeMap::from([(
+                taji_brokerage::InstrumentClass::Index,
+                Some(crate::hub::grants::ClassGrant {
+                    access: Some(taji_brokerage::data_request::Access::Delayed { late_s: 900 }),
+                    ..Default::default()
+                }),
+            )]),
+        );
+        let Err(TradingError::NoSource(why)) = exits.current(&ndx).await else {
+            panic!("a delayed-only feed priced");
+        };
+        assert!(why.contains("only a delayed source streams it"), "{why}");
+    }
+
+    /// A print on another symbol stamped outside the position's own session
+    /// is neither judged nor flagged; the next one inside it fires.
+    #[tokio::test]
+    async fn a_print_outside_the_positions_session_is_not_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
+        held_since(exits, "AMD", MINUTE - 7200);
+        let mut heard = exits.subscribe();
+
+        spx.send(spx_print(5790, MINUTE - 3600, Some(false)))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "judged before the open"
+        );
+        assert!(suspended(exits).is_empty(), "flagged");
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+
+        spx.send(spx_print(5790, MINUTE, Some(false))).unwrap();
+        the_exit(&root, "SIM").await;
+    }
+
+    /// 07:00 and 09:30 ET on [`MINUTE`]'s day.
+    const SEVEN_ET: i64 = MINUTE - 9_060;
+    const OPEN_ET: i64 = MINUTE - 60;
+
+    /// An equity's own stop: a print past it at 07:00 ET is neither judged
+    /// nor framed; the first past it at the 09:30 ET open fires, once.
+    #[tokio::test]
+    async fn an_equity_print_before_the_open_is_not_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        held_since(exits, "AMD", SEVEN_ET - 60);
+        let mut heard = exits.subscribe();
+
+        print(exits, 90.0, SEVEN_ET).await;
+        drained(&root, "SIM").await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "judged at 07:00 ET");
+        assert!(suspended(exits).is_empty(), "flagged");
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+
+        print(exits, 90.0, OPEN_ET).await;
+        the_exit(&root, "SIM").await;
+        print(exits, 89.0, OPEN_ET + 1).await;
+        drained(&root, "SIM").await;
+        assert_eq!(exits_sent(&root, "SIM").len(), 1, "fired once");
+    }
+
+    /// A TradeStation print of `symbol` at `price`, stamped `at`.
+    fn ts_print(
+        symbol: &str,
+        class: InstrumentClass,
+        price: i64,
+        at: i64,
+    ) -> crate::hub::TickEvent {
+        crate::hub::TickEvent::Trade(taji_brokerage::TradeTick {
+            symbol: symbol.into(),
+            class,
+            provider: taji_tradestation::provider(),
+            price: Decimal::new(price, 0),
+            size: None,
+            exchange: None,
+            conditions: Vec::new(),
+            ts_event: Some(at * 1_000_000_000),
+            ts_init: at * 1_000_000_000,
+            delayed: Some(false),
+            last_eligible: None,
+            aggressor: None,
+            off_exchange: None,
+            bid: None,
+            ask: None,
+            side: None,
+        })
+    }
+
+    /// A TradeStation quote of `symbol`, `bid` by `ask`, stamped `at`.
+    fn ts_quote(
+        symbol: &str,
+        class: InstrumentClass,
+        bid: i64,
+        ask: i64,
+        at: i64,
+    ) -> crate::hub::TickEvent {
+        crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
+            symbol: symbol.into(),
+            class,
+            provider: taji_tradestation::provider(),
+            bid_price: Some(Decimal::new(bid, 0)),
+            ask_price: Some(Decimal::new(ask, 0)),
+            bid_size: None,
+            ask_size: None,
+            ts_event: Some(at * 1_000_000_000),
+            ts_init: at * 1_000_000_000,
+            delayed: Some(false),
+            halted: None,
+            session: None,
+        })
+    }
+
+    const CALL: &str = "SPXW261106C07700000";
+
+    /// `levels` held on one CALL on SIM as a human's, judged from
+    /// [`MINUTE`] on; the upstream they opened.
+    async fn hold_a_call(
+        root: &Arc<TradingRoot>,
+        slot: &crate::hub::tests::TickSender,
+        levels: Vec<SupervisedLevel>,
+    ) -> crate::hub::TickTx {
+        hold_in(root, "SIM", CALL, 1).await;
+        *slot.lock().unwrap() = None;
+        (root.exits())
+            .hold("SIM", CALL, levels, Bind::Fresh(OrderSource::Human))
+            .expect("the stream opens");
+        held_since(root.exits(), CALL, MINUTE - 60);
+        upstream(slot).await
+    }
+
+    /// An option's own stop is judged on its quotes, none of which pairs a
+    /// print: a bid alone through it judges nothing, the whole quote through
+    /// it (the ask) fires.
+    #[tokio::test]
+    async fn an_option_stop_fires_when_its_whole_quote_crosses() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        let call = hold_a_call(&root, &slot, vec![stop(95)]).await;
+        let item = crate::hub::untyped_item(CALL).unwrap();
+        assert_eq!(
+            root.exits().streams().keys().cloned().collect::<Vec<_>>(),
+            [(item, DataProduct::Quotes)]
+        );
+
+        call.send(ts_quote(CALL, InstrumentClass::Option, 94, 96, MINUTE))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "the bid alone judged");
+        call.send(ts_quote(CALL, InstrumentClass::Option, 93, 95, MINUTE + 1))
+            .unwrap();
+        assert_eq!(
+            the_exit(&root, "SIM").await.ref_price_asof.as_second(),
+            MINUTE + 1
+        );
+    }
+
+    /// An index's quotes carry its last and no bid or ask: a level or rule on
+    /// one naming no judge reads its prints, as an option's reads its sides.
+    #[test]
+    fn an_index_rule_naming_no_judge_reads_its_prints() {
+        let spx: Subject = "index:SPX".parse().unwrap();
+        assert_eq!(own_judge(&spx, true), Judge::Tick);
+        assert_eq!(own_judge(&spx, false), Judge::Tick);
+        let call = crate::hub::untyped_item(CALL).unwrap();
+        assert_eq!(own_judge(&call, true), Judge::Quote(QuoteSide::Ask));
+    }
+
+    /// An MNQ buy held until a call's price is at or below 95, naming no
+    /// judge, is judged on the call's ask: it fires on quotes with no print.
+    #[tokio::test]
+    async fn an_activation_on_a_call_fires_on_its_quotes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, _slot) = spx_root(dir.path(), &["SIM"]).await;
+        let key = judged_key(CALL, Judge::Quote(QuoteSide::Ask));
+        let order = when(mnq_buy(), CALL, intent::Predicate::Lte, 95, None);
+        let quote = |bid, ask, at| ts_quote(CALL, InstrumentClass::Option, bid, ask, at);
+        let id = held_order(&root, order, &key, quote(95, 96, now())).await;
+        root.exits().held_at(id, MINUTE - 60);
+
+        (root.exits())
+            .judged(&key, update_of(quote(94, 95, MINUTE)))
+            .await;
+        settle("the order was sent", || {
+            !sent_in(&root, "SIM", "MNQZ26").is_empty()
+        })
+        .await;
+        assert_eq!(sent_in(&root, "SIM", "MNQZ26")[0].intent_id, id);
+    }
+
+    /// A CALL stop judged on its own prints, `tick` named.
+    fn call_tick(at: i64) -> SupervisedLevel {
+        SupervisedLevel {
+            on: Some(call_on()),
+            ..stop(at)
+        }
+    }
+
+    fn call_on() -> On {
+        On {
+            symbol: crate::hub::untyped_item(CALL).unwrap(),
+            judge: Judge::Tick,
+            predicate: supervisor::Predicate::Le,
+        }
+    }
+
+    /// Guard 4: a tick level's quote stream that carried no print for
+    /// [`PROBE_WAIT`] is framed once; nothing is judged.
+    #[tokio::test]
+    async fn quotes_with_no_print_under_a_tick_level_are_framed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        let call = hold_a_call(&root, &slot, vec![call_tick(95)]).await;
+        let exits = root.exits();
+        let key = (crate::hub::untyped_item(CALL).unwrap(), DataProduct::Quotes);
+        let mut heard = exits.subscribe();
+        let quote = |at| ts_quote(CALL, InstrumentClass::Option, 90, 91, at);
+
+        call.send(quote(MINUTE)).unwrap();
+        settle("quoted", || exits.streams()[&key].quoted.is_some()).await;
+        exits.streams().get_mut(&key).unwrap().quoted =
+            Some(tokio::time::Instant::now() - PROBE_WAIT);
+        for at in [MINUTE + 1, MINUTE + 2] {
+            call.send(quote(at)).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let said = unpriced_words(&key.0, Some(taji_tradestation::provider()));
+        assert_eq!(failures(&mut heard), vec![said]);
+        assert!(exits_sent(&root, "SIM").is_empty());
+    }
+
+    /// A stream whose source shuts for its hours is lapsed in the read, its
+    /// feed kept: a price ask, a held activation and an arm on a shut source
+    /// are refused at once in its words, and the first live print through
+    /// the level after it fires.
+    #[tokio::test]
+    async fn a_shut_stream_reads_lapsed_refuses_in_its_words_and_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        let spx = hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
+        spx.send(spx_print(5805, MINUTE, Some(false))).unwrap();
+        let key = ("index:SPX".parse().unwrap(), DataProduct::Quotes);
+        settle("live", || exits.streams()[&key].state == StreamState::Live).await;
+        let mut heard = exits.subscribe();
+
+        let said = "tradestation: index quotes publish 09:30 to 16:00 ET";
+        root.hub().shut_ticks(Some(said));
+        spx.send(crate::hub::TickEvent::Shut(said.into())).unwrap();
+        settle("shut", || exits.streams()[&key].state != StreamState::Live).await;
+        let feed = &exits.node()["rows"][0]["owners"][0]["legs"][0]["feed"];
+        assert_eq!(
+            (&feed["state"], &feed["reason"]),
+            (&json!("lapsed"), &json!(said))
+        );
+        assert_eq!(
+            failures(&mut heard),
+            [format!(
+                "feed for index:$SPX quotes lapsed: {said}; resumes with its next row"
+            )]
+        );
+
+        let asked = tokio::time::Instant::now();
+        let Err(TradingError::NoSource(why)) = exits
+            .current(&spx_on(supervisor::Predicate::Le, Judge::Tick))
+            .await
+        else {
+            panic!("priced while shut");
+        };
+        assert_eq!(why, format!("index:$SPX: {said}"));
+        assert!(asked.elapsed() < PROBE_WAIT, "refused at once");
+        let intent = spy_when_spx_below("SIM").compose().intent().clone();
+        let Err(TradingError::NoSource(why)) = exits.activate(intent, Track::Ack).await else {
+            panic!("held while shut");
+        };
+        assert_eq!(why, format!("equity:SPX: {said}"));
+
+        root.hub().shut_ticks(None);
+        spx.send(spx_print(5790, MINUTE + 1, Some(false))).unwrap();
+        assert_eq!(
+            the_exit(&root, "SIM").await.ref_price_asof.as_second(),
+            MINUTE + 1
+        );
+    }
+
+    /// Guard 4 at the arm: a price ask on a tick whose quotes give no print
+    /// within [`PROBE_WAIT`] is refused, in the frame's words.
+    #[tokio::test]
+    async fn a_tick_whose_quotes_carry_no_print_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        let quoting = tokio::spawn({
+            let slot = slot.clone();
+            async move {
+                let tx = upstream(&slot).await;
+                tx.send(ts_quote(CALL, InstrumentClass::Option, 90, 91, MINUTE))
+                    .unwrap();
+                tx
+            }
+        });
+        let checked = root.exits().current(&call_on()).await;
+        let _held = quoting.await;
+        let item = crate::hub::untyped_item(CALL).unwrap();
+        let Err(TradingError::NoSource(why)) = checked else {
+            panic!("armed on quotes alone: {checked:?}");
+        };
+        assert_eq!(
+            why,
+            unpriced_words(&item, Some(taji_tradestation::provider()))
+        );
+    }
+
+    /// A future's own stop is judged in its Globex session: a print past it
+    /// at 20:00 ET fires.
+    #[tokio::test]
+    async fn a_future_stop_fires_on_a_globex_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+        hold_in(&root, "SIM", "MNQZ26", 1).await;
+        *slot.lock().unwrap() = None;
+        (root.exits())
+            .hold(
+                "SIM",
+                "MNQZ26",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        held_since(root.exits(), "MNQZ26", MINUTE);
+        let mnq = upstream(&slot).await;
+        assert_eq!(
+            root.exits()
+                .streams()
+                .keys()
+                .map(|k| k.1)
+                .collect::<Vec<_>>(),
+            [DataProduct::Trades]
+        );
+
+        let eight_pm_et = MINUTE + 37_740;
+        mnq.send(ts_print("MNQZ26", InstrumentClass::Future, 94, eight_pm_et))
+            .unwrap();
+        assert_eq!(
+            the_exit(&root, "SIM").await.ref_price_asof.as_second(),
+            eight_pm_et
+        );
+    }
+
+    /// A stop whose close is refused before its submit (a future whose point
+    /// value no one states) stays held, said once: more prints through it in
+    /// that second send and say nothing; once the point value is known, a
+    /// print in a later second sends the close.
+    #[tokio::test]
+    async fn a_level_refused_unsent_is_said_once() {
+        const XY: &str = "XYZ26";
+        let dir = tempfile::tempdir().unwrap();
+        let (root, _slot) = spx_root(dir.path(), &["SIM"]).await;
+        let model = crate::model::TradingModel::boot(&root, "SIM");
+        settle("the boot's pass seated the venue", || {
+            root.read_model().venue_held().as_of("SIM").is_some()
+        })
+        .await;
+        (model.seed_fill(
+            Uuid::now_v7(),
+            XY,
+            Decimal::ONE,
+            Decimal::new(100, 0),
+            "x-open",
+        ))
+        .await;
+        settle("the book holds it", || {
+            (root.read_model().book("SIM").iter()).any(|row| row.symbol() == XY)
+        })
+        .await;
+        let exits = root.exits();
+        (exits.hold("SIM", XY, vec![stop(95)], Bind::Fresh(OrderSource::Human)))
+            .expect("the stream opens");
+        held_since(exits, XY, MINUTE);
+        let key = key_of(XY, &stop(95)).unwrap();
+        let print = |at| {
+            let crate::hub::TickEvent::Trade(trade) = ts_print(XY, InstrumentClass::Future, 94, at)
+            else {
+                unreachable!()
+            };
+            Update::Trade(trade)
+        };
+        let mut heard = exits.subscribe();
+
+        for _ in 0..3 {
+            exits.judged(&key, print(MINUTE + 60)).await;
+        }
+        drained(&root, "SIM").await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "refused unsent");
+        let said = failures(&mut heard);
+        let unsent: Vec<&String> = (said.iter())
+            .filter(|s| s.contains("did not fire"))
+            .collect();
+        assert_eq!(unsent.len(), 1, "{said:?}");
+        assert!(
+            unsent[0].contains("has not stated its point value")
+                && unsent[0].ends_with("; still watching"),
+            "{said:?}"
+        );
+        assert_eq!(
+            exits.held("SIM", XY),
+            vec![(OrderSource::Human, vec![stop(95)])],
+            "still held"
+        );
+
+        root.read_model().set_multiplier(XY, Decimal::new(50, 0));
+        exits.judged(&key, print(MINUTE + 120)).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, Decimal::new(94, 0));
+    }
+
+    /// A future's stop is judged on its whole Globex tape: a print past it at
+    /// 16:30 ET, after RTH's close, or at 20:30 ET fires.
+    #[tokio::test]
+    async fn a_future_stop_fires_outside_rth() {
+        for at in [MINUTE + 25_140, MINUTE + 39_540] {
+            let dir = tempfile::tempdir().unwrap();
+            let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+            hold_in(&root, "SIM", "ESZ26", 1).await;
+            *slot.lock().unwrap() = None;
+            (root.exits())
+                .hold(
+                    "SIM",
+                    "ESZ26",
+                    vec![stop(95)],
+                    Bind::Fresh(OrderSource::Human),
+                )
+                .expect("the stream opens");
+            held_since(root.exits(), "ESZ26", MINUTE);
+            let es = upstream(&slot).await;
+            es.send(ts_print("ESZ26", InstrumentClass::Future, 94, at))
+                .unwrap();
+            assert_eq!(the_exit(&root, "SIM").await.ref_price_asof.as_second(), at);
+        }
+    }
+
+    /// A saved level whose stream will not open at boot is held lapsed,
+    /// framed, and reopened once a live source answers: its first print past
+    /// the stop then suspends it, as any first print after a relaunch.
+    #[tokio::test]
+    async fn a_boot_holds_a_level_whose_stream_is_refused_lapsed_and_reopens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let first = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&first, "SIM", 1).await;
+        (first.exits())
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the stream opens");
+        drop(first);
+
+        let hub = hub_over(FakeStream::new());
+        let slot = hub.serve_ticks();
+        delayed_equities(&hub);
+        let second = TradingRoot::boot(&config(dir.path(), &["SIM"], hub.clone()))
+            .await
+            .expect("the sim arms");
+        let exits = second.exits();
+        assert_eq!(
+            exits.held("SIM", "AMD"),
+            vec![(OrderSource::Human, vec![stop(95)])]
+        );
+        let StreamState::Lapsed(why) = exits.streams()[&amd_key()].state.clone() else {
+            panic!("opened on a delayed source");
+        };
+        assert!(why.contains("only a delayed source streams it"), "{why}");
+
+        equities_on(&hub, taji_brokerage::data_request::Access::Realtime);
+        let mut live = None;
+        for _ in 0..800 {
+            live = slot.lock().unwrap().clone();
+            if live.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let live = live.expect("reopened onto the live source");
+        settle("the read back landed", || !exits.reading_back("SIM")).await;
+        live.send(amd_tick(
+            taji_alpaca::provider(),
+            90.0,
+            live_second(),
+            Some(false),
+        ))
+        .unwrap();
+        settle("suspended", || !suspended(exits).is_empty()).await;
+        assert!(exits_sent(&second, "SIM").is_empty());
+    }
+}

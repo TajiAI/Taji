@@ -1,0 +1,8 @@
+http POST /v1/oauth/token
+accept: application/json
+accept-encoding: gzip
+authorization: Basic Q0lELVRFU1Q6Q1MtVEVTVA==
+content-length: 88
+content-type: application/x-www-form-urlencoded
+body grant_type=authorization_code&code=CODE-TEST&redirect_uri=https%3A%2F%2F127.0.0.1%3A8182
+

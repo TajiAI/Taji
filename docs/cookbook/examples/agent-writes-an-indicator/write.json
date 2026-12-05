@@ -1,0 +1,46 @@
+{
+  "definition": "stretch@1",
+  "report": {
+    "bars": 1024,
+    "drawings": {
+      "bar_categories": 0,
+      "boxes": 0,
+      "cards": 0,
+      "labels": 0,
+      "lines": 0,
+      "polylines": 0,
+      "tables": 0
+    },
+    "fault": null,
+    "invariants": [
+      {
+        "detail": null,
+        "name": "determinism",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "name": "prefix",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "name": "ticks_then_close",
+        "ok": true
+      }
+    ],
+    "logs": [],
+    "ms": 10.574916,
+    "plots": [
+      {
+        "first": 1705671900,
+        "last": 0.2144485349478531,
+        "max": 1.607397375615638,
+        "min": -1.9610823188493942,
+        "na": 19,
+        "name": "stretch"
+      }
+    ],
+    "tests": []
+  }
+}

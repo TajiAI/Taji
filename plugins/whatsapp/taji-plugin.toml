@@ -1,0 +1,32 @@
+id = "whatsapp"
+name = "WhatsApp"
+version = "0.1.0"
+about = "WhatsApp as a linked device of the user's own number, both ways."
+mark = { file = "ui/mark.svg" }
+
+[[link]]
+form = "whatsapp"
+kind = "start"
+group = "Channels"
+title = "WhatsApp"
+lede = "Taji links as one of your phone's devices. It sends to your chat with yourself and hears what you send there."
+next = ""
+risk = "WhatsApp forbids unofficial clients and can ban your number: use a separate number."
+act = "Show the QR"
+after = "Message yourself on WhatsApp to reach your agent; open WhatsApp every 14 days to keep the link."
+waiting = "Waiting for the scan"
+brief = { why = "Alerts on WhatsApp, and your agent from your phone.", reads = "Taji reads the chat you have with yourself, and sends into it.", never = "Taji never reads another chat.", need = "WhatsApp on your phone, on a separate number if you can." }
+steps = [
+  { id = "scan", yours = true, title = "Scan the code with your phone", say = "On your phone, open WhatsApp, go to Linked devices, and tap Link a device.\nPoint your phone at the code Taji shows.", fails = ["no_scan", "logged_out"] },
+]
+fields = [
+  { name = "phone", label = "Your WhatsApp number", kind = "text", on = "scan", help = "Only to type a code instead of scanning. Country code first." },
+]
+sources = [
+  ["Link a device", "https://faq.whatsapp.com/1317564962315842"],
+  ["Link with phone number", "https://faq.whatsapp.com/1324084875126592"],
+]
+
+[link.refusals]
+no_scan = "No phone scanned the code. Point WhatsApp on your phone at the code, then try again."
+logged_out = "WhatsApp signed this linked device out. Scan a new code on your phone to link again."

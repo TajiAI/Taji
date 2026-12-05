@@ -1,0 +1,38 @@
+[package]
+name = "taji-massive"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Massive's bars, products, reference reads and WebSocket feeds, served by the source this plugin registers."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+arrow = { version = "60", default-features = false }
+bytes = "1"
+reqwest.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+log.workspace = true
+rust_decimal.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+taji-live = { path = "../../substrate/taji-live" }
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+taji-types = { workspace = true }
+rusqlite = { workspace = true }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
+wiremock.workspace = true
+# `Grant`'s values in the live suite, which admits the user's own key.
+zeroize = "1.9"
+
+[lints]
+workspace = true

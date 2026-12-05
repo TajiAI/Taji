@@ -1,0 +1,10 @@
+id = "yahoo"
+name = "Yahoo Finance"
+version = "0.1.0"
+about = "Free market data with no account: delayed bars, quotes, option chains, open interest, earnings, financial statements, float, short interest and analyst targets for most listed symbols, the day's gainers and losers, and the world's economic calendar."
+free = true
+terms = "Yahoo's terms do not permit automated access, which is how Taji reads Yahoo Finance; Connections turns it off."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "yahoo"

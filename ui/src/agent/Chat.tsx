@@ -1,0 +1,569 @@
+// A desk's chat session and its assistant-ui external-store runtime (`<Chat deskId>`), mounted in `Frame` whenever a
+// desk is open so the session, its `/ws/agent` frames subscription, the transcript fold (`transcript.ts`), the queue,
+// and the `pagehide` stop live above the conversation surface (`Agent.tsx`).
+import { AssistantRuntimeProvider, MessageNotSentError, useExternalStoreRuntime, type AppendMessage, type AssistantRuntime, type QuoteInfo, type TriggerItem } from "@assistant-ui/react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type PropsWithChildren, type SetStateAction } from "react";
+import { textOf } from "@taji/kit/state/item";
+import { useSaid, type SaidValue } from "@taji/kit/ui/Said";
+import { useCompact } from "@taji/kit/shell/compact";
+import { useLink } from "@taji/kit/state/link";
+import { agentFrames, useItems } from "@taji/plugin/host";
+import type { LayoutNode } from "@taji/kit/shell/layout";
+import { getProduct, invalidate, keep, read, useNode, verb, verbOnLeave, type Product } from "@taji/plugin";
+import { contentOf, EMPTY, fold, follow as followed, lastPick, live, messages, questionAt, retired, said, type Mention, type Option, type Picture, type Phase, type Queued, type Started, type Tool, type Transcript } from "./transcript";
+import { commandOf, commandText, ComposerLayer, drawnComposer, fromDataUrl, MENTIONS_MAX, ownSets, perform, pluginWords, Pictures, picturesOf, quoted, refusal, slashItems, toFile, type Own, type Run } from "./composer";
+import type { PluginRow } from "../shell/installed";
+import { keepPick, keptConfig, type Config, type Sets } from "./Options";
+import { AGENT_KEY, chatsOf, chosenAgent, useChats, type ChatAsk } from "./chats";
+import { draftOf, keepDraft, onDrafts, useDraftText } from "./drafts";
+
+export type Agent = {
+  id: string;
+  name: string;
+  installed: boolean;
+  why: string | null;
+  /** The last Desk's agent, a hand-off's included. */
+  last: boolean;
+};
+
+/** A thing of the desk `@` offers: its tree path, read at Send unless it brings its own `text` (a pane head's Ask). */
+export type Chip = Mention & { path: string; text?: string };
+/** The kernel's caps on a question's mentions' sizes: each 32 KiB, 64 KiB together. The agent reads the rest itself. */
+const MENTION_MAX = 32 * 1024;
+const MENTIONS_TOTAL = 64 * 1024;
+
+/** The questions a new chat offers, on the chart's symbol. */
+export const starters = (symbol: string) => [`What's the trend on ${symbol}?`, `Where are ${symbol}'s key levels?`, `How volatile is ${symbol} lately?`];
+
+/** A chip's node as the agent gets it: compact JSON, cut at `cap` bytes with where the rest is. A `get/<product>` read is
+ *  decoded as the window reads it (details' Arrow its flat row), never parsed as JSON off the wire. */
+export async function mentionText(path: string, cap = MENTION_MAX): Promise<string> {
+  const [at, query = ""] = path.split("?") as [string, string?];
+  const node = at.startsWith("get/") ? getProduct(at.slice(4) as Product, query) : read(path);
+  const said = await node.then(
+    (node) => JSON.stringify(node),
+    (error: unknown) => `Taji could not read ${path}: ${error instanceof Error ? error.message : String(error)}`,
+  );
+  const bytes = new TextEncoder().encode(said);
+  if (bytes.length <= cap) return said;
+  const tail = `\n… cut here: read ${at.startsWith("get/") ? path : `read/${path}`} for the rest`;
+  return new TextDecoder().decode(bytes.slice(0, cap - new TextEncoder().encode(tail).length)).replace(/\uFFFD$/, "") + tail;
+}
+
+/** Each chip's node read now, the five sharing the kernel's 64 KiB. */
+const mentioned = (chips: Chip[]) => {
+  const cap = Math.min(MENTION_MAX, Math.floor(MENTIONS_TOTAL / Math.max(chips.length, 1)));
+  return Promise.all(chips.slice(0, MENTIONS_MAX).map(async (chip) => ({ uri: chip.uri, name: chip.name, text: chip.text ?? (await mentionText(chip.path, cap)) })));
+};
+
+/** A sent question's mentions as chips again, to send them anew (Retry, an edit). */
+const chipsOf = (mentions: Mention[] | undefined): Chip[] => (mentions ?? []).map((one) => ({ ...one, path: one.uri.slice("taji://".length) }));
+
+const text = (message: AppendMessage) => {
+  const body = message.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("")
+    .trim();
+  const quote = (message.metadata?.custom as { quote?: { text: string; messageId: string } } | undefined)?.quote;
+  return quoted(body, quote);
+};
+
+const pictures = new Pictures();
+
+export type ChatState = {
+  deskId: string | null;
+  symbol: string | null;
+  agents: Agent[] | null;
+  agentsError: Error | null;
+  name: (id: string) => string;
+  phase: Phase;
+  setPhase: Dispatch<SetStateAction<Phase>>;
+  chat: Transcript;
+  session: string | null;
+  config: Config;
+  /** Starts the desk's chat unless one is starting or open: the surface on show, a composer's Send. */
+  ensure: () => void;
+  /** "Sent", or the kernel's refusal of a question, for a composer's polite line. */
+  said: SaidValue | null;
+  start: (agent: string, options?: { reopen?: string; fresh?: true }) => Promise<void>;
+  chips: Chip[];
+  setChips: Dispatch<SetStateAction<Chip[]>>;
+  /** Puts `chip` on the draft once; at the kernel's cap it adds nothing and the composer's line says so. */
+  mention: (chip: Chip) => void;
+  editing: boolean;
+  refused: string | null;
+  noImages: string | null;
+  history: boolean;
+  showHistory: () => void;
+  rowActions: {
+    agent: string;
+    rename: (id: string, title: string) => Promise<void>;
+    remove: (id: string) => Promise<void>;
+  };
+  items: TriggerItem[];
+  /** The open desk's layout, as the Window commands and the mentions read it. */
+  layout: LayoutNode | undefined;
+  runOwn: (name: Own) => void;
+  /** A `/` row picked: Taji's own command, a Window or Plugins one that needs no more typing runs, one that takes an argument waits for it. */
+  choose: (item: TriggerItem) => void;
+  /** Why the last Window or Plugins command did not run, drawn in the composer until its next edit. */
+  refusal: string | null;
+  clearRefusal: () => void;
+  setOptions: (sets: Sets) => Promise<void>;
+  planAnswer: (request: string, option: Option) => Promise<void>;
+  taskStop: (task: string) => Promise<void>;
+  unqueue: (id: string) => Promise<void>;
+  runtime: AssistantRuntime;
+};
+
+const ChatContext = createContext<ChatState | null>(null);
+
+export function useChat(): ChatState {
+  const value = useContext(ChatContext);
+  if (!value) throw new Error("useChat must be used inside <Chat>");
+  return value;
+}
+
+export function Chat({
+  deskId,
+  chart = null,
+  popped = false,
+  agentPage = false,
+  chatAsk = null,
+  onAsked,
+  onSend,
+  children,
+}: PropsWithChildren<{
+  deskId: string | null;
+  /** The focused chart's node: the starters ask about its symbol. */
+  chart?: string | null;
+  /** The conversation is out in its own OS window, seen from either page: `pagehide` docks rather than stopping, and
+   *  its coming back follows the desk's current chat. */
+  popped?: boolean;
+  /** This page is the Agent's own OS window (`Window.tsx`), which has no chart pixels to attach. */
+  agentPage?: boolean;
+  /** The left bar's ask: run once the desk shown is the ask's, then handed back through `onAsked`. */
+  chatAsk?: ChatAsk | null;
+  onAsked?: () => void;
+  /** A question left a composer, sent or held for a start: the frame shows the conversation where it last was. */
+  onSend?: () => void;
+}>) {
+  const agentsRead = useNode<Agent[]>("agent/adapters");
+  const agents = agentsRead.data ?? null;
+  const layout = useNode<LayoutNode>(deskId ? `desk/${deskId}/layout` : null).data;
+  const item = useNode<{ symbol?: string | null }, string | null>(chart ? `${chart}/view` : null, (view) => view.symbol ?? null).data ?? null;
+  const symbol = item === null ? null : textOf(item);
+  const [phase, setPhase] = useState<Phase>({ at: "pick" });
+  const [chat, setChat] = useState<Transcript>(EMPTY);
+  const [history, setHistory] = useState(false);
+  const chatsPath = deskId ? chatsOf(deskId) : null;
+  const chats = useChats(history ? deskId : null);
+  const name = (id: string) => agents?.find((one) => one.id === id)?.name ?? id;
+  // New chat or a reopen while a start is in flight: the user's last pick is the chat the panel lands on.
+  const [pick] = useState(lastPick);
+  const chips = useSyncExternalStore(onDrafts, () => draftOf(deskId).chips);
+  const setChips: Dispatch<SetStateAction<Chip[]>> = (next) => {
+    if (deskId !== null) keepDraft(deskId, { chips: typeof next === "function" ? next(draftOf(deskId).chips) : next });
+  };
+  // A `agent/edit` in flight: the original takes no question while its fork opens.
+  const [editing, setEditing] = useState(false);
+
+  // The desk's current chat; `reopen` one of its chats; `fresh` a new one.
+  const start = async (agent: string, { reopen, fresh }: { reopen?: string; fresh?: true } = {}) => {
+    keep(AGENT_KEY, agent);
+    setHistory(false);
+    setChat(EMPTY);
+    setPhase({ at: "starting", agent });
+    const reply = await pick(() => verb("agent/start", { agent, desk: deskId ?? "", config: keptConfig(agent), ...(reopen ? { session: reopen } : {}), ...(fresh ? { new: true } : {}) }));
+    if (!reply) return;
+    const { status, body } = reply;
+    const started = body as Partial<Started> | null;
+    const session = started?.session;
+    setPhase(status === 200 && session ? live({ ...started, agent, session }) : { at: "failed", agent, why: said(body, status) });
+  };
+
+  // Another desk shown, or the conversation back from its OS window (which may have opened another chat): the desk's
+  // current chat, held by the kernel, so it answers at once.
+  const seen = useRef({ deskId, popped });
+  useEffect(() => {
+    const was = seen.current;
+    seen.current = { deskId, popped };
+    if (was.deskId === deskId && !(was.popped && !popped)) return;
+    if (phase.at !== "pick") void start(phase.agent);
+  }, [deskId, popped]);
+
+  // The left bar's ask, once its desk is the one shown. After the follow start above, so the ask is the last start and
+  // the chat the panel lands on; `ensure` leaves the desk to it.
+  useEffect(() => {
+    if (!chatAsk || chatAsk.desk !== deskId) return;
+    void start(chatAsk.agent, "session" in chatAsk ? { reopen: chatAsk.session } : { fresh: true });
+    onAsked?.();
+  }, [chatAsk, deskId]);
+
+  // Whether a chat is open or on its way. Else the one to start: an ended chat's own agent, which reopens the desk's
+  // current chat (`agent/start` resumes it); else the kernel's agent, which a link sheet's hand-off may have picked, else
+  // this window's last pick.
+  const coming = () => phase.at === "starting" || (phase.at === "live" && !chat.ended) || (chatAsk !== null && chatAsk.desk === deskId);
+  const startable = () => (phase.at === "live" ? phase.agent : chosenAgent(agents));
+  const ensure = () => {
+    if (coming()) return;
+    const agent = startable();
+    if (agent) void start(agent);
+  };
+
+  const session = phase.at === "live" ? phase.session : null;
+  const config = phase.at === "live" ? phase.config : [];
+  // Keyed on the session alone: an option set is the same chat's frames. Past `closed` only `moved` is heard (a phone's
+  // `taji new` or `taji agent`), so a reconnect's replay cannot wipe the ended transcript.
+  useEffect(() => {
+    if (session === null) return;
+    const from = session;
+    const stop = new AbortController();
+    let ended = false;
+    agentFrames(
+      from,
+      (event, data) => {
+        if (event === "moved") {
+          const to = data as Started;
+          keep(AGENT_KEY, to.agent);
+          setHistory(false);
+          setChat(EMPTY);
+          return setPhase((at) => followed(at, from, to));
+        }
+        if (ended) return;
+        if (event === "config") setPhase((at) => (at.at === "live" && at.session === from ? { ...at, config: (data as { config: Config }).config } : at));
+        setChat((at) => fold(at, event, data));
+        if (event === "closed") ended = true;
+      },
+      stop.signal,
+    );
+    return () => stop.abort();
+  }, [session]);
+
+  // A closed window takes its agent with it; the Agent's own window docks instead, and the main process stops it with the main window.
+  useEffect(() => {
+    if (!session || popped) return;
+    const leave = () => verbOnLeave("agent/stop");
+    addEventListener("pagehide", leave);
+    return () => removeEventListener("pagehide", leave);
+  }, [session, popped]);
+
+  const open = session !== null && !chat.ended;
+  // The question comes back on the stream (`prompt`), so a reopened stream hears it too. Each chip's node is read now.
+  // Mid-turn, `now` steers the turn and `next` waits for its end; the kernel queues a steer the agent refuses.
+  const send = async (words: string, sent: Chip[], images: Picture[] = [], when?: "now" | "next") => {
+    if ((!words && !images.length) || !open || editing) return;
+    const own = items.find((item) => item.type === "taji" && commandText(item.label) === words);
+    if (own) return runOwn(own.label as Own);
+    const mentions = await mentioned(sent);
+    const { status, body } = await verb("agent/prompt", { session, text: words, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images } : {}), ...(when ? { when } : {}) });
+    if (status !== 200) {
+      setChat((at) => fold(at, "error", { error: said(body, status) }));
+      sayLine(said(body, status));
+    } else {
+      sayLine("Sent");
+      // By uri: a settings reread replaces the array.
+      setChips((now) => (now.map((one) => one.uri).join() === sent.map((one) => one.uri).join() ? [] : now));
+    }
+  };
+  // A question with no chat open waits for the one its Send starts, then goes once; none can start (no agent installed),
+  // it goes back to the composer, which keeps the draft. One waits at a time: another goes back the same way. A start
+  // that fails hands the waiting one back too, its refusal shown where the surface shows a failed start, and so does
+  // another desk's start: a question goes only into the chat of the desk it was asked on.
+  const held = useRef<{ message: AppendMessage; chips: Chip[]; deskId: string | null } | null>(null);
+  const ask = (message: AppendMessage, when?: "now" | "next") => {
+    const command = commandOf(text(message), items, picked.current);
+    if (command) return void runCommand(command, message);
+    onSend?.();
+    if (open) return send(text(message), chips, picturesOf(message.attachments), when);
+    if (held.current || (!coming() && !startable())) throw new MessageNotSentError();
+    held.current = { message, chips, deskId };
+    return void ensure();
+  };
+  // A question back in the composer as it was typed, before what was typed since: its words, quote and images (its
+  // chips were never cleared).
+  const putBack = async (words: string, files: File[]) => {
+    const composer = runtime.thread.composer;
+    const now = composer.getState().text;
+    composer.setText(now ? `${words}\n${now}` : words);
+    for (const file of files) await composer.addAttachment(file);
+  };
+  const unsent = async (message: AppendMessage) => {
+    const quote = (message.metadata?.custom as { quote?: QuoteInfo } | undefined)?.quote;
+    if (quote) runtime.thread.composer.setQuote(quote);
+    await putBack(
+      message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      (message.attachments ?? []).flatMap((one) => (one.file ? [one.file] : [])),
+    );
+  };
+  // Stop empties the kernel's queue and hands its messages back, as Claude Code's CLI does: their words and images
+  // return to the composer, before what was typed since.
+  const stop = async () => {
+    const { body } = await verb("agent/cancel", { session });
+    const queued = (body as { queued?: Queued[] } | null)?.queued ?? [];
+    if (queued.length) await putBack(queued.map((one) => one.text).join("\n"), queued.flatMap((one) => (one.images ?? []).map(toFile)));
+  };
+  // A past question asked again: the kernel forks the chat before it (the first question is a new chat), and the panel
+  // follows the new session, the old one left in the history.
+  // The question keeps its mentions, read anew. A fork whose first turn was refused is still the desk's chat: the panel
+  // lands on it, where the refusal is framed.
+  const edit = async (message: AppendMessage) => {
+    const at = questionAt(thread, message.sourceId ?? "");
+    const words = text(message);
+    if (at < 0 || !words || phase.at !== "live" || chat.busy || editing) return;
+    const kept = (thread.find((one) => one.id === message.sourceId)?.metadata?.custom as { mentions?: Mention[] } | undefined)?.mentions;
+    setEditing(true);
+    try {
+      const mentions = await mentioned(chipsOf(kept));
+      const { status, body } = await verb("agent/edit", { session, at, text: words, ...(mentions.length ? { mentions } : {}) });
+      const forked = (body as { session?: string } | null)?.session;
+      if (!forked) return setChat((now) => fold(now, "error", { error: said(body, status) }));
+      setChat(EMPTY);
+      setPhase({ ...phase, session: forked });
+    } finally {
+      setEditing(false);
+    }
+  };
+  // Any other failure throws: the kit shows it under the card and frees its buttons.
+  const answer = async (request: string, pick: { option: string } | { action: string; content?: object }) => {
+    const { status, body } = await verb("agent/answer", { session, request, ...pick });
+    if (status === 404) setChat((at) => retired(at, request, "This request is no longer waiting: the agent moved on or the chat ended."));
+    else if (status === 410) setChat((at) => retired(at, request, "The agent has quit."));
+    else if (status !== 200) throw new Error(said(body, status));
+  };
+  const asked = chat.items.findLast((item) => item.kind === "user");
+  const plugins = useNode<PluginRow[]>("plugins").data;
+  const commands = useItems("composer.command@1");
+  const items = useMemo(() => slashItems(chat.commands ?? [], config, pluginWords(plugins, commands)), [chat.commands, config, plugins, commands]);
+  // The plugin row the user picked for a word two plugins share, which Send then runs.
+  const picked = useRef<string | null>(null);
+  // Each set in order, skipping a value already in effect: the control moves at once and settles on the options the
+  // kernel answers; a confirmed pick is kept for this agent's next start. A refusal stops the rest.
+  const setOptions = async (sets: Sets) => {
+    if (phase.at !== "live") return;
+    const { agent, session } = phase;
+    const here = (change: (config: Config) => Config) => setPhase((at) => (at.at === "live" && at.session === session ? { ...at, config: change(at.config) } : at));
+    for (const [id, value] of sets) {
+      const option = config.find((one) => one.id === id);
+      if (!option || option.currentValue === value) continue;
+      here((now) => now.map((one) => (one.id === id ? { ...one, currentValue: value } : one)));
+      const { status, body } = await verb("agent/config", { session, id, value });
+      if (status === 200) {
+        keepPick(agent, option, value);
+        here(() => (body as { config: Config }).config);
+        continue;
+      }
+      here((now) => now.map((one) => (one.id === id ? { ...one, currentValue: option.currentValue } : one)));
+      // A note, not `error`: a set refused mid-turn leaves the turn running.
+      return setChat((at) => ({ ...at, items: [...at.items, { kind: "note", text: said(body, status), error: true }] }));
+    }
+  };
+
+  // A plan sent back: the user says what to change next, in the composer.
+  const planAnswer = async (request: string, option: Option) => {
+    await answer(request, { option: option.optionId });
+    if (option.kind.startsWith("reject")) drawnComposer("field")?.focus();
+  };
+
+  const taskStop = async (task: string) => {
+    const { status, body } = await verb("agent/cancel", { session, task });
+    if (status !== 200) setChat((at) => ({ ...at, items: [...at.items, { kind: "note", text: said(body, status), error: true }] }));
+  };
+
+  const unqueue = async (id: string) => {
+    const { status, body } = await verb("agent/unqueue", { session, id });
+    if (status !== 200 && status !== 404) setChat((at) => ({ ...at, items: [...at.items, { kind: "note", text: said(body, status), error: true }] }));
+  };
+
+  const adapter = phase.at === "pick" ? null : phase.agent;
+  const thread = useMemo(() => messages(chat, adapter), [chat, adapter]);
+  const [refused, setRefused] = useState<string | null>(null);
+  // The phone sends nothing while its link is down: the composer keeps the words until the device answers.
+  const phone = useCompact() !== null;
+  const unlinked = useLink().state !== "on" && phone;
+  const [saidLine, sayLine] = useSaid();
+  const [commandRefusal, setCommandRefusal] = useState<string | null>(null);
+  const clearRefusal = useCallback(() => setCommandRefusal(null), []);
+  const runtime = useExternalStoreRuntime({
+    messages: thread,
+    convertMessage: (message) => message,
+    isRunning: chat.busy,
+    // Open to a question with no chat open: Send starts one (`ask`).
+    isDisabled: editing,
+    isSendDisabled: refused !== null || unlinked,
+    onNew: async (message) => void (await ask(message)),
+    onEdit: edit,
+    onCancel: stop,
+    // The agent has no regenerate: Retry asks the last question again, its mentions read anew.
+    onReload: async () => void (asked?.kind === "user" && (await send(asked.text, chipsOf(asked.mentions), (asked.images ?? []).flatMap(fromDataUrl)))),
+    onRespondToToolApproval: ({ approvalId, optionId, approved, answers }) => {
+      const ask = chat.items.find((item): item is Tool => item.kind === "tool" && item.ask?.request === approvalId)?.ask;
+      if (ask?.form) return answer(approvalId, answers ? { action: "accept", content: contentOf(ask.form, answers) } : { action: "decline" });
+      const option = optionId ?? ask?.options.find((one) => one.kind === (approved ? "allow_once" : "reject_once"))?.optionId;
+      return option ? answer(approvalId, { option }) : Promise.reject(new Error("This card has no such answer."));
+    },
+    suggestions: symbol && chat.items.length === 0 ? starters(symbol).map((prompt) => ({ prompt })) : [],
+    // The kernel holds the queue; the kit's lanes only route Send (steer) and Tab (enqueue) to it.
+    queue: {
+      items: [],
+      steerItems: [],
+      steer: (message) => void ask(message, "now"),
+      // Enter with no turn running enqueues too: a plain question. A question handed back throws here, which the kit
+      // takes as unsent and returns to the draft.
+      enqueue: (message) => void ask(message, chat.busy ? "next" : undefined),
+      move: () => {},
+      edit: () => {},
+      remove: (id) => void unqueue(id),
+    },
+    adapters: {
+      attachments: pictures,
+      threadList: {
+        threadId: session ?? undefined,
+        threads: chats.map((one) => ({ status: "regular" as const, id: one.session, title: one.title ?? "Untitled chat" })),
+        onSwitchToNewThread: () => void (phase.at !== "pick" && start(phase.agent, { fresh: true })),
+        onSwitchToThread: (id) => {
+          const one = chats.find((row) => row.session === id);
+          if (id === session) setHistory(false);
+          else if (one) void start(one.agent, { reopen: id });
+        },
+      },
+    },
+  });
+  useDraftText(deskId, session, runtime.thread.composer);
+  // After the runtime's own effects: a new session is a new thread whose composer starts empty, so a question handed back
+  // lands in that one.
+  useEffect(() => {
+    const waiting = held.current;
+    if (!waiting || (!open && phase.at !== "failed")) return;
+    held.current = null;
+    if (open && waiting.deskId === deskId) void send(text(waiting.message), waiting.chips, picturesOf(waiting.message.attachments));
+    else void unsent(waiting.message);
+  }, [open, phase.at]);
+  const noImages = phase.at === "live" && !phase.images ? `${name(phase.agent)} takes no images` : null;
+  // The composer notifies on every adapter set, each render: setting an unchanged refusal still schedules a render while
+  // another update waits (a segmented pick's transition), whose adapter set notifies again, without end.
+  const shownRefusal = useRef<string | null>(null);
+  useEffect(() => {
+    const composer = runtime.thread.composer;
+    const check = () => {
+      const next = refusal(composer.getState().attachments, noImages);
+      if (next !== shownRefusal.current) setRefused((shownRefusal.current = next));
+    };
+    check();
+    return composer.subscribe(check);
+  }, [runtime, noImages]);
+
+  // Taji's own commands, done here without a turn; the composer is cleared of the command.
+  const runOwn = (name: Own) => {
+    runtime.thread.composer.setText("");
+    if (name === "clear") return void (phase.at !== "pick" && start(phase.agent, { fresh: true }));
+    if (name === "model") return void requestAnimationFrame(() => drawnComposer("model")?.click());
+    const sets = ownSets(name, config);
+    if (sets) void setOptions(sets);
+  };
+
+  // A Window or Plugins command, run here with no agent and no transcript line. A sent line is already out of the composer:
+  // a refusal puts it back as it was and says the words in the composer's line; a pick leaves the text and clears it once done.
+  const runCommand = async (command: Run, sent?: AppendMessage) => {
+    picked.current = null;
+    const refused = await perform(command, { deskId, chart, layout, show: () => onSend?.() }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    sayLine(refused);
+    setCommandRefusal(refused);
+    if (refused !== null) return void (sent && (await unsent(sent)));
+    if (!sent) runtime.thread.composer.setText("");
+  };
+  const mention = (chip: Chip) => {
+    if (chips.some((one) => one.uri === chip.uri)) return;
+    if (chips.length >= MENTIONS_MAX) {
+      const line = `A question carries at most ${MENTIONS_MAX} mentions`;
+      sayLine(line);
+      return setCommandRefusal(line);
+    }
+    setChips((was) => [...was, chip]);
+  };
+  const choose = (row: TriggerItem) => {
+    const meta = row.metadata as { arg?: boolean; command?: "open" | "split"; kind?: string; item?: string };
+    if (row.type === "taji") return runOwn(row.label as Own);
+    if (row.type === "pane") return void runCommand({ word: meta.command!, arg: meta.kind! });
+    if (row.type === "plugin") picked.current = row.id;
+    if (meta.arg || (row.type !== "window" && row.type !== "plugin")) return;
+    void runCommand(row.type === "plugin" ? { plugin: meta.item!, arg: "" } : { word: row.label, arg: "" });
+  };
+
+  // A row's Rename and Delete: the list is read again once the kernel has them; deleting this chat starts a new one.
+  const agent = phase.at === "pick" ? null : phase.agent;
+  const who = agent ? name(agent) : "the agent";
+  const starting = useRef(start);
+  starting.current = start;
+  const rowActions = useMemo(() => {
+    const desk = deskId ?? "";
+    const done = async (path: string, body: object) => {
+      const { status, body: reply } = await verb(path, body);
+      if (status !== 200) throw new Error(said(reply, status));
+      if (chatsPath) await invalidate(chatsPath);
+    };
+    return {
+      agent: who,
+      rename: (id: string, title: string) => done("agent/rename", { desk, session: id, title }),
+      remove: async (id: string) => {
+        await done("agent/delete", { desk, session: id });
+        if (id === session && agent) void starting.current(agent, { fresh: true });
+      },
+    };
+  }, [deskId, agent, who, chatsPath, session]);
+
+  // Only the agent's own titling says the list moved (`changed agent/chats/<desk>`, `agent.rs` `titled`): it is read
+  // again each time the history opens.
+  const showHistory = () => {
+    if (!history && chatsPath) void invalidate(chatsPath);
+    setHistory(!history);
+  };
+
+  const state: ChatState = {
+    deskId,
+    symbol,
+    agents,
+    agentsError: agentsRead.error ?? null,
+    name,
+    phase,
+    setPhase,
+    chat,
+    session,
+    config,
+    ensure,
+    said: saidLine,
+    start,
+    chips,
+    setChips,
+    mention,
+    editing,
+    refused,
+    noImages,
+    history,
+    showHistory,
+    rowActions,
+    items,
+    layout,
+    runOwn,
+    choose,
+    refusal: commandRefusal,
+    clearRefusal,
+    setOptions,
+    planAnswer,
+    taskStop,
+    unqueue,
+    runtime,
+  };
+
+  return (
+    <ChatContext.Provider value={state}>
+      <AssistantRuntimeProvider runtime={runtime}>
+        <ComposerLayer chat={state} agentPage={agentPage}>
+          {children}
+        </ComposerLayer>
+      </AssistantRuntimeProvider>
+    </ChatContext.Provider>
+  );
+}
+
+export default Chat;

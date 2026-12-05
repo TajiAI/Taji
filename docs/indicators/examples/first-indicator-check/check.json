@@ -1,0 +1,54 @@
+{
+  "definition": "pulse@1",
+  "report": {
+    "bars": 1024,
+    "drawings": {
+      "bar_categories": 0,
+      "boxes": 0,
+      "cards": 0,
+      "labels": 0,
+      "lines": 0,
+      "polylines": 0,
+      "tables": 0
+    },
+    "fault": null,
+    "invariants": [
+      {
+        "detail": null,
+        "name": "determinism",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "name": "prefix",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "name": "ticks_then_close",
+        "ok": true
+      }
+    ],
+    "logs": [],
+    "ms": 1.878417,
+    "plots": [
+      {
+        "first": 1705655700,
+        "last": -0.2274607113316729,
+        "max": 0.4196255648805769,
+        "min": -0.4309880400818922,
+        "na": 1,
+        "name": "change"
+      },
+      {
+        "first": 1705662900,
+        "last": -0.03842140794957199,
+        "max": 0.21412616231653991,
+        "min": -0.24276065717267192,
+        "na": 9,
+        "name": "avg"
+      }
+    ],
+    "tests": []
+  }
+}

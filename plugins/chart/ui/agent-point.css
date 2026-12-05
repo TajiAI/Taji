@@ -1,0 +1,13 @@
+/* The agent's point: a ring on the bar and price, a tick to its chip; off the plot the chip alone at the edge. */
+.agent-point{position:absolute;z-index:4;pointer-events:none}
+.agent-point:not([data-edge]){width:0;height:0}
+.agent-point[data-edge="left"]{transform:translateY(-50%)}
+.agent-point[data-edge="right"]{transform:translate(-100%,-50%)}
+.agent-point[data-edge="up"]{transform:translateX(-50%)}
+.agent-point[data-edge="down"]{transform:translate(-50%,-100%)}
+.agent-point .ap{display:flex;align-items:center;width:max-content}
+.agent-point:not([data-edge]) .ap{position:absolute;left:-8px;top:-8px;height:16px;transform-origin:8px 50%}
+.ap-ring{width:16px;height:16px;flex:none;box-sizing:border-box;border:1px solid var(--accent);border-radius:50%}
+.ap-tick{width:12px;height:1px;flex:none;background:var(--accent)}
+.ap-chip{display:flex;align-items:center;gap:var(--sp-4);padding:1px 6px;white-space:nowrap;
+  background:var(--surface-3);border-radius:var(--r-chip);color:var(--ink);font-family:var(--sans);font-size:var(--fs-micro)}

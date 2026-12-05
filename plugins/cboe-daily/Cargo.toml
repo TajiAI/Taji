@@ -1,0 +1,29 @@
+[package]
+name = "cboe-daily"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Cboe's daily SPX, VIX, VIX1D and VVIX history: the file each symbol's URL serves, read as rows by the source that serves `index_daily`."
+
+[lib]
+name = "cboe_daily"
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+bytes = "1"
+jiff.workspace = true
+rust_decimal.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+arrow = { version = "60", default-features = false }
+futures-util.workspace = true
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
+wiremock.workspace = true
+
+[lints]
+workspace = true

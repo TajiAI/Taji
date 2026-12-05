@@ -1,0 +1,8 @@
+[
+  {"name": "rename", "method": "POST", "route": "/verb/desk/{desk}/rename", "body": {"name": "Pairs"}},
+  {"name": "layout", "method": "POST", "route": "/verb/desk/{desk}/layouts/add", "body": {"name": "Compare"}},
+  {"name": "chart", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "chart", "symbol": "equity:QQQ", "position": "right"}},
+  {"name": "watchlist", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "watchlist", "anchor_pane_id": "{chart.pane_ids[0]}", "position": "below"}},
+  {"name": "sync", "method": "POST", "route": "/verb/desk/{desk}/layout/set_sync", "body": {"symbol": true, "crosshair": true}},
+  {"name": "layouts", "method": "GET", "route": "/read/desk/{desk}/layouts", "shot": "{chart.pane_ids[0]}"}
+]

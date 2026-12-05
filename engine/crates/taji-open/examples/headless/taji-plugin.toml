@@ -1,0 +1,8 @@
+id = "fake"
+name = "Fake"
+version = "0.1.0"
+about = "The headless suite's made-up market: one equity, FAKE, its 1m and daily bars, a quote now, a two-level book and three prints, an option chain, every bar price a function of its minute."
+free = true
+
+[[sources]]
+id = "fake"

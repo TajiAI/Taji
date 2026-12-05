@@ -1,0 +1,35 @@
+{
+  "metadata": {
+    "provider": "{\"equity:SPY\":\"samplefeed\"}",
+    "source": "{\"equity:SPY\":\"vendor\"}"
+  },
+  "rows": [
+    {
+      "symbol": "SPY",
+      "ts": "2026-12-04T20:21:11.955014+00:00",
+      "ts_init": 1796415671955014000,
+      "provider": "samplefeed",
+      "delayed": false,
+      "halted": null,
+      "session": null,
+      "bid": 143.07,
+      "ask": 143.09,
+      "last": 143.08,
+      "bid_size": null,
+      "ask_size": null,
+      "book_ts": null,
+      "last_ts": null,
+      "last_exchange": null,
+      "last_conditions": [],
+      "prev_close": 142.62,
+      "change": 0.46,
+      "change_pct": 0.3225,
+      "session_close": null,
+      "session_change": null,
+      "session_change_pct": null,
+      "market_session": "regular",
+      "next_session": "post",
+      "next_at": "2026-12-04T21:00:00+00:00"
+    }
+  ]
+}

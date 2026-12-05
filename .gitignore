@@ -1,0 +1,74 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# MCP config (contains API keys)
+.mcp.json
+.tmp/*
+
+# dependencies
+node_modules/
+**/node_modules/
+.pnpm-store/
+**/.pnpm-store/
+
+# testing
+coverage/
+**/coverage/
+# …and taji::wire::coverage is a Rust source module and docs/reference/coverage the generated pages, not test output
+!engine/crates/taji/src/wire/coverage/
+!docs/reference/coverage/
+
+# production
+build/
+**/build/
+dist/
+**/dist/
+docs-site/.docusaurus/
+# taji-yahoo's Python, laid by `make setup`
+/.python/
+
+# misc
+.DS_Store
+*.pem
+Screenshot*.png
+# Rust build output
+/target/
+**/target/
+
+# Local market-data symlink
+/data
+
+# debug
+npm-debug.log*
+pnpm-debug.log*
+
+# env files
+.env
+.env.*
+*.p12
+*.pfx
+*.p8
+*.key
+
+# typescript
+*.tsbuildinfo
+**/*.tsbuildinfo
+
+**/test-results/
+.playwright-mcp/*
+
+# Editor
+.idea/
+.vscode/
+
+# Mise local overrides
+mise.local.toml
+
+/rust_out
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Packed plugin bundles (ui/pack.ts)
+plugins/*/ui/*.js
+plugins/*/ui/index.css

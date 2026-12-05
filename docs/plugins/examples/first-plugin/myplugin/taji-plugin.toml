@@ -1,0 +1,23 @@
+id = "myplugin"
+name = "My plugin"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["myplugin.py"]
+python = {}
+
+[[kernel.verbs]]
+route = "myplugin/say"
+name = "myplugin_say"
+description = "Tell my plugin some text: it answers `{said}` and keeps it as its node `myplugin`."
+schema = { type = "object", properties = { text = { type = "string" } }, required = ["text"] }
+scopes = ["local", "agent", "page"]
+
+[[kernel.nodes]]
+path = "myplugin"
+description = "the last text my plugin was told"
+
+[[kernel.indicators]]
+name = "bar_range"
+source = "indicators/bar_range.ts"

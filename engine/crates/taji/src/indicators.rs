@@ -1,0 +1,14508 @@
+//! The kernel's indicator instances. Every binding is one instance per
+//! (definition and params, series, frozen pane, `origin`), built from its
+//! `Def` with the bar's session fields filled, and shared by every binding on
+//! that key. A registered column (`crate::series`) is one too, keyed by its
+//! dataset version and name, whose step walks the column's released rows. A
+//! built-in's `source` setting is a bar field or a plot of another item on its
+//! pane; its key names that item's key, never its id, so identical
+//! compositions share. `origin` starts computation at the first bar at or
+//! after it. A `calc` above the chart's interval is the same recipe on that
+//! series (fed by a pane or a holder; a plot source read as its newest row
+//! closed by each bar's end), each row copied onto the first chart
+//! bar it is the newest row closed by, other bars null; with
+//! `calc_closes` off, every chart bar copies the newest row closed by its
+//! end and the forming chart bar the forming row. Ends come from the
+//! symbol's calendar.
+//! `offset` shifts every plot as drawn and `style` is the binding's [`Look`]
+//! (kinds, colours, widths, levels, visibility, precision); neither is part of
+//! the key, so an edit resends the look and recomputes nothing. A painted
+//! output or fill holds a palette slot per row (a built-in's by its `Paint`
+//! rule, a custom's by its `next`'s `colors`), served as a `UInt8` column
+//! beside the values; an instance's lines, labels, boxes, polylines, tables,
+//! cards and bars panel are its `drawings`, one JSON string read after each step.
+//! Each pipeline message on a series feeds every live instance on it once,
+//! snapshot by snapshot in ascending depth so an upstream's row exists before
+//! its reader reads it, with the bars of the loaded live pane on that series
+//! whose first bar is earliest: a tick moves the forming row from committed
+//! state, a close appends and commits, a close repeating the last with equal
+//! values is a no-op, and any other bar event, or one that breaks the order
+//! rules, recomputes from those bars, after any upstream that did. Every
+//! instance counts its committed closes and recomputes (`generation`); a pass
+//! recomputes, upstreams first, every reader whose upstream moved since it
+//! last computed, so a reader on another series converges whatever order the
+//! two series' messages arrived in. A frozen pane's instance is its own: never
+//! fed, recomputed when the pane's bars differ from those it was built from.
+//! Liveness is derived each pass from the active Desk's bindings and columns,
+//! and the alert operands the kernel sets ([`Watched`]), whose plot source
+//! names a binding on a chart of the alert's Desk, shown or not
+//! ([`DeskBinding`]); an instance none
+//! reads for [`GRACE`] is dropped, at once if its recompute carried over to a
+//! later turn, and an upstream is read whenever its reader
+//! is. A series an instance read this pass is on and no live pane carries is
+//! fed by the store's own pipeline listener on it, opened and dropped by the
+//! pass, its first load reaching back the sessions its instances'
+//! `min_sessions` ask; the pipeline holds one history per key, so its bars
+//! are any pane's on that key. A Desk's custom definition is an instance too, computed by the V8
+//! lane one batch per history and one call per event, over feeds the store
+//! computes per bar: a source input as a built-in's source, an anchor input
+//! off the session dates, and a `data` entry's newest closed bar off a bars
+//! instance on its series (one more upstream), chosen by bar end as a `calc`
+//! copy is, never a finer series. A binding whose settings or source refuse,
+//! or a custom that faults, holds no rows and names why in `fault`. A
+//! built-in anchored on an event and a custom's `data.events` entry read
+//! their symbol's events off the pass ([`read_actions`]: dividends and splits
+//! off `corporate_actions`, earnings off `earnings`, from the earliest bar
+//! held, again each session): an anchor marks each on every bar of its
+//! session date, an entry serves the newest dated by the bar's close, a
+//! report only once out ([`Dated::knowable`]). Until they arrive the binding faults "reading corporate
+//! actions" or "reading earnings", and its key carries their digest, so new
+//! events are a new instance. A custom's `data.product` entry reads a
+//! `Keyed::Product` instance every reader of that product and words shares,
+//! its rows read off the pass ([`read_product`], the wire's own read, paged)
+//! and each served to the bar whose close reaches its knowable instant. A
+//! later read asks from the newest row's `ts_utc` and replaces that second
+//! on, prompted by a bar opening or a row on the product's stream, which the
+//! instance holds while read ([`watch_product`]), or [`REREAD`] after a read
+//! refused or had a provider still reading behind; a reader recomputes when a
+//! row changed.
+//! [`Sinks`] carries each binding's changed rows to
+//! `/ws/market`'s `indicators` streams.
+
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use arrow::array::{
+    ArrayRef, Float64Array, RecordBatch, TimestampMicrosecondArray, UInt8Array, UInt32Array,
+};
+use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
+
+use serde_json::{Value, json};
+use taji_brokerage::{DataProduct, EquitySession, Subject};
+use taji_chart::{ChartEngine, PaneId};
+use taji_chart_objects::DeskId;
+use taji_chart_objects::ObjectId;
+use taji_indicators::anchor::{self, Period};
+use taji_indicators::defs::{self, Between, Candle, Daily, Dash, Def, Legend, Paint};
+use taji_indicators::manifest::{
+    Anchoring, Asof, Data, Feed, Manifest, ManifestPane, PRODUCT_WIDTH, Plot, bars_row, bars_width,
+    event_fields, fold,
+};
+use taji_indicators::stream::{Bar, Step};
+use taji_indicators_host::compute::{
+    HistogramColorRule, HistogramStyle, LineStyle, MarkerShape, OutputRenderKind, Point, Series,
+    Style,
+};
+use taji_indicators_host::customs::Version;
+use taji_indicators_host::{
+    Calendars, Found, IndicatorBinding, IndicatorHost, Session, SessionSpec, Sessions, nests,
+    settings,
+};
+use taji_script::{FaultKind, InstanceId, Lane, NO_DRAWINGS};
+use taji_types::{BarSnapshot, INTERVAL_WORDS, OHLCV, Timeframe, px};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::data::{DataMessage, SubscriptionHandle, SubscriptionKey};
+
+/// An instance no binding has read for this long is dropped.
+pub const GRACE: Duration = Duration::from_secs(60);
+
+/// A pipeline message's effect on the bars of its series.
+pub enum Event {
+    /// The held bars moved as a whole (a load, history).
+    Reload,
+    /// Live snapshots in order, each `(bar, closed)`.
+    Bars(Vec<(OHLCV, bool)>),
+}
+
+impl Event {
+    /// What `msg` does to its recipient's bars; `loaded` is whether that pane
+    /// held its load before it, which the engine keeps over a second load.
+    #[must_use]
+    pub fn of(msg: &DataMessage, loaded: bool) -> Option<Self> {
+        match msg {
+            DataMessage::BarUpdate { snapshots, .. } => Some(Self::Bars(
+                snapshots.iter().map(|s| (s.bar, s.is_closed)).collect(),
+            )),
+            DataMessage::AtomicLoad { .. } => (!loaded).then_some(Self::Reload),
+            DataMessage::DeepHistory { bars, .. }
+            | DataMessage::HistoricalExtension { bars, .. } => {
+                (!bars.is_empty()).then_some(Self::Reload)
+            }
+            _ => None,
+        }
+    }
+
+    /// What `msg` does to the store through the panes holding its
+    /// `request_id`, `loads` whether each held its load before it: nothing
+    /// when none does, as no pane applied it (a dropped holder's or pane's
+    /// late message).
+    #[must_use]
+    pub fn of_panes(msg: &DataMessage, loads: &[bool]) -> Option<Self> {
+        if loads.is_empty() {
+            return None;
+        }
+        Self::of(msg, loads.iter().all(|&loaded| loaded))
+    }
+}
+
+/// `o` in floats, `span` seconds long, in session `s`.
+#[must_use]
+pub fn bar(o: &OHLCV, span: i64, s: &Session) -> Bar {
+    Bar {
+        time: o.time,
+        open: px::to_f64(o.open),
+        high: px::to_f64(o.high),
+        low: px::to_f64(o.low),
+        close: px::to_f64(o.close),
+        volume: px::to_f64(o.volume),
+        span,
+        date: s.date,
+        phase: s.phase,
+        regular_open: s.regular_open,
+        opens: s.opens,
+        events: 0,
+    }
+}
+
+fn bars_of(sessions: &mut Sessions, span: i64, bars: &[OHLCV]) -> Vec<Bar> {
+    bars.iter()
+        .map(|o| bar(o, span, &sessions.classify(o.time, span)))
+        .collect()
+}
+
+/// When each of `bars` on `series` closes, from its symbol's calendar.
+fn ends_of(sessions: &mut Sessions, series: &SubscriptionKey, bars: &[Bar]) -> Vec<i64> {
+    bars.iter()
+        .map(|b| sessions.bar_end(b.time, series.timeframe))
+        .collect()
+}
+
+/// The engine whose first bar is earliest; one with no bars sorts last.
+pub fn earliest<'a>(engines: impl IntoIterator<Item = &'a ChartEngine>) -> Option<&'a ChartEngine> {
+    engines
+        .into_iter()
+        .min_by_key(|e| e.bars().first().map_or(i64::MAX, |o| o.time))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Keyed {
+    Indicator {
+        /// The `Def`'s name.
+        definition: &'static str,
+        /// Canonical (`serde_json`'s maps are sorted): the def's params over
+        /// its defaults, and `source` (a def that reads one) as its word or
+        /// `"@<i>.<plot>"` for plot `<plot>` of `Key::sources[i]`; a refused
+        /// binding's raw params.
+        params: String,
+        /// The digest of an event anchor's dates ([`digest`]), so new dates
+        /// are a new instance; `None` for any other.
+        events: Option<u64>,
+    },
+    /// `Key::sources[0]`, the same recipe on the `calc` series, copied onto
+    /// this series by bar end; `closes` its `calc_closes`.
+    Projected { closes: bool },
+    Column {
+        dataset_id: String,
+        /// `<dataset>.<column>`.
+        name: String,
+    },
+    Script {
+        /// `None`: a plugin's script.
+        desk: Option<DeskId>,
+        /// A Desk custom's `name@N`, a plugin's script's bare `name`.
+        definition: String,
+        /// The manifest's canonical params, a plot source as `"@<i>.<plot>"`
+        /// of `Key::sources[i]`, else the binding's raw ones.
+        params: String,
+        /// The digest of the events its `data.events` entries read, as a
+        /// built-in's `events`.
+        events: Option<u64>,
+    },
+    /// Its series' bars, one output per OHLCV field: a script's `data` entry.
+    Bars,
+    /// The rows of `product` on its series' symbol under `words` (canonical:
+    /// sorted, a plugin product's defaults filled): a script's `data.product`
+    /// entry.
+    Product { product: String, words: String },
+    /// A binding whose definition resolves to nothing, by its definition.
+    Held { definition: String },
+    /// A plugin layer's binding, computed by nothing: `read` its product
+    /// read's query, or why it draws nothing.
+    Layer {
+        definition: String,
+        read: Result<String, String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub keyed: Keyed,
+    pub series: SubscriptionKey,
+    /// A frozen pane's own instance; `None` the pipeline's.
+    pub frozen: Option<PaneId>,
+    /// The instances it reads: its plot sources then a script's `data`
+    /// series, or its projection's upstream.
+    pub sources: Vec<Key>,
+    /// UTC seconds: it computes from the first bar at or after it.
+    pub origin: Option<i64>,
+}
+
+impl Key {
+    /// 0 with no sources, else one past the deepest.
+    fn depth(&self) -> usize {
+        self.sources
+            .iter()
+            .map(|s| s.depth() + 1)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// How a binding draws, the fields the window reads beside its columns: its
+/// definition's look under the binding's `style`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    /// The `Def`'s short name, a column's dataset.
+    pub name: String,
+    /// The `Def`'s `name@version`, a plugin's script's bare `name`, empty for
+    /// a column.
+    pub definition: String,
+    /// `overlay` or `subplot`.
+    pub pane: &'static str,
+    /// The legend's inputs after the name: text, and the param it prints.
+    pub legend: Vec<(String, Option<String>)>,
+    pub levels: Vec<Level>,
+    pub fills: Vec<Fill>,
+    /// In column order.
+    pub outputs: Vec<Output>,
+    /// Its key's `origin`.
+    pub origin: Option<i64>,
+    /// Its live row copies a forming `calc` row (`calc_closes` off), or its
+    /// script read a `data` series' forming bar.
+    pub repaints: bool,
+    pub show: Show,
+    /// Decimals its values print with; `None` the default.
+    pub precision: Option<u8>,
+    /// A plugin layer's product reads, JSON `[{product, query}]`; `None` on
+    /// any other binding and on a faulted layer.
+    pub reads: Option<String>,
+    /// A plugin layer's declared shader path.
+    pub shader: Option<String>,
+}
+
+/// Colours here and in [`Output`] and [`Fill`] are lowercase words: `accent`,
+/// `up`, `down`, `""` (the window's palette slot), `#rrggbb` or `#rrggbbaa`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Level {
+    /// The level's title; empty where the definition names none.
+    pub title: String,
+    pub value: f64,
+    pub color: String,
+    /// `solid`, `dashed` or `dotted`.
+    pub line: &'static str,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill {
+    pub between: Between,
+    /// Its Style row.
+    pub title: String,
+    /// A painted fill's palette, else its one colour.
+    pub colors: Vec<String>,
+    /// Its rows carry a palette slot column, or with `computed` an RGBA one.
+    pub painted: bool,
+    pub computed: bool,
+    pub alpha: f64,
+    pub visible: bool,
+}
+
+/// The Style tab's switches, and whether the chart's interval shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Show {
+    pub values: bool,
+    pub inputs: bool,
+    pub scale_labels: bool,
+    pub lines: bool,
+    pub boxes: bool,
+    pub labels: bool,
+    pub tables: bool,
+    pub interval: bool,
+}
+
+impl Show {
+    fn of(style: &settings::Style, chart: Timeframe) -> Self {
+        let s = &style.show;
+        Self {
+            values: s.values.unwrap_or(true),
+            inputs: s.inputs.unwrap_or(true),
+            scale_labels: s.scale_labels.unwrap_or(true),
+            lines: s.lines.unwrap_or(true),
+            boxes: s.boxes.unwrap_or(true),
+            labels: s.labels.unwrap_or(true),
+            tables: s.tables.unwrap_or(true),
+            interval: style.shown_on(chart),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    pub name: String,
+    pub title: String,
+    /// One of `settings::KINDS`, or a script's `marker`.
+    pub kind: &'static str,
+    /// A painted output's palette slot 0.
+    pub color: String,
+    /// The palette a painted output's slot column indexes; empty unpainted.
+    pub colors: Vec<String>,
+    /// Its definition paints it: its rows carry a palette slot column, or
+    /// with `computed` an RGBA one.
+    pub painted: bool,
+    pub computed: bool,
+    /// 1 to 4.
+    pub width: u8,
+    /// `solid`, `dashed` or `dotted`.
+    pub line: &'static str,
+    /// A line across the pane at the last value.
+    pub price_line: bool,
+    /// Bars its values draw after the bar they were computed on.
+    pub offset: i32,
+    /// Its line joins across nulls (a `calc` binding with `calc_closes` on).
+    pub bridge: bool,
+    /// A `char`'s character, or a `marker`'s shape, and where it draws:
+    /// `above`, `below` or (a `char`) `value`.
+    pub glyph: Option<(String, String)>,
+    pub visible: bool,
+    /// A script plot's `unit`, which the window formats its values by.
+    pub unit: Option<String>,
+}
+
+impl Output {
+    /// `self` under its row of `style`, skipping a field the definition no
+    /// longer takes: a bare custom follows its latest version, whose palettes
+    /// may differ from those the style was checked against.
+    fn styled(mut self, style: &settings::Style) -> Self {
+        if let Some(given) = style.plots.get(&self.name) {
+            if let Some(colors) = &given.colors
+                && self.painted
+                && colors.len() == self.colors.len()
+            {
+                self.colors.clone_from(colors);
+            }
+            if let Some(color) = &given.color {
+                self.color.clone_from(color);
+            }
+            if let Some(width) = given.width {
+                self.width = width;
+            }
+            if let Some(kind) = given.kind.as_deref()
+                && settings::KINDS[..settings::STYLES].contains(&self.kind)
+            {
+                self.kind = settings::KINDS
+                    .iter()
+                    .find(|w| **w == kind)
+                    .expect("split took the kind");
+            }
+            if let Some(line) = given.line.as_deref() {
+                self.line = dash(line);
+            }
+            if let Some(price_line) = given.price_line {
+                self.price_line = price_line;
+            }
+            if let Some(visible) = given.visible {
+                self.visible = visible;
+            }
+        }
+        if let Some(first) = self.colors.first() {
+            self.color.clone_from(first);
+        }
+        self
+    }
+}
+
+/// The served word of a checked line word.
+fn dash(word: &str) -> &'static str {
+    settings::LINES
+        .iter()
+        .find(|w| **w == word)
+        .expect("split took the line")
+}
+
+/// `levels`, each `(value, colour, title, dash)`, under `style`'s level rows.
+fn styled_levels<'a>(
+    levels: impl Iterator<Item = (f64, &'a str, &'a str, Dash)>,
+    style: &settings::Style,
+) -> Vec<Level> {
+    levels
+        .enumerate()
+        .map(|(k, (value, color, title, base))| {
+            let given = style.levels.get(k).and_then(Option::as_ref);
+            Level {
+                title: title.to_string(),
+                value: given.and_then(|l| l.value).unwrap_or(value),
+                color: given
+                    .and_then(|l| l.color.clone())
+                    .unwrap_or_else(|| color.to_ascii_lowercase()),
+                line: given
+                    .and_then(|l| l.line.as_deref())
+                    .map_or_else(|| base.word(), dash),
+                visible: given.and_then(|l| l.visible).unwrap_or(true),
+            }
+        })
+        .collect()
+}
+
+/// A chart pane as a pass reads it. A pane off the pipeline (not `live`) is
+/// a frozen window: its bars are one load no message moves.
+pub struct Pane<'a> {
+    pub id: PaneId,
+    pub series: SubscriptionKey,
+    pub engine: &'a ChartEngine,
+    pub live: bool,
+}
+
+/// A registered column drawn on a pane (`crate::series`): not a chart object,
+/// listed beside the pane's bindings and read by an instance.
+pub struct Column {
+    pub pane: PaneId,
+    pub id: ObjectId,
+    /// Its dataset, the name it lists under.
+    pub dataset: String,
+    pub dataset_id: String,
+    /// `tree::series_name`: the column's output.
+    pub name: String,
+    /// The column's own word, the legend's input after its dataset.
+    pub column: String,
+    pub released: Arc<[(i64, f64)]>,
+}
+
+/// Where a def's source value comes from each bar.
+#[derive(Clone)]
+enum Src {
+    Field(defs::Source),
+    /// Output `output` of `Key::sources[dep]` at the bar's time; `by_end`
+    /// (a `calc` reader, on another series than its upstream's), its newest
+    /// row closed by the bar's end, on a forming bar its forming row begun
+    /// inside it.
+    Up {
+        dep: usize,
+        output: usize,
+        by_end: bool,
+    },
+}
+
+/// One of a script's [`Feed`]s, as the store computes it each bar.
+#[derive(Clone)]
+enum Fed {
+    Src(Src),
+    Anchor(Period),
+    /// A time anchor: one period from the first bar opening at or after this
+    /// UTC millisecond ([`anchor::since`]).
+    Since(Option<i64>),
+    /// `Key::sources[dep]`, a `Keyed::Bars`, chosen by bar end (by bar
+    /// open, `open`): its columns per [`bars_width`] at `depth`; `nests`
+    /// whether the computing series' bars nest in its, `finer` whether its
+    /// bars are the [`intrabars`] of the computing series' instead, each set
+    /// by [`Resolved::on`].
+    Bars {
+        dep: usize,
+        depth: u16,
+        open: bool,
+        nests: bool,
+        finer: bool,
+    },
+    /// The symbol's `event`s as [`Store::evented`] read them: the newest
+    /// dated on or before the bar's close, a report only once knowable by
+    /// it, per [`event_fields`].
+    Events {
+        event: anchor::Event,
+        dated: Arc<[Dated]>,
+    },
+    /// `Key::sources[dep]`, a `Keyed::Product` named `name` in the script,
+    /// cut at the bar's close (its open, `open`), per [`PRODUCT_WIDTH`]; its
+    /// served columns.
+    Product {
+        name: String,
+        dep: usize,
+        open: bool,
+        columns: Arc<[(String, Served)]>,
+    },
+}
+
+/// What an instance computes: a `Def` over its params (the settings split
+/// off) and its source, a column's rows read by release instant, a Desk's
+/// custom definition over its params as its manifest resolved them and its
+/// feeds, a series' bars, or a copy of its upstream, which computes the inner
+/// recipe on the `calc` series, with its `calc_closes`.
+#[derive(Clone)]
+enum Recipe {
+    Def(&'static Def, Value, Src),
+    Released(Arc<[(i64, f64)]>),
+    Script {
+        /// `None`: a plugin's script.
+        desk: Option<DeskId>,
+        version: Arc<Version>,
+        params: Result<Value, String>,
+        /// Empty once faulted.
+        feeds: Vec<Fed>,
+    },
+    Bars,
+    /// A product's rows as last read: computed by nothing, read by its readers' feeds.
+    Product(Arc<ProductRows>),
+    Projected(Box<Recipe>, bool),
+    /// No columns: a binding whose definition resolves to nothing (faulted),
+    /// or a plugin layer's, which its window draws off a product read.
+    Held,
+}
+
+impl Recipe {
+    fn step(&self) -> Result<Box<dyn Step>, String> {
+        match self {
+            Self::Script { .. } => Err("a script runs on the V8 lane".into()),
+            Self::Projected(..) => Err("a projection copies its upstream".into()),
+            Self::Held => Err("a held binding computes nothing".into()),
+            Self::Product(_) => Err("a product's rows are read".into()),
+            Self::Bars => Ok(Box::new(Ohlcv([f64::NAN; 6]))),
+            Self::Def(def, params, _) => (def.make)(params),
+            Self::Released(rows) => Ok(Box::new(Walk {
+                rows: rows.clone(),
+                working: Cursor::default(),
+                committed: Cursor::default(),
+                out: [f64::NAN],
+            })),
+        }
+    }
+
+    /// How many columns it computes: `Def.plots` and a manifest's outputs
+    /// are one-to-one with the stream's outputs.
+    fn outputs(&self) -> usize {
+        match self {
+            Self::Def(def, ..) => def.plots.len(),
+            Self::Script { version, .. } => version.manifest.outputs().count(),
+            Self::Released(_) => 1,
+            Self::Bars => 6,
+            Self::Projected(up, _) => up.outputs(),
+            Self::Held | Self::Product(_) => 0,
+        }
+    }
+
+    /// How many slot columns it computes: each painted output's, then each
+    /// painted fill's.
+    fn paints(&self) -> usize {
+        match self {
+            Self::Def(def, ..) => def.paints.len(),
+            Self::Script { version, .. } => version.manifest.slot_keys().len(),
+            Self::Projected(up, _) => up.paints(),
+            Self::Released(_) | Self::Bars | Self::Held | Self::Product(_) => 0,
+        }
+    }
+
+    /// How many columns [`Store::feed`] gives a step of it, before any
+    /// intrabars.
+    fn width(&self) -> usize {
+        match self {
+            Self::Def(def, params, _) => 1 + usize::from(def.reads_daily(params)),
+            Self::Script { feeds, .. } => feeds
+                .iter()
+                .map(|fed| match fed {
+                    Fed::Src(_) => 1,
+                    Fed::Anchor(_) | Fed::Since(_) => 2,
+                    Fed::Bars { depth, .. } => bars_width(*depth),
+                    Fed::Events { event, .. } => event_fields(*event).len() + 2,
+                    Fed::Product { .. } => PRODUCT_WIDTH,
+                })
+                .sum(),
+            Self::Released(_) | Self::Bars | Self::Held | Self::Product(_) => 0,
+            Self::Projected(up, _) => up.outputs() + up.paints() + 1,
+        }
+    }
+
+    /// The column of output `name`.
+    fn plot(&self, name: &str) -> Option<usize> {
+        match self {
+            Self::Def(def, ..) => def.plots.iter().position(|p| p.name == name),
+            Self::Script { version, .. } => version.manifest.outputs().position(|(n, _)| n == name),
+            Self::Released(_) | Self::Bars | Self::Held | Self::Product(_) => None,
+            Self::Projected(up, _) => up.plot(name),
+        }
+    }
+
+    /// Why a native's `make` refuses it, known before it is made.
+    fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Def(..) => self.step().err(),
+            Self::Projected(up, _) => up.refusal(),
+            Self::Released(_)
+            | Self::Script { .. }
+            | Self::Bars
+            | Self::Held
+            | Self::Product(_) => None,
+        }
+    }
+}
+
+/// The fault of a plot source that leads back to its reader, and of any
+/// reader of such a one.
+const CYCLE: &str = "source: cycle";
+
+/// The fault of a plugin layer on a pane drawn off time.
+const UNTIMED: &str = "a plugin layer draws on time charts only";
+
+/// Why a binding computes nothing, served as `fault`: `kind` a custom's
+/// script's (`threw`, `budget`, `memory`, `compile`), absent on a refusal;
+/// `at` the bar it faulted on, UTC seconds; `line` and `column` in its
+/// source. Displayed as one line for a log, an alert and a reader.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Fault {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+}
+
+impl From<String> for Fault {
+    fn from(message: String) -> Self {
+        Self {
+            kind: None,
+            message,
+            at: None,
+            line: None,
+            column: None,
+        }
+    }
+}
+
+impl From<taji_script::Fault> for Fault {
+    fn from(f: taji_script::Fault) -> Self {
+        Self {
+            kind: Some(match f.kind {
+                FaultKind::Threw => "threw",
+                FaultKind::Budget => "budget",
+                FaultKind::Memory => "memory",
+            }),
+            message: f.message,
+            at: f.at,
+            line: f.line,
+            column: f.column,
+        }
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let at = self.at.and_then(|t| jiff::Timestamp::from_second(t).ok());
+        match (self.kind, at) {
+            (None, _) => f.write_str(&self.message)?,
+            (Some("compile"), _) => write!(f, "compile: {}", self.message)?,
+            (Some("threw"), Some(t)) => write!(f, "threw at {t}: {}", self.message)?,
+            (Some("threw"), None) => write!(f, "threw in setup: {}", self.message)?,
+            (Some(_), Some(t)) => write!(f, "{} at {t}", self.message)?,
+            (Some(_), None) => write!(f, "{} in setup", self.message)?,
+        }
+        if let (Some(line), Some(column)) = (self.line, self.column) {
+            write!(f, " (line {line}:{column})")?;
+        }
+        Ok(())
+    }
+}
+
+/// A binding's params as a pane item or an alert slot keys them, before its
+/// series.
+struct Resolved {
+    keyed: Keyed,
+    sources: Vec<Key>,
+    recipe: Recipe,
+    /// What the legend prints for a built-in's source.
+    word: String,
+    /// What the legend prints for a custom's plot source inputs, by input.
+    words: Vec<(String, String)>,
+    /// A custom's `data.bars` entries: name, symbol and interval, each
+    /// `None` the computing series'.
+    data: Vec<(String, Option<Subject>, Option<Timeframe>)>,
+    /// A custom's `data.product` entries: each `Keyed::Product` and its
+    /// symbol, `None` the computing series'.
+    products: Vec<(Keyed, Option<Subject>)>,
+    /// Why it computes nothing: its settings or its source refused.
+    fault: Option<Fault>,
+    calc: Option<Timeframe>,
+    /// `calc_closes`, read only with `calc`.
+    closes: bool,
+    /// Bars every plot draws late, outside the key as `style` is.
+    offset: i32,
+    origin: Option<i64>,
+    style: settings::Style,
+    /// Its `keyed` once faulted: over the raw params, so it shares no
+    /// instance that computes.
+    raw: Keyed,
+}
+
+impl Resolved {
+    /// Its key on `series`, `frozen` a frozen pane's: a `calc` above the
+    /// chart's interval projects this recipe on that interval, the chart's
+    /// symbol, basis and session, a plot source read by bar end; one it
+    /// cannot project faults. Each `data.bars` entry reads a `Keyed::Bars` on
+    /// its series beside the computing one, with the chart's basis, the
+    /// computing series' session and its reader's origin; one finer than the computing
+    /// interval serves its intrabars where they nest in it by the calendar
+    /// (one calendar), and faults where they do not.
+    fn on(
+        mut self,
+        series: &SubscriptionKey,
+        frozen: Option<PaneId>,
+    ) -> (Key, Recipe, Option<Fault>) {
+        let series_on = |tf: Timeframe, item: &Subject| {
+            SubscriptionKey::new(item.clone(), tf)
+                .adjustment(series.adjustment)
+                .session(series.session)
+        };
+        let chart = series.timeframe;
+        let calc = self.calc.filter(|tf| *tf != chart);
+        if self.fault.is_some() {
+            let plain = Key {
+                keyed: self.keyed,
+                series: series.clone(),
+                frozen,
+                sources: self.sources,
+                origin: self.origin,
+            };
+            return (plain, self.recipe, self.fault);
+        }
+        // A frozen built-in reads no daily bars: Pivot Points fold their own;
+        // Prior Day Levels, the vendor's daily bar alone, refuse.
+        let prior = frozen.is_some()
+            && matches!(&self.recipe, Recipe::Def(def, ..) if def.daily == Daily::Prior);
+        if frozen.is_some() && matches!(self.recipe, Recipe::Def(..)) {
+            self.data.clear();
+        }
+        let on = calc.unwrap_or(chart);
+        let spec = SessionSpec::of_item(&series.symbol);
+        // The computing series' session: a day or longer is regular hours on
+        // any chart, so are its intrabars; a stock's alone has hours past it.
+        let session = series_on(on, &series.symbol).session;
+        let regular = series.symbol.class() != Some(taji_brokerage::InstrumentClass::Equity)
+            || session == EquitySession::Regular;
+        let finer = self.data.iter().find_map(|(name, symbol, interval)| {
+            let tf = interval.filter(|tf| tf.seconds() < on.seconds())?;
+            match symbol {
+                Some(s) if SessionSpec::of_item(s).calendar != spec.calendar => Some(format!(
+                    "data {name}: {s} trades on another calendar than {}",
+                    series.symbol
+                )),
+                _ => (!nests(spec, tf, on, regular))
+                    .then(|| format!("data {name}: {tf} does not nest in the {on} it computes on")),
+            }
+        });
+        let refusal = if let Some(tf) = calc {
+            if tf.seconds() < chart.seconds() {
+                Some(format!("calc {tf} is below the chart's {chart}"))
+            } else if frozen.is_some() {
+                Some("calc needs a live chart".into())
+            } else {
+                finer
+            }
+        } else if prior {
+            Some("daily bars need a live chart".into())
+        } else if frozen.is_some() && !(self.data.is_empty() && self.products.is_empty()) {
+            Some("data needs a live chart".into())
+        } else {
+            finer
+        };
+        if refusal.is_some() {
+            let key = Key {
+                keyed: self.raw,
+                series: series.clone(),
+                frozen,
+                sources: Vec::new(),
+                origin: None,
+            };
+            return (key, self.recipe, refusal.map(Fault::from));
+        }
+        let computing = calc.map_or_else(|| series.clone(), |tf| series_on(tf, &series.symbol));
+        let mut sources = self.sources;
+        sources.extend(self.data.iter().map(|(_, symbol, interval)| {
+            Key {
+                keyed: Keyed::Bars,
+                series: series_on(
+                    interval.unwrap_or(computing.timeframe),
+                    symbol.as_ref().unwrap_or(&computing.symbol),
+                )
+                .session(session),
+                frozen: None,
+                sources: Vec::new(),
+                origin: self.origin,
+            }
+        }));
+        sources.extend(self.products.into_iter().map(|(keyed, symbol)| {
+            Key {
+                keyed,
+                series: series_on(
+                    computing.timeframe,
+                    symbol.as_ref().unwrap_or(&computing.symbol),
+                )
+                .session(session),
+                frozen: None,
+                sources: Vec::new(),
+                origin: None,
+            }
+        }));
+        let mut recipe = self.recipe;
+        match &mut recipe {
+            Recipe::Def(_, _, Src::Up { by_end, .. }) => *by_end = calc.is_some(),
+            Recipe::Script { feeds, .. } => {
+                let spec = SessionSpec::of_item(&computing.symbol);
+                let regular = computing.symbol.class()
+                    != Some(taji_brokerage::InstrumentClass::Equity)
+                    || computing.session == EquitySession::Regular;
+                for fed in feeds {
+                    match fed {
+                        Fed::Src(Src::Up { by_end, .. }) => *by_end = calc.is_some(),
+                        Fed::Bars {
+                            dep,
+                            nests: n,
+                            finer,
+                            ..
+                        } => {
+                            let up = &sources[*dep].series;
+                            *n = up.symbol == computing.symbol
+                                && nests(spec, computing.timeframe, up.timeframe, regular);
+                            *finer = up.timeframe.seconds() < computing.timeframe.seconds();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        let inner = Key {
+            keyed: self.keyed,
+            series: computing,
+            frozen,
+            sources,
+            origin: self.origin,
+        };
+        if calc.is_none() {
+            return (inner, recipe, None);
+        }
+        let key = Key {
+            keyed: Keyed::Projected {
+                closes: self.closes,
+            },
+            series: series.clone(),
+            frozen: None,
+            sources: vec![inner],
+            origin: self.origin,
+        };
+        (key, Recipe::Projected(Box::new(recipe), self.closes), None)
+    }
+
+    /// What a binding resolves to when its settings or a source refuse it:
+    /// `keyed` over the raw params, nothing fed.
+    fn faulted(keyed: Keyed, recipe: Recipe, word: String, fault: Fault) -> Self {
+        Self {
+            raw: keyed.clone(),
+            keyed,
+            sources: Vec::new(),
+            recipe,
+            word,
+            words: Vec::new(),
+            data: Vec::new(),
+            products: Vec::new(),
+            fault: Some(fault),
+            calc: None,
+            closes: true,
+            offset: 0,
+            origin: None,
+            style: settings::Style::default(),
+        }
+    }
+}
+
+/// `def` over `params`, its settings split off. `up` resolves a plot source
+/// to the upstream's key, that plot's column, and its legend word.
+fn built_in(
+    def: &'static Def,
+    params: &Value,
+    up: impl FnOnce(&str, &str) -> Result<(Key, usize, String), String>,
+) -> Resolved {
+    let keyed = |params: &Value| Keyed::Indicator {
+        definition: def.name,
+        params: params.to_string(),
+        events: None,
+    };
+    let refused = |raw: Keyed, fault: String| {
+        Resolved::faulted(
+            raw,
+            Recipe::Def(def, params.clone(), Src::Field(def.source)),
+            def.source.word().to_string(),
+            fault.into(),
+        )
+    };
+    let (rest, chosen) = match settings::split(Some(def), params) {
+        Ok((rest, chosen)) => (settings::filled(def, rest), chosen),
+        Err(e) => return refused(keyed(params), e),
+    };
+    let raw = keyed(&unstyled(params));
+    let field = |f: defs::Source| {
+        (
+            Src::Field(f),
+            Vec::new(),
+            f.word().to_string(),
+            json!(f.word()),
+        )
+    };
+    let (src, sources, word, written) = match chosen.source {
+        None => field(def.source),
+        Some(settings::Src::Field(f)) => field(f),
+        Some(settings::Src::Plot { binding, plot }) => match up(&binding, &plot) {
+            Ok((key, output, word)) => (
+                Src::Up {
+                    dep: 0,
+                    output,
+                    by_end: false,
+                },
+                vec![key],
+                word,
+                json!(format!("@0.{plot}")),
+            ),
+            Err(e) => {
+                return Resolved {
+                    style: chosen.style.unwrap_or_default(),
+                    ..refused(raw, e)
+                };
+            }
+        },
+    };
+    let mut canonical = rest.clone();
+    if let Value::Object(map) = &mut canonical
+        && settings::reads_source(def)
+    {
+        map.insert("source".into(), written);
+    }
+    Resolved {
+        keyed: Keyed::Indicator {
+            definition: def.name,
+            params: canonical.to_string(),
+            events: None,
+        },
+        sources,
+        data: if def.reads_daily(&rest) {
+            vec![("daily".into(), None, Some(Timeframe::Daily))]
+        } else {
+            Vec::new()
+        },
+        products: Vec::new(),
+        recipe: Recipe::Def(def, rest, src),
+        word,
+        words: Vec::new(),
+        fault: None,
+        calc: chosen.calc,
+        closes: chosen.calc_closes.unwrap_or(true),
+        offset: chosen.offset.unwrap_or(0),
+        origin: chosen.origin,
+        style: chosen.style.unwrap_or_default(),
+        raw,
+    }
+}
+
+/// `params` without `style`, which is no part of a key once it parsed.
+fn unstyled(params: &Value) -> Value {
+    let mut params = params.clone();
+    if let Value::Object(map) = &mut params {
+        map.remove("style");
+    }
+    params
+}
+
+/// The open of the newest `sessions` sessions of `series` at `now`, UTC
+/// seconds (UTC days with no calendar): a holder's first load reaches it, as
+/// a pane's history floor fetches its bindings' `min_sessions`. `None` for
+/// none, and on a daily or coarser series, which the floor skips too.
+fn reach(series: &SubscriptionKey, sessions: u32, now: jiff::Timestamp) -> Option<i64> {
+    if sessions == 0 || !series.timeframe.is_intraday() {
+        return None;
+    }
+    crate::data::sessions_open(&series.symbol, sessions, now.as_second())
+}
+
+/// A daily bar's time, open, high, low, close, volume and session date: a
+/// built-in that reads daily bars ([`Def::reads_daily`]) has one `data` entry
+/// on the daily series, the bars it closed since the bar before fed beside
+/// the source as these values each (`Step::daily`).
+const DAILY: usize = 7;
+
+/// [`taji_trading::quotes::day_before`] the session date `date`, both
+/// `yyyymmdd`.
+fn day_before(item: &Subject, date: f64) -> Option<f64> {
+    let (y, m, d) = taji_indicators::primitives::civil::ymd(date)?;
+    let day = jiff::civil::Date::new(
+        i16::try_from(y).ok()?,
+        i8::try_from(m).ok()?,
+        i8::try_from(d).ok()?,
+    )
+    .ok()?;
+    taji_trading::quotes::day_before(item, day).map(taji_indicators_host::yyyymmdd)
+}
+
+/// A Desk's custom definition over a binding's raw params, its settings
+/// split off before its manifest reads the rest. Its feeds in
+/// [`Manifest::feeds`](taji_indicators::manifest::Manifest::feeds) order: a
+/// field word, a plot source `up` resolves as a built-in's, a period, and a
+/// `data` entry's series, read in [`Resolved::on`].
+fn custom(
+    desk: Option<DeskId>,
+    version: &Arc<Version>,
+    raw: &Value,
+    mut up: impl FnMut(&str, &str) -> Result<(Key, usize, String), String>,
+) -> Resolved {
+    let keyed = |params: &Value| Keyed::Script {
+        desk,
+        definition: version.named(desk),
+        params: params.to_string(),
+        events: None,
+    };
+    let (rest, chosen, mut fault) = match settings::split(None, raw) {
+        Ok((rest, chosen)) => (rest, chosen, None),
+        Err(e) => (
+            raw.clone(),
+            settings::Settings::default(),
+            Some(Fault::from(e)),
+        ),
+    };
+    let raw = &match fault {
+        None => unstyled(raw),
+        Some(_) => raw.clone(),
+    };
+    let params = version.manifest.bindable(&rest);
+    let (mut sources, mut feeds, mut words, mut data, mut products) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut canonical = params.clone();
+    let manifest = match (fault.is_none(), &params) {
+        (true, Ok(params)) => match bound(version, desk, params) {
+            Ok(manifest) => manifest,
+            Err(e) => {
+                fault = Some(e);
+                Cow::Borrowed(&version.manifest)
+            }
+        },
+        _ => Cow::Borrowed(&version.manifest),
+    };
+    if let (None, Ok(params), Ok(canonical)) = (&fault, &params, &mut canonical) {
+        for feed in manifest.feeds() {
+            let fed = match feed {
+                Feed::Source(n) => match &params[n] {
+                    Value::String(w) => Fed::Src(Src::Field(
+                        defs::Source::from_word(w).expect("the manifest took the word"),
+                    )),
+                    v => {
+                        let plot = v["plot"].as_str().unwrap_or_default();
+                        match up(v["binding"].as_str().unwrap_or_default(), plot) {
+                            Ok((key, output, word)) => {
+                                let dep = sources.len();
+                                canonical[n] = json!(format!("@{dep}.{plot}"));
+                                sources.push(key);
+                                words.push((n.to_string(), word));
+                                Fed::Src(Src::Up {
+                                    dep,
+                                    output,
+                                    by_end: false,
+                                })
+                            }
+                            Err(e) => {
+                                fault = Some(e.into());
+                                break;
+                            }
+                        }
+                    }
+                },
+                Feed::Anchor(n) => match manifest.anchoring(n, params) {
+                    Some(Anchoring::Period(period)) => Fed::Anchor(period),
+                    Some(Anchoring::Since(at)) => Fed::Since(at),
+                    None => unreachable!("the manifest took the word"),
+                },
+                Feed::Bars(n, depth) => {
+                    let Some((
+                        _,
+                        Data::Bars {
+                            interval,
+                            symbol,
+                            asof,
+                            ..
+                        },
+                    )) = manifest.data.iter().find(|(d, _)| d == n)
+                    else {
+                        unreachable!("a feed names a declared data entry");
+                    };
+                    let interval = match interval.as_deref() {
+                        None => None,
+                        Some(w) => match Timeframe::from_word(w) {
+                            Some(tf) => Some(tf),
+                            None => {
+                                fault = Some(
+                                    format!("data {n}: interval {w}: {INTERVAL_WORDS}").into(),
+                                );
+                                break;
+                            }
+                        },
+                    };
+                    let symbol = match symbol.as_deref().map(taji_brokerage::parse_item) {
+                        None => None,
+                        Some(Ok(item)) => Some(item),
+                        Some(Err(why)) => {
+                            fault = Some(format!("data {n}: symbol {why}").into());
+                            break;
+                        }
+                    };
+                    data.push((n.to_string(), symbol, interval));
+                    Fed::Bars {
+                        dep: data.len() - 1,
+                        depth,
+                        open: *asof == Some(Asof::Open),
+                        nests: false,
+                        finer: false,
+                    }
+                }
+                Feed::Events(_, event) => Fed::Events {
+                    event,
+                    dated: Arc::from([]),
+                },
+                Feed::Product(n) => {
+                    let Some((
+                        _,
+                        Data::Product {
+                            product,
+                            words,
+                            symbol,
+                            asof,
+                        },
+                    )) = manifest.data.iter().find(|(d, _)| d == n)
+                    else {
+                        unreachable!("a feed names a declared data entry");
+                    };
+                    let checked = product_entry(n, product, words);
+                    let symbol = match symbol.as_deref().map(taji_brokerage::parse_item) {
+                        None => None,
+                        Some(Ok(item)) => Some(item),
+                        Some(Err(why)) => {
+                            fault = Some(format!("data {n}: symbol {why}").into());
+                            break;
+                        }
+                    };
+                    let (served, words) = match checked {
+                        Ok(checked) => checked,
+                        Err(why) => {
+                            fault = Some(why.into());
+                            break;
+                        }
+                    };
+                    products.push((
+                        Keyed::Product {
+                            product: product.clone(),
+                            words,
+                        },
+                        symbol,
+                    ));
+                    Fed::Product {
+                        name: n.to_string(),
+                        dep: products.len() - 1,
+                        open: *asof == Some(Asof::Open),
+                        columns: served.into(),
+                    }
+                }
+            };
+            feeds.push(fed);
+        }
+        // The `data` series follow the plot sources in `Key::sources`, the
+        // products follow them.
+        for fed in &mut feeds {
+            match fed {
+                Fed::Bars { dep, .. } => *dep += sources.len(),
+                Fed::Product { dep, .. } => *dep += sources.len() + data.len(),
+                _ => {}
+            }
+        }
+    }
+    if let Some(fault) = fault {
+        let recipe = Recipe::Script {
+            desk,
+            version: version.clone(),
+            params,
+            feeds: Vec::new(),
+        };
+        return Resolved {
+            style: chosen.style.unwrap_or_default(),
+            ..Resolved::faulted(keyed(raw), recipe, String::new(), fault)
+        };
+    }
+    Resolved {
+        keyed: canonical.as_ref().map_or_else(|_| keyed(raw), keyed),
+        sources,
+        recipe: Recipe::Script {
+            desk,
+            version: version.clone(),
+            params,
+            feeds,
+        },
+        word: String::new(),
+        words,
+        data,
+        products,
+        fault: None,
+        calc: chosen.calc,
+        closes: chosen.calc_closes.unwrap_or(true),
+        offset: chosen.offset.unwrap_or(0),
+        origin: chosen.origin,
+        style: chosen.style.unwrap_or_default(),
+        raw: keyed(raw),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cursor {
+    next: usize,
+    held: f64,
+}
+
+impl Default for Cursor {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            held: f64::NAN,
+        }
+    }
+}
+
+/// A column's step: the newest row released at or before the bar, `NaN` before
+/// the first.
+struct Walk {
+    rows: Arc<[(i64, f64)]>,
+    working: Cursor,
+    committed: Cursor,
+    out: [f64; 1],
+}
+
+impl Step for Walk {
+    fn next(&mut self, bar: &Bar, _src: f64) {
+        let c = &mut self.working;
+        while let Some(&(at, value)) = self.rows.get(c.next)
+            && at <= bar.time
+        {
+            c.held = value;
+            c.next += 1;
+        }
+        self.out[0] = c.held;
+    }
+    fn commit(&mut self) {
+        self.committed = self.working;
+    }
+    fn restore(&mut self) {
+        self.working = self.committed;
+    }
+    fn outputs(&self) -> &[f64] {
+        &self.out
+    }
+}
+
+/// A `Keyed::Bars` step: the bar's open, high, low, close and volume, and
+/// its session date, which places it in a coarser bar ([`intrabars`]).
+struct Ohlcv([f64; 6]);
+
+impl Step for Ohlcv {
+    fn next(&mut self, bar: &Bar, _src: f64) {
+        self.0 = [bar.open, bar.high, bar.low, bar.close, bar.volume, bar.date];
+    }
+    fn commit(&mut self) {}
+    fn restore(&mut self) {}
+    fn outputs(&self) -> &[f64] {
+        &self.0
+    }
+}
+
+/// `a` and `b` row for row, values by bits.
+fn same_rows(a: &Arc<[(i64, f64)]>, b: &Arc<[(i64, f64)]>) -> bool {
+    Arc::ptr_eq(a, b)
+        || (a.len() == b.len()
+            && a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits()))
+}
+
+/// A binding's rows: `times[i]` and each column's `[i]`, `NaN` na.
+pub struct Read<'a> {
+    pub times: &'a [i64],
+    pub columns: Vec<&'a [f64]>,
+    /// Each painted output's palette slot per row, then each painted
+    /// fill's, `NaN` none.
+    pub paints: Vec<&'a [f64]>,
+    pub look: &'a Look,
+    /// Why a custom definition computes nothing.
+    pub fault: Option<Fault>,
+    /// The last row is a forming bar's.
+    pub forming: bool,
+    /// A script's or a built-in's drawings and tables now, the wire's `drawings` JSON; `None` none.
+    pub drawings: Option<Arc<str>>,
+    /// The providers its `data.product` reads were answered by, sorted.
+    pub providers: Vec<String>,
+}
+
+impl Read<'_> {
+    /// The rows at or after `from`, owned.
+    #[must_use]
+    pub fn slice(&self, binding: ObjectId, from: i64) -> Slice {
+        let at = self.times.partition_point(|&t| t < from);
+        Slice {
+            binding,
+            times: self.times[at..].to_vec(),
+            columns: self.columns.iter().map(|c| c[at..].to_vec()).collect(),
+            paints: self.paints.iter().map(|c| c[at..].to_vec()).collect(),
+            look: self.look.clone(),
+            fault: self.fault.clone(),
+            drawings: self.drawings.clone(),
+            providers: self.providers.clone(),
+        }
+    }
+
+    /// The rows inside `from..=to`, either end open, as one Arrow IPC stream.
+    #[must_use]
+    pub fn ipc(&self, binding: ObjectId, from: Option<i64>, to: Option<i64>) -> Vec<u8> {
+        let mut slice = self.slice(binding, from.unwrap_or(i64::MIN));
+        let end = to.map_or(slice.times.len(), |to| {
+            slice.times.partition_point(|&t| t <= to)
+        });
+        slice.times.truncate(end);
+        for column in slice.columns.iter_mut().chain(&mut slice.paints) {
+            column.truncate(end);
+        }
+        slice.ipc(0..end)
+    }
+}
+
+/// A binding's rows from its first `start_dt` on, which replace every row a
+/// client holds of it at or after that time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slice {
+    pub binding: ObjectId,
+    pub times: Vec<i64>,
+    pub columns: Vec<Vec<f64>>,
+    /// As [`Read::paints`], row for row with `columns`.
+    pub paints: Vec<Vec<f64>>,
+    pub look: Look,
+    pub fault: Option<Fault>,
+    /// As [`Read::drawings`], the binding's whole set as of its last row.
+    pub drawings: Option<Arc<str>>,
+    /// As [`Read::providers`].
+    pub providers: Vec<String>,
+}
+
+impl Slice {
+    /// `later` over this: the rows before its first kept, then its rows.
+    pub fn merge(&mut self, later: Slice) {
+        let at = later
+            .times
+            .first()
+            .map_or(0, |&from| self.times.partition_point(|&t| t < from));
+        if at == 0
+            || self.columns.len() != later.columns.len()
+            || self.paints.len() != later.paints.len()
+        {
+            *self = later;
+            return;
+        }
+        self.times.truncate(at);
+        self.times.extend(later.times);
+        for (column, rows) in self.columns.iter_mut().zip(later.columns) {
+            column.truncate(at);
+            column.extend(rows);
+        }
+        for (column, rows) in self.paints.iter_mut().zip(later.paints) {
+            column.truncate(at);
+            column.extend(rows);
+        }
+        self.look = later.look;
+        self.fault = later.fault;
+        self.drawings = later.drawings;
+        self.providers = later.providers;
+    }
+
+    /// `rows` as one Arrow IPC stream, the `GET /get/indicators` row of
+    /// `wire/mod.rs`'s header.
+    #[must_use]
+    pub fn ipc(&self, rows: std::ops::Range<usize>) -> Vec<u8> {
+        let look = &self.look;
+        let mut fields = vec![Field::new(
+            "start_dt",
+            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            false,
+        )];
+        fields.extend(look.outputs.iter().map(|o| {
+            let mut meta = HashMap::from([
+                ("kind".to_string(), o.kind.to_string()),
+                ("title".to_string(), o.title.clone()),
+                ("color".to_string(), o.color.clone()),
+                ("width".to_string(), o.width.to_string()),
+                ("line".to_string(), o.line.to_string()),
+                ("price_line".to_string(), o.price_line.to_string()),
+            ]);
+            if !o.colors.is_empty() {
+                meta.insert("colors".to_string(), json!(o.colors).to_string());
+            }
+            if o.offset != 0 {
+                meta.insert("offset".to_string(), o.offset.to_string());
+            }
+            if o.bridge {
+                meta.insert("bridge".to_string(), "true".to_string());
+            }
+            if let Some((glyph, at)) = &o.glyph {
+                let key = if o.kind == "marker" { "shape" } else { "char" };
+                meta.insert(key.to_string(), glyph.clone());
+                meta.insert("at".to_string(), at.clone());
+            }
+            if o.computed {
+                meta.insert("computed".to_string(), "true".to_string());
+            }
+            if !o.visible {
+                meta.insert("visible".to_string(), "false".to_string());
+            }
+            if let Some(unit) = &o.unit {
+                meta.insert("unit".to_string(), unit.clone());
+            }
+            Field::new(&o.name, DataType::Float64, true).with_metadata(meta)
+        }));
+        // The colour columns: (name, palette length, the value column that
+        // nulls it, computed), each painted output's then each painted fill's.
+        let slots: Vec<(String, usize, Option<usize>, bool)> = look
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.painted)
+            .map(|(i, o)| {
+                let name = format!("{}:color", o.name);
+                (name, o.colors.len(), Some(i), o.computed)
+            })
+            .chain(
+                look.fills
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.painted)
+                    .map(|(k, f)| (format!("fill:{k}"), f.colors.len(), None, f.computed)),
+            )
+            .collect();
+        fields.extend(slots.iter().map(|(name, _, of, computed)| {
+            let of = of.map_or_else(|| name.clone(), |i| look.outputs[i].name.clone());
+            let kind = match computed {
+                true => DataType::UInt32,
+                false => DataType::UInt8,
+            };
+            Field::new(name, kind, true).with_metadata(HashMap::from([("of".to_string(), of)]))
+        }));
+        let legend: Vec<Value> = look
+            .legend
+            .iter()
+            .map(|(text, key)| match key {
+                Some(key) => json!({"text": text, "key": key}),
+                None => json!({"text": text}),
+            })
+            .collect();
+        let levels: Vec<Value> = look
+            .levels
+            .iter()
+            .map(|l| {
+                let mut level = json!({"value": l.value, "color": l.color, "line": l.line});
+                if !l.title.is_empty() {
+                    level["title"] = json!(l.title);
+                }
+                if !l.visible {
+                    level["visible"] = json!(false);
+                }
+                level
+            })
+            .collect();
+        let fills: Vec<Value> = look
+            .fills
+            .iter()
+            .map(|f| {
+                let mut fill = json!({"between": f.between.wire(), "title": f.title, "colors": f.colors, "alpha": f.alpha});
+                if f.computed {
+                    fill["computed"] = json!(true);
+                }
+                if !f.visible {
+                    fill["visible"] = json!(false);
+                }
+                fill
+            })
+            .collect();
+        let show = look.show;
+        let show = json!({
+            "values": show.values,
+            "inputs": show.inputs,
+            "scale_labels": show.scale_labels,
+            "lines": show.lines,
+            "boxes": show.boxes,
+            "labels": show.labels,
+            "tables": show.tables,
+            "interval": show.interval,
+        });
+        let mut meta: HashMap<String, String> = [
+            ("name".to_string(), look.name.clone()),
+            ("definition".to_string(), look.definition.clone()),
+            ("pane".to_string(), look.pane.to_string()),
+            ("legend".to_string(), Value::Array(legend).to_string()),
+            ("levels".to_string(), Value::Array(levels).to_string()),
+            ("fills".to_string(), Value::Array(fills).to_string()),
+            ("show".to_string(), show.to_string()),
+        ]
+        .into();
+        if let Some(precision) = look.precision {
+            meta.insert("precision".to_string(), precision.to_string());
+        }
+        if let Some(reads) = &look.reads {
+            meta.insert("reads".to_string(), reads.clone());
+        }
+        if let Some(shader) = &look.shader {
+            meta.insert("shader".to_string(), shader.clone());
+        }
+        if let Some(fault) = &self.fault {
+            meta.insert("fault".to_string(), json!(fault).to_string());
+        }
+        if let Some(drawings) = &self.drawings {
+            meta.insert("drawings".to_string(), drawings.to_string());
+        }
+        if !self.providers.is_empty() {
+            meta.insert("provider".to_string(), json!(self.providers).to_string());
+        }
+        if let Some(origin) = look.origin {
+            meta.insert("origin".to_string(), origin.to_string());
+        }
+        if look.repaints {
+            meta.insert("repaints".to_string(), "true".to_string());
+        }
+        if let Some((calc, _)) = look
+            .legend
+            .iter()
+            .find(|(_, key)| key.as_deref() == Some("calc"))
+        {
+            meta.insert("calc".to_string(), calc.clone());
+        }
+        let schema = Arc::new(Schema::new(fields).with_metadata(meta));
+        let start: ArrayRef = Arc::new(
+            TimestampMicrosecondArray::from_iter_values(
+                self.times[rows.clone()].iter().map(|t| t * 1_000_000),
+            )
+            .with_timezone("UTC"),
+        );
+        let columns = std::iter::once(start).chain(self.columns.iter().map(|column| {
+            Arc::new(Float64Array::from_iter(
+                column[rows.clone()]
+                    .iter()
+                    .map(|v| v.is_finite().then_some(*v)),
+            )) as ArrayRef
+        }));
+        // A slot outside its palette, or where its plot has no value, is null;
+        // a computed colour is 0, alpha 0, where `next` gave none.
+        let slot_columns = slots
+            .iter()
+            .enumerate()
+            .map(|(j, (_, palette, of, computed))| {
+                let paint = self.paints.get(j);
+                if *computed {
+                    return Arc::new(UInt32Array::from_iter_values(rows.clone().map(|r| {
+                        // NaN, none, casts to 0.
+                        paint.and_then(|p| p.get(r)).map_or(0, |&rgba| rgba as u32)
+                    }))) as ArrayRef;
+                }
+                let value = of.and_then(|i| self.columns.get(i));
+                Arc::new(UInt8Array::from_iter(rows.clone().map(|r| {
+                    let slot = *paint?.get(r)?;
+                    if value.is_some_and(|v| !v.get(r).is_some_and(|v| v.is_finite())) {
+                        return None;
+                    }
+                    (slot.fract() == 0.0 && (0.0..*palette as f64).contains(&slot))
+                        .then_some(slot as u8)
+                }))) as ArrayRef
+            });
+        let columns = columns.chain(slot_columns);
+        let batch =
+            RecordBatch::try_new(schema, columns.collect()).expect("the columns are the schema's");
+        taji_brokerage::read::encode_ipc(&batch)
+    }
+}
+
+/// What an `indicators` stream hears from the kernel.
+#[derive(Debug)]
+pub enum Pushed {
+    /// A binding's rows from its first `start_dt`, over what the client holds.
+    Rows(Slice),
+    /// A binding resent whole: the client drops what it holds of it first,
+    /// since a later first row would leave its older rows standing.
+    Whole(Slice),
+    /// The binding is gone from the chart.
+    Dropped(ObjectId),
+    /// The chart names no pane.
+    NotListed(String),
+}
+
+struct Sink {
+    chart: String,
+    tx: UnboundedSender<Pushed>,
+    /// The bindings last sent whole; `None` before the first.
+    sent: Option<Vec<ObjectId>>,
+}
+
+/// The sockets' `indicators` streams, each on one chart, shared between the
+/// kernel, which pushes into them once a turn, and the sockets.
+#[derive(Default)]
+pub struct Sinks(Mutex<Vec<Sink>>);
+
+impl Sinks {
+    /// `chart` (`desk/<id>/chart[/<pane>]`) into `tx` until `tx` closes: every
+    /// binding whole at the next push.
+    pub fn watch(&self, chart: String, tx: UnboundedSender<Pushed>) {
+        self.lock().push(Sink {
+            chart,
+            tx,
+            sent: None,
+        });
+    }
+
+    /// One turn's changes out of `store`. `resolve` names a chart's pane:
+    /// `None` no such chart, `Some(None)` one off the active Desk, which
+    /// streams nothing. A new sink hears every binding; one whose pane's
+    /// bindings or looks moved hears a `Dropped` for each gone and every
+    /// binding `Whole`; else each changed binding's rows from its first changed
+    /// one, `Whole` when that is its first row. The slices are built outside
+    /// the lock the sockets' `watch` takes.
+    pub fn push(&self, store: &mut Store, resolve: impl Fn(&str) -> Option<Option<PaneId>>) {
+        let changed = store.drain_changed();
+        let relisted = std::mem::take(&mut store.relisted);
+        let sinks: Vec<_> = {
+            let mut sinks = self.lock();
+            sinks.retain(|sink| !sink.tx.is_closed());
+            sinks
+                .iter()
+                .map(|sink| (sink.chart.clone(), sink.tx.clone(), sink.sent.clone()))
+                .collect()
+        };
+        let mut gone = Vec::new();
+        let mut sent_now = Vec::new();
+        for (chart, tx, sent) in sinks {
+            let Some(pane) = resolve(&chart) else {
+                let _ = tx.send(Pushed::NotListed(chart));
+                gone.push(tx);
+                continue;
+            };
+            let Some(pane) = pane else {
+                continue;
+            };
+            match sent {
+                Some(sent) if !relisted.contains(&pane) => {
+                    for (id, from) in &changed {
+                        if sent.contains(id)
+                            && let Some(read) = store.read(*id)
+                        {
+                            let slice = read.slice(*id, *from);
+                            // From its first row (a reload, fewer rows): what
+                            // the client holds before that row must go too.
+                            let _ = tx.send(if slice.times.len() == read.times.len() {
+                                Pushed::Whole(slice)
+                            } else {
+                                Pushed::Rows(slice)
+                            });
+                        }
+                    }
+                }
+                sent => {
+                    let ids = store.listed(pane);
+                    for gone in sent.iter().flatten().filter(|id| !ids.contains(id)) {
+                        let _ = tx.send(Pushed::Dropped(*gone));
+                    }
+                    for id in &ids {
+                        if let Some(read) = store.read(*id) {
+                            let slice = read.slice(*id, i64::MIN);
+                            let _ = tx.send(match sent {
+                                Some(_) => Pushed::Whole(slice),
+                                None => Pushed::Rows(slice),
+                            });
+                        }
+                    }
+                    sent_now.push((tx, ids));
+                }
+            }
+        }
+        let mut sinks = self.lock();
+        sinks.retain(|sink| !gone.iter().any(|tx| tx.same_channel(&sink.tx)));
+        for (tx, ids) in sent_now {
+            if let Some(sink) = sinks.iter_mut().find(|sink| sink.tx.same_channel(&tx)) {
+                sink.sent = Some(ids);
+            }
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Sink>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.lock().len()
+    }
+}
+
+/// A native step, a script's instance on the lane, or a projection's copy of
+/// its feed; `Inert` once faulted.
+enum Compute {
+    Native(Box<dyn Step>),
+    Script(Running),
+    Copy,
+    Inert,
+}
+
+/// A script instance, dropped on the lane with it.
+struct Running(InstanceId);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        Lane::shared().drop_instance(self.0);
+    }
+}
+
+/// `version` on the lane, its file named as `desk` keys it, or the fault
+/// naming why not.
+fn compiled(version: &Version, desk: Option<DeskId>) -> Result<taji_script::DefId, Fault> {
+    Lane::shared()
+        .compile(&format!("{}.ts", version.named(desk)), &version.source)
+        .map(|c| c.def)
+        .map_err(|d| {
+            let first = d.first();
+            let placed = first.filter(|d| d.line > 0);
+            Fault {
+                kind: Some("compile"),
+                message: first.map_or_else(String::new, |d| d.message.clone()),
+                at: None,
+                line: placed.map(|d| d.line),
+                column: placed.map(|d| d.column),
+            }
+        })
+}
+
+/// `version`'s manifest with its `data` under `params`: a function-form
+/// `data` evaluated on the lane.
+fn bound<'v>(
+    version: &'v Version,
+    desk: Option<DeskId>,
+    params: &Value,
+) -> Result<Cow<'v, Manifest>, Fault> {
+    if !version.manifest.computed {
+        return Ok(Cow::Borrowed(&version.manifest));
+    }
+    Lane::shared()
+        .bound(compiled(version, desk)?, params)
+        .map(Cow::Owned)
+        .map_err(Fault::from)
+}
+
+/// `version` compiled and instanced over `params`, its `data.product`
+/// entries handed their columns, or the fault naming why not.
+fn start(
+    version: &Version,
+    desk: Option<DeskId>,
+    params: &Result<Value, String>,
+    feeds: &[Fed],
+) -> Result<Running, Fault> {
+    let params = params
+        .as_ref()
+        .map_err(|e| Fault::from(format!("params: {e} ({})", version.named(desk))))?;
+    let lane = Lane::shared();
+    let running = Running(lane.instance(compiled(version, desk)?, params)?);
+    let entries: Vec<_> = (feeds.iter())
+        .filter_map(|fed| match fed {
+            Fed::Product { name, columns, .. } => Some((name.clone(), &columns[..])),
+            _ => None,
+        })
+        .collect();
+    let columns = lane_columns(&entries);
+    if !columns.is_null() {
+        lane.columns(running.0, &columns)?;
+    }
+    Ok(running)
+}
+
+/// `entries`' served columns as a lane takes them: `{name: [[column, kind], …]}`,
+/// `Null` for none.
+pub(crate) fn lane_columns(entries: &[(String, &[(String, Served)])]) -> Value {
+    let columns: serde_json::Map<String, Value> = (entries.iter())
+        .map(|(name, columns)| {
+            let cols: Vec<Value> = (columns.iter())
+                .map(|(c, cell)| json!([c, cell.word()]))
+                .collect();
+            (name.clone(), cols.into())
+        })
+        .collect();
+    if columns.is_empty() {
+        Value::Null
+    } else {
+        columns.into()
+    }
+}
+
+/// `series`' `ctx.syminfo` off Taji's tables, null where they hold nothing
+/// (an equity's stock or fund, a futures symbol's zone): the
+/// `syminfo.*` names, `mintick` the ladder's rung at `close`.
+fn syminfo(series: &SubscriptionKey, close: Option<f64>) -> Value {
+    use rust_decimal::prelude::FromPrimitive;
+    use taji_brokerage::InstrumentClass as C;
+    let key = series.symbol.key();
+    // A series has no spec, so every field off one is null.
+    let spec = taji_trading::instrument::of_item(&series.symbol);
+    let class = spec.as_ref().map(|spec| spec.class);
+    let pair = matches!(class, Some(C::Crypto | C::Forex))
+        .then(|| key.split_once('/'))
+        .flatten();
+    json!({
+        "tickerid": series.symbol,
+        "type": match class {
+            Some(C::Index) => Some("index"),
+            Some(C::Future) => Some("futures"),
+            Some(C::Crypto) => Some("crypto"),
+            Some(C::Forex) => Some("forex"),
+            _ => None,
+        },
+        "currency": pair.map(|(_, quote)| quote),
+        "mintick": close
+            .and_then(rust_decimal::Decimal::from_f64)
+            .and_then(|c| spec.as_ref()?.tick_at(c))
+            .map(px::to_f64),
+        "pointvalue": spec.as_ref().and_then(|spec| spec.facts.multiplier).map(px::to_f64),
+        "timezone": match class {
+            Some(C::Equity | C::Option | C::Index) => Some("America/New_York"),
+            Some(C::Crypto) => Some("Etc/UTC"),
+            _ => None,
+        },
+        "session": series.session.wire(),
+    })
+}
+
+struct Instance {
+    recipe: Recipe,
+    compute: Compute,
+    /// A built-in's [`painted`], one per slot column, found once rather than
+    /// per bar.
+    painted: Vec<&'static Paint>,
+    /// Set once it faulted: the instance stays inert until its key changes
+    /// or it is evicted, since a retried budget fault would block the
+    /// kernel's turn on every reload.
+    fault: Option<Fault>,
+    /// The instances it reads.
+    upstreams: Vec<Key>,
+    /// 0 with no upstreams, else one past the deepest: an event moves a
+    /// series' instances in ascending depth.
+    depth: usize,
+    origin: Option<i64>,
+    /// Bumped by each committed close and recompute.
+    generation: u64,
+    /// Bumped by every row write ([`Self::changed`]) and a recompute's clear:
+    /// with `born` and `generation`, what [`Store::series`] memoizes on.
+    writes: u64,
+    /// The first row each write touched, by `writes`: what [`Store::series`]
+    /// rebuilds a memoized series' tail from. Never drained, unlike
+    /// `changed_from`.
+    written: Written,
+    /// Bumped by each reload of its series ([`Event::Reload`]) that rewrote
+    /// its rows: an alert reading it re-baselines rather than fire on re-read
+    /// history. One that rewrote none made no cross, so a live move beside
+    /// it (a product's new row) still fires.
+    reloads: u64,
+    /// This instance among every one the process built ([`BIRTHS`]): one
+    /// rebuilt on a key, its rows another source's, re-baselines an alert too.
+    born: u64,
+    /// Each upstream's `generation` when it last computed.
+    generations: Vec<u64>,
+    times: Vec<i64>,
+    /// When each row's bar closes.
+    ends: Vec<i64>,
+    cols: Vec<Vec<f64>>,
+    /// Each painted output's palette slot, then each painted fill's, row
+    /// for row with `cols`, `NaN` none.
+    paints: Vec<Vec<f64>>,
+    /// Its lines, labels and tables now, as [`Read::drawings`].
+    drawings: Option<Arc<str>>,
+    /// A script read a `data` series' forming bar since its last recompute.
+    repaints: bool,
+    last_closed: Option<i64>,
+    /// The last closed bar's session date and feed row, which a script's
+    /// or a copy's next feed reads.
+    before: Option<(f64, Vec<f64>)>,
+    /// The last closed bar's close, which a [`defs::Rule::Candle`] paint reads; NaN none.
+    closed_close: f64,
+    /// The last bar advanced, to know a repeated close or implicitly close a forming bar.
+    last_bar: Option<Bar>,
+    /// The last row is a forming bar's.
+    dirty: bool,
+    seen: Instant,
+    changed_from: Option<i64>,
+    /// The pane bars it was last recomputed from in a pass: a frozen pane
+    /// rebound to another window keeps its key, not its bars.
+    built: Shape,
+    #[cfg(test)]
+    recomputes: usize,
+}
+
+/// Bars' first time, last time and length.
+type Shape = (Option<i64>, Option<i64>, usize);
+
+/// The writes an instance made, each `(writes, from)`: its count after the
+/// write and the first row it touched, kept only where no later write reached
+/// further back, so the froms rise with the counts; past [`WRITTEN`] entries
+/// the oldest go and `floor` says how far back it still answers.
+#[derive(Debug, Default)]
+struct Written {
+    floor: u64,
+    kept: Vec<(u64, i64)>,
+}
+
+/// The most writes a [`Written`] keeps: a forming tick replaces the last one,
+/// so each closed bar adds one.
+const WRITTEN: usize = 1_024;
+
+impl Written {
+    fn push(&mut self, writes: u64, from: i64) {
+        while self.kept.last().is_some_and(|&(_, f)| f >= from) {
+            self.kept.pop();
+        }
+        self.kept.push((writes, from));
+        if self.kept.len() > WRITTEN {
+            self.floor = self.kept.remove(0).0;
+        }
+    }
+
+    /// The first row any write after the `then`th touched, `i64::MAX` none;
+    /// `None` when that is no longer kept.
+    fn since(&self, then: u64) -> Option<i64> {
+        if then < self.floor {
+            return None;
+        }
+        let at = self.kept.partition_point(|&(w, _)| w <= then);
+        Some(self.kept.get(at).map_or(i64::MAX, |&(_, from)| from))
+    }
+}
+
+fn shape(bars: &[OHLCV]) -> Shape {
+    (
+        bars.first().map(|o| o.time),
+        bars.last().map(|o| o.time),
+        bars.len(),
+    )
+}
+
+/// The event order rules (0a) were broken: recompute.
+struct OutOfOrder;
+
+/// `a` and `b` field by field, floats by bits: `Bar`'s derived `==` is false
+/// on a NaN `phase` or `regular_open`.
+fn same(a: &Bar, b: &Bar) -> bool {
+    let f = |x: f64, y: f64| x.to_bits() == y.to_bits();
+    a.time == b.time
+        && f(a.open, b.open)
+        && f(a.high, b.high)
+        && f(a.low, b.low)
+        && f(a.close, b.close)
+        && f(a.volume, b.volume)
+        && a.span == b.span
+        && f(a.date, b.date)
+        && f(a.phase, b.phase)
+        && f(a.regular_open, b.regular_open)
+        && a.opens == b.opens
+        && a.events == b.events
+}
+
+/// How many instances the process has built: each one's [`Instance::born`].
+static BIRTHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Instance {
+    /// `fault` set, or a script that cannot start, is a faulted instance;
+    /// a native whose `make` refuses is an error.
+    fn new(recipe: Recipe, fault: Option<Fault>) -> Result<Self, String> {
+        let (outputs, paints) = (recipe.outputs(), recipe.paints());
+        let (compute, fault) = match (&recipe, fault) {
+            (_, Some(fault)) => (Compute::Inert, Some(fault)),
+            (
+                Recipe::Script {
+                    desk,
+                    version,
+                    params,
+                    feeds,
+                },
+                None,
+            ) => match start(version, *desk, params, feeds) {
+                Ok(running) => (Compute::Script(running), None),
+                Err(fault) => (Compute::Inert, Some(fault)),
+            },
+            (Recipe::Projected(..), None) => (Compute::Copy, None),
+            (Recipe::Product(_) | Recipe::Held, None) => (Compute::Inert, None),
+            (_, None) => (Compute::Native(recipe.step()?), None),
+        };
+        let faulted = fault.is_some();
+        let painted = match &recipe {
+            Recipe::Def(def, ..) => painted(def).collect(),
+            _ => Vec::new(),
+        };
+        let mut inst = Self {
+            recipe,
+            compute,
+            painted,
+            fault,
+            upstreams: Vec::new(),
+            depth: 0,
+            origin: None,
+            generation: 0,
+            writes: 0,
+            written: Written::default(),
+            reloads: 0,
+            born: BIRTHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            generations: Vec::new(),
+            times: Vec::new(),
+            ends: Vec::new(),
+            cols: vec![Vec::new(); outputs],
+            paints: vec![Vec::new(); paints],
+            drawings: None,
+            repaints: false,
+            last_closed: None,
+            before: None,
+            closed_close: f64::NAN,
+            last_bar: None,
+            dirty: false,
+            seen: Instant::now(),
+            changed_from: None,
+            built: shape(&[]),
+            #[cfg(test)]
+            recomputes: 0,
+        };
+        if faulted {
+            inst.changed(i64::MIN);
+        }
+        Ok(inst)
+    }
+
+    /// The script faulted: its rows go, and it computes nothing more.
+    fn fail(&mut self, fault: Fault) {
+        log::warn!("indicators: {fault}");
+        self.fault = Some(fault);
+        self.compute = Compute::Inert;
+        self.times.clear();
+        self.ends.clear();
+        for col in self.cols.iter_mut().chain(&mut self.paints) {
+            col.clear();
+        }
+        self.drawings = None;
+        self.last_closed = None;
+        self.before = None;
+        self.closed_close = f64::NAN;
+        self.last_bar = None;
+        self.dirty = false;
+        self.changed(i64::MIN);
+    }
+
+    /// `feed` is the step's [`Store::feed`] row (a native reads `feed[0]`, a
+    /// copy and a script all of it), `end` when the bar closes, `gens` what it records of its
+    /// upstreams' generations. A bar before its origin adds no row, and so
+    /// leaves nothing to catch up on.
+    fn advance(
+        &mut self,
+        bar: &Bar,
+        closed: bool,
+        feed: &[f64],
+        end: i64,
+        gens: &[u64],
+    ) -> Result<(), OutOfOrder> {
+        if self.origin.is_some_and(|origin| bar.time < origin) {
+            gens.clone_into(&mut self.generations);
+            return Ok(());
+        }
+        if closed
+            && self.last_closed == Some(bar.time)
+            && self.last_bar.as_ref().is_some_and(|last| same(last, bar))
+        {
+            return Ok(());
+        }
+        if !closed && self.last_closed == Some(bar.time) {
+            return Ok(());
+        }
+        if self.last_closed.is_some_and(|t| bar.time <= t)
+            || (self.dirty && self.times.last() != Some(&bar.time))
+        {
+            return Err(OutOfOrder);
+        }
+        if self.fault.is_some() || matches!(self.compute, Compute::Inert) {
+            return Ok(());
+        }
+        gens.clone_into(&mut self.generations);
+        // Plain loops below: this runs per bar of a recompute, and iterator
+        // adapters cost several times as much unoptimized (a debug boot).
+        if self.dirty {
+            if let Compute::Native(step) = &mut self.compute {
+                step.restore();
+            }
+        } else {
+            self.times.push(bar.time);
+            self.ends.push(end);
+            for col in &mut self.cols {
+                col.push(f64::NAN);
+            }
+            for col in &mut self.paints {
+                col.push(f64::NAN);
+            }
+        }
+        let row: Cow<'_, [f64]> = match &mut self.compute {
+            Compute::Native(step) => {
+                if let Some(daily) = feed.get(2..).filter(|d| !d.is_empty()) {
+                    step.daily(daily);
+                }
+                step.next(bar, feed.first().copied().unwrap_or(f64::NAN));
+                Cow::Borrowed(step.outputs())
+            }
+            Compute::Copy => {
+                let slots = feed.get(self.cols.len()..).unwrap_or_default();
+                for (col, &v) in self.paints.iter_mut().zip(slots) {
+                    *col.last_mut().expect("a row for this bar") = v;
+                }
+                Cow::Borrowed(feed)
+            }
+            Compute::Inert => return Ok(()),
+            Compute::Script(running) => match Lane::shared().step(running.0, bar, feed, closed) {
+                Ok(stepped) => {
+                    for (col, v) in self.paints.iter_mut().zip(stepped.paints) {
+                        *col.last_mut().expect("a row for this bar") = v;
+                    }
+                    if let Some(drawings) = stepped.drawings {
+                        self.drawings = drawn(drawings);
+                    }
+                    self.repaints = stepped.repaints;
+                    Cow::Owned(stepped.values)
+                }
+                Err(fault) => {
+                    self.fail(fault.into());
+                    return Ok(());
+                }
+            },
+        };
+        let i = self.times.len() - 1;
+        for c in 0..self.cols.len().min(row.len()) {
+            self.cols[c][i] = row[c];
+        }
+        if let (Compute::Native(_), Recipe::Def(_, params, _)) = (&self.compute, &self.recipe) {
+            let candle = Candle {
+                open: bar.open,
+                close: bar.close,
+                prev_close: self.closed_close,
+                src: feed.first().copied().unwrap_or(f64::NAN),
+            };
+            for p in 0..self.paints.len().min(self.painted.len()) {
+                self.paints[p][i] = self.painted[p]
+                    .slot(&self.cols, candle, params, i)
+                    .map_or(f64::NAN, f64::from);
+            }
+        }
+        if closed {
+            self.closed_close = bar.close;
+            if let Compute::Native(step) = &mut self.compute {
+                step.commit();
+            }
+            self.last_closed = Some(bar.time);
+            if let Compute::Script(_) | Compute::Copy = self.compute {
+                let (date, row) = self.before.get_or_insert_with(Default::default);
+                *date = bar.date;
+                row.clear();
+                row.extend_from_slice(&feed[..self.recipe.width()]);
+            }
+            self.generation += 1;
+        }
+        self.last_bar = Some(*bar);
+        self.dirty = !closed;
+        self.changed(bar.time);
+        Ok(())
+    }
+
+    /// Over `bars`, which start at or after its origin, when unfaulted; a
+    /// forming tail is a tick. `feeds` are [`Store::feeds`] over `bars`,
+    /// `ends` when each bar closes, `gens` its upstreams' generations now. A
+    /// script's is one batch on the lane, leaving the state the native loop
+    /// would, over `info` as its `ctx.syminfo`.
+    fn recompute(
+        &mut self,
+        bars: &[Bar],
+        tail_forming: bool,
+        feeds: &[Vec<f64>],
+        ends: &[i64],
+        gens: &[u64],
+        info: &Value,
+    ) {
+        #[cfg(test)]
+        {
+            self.recomputes += 1;
+        }
+        let tail = tail_forming && !bars.is_empty();
+        self.times.clear();
+        self.ends.clear();
+        self.times.reserve(bars.len());
+        self.ends.reserve(bars.len());
+        for col in self.cols.iter_mut().chain(&mut self.paints) {
+            col.clear();
+            col.reserve(bars.len());
+        }
+        self.drawings = None;
+        self.last_closed = None;
+        self.before = None;
+        self.closed_close = f64::NAN;
+        self.last_bar = None;
+        self.dirty = false;
+        // Its rows are gone even where nothing refills them (an inert one).
+        self.wrote(i64::MIN);
+        match &mut self.compute {
+            Compute::Inert => return,
+            Compute::Script(running) => {
+                let lane = Lane::shared();
+                match lane
+                    .syminfo(running.0, info)
+                    .and_then(|()| lane.history(running.0, bars, feeds, tail))
+                {
+                    Ok(batch) => {
+                        self.times = bars.iter().map(|b| b.time).collect();
+                        self.ends = ends.to_vec();
+                        self.cols = batch.values;
+                        self.paints = batch.paints;
+                        self.drawings = drawn(batch.drawings);
+                        self.repaints = batch.repaints;
+                        let closed = bars.len() - usize::from(tail);
+                        self.last_closed = closed.checked_sub(1).map(|i| bars[i].time);
+                        let width = self.recipe.width();
+                        self.before = closed
+                            .checked_sub(1)
+                            .map(|i| (bars[i].date, feeds[..width].iter().map(|c| c[i]).collect()));
+                        self.last_bar = bars.last().copied();
+                        self.dirty = tail;
+                    }
+                    Err(fault) => {
+                        self.fail(fault.into());
+                        return;
+                    }
+                }
+            }
+            Compute::Native(step) => {
+                *step = self
+                    .recipe
+                    .step()
+                    .expect("the recipe that made it remakes it");
+                step.tick(info["mintick"].as_f64().unwrap_or(f64::NAN));
+            }
+            Compute::Copy => {}
+        }
+        if matches!(self.compute, Compute::Native(_) | Compute::Copy) {
+            let width = self.recipe.width();
+            let (mut row, mut pooled) = (Vec::with_capacity(width), 0);
+            for (i, b) in bars.iter().enumerate() {
+                let closed = !(tail && i + 1 == bars.len());
+                row.clear();
+                for column in &feeds[..width] {
+                    row.push(column[i]);
+                }
+                // A daily-based def's pool: its feed's second value counts its daily bars.
+                if let Some(pool) = feeds.get(width) {
+                    let n = row[1] as usize * DAILY;
+                    row.extend_from_slice(&pool[pooled..pooled + n]);
+                    pooled += n;
+                }
+                // The engine holds bars sorted and unique; one that is not is skipped.
+                let _ = self.advance(b, closed, &row, ends[i], gens);
+            }
+            self.draw();
+        }
+        gens.clone_into(&mut self.generations);
+        self.generation += 1;
+        self.changed_from = None;
+        self.changed(bars.first().map_or(i64::MIN, |b| b.time));
+    }
+
+    /// Whether its rows are `times` and `cols`, bit for bit.
+    fn rows_are(&self, times: &[i64], cols: &[Vec<f64>]) -> bool {
+        self.times == times
+            && self.cols.len() == cols.len()
+            && (self.cols.iter().zip(cols)).all(|(a, b)| {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+            })
+    }
+
+    fn changed(&mut self, from: i64) {
+        self.wrote(from);
+        self.changed_from = Some(self.changed_from.map_or(from, |t| t.min(from)));
+    }
+
+    /// A write of its rows from `from` on.
+    fn wrote(&mut self, from: i64) {
+        self.writes += 1;
+        self.written.push(self.writes, from);
+    }
+
+    /// A native's drawings now: once per event, not per bar of a recompute.
+    fn draw(&mut self) {
+        if let Compute::Native(step) = &self.compute {
+            self.drawings = step.drawings().map(Into::into);
+        }
+    }
+}
+
+/// A script's `drawings` JSON, `None` when it holds no line or table.
+fn drawn(json: String) -> Option<Arc<str>> {
+    (json != NO_DRAWINGS).then(|| json.into())
+}
+
+/// `drawings` served off a `calc` series placed on the chart's bars `times`:
+/// an x the lane served off its series (its `off`) is on the chart bar at
+/// its time, else its bars off the chart's first or last bar on that end's
+/// spacing; `first` and `last` are the chart's.
+fn placed(drawings: &Arc<str>, times: &[i64]) -> Arc<str> {
+    let (Some(&first), Some(&last)) = (times.first(), times.last()) else {
+        return drawings.clone();
+    };
+    if !drawings.contains(r#""off":"#) {
+        return drawings.clone();
+    }
+    let Ok(mut d) = serde_json::from_str::<Value>(drawings) else {
+        return drawings.clone();
+    };
+    let n = times.len();
+    let spacing = |a: usize| (n > 1).then(|| (times[a + 1] - times[a]) as f64);
+    let (head, end) = (spacing(0), spacing(n.saturating_sub(2)));
+    let (first, last) = (first as f64, last as f64);
+    let (mut before, mut past) = (false, false);
+    for kind in ["lines", "labels", "boxes", "polylines"] {
+        for rec in d[kind].as_array_mut().into_iter().flatten() {
+            let Some(Value::Object(off)) = rec.get("off").cloned() else {
+                continue;
+            };
+            let mut kept = serde_json::Map::new();
+            for key in off.keys() {
+                let x = match key.parse::<usize>() {
+                    Ok(i) => rec["points"][i][0].as_f64(),
+                    Err(_) => rec[key].as_f64(),
+                };
+                let bars = x.and_then(|x| match x {
+                    x if x > last => end.map(|s| (x - last) / s),
+                    x if x < first => head.map(|s| (x - first) / s),
+                    _ => None,
+                });
+                if let Some(bars) = bars {
+                    before |= bars < 0.0;
+                    past |= bars > 0.0;
+                    kept.insert(key.clone(), bars.into());
+                }
+            }
+            let rec = rec.as_object_mut().expect("a drawing is an object");
+            if kept.is_empty() {
+                rec.remove("off");
+            } else {
+                rec.insert("off".into(), kept.into());
+            }
+        }
+    }
+    let top = d.as_object_mut().expect("drawings are an object");
+    top.remove("first");
+    top.remove("last");
+    if before {
+        top.insert("first".into(), times[0].into());
+    }
+    if past {
+        top.insert("last".into(), times[n - 1].into());
+    }
+    d.to_string().into()
+}
+
+/// A binding or column on a pane, before its source resolves.
+struct Raw<'a, 'p> {
+    pane: &'a Pane<'p>,
+    id: ObjectId,
+    /// The binding's, `Null` for a column.
+    params: Value,
+    what: What<'a>,
+}
+
+enum What<'a> {
+    Def(&'static Def),
+    Script(Option<DeskId>, Arc<Version>),
+    Column(&'a Column),
+    Layer(Arc<taji_indicators_host::Layer>),
+    /// A binding of `definition` that resolves to nothing, and why.
+    Held {
+        definition: String,
+        why: String,
+    },
+}
+
+/// A binding or column on a pane, as a pass reads it.
+struct Item<'a, 'p> {
+    pane: &'a Pane<'p>,
+    id: ObjectId,
+    key: Key,
+    recipe: Recipe,
+    /// Why it computes nothing, known before it computes.
+    fault: Option<Fault>,
+    look: Look,
+}
+
+struct Bound {
+    key: Key,
+    look: Look,
+}
+
+/// One indicator operand of an alert: slot 0 its source, 1 and 2 its bounds.
+pub struct Watched {
+    pub watch: uuid::Uuid,
+    pub slot: u8,
+    pub desk: DeskId,
+    pub series: SubscriptionKey,
+    pub definition: String,
+    pub params: Value,
+}
+
+/// An instance a watched slot reads through a plot source: its key,
+/// recipe and why it computes nothing.
+type Made = (Key, Recipe, Option<Fault>);
+
+/// An indicator binding on a chart of a Desk, on or off screen: what an
+/// alert's plot source names.
+pub struct DeskBinding {
+    pub id: ObjectId,
+    pub series: SubscriptionKey,
+    pub definition: String,
+    pub params: Value,
+}
+
+/// The store's own listener on a series no live pane carries, and its bars.
+struct Held {
+    handle: SubscriptionHandle,
+    engine: ChartEngine,
+    loaded: bool,
+    /// Live bars that arrived before the load.
+    pending: Vec<BarSnapshot>,
+    /// A scroll-back of [`Store::reach_held`]'s is out.
+    asking: bool,
+    /// The history answered its end or a refusal.
+    ended: bool,
+}
+
+impl Held {
+    /// `msg` on the engine as `turn` applies it to a pane's, the view aside.
+    fn apply(&mut self, msg: &DataMessage, series: &SubscriptionKey) {
+        if let DataMessage::DeepHistory {
+            scroll: true,
+            more: false,
+            exhausted,
+            refused,
+            ..
+        } = msg
+        {
+            self.asking = false;
+            self.ended = *exhausted || refused.is_some();
+        }
+        let engine = &mut self.engine;
+        match msg {
+            DataMessage::AtomicLoad { bars, .. } if !self.loaded => {
+                engine.set_data(bars.clone());
+                crate::kernel::reopen_forming(engine, Some(series));
+                for s in self.pending.drain(..) {
+                    crate::kernel::apply_snapshot(engine, &s);
+                }
+                self.loaded = true;
+            }
+            DataMessage::HistoricalExtension { bars, .. }
+            | DataMessage::DeepHistory { bars, .. }
+                if !bars.is_empty() =>
+            {
+                engine.merge_historical(bars.clone());
+            }
+            DataMessage::BarUpdate { snapshots, .. } if self.loaded => {
+                for s in snapshots {
+                    crate::kernel::apply_snapshot(engine, s);
+                }
+            }
+            DataMessage::BarUpdate { snapshots, .. } => self.pending.extend(snapshots.clone()),
+            DataMessage::Error { error, .. } => {
+                let message = taji_trading::hub::reason(error);
+                if crate::data::no_source(error) {
+                    log::info!(target: "taji", "pipeline: {message}");
+                } else {
+                    log::error!(target: "taji", "pipeline error: {message}");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One dividend, split or earnings report of a symbol: its session date
+/// (`yyyymmdd`), when it is known (`knowable_utc`; a report no sooner than
+/// it is out), and its
+/// [`event_fields`] in order, NaN where the row holds none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dated {
+    pub date: f64,
+    pub knowable: i64,
+    pub values: [f64; 4],
+}
+
+/// Each event's occurrences, ascending by date.
+pub type Dates = HashMap<anchor::Event, Arc<[Dated]>>;
+
+/// The hub read a symbol's events come off: `corporate_actions` (dividends
+/// and splits) or `earnings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EventRead {
+    Actions,
+    Earnings,
+}
+
+impl EventRead {
+    fn of(event: anchor::Event) -> Self {
+        match event {
+            anchor::Event::Earnings => Self::Earnings,
+            anchor::Event::Dividends | anchor::Event::Splits => Self::Actions,
+        }
+    }
+
+    /// The fault of a binding until its read arrives.
+    fn waiting(self) -> &'static str {
+        match self {
+            Self::Actions => WAITING,
+            Self::Earnings => WAITING_EARNINGS,
+        }
+    }
+
+    /// What its refusal is prefixed with.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Actions => "corporate actions",
+            Self::Earnings => "earnings",
+        }
+    }
+}
+
+/// What reads a symbol's events of one hub read from a UTC second on, run off
+/// the pass: [`read_actions`] over the kernel's hub.
+pub type ReadActions = Arc<dyn Fn(&Subject, i64, EventRead) -> Result<Dates, String> + Send + Sync>;
+
+/// The fault of a binding on a dividend or split until its symbol's
+/// corporate actions arrive: an alert on one waits, as on its bars.
+pub(crate) const WAITING: &str = "reading corporate actions";
+/// [`WAITING`] for its earnings.
+const WAITING_EARNINGS: &str = "reading earnings";
+/// How long a refused read waits before it is asked again, doubling with
+/// each refusal in a row up to [`REREAD_MAX`].
+const REREAD: Duration = Duration::from_secs(60);
+const REREAD_MAX: Duration = Duration::from_secs(3_600);
+
+/// Whether `fault` is a binding's wait on its events: an alert on it waits.
+pub(crate) fn waiting(fault: &str) -> bool {
+    fault == WAITING || fault == WAITING_EARNINGS
+}
+
+/// One hub read of a symbol's events as its readers read them.
+#[derive(Default)]
+struct Actions {
+    dates: Dates,
+    /// Why the last read refused, while no dates are held.
+    refused: Option<String>,
+    /// Reads refused in a row: how long the next waits.
+    refusals: u32,
+    reading: Option<std::sync::mpsc::Receiver<Result<Dates, String>>>,
+    /// The last read's first second, the New York day it was asked on (one
+    /// a session later is asked again) and when.
+    asked: Option<(i64, chrono::NaiveDate, Instant)>,
+}
+
+impl Actions {
+    /// How long after the last read a refused one is asked again.
+    fn reread(&self) -> Duration {
+        let doubled = REREAD.saturating_mul(1 << self.refusals.saturating_sub(1).min(16));
+        doubled.min(REREAD_MAX)
+    }
+
+    /// The bit of each event onto every bar whose sessions hold its date:
+    /// from the bar's session date through its close's New York date (`ends`),
+    /// so a week or a month carries the events inside it.
+    fn mark(&self, bars: &mut [Bar], ends: &[i64]) {
+        for (bar, &end) in bars.iter_mut().zip(ends) {
+            let Some(last) = last_date(end) else {
+                continue;
+            };
+            for (event, dates) in &self.dates {
+                let at = dates.partition_point(|d| d.date < bar.date);
+                if dates.get(at).is_some_and(|d| d.date <= last) {
+                    bar.events |= event.bit();
+                }
+            }
+        }
+    }
+}
+
+/// The New York date (`yyyymmdd`) of the last second before `end`: a bar's
+/// close's.
+fn last_date(end: i64) -> Option<f64> {
+    let d = jiff::Timestamp::from_second(end - 1)
+        .ok()?
+        .in_tz("America/New_York")
+        .ok()?
+        .date();
+    let date = chrono::NaiveDate::from_ymd_opt(
+        i32::from(d.year()),
+        u32::from(d.month().unsigned_abs()),
+        u32::from(d.day().unsigned_abs()),
+    )?;
+    Some(yyyymmdd(date))
+}
+
+fn yyyymmdd(date: chrono::NaiveDate) -> f64 {
+    use chrono::Datelike;
+    f64::from(date.year()) * 10_000.0 + f64::from(date.month()) * 100.0 + f64::from(date.day())
+}
+
+/// A digest of `lists`, every field of every event: a key carries it, so
+/// new or restated events are a new instance.
+fn digest<'a>(lists: impl IntoIterator<Item = &'a [Dated]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for list in lists {
+        list.len().hash(&mut hasher);
+        for d in list {
+            d.date.to_bits().hash(&mut hasher);
+            d.knowable.hash(&mut hasher);
+            for v in d.values {
+                v.to_bits().hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+/// The event `params` anchor `def` on; `Err` why they fail its schema.
+fn event_of(def: &'static Def, params: &Value) -> Option<Result<anchor::Event, String>> {
+    let event = params
+        .get("anchor")?
+        .as_str()
+        .and_then(anchor::Event::from_word)?;
+    Some(settings::validate(def, params).map(|()| event))
+}
+
+/// The events `recipe` reads: a valid event anchor's, and each `data.events`
+/// entry's.
+fn wants(recipe: &Recipe) -> Vec<anchor::Event> {
+    match recipe {
+        Recipe::Def(def, params, _) => event_of(def, params)
+            .and_then(Result::ok)
+            .into_iter()
+            .collect(),
+        Recipe::Script { feeds, .. } => feeds
+            .iter()
+            .filter_map(|fed| match fed {
+                Fed::Events { event, .. } => Some(*event),
+                _ => None,
+            })
+            .collect(),
+        Recipe::Projected(up, _) => wants(up),
+        Recipe::Released(_) | Recipe::Bars | Recipe::Held | Recipe::Product(_) => Vec::new(),
+    }
+}
+
+/// The hub's products whose row is one instant of one item, which
+/// `data.product` reads beside every plugin product.
+pub(crate) const ROW_PRODUCTS: [DataProduct; 7] = [
+    DataProduct::Trades,
+    DataProduct::OptionFlow,
+    DataProduct::Quotes,
+    DataProduct::IndexDaily,
+    DataProduct::Statistics,
+    DataProduct::Imbalance,
+    DataProduct::Status,
+];
+
+/// The words the kernel sets on a `data.product` read.
+const KERNEL_WORDS: [&str; 7] = [
+    "symbols",
+    "from",
+    "to",
+    "limit",
+    "at",
+    "store_only",
+    "cursor",
+];
+
+/// The script's word keeping one statistic of `statistics`'s rows: the
+/// kernel reads them all and keeps that one's.
+const STAT: &str = "stat";
+
+/// The most rows `.rows` holds a bar, the newest kept.
+const PRODUCT_ROWS: usize = 4_096;
+
+/// The column a row's knowable instant is read off, the first a product
+/// has, and how many nanoseconds one of its integers is: `knowable_utc`,
+/// else the wire's `knowable`, else its time (a tick's receive instant
+/// `ts_init`, a plugin row's `ts_utc` or `ts_ms`).
+const KNOWABLE: [(&str, i64); 5] = [
+    ("knowable_utc", 1_000_000_000),
+    ("knowable", 1_000),
+    ("ts_init", 1),
+    ("ts_utc", 1_000_000_000),
+    ("ts_ms", 1_000_000),
+];
+
+/// How a served product column reaches a script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Served {
+    /// An int, float or decimal; a date as `yyyymmdd`; an instant as UTC seconds.
+    Number,
+    Bool,
+    /// Of numbers, a `Float64Array`.
+    List,
+}
+
+impl Served {
+    /// `None` for a string column or a list of strings: not served.
+    fn of(dtype: &DataType) -> Option<Self> {
+        match dtype {
+            DataType::Boolean => Some(Self::Bool),
+            DataType::List(item) => {
+                (Self::of(item.data_type()) == Some(Self::Number)).then_some(Self::List)
+            }
+            d if d.is_numeric() || matches!(d, DataType::Date32 | DataType::Timestamp(..)) => {
+                Some(Self::Number)
+            }
+            _ => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Number => "number",
+            Self::Bool => "bool",
+            Self::List => "list",
+        }
+    }
+}
+
+/// The schema `product`'s rows answer on.
+fn product_schema(product: DataProduct) -> Option<arrow::datatypes::SchemaRef> {
+    match product {
+        DataProduct::Quotes => Some(taji_brokerage::read::quotes_schema()),
+        product => taji_trading::hub::reference::schema(product),
+    }
+}
+
+/// `data` entry `n`'s product and words checked: a product whose row is one
+/// instant of one item, each word one it declares (a plugin product's typed
+/// `words`, in its type and bounds; a hub product's query words but those the
+/// kernel sets). Its served columns, and its words canonical: sorted, a
+/// plugin product's defaults filled.
+///
+/// # Errors
+/// The sentence naming the product or word.
+pub(crate) fn product_entry(
+    n: &str,
+    product: &str,
+    words: &serde_json::Map<String, Value>,
+) -> Result<(Vec<(String, Served)>, String), String> {
+    let p =
+        DataProduct::of_wire(product).ok_or_else(|| format!("data {n}: no product {product}"))?;
+    if matches!(p, DataProduct::Chains | DataProduct::Depth) {
+        return Err(format!(
+            "data {n}: `{product}` is a snapshot, many rows an instant: `data.product` reads a row an instant."
+        ));
+    }
+    let undeclared = |w: &String| format!("data {n}: {product} takes no word {w}");
+    let canonical: std::collections::BTreeMap<String, Value> = match p {
+        DataProduct::Registered(_) => {
+            let declared = crate::plugin::product_words(product)
+                .ok_or_else(|| format!("data {n}: no product {product}"))?;
+            if let Some(w) = words
+                .keys()
+                .find(|w| !declared.iter().any(|d| d.name == **w))
+            {
+                return Err(undeclared(w));
+            }
+            declared
+                .iter()
+                .map(|d| {
+                    let v = words.get(&d.name).unwrap_or(&d.default);
+                    typed(n, d, v).map(|()| (d.name.clone(), v.clone()))
+                })
+                .collect::<Result<_, _>>()?
+        }
+        p if ROW_PRODUCTS.contains(&p) => {
+            let stat = |w: &str| p == DataProduct::Statistics && w == STAT;
+            if let Some(w) = words.keys().find(|w| {
+                KERNEL_WORDS.contains(&w.as_str()) || !(p.takes().contains(&w.as_str()) || stat(w))
+            }) {
+                return Err(undeclared(w));
+            }
+            if let Some(v) = words.get(STAT).filter(|_| stat(STAT))
+                && v.as_str()
+                    .and_then(taji_brokerage::reference::Stat::of_word)
+                    .is_none()
+            {
+                return Err(format!(
+                    "data {n}: word stat: {v} is no statistic; one of {}",
+                    taji_brokerage::reference::Stat::WORDS.join(", ")
+                ));
+            }
+            words.iter().map(|(w, v)| (w.clone(), v.clone())).collect()
+        }
+        _ => {
+            return Err(format!(
+                "data {n}: a `{product}` row is not one instant of one item: `data.product` reads a row an instant."
+            ));
+        }
+    };
+    let schema = product_schema(p).ok_or_else(|| format!("data {n}: no product {product}"))?;
+    if !KNOWABLE
+        .iter()
+        .any(|(c, _)| schema.field_with_name(c).is_ok())
+    {
+        return Err(format!(
+            "data {n}: {product} has no knowable or time column"
+        ));
+    }
+    Ok((served(&schema), json!(canonical).to_string()))
+}
+
+/// `schema`'s served columns, in order ([`Served::of`]).
+fn served(schema: &Schema) -> Vec<(String, Served)> {
+    (schema.fields().iter())
+        .filter_map(|f| Some((f.name().clone(), Served::of(f.data_type())?)))
+        .collect()
+}
+
+/// `v` as plugin word `d` takes it ([`taji_indicators_host::taken`]).
+fn typed(n: &str, d: &taji_plugin::Word, v: &Value) -> Result<(), String> {
+    taji_indicators_host::taken(d, v).map_err(|e| format!("data {n}: word {}: {e}", d.name))
+}
+
+/// Each `data.product` entry of `manifest`'s served columns as [`lane_columns`] takes them,
+/// or the sentence of the first whose product or words [`product_entry`] refuses: what a write refuses.
+pub(crate) fn product_columns(manifest: &Manifest) -> Result<Value, String> {
+    let mut entries = Vec::new();
+    for (n, d) in &manifest.data {
+        if let Data::Product { product, words, .. } = d {
+            entries.push((n.clone(), product_entry(n, product, words)?.0));
+        }
+    }
+    let entries: Vec<_> = entries.iter().map(|(n, c)| (n.clone(), &c[..])).collect();
+    Ok(lane_columns(&entries))
+}
+
+/// A product's three cells of one bar (rows pushed, rows held, rows known by
+/// it) onto `row`, and the held rows onto `pooled`. `time` and `end` are the
+/// bar's open and close, `open` which of them a row is cut at; `was` is the
+/// previous bar's `known` cell.
+pub(crate) fn product_cells(
+    rows: Option<&ProductRows>,
+    open: bool,
+    time: i64,
+    end: i64,
+    was: Option<f64>,
+    row: &mut Vec<f64>,
+    pooled: &mut Vec<f64>,
+) {
+    let by = if open { time } else { end };
+    let known = rows.map_or(0, |r| r.known_by(by));
+    // On the first bar, rows knowable before it opened are not this bar's.
+    let from = was.map_or_else(|| rows.map_or(0, |r| r.known_by(time)), |k| k as usize);
+    let changed = was.map_or(known > 0, |k| k as usize != known);
+    let n = known.saturating_sub(from).min(PRODUCT_ROWS);
+    // `.last` alone of a first bar's row from before it.
+    let held = if n == 0 && changed && known > 0 { 1 } else { n };
+    row.extend([n as f64, held as f64, known as f64]);
+    if let Some(rows) = rows {
+        pooled.extend_from_slice(rows.span(known - held..known));
+    }
+}
+
+/// A product's rows as `data.product` reads them: by knowable instant (UTC
+/// nanoseconds), oldest first, each row its served columns as
+/// [`PRODUCT_WIDTH`] lays out the pool.
+#[derive(Clone)]
+pub(crate) struct ProductRows {
+    knowable: Vec<i64>,
+    /// Each row's `ts_utc` in UTC seconds, `i64::MIN` for a row with none:
+    /// what a read's `from` selects on.
+    ts: Vec<i64>,
+    /// Where each row starts in `data`, then where the last ends.
+    starts: Vec<usize>,
+    data: Vec<f64>,
+    /// The providers whose parts the rows came from, sorted.
+    providers: Vec<String>,
+    /// The read that answered them had a provider still reading behind.
+    pending: bool,
+}
+
+impl Default for ProductRows {
+    fn default() -> Self {
+        Self {
+            knowable: Vec::new(),
+            ts: Vec::new(),
+            starts: vec![0],
+            data: Vec::new(),
+            providers: Vec::new(),
+            pending: false,
+        }
+    }
+}
+
+impl ProductRows {
+    /// `batches`' rows on `columns`; a row with no knowable instant is left out.
+    ///
+    /// # Errors
+    /// A batch without a column of `columns` or a knowable column.
+    pub(crate) fn of(
+        batches: &[RecordBatch],
+        columns: &[(String, Served)],
+    ) -> Result<Self, String> {
+        use arrow::array::{Array, AsArray};
+        use arrow::compute::cast;
+        use arrow::datatypes::{Float64Type, Int64Type};
+        let f64s = |col: &ArrayRef| -> Result<Vec<Option<f64>>, String> {
+            let col = match col.data_type() {
+                DataType::Timestamp(unit, _) => {
+                    let per = match unit {
+                        TimeUnit::Second => 1.0,
+                        TimeUnit::Millisecond => 1e3,
+                        TimeUnit::Microsecond => 1e6,
+                        TimeUnit::Nanosecond => 1e9,
+                    };
+                    let ints = cast(col, &DataType::Int64).map_err(|e| e.to_string())?;
+                    return Ok((ints.as_primitive::<Int64Type>().iter())
+                        .map(|t| t.map(|t| t as f64 / per))
+                        .collect());
+                }
+                DataType::Date32 => {
+                    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("a date");
+                    return Ok((col.as_primitive::<arrow::datatypes::Date32Type>().iter())
+                        .map(|d| {
+                            d.and_then(|d| {
+                                epoch.checked_add_signed(chrono::Duration::days(d.into()))
+                            })
+                            .map(yyyymmdd)
+                        })
+                        .collect());
+                }
+                _ => cast(col, &DataType::Float64).map_err(|e| e.to_string())?,
+            };
+            Ok(col.as_primitive::<Float64Type>().iter().collect())
+        };
+        let mut rows: Vec<(i64, i64, Vec<f64>)> = Vec::new();
+        for batch in batches {
+            let ts = ts_utc(batch)?;
+            let (column, per) = KNOWABLE
+                .iter()
+                .find_map(|&(c, per)| Some((batch.column_by_name(c)?, per)))
+                .ok_or("no knowable or time column")?;
+            let knowable: Vec<Option<i64>> = match column.data_type() {
+                DataType::Timestamp(..) => f64s(column)?
+                    .into_iter()
+                    .map(|s| s.map(|s| (s * 1e9) as i64))
+                    .collect(),
+                _ => cast(column, &DataType::Int64)
+                    .map_err(|e| e.to_string())?
+                    .as_primitive::<Int64Type>()
+                    .iter()
+                    .map(|k| k.map(|k| k.saturating_mul(per)))
+                    .collect(),
+            };
+            let mut cells = Vec::with_capacity(columns.len());
+            for (name, cell) in columns {
+                let col =
+                    (batch.column_by_name(name)).ok_or_else(|| format!("no column {name}"))?;
+                cells.push(match cell {
+                    Served::Number => (f64s(col)?, None),
+                    Served::Bool => {
+                        let b = col.as_boolean();
+                        (
+                            (0..b.len())
+                                .map(|i| b.is_valid(i).then(|| f64::from(u8::from(b.value(i)))))
+                                .collect(),
+                            None,
+                        )
+                    }
+                    Served::List => {
+                        let list = cast(
+                            col,
+                            &DataType::List(Arc::new(Field::new_list_field(
+                                DataType::Float64,
+                                true,
+                            ))),
+                        )
+                        .map_err(|e| e.to_string())?;
+                        (Vec::new(), Some(list))
+                    }
+                });
+            }
+            for (i, k) in knowable.into_iter().enumerate() {
+                let Some(k) = k else {
+                    continue;
+                };
+                let mut row = Vec::new();
+                for (values, list) in &cells {
+                    match list {
+                        None => row.push(values[i].unwrap_or(f64::NAN)),
+                        Some(list) => {
+                            let list = list.as_list::<i32>();
+                            if list.is_null(i) {
+                                row.push(f64::NAN);
+                                continue;
+                            }
+                            let items = list.value(i);
+                            let items = items.as_primitive::<Float64Type>();
+                            row.push(items.len() as f64);
+                            row.extend(items.iter().map(|x| x.unwrap_or(f64::NAN)));
+                        }
+                    }
+                }
+                rows.push((k, ts.as_ref().map_or(i64::MIN, |ts| ts[i]), row));
+            }
+        }
+        rows.sort_by_key(|(k, _, _)| *k);
+        let mut out = Self::default();
+        for (k, ts, row) in rows {
+            out.push(k, ts, &row);
+        }
+        Ok(out)
+    }
+
+    fn push(&mut self, knowable: i64, ts: i64, row: &[f64]) {
+        self.knowable.push(knowable);
+        self.ts.push(ts);
+        self.data.extend_from_slice(row);
+        self.starts.push(self.data.len());
+    }
+
+    /// The newest row's `ts_utc`, what a later read asks from; `None` holding
+    /// none, or rows without one.
+    fn newest(&self) -> Option<i64> {
+        self.ts.iter().copied().max().filter(|&t| t != i64::MIN)
+    }
+
+    /// Its rows from UTC second `from` on replaced by `new`, a read from
+    /// `from` (`i64::MIN` a whole read, whose providers replace its own,
+    /// else join them); whether any row or provider changed.
+    fn replace_from(&mut self, from: i64, new: &Self) -> bool {
+        let mut providers = new.providers.clone();
+        if from != i64::MIN {
+            providers.extend(self.providers.iter().cloned());
+            providers.sort_unstable();
+            providers.dedup();
+        }
+        let rows = self.replace_rows(from, new);
+        let moved = providers != self.providers;
+        self.providers = providers;
+        rows || moved
+    }
+
+    /// [`Self::replace_from`]'s rows; whether any changed.
+    fn replace_rows(&mut self, from: i64, new: &Self) -> bool {
+        let cut = self
+            .ts
+            .iter()
+            .rposition(|&t| t < from)
+            .map_or(0, |at| at + 1);
+        let suffix = self.ts[..cut].iter().all(|&t| t < from);
+        if suffix && self.at(cut..self.knowable.len()).same(new) {
+            return false;
+        }
+        let appends =
+            (new.knowable.first()).is_none_or(|&k| cut == 0 || self.knowable[cut - 1] <= k);
+        if suffix && appends {
+            self.knowable.truncate(cut);
+            self.ts.truncate(cut);
+            self.starts.truncate(cut + 1);
+            self.data.truncate(self.starts[cut]);
+            for i in 0..new.knowable.len() {
+                self.push(new.knowable[i], new.ts[i], new.span(i..i + 1));
+            }
+            return true;
+        }
+        let mut rows: Vec<(i64, i64, &[f64])> = (0..self.knowable.len())
+            .filter(|&i| self.ts[i] < from)
+            .map(|i| (self.knowable[i], self.ts[i], self.span(i..i + 1)))
+            .chain(
+                (0..new.knowable.len()).map(|i| (new.knowable[i], new.ts[i], new.span(i..i + 1))),
+            )
+            .collect();
+        rows.sort_by_key(|(k, _, _)| *k);
+        let mut out = Self::default();
+        for (k, ts, row) in rows {
+            out.push(k, ts, row);
+        }
+        *self = out;
+        true
+    }
+
+    /// Rows `rows` alone.
+    fn at(&self, rows: std::ops::Range<usize>) -> Self {
+        let mut out = Self::default();
+        for i in rows {
+            out.push(self.knowable[i], self.ts[i], self.span(i..i + 1));
+        }
+        out
+    }
+
+    /// How many rows are knowable by UTC second `by`.
+    fn known_by(&self, by: i64) -> usize {
+        let by = by.saturating_mul(1_000_000_000);
+        self.knowable.partition_point(|&k| k <= by)
+    }
+
+    /// Rows `rows`, as the pool holds them.
+    fn span(&self, rows: std::ops::Range<usize>) -> &[f64] {
+        &self.data[self.starts[rows.start]..self.starts[rows.end]]
+    }
+
+    /// The same rows, values by bits.
+    fn same(&self, other: &Self) -> bool {
+        self.knowable == other.knowable
+            && self.ts == other.ts
+            && self.starts == other.starts
+            && (self.data.iter().zip(&other.data)).all(|(a, b)| a.to_bits() == b.to_bits())
+    }
+}
+
+/// What reads a product's rows on an item from a UTC second through now,
+/// under its query words, and the providers that answered, run off the pass:
+/// [`read_product`] over the kernel's hub.
+pub type ReadProducts = Arc<
+    dyn Fn(
+            &Subject,
+            DataProduct,
+            &std::collections::BTreeMap<String, String>,
+            i64,
+        ) -> Result<ProductAnswer, String>
+        + Send
+        + Sync,
+>;
+
+/// [`read_product`]'s answer.
+#[derive(Default)]
+pub struct ProductAnswer {
+    pub batches: Vec<RecordBatch>,
+    /// The providers the rows came from, sorted.
+    pub providers: Vec<String>,
+    /// A provider is still reading behind: the rows may lack its.
+    pub pending: bool,
+}
+
+/// What opens a product's hub stream on an item under its query words:
+/// [`watch_product`] over the kernel's hub.
+pub type WatchProducts = Arc<
+    dyn Fn(
+            &Subject,
+            DataProduct,
+            &std::collections::BTreeMap<String, String>,
+        ) -> Result<taji_trading::hub::Feed, String>
+        + Send
+        + Sync,
+>;
+
+/// One `Keyed::Product`'s read.
+#[derive(Default)]
+struct ProductRead {
+    /// The read in flight: the UTC second its rows replace the held from,
+    /// and its rows.
+    reading: Option<std::sync::mpsc::Receiver<Result<(i64, ProductRows), String>>>,
+    /// The last whole read's first second, the newest reader bar the last
+    /// read was asked at, and when.
+    asked: Option<(i64, i64, Instant)>,
+    /// The last read refused, or answered with a provider still reading behind.
+    reread: bool,
+    /// The product's stream, held while it is read; `None` where it refused.
+    watch: Option<taji_trading::hub::Feed>,
+    /// A row arrived on `watch` since the last read was asked.
+    moved: bool,
+}
+
+/// Over this many rows a product read faults rather than hold them.
+const PRODUCT_ROWS_MAX: usize = 2_000_000;
+
+/// `product`'s rows on `item` from `from` through `now` under `words`, the
+/// wire's read ([`crate::wire::data::answer`]) [`paged`], and the providers
+/// they came from, sorted: the kept rows' `provider` where their batch has
+/// one, else their part's; a `statistics` read's [`STAT`] keeps that
+/// statistic's rows of the whole read. `pending` says a part of a page was
+/// `ReadError::Pending`.
+///
+/// # Errors
+/// The read's refusal, in words, or [`paged`]'s.
+pub fn read_product(
+    item: &Subject,
+    product: DataProduct,
+    words: &std::collections::BTreeMap<String, String>,
+    from: i64,
+    hub: &dyn taji_trading::hub::HistoryPlane,
+    now: i64,
+) -> Result<ProductAnswer, String> {
+    use arrow::array::AsArray;
+    let mut words = words.clone();
+    let stat = words
+        .remove(STAT)
+        .filter(|_| product == DataProduct::Statistics);
+    let mut providers = std::collections::BTreeSet::new();
+    let mut pending = false;
+    let batches = paged(product.wire(), from, |from| {
+        let g = taji_brokerage::Get {
+            from: Some(from),
+            limit: Some(taji_trading::hub::MAX_LIMIT),
+            words: words.clone(),
+            ..taji_brokerage::Get::new(product, vec![item.clone()], now)
+        };
+        let answer = crate::wire::data::answer(&g, &taji_brokerage::Policy::default(), hub, now)
+            .map_err(|refused| crate::wire::data::refusal_words(&refused, product.wire()))?;
+        pending |= (answer.parts.iter())
+            .any(|part| matches!(part.error, Some(taji_brokerage::ReadError::Pending { .. })));
+        providers.extend(
+            (answer.parts.iter())
+                .filter(|part| {
+                    (part.rows.batch()).is_none_or(|b| b.column_by_name("provider").is_none())
+                })
+                .filter_map(|part| Some(part.provider?.wire().to_string())),
+        );
+        Ok((answer.parts.iter())
+            .filter_map(|part| part.rows.batch().cloned())
+            .collect())
+    })?;
+    let batches = match stat {
+        None => batches,
+        Some(stat) => {
+            let stat = arrow::array::StringArray::new_scalar(stat);
+            (batches.iter())
+                .map(|batch| {
+                    let column = batch
+                        .column_by_name("stat")
+                        .ok_or("statistics without stat")?;
+                    let keep = arrow::compute::kernels::cmp::eq(column, &stat)
+                        .map_err(|e| e.to_string())?;
+                    arrow::compute::filter_record_batch(batch, &keep).map_err(|e| e.to_string())
+                })
+                .collect::<Result<_, String>>()?
+        }
+    };
+    for column in batches.iter().filter_map(|b| b.column_by_name("provider")) {
+        providers.extend(
+            column
+                .as_string::<i32>()
+                .iter()
+                .flatten()
+                .map(str::to_string),
+        );
+    }
+    Ok(ProductAnswer {
+        batches,
+        providers: providers.into_iter().collect(),
+        pending,
+    })
+}
+
+/// `page`'s rows from UTC second `from` on: each full page ([`MAX_LIMIT`]
+/// rows) re-asked from its newest `ts_utc`, that second's rows replaced,
+/// until one is under it.
+///
+/// # Errors
+/// `page`'s, over [`PRODUCT_ROWS_MAX`] rows, or a full page that does not
+/// advance or has no `ts_utc`.
+///
+/// [`MAX_LIMIT`]: taji_trading::hub::MAX_LIMIT
+fn paged(
+    product: &str,
+    mut from: i64,
+    mut page: impl FnMut(i64) -> Result<Vec<RecordBatch>, String>,
+) -> Result<Vec<RecordBatch>, String> {
+    let mut held: Vec<RecordBatch> = Vec::new();
+    // Where the last page starts in `held`: only it can hold rows at `from`.
+    let mut last = 0;
+    loop {
+        let got = page(from)?;
+        for batch in &mut held[last..] {
+            let ts = ts_utc(batch)?.unwrap_or_default();
+            let before: arrow::array::BooleanArray = ts.iter().map(|&t| Some(t < from)).collect();
+            *batch =
+                arrow::compute::filter_record_batch(batch, &before).map_err(|e| e.to_string())?;
+        }
+        let n: usize = got.iter().map(RecordBatch::num_rows).sum();
+        let mut newest = None;
+        for batch in &got {
+            newest = newest.max(ts_utc(batch)?.and_then(|ts| ts.into_iter().max()));
+        }
+        last = held.len();
+        held.extend(got);
+        if held.iter().map(RecordBatch::num_rows).sum::<usize>() > PRODUCT_ROWS_MAX {
+            return Err(format!(
+                "`{product}` has over 2,000,000 rows on this chart: load fewer bars"
+            ));
+        }
+        if n < taji_trading::hub::MAX_LIMIT {
+            return Ok(held);
+        }
+        match newest {
+            Some(newest) if newest > from => from = newest,
+            Some(_) => {
+                return Err(format!(
+                    "`{product}` has more than 10,000 rows in one second"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "`{product}` has over 10,000 rows and no `ts_utc` to page on"
+                ));
+            }
+        }
+    }
+}
+
+/// `batch`'s `ts_utc` in UTC seconds, a null `i64::MIN`; `None` where it has
+/// none.
+fn ts_utc(batch: &RecordBatch) -> Result<Option<Vec<i64>>, String> {
+    use arrow::array::AsArray;
+    let Some(column) = batch.column_by_name("ts_utc") else {
+        return Ok(None);
+    };
+    let per = match column.data_type() {
+        DataType::Timestamp(TimeUnit::Millisecond, _) => 1_000,
+        DataType::Timestamp(TimeUnit::Microsecond, _) => 1_000_000,
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => 1_000_000_000,
+        _ => 1,
+    };
+    let ints = arrow::compute::cast(column, &DataType::Int64).map_err(|e| e.to_string())?;
+    Ok(Some(
+        (ints.as_primitive::<arrow::datatypes::Int64Type>().iter())
+            .map(|t| t.map_or(i64::MIN, |t| t.div_euclid(per)))
+            .collect(),
+    ))
+}
+
+/// `product`'s stream on `item` under those of `words` it declares, as a
+/// `/ws/market` stream opens it.
+///
+/// # Errors
+/// The stream's refusal.
+pub fn watch_product(
+    item: &Subject,
+    product: DataProduct,
+    words: &std::collections::BTreeMap<String, String>,
+    hub: &dyn taji_trading::hub::HistoryPlane,
+) -> Result<taji_trading::hub::Feed, String> {
+    let ask = taji_brokerage::StreamAsk {
+        product,
+        symbols: vec![item.clone()],
+        timeframe: None,
+        since_utc: None,
+        session: None,
+        words: (product.own().map_or(&[][..], |own| own.words).iter())
+            .filter_map(|word| Some((word.to_string(), words.get(*word)?.clone())))
+            .collect(),
+    };
+    let policy = taji_brokerage::Policy {
+        lagged: true,
+        ..taji_brokerage::Policy::default()
+    };
+    hub.stream(&ask, &policy)
+        .map_err(|refused| format!("{refused:?}"))
+}
+
+pub struct Store {
+    sessions: Calendars,
+    instances: HashMap<Key, Instance>,
+    /// Bindings seen on the last pass.
+    bound: HashMap<ObjectId, Bound>,
+    /// Each pane's bindings and looks on the last pass, by id.
+    listed: HashMap<PaneId, Vec<(ObjectId, Look)>>,
+    /// Panes whose bindings or looks moved since [`Sinks::push`] last took them.
+    relisted: HashSet<PaneId>,
+    /// What a binding's definition resolves against, a custom on the active Desk.
+    host: IndicatorHost,
+    desk: Option<DeskId>,
+    /// The panes drawn off time (Renko, Kagi, line break, point and figure,
+    /// range), where a plugin layer faults.
+    untimed: HashSet<PaneId>,
+    /// What opens the holders; `None` opens none.
+    subscriber: Option<crate::data::Subscriber>,
+    watched: Vec<Watched>,
+    /// Each Desk's bindings, which its alerts' plot sources resolve off.
+    bindings: HashMap<DeskId, Vec<DeskBinding>>,
+    /// Each watched slot's key on the last pass, else why it computes nothing.
+    slots: HashMap<(uuid::Uuid, u8), Result<Key, String>>,
+    held: HashMap<SubscriptionKey, Held>,
+    /// The events of each symbol a binding reads, by hub read.
+    actions: HashMap<(Subject, EventRead), Actions>,
+    /// What reads them; `None` reads none.
+    read_actions: Option<ReadActions>,
+    /// Each product instance's read.
+    products: HashMap<Key, ProductRead>,
+    /// What reads them; `None` reads none.
+    read_products: Option<ReadProducts>,
+    /// What holds their streams; `None` holds none.
+    watch_products: Option<WatchProducts>,
+    /// Each binding's [`Self::series`] as last built. A `RefCell`: the Store
+    /// is the loop's alone, borrowed here only inside `series`.
+    drawn: RefCell<HashMap<ObjectId, Drawn>>,
+    /// The points `series` has built, memo hits adding none.
+    points_built: Cell<usize>,
+    /// The last [`Self::pass`]'s [`PassSplit`], laid only when timed.
+    clock: SplitClock,
+    /// Stale keys whose recompute was carried over when [`Self::script_budget`] ran out.
+    pending_recomputes: HashSet<Key>,
+    /// Total script history recompute budget per message or pass.
+    script_budget: Duration,
+}
+
+/// One script history budget (`taji_script::lane::HISTORY`) shared across
+/// custom-script recomputes in a single message or pass.
+const SCRIPT_HISTORY_BUDGET: Duration = Duration::from_secs(1);
+
+/// The steps of a [`Store::pass`], in order; a recompute's (`bars`, `ends`,
+/// `feeds`, `advance`) charged wherever it runs, the pass's own or `settle`'s.
+#[derive(Debug, Clone, Copy)]
+pub enum PassStage {
+    Resolve,
+    Instances,
+    Bars,
+    Ends,
+    Feeds,
+    Advance,
+    Watched,
+    Settle,
+    Hold,
+    List,
+}
+
+impl PassStage {
+    const NAMES: [&'static str; 10] = [
+        "resolve",
+        "instances",
+        "bars",
+        "ends",
+        "feeds",
+        "advance",
+        "watched",
+        "settle",
+        "hold",
+        "list",
+    ];
+}
+
+/// One pass's ms per [`PassStage`], the instances it recomputed and over how
+/// many bars in all.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct PassSplit {
+    pub ms: [f64; PassStage::NAMES.len()],
+    pub recomputed: usize,
+    pub bars: usize,
+}
+
+/// `resolve:0.01,…,list:0.00 recomputed=1 bars=11988`.
+impl std::fmt::Display for PassSplit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, (name, ms)) in PassStage::NAMES.iter().zip(self.ms).enumerate() {
+            write!(f, "{}{name}:{ms:.2}", if i == 0 { "" } else { "," })?;
+        }
+        write!(f, " recomputed={} bars={}", self.recomputed, self.bars)
+    }
+}
+
+/// Laps a pass's [`PassStage`]s; off, and outside a pass, nothing reads the
+/// clock.
+#[derive(Default)]
+struct SplitClock {
+    last: Cell<Option<Instant>>,
+    split: Cell<PassSplit>,
+}
+
+impl SplitClock {
+    fn start(&self, on: bool) {
+        self.last.set(on.then(Instant::now));
+        self.split.set(PassSplit::default());
+    }
+
+    /// Charges `stage` the time since the start or the last lap.
+    fn lap(&self, stage: PassStage) {
+        let Some(last) = self.last.get() else {
+            return;
+        };
+        let now = Instant::now();
+        let mut split = self.split.get();
+        split.ms[stage as usize] += (now - last).as_secs_f64() * 1000.0;
+        self.split.set(split);
+        self.last.set(Some(now));
+    }
+
+    fn recomputed(&self, bars: usize) {
+        if self.last.get().is_none() {
+            return;
+        }
+        let mut split = self.split.get();
+        split.recomputed += 1;
+        split.bars += bars;
+        self.split.set(split);
+    }
+}
+
+/// A binding's series and what they were built from: its instance's
+/// `(born, generation, writes)` and its look's output names and kinds.
+struct Drawn {
+    key: (u64, u64, u64),
+    outputs: Vec<(String, &'static str)>,
+    series: Arc<Vec<Series>>,
+}
+
+impl Store {
+    /// Also loads New York's zone, which every calendar's [`Sessions`]
+    /// reads: its first load reads the system's tzdb, which the boot turn's
+    /// first calendar read would otherwise pay; later ones are jiff's cache.
+    #[must_use]
+    pub fn new(host: IndicatorHost) -> Self {
+        let _ = jiff::tz::TimeZone::get("America/New_York");
+        Self {
+            sessions: Calendars::default(),
+            instances: HashMap::new(),
+            bound: HashMap::new(),
+            listed: HashMap::new(),
+            relisted: HashSet::new(),
+            host,
+            desk: None,
+            untimed: HashSet::new(),
+            subscriber: None,
+            watched: Vec::new(),
+            bindings: HashMap::new(),
+            slots: HashMap::new(),
+            held: HashMap::new(),
+            actions: HashMap::new(),
+            read_actions: None,
+            products: HashMap::new(),
+            read_products: None,
+            watch_products: None,
+            drawn: RefCell::default(),
+            points_built: Cell::new(0),
+            clock: SplitClock::default(),
+            pending_recomputes: HashSet::new(),
+            script_budget: SCRIPT_HISTORY_BUDGET,
+        }
+    }
+
+    /// Whether stale script recomputes are carried over to the next turn.
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        !self.pending_recomputes.is_empty()
+    }
+
+    #[cfg(test)]
+    fn set_script_budget(&mut self, budget: Duration) {
+        self.script_budget = budget;
+    }
+
+    /// Where the last [`Self::pass`] spent its time; zeros unless it ran
+    /// timed ([`crate::telemetry::timing_on`]).
+    #[must_use]
+    pub fn split(&self) -> PassSplit {
+        self.clock.split.get()
+    }
+
+    /// The Desk whose customs the next [`Self::pass`] resolves against.
+    pub fn set_desk(&mut self, desk: Option<DeskId>) {
+        self.desk = desk;
+    }
+
+    /// The panes the next [`Self::pass`] holds drawn off time.
+    pub fn set_untimed(&mut self, panes: HashSet<PaneId>) {
+        self.untimed = panes;
+    }
+
+    pub fn set_subscriber(&mut self, subscriber: crate::data::Subscriber) {
+        self.subscriber = Some(subscriber);
+    }
+
+    pub fn set_read_actions(&mut self, read: ReadActions) {
+        self.read_actions = Some(read);
+    }
+
+    pub fn set_read_products(&mut self, read: ReadProducts) {
+        self.read_products = Some(read);
+    }
+
+    pub fn set_watch_products(&mut self, watch: WatchProducts) {
+        self.watch_products = Some(watch);
+    }
+
+    /// `symbol`'s `event` dates as held, for a test to hand the store.
+    #[cfg(test)]
+    pub(crate) fn set_dates(&mut self, item: &Subject, event: anchor::Event, dates: Vec<f64>) {
+        let dated: Vec<Dated> = dates
+            .into_iter()
+            .map(|date| Dated {
+                date,
+                knowable: i64::MIN,
+                values: [f64::NAN; 4],
+            })
+            .collect();
+        let actions = self
+            .actions
+            .entry((item.clone(), EventRead::of(event)))
+            .or_default();
+        actions.dates.insert(event, dated.into());
+    }
+
+    /// The `event`s a binding on `symbol` reads, else why it computes
+    /// nothing: it waits on their read, or the read refused.
+    fn anchored(&self, item: &Subject, event: anchor::Event) -> Result<Arc<[Dated]>, String> {
+        let read = EventRead::of(event);
+        let actions = self.actions.get(&(item.clone(), read));
+        match actions.and_then(|a| a.dates.get(&event)) {
+            Some(dated) => Ok(dated.clone()),
+            None => Err(actions.and_then(|a| a.refused.as_ref()).map_or_else(
+                || read.waiting().into(),
+                |why| format!("{}: {why}", read.words()),
+            )),
+        }
+    }
+
+    /// `r` on `symbol`, keyed by the events it reads (a built-in's event
+    /// anchor, a custom's `data.events` entries, each fed them), or faulted
+    /// while it cannot read them or a built-in's params fail their schema.
+    fn evented(&self, mut r: Resolved, symbol: &Subject) -> Resolved {
+        if r.fault.is_some() {
+            return r;
+        }
+        let read = match &mut r.recipe {
+            Recipe::Def(def, params, _) => match event_of(def, params) {
+                None => return r,
+                Some(event) => event
+                    .and_then(|e| self.anchored(symbol, e))
+                    .map(|dated| digest([&dated[..]])),
+            },
+            Recipe::Script { feeds, .. } => {
+                let mut lists = Vec::new();
+                for fed in feeds.iter_mut() {
+                    if let Fed::Events { event, dated } = fed {
+                        match self.anchored(symbol, *event) {
+                            Ok(read) => *dated = read,
+                            Err(why) => {
+                                r.fault = Some(why.into());
+                                return r;
+                            }
+                        }
+                        lists.push(dated.clone());
+                    }
+                }
+                if lists.is_empty() {
+                    return r;
+                }
+                Ok(digest(lists.iter().map(|l| &l[..])))
+            }
+            _ => return r,
+        };
+        match (read, &mut r.keyed) {
+            (Ok(digest), Keyed::Indicator { events, .. } | Keyed::Script { events, .. }) => {
+                *events = Some(digest)
+            }
+            (Ok(_), _) => {}
+            (Err(why), _) => r.fault = Some(why.into()),
+        }
+        r
+    }
+
+    /// Each finished event read taken, and each of `wanted` started off the
+    /// pass where none is held from the symbol's earliest bar on `panes` or
+    /// its holders, a session went by since, or a refusal is
+    /// [`Actions::reread`] old. Others' go.
+    fn ask_actions(
+        &mut self,
+        wanted: HashSet<(Subject, EventRead)>,
+        panes: &[Pane<'_>],
+        now: Instant,
+    ) {
+        self.actions.retain(|key, _| wanted.contains(key));
+        let today = chrono::Utc::now();
+        for (symbol, read) in wanted {
+            let first = panes
+                .iter()
+                .filter(|p| p.series.symbol == symbol)
+                .map(|p| p.engine)
+                .chain(
+                    self.held
+                        .iter()
+                        .filter(|(series, h)| series.symbol == symbol && h.loaded)
+                        .map(|(_, h)| &h.engine),
+                )
+                .filter_map(|engine| engine.bars().first().map(|o| o.time))
+                .min();
+            let actions = self.actions.entry((symbol.clone(), read)).or_default();
+            let got = actions.reading.as_ref().and_then(|rx| match rx.try_recv() {
+                Ok(got) => Some(got),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("the read ended without an answer".into()))
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            });
+            match got {
+                Some(Ok(dates)) => {
+                    actions.dates.extend(dates);
+                    actions.refused = None;
+                    actions.refusals = 0;
+                    actions.reading = None;
+                }
+                Some(Err(why)) => {
+                    log::warn!("indicators: {} of {symbol}: {why}", read.words());
+                    if actions.dates.is_empty() {
+                        actions.refused = Some(why);
+                    }
+                    actions.refusals += 1;
+                    actions.reading = None;
+                }
+                None => {}
+            }
+            let (Some(reader), Some(first), None) = (&self.read_actions, first, &actions.reading)
+            else {
+                continue;
+            };
+            let day = crate::watchlist::today(symbol.class(), today);
+            let stale = actions.asked.is_none_or(|(from, asked, at)| {
+                first < from
+                    || day != asked
+                    || (actions.refused.is_some()
+                        && now.saturating_duration_since(at) >= actions.reread())
+            });
+            if !stale {
+                continue;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (reader, symbol) = (reader.clone(), symbol.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(reader(&symbol, first, read));
+            });
+            actions.reading = Some(rx);
+            actions.asked = Some((first, day, now));
+        }
+    }
+
+    /// Each product instance read at `now`: a finished read's rows taken (its
+    /// readers recompute when any changed), and a read started off the pass
+    /// where none is held from its readers' first bar, a reader's bar opened
+    /// since, a row arrived on its stream, or a refusal or a provider still
+    /// reading behind is [`REREAD`] old.
+    /// A read over held rows asks from the newest's `ts_utc` and replaces
+    /// that second on. Others' reads and streams go.
+    fn ask_products(&mut self, panes: &[Pane<'_>], now: Instant) {
+        let wanted: Vec<Key> = (self.instances.iter())
+            .filter(|(key, inst)| inst.seen == now && matches!(key.keyed, Keyed::Product { .. }))
+            .map(|(key, _)| key.clone())
+            .collect();
+        self.products.retain(|key, _| wanted.contains(key));
+        for key in wanted {
+            let span = (self.instances.iter())
+                .filter(|(_, inst)| inst.seen == now && inst.upstreams.contains(&key))
+                .filter_map(|(reader, _)| {
+                    let (bars, _) = self.bars_on(&reader.series, panes)?;
+                    Some((bars.first()?.time, bars.last()?.time))
+                })
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            let Keyed::Product { product, words } = &key.keyed else {
+                unreachable!("wanted a product");
+            };
+            let Some(product) = DataProduct::of_wire(product) else {
+                continue;
+            };
+            let words: std::collections::BTreeMap<String, String> =
+                serde_json::from_str::<serde_json::Map<String, Value>>(words)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(w, v)| (w, v.as_str().map_or_else(|| v.to_string(), str::to_string)))
+                    .collect();
+            let read = match self.products.entry(key.clone()) {
+                std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+                std::collections::hash_map::Entry::Vacant(new) => {
+                    let watch = (self.watch_products.as_ref()).and_then(|watch| {
+                        watch(&key.series.symbol, product, &words)
+                            .inspect_err(|why| log::debug!("indicators: {key:?}: no stream: {why}"))
+                            .ok()
+                    });
+                    new.insert(ProductRead {
+                        watch,
+                        ..ProductRead::default()
+                    })
+                }
+            };
+            if let Some(watch) = &mut read.watch {
+                use taji_brokerage::Update;
+                read.moved |= (watch.drain().iter()).any(|u| {
+                    matches!(
+                        u,
+                        Update::Batch { .. } | Update::Quote(_) | Update::Trade(_)
+                    )
+                });
+            }
+            let got = read.reading.as_ref().and_then(|rx| match rx.try_recv() {
+                Ok(got) => Some(got),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("the read ended without an answer".into()))
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            });
+            let inst = self.instances.get_mut(&key).expect("wanted above");
+            match got {
+                Some(Ok((from, rows))) => {
+                    read.reading = None;
+                    read.reread = rows.pending;
+                    if let Recipe::Product(held) = &mut inst.recipe
+                        && Arc::make_mut(held).replace_from(from, &rows)
+                    {
+                        inst.generation += 1;
+                    }
+                }
+                Some(Err(why)) => {
+                    log::warn!("indicators: {key:?}: {why}");
+                    read.reading = None;
+                    read.reread = true;
+                }
+                None => {}
+            }
+            let (Some(reader), Some((first, last)), None) =
+                (&self.read_products, span, &read.reading)
+            else {
+                continue;
+            };
+            let whole = read.asked.is_none_or(|(from, _, _)| first < from);
+            let stale = whole
+                || read.moved
+                || read.asked.is_some_and(|(_, at, when)| {
+                    last > at || (read.reread && now.saturating_duration_since(when) >= REREAD)
+                });
+            if !stale {
+                continue;
+            }
+            let newest = match &inst.recipe {
+                Recipe::Product(held) if !whole => held.newest(),
+                _ => None,
+            };
+            let (from, replaces) = newest.map_or((first, i64::MIN), |t| (t, t));
+            let columns = product_schema(product).map_or_else(Vec::new, |s| served(&s));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (reader, item) = (reader.clone(), key.series.symbol.clone());
+            std::thread::spawn(move || {
+                let rows = reader(&item, product, &words, from).and_then(|answer| {
+                    Ok(ProductRows {
+                        providers: answer.providers,
+                        pending: answer.pending,
+                        ..ProductRows::of(&answer.batches, &columns)?
+                    })
+                });
+                let _ = tx.send(rows.map(|rows| (replaces, rows)));
+            });
+            read.reading = Some(rx);
+            read.moved = false;
+            let since = (read.asked.filter(|_| newest.is_some())).map_or(first, |(from, ..)| from);
+            read.asked = Some((since, last, now));
+        }
+    }
+
+    /// What the next pass computes for alerts; replaces the last list.
+    pub fn set_watched(&mut self, watched: Vec<Watched>) {
+        self.watched = watched;
+    }
+
+    /// Each Desk's bindings for its alerts' plot sources; replaces the last.
+    pub fn set_bindings(&mut self, bindings: HashMap<DeskId, Vec<DeskBinding>>) {
+        self.bindings = bindings;
+    }
+
+    /// The slot's `plot` column, oldest first, and whether its last row is a
+    /// forming bar's; `None` until it has rows; `Err` why it computes nothing
+    /// (no such indicator, no such plot, its fault).
+    #[must_use]
+    pub fn watched(
+        &self,
+        watch: uuid::Uuid,
+        slot: u8,
+        plot: &str,
+    ) -> Option<Result<(&[f64], bool), String>> {
+        let key = match self.slots.get(&(watch, slot))? {
+            Ok(key) => key,
+            Err(why) => return Some(Err(why.clone())),
+        };
+        let inst = self.instances.get(key)?;
+        if let Some(fault) = inst.fault.clone().or_else(|| self.upstream_fault(key)) {
+            return Some(Err(fault.to_string()));
+        }
+        let Some(at) = inst.recipe.plot(plot) else {
+            return Some(Err(format!("no plot {plot}")));
+        };
+        let column = inst.cols.get(at).filter(|c| !c.is_empty())?;
+        Some(Ok((column.as_slice(), inst.dirty)))
+    }
+
+    /// A digest of every reload that rewrote rows under `watch`'s operands,
+    /// their upstreams too (a calc's other timeframe, a script's `data`
+    /// series), and of each instance's identity (one rebuilt off another
+    /// source): a change since its last poll is history re-read, not a live
+    /// move.
+    #[must_use]
+    pub fn reloads(&self, watch: uuid::Uuid) -> u64 {
+        let mut seen = HashSet::new();
+        let mut digest = 0u64;
+        let mut stack: Vec<&Key> = (0..3u8)
+            .filter_map(|slot| self.slots.get(&(watch, slot))?.as_ref().ok())
+            .collect();
+        while let Some(key) = stack.pop() {
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(inst) = self.instances.get(key) else {
+                continue;
+            };
+            let one = inst.born.rotate_left(32) ^ inst.reloads;
+            digest = digest.wrapping_mul(0x0000_0100_0000_01B3).wrapping_add(one);
+            stack.extend(&inst.upstreams);
+        }
+        digest
+    }
+
+    /// Applies a message addressed to one of the store's own listeners; false
+    /// for any other.
+    pub fn hear(&mut self, msg: &DataMessage) -> bool {
+        let Some(id) = msg.request_id() else {
+            return false;
+        };
+        let Some(series) = self
+            .held
+            .iter()
+            .find(|(_, held)| held.handle.request_id() == id)
+            .map(|(series, _)| series.clone())
+        else {
+            return false;
+        };
+        let mut held = self.held.remove(&series).expect("found above");
+        let was_loaded = held.loaded;
+        held.apply(msg, &series);
+        if held.loaded
+            && let Some(event) = Event::of(msg, was_loaded)
+        {
+            let engine = &held.engine;
+            self.event(&series, &event, engine.bars(), !engine.last_bar_is_closed());
+        }
+        self.held.insert(series, held);
+        true
+    }
+
+    /// The bars an instance on `series` computes from, and whether the last
+    /// is forming: the live pane on it whose first bar is earliest, else the
+    /// series' holder once loaded.
+    fn bars_on<'a>(
+        &'a self,
+        series: &SubscriptionKey,
+        panes: &[Pane<'a>],
+    ) -> Option<(&'a [OHLCV], bool)> {
+        let on = panes
+            .iter()
+            .filter(|p| p.live && p.series == *series && !p.engine.bars().is_empty())
+            .map(|p| p.engine);
+        let engine = earliest(on).or_else(|| {
+            self.held
+                .get(series)
+                .filter(|h| h.loaded)
+                .map(|h| &h.engine)
+        })?;
+        Some((engine.bars(), !engine.last_bar_is_closed()))
+    }
+
+    /// Each watched slot's instance, made where missing and marked read: a
+    /// key a pane binding holds is that very instance. Answers the events
+    /// the slots read.
+    fn resolve_watched(
+        &mut self,
+        panes: &[Pane<'_>],
+        now: Instant,
+    ) -> Vec<(Subject, anchor::Event)> {
+        let watched = std::mem::take(&mut self.watched);
+        self.slots.clear();
+        let mut events = Vec::new();
+        for w in &watched {
+            let made = self.watched_key(w).and_then(|(key, recipe, fault, ups)| {
+                for (key, recipe, fault) in ups.into_iter().chain([(key.clone(), recipe, fault)]) {
+                    events.extend(
+                        wants(&recipe)
+                            .into_iter()
+                            .map(|e| (w.series.symbol.clone(), e)),
+                    );
+                    self.ensure(&key, &recipe, fault, panes, now)?;
+                }
+                Ok(key)
+            });
+            self.slots.insert((w.watch, w.slot), made);
+        }
+        self.watched = watched;
+        events
+    }
+
+    /// `w`'s definition over its params, keyed as a pane binding of it on
+    /// its series is, and why it computes nothing; and the plot sources it
+    /// reads, upstream first ([`Self::placed`]).
+    fn watched_key(&self, w: &Watched) -> Result<(Key, Recipe, Option<Fault>, Vec<Made>), String> {
+        let mut ups = Vec::new();
+        let (key, recipe, fault, _) =
+            self.placed(w, &w.definition, &w.params, &mut ups, &mut Vec::new())?;
+        Ok((key, recipe, fault, ups))
+    }
+
+    /// `definition` over `params` on `w`'s series, keyed as a pane binding of
+    /// it there is, with its look. A plot source names a binding on a chart
+    /// of `w`'s Desk on that series, shown or not ([`DeskBinding`]): it is
+    /// resolved the same way and pushed onto `ups`; `path` the bindings
+    /// being resolved.
+    fn placed(
+        &self,
+        w: &Watched,
+        definition: &str,
+        params: &Value,
+        ups: &mut Vec<Made>,
+        path: &mut Vec<ObjectId>,
+    ) -> Result<(Key, Recipe, Option<Fault>, Look), String> {
+        let what = match self.host.resolve(Some(w.desk), definition) {
+            Ok(Found::Def(def)) => What::Def(def),
+            Ok(Found::Script(desk, version)) => What::Script(desk, version),
+            Ok(Found::Layer(_)) => return Err(format!("{definition} is a layer: it has no plot")),
+            Err(missing) => return Err(missing.why(definition)),
+        };
+        let (resolved, look) = self.described(&what, params, &w.series, |binding, plot| {
+            self.placed_plot(w, binding, plot, ups, path)
+        });
+        let (key, recipe, fault) = resolved.on(&w.series, None);
+        Ok((key, recipe, fault, look))
+    }
+
+    /// Plot `plot` of the binding `binding` names on `w`'s Desk, resolved
+    /// first ([`Self::placed`]): its key, the plot's column and its legend
+    /// word.
+    fn placed_plot(
+        &self,
+        w: &Watched,
+        binding: &str,
+        plot: &str,
+        ups: &mut Vec<Made>,
+        path: &mut Vec<ObjectId>,
+    ) -> Result<(Key, usize, String), String> {
+        let b = uuid::Uuid::parse_str(binding)
+            .ok()
+            .and_then(|u| {
+                self.bindings
+                    .get(&w.desk)?
+                    .iter()
+                    .find(|b| b.id == ObjectId(u) && b.series == w.series)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "source: no indicator {binding} on a {} {} chart",
+                    w.series.symbol, w.series.timeframe
+                )
+            })?;
+        if path.contains(&b.id) {
+            return Err(CYCLE.into());
+        }
+        path.push(b.id);
+        let made = self.placed(w, &b.definition, &b.params, ups, path);
+        path.pop();
+        let (key, recipe, fault, look) = made?;
+        // As a pane's source: one refused, one whose `make` refuses, one
+        // inert since a throw leaves its reader nothing to read.
+        let fault = match (fault, self.instances.get(&key)) {
+            (Some(cycle), _) if cycle.message == CYCLE => return Err(CYCLE.into()),
+            (Some(fault), _) => Some(fault),
+            (None, Some(inst)) => inst.fault.clone(),
+            (None, None) => recipe.refusal().map(Fault::from),
+        }
+        .or_else(|| self.upstream_fault(&key));
+        if let Some(fault) = fault {
+            return Err(format!("source: {} faulted: {fault}", look.name));
+        }
+        let outputs = &look.outputs;
+        let output = outputs
+            .iter()
+            .position(|o| o.name == plot)
+            .ok_or_else(|| format!("source: {} has no plot {plot}", look.name))?;
+        let word = format!("{}: {}", look.name, outputs[output].title);
+        ups.push((key.clone(), recipe, None));
+        Ok((key, output, word))
+    }
+
+    /// `key`'s instance, made where missing over [`Self::bars_on`], and
+    /// marked read at `now`; its [`Self::ensure_sources`] first. `Err` a
+    /// native whose `make` refuses.
+    fn ensure(
+        &mut self,
+        key: &Key,
+        recipe: &Recipe,
+        fault: Option<Fault>,
+        panes: &[Pane<'_>],
+        now: Instant,
+    ) -> Result<(), String> {
+        self.ensure_sources(key, recipe, panes, now)?;
+        // A fault that moved (waiting on corporate actions, then refused)
+        // remakes the instance, as a pane binding's does.
+        if self
+            .instances
+            .get(key)
+            .is_none_or(|inst| fault.is_some() && inst.fault != fault)
+        {
+            let inst = Self::instance(key, recipe.clone(), fault)?;
+            self.instances.insert(key.clone(), inst);
+            if let Some((bars, forming)) = self.bars_on(&key.series, panes) {
+                let bars = bars.to_vec();
+                let (bars, ends) = self.classified(&key.series, &bars);
+                self.recompute(key, &bars, &ends, forming);
+            }
+        }
+        self.instances.get_mut(key).expect("held or made").seen = now;
+        Ok(())
+    }
+
+    /// The upstreams of `key` no pane binding holds, [`Self::ensure`]d: a
+    /// projection's, and a script's `data` series and products.
+    fn ensure_sources(
+        &mut self,
+        key: &Key,
+        recipe: &Recipe,
+        panes: &[Pane<'_>],
+        now: Instant,
+    ) -> Result<(), String> {
+        if let Recipe::Projected(up, _) = recipe {
+            self.ensure(&key.sources[0], up, None, panes, now)?;
+        }
+        for up in key.sources.iter().filter(|up| up.keyed == Keyed::Bars) {
+            self.ensure(up, &Recipe::Bars, None, panes, now)?;
+        }
+        for up in (key.sources.iter()).filter(|up| matches!(up.keyed, Keyed::Product { .. })) {
+            self.ensure(up, &Recipe::Product(Arc::default()), None, panes, now)?;
+        }
+        Ok(())
+    }
+
+    /// A new instance on `key`, reading its sources.
+    fn instance(key: &Key, recipe: Recipe, fault: Option<Fault>) -> Result<Instance, String> {
+        let mut inst = Instance::new(recipe, fault)?;
+        inst.upstreams = key.sources.clone();
+        inst.depth = key.depth();
+        inst.origin = key.origin;
+        Ok(inst)
+    }
+
+    /// The fault of a projection's upstream: its copy has nothing to copy.
+    fn upstream_fault(&self, key: &Key) -> Option<Fault> {
+        match key.keyed {
+            Keyed::Projected { .. } => self.instances.get(&key.sources[0])?.fault.clone(),
+            _ => None,
+        }
+    }
+
+    /// `bars` on `series` with their session fields and corporate events,
+    /// and when each closes.
+    fn classified(&mut self, series: &SubscriptionKey, bars: &[OHLCV]) -> (Vec<Bar>, Vec<i64>) {
+        let sessions = self.sessions.of(&series.symbol, series.session);
+        let mut bars = bars_of(sessions, series.timeframe.seconds(), bars);
+        self.clock.lap(PassStage::Bars);
+        let ends = ends_of(sessions, series, &bars);
+        for read in [EventRead::Actions, EventRead::Earnings] {
+            if let Some(actions) = self.actions.get(&(series.symbol.clone(), read)) {
+                actions.mark(&mut bars, &ends);
+            }
+        }
+        self.clock.lap(PassStage::Ends);
+        (bars, ends)
+    }
+
+    /// `key`'s instance, unless faulted, recomputed over `bars` from its
+    /// origin, read by [`Self::feeds`].
+    fn recompute(&mut self, key: &Key, bars: &[Bar], ends: &[i64], forming: bool) {
+        let inst = &self.instances[key];
+        if inst.fault.is_some() {
+            return;
+        }
+        let at = inst
+            .origin
+            .map_or(0, |origin| bars.partition_point(|b| b.time < origin));
+        let (bars, ends) = (&bars[at..], &ends[at..]);
+        let mut closes = extended_closes(&inst.upstreams, &key.series);
+        let feeds = self.feeds(
+            &inst.recipe,
+            &inst.upstreams,
+            bars,
+            ends,
+            forming,
+            &mut closes,
+        );
+        let gens = self.generations(&inst.upstreams);
+        let info = syminfo(&key.series, bars.last().map(|b| b.close));
+        self.clock.lap(PassStage::Feeds);
+        let inst = self.instances.get_mut(key).expect("held");
+        inst.recompute(bars, forming, &feeds, ends, &gens, &info);
+        self.copy_drawings(key);
+        self.clock.lap(PassStage::Advance);
+        self.clock.recomputed(bars.len());
+    }
+
+    /// A `calc` copy's drawings: its upstream's, [`placed`] on its bars.
+    fn copy_drawings(&mut self, key: &Key) {
+        let Some(up) = key.sources.first() else {
+            return;
+        };
+        let drawings = self.instances.get(up).and_then(|up| up.drawings.clone());
+        let inst = self.instances.get_mut(key).expect("held");
+        if matches!(inst.compute, Compute::Copy) {
+            let drawings = drawings.map(|d| placed(&d, &inst.times));
+            if drawings != inst.drawings {
+                inst.drawings = drawings;
+                if let Some(&last) = inst.times.last() {
+                    inst.changed(last);
+                }
+            }
+        }
+    }
+
+    /// What an advance on `series` records of `inst`'s upstreams'
+    /// generations: the current one for an upstream on `series`, which this
+    /// event fed first, else the one it last recomputed from, so its own bars
+    /// never hide another series' close from [`Self::settle`].
+    fn heard(&self, series: &SubscriptionKey, inst: &Instance) -> Vec<u64> {
+        let current = self.generations(&inst.upstreams);
+        inst.upstreams
+            .iter()
+            .zip(current)
+            .enumerate()
+            .map(|(i, (up, now))| {
+                if up.series == *series {
+                    now
+                } else {
+                    inst.generations.get(i).copied().unwrap_or(0)
+                }
+            })
+            .collect()
+    }
+
+    /// Each upstream's `generation`, 0 for one gone.
+    fn generations(&self, upstreams: &[Key]) -> Vec<u64> {
+        upstreams
+            .iter()
+            .map(|up| self.instances.get(up).map_or(0, |up| up.generation))
+            .collect()
+    }
+
+    /// What a step on `recipe` reads at `bar`, closing at `end`, after
+    /// `before` (the instance's last closed bar's session date and feed row,
+    /// `None` on its first) and its last closed bar's end `prev_end`, `closes`
+    /// its [`extended_closes`]: its source
+    /// field; its upstream's row at the bar's time ([`Src::Up`]), `NaN` where
+    /// it has none (or no upstream: a faulted key keeps its recipe, not its
+    /// sources); for
+    /// a projection, its upstream's newest closed row ending by `end`
+    /// ([`closed_by`]), values then slots then that row's time, `NaN`s before
+    /// the first: with `calc_closes` on, values and slots `NaN` unless the row
+    /// is newer than `before`'s; off, on a `forming` bar, its upstream's
+    /// forming row begun by then; a script's feeds; nothing for a column or
+    /// bars.
+    #[allow(clippy::too_many_arguments)]
+    fn feed(
+        &self,
+        recipe: &Recipe,
+        upstreams: &[Key],
+        bar: &Bar,
+        end: i64,
+        forming: bool,
+        before: Option<(f64, &[f64])>,
+        prev_end: Option<i64>,
+        closes: &mut [Option<Sessions>],
+    ) -> Vec<f64> {
+        let mut closed = |dep: usize, up: &Instance, by: i64| {
+            let tf = upstreams[dep].series.timeframe;
+            closed_by(up, tf, by, closes.get_mut(dep).and_then(Option::as_mut))
+        };
+        let up = |dep: usize| upstreams.get(dep).and_then(|up| self.instances.get(up));
+        let src = |src: &Src, closed: &mut dyn FnMut(usize, &Instance, i64) -> Option<usize>| {
+            match *src {
+                Src::Field(source) => source.of(bar),
+                Src::Up {
+                    dep,
+                    output,
+                    by_end,
+                } => up(dep)
+                    .and_then(|up| {
+                        let last = up.times.len().wrapping_sub(1);
+                        let at = if by_end && forming && up.dirty && up.times[last] >= bar.time {
+                            last
+                        } else if by_end {
+                            closed(dep, up, end)?
+                        } else {
+                            up.times.binary_search(&bar.time).ok()?
+                        };
+                        up.cols.get(output)?.get(at).copied()
+                    })
+                    .unwrap_or(f64::NAN),
+            }
+        };
+        match recipe {
+            Recipe::Def(def, params, s) => {
+                let mut row = vec![src(s, &mut closed)];
+                if def.daily == Daily::Prior
+                    && let Some((_, before)) = before.filter(|b| b.0 == bar.date)
+                {
+                    // The bar before on its date read the same daily bar.
+                    row.extend_from_slice(&before[1..]);
+                } else if def.reads_daily(params) {
+                    // Its daily bars, as a `data` entry's: their count, then
+                    // each beyond the recipe's width. `Based`: those closed by
+                    // the bar's end and not by the last closed bar's. `Prior`:
+                    // the header's previous close's, the trading day before
+                    // the bar's ([`taji_trading::quotes::day_before`]), once
+                    // closed.
+                    let dep = upstreams.iter().position(|k| k.keyed == Keyed::Bars);
+                    let fresh = dep.and_then(|d| {
+                        let up = up(d)?;
+                        let to = closed(d, up, end)? + 1;
+                        if def.daily == Daily::Prior {
+                            let prior = day_before(&upstreams[d].series.symbol, bar.date)?;
+                            let at = up.cols[DAILY - 2][..to]
+                                .iter()
+                                .rposition(|&date| date == prior)?;
+                            return Some((up, at..at + 1));
+                        }
+                        let from = prev_end
+                            .and_then(|prev| closed(d, up, prev))
+                            .map_or(0, |i| i + 1);
+                        Some((up, from..to.max(from)))
+                    });
+                    row.push(fresh.as_ref().map_or(0, |(_, r)| r.len()) as f64);
+                    if let Some((up, rows)) = fresh {
+                        for i in rows {
+                            row.push(up.times[i] as f64);
+                            row.extend(up.cols[..DAILY - 1].iter().map(|col| col[i]));
+                        }
+                    }
+                }
+                row
+            }
+            Recipe::Projected(inner, wait) => {
+                let mut row = vec![f64::NAN; recipe.width()];
+                let Some(up) = up(0) else {
+                    return row;
+                };
+                let last = up.times.len().wrapping_sub(1);
+                let at = if up.dirty && !wait && forming && up.times[last] <= bar.time {
+                    Some(last)
+                } else {
+                    closed(0, up, end)
+                };
+                let Some(at) = at else {
+                    return row;
+                };
+                let time = up.times[at] as f64;
+                row[inner.outputs() + inner.paints()] = time;
+                let seen = before
+                    .and_then(|b| b.1.last())
+                    .is_some_and(|t| t.to_bits() == time.to_bits());
+                if !(*wait && seen) {
+                    for (v, col) in row.iter_mut().zip(up.cols.iter().chain(&up.paints)) {
+                        *v = col[at];
+                    }
+                }
+                row
+            }
+            Recipe::Script { feeds, .. } => {
+                let mut row = Vec::with_capacity(recipe.width());
+                // The pool: every intrabar, then each product's rows.
+                let (mut tail, mut pooled) = (Vec::new(), Vec::new());
+                for fed in feeds {
+                    match fed {
+                        Fed::Src(s) => row.push(src(s, &mut closed)),
+                        Fed::Bars {
+                            dep,
+                            depth,
+                            finer: true,
+                            ..
+                        } => {
+                            let held = up(*dep).map(|up| (up, intrabars(up, bar, end, INTRABARS)));
+                            let n = held.as_ref().map_or(0, |(_, r)| r.len());
+                            bars_row(&mut row, *depth, |_| None, false, None, false, Some(n));
+                            if let Some((up, r)) = held {
+                                for i in r {
+                                    tail.push(up.times[i] as f64);
+                                    tail.extend(up.cols[..5].iter().map(|c| c[i]));
+                                }
+                            }
+                        }
+                        Fed::Anchor(period) => {
+                            let starts = anchor::starts(*period, before.map(|b| b.0), bar);
+                            row.push(f64::from(u8::from(starts)));
+                            row.push(anchor::period_of(*period, bar.date).unwrap_or(f64::NAN));
+                        }
+                        Fed::Since(at) => {
+                            let held = before.and_then(|b| b.1.get(row.len() + 1)).copied();
+                            let (starts, start) = anchor::since(*at, held, bar.time);
+                            row.push(f64::from(u8::from(starts)));
+                            row.push(start);
+                        }
+                        Fed::Bars {
+                            dep,
+                            depth,
+                            open,
+                            nests,
+                            finer: false,
+                        } => {
+                            let by = if *open { bar.time } else { end };
+                            let newest = up(*dep).and_then(|up| Some((up, closed(*dep, up, by)?)));
+                            let at = |k: usize| {
+                                let (up, i) = newest?;
+                                let i = i.checked_sub(k)?;
+                                Some(std::array::from_fn(|j| match j {
+                                    0 => up.times[i] as f64,
+                                    _ => up.cols[j - 1][i],
+                                }))
+                            };
+                            let changed = at(0).is_some_and(|last: [f64; 6]| {
+                                before
+                                    .and_then(|b| b.1.get(row.len()))
+                                    .is_none_or(|t| t.to_bits() != last[0].to_bits())
+                            });
+                            let f = row.len() + bars_width(*depth) - 8;
+                            let forming = upstreams
+                                .get(*dep)
+                                .filter(|_| *nests)
+                                .and_then(|up| opened_in(&up.series, bar))
+                                .map(|t| {
+                                    let t = t as f64;
+                                    // The previous closed bar's fold, when it is of the same bar.
+                                    let prior = before
+                                        .and_then(|b| b.1.get(f..f + 6))
+                                        .filter(|p| p[0].to_bits() == t.to_bits());
+                                    fold(prior, t, bar)
+                                });
+                            bars_row(&mut row, *depth, at, changed, forming, *nests, None);
+                        }
+                        Fed::Events { event, dated } => {
+                            let (start, k) = (row.len(), event_fields(*event).len());
+                            // A dividend or split is announced ahead and
+                            // trades ex at its date's open, as the anchor marks
+                            // it; an earnings report is out when it is knowable.
+                            let last = last_date(end).and_then(|day| {
+                                let dated = &dated[..dated.partition_point(|d| d.date <= day)];
+                                dated.iter().rev().find(|d| {
+                                    *event != anchor::Event::Earnings || d.knowable <= end
+                                })
+                            });
+                            match last {
+                                Some(d) => {
+                                    row.push(d.date);
+                                    row.extend(&d.values[..k]);
+                                }
+                                None => row.extend(std::iter::repeat_n(f64::NAN, k + 1)),
+                            }
+                            let changed = last.is_some()
+                                && before.and_then(|b| b.1.get(start..=start + k)).is_none_or(
+                                    |was| {
+                                        was.iter()
+                                            .zip(&row[start..])
+                                            .any(|(a, b)| a.to_bits() != b.to_bits())
+                                    },
+                                );
+                            row.push(f64::from(u8::from(changed)));
+                        }
+                        Fed::Product { dep, open, .. } => {
+                            let rows = up(*dep).and_then(|up| match &up.recipe {
+                                Recipe::Product(rows) => Some(rows),
+                                _ => None,
+                            });
+                            let was = before.and_then(|b| b.1.get(row.len() + 2)).copied();
+                            let rows = rows.map(|r| &**r);
+                            product_cells(rows, *open, bar.time, end, was, &mut row, &mut pooled);
+                        }
+                    }
+                }
+                row.extend(tail);
+                row.extend(pooled);
+                row
+            }
+            Recipe::Released(_) | Recipe::Bars | Recipe::Held | Recipe::Product(_) => Vec::new(),
+        }
+    }
+
+    /// [`Self::feed`] over `bars`, as columns: every bar but a forming tail
+    /// (`tail_forming`) is closed, so each reads its previous one as `before`.
+    /// The bars' intrabars, if any, are one more column.
+    fn feeds(
+        &self,
+        recipe: &Recipe,
+        upstreams: &[Key],
+        bars: &[Bar],
+        ends: &[i64],
+        tail_forming: bool,
+        closes: &mut [Option<Sessions>],
+    ) -> Vec<Vec<f64>> {
+        // A built-in on a bar field reads that field alone ([`Self::feed`]):
+        // one column, no row built per bar.
+        if let Recipe::Def(def, params, Src::Field(source)) = recipe
+            && !def.reads_daily(params)
+        {
+            let mut col = Vec::with_capacity(bars.len());
+            for b in bars {
+                col.push(source.of(b));
+            }
+            return vec![col];
+        }
+        let mut rows: Vec<Vec<f64>> = Vec::with_capacity(bars.len());
+        for (i, (b, &end)) in bars.iter().zip(ends).enumerate() {
+            let before = i.checked_sub(1).map(|p| (bars[p].date, rows[p].as_slice()));
+            let prev_end = i.checked_sub(1).map(|p| ends[p]);
+            let forming = tail_forming && i + 1 == bars.len();
+            let row = self.feed(recipe, upstreams, b, end, forming, before, prev_end, closes);
+            rows.push(row);
+        }
+        let width = recipe.width();
+        let mut cols: Vec<Vec<f64>> = (0..width)
+            .map(|j| rows.iter().map(|row| row[j]).collect())
+            .collect();
+        let pool: Vec<f64> = rows.iter().flat_map(|row| &row[width..]).copied().collect();
+        if !pool.is_empty() {
+            cols.push(pool);
+        }
+        cols
+    }
+
+    /// Whether `key`'s recompute must carry over to the next turn: either an
+    /// upstream is still pending or a custom script ran past `script_budget`.
+    fn defer_recompute(&self, key: &Key, ran_script: bool, script_spent: Duration) -> (bool, bool) {
+        let inst = &self.instances[key];
+        let is_script = matches!(inst.compute, Compute::Script(_)) && inst.fault.is_none();
+        let upstream_pending = inst
+            .upstreams
+            .iter()
+            .any(|up| self.pending_recomputes.contains(up));
+        let defer =
+            upstream_pending || (is_script && ran_script && script_spent >= self.script_budget);
+        (defer, is_script)
+    }
+
+    /// Every live instance read at `now` whose upstream moved since it last
+    /// computed (a close or reload on another series, a holder's load) or whose
+    /// recompute carried over from an earlier turn, recomputed in full from its
+    /// series' bars, upstreams first.
+    fn settle(
+        &mut self,
+        panes: &[Pane<'_>],
+        now: Instant,
+        script_spent: &mut Duration,
+        ran_script: &mut bool,
+    ) {
+        let mut keys: Vec<Key> = self
+            .instances
+            .iter()
+            .filter(|(key, inst)| {
+                inst.seen == now
+                    && key.frozen.is_none()
+                    && inst.fault.is_none()
+                    && (!inst.upstreams.is_empty() || self.pending_recomputes.contains(*key))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort_by_key(|key| self.instances[key].depth);
+        for key in keys {
+            let inst = &self.instances[&key];
+            if !self.pending_recomputes.contains(&key)
+                && self.generations(&inst.upstreams) == inst.generations
+            {
+                continue;
+            }
+            let (defer, is_script) = self.defer_recompute(&key, *ran_script, *script_spent);
+            if defer {
+                self.pending_recomputes.insert(key);
+                continue;
+            }
+            let Some((bars, forming)) = self.bars_on(&key.series, panes) else {
+                continue;
+            };
+            let bars = bars.to_vec();
+            self.pending_recomputes.remove(&key);
+            self.clock.lap(PassStage::Settle);
+            let (bars, ends) = self.classified(&key.series, &bars);
+            let started = is_script.then(Instant::now);
+            self.recompute(&key, &bars, &ends, forming);
+            if let Some(started) = started {
+                *script_spent += started.elapsed();
+                *ran_script = true;
+            }
+        }
+        self.clock.lap(PassStage::Settle);
+    }
+
+    /// A listener on every series an instance read at `now` is on that no
+    /// live pane carries, and none on any other; a product's rows are read,
+    /// not its series' bars.
+    fn hold(&mut self, panes: &[Pane<'_>], now: Instant) {
+        let Some(subscriber) = &self.subscriber else {
+            return;
+        };
+        let wanted: HashSet<&SubscriptionKey> = self
+            .instances
+            .iter()
+            .filter(|(key, inst)| {
+                inst.seen == now
+                    && key.frozen.is_none()
+                    && !matches!(key.keyed, Keyed::Product { .. })
+                    && !panes.iter().any(|p| p.live && p.series == key.series)
+            })
+            .map(|(key, _)| &key.series)
+            .collect();
+        self.held.retain(|series, _| wanted.contains(series));
+        let now = jiff::Timestamp::now();
+        for series in wanted {
+            if self.held.contains_key(series) {
+                continue;
+            }
+            let sessions = self
+                .instances
+                .keys()
+                .filter(|key| key.series == *series)
+                .filter_map(|key| match &key.keyed {
+                    Keyed::Indicator { definition, .. } => self.host.def(definition),
+                    _ => None,
+                })
+                .map(|def| def.min_sessions)
+                .max()
+                .unwrap_or(0);
+            let from = reach(series, sessions, now);
+            self.held.insert(
+                series.clone(),
+                Held {
+                    handle: subscriber.subscribe_to(
+                        series.clone(),
+                        from,
+                        crate::data::Paint {
+                            visible: 0,
+                            warm: sessions,
+                        },
+                        crate::data::Sink::Main,
+                    ),
+                    engine: ChartEngine::new(1.0, 1.0),
+                    loaded: false,
+                    pending: Vec::new(),
+                    asking: false,
+                    ended: false,
+                },
+            );
+        }
+        self.reach_held(panes);
+    }
+
+    /// Each holder read past where a panned live pane looks, a viewport past it:
+    /// its first load reaches only its own size, and an instance on it draws on
+    /// that pane.
+    fn reach_held(&mut self, panes: &[Pane<'_>]) {
+        let Some(subscriber) = &self.subscriber else {
+            return;
+        };
+        let looks = panes
+            .iter()
+            .filter(|p| p.live && !p.engine.auto_anchored_to_latest())
+            .filter_map(|p| {
+                let (left, right) = p.engine.viewport().visible_time_range();
+                let back = (left - (right - left)).max(0.0) as usize;
+                p.engine.bars().get(back).map(|bar| bar.time)
+            })
+            .min();
+        let Some(looks) = looks else {
+            return;
+        };
+        for (series, held) in &mut self.held {
+            let short = held
+                .engine
+                .bars()
+                .first()
+                .is_some_and(|bar| bar.time > looks);
+            if held.loaded && short && !held.asking && !held.ended {
+                let count = crate::data::Paint::default().shown();
+                let asker = held.handle.request_id();
+                subscriber.load_deep_history(series, asker, Some(looks), count, None);
+                held.asking = true;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn held_asking(&self, series: &SubscriptionKey) -> bool {
+        self.held.get(series).is_some_and(|h| h.asking)
+    }
+
+    #[cfg(test)]
+    fn held_request(&self, series: &SubscriptionKey) -> Option<u64> {
+        self.held.get(series).map(|h| h.handle.request_id())
+    }
+
+    /// `event` on `series`, after its recipient's engine applied it; `bars`
+    /// are the loaded live pane's on `series` whose first bar is earliest.
+    pub fn event(
+        &mut self,
+        series: &SubscriptionKey,
+        event: &Event,
+        bars: &[OHLCV],
+        tail_forming: bool,
+    ) {
+        let snapshots: Vec<(Bar, i64, bool)> = match event {
+            Event::Reload => Vec::new(),
+            Event::Bars(snapshots) => {
+                let bars: Vec<OHLCV> = snapshots.iter().map(|(o, _)| *o).collect();
+                let (bars, ends) = self.classified(series, &bars);
+                bars.into_iter()
+                    .zip(ends)
+                    .zip(snapshots)
+                    .map(|((b, end), (_, closed))| (b, end, *closed))
+                    .collect()
+            }
+        };
+        let mut keys: Vec<Key> = self
+            .instances
+            .keys()
+            .filter(|key| key.series == *series && key.frozen.is_none())
+            .cloned()
+            .collect();
+        keys.sort_by_key(|key| self.instances[key].depth);
+        // Snapshot by snapshot, upstreams first, so a reader's feed is its
+        // upstream's row for the same bar; one whose upstream goes stale
+        // recomputes after it.
+        let mut stale: HashSet<Key> = match event {
+            Event::Reload => keys.iter().cloned().collect(),
+            Event::Bars(_) => keys
+                .iter()
+                .filter(|key| self.pending_recomputes.contains(*key))
+                .cloned()
+                .collect(),
+        };
+        let mut closes: Vec<_> = keys
+            .iter()
+            .map(|key| extended_closes(&self.instances[key].upstreams, series))
+            .collect();
+        for (bar, end, closed) in &snapshots {
+            for (k, key) in keys.iter().enumerate() {
+                if stale.contains(key) {
+                    continue;
+                }
+                let inst = &self.instances[key];
+                if inst.upstreams.iter().any(|up| stale.contains(up)) {
+                    stale.insert(key.clone());
+                    continue;
+                }
+                if inst.dirty && inst.times.last().is_some_and(|&t| bar.time > t) {
+                    // Implicitly close the held forming bar with a freshly built
+                    // `forming = false` feed so closed-only feeds (e.g. `calc`)
+                    // match a full recompute.
+                    let (Some(forming_bar), Some(&forming_end)) = (inst.last_bar, inst.ends.last())
+                    else {
+                        stale.insert(key.clone());
+                        continue;
+                    };
+                    let before = inst.before.as_ref().map(|(d, f)| (*d, f.as_slice()));
+                    let prev_end = inst.ends[..inst.times.len() - 1].last().copied();
+                    let closing_feed = self.feed(
+                        &inst.recipe,
+                        &inst.upstreams,
+                        &forming_bar,
+                        forming_end,
+                        false,
+                        before,
+                        prev_end,
+                        &mut closes[k],
+                    );
+                    let closing_gens = self.heard(series, inst);
+                    let inst = self.instances.get_mut(key).expect("listed above");
+                    if inst
+                        .advance(
+                            &forming_bar,
+                            true,
+                            &closing_feed,
+                            forming_end,
+                            &closing_gens,
+                        )
+                        .is_err()
+                    {
+                        stale.insert(key.clone());
+                        continue;
+                    }
+                }
+                let inst = &self.instances[key];
+                let before = inst.before.as_ref().map(|(d, f)| (*d, f.as_slice()));
+                let prev_end = inst.ends[..inst.times.len() - usize::from(inst.dirty)]
+                    .last()
+                    .copied();
+                let feed = self.feed(
+                    &inst.recipe,
+                    &inst.upstreams,
+                    bar,
+                    *end,
+                    !*closed,
+                    before,
+                    prev_end,
+                    &mut closes[k],
+                );
+                let gens = self.heard(series, inst);
+                let inst = self.instances.get_mut(key).expect("listed above");
+                if inst.advance(bar, *closed, &feed, *end, &gens).is_err() {
+                    stale.insert(key.clone());
+                }
+            }
+        }
+        for key in keys.iter().filter(|key| !stale.contains(*key)) {
+            if let Some(inst) = self.instances.get_mut(key) {
+                inst.draw();
+            }
+        }
+        if !stale.is_empty() {
+            let (held, ends) = self.classified(series, bars);
+            let mut script_spent = Duration::ZERO;
+            let mut ran_script = false;
+            for key in keys.iter().filter(|key| stale.contains(*key)) {
+                let (defer, is_script) = self.defer_recompute(key, ran_script, script_spent);
+                if defer {
+                    self.pending_recomputes.insert(key.clone());
+                    continue;
+                }
+                self.pending_recomputes.remove(key);
+                let started = is_script.then(Instant::now);
+                let was = matches!(event, Event::Reload).then(|| {
+                    let inst = &self.instances[key];
+                    (inst.times.clone(), inst.cols.clone())
+                });
+                self.recompute(key, &held, &ends, tail_forming);
+                if let Some(started) = started {
+                    script_spent += started.elapsed();
+                    ran_script = true;
+                }
+                let inst = self.instances.get_mut(key).expect("listed above");
+                if was.is_some_and(|(times, cols)| !inst.rows_are(&times, &cols)) {
+                    inst.reloads = inst.reloads.wrapping_add(1);
+                }
+            }
+        }
+        // After every key here, so a copy reads its upstream's drawings now,
+        // whichever of the two series this event was on.
+        let copies: Vec<Key> = self
+            .instances
+            .iter()
+            .filter(|(key, inst)| {
+                matches!(inst.compute, Compute::Copy)
+                    && key.frozen.is_none()
+                    && (key.series == *series
+                        || key.sources.first().is_some_and(|up| up.series == *series))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in copies {
+            self.copy_drawings(&key);
+        }
+    }
+
+    /// `raws[i]` resolved into `out[i]`, a built-in's plot source against
+    /// the items on its pane first; `path` the items being resolved.
+    fn resolve<'a, 'p>(
+        &self,
+        raws: &[Raw<'a, 'p>],
+        i: usize,
+        out: &mut [Option<Item<'a, 'p>>],
+        path: &mut Vec<usize>,
+    ) {
+        if out[i].is_some() {
+            return;
+        }
+        let raw = &raws[i];
+        let pane = raw.pane;
+        let frozen = (!pane.live).then_some(pane.id);
+        let (resolved, mut look) = match &raw.what {
+            What::Column(column) => {
+                let look = Look {
+                    name: column.dataset.clone(),
+                    definition: String::new(),
+                    pane: "overlay",
+                    legend: vec![(column.column.clone(), None)],
+                    levels: Vec::new(),
+                    fills: Vec::new(),
+                    outputs: vec![Output {
+                        name: column.name.clone(),
+                        title: column.name.clone(),
+                        kind: "line",
+                        color: String::new(),
+                        colors: Vec::new(),
+                        painted: false,
+                        computed: false,
+                        width: 1,
+                        line: "solid",
+                        price_line: false,
+                        offset: 0,
+                        bridge: false,
+                        glyph: None,
+                        visible: true,
+                        unit: None,
+                    }],
+                    origin: None,
+                    repaints: false,
+                    show: Show::of(&settings::Style::default(), pane.series.timeframe),
+                    precision: None,
+                    reads: None,
+                    shader: None,
+                };
+                let key = Key {
+                    keyed: Keyed::Column {
+                        dataset_id: column.dataset_id.clone(),
+                        name: column.name.clone(),
+                    },
+                    series: pane.series.clone(),
+                    frozen,
+                    sources: Vec::new(),
+                    origin: None,
+                };
+                out[i] = Some(Item {
+                    pane,
+                    id: raw.id,
+                    key,
+                    recipe: Recipe::Released(column.released.clone()),
+                    fault: None,
+                    look,
+                });
+                return;
+            }
+            // Kept and faulted, re-resolved each pass: it computes the pass
+            // after its definition returns.
+            What::Held { definition, why } => {
+                let key = Key {
+                    keyed: Keyed::Held {
+                        definition: definition.clone(),
+                    },
+                    series: pane.series.clone(),
+                    frozen,
+                    sources: Vec::new(),
+                    origin: None,
+                };
+                out[i] = Some(Item {
+                    pane,
+                    id: raw.id,
+                    key,
+                    recipe: Recipe::Held,
+                    fault: Some(Fault::from(why.clone())),
+                    look: Look {
+                        name: definition.clone(),
+                        definition: definition.clone(),
+                        pane: "overlay",
+                        legend: Vec::new(),
+                        levels: Vec::new(),
+                        fills: Vec::new(),
+                        outputs: Vec::new(),
+                        origin: None,
+                        repaints: false,
+                        show: Show::of(&settings::Style::default(), pane.series.timeframe),
+                        precision: None,
+                        reads: None,
+                        shader: None,
+                    },
+                });
+                return;
+            }
+            What::Layer(layer) => {
+                let decl = &layer.decl;
+                let read = if self.untimed.contains(&pane.id) {
+                    Err(UNTIMED.to_string())
+                } else {
+                    layer.words(&raw.params).map(|words| {
+                        let words: String = (words.iter())
+                            .map(|(word, v)| match v.as_str() {
+                                Some(s) => format!("&{word}={s}"),
+                                None => format!("&{word}={v}"),
+                            })
+                            .collect();
+                        format!("symbols={}{words}", pane.series.symbol)
+                    })
+                };
+                let reads = (read.as_ref().ok())
+                    .map(|query| json!([{"product": decl.product, "query": query}]).to_string());
+                let fault = read.as_ref().err().map(|why| Fault::from(why.clone()));
+                out[i] = Some(Item {
+                    pane,
+                    id: raw.id,
+                    key: Key {
+                        keyed: Keyed::Layer {
+                            definition: decl.id.clone(),
+                            read,
+                        },
+                        series: pane.series.clone(),
+                        frozen,
+                        sources: Vec::new(),
+                        origin: None,
+                    },
+                    recipe: Recipe::Held,
+                    fault,
+                    look: Look {
+                        name: decl.label.clone(),
+                        definition: decl.id.clone(),
+                        pane: "overlay",
+                        legend: Vec::new(),
+                        levels: Vec::new(),
+                        fills: Vec::new(),
+                        outputs: Vec::new(),
+                        origin: None,
+                        repaints: false,
+                        show: Show::of(&settings::Style::default(), pane.series.timeframe),
+                        precision: None,
+                        reads,
+                        shader: decl.shader.clone(),
+                    },
+                });
+                return;
+            }
+            what => {
+                path.push(i);
+                let described = self.described(what, &raw.params, &pane.series, |binding, plot| {
+                    self.upstream(raws, pane.id, binding, plot, out, path)
+                });
+                path.pop();
+                described
+            }
+        };
+        for output in &mut look.outputs {
+            output.offset += resolved.offset;
+        }
+        let (key, recipe, fault) = resolved.on(&pane.series, frozen);
+        if let Keyed::Projected { closes } = key.keyed {
+            let calc = key.sources[0].series.timeframe.to_string();
+            look.legend.push((calc, Some("calc".into())));
+            look.repaints = !closes;
+            for output in &mut look.outputs {
+                output.bridge = closes;
+            }
+        }
+        look.origin = key.origin;
+        out[i] = Some(Item {
+            pane,
+            id: raw.id,
+            key,
+            recipe,
+            fault,
+            look,
+        });
+    }
+
+    /// A binding of `what` over `params` on `series`, its plot sources
+    /// resolved by `up`, with its look.
+    fn described(
+        &self,
+        what: &What<'_>,
+        params: &Value,
+        series: &SubscriptionKey,
+        up: impl FnMut(&str, &str) -> Result<(Key, usize, String), String>,
+    ) -> (Resolved, Look) {
+        match what {
+            What::Script(desk, version) => {
+                let resolved = self.evented(custom(*desk, version, params, up), &series.symbol);
+                let params = match &resolved.recipe {
+                    Recipe::Script { params: Ok(p), .. } => p.clone(),
+                    _ => params.clone(),
+                };
+                let look = script_look(
+                    *desk,
+                    version,
+                    &params,
+                    &resolved.style,
+                    &resolved.words,
+                    series.timeframe,
+                );
+                (resolved, look)
+            }
+            What::Def(def) => {
+                let resolved = self.evented(built_in(def, params, up), &series.symbol);
+                let params = match &resolved.recipe {
+                    Recipe::Def(_, params, _) => params,
+                    _ => params,
+                };
+                let look = look(
+                    def,
+                    params,
+                    &resolved.style,
+                    &resolved.word,
+                    resolved.offset,
+                    series.timeframe,
+                );
+                (resolved, look)
+            }
+            What::Column(_) | What::Layer(_) | What::Held { .. } => {
+                unreachable!("resolved without a recipe")
+            }
+        }
+    }
+
+    /// Plot `plot` of the item `binding` names on `pane`, resolved first:
+    /// its key, the plot's column and its legend word.
+    fn upstream<'a, 'p>(
+        &self,
+        raws: &[Raw<'a, 'p>],
+        pane: PaneId,
+        binding: &str,
+        plot: &str,
+        out: &mut [Option<Item<'a, 'p>>],
+        path: &mut Vec<usize>,
+    ) -> Result<(Key, usize, String), String> {
+        let j = uuid::Uuid::parse_str(binding)
+            .ok()
+            .and_then(|u| {
+                raws.iter()
+                    .position(|r| r.pane.id == pane && r.id == ObjectId(u))
+            })
+            .ok_or_else(|| format!("source: no indicator {binding} on this pane"))?;
+        if path.contains(&j) {
+            return Err(CYCLE.into());
+        }
+        self.resolve(raws, j, out, path);
+        let up = out[j].as_ref().expect("resolved above");
+        // A source that computes nothing leaves its reader nothing to read:
+        // one refused, one whose `make` refuses (never made), one inert since
+        // a throw.
+        let fault = match (&up.fault, self.instances.get(&up.key)) {
+            (Some(cycle), _) if cycle.message == CYCLE => return Err(CYCLE.into()),
+            (Some(fault), _) => Some(fault.clone()),
+            (None, Some(inst)) => inst.fault.clone(),
+            (None, None) => up.recipe.refusal().map(Fault::from),
+        };
+        if let Some(fault) = fault {
+            return Err(format!("source: {} faulted: {fault}", up.look.name));
+        }
+        let outputs = &up.look.outputs;
+        let output = outputs
+            .iter()
+            .position(|o| o.name == plot)
+            .ok_or_else(|| format!("source: {} has no plot {plot}", up.look.name))?;
+        let word = format!("{}: {}", up.look.name, outputs[output].title);
+        Ok((up.key.clone(), output, word))
+    }
+
+    /// One pass over the active Desk's chart panes: every binding's,
+    /// column's and watched slot's instance is made where missing and marked
+    /// read, then the holders and the listing follow.
+    pub fn pass(&mut self, panes: &[Pane<'_>], columns: &[Column], now: Instant) {
+        self.clock.start(crate::telemetry::timing_on());
+        let mut raws: Vec<Raw<'_, '_>> = panes
+            .iter()
+            .flat_map(|pane| {
+                pane.engine
+                    .chart_objects()
+                    .objects
+                    .values()
+                    .filter_map(|o| o.as_any().downcast_ref::<IndicatorBinding>())
+                    .map(move |b| (pane, b))
+            })
+            .map(|(pane, b)| {
+                let what = match self.host.resolve(self.desk, &b.definition) {
+                    Ok(Found::Def(def)) => What::Def(def),
+                    Ok(Found::Script(desk, version)) => What::Script(desk, version),
+                    Ok(Found::Layer(layer)) => What::Layer(layer),
+                    Err(missing) => What::Held {
+                        definition: b.definition.clone(),
+                        why: missing.why(&b.definition),
+                    },
+                };
+                Raw {
+                    pane,
+                    id: b.id,
+                    params: b.params.clone(),
+                    what,
+                }
+            })
+            .collect();
+        raws.extend(columns.iter().filter_map(|column| {
+            Some(Raw {
+                pane: panes.iter().find(|p| p.id == column.pane)?,
+                id: column.id,
+                params: Value::Null,
+                what: What::Column(column),
+            })
+        }));
+        let mut out: Vec<Option<Item<'_, '_>>> = raws.iter().map(|_| None).collect();
+        let mut path = Vec::new();
+        for i in 0..raws.len() {
+            self.resolve(&raws, i, &mut out, &mut path);
+        }
+        let items: Vec<Item<'_, '_>> = out.into_iter().map(|i| i.expect("resolved")).collect();
+        self.clock.lap(PassStage::Resolve);
+
+        // Upstreams first, so a reader computes over its upstream's rows and
+        // recomputes after any upstream that did.
+        let mut order: Vec<&Item<'_, '_>> = items.iter().collect();
+        order.sort_by_key(|item| item.key.depth());
+        let mut keys: HashSet<&Key> = HashSet::new();
+        let mut recomputed: HashSet<Key> = HashSet::new();
+        let mut bound = HashMap::new();
+        let mut script_spent = Duration::ZERO;
+        let mut ran_script = false;
+        for item in order {
+            let key = &item.key;
+            if keys.insert(key) {
+                if let Err(e) = self.ensure_sources(key, &item.recipe, panes, now) {
+                    log::warn!("indicators: {key:?} {e}");
+                    continue;
+                }
+                let fault = item.fault.clone().or_else(|| self.upstream_fault(key));
+                let (make, late, stale) = match self.instances.get(key) {
+                    None => (true, false, false),
+                    Some(inst) => {
+                        let late = match (&inst.recipe, &item.recipe) {
+                            (Recipe::Released(held), Recipe::Released(rows)) => {
+                                !same_rows(held, rows)
+                            }
+                            _ => false,
+                        };
+                        // A frozen key is held by its own pane alone.
+                        let stale = (key.frozen.is_some()
+                            && inst.built != shape(item.pane.engine.bars()))
+                            || inst.upstreams.iter().any(|up| recomputed.contains(up))
+                            || self.pending_recomputes.contains(key);
+                        (fault.is_some() && inst.fault != fault, late, stale)
+                    }
+                };
+                if make {
+                    match Self::instance(key, item.recipe.clone(), fault) {
+                        Ok(inst) => {
+                            self.instances.insert(key.clone(), inst);
+                        }
+                        Err(e) => {
+                            log::warn!("indicators: {key:?} {e}");
+                            continue;
+                        }
+                    }
+                } else if late {
+                    self.instances.get_mut(key).expect("held").recipe = item.recipe.clone();
+                }
+                if make || late || stale {
+                    let (defer, is_script) = self.defer_recompute(key, ran_script, script_spent);
+                    if defer {
+                        self.pending_recomputes.insert(key.clone());
+                    } else {
+                        self.pending_recomputes.remove(key);
+                        let engine = earliest(
+                            items
+                                .iter()
+                                .filter(|other| other.key == *key)
+                                .map(|other| other.pane.engine),
+                        )
+                        .expect("this item's pane holds the key");
+                        self.clock.lap(PassStage::Instances);
+                        let (bars, ends) = self.classified(&key.series, engine.bars());
+                        let started = is_script.then(Instant::now);
+                        self.recompute(key, &bars, &ends, !engine.last_bar_is_closed());
+                        if let Some(started) = started {
+                            script_spent += started.elapsed();
+                            ran_script = true;
+                        }
+                        self.instances.get_mut(key).expect("held or made").built =
+                            shape(engine.bars());
+                        recomputed.insert(key.clone());
+                    }
+                }
+            }
+            let Some(inst) = self.instances.get_mut(key) else {
+                continue;
+            };
+            inst.seen = now;
+            let mut look = item.look.clone();
+            look.repaints |= inst.repaints;
+            bound.insert(
+                item.id,
+                Bound {
+                    key: key.clone(),
+                    look,
+                },
+            );
+        }
+        self.drawn.get_mut().retain(|id, _| bound.contains_key(id));
+        self.bound = bound;
+        self.clock.lap(PassStage::Instances);
+        let watched = self.resolve_watched(panes, now);
+        let wanted = items
+            .iter()
+            .flat_map(|item| {
+                let symbol = &item.key.series.symbol;
+                wants(&item.recipe).into_iter().map(|e| (symbol.clone(), e))
+            })
+            .chain(watched)
+            .map(|(symbol, e)| (symbol, EventRead::of(e)))
+            .collect();
+        self.ask_actions(wanted, panes, now);
+        self.ask_products(panes, now);
+        self.clock.lap(PassStage::Watched);
+        self.settle(panes, now, &mut script_spent, &mut ran_script);
+        // An unread instance whose recompute carried over is dropped now, not
+        // at GRACE: its rows trail its bars, and read again it is remade whole.
+        let pending = &self.pending_recomputes;
+        self.instances.retain(|key, inst| {
+            inst.seen == now
+                || (!pending.contains(key) && now.saturating_duration_since(inst.seen) <= GRACE)
+        });
+        self.pending_recomputes
+            .retain(|key| self.instances.contains_key(key));
+        self.hold(panes, now);
+        self.clock.lap(PassStage::Hold);
+
+        let mut listed: HashMap<PaneId, Vec<(ObjectId, Look)>> = HashMap::new();
+        for (pane, id) in items.iter().map(|item| (item.pane.id, item.id)) {
+            if let Some(read) = self.read(id) {
+                listed
+                    .entry(pane)
+                    .or_default()
+                    .push((id, read.look.clone()));
+            }
+        }
+        for list in listed.values_mut() {
+            list.sort_by_key(|(id, _)| *id);
+        }
+        for pane in listed.keys().chain(self.listed.keys()) {
+            if listed.get(pane) != self.listed.get(pane) {
+                self.relisted.insert(*pane);
+            }
+        }
+        self.listed = listed;
+        self.clock.lap(PassStage::List);
+        self.clock.last.set(None);
+    }
+
+    /// `binding` was on `pane` on the last pass.
+    #[must_use]
+    pub fn lists(&self, pane: PaneId, binding: ObjectId) -> bool {
+        self.listed
+            .get(&pane)
+            .is_some_and(|list| list.iter().any(|(id, _)| *id == binding))
+    }
+
+    /// The bindings `pane` held on the last pass, in id order.
+    fn listed(&self, pane: PaneId) -> Vec<ObjectId> {
+        self.listed
+            .get(&pane)
+            .map(|list| list.iter().map(|(id, _)| *id).collect())
+            .unwrap_or_default()
+    }
+
+    /// A binding's columns as its own series would draw them: what the tree
+    /// reads, the pane computing none. Built once per row write, else the
+    /// handle the last call built; after a write from a row on, the last
+    /// handle's points before it are copied and the rest built.
+    #[must_use]
+    pub fn series(&self, binding: ObjectId) -> Option<Arc<Vec<Series>>> {
+        let b = self.bound.get(&binding)?;
+        let inst = self.instances.get(&b.key)?;
+        // `generation` moves only beside a row write, so the tail below keys on `writes` alone.
+        let key = (inst.born, inst.generation, inst.writes);
+        let looks = |d: &Drawn| {
+            d.outputs.iter().map(|(name, kind)| (name, *kind)).eq(b
+                .look
+                .outputs
+                .iter()
+                .map(|o| (&o.name, o.kind)))
+        };
+        let held = self
+            .drawn
+            .borrow()
+            .get(&binding)
+            .filter(|d| d.key.0 == inst.born && looks(d))
+            .map(|d| (d.key, d.series.clone()));
+        if let Some((held, series)) = &held
+            && *held == key
+        {
+            return Some(series.clone());
+        }
+        // The rows before `from` are the held handle's: a recompute's reach
+        // back to its first row keeps none.
+        let kept = held.and_then(|(held, series)| Some((inst.written.since(held.2)?, series)));
+        let read = self.read(binding)?;
+        // Each output's held points before `from`, which no write since
+        // touched: as many as the rows before it, else the whole is built.
+        let keep = kept.as_ref().and_then(|(from, series)| {
+            let at = read.times.partition_point(|t| t < from);
+            (series.len() == read.columns.len()
+                && series
+                    .iter()
+                    .all(|s| s.points.partition_point(|p| p.time < *from) == at))
+            .then_some((at, series))
+        });
+        let from = keep.map_or(0, |(at, _)| at);
+        let series: Arc<Vec<Series>> = Arc::new(
+            read.look
+                .outputs
+                .iter()
+                .zip(&read.columns)
+                .enumerate()
+                .map(|(i, (output, column))| {
+                    let mut points = Vec::with_capacity(read.times.len());
+                    if let Some((_, held)) = keep {
+                        points.extend_from_slice(&held[i].points[..from]);
+                    }
+                    points.extend(read.times[from..].iter().zip(&column[from..]).map(
+                        |(&time, &value)| Point {
+                            time,
+                            value,
+                            valid: value.is_finite(),
+                        },
+                    ));
+                    Series {
+                        name: output.name.clone(),
+                        points,
+                        style: style_of(output.kind),
+                    }
+                })
+                .collect(),
+        );
+        let points = series.iter().map(|s| s.points.len() - from).sum::<usize>();
+        self.points_built.set(self.points_built.get() + points);
+        let outputs = b
+            .look
+            .outputs
+            .iter()
+            .map(|o| (o.name.clone(), o.kind))
+            .collect();
+        self.drawn.borrow_mut().insert(
+            binding,
+            Drawn {
+                key,
+                outputs,
+                series: series.clone(),
+            },
+        );
+        Some(series)
+    }
+
+    /// The points [`Self::series`] has built since the Store was made: a
+    /// build's difference is what it copied.
+    #[must_use]
+    pub fn points_built(&self) -> usize {
+        self.points_built.get()
+    }
+
+    /// Each binding's first changed row since the last drain.
+    pub fn drain_changed(&mut self) -> Vec<(ObjectId, i64)> {
+        let mut out = Vec::new();
+        for (id, b) in &self.bound {
+            if let Some(from) = self.instances.get(&b.key).and_then(|i| i.changed_from) {
+                out.push((*id, from));
+            }
+        }
+        for inst in self.instances.values_mut() {
+            inst.changed_from = None;
+        }
+        out
+    }
+
+    /// `binding`'s rows and look, as of the last pass.
+    #[must_use]
+    pub fn read(&self, binding: ObjectId) -> Option<Read<'_>> {
+        let b = self.bound.get(&binding)?;
+        let inst = self.instances.get(&b.key)?;
+        Some(Read {
+            times: &inst.times,
+            // `Def.plots` and a manifest's outputs are one-to-one with the
+            // stream's outputs.
+            columns: inst.cols.iter().map(Vec::as_slice).collect(),
+            paints: inst.paints.iter().map(Vec::as_slice).collect(),
+            look: &b.look,
+            fault: inst.fault.clone(),
+            forming: inst.dirty,
+            drawings: inst.drawings.clone(),
+            providers: (inst.upstreams.iter())
+                .filter_map(|up| match &self.instances.get(up)?.recipe {
+                    Recipe::Product(rows) => Some(rows.providers.iter().cloned()),
+                    _ => None,
+                })
+                .flatten()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        })
+    }
+
+    /// Let `binding`'s built series go, as a fresh Store would hold none.
+    #[cfg(test)]
+    pub(crate) fn forget_drawn(&self, binding: ObjectId) {
+        self.drawn.borrow_mut().remove(&binding);
+    }
+
+    /// Let every built series go.
+    #[cfg(test)]
+    pub(crate) fn forget_every_drawn(&self) {
+        self.drawn.borrow_mut().clear();
+    }
+
+    #[cfg(test)]
+    fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+}
+
+/// `symbol`'s events of `read` from `from` through a week past `now`: its
+/// cash dividends (`DVCA`) and splits (`SPLF`, `SPLR`) off
+/// `get/corporate_actions` in the spans it takes, or its earnings reports
+/// off `get/earnings`. Every provider's row is knowable by its fetch, so a
+/// read at `now` holds today's announced ex date. A symbol of another class
+/// has none.
+///
+/// # Errors
+/// The read's refusal, in words.
+pub fn read_actions(
+    item: &Subject,
+    from: i64,
+    read: EventRead,
+    hub: &dyn taji_trading::hub::HistoryPlane,
+    now: i64,
+) -> Result<Dates, String> {
+    use taji_brokerage::InstrumentClass;
+    let (events, span, word): (&[anchor::Event], i64, &str) = match read {
+        EventRead::Actions => (
+            &[anchor::Event::Dividends, anchor::Event::Splits],
+            crate::wire::data::MAX_ACTIONS_SPAN,
+            "corporate_actions",
+        ),
+        EventRead::Earnings => (&[anchor::Event::Earnings], i64::MAX, "earnings"),
+    };
+    let mut dates: HashMap<anchor::Event, Vec<Dated>> = HashMap::new();
+    if item.class() == Some(InstrumentClass::Equity) {
+        let end = now + 7 * 86_400;
+        let mut at = from;
+        while at < end {
+            let to = at.saturating_add(span).min(end);
+            let product = match read {
+                EventRead::Actions => taji_brokerage::DataProduct::CorporateActions,
+                EventRead::Earnings => taji_brokerage::DataProduct::Earnings,
+            };
+            let g = taji_brokerage::Get {
+                from: Some(at),
+                limit: Some(taji_trading::hub::DEFAULT_LIMIT),
+                ..taji_brokerage::Get::new(product, vec![item.clone()], to)
+            };
+            let answer =
+                crate::wire::data::answer(&g, &taji_brokerage::Policy::default(), hub, now)
+                    .map_err(|refused| crate::wire::data::refusal_words(&refused, word))?;
+            for batch in answer.parts.iter().filter_map(|part| part.rows.batch()) {
+                for (event, mut d) in dated_of(batch) {
+                    dates.entry(event).or_default().append(&mut d);
+                }
+            }
+            at = to;
+        }
+    }
+    Ok(events
+        .iter()
+        .map(|&event| {
+            let mut d = dates.remove(&event).unwrap_or_default();
+            d.sort_by(|a, b| a.date.total_cmp(&b.date).then(a.knowable.cmp(&b.knowable)));
+            d.dedup_by(|a, b| {
+                (a.date, a.knowable) == (b.date, b.knowable)
+                    && a.values.map(f64::to_bits) == b.values.map(f64::to_bits)
+            });
+            (event, d.into())
+        })
+        .collect())
+}
+
+/// Each dividend (`DVCA`; dividends are cash) and split
+/// (`SPLF`, `SPLR`) row of a `corporate_actions` batch, dated by its
+/// `ex_date`, else its `effective_date` (a provider's splits may carry none), and
+/// each row of an `earnings` batch, with its [`event_fields`].
+fn dated_of(batch: &RecordBatch) -> HashMap<anchor::Event, Vec<Dated>> {
+    use arrow::array::{Array, AsArray, Decimal128Array};
+    use arrow::datatypes::{Date32Type, Int64Type};
+    let mut out: HashMap<anchor::Event, Vec<Dated>> = HashMap::new();
+    let date = |name: &str| {
+        batch
+            .column_by_name(name)
+            .map(|c| c.as_primitive::<Date32Type>())
+    };
+    let Some(knowable) = batch
+        .column_by_name("knowable_utc")
+        .map(|c| c.as_primitive::<Int64Type>())
+    else {
+        return out;
+    };
+    let caev = batch.column_by_name("caev").map(|c| c.as_string::<i32>());
+    let timing = batch
+        .column_by_name("timing")
+        .and_then(|c| c.as_string_opt::<i32>());
+    let (ex, effective, report) = (date("ex_date"), date("effective_date"), date("report_date"));
+    let decimals = |event: anchor::Event| -> Vec<Option<&Decimal128Array>> {
+        event_fields(event)
+            .iter()
+            .map(|name| batch.column_by_name(name)?.as_any().downcast_ref())
+            .collect()
+    };
+    let columns = anchor::Event::ALL.map(|e| (e, decimals(e)));
+    let valid = |c: Option<&arrow::array::Date32Array>, i: usize| {
+        c.filter(|c| c.is_valid(i)).map(|c| c.value(i))
+    };
+    for i in 0..batch.num_rows() {
+        // An earnings row dates its report but holds no instant of it
+        // (`knowable_utc` is when the row is known, `timing` at best bmo or
+        // amc), so the report is its session date's.
+        let (event, day) = match (&caev, report) {
+            (_, Some(_)) => (anchor::Event::Earnings, valid(report, i)),
+            (Some(caev), None) => match caev.is_valid(i).then(|| caev.value(i)) {
+                Some("DVCA") => (
+                    anchor::Event::Dividends,
+                    valid(ex, i).or(valid(effective, i)),
+                ),
+                Some("SPLF" | "SPLR") => {
+                    (anchor::Event::Splits, valid(ex, i).or(valid(effective, i)))
+                }
+                _ => continue,
+            },
+            (None, None) => return out,
+        };
+        let Some(date) =
+            day.and_then(|day| chrono::DateTime::from_timestamp(i64::from(day) * 86_400, 0))
+        else {
+            continue;
+        };
+        let mut values = [f64::NAN; 4];
+        let (_, fields) = columns
+            .iter()
+            .find(|(e, _)| *e == event)
+            .expect("every event");
+        for (v, column) in values.iter_mut().zip(fields) {
+            if let Some(x) = column.and_then(|c| taji_brokerage::read::dec_at(c, i)) {
+                *v = px::to_f64(x);
+            }
+        }
+        let mut known = knowable.value(i);
+        if event == anchor::Event::Earnings {
+            // A row fetched before its report (`knowable_utc` its fetch, no
+            // actual yet) is known no sooner than the report.
+            let bmo = timing.is_some_and(|t| t.is_valid(i) && t.value(i) == "bmo");
+            known = known.max(reported(date.date_naive(), bmo));
+        }
+        out.entry(event).or_default().push(Dated {
+            date: yyyymmdd(date.date_naive()),
+            knowable: known,
+            values,
+        });
+    }
+    out
+}
+
+/// When a report on `date` is out: 09:30 New York before the open (`bmo`),
+/// else the date's end there.
+fn reported(date: chrono::NaiveDate, bmo: bool) -> i64 {
+    use chrono::Datelike;
+    let day = |d: chrono::NaiveDate| {
+        jiff::civil::Date::new(
+            i16::try_from(d.year()).unwrap_or(i16::MAX),
+            i8::try_from(d.month()).unwrap_or(1),
+            i8::try_from(d.day()).unwrap_or(1),
+        )
+        .ok()
+    };
+    let at = if bmo {
+        day(date).and_then(|d| taji_brokerage::calendar::et_wall_instant(d, 9, 30))
+    } else {
+        date.succ_opt()
+            .and_then(day)
+            .and_then(|d| taji_brokerage::calendar::et_wall_instant(d, 0, 0))
+    };
+    at.map_or(i64::MAX, jiff::Timestamp::as_second)
+}
+
+/// `def`'s paints in slot-column order: each painted output's, in output
+/// order, then each fill's, in fill order.
+fn painted(def: &'static Def) -> impl Iterator<Item = &'static Paint> {
+    let plot = move |i: usize| {
+        def.paints
+            .iter()
+            .find(move |p| matches!(p, Paint::Plot { plot, .. } if *plot == i))
+    };
+    (0..def.plots.len())
+        .filter_map(plot)
+        .chain((0..def.fills.len()).filter_map(|k| def.fill_paint(k)))
+}
+
+/// One [`Sessions`] per upstream of a reader on `reader` that ends its rows
+/// at their close in the reader's view ([`Sessions::bar_end`]): a
+/// daily-or-coarser one of an extended-hours or 24h reader, whose `ends` hold
+/// regular closes (a daily key is regular-hours, [`SubscriptionKey::session`]);
+/// `None` for every other.
+fn extended_closes(upstreams: &[Key], reader: &SubscriptionKey) -> Vec<Option<Sessions>> {
+    let whole = matches!(reader.session, EquitySession::Extended | EquitySession::H24);
+    upstreams
+        .iter()
+        .map(|up| {
+            (whole && !up.series.timeframe.is_intraday())
+                .then(|| Sessions::new(SessionSpec::viewed(&up.series.symbol, reader.session)))
+        })
+        .collect()
+}
+
+/// The open of the bar on `up` (its symbol's) that chart `bar` falls in, by
+/// the calendar: an intraday one counted from the chart session's open
+/// ([`taji_trading::hub::bar_start`]), a coarser one the period holding the
+/// bar's session date; `None` for a bar outside every session.
+fn opened_in(up: &SubscriptionKey, bar: &Bar) -> Option<i64> {
+    if up.timeframe.is_intraday() {
+        return Some(crate::data::chart_bar_start(
+            &up.symbol,
+            up.session,
+            bar.time,
+            up.timeframe,
+        ));
+    }
+    if !bar.date.is_finite() {
+        return None;
+    }
+    let ymd = bar.date as i64;
+    let date = jiff::civil::Date::new(
+        i16::try_from(ymd / 10_000).ok()?,
+        i8::try_from(ymd / 100 % 100).ok()?,
+        i8::try_from(ymd % 100).ok()?,
+    )
+    .ok()?;
+    let midnight = date
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .ok()?
+        .timestamp();
+    Some(taji_types::bar_start(midnight.as_second(), up.timeframe))
+}
+
+/// The most intrabars a binding is served: up to the most
+/// recent 200,000 intrabars.
+const INTRABARS: usize = 200_000;
+
+/// The rows of `up`, a finer series' bars, inside chart `bar` closing at
+/// `end`, oldest first, its forming row while that is: from `bar`'s open on an
+/// intraday chart, else from its session date (a Globex session opens the
+/// evening before its date). Empty unless every chart bar from this one on is
+/// whole within `cap` ([`INTRABARS`]) of `up`'s newest row, with
+/// earlier chart bars served empty arrays: the chart bar holding `up`'s first row is
+/// whole only on an intraday chart whose bar opens on it. A chart bar whose
+/// intrabars the store lacks (a hole) serves those it holds.
+fn intrabars(up: &Instance, bar: &Bar, end: i64, cap: usize) -> std::ops::Range<usize> {
+    let day = Timeframe::Daily.seconds();
+    let intraday = bar.span < day;
+    let mut to = up.ends.partition_point(|&e| e <= end);
+    let from = if intraday {
+        up.times.partition_point(|&t| t < bar.time)
+    } else {
+        // A row outside every session window is undated (NaN), leaving dates
+        // unsorted: scan from a day before `bar`, as no session opens earlier
+        // before its date, and end on its last dated row.
+        let dates = &up.cols[5];
+        let lo = up.times.partition_point(|&t| t < bar.time - day).min(to);
+        let from = dates[lo..to]
+            .iter()
+            .position(|&d| d >= bar.date)
+            .map_or(to, |i| lo + i);
+        to = dates[from..to]
+            .iter()
+            .rposition(|d| !d.is_nan())
+            .map_or(from, |i| from + i + 1);
+        from
+    };
+    let whole = from > 0 || (intraday && up.times.first() == Some(&bar.time));
+    if !whole || up.times.len() - from > cap {
+        return 0..0;
+    }
+    from..to.max(from)
+}
+
+/// `up`'s newest closed row ending by `end`, its rows on `tf`; with
+/// `extended`, its [`extended_closes`] entry, a row ends at its extended close.
+fn closed_by(
+    up: &Instance,
+    tf: Timeframe,
+    end: i64,
+    extended: Option<&mut Sessions>,
+) -> Option<usize> {
+    let closed = up.times.len() - usize::from(up.dirty);
+    let mut at = up.ends[..closed]
+        .partition_point(|&e| e <= end)
+        .checked_sub(1)?;
+    if let Some(sessions) = extended {
+        while sessions.bar_end(up.times[at], tf) > end {
+            at = at.checked_sub(1)?;
+        }
+    }
+    Some(at)
+}
+
+/// The style a tree series carries for an output of `kind`; colours are the window's.
+pub(crate) fn style_of(kind: &str) -> Style {
+    let (width, render_kind) = match kind {
+        "histogram" | "columns" => (
+            1.0,
+            OutputRenderKind::Histogram(HistogramStyle {
+                baseline: 0.0,
+                up_color: 0,
+                down_color: 0,
+                rule: HistogramColorRule::Sign,
+            }),
+        ),
+        "marker" | "circles" | "cross" => (3.0, OutputRenderKind::Marker(MarkerShape::Circle)),
+        _ => (1.0, OutputRenderKind::Line),
+    };
+    Style {
+        color: 0,
+        width,
+        line_style: LineStyle::Solid,
+        render_kind,
+    }
+}
+
+/// The word the wire and the legend use for a pane.
+pub(crate) fn pane_word(pane: defs::Pane) -> &'static str {
+    match pane {
+        defs::Pane::Overlay => "overlay",
+        defs::Pane::Own => "subplot",
+    }
+}
+
+pub(crate) use settings::kind_word;
+
+/// A binding's look off its `Def`, params and style, `source` the word its
+/// legend prints for what it reads and `offset` the setting it prints for
+/// `Param("offset")` (a def's own `offset` param wins), on a chart of
+/// interval `chart`.
+fn look(
+    def: &'static Def,
+    params: &Value,
+    style: &settings::Style,
+    source: &str,
+    offset: i32,
+    chart: Timeframe,
+) -> Look {
+    let offsets = (def.offsets)(params).unwrap_or_default();
+    let plot_defaults = settings::plot_defaults(def);
+    let lower = |colors: &[&str]| -> Vec<String> {
+        colors.iter().map(|c| c.to_ascii_lowercase()).collect()
+    };
+    Look {
+        name: def.short.to_string(),
+        definition: def.id(),
+        pane: pane_word(def.pane),
+        legend: def
+            .legend
+            .iter()
+            .filter_map(|entry| match *entry {
+                Legend::Param("offset") if params.get("offset").is_none() => {
+                    Some((offset.to_string(), Some("offset".to_string())))
+                }
+                Legend::Param(key) => Some((legend_word(params.get(key)?)?, Some(key.to_string()))),
+                Legend::Word(key, words) => {
+                    let value = legend_word(params.get(key)?)?;
+                    let word = words
+                        .iter()
+                        .find(|(v, _)| *v == value)
+                        .map_or(value, |w| w.1.to_string());
+                    Some((word, Some(key.to_string())))
+                }
+                Legend::Text(text) => Some(match defs::Source::from_word(text) {
+                    Some(_) => (source.to_string(), Some("source".to_string())),
+                    None => (text.to_string(), None),
+                }),
+            })
+            .collect(),
+        levels: styled_levels(
+            def.levels
+                .iter()
+                .map(|l| (l.value, l.color, l.title, l.dash)),
+            style,
+        ),
+        fills: def
+            .fills
+            .iter()
+            .enumerate()
+            .map(|(k, fill)| {
+                let given = style.fills.get(k).and_then(Option::as_ref);
+                let paint = match def.fill_paint(k) {
+                    Some(Paint::Fill { colors, .. }) => Some(*colors),
+                    _ => None,
+                };
+                let colors = paint.unwrap_or(&[]);
+                // A palette entry written `#rrggbbaa` carries its own alpha,
+                // which replaces `alpha` for the rows in that slot; a bare
+                // colour keeps `alpha`. The window resolves it per row.
+                let colors = if colors.is_empty() {
+                    lower(&[fill.color])
+                } else {
+                    lower(colors)
+                };
+                Fill {
+                    between: fill.between,
+                    title: fill.title.to_string(),
+                    colors: given
+                        .and_then(|f| f.colors.clone())
+                        .filter(|given| given.len() == colors.len())
+                        .unwrap_or(colors),
+                    painted: paint.is_some(),
+                    computed: false,
+                    alpha: given.and_then(|f| f.alpha).unwrap_or(fill.alpha),
+                    visible: given.and_then(|f| f.visible).unwrap_or(true),
+                }
+            })
+            .collect(),
+        outputs: def
+            .plots
+            .iter()
+            .enumerate()
+            .map(|(i, plot)| {
+                let palette = def.paints.iter().find_map(|paint| match paint {
+                    Paint::Plot { plot, colors, .. } if *plot == i => Some(lower(colors)),
+                    _ => None,
+                });
+                Output {
+                    name: plot.name.to_string(),
+                    title: plot.title.to_string(),
+                    kind: kind_word(plot.kind),
+                    color: plot.color.to_ascii_lowercase(),
+                    painted: palette.is_some(),
+                    computed: false,
+                    colors: palette.unwrap_or_default(),
+                    width: plot_defaults[i].0,
+                    line: "solid",
+                    price_line: false,
+                    offset: offsets.get(i).copied().unwrap_or(0),
+                    bridge: false,
+                    glyph: None,
+                    visible: plot_defaults[i].1,
+                    unit: None,
+                }
+                .styled(style)
+            })
+            .collect(),
+        origin: None,
+        repaints: false,
+        show: Show::of(style, chart),
+        precision: style.precision.or(def.precision),
+        reads: None,
+        shader: None,
+    }
+}
+
+/// A custom definition's look off its manifest, resolved params and style,
+/// `words` what a plot source input prints, on a chart of interval `chart`.
+fn script_look(
+    desk: Option<DeskId>,
+    version: &Version,
+    params: &Value,
+    style: &settings::Style,
+    words: &[(String, String)],
+    chart: Timeframe,
+) -> Look {
+    let manifest = &version.manifest;
+    let defined = manifest.levels();
+    // The level grey.
+    let levels = styled_levels(
+        defined.iter().map(|&v| (v, "#787b86", "", Dash::Dashed)),
+        style,
+    );
+    Look {
+        name: manifest.name.clone(),
+        definition: version.named(desk),
+        pane: match manifest.pane {
+            ManifestPane::Own => "subplot",
+            ManifestPane::Price => "overlay",
+        },
+        legend: manifest
+            .inputs
+            .iter()
+            .filter_map(|(key, _)| {
+                let word = match words.iter().find(|(input, _)| input == key) {
+                    Some((_, word)) => word.clone(),
+                    None => legend_word(params.get(key)?)?,
+                };
+                Some((word, Some(key.clone())))
+            })
+            .collect(),
+        fills: manifest
+            .fills
+            .iter()
+            .enumerate()
+            .filter_map(|(k, (name, fill))| {
+                let given = style.fills.get(k).and_then(Option::as_ref);
+                let colors: Vec<String> = match fill.colors.is_empty() {
+                    false => fill.colors.clone(),
+                    true => fill.color.iter().cloned().collect(),
+                };
+                let colors = colors.iter().map(|c| c.to_ascii_lowercase()).collect();
+                // A plot's fill to one of its levels runs to where the style moved it.
+                let between = match manifest.between(fill)? {
+                    Between::PlotAt(a, v) => match defined.iter().position(|&l| l == v) {
+                        Some(k) => Between::PlotAt(a, levels[k].value),
+                        None => Between::PlotAt(a, v),
+                    },
+                    between => between,
+                };
+                Some(Fill {
+                    between,
+                    title: fill.title.clone().unwrap_or_else(|| name.clone()),
+                    colors: given
+                        .and_then(|f| f.colors.clone())
+                        .filter(|given: &Vec<String>| given.len() == fill.colors.len().max(1))
+                        .unwrap_or(colors),
+                    painted: fill.painted(),
+                    computed: fill.computed,
+                    alpha: given.and_then(|f| f.alpha).or(fill.alpha).unwrap_or(1.0),
+                    visible: given.and_then(|f| f.visible).unwrap_or(true),
+                })
+            })
+            .collect(),
+        levels,
+        outputs: manifest
+            .outputs()
+            .map(|(name, plot)| script_output(&name, plot).styled(style))
+            .collect(),
+        origin: None,
+        repaints: false,
+        show: Show::of(style, chart),
+        precision: style.precision,
+        reads: None,
+        shader: None,
+    }
+}
+
+/// A script plot's colour where it names none: `color.blue`, the
+/// default of `plot`, `plotchar` and `plotshape`, which the built-ins' lines
+/// take.
+const PLOT_COLOR: &str = "#2962ff";
+
+/// A custom's output `name` off its manifest `plot`, before any style: the
+/// chart's output and the catalog row's plot. A candle's or bar's part
+/// (`<plot>.high`) is titled by its plot and part, its palette or computed
+/// colour on its first.
+pub(crate) fn script_output(name: &str, plot: &Plot) -> Output {
+    let look = plot.look();
+    let (base, part) = name.split_once('.').unwrap_or((name, ""));
+    let first = matches!(part, "" | "open");
+    let colors: Vec<String> = match first {
+        true => look.map_or_else(Vec::new, |l| {
+            l.colors.iter().map(|c| c.to_ascii_lowercase()).collect()
+        }),
+        false => Vec::new(),
+    };
+    let computed = first && look.is_some_and(|l| l.computed);
+    let title = look
+        .and_then(|l| l.title.clone())
+        .unwrap_or_else(|| base.to_string());
+    Output {
+        name: name.to_string(),
+        title: match part {
+            "" => title,
+            part => format!("{title} {part}"),
+        },
+        kind: plot.word(),
+        color: colors.first().cloned().unwrap_or_else(|| {
+            look.and_then(|l| l.color.as_deref())
+                .unwrap_or(PLOT_COLOR)
+                .to_ascii_lowercase()
+        }),
+        painted: computed || !colors.is_empty(),
+        computed,
+        colors,
+        width: look.and_then(|l| l.width).unwrap_or(1),
+        line: "solid",
+        price_line: false,
+        offset: 0,
+        bridge: false,
+        glyph: match plot {
+            Plot::Char(g) => Some((g.char.clone(), g.at.clone())),
+            Plot::Marker { shape, at } => Some((shape.clone(), at.clone())),
+            _ => None,
+        },
+        visible: true,
+        unit: look.and_then(|l| l.unit.clone()),
+    }
+}
+
+/// A param as the legend prints it: numbers with a
+/// thousands comma, up to 6 decimals and no trailing zeros, strings as they are.
+fn legend_word(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(n) => Some(legend_number(n.as_f64()?)),
+        Value::String(s) => Some(s.clone()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn legend_number(value: f64) -> String {
+    let fixed = format!("{:.6}", value.abs());
+    let (int, frac) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    let mut grouped = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    let frac = frac.trim_end_matches('0');
+    let sign = if value < 0.0 && (int != "0" || !frac.is_empty()) {
+        "-"
+    } else {
+        ""
+    };
+    if frac.is_empty() {
+        format!("{sign}{grouped}")
+    } else {
+        format!("{sign}{grouped}.{frac}")
+    }
+}
+
+#[cfg(test)]
+mod perf;
+#[cfg(test)]
+mod ticks;
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use taji_chart_objects::source::{ChartObjectSource, DeskId, ObjectOwner};
+    use taji_indicators::Bars;
+    use taji_indicators_host::SessionSpec;
+
+    use super::*;
+
+    /// A calc series' drawings on 5, 2 and 1 chart bars 300 s apart: an x on a chart bar loses its `off`, one before the
+    /// first or past the last counts the chart's bars on the head or end spacing, polyline points by index; `first` and
+    /// `last` are the chart's, and one bar has no spacing to count on. Drawings with no `off` pass through untouched.
+    #[test]
+    fn placed_counts_an_off_x_in_the_charts_bars() {
+        let up: Arc<str> = r#"{"lines":[{"x1":0,"x2":4200,"off":{"x1":-1,"x2":0.5}},{"x1":3600,"x2":3900}],"labels":[{"x":6000,"off":{"x":1}}],"boxes":[],"polylines":[{"points":[[0,1],[4500,2],[7200,3]],"off":{"0":-1,"2":2}}],"tables":[],"first":1,"last":2}"#.into();
+        let at = |times: &[i64]| -> Value { serde_json::from_str(&placed(&up, times)).unwrap() };
+        let d = at(&[3600, 3900, 4200, 4500, 4800]);
+        assert_eq!(d["lines"][0]["off"], json!({"x1": -12.0}), "{d}");
+        assert_eq!(d["lines"][1].get("off"), None);
+        assert_eq!(d["labels"][0]["off"], json!({"x": 4.0}));
+        assert_eq!(d["polylines"][0]["off"], json!({"0": -12.0, "2": 8.0}));
+        assert_eq!((&d["first"], &d["last"]), (&json!(3600), &json!(4800)));
+        let d = at(&[3600, 3900]);
+        assert_eq!(d["lines"][0]["off"], json!({"x1": -12.0, "x2": 1.0}), "{d}");
+        assert_eq!(d["labels"][0]["off"], json!({"x": 7.0}));
+        assert_eq!(d["polylines"][0]["off"], json!({"0": -12.0, "2": 11.0}));
+        assert_eq!((&d["first"], &d["last"]), (&json!(3600), &json!(3900)));
+        let d = at(&[3600]);
+        for off in [&d["lines"][0], &d["labels"][0], &d["polylines"][0]].map(|r| r.get("off")) {
+            assert_eq!(off, None, "{d}");
+        }
+        assert_eq!((d.get("first"), d.get("last")), (None, None));
+        let plain: Arc<str> = r#"{"lines":[{"x1":3600,"x2":3900}],"labels":[],"boxes":[],"polylines":[],"tables":[]}"#.into();
+        assert!(Arc::ptr_eq(&placed(&plain, &[3600, 3900]), &plain));
+    }
+
+    pub(crate) const EMA: (&str, &str) = ("ema", r#"{"period": 9}"#);
+    pub(crate) const RSI: (&str, &str) = ("rsi", r#"{"length": 14}"#);
+    pub(crate) const VOLUME: (&str, &str) = ("volume", r#"{"ma_length": 5}"#);
+
+    pub(crate) fn key() -> SubscriptionKey {
+        SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute)
+            .session(EquitySession::Extended)
+    }
+
+    fn d(v: f64) -> rust_decimal::Decimal {
+        px::from_f64(v).unwrap()
+    }
+
+    /// A reproducible random walk of `n` one-minute bars.
+    pub(crate) fn ohlcv(n: usize) -> Vec<OHLCV> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut rand = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut price = 100.0_f64;
+        (0..n)
+            .map(|i| {
+                price = (price + rand() * 4.0 - 2.0).max(1.0);
+                let open = (price * 100.0).round() / 100.0;
+                OHLCV {
+                    time: 1_700_000_000 + i as i64 * 60,
+                    open: d(open),
+                    high: d(open + 1.0),
+                    low: d(open - 1.0),
+                    close: d(open + 0.25),
+                    volume: d((100.0 + rand() * 9900.0).round()),
+                    vwap: None,
+                    ..OHLCV::default()
+                }
+            })
+            .collect()
+    }
+
+    fn tick(o: &OHLCV, close: f64) -> OHLCV {
+        OHLCV {
+            close: d(close),
+            volume: o.volume / rust_decimal::Decimal::TWO,
+            ..*o
+        }
+    }
+
+    pub(crate) fn binding(spec: (&str, &str)) -> IndicatorBinding {
+        binding_as(ObjectId(uuid::Uuid::now_v7()), spec)
+    }
+
+    fn binding_as(id: ObjectId, (name, params): (&str, &str)) -> IndicatorBinding {
+        let def = taji_indicators::defs::resolve(name).expect("a built-in");
+        IndicatorBinding {
+            def: Some(def),
+            ..IndicatorBinding::new(
+                id,
+                ChartObjectSource {
+                    owner: ObjectOwner::Builtin,
+                    desk_id: DeskId(uuid::Uuid::now_v7()),
+                    model: None,
+                    turn_id: None,
+                },
+                def.id(),
+                serde_json::from_str(params).unwrap(),
+            )
+        }
+    }
+
+    /// An engine over `bars` holding `specs`' bindings, and their ids.
+    pub(crate) fn engine(bars: &[OHLCV], specs: &[(&str, &str)]) -> (ChartEngine, Vec<ObjectId>) {
+        let mut engine = ChartEngine::new(800.0, 600.0);
+        engine.set_data(bars.to_vec());
+        let ids = specs
+            .iter()
+            .map(|&spec| {
+                let b = binding(spec);
+                let id = b.id;
+                engine.chart_objects_mut().add(Box::new(b)).expect("seats");
+                id
+            })
+            .collect();
+        (engine, ids)
+    }
+
+    pub(crate) fn pass(store: &mut Store, panes: &[(PaneId, &ChartEngine)], now: Instant) {
+        pass_on(store, &key(), panes, now);
+    }
+
+    /// [`pass`] on `series`.
+    pub(crate) fn pass_on(
+        store: &mut Store,
+        series: &SubscriptionKey,
+        panes: &[(PaneId, &ChartEngine)],
+        now: Instant,
+    ) {
+        let panes: Vec<_> = panes
+            .iter()
+            .map(|&(id, engine)| Pane {
+                id,
+                series: series.clone(),
+                engine,
+                live: true,
+            })
+            .collect();
+        store.pass(&panes, &[], now);
+    }
+
+    /// `o` through `engine` then the store, as `turn` does.
+    pub(crate) fn live(store: &mut Store, engine: &mut ChartEngine, o: OHLCV, closed: bool) {
+        live_on(store, engine, &key(), o, closed);
+    }
+
+    /// [`live`] on `series`.
+    pub(crate) fn live_on(
+        store: &mut Store,
+        engine: &mut ChartEngine,
+        series: &SubscriptionKey,
+        o: OHLCV,
+        closed: bool,
+    ) {
+        if closed {
+            engine.append_bar(o);
+        } else {
+            engine.update_bar(o);
+        }
+        let event = Event::Bars(vec![(o, closed)]);
+        store.event(series, &event, engine.bars(), !engine.last_bar_is_closed());
+    }
+
+    /// `def`'s batch over `bars`, its source and `params`; session columns
+    /// classified at `span`.
+    fn compute(
+        def: &Def,
+        bars: &[OHLCV],
+        span: i64,
+        opens_session: bool,
+        params: &Value,
+    ) -> Vec<Vec<f64>> {
+        let mut sessions = Sessions::new(SessionSpec::US);
+        let s: Vec<Session> = bars
+            .iter()
+            .map(|o| sessions.classify(o.time, span))
+            .collect();
+        let col = |f: fn(&OHLCV) -> rust_decimal::Decimal| {
+            bars.iter().map(|o| px::to_f64(f(o))).collect::<Vec<f64>>()
+        };
+        let time: Vec<i64> = bars.iter().map(|o| o.time).collect();
+        let (open, high, low) = (col(|o| o.open), col(|o| o.high), col(|o| o.low));
+        let (close, volume) = (col(|o| o.close), col(|o| o.volume));
+        let date: Vec<f64> = s.iter().map(|s| s.date).collect();
+        let phase: Vec<f64> = s.iter().map(|s| s.phase).collect();
+        let regular_open: Vec<f64> = s.iter().map(|s| s.regular_open).collect();
+        let src: Vec<f64> = (0..bars.len())
+            .map(|i| {
+                def.source.of(&Bar {
+                    open: open[i],
+                    high: high[i],
+                    low: low[i],
+                    close: close[i],
+                    ..Bar::default()
+                })
+            })
+            .collect();
+        let bars = Bars {
+            time: &time,
+            open: &open,
+            high: &high,
+            low: &low,
+            close: &close,
+            volume: &volume,
+            session_date: &date,
+            session_phase: &phase,
+            regular_open: &regular_open,
+            opens_session,
+            events: &[],
+        };
+        (def.compute)(&bars, &src, params).expect("its params compute")
+    }
+
+    fn batch((name, params): (&str, &str), bars: &[OHLCV]) -> Vec<Vec<f64>> {
+        let def = defs::by_name(name).expect("a built-in");
+        let params = serde_json::from_str(params).unwrap();
+        compute(def, bars, key().timeframe.seconds(), false, &params)
+    }
+
+    /// `id`'s rows are `want` over `bars`, bit for bit.
+    fn reads(store: &Store, id: ObjectId, bars: &[OHLCV], want: &[Vec<f64>]) {
+        let read = store.read(id).expect("a read");
+        let times: Vec<i64> = bars.iter().map(|o| o.time).collect();
+        assert_eq!(read.times, times.as_slice());
+        assert_eq!(read.columns.len(), want.len());
+        for (o, (got, want)) in read.columns.iter().zip(want).enumerate() {
+            for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                assert_eq!(g.to_bits(), w.to_bits(), "output {o} row {i}: {g} vs {w}");
+            }
+        }
+    }
+
+    fn changed(store: &mut Store) -> Vec<(ObjectId, i64)> {
+        let mut out = store.drain_changed();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn streamed_values_equal_the_batch() {
+        let all = ohlcv(400);
+        for spec in [EMA, RSI, VOLUME] {
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            let (mut engine, ids) = engine(&all[..300], &[spec]);
+            pass(&mut store, &[(1, &engine)], Instant::now());
+            reads(&store, ids[0], &all[..300], &batch(spec, &all[..300]));
+            for o in &all[300..] {
+                let c = px::to_f64(o.close);
+                live(&mut store, &mut engine, tick(o, c + 3.0), false);
+                live(&mut store, &mut engine, tick(o, c - 2.0), false);
+                live(&mut store, &mut engine, *o, true);
+            }
+            reads(&store, ids[0], &all, &batch(spec, &all));
+        }
+    }
+
+    /// A timed pass splits its time by stage and counts the instances it
+    /// recomputed and their bars; an untimed one, or a later event, reads no
+    /// clock and leaves zeros.
+    #[test]
+    fn a_timed_pass_splits_its_time_by_stage() {
+        let all = ohlcv(300);
+        let (mut engine, _) = engine(&all[..200], &[VOLUME, EMA]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        crate::telemetry::set_timing(Some(true));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let split = store.split();
+        assert_eq!((split.recomputed, split.bars), (2, 400), "{split}");
+        assert!(split.ms.iter().all(|ms| *ms >= 0.0) && split.ms.iter().sum::<f64>() > 0.0);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!((store.split().recomputed, store.split().bars), (0, 0));
+        crate::telemetry::set_timing(Some(false));
+        live(&mut store, &mut engine, all[200], true);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        crate::telemetry::set_timing(None);
+        assert_eq!(store.split(), PassSplit::default());
+    }
+
+    #[test]
+    fn a_tick_moves_one_row_and_a_close_appends_one() {
+        let all = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..50], &[EMA]);
+        let now = Instant::now();
+        pass(&mut store, &[(1, &engine)], now);
+        assert_eq!(changed(&mut store), vec![(ids[0], all[0].time)]);
+
+        let o = all[50];
+        live(&mut store, &mut engine, tick(&o, 90.0), false);
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), 51);
+        assert_eq!(changed(&mut store), vec![(ids[0], o.time)]);
+        let first = *store.read(ids[0]).unwrap().columns[0].last().unwrap();
+
+        live(&mut store, &mut engine, tick(&o, 110.0), false);
+        let read = store.read(ids[0]).unwrap();
+        assert_eq!(read.times.len(), 51, "a tick overwrites its row");
+        assert!(*read.columns[0].last().unwrap() > first);
+        assert_eq!(changed(&mut store), vec![(ids[0], o.time)]);
+
+        live(&mut store, &mut engine, o, true);
+        assert_eq!(changed(&mut store), vec![(ids[0], o.time)]);
+        live(&mut store, &mut engine, all[51], true);
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), 52);
+        assert_eq!(changed(&mut store), vec![(ids[0], all[51].time)]);
+        reads(&store, ids[0], &all[..52], &batch(EMA, &all[..52]));
+        assert!(changed(&mut store).is_empty(), "drained");
+    }
+
+    #[test]
+    fn a_series_is_one_handle_until_a_row_is_written() {
+        let all = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..50], &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let first = store.series(ids[0]).expect("its series");
+        store.drain_changed();
+        let again = store.series(ids[0]).expect("its series");
+        assert!(Arc::ptr_eq(&first, &again), "no write, the same handle");
+        let built = store.points_built();
+        assert!(store.series(ids[0]).is_some());
+        assert_eq!(store.points_built(), built, "a hit builds no point");
+
+        let o = all[50];
+        live(&mut store, &mut engine, tick(&o, 90.0), false);
+        let ticked = store.series(ids[0]).expect("its series");
+        assert!(
+            !Arc::ptr_eq(&again, &ticked),
+            "a tick's row is a new handle"
+        );
+        live(&mut store, &mut engine, tick(&o, 110.0), false);
+        let moved = store.series(ids[0]).expect("its series");
+        let last = |s: &Arc<Vec<Series>>| *s[0].points.last().expect("a point");
+        assert_eq!(last(&moved).time, o.time);
+        assert!(
+            last(&moved).value > last(&ticked).value,
+            "the tick moved its last point"
+        );
+        assert!(Arc::ptr_eq(&moved, &store.series(ids[0]).unwrap()));
+    }
+
+    /// After a write, a series is its last handle's points before the first
+    /// row written and the rest built: the same series a whole build makes,
+    /// building the written rows alone; a recompute builds the whole.
+    #[test]
+    fn a_write_rebuilds_the_series_from_its_first_written_row() {
+        let all = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..50], &[EMA, VOLUME]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        for id in &ids {
+            assert!(store.series(*id).is_some());
+        }
+        store.drain_changed();
+        // Each binding's series as a whole build makes it, and the points
+        // `series` built for it.
+        let built = |store: &Store, id: ObjectId| {
+            let before = store.points_built();
+            let tail = store.series(id).expect("its series");
+            let points = store.points_built() - before;
+            store.forget_drawn(id);
+            let whole = store.series(id).expect("its series");
+            // By bits: a warm-up row is NaN.
+            let rows = |s: &Arc<Vec<Series>>| {
+                s.iter()
+                    .flat_map(|s| {
+                        s.points
+                            .iter()
+                            .map(|p| (s.name.clone(), p.time, p.value.to_bits(), p.valid))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(&tail), rows(&whole), "the tail build is the whole one");
+            (tail, points)
+        };
+        let outputs = |store: &Store, id: ObjectId| store.read(id).unwrap().columns.len();
+        let o = all[50];
+        type Step = Box<dyn Fn(&mut Store, &mut ChartEngine)>;
+        let steps: [(&str, Step, usize); 4] = [
+            (
+                "a new forming bar",
+                Box::new(move |s, e| live(s, e, tick(&o, 90.0), false)),
+                1,
+            ),
+            (
+                "a forming tick",
+                Box::new(move |s, e| live(s, e, tick(&o, 110.0), false)),
+                1,
+            ),
+            (
+                "its close and the next bar's",
+                Box::new(move |s, e| {
+                    live(s, e, o, true);
+                    live(s, e, all[51], true);
+                }),
+                2,
+            ),
+            (
+                "a recompute",
+                Box::new(|s, e| s.event(&key(), &Event::Reload, e.bars(), false)),
+                52,
+            ),
+        ];
+        for (what, step, rows) in steps {
+            let held: Vec<_> = ids.iter().map(|id| store.series(*id).unwrap()).collect();
+            step(&mut store, &mut engine);
+            for (id, held) in ids.iter().zip(&held) {
+                let (tail, points) = built(&store, *id);
+                assert!(!Arc::ptr_eq(held, &tail), "{what}: a new handle");
+                assert_eq!(
+                    points,
+                    rows * outputs(&store, *id),
+                    "{what}: the rows it built"
+                );
+            }
+        }
+    }
+
+    /// A write's first row, by the writes count after it: the earliest of
+    /// every write since, nothing once it is no longer kept.
+    #[test]
+    fn written_answers_the_first_row_any_later_write_touched() {
+        let mut written = Written::default();
+        written.push(1, 100);
+        written.push(2, 200);
+        written.push(3, 200);
+        written.push(4, 300);
+        assert_eq!(written.since(0), Some(100));
+        assert_eq!(written.since(1), Some(200));
+        assert_eq!(written.since(3), Some(300));
+        assert_eq!(written.since(4), Some(i64::MAX), "nothing since");
+        written.push(5, i64::MIN);
+        assert_eq!(written.since(4), Some(i64::MIN), "a clear reaches back");
+        assert_eq!(written.kept.len(), 1, "the earlier writes are under it");
+        for n in 6..6 + WRITTEN as u64 + 1 {
+            written.push(n, n as i64);
+        }
+        assert_eq!(written.since(4), None, "past what it keeps");
+        assert_eq!(written.since(5 + WRITTEN as u64), Some(6 + WRITTEN as i64));
+    }
+
+    #[test]
+    fn a_recompute_is_a_new_handle() {
+        let bars = ohlcv(200);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&bars, &[RSI]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let before = store.series(ids[0]).expect("its series");
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        let after = store.series(ids[0]).expect("its series");
+        assert!(!Arc::ptr_eq(&before, &after));
+        let rows = |s: &Arc<Vec<Series>>| -> Vec<(i64, u64)> {
+            s[0].points
+                .iter()
+                .map(|p| (p.time, p.value.to_bits()))
+                .collect()
+        };
+        assert_eq!(rows(&before), rows(&after), "the same rows recomputed");
+    }
+
+    #[test]
+    fn a_binding_gone_from_the_pass_drops_its_series() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&ohlcv(60), &[EMA]);
+        let now = Instant::now();
+        pass(&mut store, &[(1, &engine)], now);
+        assert!(store.series(ids[0]).is_some());
+        assert!(store.drawn.borrow().contains_key(&ids[0]));
+        pass(&mut store, &[], now);
+        assert!(store.drawn.borrow().is_empty(), "its handle is let go");
+        assert!(store.series(ids[0]).is_none());
+    }
+
+    /// The loop's intake merges a forming tick over its bar's last one
+    /// ([`crate::data::conflate_into`]): the store reads the same as when
+    /// every tick reached it.
+    #[test]
+    fn a_conflated_feed_reads_as_the_whole_feed() {
+        let all = ohlcv(70);
+        let mut feed = Vec::new();
+        for o in &all[50..] {
+            for (i, close) in [0.5, -0.75, 1.25, 0.1].into_iter().enumerate() {
+                let open = rust_decimal::prelude::ToPrimitive::to_f64(&o.open).expect("a price");
+                let bar = tick(o, open + close);
+                feed.push((bar, false));
+                if i == 2 {
+                    // The same tick twice, as a vendor resends one.
+                    feed.push((bar, false));
+                }
+            }
+            feed.push((*o, true));
+        }
+        let message = |(bar, is_closed): (OHLCV, bool)| DataMessage::BarUpdate {
+            snapshots: vec![taji_types::BarSnapshot {
+                symbol: "AAPL".into(),
+                timeframe: taji_types::Timeframe::OneMinute,
+                bar,
+                is_closed,
+            }],
+            request_id: 1,
+            key: key(),
+            provider: taji_alpaca::provider(),
+        };
+        let apply = |messages: Vec<DataMessage>| {
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            let (mut engine, ids) = engine(&all[..50], &[EMA, RSI]);
+            pass(&mut store, &[(1, &engine)], Instant::now());
+            for msg in messages {
+                if let DataMessage::BarUpdate { snapshots, .. } = msg {
+                    for s in snapshots {
+                        live(&mut store, &mut engine, s.bar, s.is_closed);
+                    }
+                }
+            }
+            ids.iter()
+                .map(|&id| {
+                    let read = store.read(id).expect("a read");
+                    // By bits, so a warm-up NaN equals its twin.
+                    let columns: Vec<Vec<u64>> = read
+                        .columns
+                        .iter()
+                        .map(|c| c.iter().map(|v| v.to_bits()).collect())
+                        .collect();
+                    (read.times.to_vec(), columns)
+                })
+                .collect::<Vec<_>>()
+        };
+        let whole: Vec<DataMessage> = feed.iter().copied().map(message).collect();
+        let mut backlog = std::collections::VecDeque::new();
+        let mut merged = 0;
+        for msg in feed.iter().copied().map(message) {
+            merged += usize::from(crate::data::conflate_into(&mut backlog, msg));
+        }
+        assert_eq!(merged, 20 * 4, "every tick but each bar's last forming one");
+        assert_eq!(apply(backlog.into_iter().collect()), apply(whole));
+    }
+
+    #[test]
+    fn a_restatement_recomputes_from_the_origin() {
+        let mut bars = ohlcv(200);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&bars, &[RSI]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        store.drain_changed();
+
+        bars[120].close = d(500.0);
+        engine.set_data(bars.clone());
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        reads(&store, ids[0], &bars, &batch(RSI, &bars));
+        assert_eq!(changed(&mut store), vec![(ids[0], bars[0].time)]);
+    }
+
+    #[test]
+    fn a_backfill_recomputes_from_the_new_origin() {
+        let all = ohlcv(300);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[100..], &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        store.drain_changed();
+
+        engine.merge_historical(all[..100].to_vec());
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        reads(&store, ids[0], &all, &batch(EMA, &all));
+        assert_eq!(changed(&mut store), vec![(ids[0], all[0].time)]);
+    }
+
+    /// A gap's fill, folded and sent by `data::Sub::send_bars`, is one
+    /// `HistoricalExtension` inside the held span: the engine merges it and
+    /// the instance recomputes once over the whole series, from the first bar it moved.
+    #[test]
+    fn a_mended_hole_recomputes_over_the_whole_series_once() {
+        let all = ohlcv(300);
+        let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&holed, &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        store.drain_changed();
+
+        let mend = DataMessage::HistoricalExtension {
+            bars: all[100..200].to_vec(),
+            request_id: 1,
+            key: key(),
+        };
+        let event = Event::of(&mend, true).expect("a mend moves the bars");
+        assert!(matches!(event, Event::Reload));
+        if let DataMessage::HistoricalExtension { bars, .. } = &mend {
+            engine.merge_historical(bars.clone());
+        }
+        store.event(&key(), &event, engine.bars(), false);
+        reads(&store, ids[0], &all, &batch(EMA, &all));
+        assert_eq!(changed(&mut store), vec![(ids[0], all[0].time)]);
+    }
+
+    /// A fill inside a held bucket (a 5m bar short the minute a re-dial lost)
+    /// is that bucket's bar again: it replaces the held one at its time and
+    /// the instance recomputes over it.
+    #[test]
+    fn a_filled_bucket_replaces_its_held_bar_and_recomputes() {
+        let all = ohlcv(300);
+        let mut short = all.clone();
+        short[150].close = short[150].open;
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&short, &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        store.drain_changed();
+
+        let fill = DataMessage::HistoricalExtension {
+            bars: vec![all[150]],
+            request_id: 1,
+            key: key(),
+        };
+        let event = Event::of(&fill, true).expect("a fill moves the bars");
+        if let DataMessage::HistoricalExtension { bars, .. } = &fill {
+            engine.merge_historical(bars.clone());
+        }
+        store.event(&key(), &event, engine.bars(), false);
+        assert_eq!(engine.bars()[150], all[150], "the held bar replaced");
+        reads(&store, ids[0], &all, &batch(EMA, &all));
+    }
+
+    #[test]
+    fn an_out_of_order_bar_recomputes_from_the_panes_bars() {
+        let all = ohlcv(120);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..100], &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+
+        // A tick at a new time while one is forming: both the engine and the
+        // instance implicitly close the forming bar and advance with the tail forming.
+        live(&mut store, &mut engine, tick(&all[100], 95.0), false);
+        live(&mut store, &mut engine, tick(&all[101], 96.0), false);
+        let held = engine.bars().to_vec();
+        assert_eq!(held.len(), 102);
+        reads(&store, ids[0], &held, &batch(EMA, &held));
+        // The tail is still forming: the next tick moves it in place.
+        live(&mut store, &mut engine, tick(&all[101], 99.0), false);
+        let held = engine.bars().to_vec();
+        reads(&store, ids[0], &held, &batch(EMA, &held));
+
+        // A close at or before the last closed bar (a late correction).
+        live(&mut store, &mut engine, all[101], true);
+        live(&mut store, &mut engine, tick(&all[101], 101.0), true);
+        let held = engine.bars().to_vec();
+        assert_eq!(held.len(), 102);
+        reads(&store, ids[0], &held, &batch(EMA, &held));
+    }
+
+    #[test]
+    fn two_panes_on_one_key_share_one_instance() {
+        let all = ohlcv(80);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut one, a) = engine(&all[..70], &[EMA]);
+        let (two, b) = engine(&all[..70], &[EMA]);
+        let now = Instant::now();
+        pass(&mut store, &[(2, &two), (1, &one)], now);
+        assert_eq!(store.instance_count(), 1);
+        store.drain_changed();
+
+        live(&mut store, &mut one, all[70], true);
+        assert_eq!(store.read(a[0]).unwrap().times.len(), 71);
+        assert_eq!(store.read(b[0]).unwrap().times.len(), 71);
+        let mut both = vec![(a[0], all[70].time), (b[0], all[70].time)];
+        both.sort();
+        assert_eq!(changed(&mut store), both);
+
+        pass(&mut store, &[(2, &two)], now);
+        assert_eq!(store.instance_count(), 1);
+        reads(&store, b[0], &all[..71], &batch(EMA, &all[..71]));
+        assert!(
+            changed(&mut store).is_empty(),
+            "a pane leaving changes nothing"
+        );
+    }
+
+    #[test]
+    fn an_unread_instance_is_dropped_after_the_grace() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, _) = engine(&ohlcv(30), &[EMA]);
+        let t0 = Instant::now();
+        pass(&mut store, &[(1, &engine)], t0);
+        assert_eq!(store.instance_count(), 1);
+        pass(&mut store, &[], t0 + GRACE - Duration::from_secs(1));
+        assert_eq!(store.instance_count(), 1);
+        pass(&mut store, &[], t0 + GRACE + Duration::from_secs(1));
+        assert_eq!(store.instance_count(), 0);
+    }
+
+    /// Column rows released at 10, 25 and 40 minutes into `bars`, as bound.
+    fn released_rows(bars: &[OHLCV], values: &[f64]) -> crate::series::Bound {
+        let rows = [(10, 0), (25, 1), (40, 2)]
+            .iter()
+            .take(values.len())
+            .map(|&(m, i)| (bars[0].time + m * 60, vec![values[i]]))
+            .collect();
+        let mut bound = crate::series::Bound {
+            dataset_id: "series:x@1".into(),
+            available: None,
+            arrived: Vec::new(),
+            table: taji_trading::hub::store::Table {
+                columns: vec!["v".into()],
+                rows,
+            },
+            column: 0,
+            released: Arc::default(),
+            stepped: crate::series::Stepped::default(),
+        };
+        bound.released = crate::series::released(&bound).into();
+        bound
+    }
+
+    fn column(id: ObjectId, pane: PaneId, bound: &crate::series::Bound) -> Column {
+        Column {
+            pane,
+            id,
+            dataset: "series:x".into(),
+            dataset_id: bound.dataset_id.clone(),
+            name: "x.v".into(),
+            column: "v".into(),
+            released: bound.released.clone(),
+        }
+    }
+
+    /// `bound` stepped over `bars`, keyed by time into one column of rows.
+    fn stepped(bound: &crate::series::Bound, bars: &[OHLCV]) -> Vec<f64> {
+        let bars: Vec<taji_chart_objects::Bar> = bars
+            .iter()
+            .map(|o| taji_chart_objects::Bar {
+                time: o.time,
+                open: px::to_f64(o.open),
+                high: px::to_f64(o.high),
+                low: px::to_f64(o.low),
+                close: px::to_f64(o.close),
+                volume: px::to_f64(o.volume),
+            })
+            .collect();
+        let series = crate::series::step_series("x.v", bound, &bars);
+        bars.iter()
+            .map(|b| {
+                series
+                    .points
+                    .iter()
+                    .find(|p| p.time == b.time)
+                    .map_or(f64::NAN, |p| p.value)
+            })
+            .collect()
+    }
+
+    fn column_reads(store: &Store, id: ObjectId, bars: &[OHLCV], bound: &crate::series::Bound) {
+        reads(store, id, bars, &[stepped(bound, bars)]);
+    }
+
+    fn live_pane(id: PaneId, engine: &ChartEngine) -> Pane<'_> {
+        Pane {
+            id,
+            series: key(),
+            engine,
+            live: true,
+        }
+    }
+
+    #[test]
+    fn a_column_instance_holds_a_row_per_bar_as_step_series_draws_it() {
+        let all = ohlcv(60);
+        let bound = released_rows(&all, &[10.0, 20.0, 30.0]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, _) = engine(&all[..50], &[]);
+        let id = ObjectId::new();
+        store.pass(
+            &[live_pane(1, &engine)],
+            &[column(id, 1, &bound)],
+            Instant::now(),
+        );
+        let read = store.read(id).expect("a read");
+        assert!(read.columns[0][0].is_nan(), "NaN before the first row");
+        assert_eq!(read.columns[0][10], 10.0);
+        assert_eq!(read.columns[0][24], 10.0, "carried forward");
+        assert_eq!(read.columns[0][25], 20.0);
+        assert_eq!(
+            (read.look.name.as_str(), read.look.pane),
+            ("series:x", "overlay")
+        );
+        // The legend reads the dataset, then its column (the walk's s1).
+        assert_eq!(read.look.legend, vec![("v".to_string(), None)]);
+        assert_eq!(
+            read.look.outputs,
+            vec![Output {
+                name: "x.v".into(),
+                title: "x.v".into(),
+                kind: "line",
+                color: String::new(),
+                colors: Vec::new(),
+                painted: false,
+                computed: false,
+                width: 1,
+                line: "solid",
+                price_line: false,
+                offset: 0,
+                bridge: false,
+                glyph: None,
+                visible: true,
+                unit: None,
+            }]
+        );
+        column_reads(&store, id, &all[..50], &bound);
+
+        let o = all[50];
+        live(&mut store, &mut engine, tick(&o, 90.0), false);
+        live(&mut store, &mut engine, o, true);
+        live(&mut store, &mut engine, all[51], true);
+        column_reads(&store, id, &all[..52], &bound);
+        assert_eq!(store.series(id).expect("its series")[0].name, "x.v");
+    }
+
+    #[test]
+    fn two_panes_on_one_series_share_a_column_instance_and_a_frozen_pane_has_its_own() {
+        let all = ohlcv(60);
+        let bound = released_rows(&all, &[10.0, 20.0]);
+        let (mut one, mut two) = (ObjectId::new(), ObjectId::new());
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (a, _) = engine(&all, &[]);
+        let (b, _) = engine(&all, &[]);
+        let columns = [column(one, 1, &bound), column(two, 2, &bound)];
+        store.pass(
+            &[live_pane(1, &a), live_pane(2, &b)],
+            &columns,
+            Instant::now(),
+        );
+        assert_eq!(store.instance_count(), 1);
+        column_reads(&store, one, &all, &bound);
+        column_reads(&store, two, &all, &bound);
+
+        (one, two) = (ObjectId::new(), ObjectId::new());
+        let columns = [column(one, 1, &bound), column(two, 2, &bound)];
+        let panes = [
+            Pane {
+                live: false,
+                ..live_pane(1, &a)
+            },
+            live_pane(2, &b),
+        ];
+        store.pass(&panes, &columns, Instant::now());
+        assert_eq!(store.instance_count(), 2, "the frozen pane's is its own");
+        column_reads(&store, one, &all, &bound);
+    }
+
+    #[test]
+    fn a_column_whose_released_gained_a_row_recomputes_and_reports_it() {
+        let all = ohlcv(60);
+        let before = released_rows(&all, &[10.0, 20.0]);
+        let after = released_rows(&all, &[10.0, 20.0, 30.0]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, _) = engine(&all, &[]);
+        let id = ObjectId::new();
+        let now = Instant::now();
+        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &before)], now);
+        store.drain_changed();
+
+        let same = released_rows(&all, &[10.0, 20.0]);
+        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &same)], now);
+        assert!(changed(&mut store).is_empty(), "equal rows change nothing");
+
+        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &after)], now);
+        column_reads(&store, id, &all, &after);
+        assert_eq!(changed(&mut store), vec![(id, all[0].time)]);
+        assert_eq!(store.instance_count(), 1);
+    }
+
+    /// A push reads the store and resolves each chart with the sinks
+    /// unlocked, so a socket's `watch` never waits on it.
+    #[test]
+    fn a_push_holds_no_lock_while_it_builds_slices() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, _) = engine(&ohlcv(30), &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let sinks = Sinks::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        sinks.watch("desk/d/chart".into(), tx);
+        sinks.push(&mut store, |_| {
+            assert!(sinks.0.try_lock().is_ok(), "a watch would wait on the push");
+            Some(Some(1))
+        });
+        assert!(matches!(rx.try_recv(), Ok(Pushed::Rows(_))));
+        assert_eq!(sinks.len(), 1);
+    }
+
+    /// Conflated slices start at the earliest row either touched; a slice from
+    /// before the held one's first row replaces it.
+    #[test]
+    fn a_later_slice_merges_from_its_first_row() {
+        let slice = |times: &[i64]| Slice {
+            binding: ObjectId::new(),
+            times: times.to_vec(),
+            columns: vec![times.iter().map(|&t| t as f64).collect()],
+            paints: vec![times.iter().map(|&t| (t % 4) as f64).collect()],
+            look: Look {
+                name: "EMA".into(),
+                definition: "ema@1".into(),
+                pane: "overlay",
+                legend: Vec::new(),
+                levels: Vec::new(),
+                fills: Vec::new(),
+                outputs: Vec::new(),
+                origin: None,
+                repaints: false,
+                show: Show::of(&settings::Style::default(), Timeframe::OneMinute),
+                precision: None,
+                reads: None,
+                shader: None,
+            },
+            fault: None,
+            drawings: None,
+            providers: Vec::new(),
+        };
+        let mut held = slice(&[3, 4, 5]);
+        let mut later = slice(&[4, 6]);
+        later.columns[0] = vec![40.0, 60.0];
+        later.paints[0] = vec![1.0, 2.0];
+        later.look.precision = Some(3);
+        held.merge(later);
+        assert_eq!(held.times, [3, 4, 6]);
+        assert_eq!(held.columns[0], [3.0, 40.0, 60.0]);
+        assert_eq!(held.paints[0], [3.0, 1.0, 2.0], "paint rows in step");
+        assert_eq!(held.look.precision, Some(3), "the later look");
+        held.merge(slice(&[1, 2]));
+        assert_eq!(held.times, [1, 2]);
+    }
+
+    #[test]
+    fn a_streamed_binding_reads_its_look() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&ohlcv(30), &[("volume", r#"{"ma_length": 5}"#), RSI]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let volume = store.read(ids[0]).unwrap();
+        assert_eq!(volume.look.name, "Vol");
+        assert_eq!(
+            volume.look.outputs,
+            vec![
+                Output {
+                    name: "volume".into(),
+                    title: "Volume".into(),
+                    kind: "columns",
+                    color: "#34e8c680".into(),
+                    colors: vec!["#34e8c680".into(), "#ff6a9c80".into()],
+                    painted: true,
+                    computed: false,
+                    width: 1,
+                    line: "solid",
+                    price_line: false,
+                    offset: 0,
+                    bridge: false,
+                    glyph: None,
+                    visible: true,
+                    unit: None,
+                },
+                Output {
+                    name: "ma".into(),
+                    title: "Volume MA".into(),
+                    kind: "line",
+                    color: "#2962ff".into(),
+                    colors: Vec::new(),
+                    painted: false,
+                    computed: false,
+                    width: 1,
+                    line: "solid",
+                    price_line: false,
+                    offset: 0,
+                    bridge: false,
+                    glyph: None,
+                    visible: false,
+                    unit: None,
+                }
+            ]
+        );
+        assert_eq!(volume.columns.len(), 2);
+        let rsi = store.read(ids[1]).unwrap();
+        assert_eq!(
+            (rsi.look.pane, rsi.look.outputs[0].kind),
+            ("subplot", "line")
+        );
+    }
+
+    /// `name` at its defaults, bound once, read as the wire frames it: the
+    /// schema's metadata and each value column's.
+    fn framed(name: &str) -> (HashMap<String, String>, Vec<HashMap<String, String>>) {
+        let batch = framed_batch(name, &ohlcv(80));
+        let schema = batch.schema();
+        let fields = schema
+            .fields()
+            .iter()
+            .skip(1)
+            .map(|f| owned(f.metadata()))
+            .filter(|m: &HashMap<String, String>| !m.contains_key("of"))
+            .collect();
+        (owned(schema.metadata()), fields)
+    }
+
+    fn json_of(meta: &HashMap<String, String>, key: &str) -> Value {
+        serde_json::from_str(&meta[key]).unwrap()
+    }
+
+    #[test]
+    fn rsi_frames_its_levels_and_their_fill() {
+        let (meta, fields) = framed("rsi");
+        assert_eq!(
+            json_of(&meta, "levels"),
+            json!([
+                {"title": "RSI Upper Band", "value": 70.0, "color": "#787b86", "line": "dashed"},
+                {"title": "RSI Middle Band", "value": 50.0, "color": "#787b8680", "line": "dashed"},
+                {"title": "RSI Lower Band", "value": 30.0, "color": "#787b86", "line": "dashed"},
+            ])
+        );
+        assert_eq!(
+            json_of(&meta, "fills"),
+            json!([
+                {"between": {"levels": [0, 2]}, "title": "RSI Background Fill", "colors": ["#7e57c2"], "alpha": 0.1},
+                {"between": {"plots": [2, 3]}, "title": "Bollinger Bands Background Fill", "colors": ["#4caf50"], "alpha": 0.1},
+            ])
+        );
+        assert_eq!(
+            (
+                meta["name"].as_str(),
+                meta["definition"].as_str(),
+                meta["pane"].as_str()
+            ),
+            ("RSI", "rsi@1", "subplot")
+        );
+        assert_eq!(
+            json_of(&meta, "legend"),
+            json!([{"text": "14", "key": "length"}, {"text": "close", "key": "source"}])
+        );
+        assert_eq!(fields[0]["kind"], "line");
+        assert_eq!(fields[0]["title"], "RSI");
+        assert_eq!(fields[0]["color"], "#7e57c2");
+        assert_eq!(
+            (fields[0]["line"].as_str(), fields[0]["price_line"].as_str()),
+            ("solid", "false")
+        );
+        assert!(!fields[0].contains_key("offset"), "0 is omitted");
+        assert!(
+            !fields[0].contains_key("bridge"),
+            "a bare binding breaks at nulls"
+        );
+    }
+
+    #[test]
+    fn bollinger_frames_a_fill_between_its_plots() {
+        let (meta, _) = framed("bollinger");
+        assert_eq!(
+            json_of(&meta, "fills")[0]["between"],
+            json!({"plots": [1, 2]})
+        );
+    }
+
+    #[test]
+    fn ichimoku_frames_its_leads_with_an_offset() {
+        let (_, fields) = framed("ichimoku");
+        let offsets: Vec<(String, i32)> = fields
+            .iter()
+            .filter_map(|f| Some((f["title"].clone(), f.get("offset")?.parse().ok()?)))
+            .collect();
+        assert!(offsets.len() >= 2, "the leads shift: {offsets:?}");
+        assert!(offsets.iter().all(|(_, o)| *o != 0));
+    }
+
+    #[test]
+    fn an_unchecked_row_frames_hidden_until_a_binding_checks_it() {
+        let hidden = |fields: &[HashMap<String, String>]| -> Vec<String> {
+            fields
+                .iter()
+                .filter(|f| f.get("visible").is_some_and(|v| v == "false"))
+                .map(|f| f["title"].clone())
+                .collect()
+        };
+        assert_eq!(hidden(&framed("volume").1), ["Volume MA"]);
+        assert_eq!(hidden(&framed("supertrend").1), ["Body Middle"]);
+        assert_eq!(
+            hidden(&framed("ichimoku").1),
+            ["Kumo Cloud Upper Line", "Kumo Cloud Lower Line"]
+        );
+        let mut params = (defs::by_name("volume").unwrap().defaults)();
+        params["style"] = json!({"plots": {"ma": {"visible": true}}});
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&ohlcv(30), &[("volume", &params.to_string())]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.read(ids[0]).unwrap().look.outputs[1].visible);
+    }
+
+    #[test]
+    fn a_fill_to_a_constant_is_framed_and_aroons_is_painted_by_the_oscillators_sign() {
+        let (meta, _) = framed("ulcer_index");
+        assert_eq!(
+            json_of(&meta, "fills"),
+            json!([{"between": {"plot_at": [0, 0.0]}, "title": "Plots Background", "colors": ["#2196f3"], "alpha": 0.1}])
+        );
+        let (meta, _) = framed("bb_percent_b");
+        let fills = json_of(&meta, "fills");
+        assert_eq!(fills[1]["between"], json!({"level_at": [0, 100.0]}));
+        assert_eq!(fills[2]["between"], json!({"level_at": [2, -100.0]}));
+        let batch = framed_batch("aroon_osc", &ohlcv(200));
+        let osc = floats(&batch, "osc");
+        let want: Vec<Option<u8>> = osc
+            .iter()
+            .map(|v| (!v.is_nan()).then(|| u8::from(*v < 0.0)))
+            .collect();
+        assert!(want.contains(&Some(0)) && want.contains(&Some(1)));
+        assert_eq!(slots(&batch, "fill:0"), want);
+    }
+
+    #[test]
+    fn a_legend_reads_its_inputs_with_their_keys() {
+        let (meta, _) = framed("macd");
+        let legend = json_of(&meta, "legend");
+        let words: Vec<String> = std::iter::once(meta["name"].clone())
+            .chain(
+                legend
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e["text"].as_str().unwrap().to_string()),
+            )
+            .collect();
+        assert_eq!(words.join(" "), "MACD close 12 26 9");
+        let keys: Vec<Option<&str>> = legend
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["key"].as_str())
+            .collect();
+        assert_eq!(
+            keys,
+            [Some("source"), Some("fast"), Some("slow"), Some("signal")]
+        );
+    }
+
+    #[test]
+    fn legend_numbers_print_with_commas_and_trimmed_decimals() {
+        let words: Vec<String> = [
+            10_000.0,
+            2.0,
+            0.85,
+            1_234_567.123_456_78,
+            -0.5,
+            -0.000_000_1,
+            6.0,
+        ]
+        .map(legend_number)
+        .into();
+        assert_eq!(
+            words,
+            ["10,000", "2", "0.85", "1,234,567.123457", "-0.5", "0", "6"]
+        );
+    }
+
+    #[test]
+    fn parabolic_sars_tree_series_is_one_marker() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let params = (defs::by_name("parabolic_sar").unwrap().defaults)().to_string();
+        let (engine, ids) = engine(&ohlcv(80), &[("parabolic_sar", &params)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let series = store.series(ids[0]).unwrap();
+        assert_eq!(series.len(), 1);
+        assert_eq!(
+            series[0].style.render_kind,
+            OutputRenderKind::Marker(MarkerShape::Circle)
+        );
+        assert_eq!(series[0].style.width, 3.0);
+    }
+
+    fn owned(m: &arrow::datatypes::Metadata) -> HashMap<String, String> {
+        m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// `name` at its defaults bound over `bars`, its `get/indicators` batch.
+    fn framed_batch(name: &str, bars: &[OHLCV]) -> RecordBatch {
+        let params = (defs::by_name(name).unwrap().defaults)().to_string();
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(bars, &[(name, &params)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let bytes = store.read(ids[0]).unwrap().ipc(ids[0], None, None);
+        taji_brokerage::read::decode_ipc(&bytes).expect("an IPC stream")
+    }
+
+    fn floats(batch: &RecordBatch, name: &str) -> Vec<f64> {
+        let column = batch.column_by_name(name).expect("the column");
+        let column = column.as_any().downcast_ref::<Float64Array>().unwrap();
+        column.iter().map(|v| v.unwrap_or(f64::NAN)).collect()
+    }
+
+    fn slots(batch: &RecordBatch, name: &str) -> Vec<Option<u8>> {
+        let column = batch.column_by_name(name).expect("the slot column");
+        column
+            .as_any()
+            .downcast_ref::<UInt8Array>()
+            .unwrap()
+            .iter()
+            .collect()
+    }
+
+    /// `def`'s paint `k` over the batch's value columns, row by row.
+    fn painted_rows(def: &'static Def, k: usize, batch: &RecordBatch) -> Vec<Option<u8>> {
+        let cols: Vec<Vec<f64>> = def.plots.iter().map(|p| floats(batch, p.name)).collect();
+        (0..batch.num_rows())
+            .map(|i| {
+                painted(def)
+                    .nth(k)
+                    .unwrap()
+                    .slot(&cols, Candle::default(), &Value::Null, i)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn macds_hist_color_is_its_paint_slot_with_the_palette() {
+        let macd = defs::by_name("macd").unwrap();
+        let batch = framed_batch("macd", &ohlcv(200));
+        let schema = batch.schema();
+        let hist = schema.field_with_name("hist").unwrap().metadata();
+        assert_eq!(
+            serde_json::from_str::<Value>(&hist["colors"]).unwrap(),
+            json!(["#26a69a", "#b2dfdb", "#ffcdd2", "#ff5252"])
+        );
+        assert_eq!(hist["color"], "#26a69a", "slot 0");
+        let slot = schema.field_with_name("hist:color").unwrap();
+        assert_eq!(slot.metadata()["of"], "hist");
+        let got = slots(&batch, "hist:color");
+        assert_eq!(got, painted_rows(macd, 0, &batch));
+        assert!((0..4).all(|k| got.contains(&Some(k))), "all four colours");
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["start_dt", "hist", "macd", "signal", "hist:color"]);
+    }
+
+    #[test]
+    fn volumes_columns_take_the_candle_slot_or_the_previous_closes() {
+        let shapes = [
+            (10.0, 10.0),
+            (12.0, 11.0),
+            (11.0, 11.0),
+            (11.0, 12.0),
+            (12.5, 11.5),
+        ];
+        let bars: Vec<OHLCV> = ohlcv(5)
+            .iter()
+            .zip(shapes)
+            .map(|(o, (open, close))| OHLCV {
+                open: d(open),
+                high: d(13.0),
+                low: d(9.0),
+                close: d(close),
+                ..*o
+            })
+            .collect();
+        for (prev_close, want) in [(false, [0, 1, 0, 0, 1]), (true, [0, 0, 0, 0, 1])] {
+            let params = json!({"ma_length": 2, "prev_close": prev_close}).to_string();
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            let (engine, ids) = engine(&bars, &[("volume", &params)]);
+            pass(&mut store, &[(1, &engine)], Instant::now());
+            let bytes = store.read(ids[0]).unwrap().ipc(ids[0], None, None);
+            let batch = taji_brokerage::read::decode_ipc(&bytes).unwrap();
+            assert_eq!(
+                slots(&batch, "volume:color"),
+                want.map(Some),
+                "prev_close {prev_close}"
+            );
+        }
+    }
+
+    #[test]
+    fn ichimokus_cloud_fill_is_painted_and_its_leads_shift_25() {
+        let ichimoku = defs::by_name("ichimoku").unwrap();
+        let batch = framed_batch("ichimoku", &ohlcv(200));
+        let schema = batch.schema();
+        let fills: Value = serde_json::from_str(&schema.metadata()["fills"]).unwrap();
+        assert_eq!(fills[0]["title"], "Cloud Fill");
+        assert_eq!(fills[0]["colors"], json!(["#43a047", "#f44336"]));
+        assert_eq!(fills[0]["alpha"], json!(0.1));
+        assert_eq!(fills[0]["between"], json!({"plots": [3, 4]}));
+        assert_eq!(
+            schema.field_with_name("fill:0").unwrap().metadata()["of"],
+            "fill:0"
+        );
+        let got = slots(&batch, "fill:0");
+        assert_eq!(got, painted_rows(ichimoku, 0, &batch));
+        assert!(got.contains(&Some(0)) && got.contains(&Some(1)));
+        for lead in ["senkou_a", "senkou_b"] {
+            assert_eq!(
+                schema.field_with_name(lead).unwrap().metadata()["offset"],
+                "25"
+            );
+        }
+    }
+
+    #[test]
+    fn a_def_with_two_fills_serves_each_its_title_and_paint() {
+        use defs::Rule;
+        let base = defs::by_name("ichimoku").unwrap();
+        let def: &'static Def = Box::leak(Box::new(Def {
+            fills: &[
+                defs::Fill {
+                    title: "Cloud Fill",
+                    between: Between::Plots(2, 3),
+                    color: "#43a047",
+                    alpha: 0.1,
+                },
+                defs::Fill {
+                    title: "Band Fill",
+                    between: Between::Plots(0, 1),
+                    color: "#2962ff",
+                    alpha: 0.2,
+                },
+            ],
+            paints: &[
+                Paint::Fill {
+                    fill: 1,
+                    rule: Rule::Above(0, 1),
+                    colors: &["#AAAAAA", "#BBBBBB", "#CCCCCC"],
+                },
+                Paint::Fill {
+                    fill: 0,
+                    rule: Rule::Above(2, 3),
+                    colors: &["#43a047", "#f44336"],
+                },
+            ],
+            ..*base
+        }));
+        let look = look(
+            def,
+            &(def.defaults)(),
+            &settings::Style::default(),
+            "close",
+            0,
+            Timeframe::OneMinute,
+        );
+        let got: Vec<_> = look
+            .fills
+            .iter()
+            .map(|f| (f.title.as_str(), f.colors.len(), f.painted, f.alpha))
+            .collect();
+        assert_eq!(
+            got,
+            [("Cloud Fill", 2, true, 0.1), ("Band Fill", 3, true, 0.2)]
+        );
+        assert_eq!(look.fills[1].colors[0], "#aaaaaa");
+        let order: Vec<usize> = painted(def)
+            .map(|p| match p {
+                Paint::Fill { fill, .. } => *fill,
+                Paint::Plot { .. } => usize::MAX,
+            })
+            .collect();
+        assert_eq!(order, [0, 1], "slot columns follow fill order");
+    }
+
+    #[test]
+    fn the_legend_prints_the_offset_setting_only_where_the_def_asks_and_holds_none() {
+        let legend = |name: &str, offset: i32| -> Vec<String> {
+            let def = defs::by_name(name).unwrap();
+            look(
+                def,
+                &(def.defaults)(),
+                &settings::Style::default(),
+                "close",
+                offset,
+                Timeframe::OneMinute,
+            )
+            .legend
+            .into_iter()
+            .map(|(word, _)| word)
+            .collect()
+        };
+        assert_eq!(legend("vwma", 0), ["20", "close", "0"]);
+        assert_eq!(legend("vwma", -3), ["20", "close", "-3"]);
+        for name in ["alma", "lsma"] {
+            assert_eq!(legend(name, -3), legend(name, 0), "{name}: its own param");
+        }
+    }
+
+    #[test]
+    fn an_unpainted_fill_before_a_painted_one_leaves_the_slot_column_to_the_painted() {
+        use defs::Rule;
+        let base = defs::by_name("ichimoku").unwrap();
+        let def: &'static Def = Box::leak(Box::new(Def {
+            fills: &[
+                defs::Fill {
+                    title: "Plain",
+                    between: Between::Plots(2, 3),
+                    color: "#43A047",
+                    alpha: 0.1,
+                },
+                defs::Fill {
+                    title: "Painted",
+                    between: Between::Plots(0, 1),
+                    color: "#2962ff",
+                    alpha: 0.2,
+                },
+            ],
+            paints: &[Paint::Fill {
+                fill: 1,
+                rule: Rule::Above(0, 1),
+                colors: &["#aaaaaa", "#bbbbbb"],
+            }],
+            ..*base
+        }));
+        let look = look(
+            def,
+            &(def.defaults)(),
+            &settings::Style::default(),
+            "close",
+            0,
+            Timeframe::OneMinute,
+        );
+        assert_eq!(
+            (look.fills[0].painted, look.fills[0].colors.clone()),
+            (false, vec!["#43a047".to_string()])
+        );
+        assert!(look.fills[1].painted);
+        let batch = framed_batch("ichimoku", &ohlcv(200));
+        let columns: Vec<Vec<f64>> = def.plots.iter().map(|p| floats(&batch, p.name)).collect();
+        let paints: Vec<Vec<f64>> = painted(def)
+            .map(|p| {
+                (0..batch.num_rows())
+                    .map(|i| {
+                        p.slot(&columns, Candle::default(), &Value::Null, i)
+                            .map_or(f64::NAN, f64::from)
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(paints.len(), 1, "one slot column, the painted fill's");
+        let slice = Slice {
+            binding: ObjectId::new(),
+            times: (0..batch.num_rows() as i64).collect(),
+            columns: columns.clone(),
+            paints,
+            look,
+            fault: None,
+            drawings: None,
+            providers: Vec::new(),
+        };
+        let framed = taji_brokerage::read::decode_ipc(&slice.ipc(0..batch.num_rows())).unwrap();
+        let schema = framed.schema();
+        assert!(schema.field_with_name("fill:0").is_err());
+        let got = slots(&framed, "fill:1");
+        let want: Vec<Option<u8>> = (0..batch.num_rows())
+            .map(|i| {
+                def.fill_paint(1)
+                    .unwrap()
+                    .slot(&columns, Candle::default(), &Value::Null, i)
+            })
+            .collect();
+        assert_eq!(got, want);
+        assert!(got.contains(&Some(0)) && got.contains(&Some(1)));
+    }
+
+    #[test]
+    fn sar_frames_one_cross_column() {
+        let batch = framed_batch("parabolic_sar", &ohlcv(80));
+        let schema = batch.schema();
+        assert_eq!(schema.fields().len(), 2);
+        let sar = schema.field(1);
+        assert_eq!(
+            (sar.name().as_str(), sar.metadata()["kind"].as_str()),
+            ("sar", "cross")
+        );
+    }
+
+    fn binding_mut(engine: &mut ChartEngine, id: ObjectId) -> &mut IndicatorBinding {
+        engine
+            .chart_objects_mut()
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .as_any_mut()
+            .downcast_mut::<IndicatorBinding>()
+            .unwrap()
+    }
+
+    fn batch_of(store: &Store, id: ObjectId) -> RecordBatch {
+        let bytes = store.read(id).unwrap().ipc(id, None, None);
+        taji_brokerage::read::decode_ipc(&bytes).unwrap()
+    }
+
+    #[test]
+    fn a_style_edit_changes_the_look_alone_and_pushes_it_whole() {
+        let macd_params = (defs::by_name("macd").unwrap().defaults)();
+        let rsi_params = (defs::by_name("rsi").unwrap().defaults)();
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(
+            &ohlcv(200),
+            &[
+                ("macd", &macd_params.to_string()),
+                ("rsi", &rsi_params.to_string()),
+            ],
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let before: Vec<RecordBatch> = ids.iter().map(|&id| batch_of(&store, id)).collect();
+        let keys: Vec<Key> = ids.iter().map(|id| store.bound[id].key.clone()).collect();
+        let generations: Vec<u64> = keys.iter().map(|k| store.instances[k].generation).collect();
+        let sinks = Sinks::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        sinks.watch("desk/d/chart".into(), tx);
+        sinks.push(&mut store, |_| Some(Some(1)));
+        while rx.try_recv().is_ok() {}
+
+        let mut macd = macd_params.clone();
+        macd["style"] = json!({
+            "plots": {
+                "hist": {"colors": ["#000000", "#111111", "#222222", "#333333"], "kind": "histogram"},
+                "signal": {"visible": false},
+            },
+            "levels": [{"color": "#ABCDEF", "visible": false}],
+            "precision": 4,
+        });
+        let mut rsi = rsi_params.clone();
+        rsi["style"] = json!({
+            "plots": {"rsi": {"color": "UP", "width": 3}},
+            "fills": [{"colors": ["down"], "alpha": 0.5, "visible": false}],
+            "show": {"values": false, "scale_labels": false},
+        });
+        binding_mut(&mut engine, ids[0]).params = macd;
+        binding_mut(&mut engine, ids[1]).params = rsi;
+        pass(&mut store, &[(1, &engine)], Instant::now());
+
+        let after: Vec<RecordBatch> = ids.iter().map(|&id| batch_of(&store, id)).collect();
+        for (b, a) in before.iter().zip(&after) {
+            for (i, field) in b.schema().fields().iter().enumerate() {
+                if let Some(want) = b.column(i).as_any().downcast_ref::<Float64Array>() {
+                    let want: Vec<f64> = want.iter().map(|v| v.unwrap_or(f64::NAN)).collect();
+                    bitwise(&floats(a, field.name()), &want);
+                }
+            }
+        }
+        assert_eq!(
+            slots(&before[0], "hist:color"),
+            slots(&after[0], "hist:color")
+        );
+        let now: Vec<Key> = ids.iter().map(|id| store.bound[id].key.clone()).collect();
+        assert_eq!(now, keys, "the instance key is unchanged");
+        let gens: Vec<u64> = keys.iter().map(|k| store.instances[k].generation).collect();
+        assert_eq!(gens, generations, "no recompute");
+
+        let (macd, rsi) = (after[0].schema(), after[1].schema());
+        let field = |s: &Schema, n: &str| owned(s.field_with_name(n).unwrap().metadata());
+        let hist = field(&macd, "hist");
+        assert_eq!(hist["kind"], "histogram");
+        assert_eq!(hist["color"], "#000000");
+        assert_eq!(
+            hist["colors"],
+            r##"["#000000","#111111","#222222","#333333"]"##
+        );
+        assert_eq!(field(&macd, "signal")["visible"], "false");
+        assert!(!field(&macd, "macd").contains_key("visible"));
+        let meta = owned(macd.metadata());
+        assert_eq!(
+            json_of(&meta, "levels"),
+            json!([{"value": 0.0, "color": "#abcdef", "title": "Zero", "line": "dashed", "visible": false}])
+        );
+        assert_eq!(meta["precision"], "4");
+        let line = field(&rsi, "rsi");
+        assert_eq!(
+            (line["color"].as_str(), line["width"].as_str()),
+            ("up", "3")
+        );
+        let meta = owned(rsi.metadata());
+        assert_eq!(
+            json_of(&meta, "fills"),
+            json!([
+                {"between": {"levels": [0, 2]}, "title": "RSI Background Fill", "colors": ["down"], "alpha": 0.5, "visible": false},
+                {"between": {"plots": [2, 3]}, "title": "Bollinger Bands Background Fill", "colors": ["#4caf50"], "alpha": 0.1},
+            ])
+        );
+        assert_eq!(
+            json_of(&meta, "show"),
+            json!({"values": false, "inputs": true, "scale_labels": false, "lines": true, "boxes": true, "labels": true, "tables": true, "interval": true})
+        );
+        assert!(!meta.contains_key("precision"));
+
+        sinks.push(&mut store, |_| Some(Some(1)));
+        let pushed: Vec<Pushed> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(pushed.len(), 2, "{pushed:?}");
+        assert!(
+            pushed.iter().all(|p| matches!(p, Pushed::Whole(_))),
+            "{pushed:?}"
+        );
+    }
+
+    /// A def whose source sets `format.price` with a precision
+    /// serves it while the binding's style sets none.
+    #[test]
+    fn a_defs_source_precision_serves_until_the_style_sets_one() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(
+            &ohlcv(60),
+            &[
+                ("cci", "{}"),
+                ("cci", r#"{"style": {"precision": 5}}"#),
+                ("sma", "{}"),
+            ],
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let precision = |k: usize| {
+            owned(batch_of(&store, ids[k]).schema().metadata())
+                .get("precision")
+                .cloned()
+        };
+        assert_eq!(precision(0).as_deref(), Some("2"));
+        assert_eq!(precision(1).as_deref(), Some("5"));
+        assert_eq!(precision(2), None);
+    }
+
+    #[test]
+    fn a_bound_instances_row_serves_the_plot_style_price_line_line_and_level_edits() {
+        let mut params = (defs::by_name("rsi").unwrap().defaults)();
+        params["style"] = json!({
+            "plots": {"rsi": {
+                "kind": "step_diamonds", "price_line": true, "line": "dotted", "color": "#12345680",
+            }},
+            "levels": [{"value": 65.0, "line": "solid", "color": "#ABCDEF80"}],
+        });
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&ohlcv(60), &[("rsi", &params.to_string())]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let batch = batch_of(&store, ids[0]);
+        let schema = batch.schema();
+        let rsi = owned(schema.field_with_name("rsi").unwrap().metadata());
+        assert_eq!(rsi["kind"], "step_diamonds");
+        assert_eq!(rsi["color"], "#12345680");
+        assert_eq!(
+            (rsi["line"].as_str(), rsi["price_line"].as_str()),
+            ("dotted", "true")
+        );
+        let levels = json_of(&owned(schema.metadata()), "levels");
+        assert_eq!(
+            levels[0],
+            json!({"title": "RSI Upper Band", "value": 65.0, "color": "#abcdef80", "line": "solid"})
+        );
+        assert_eq!(levels[1]["value"], json!(50.0));
+        assert_eq!(levels[1]["line"], "dashed");
+    }
+
+    #[test]
+    fn a_fill_palette_with_alpha_serves_its_words_and_the_per_bar_slot() {
+        let mut params = (defs::by_name("ichimoku").unwrap().defaults)();
+        params["style"] = json!({"fills": [{"colors": ["#00E676E6", "#E040FBE6"]}]});
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&ohlcv(200), &[("ichimoku", &params.to_string())]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let batch = batch_of(&store, ids[0]);
+        let fills = json_of(&owned(batch.schema().metadata()), "fills");
+        assert_eq!(fills[0]["colors"], json!(["#00e676e6", "#e040fbe6"]));
+        assert_eq!(fills[0]["alpha"], json!(0.1));
+        let got = slots(&batch, "fill:0");
+        assert_eq!(
+            got,
+            painted_rows(defs::by_name("ichimoku").unwrap(), 0, &batch)
+        );
+        assert!(got.contains(&Some(0)) && got.contains(&Some(1)));
+    }
+
+    #[test]
+    fn bindings_that_differ_only_in_style_share_one_instance() {
+        let plain = ("ema", r#"{"period": 9}"#);
+        let styled = (
+            "ema",
+            r##"{"period": 9, "style": {"plots": {"ema": {"color": "#123456", "width": 2}}}}"##,
+        );
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&ohlcv(60), &[plain, styled]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instance_count(), 1);
+        let (a, b) = (store.read(ids[0]).unwrap(), store.read(ids[1]).unwrap());
+        assert_eq!(a.look.outputs[0].color, "#2962ff");
+        assert_eq!(
+            (b.look.outputs[0].color.as_str(), b.look.outputs[0].width),
+            ("#123456", 2)
+        );
+    }
+
+    /// `offset` is drawn, not computed: an edit moves every plot's served
+    /// offset (a def's own plus the setting) on the same instance.
+    #[test]
+    fn a_faulted_bindings_style_edit_keeps_its_instance() {
+        let params = json!({"source": {"binding": "missing", "plot": "x"}});
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&ohlcv(20), &[("sma", &params.to_string())]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.read(ids[0]).unwrap().fault.is_some());
+        let key = store.bound[&ids[0]].key.clone();
+
+        let mut styled = params.clone();
+        styled["style"] = json!({"precision": 4});
+        binding_mut(&mut engine, ids[0]).params = styled;
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.bound[&ids[0]].key, key);
+        assert_eq!(store.instance_count(), 1);
+    }
+
+    #[test]
+    fn an_offset_edit_moves_the_served_offsets_and_recomputes_nothing() {
+        let params = (defs::by_name("alligator").unwrap().defaults)();
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&ohlcv(200), &[("alligator", &params.to_string())]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let before = batch_of(&store, ids[0]);
+        let key = store.bound[&ids[0]].key.clone();
+        let inst = &store.instances[&key];
+        let was = (inst.born, inst.generation, inst.recomputes);
+
+        let mut shifted = params.clone();
+        shifted["offset"] = json!(-2);
+        binding_mut(&mut engine, ids[0]).params = shifted;
+        pass(&mut store, &[(1, &engine)], Instant::now());
+
+        let after = batch_of(&store, ids[0]);
+        assert_eq!(
+            store.bound[&ids[0]].key, key,
+            "the instance key is unchanged"
+        );
+        let inst = &store.instances[&key];
+        assert_eq!(
+            (inst.born, inst.generation, inst.recomputes),
+            was,
+            "no recompute"
+        );
+        let offset = |b: &RecordBatch, n: &str| -> i32 {
+            b.schema()
+                .field_with_name(n)
+                .unwrap()
+                .metadata()
+                .get("offset")
+                .map_or(0, |o| o.parse().unwrap())
+        };
+        for plot in ["jaw", "teeth", "lips"] {
+            bitwise(&floats(&after, plot), &floats(&before, plot));
+            assert_eq!(offset(&after, plot), offset(&before, plot) - 2, "{plot}");
+        }
+        assert_eq!(offset(&after, "jaw"), 6);
+    }
+
+    #[test]
+    fn visibility_days_hides_on_a_daily_chart_and_shows_on_5m() {
+        let ema = (
+            "ema",
+            r#"{"period": 9, "style": {"visibility": {"days": [2, 366]}}}"#,
+        );
+        let shown = |tf| {
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            let (engine, ids) = engine(&ohlcv(60), &[ema]);
+            let pane = Pane {
+                id: 1,
+                series: SubscriptionKey::new(crate::it("equity:AAPL"), tf),
+                engine: &engine,
+                live: true,
+            };
+            store.pass(&[pane], &[], Instant::now());
+            let meta = owned(batch_of(&store, ids[0]).schema().metadata());
+            json_of(&meta, "show")["interval"].clone()
+        };
+        assert_eq!(shown(Timeframe::Daily), json!(false));
+        assert_eq!(shown(Timeframe::FiveMinute), json!(true));
+    }
+
+    #[test]
+    fn bindings_on_one_pane_each_read_their_own_instance() {
+        let bars = ohlcv(200);
+        let ema21 = ("ema", r#"{"period": 21}"#);
+        let specs = [VOLUME, EMA, ema21];
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&bars, &specs);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instance_count(), 3);
+        for (id, spec) in ids.iter().zip(specs) {
+            reads(&store, *id, &bars, &batch(spec, &bars));
+        }
+    }
+
+    fn frozen_and_live(store: &mut Store, frozen: &ChartEngine, live: &ChartEngine) {
+        let panes = [
+            Pane {
+                id: 1,
+                series: key(),
+                engine: frozen,
+                live: false,
+            },
+            Pane {
+                id: 2,
+                series: key(),
+                engine: live,
+                live: true,
+            },
+        ];
+        store.pass(&panes, &[], Instant::now());
+    }
+
+    #[test]
+    fn a_frozen_panes_binding_is_its_own_instance() {
+        let all = ohlcv(80);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (frozen, f) = engine(&all[..70], &[EMA]);
+        let (mut live, l) = engine(&all[..70], &[EMA]);
+        frozen_and_live(&mut store, &frozen, &live);
+        assert_eq!(store.instance_count(), 2);
+        reads(&store, f[0], &all[..70], &batch(EMA, &all[..70]));
+
+        self::live(&mut store, &mut live, all[70], true);
+        reads(&store, l[0], &all[..71], &batch(EMA, &all[..71]));
+        reads(&store, f[0], &all[..70], &batch(EMA, &all[..70]));
+    }
+
+    #[test]
+    fn an_event_moves_only_its_own_keys_instance() {
+        let all = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..50], &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        engine.append_bar(all[50]);
+        let other = SubscriptionKey::new(crate::it("equity:MSFT"), Timeframe::OneMinute);
+        let event = Event::Bars(vec![(all[50], true)]);
+        store.event(&other, &event, engine.bars(), false);
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), 50);
+        store.event(&key(), &event, engine.bars(), false);
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), 51);
+    }
+
+    #[test]
+    fn a_load_the_pane_kept_out_is_no_reload() {
+        let load = DataMessage::AtomicLoad {
+            bars: ohlcv(3),
+            source: crate::data::BarSource::Store,
+            request_id: 1,
+            key: key(),
+        };
+        assert!(Event::of(&load, true).is_none());
+        assert!(matches!(Event::of(&load, false), Some(Event::Reload)));
+    }
+
+    #[test]
+    fn a_binding_back_after_a_pass_without_it_relists_its_pane() {
+        let bars = ohlcv(50);
+        let sma = ("sma", r#"{"period": 5}"#);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&bars, &[sma]);
+        let now = Instant::now();
+        pass(&mut store, &[(1, &engine)], now);
+        store.drain_changed();
+        let gone = engine.chart_objects_mut().objects.remove(&ids[0]).unwrap();
+        pass(&mut store, &[(1, &engine)], now);
+        assert!(store.read(ids[0]).is_none());
+        drop(gone);
+        store.relisted.clear();
+        let back = binding_as(ids[0], sma);
+        engine
+            .chart_objects_mut()
+            .add(Box::new(back))
+            .expect("seats");
+        pass(&mut store, &[(1, &engine)], now);
+        assert!(store.relisted.contains(&1), "its pane is resent whole");
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), bars.len());
+    }
+
+    /// 15m bars 04:00-20:00 ET over the first 20 trading weekdays of January
+    /// 2024 (EST, UTC-5), a seeded random walk.
+    fn eth() -> Vec<OHLCV> {
+        let jan1 = 1_704_067_200; // 2024-01-01 00:00 UTC, a Monday.
+        let days = (2..=31).filter(|d| (d - 1) % 7 < 5 && *d != 15).take(20);
+        let times: Vec<i64> = days
+            .flat_map(|d| (0..64).map(move |k| jan1 + (d - 1) * 86_400 + 9 * 3600 + k * 900))
+            .collect();
+        ohlcv(times.len())
+            .into_iter()
+            .zip(times)
+            .map(|(o, time)| OHLCV { time, ..o })
+            .collect()
+    }
+
+    #[test]
+    fn every_def_streams_as_its_batch() {
+        let bars = eth();
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FifteenMinute);
+        let mut engine = ChartEngine::new(800.0, 600.0);
+        engine.set_data(bars.clone());
+        let ids: Vec<(ObjectId, &Def)> = defs::DEFS
+            .iter()
+            .map(|def| {
+                let b = binding_as(ObjectId::new(), (def.name, &(def.defaults)().to_string()));
+                let id = b.id;
+                engine.chart_objects_mut().add(Box::new(b)).expect("seats");
+                (id, def)
+            })
+            .collect();
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let pane = Pane {
+            id: 1,
+            series,
+            engine: &engine,
+            live: true,
+        };
+        store.pass(&[pane], &[], Instant::now());
+
+        for (id, def) in ids {
+            let params = (def.defaults)();
+            let want = compute(def, &bars, 900, true, &params);
+            let read = store
+                .read(id)
+                .unwrap_or_else(|| panic!("{} reads", def.name));
+            assert_eq!(read.columns.len(), def.plots.len(), "{}", def.name);
+            for (p, (got, want)) in read.columns.iter().zip(&want).enumerate() {
+                assert_eq!(got.len(), want.len(), "{} plot {p}", def.name);
+                for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                    assert!(
+                        g.is_nan() == w.is_nan()
+                            && (w.is_nan() || (g - w).abs() <= 1e-9 * w.abs().max(1.0)),
+                        "{} plot {p} row {i}: {g} vs {w}",
+                        def.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeated_equal_close_changes_nothing() {
+        let all = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..50], &[EMA]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        live(&mut store, &mut engine, all[50], true);
+        store.drain_changed();
+
+        let event = Event::Bars(vec![(all[50], true)]);
+        store.event(&key(), &event, engine.bars(), false);
+        assert!(changed(&mut store).is_empty(), "an equal close is a no-op");
+
+        let moved = tick(&all[50], 120.0);
+        engine.update_bar(moved);
+        let event = Event::Bars(vec![(moved, true)]);
+        store.event(&key(), &event, engine.bars(), false);
+        assert_eq!(
+            changed(&mut store),
+            vec![(ids[0], all[0].time)],
+            "a recompute"
+        );
+        let held = engine.bars().to_vec();
+        reads(&store, ids[0], &held, &batch(EMA, &held));
+    }
+
+    /// A frozen pane rebound to another window keeps its key; its instance
+    /// recomputes once the pane's bars differ from those it was built from.
+    #[test]
+    fn a_frozen_pane_rebound_to_another_window_reads_the_new_one() {
+        let at = |start: i64| -> Vec<OHLCV> {
+            ohlcv(40)
+                .into_iter()
+                .enumerate()
+                .map(|(i, o)| OHLCV {
+                    time: start + i as i64 * 60,
+                    ..o
+                })
+                .collect()
+        };
+        let (march, june) = (at(1_709_548_200), at(1_717_421_400));
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut frozen, f) = engine(&march, &[EMA]);
+        let (live, _) = engine(&march, &[EMA]);
+        frozen_and_live(&mut store, &frozen, &live);
+        reads(&store, f[0], &march, &batch(EMA, &march));
+
+        frozen.set_data(june.clone());
+        frozen_and_live(&mut store, &frozen, &live);
+        reads(&store, f[0], &june, &batch(EMA, &june));
+    }
+
+    fn msft() -> SubscriptionKey {
+        SubscriptionKey::new(crate::it("equity:MSFT"), Timeframe::OneMinute)
+    }
+
+    fn watching(slot: u8, series: SubscriptionKey, (name, params): (&str, &str)) -> Watched {
+        Watched {
+            watch: uuid::Uuid::nil(),
+            slot,
+            desk: DeskId::new(),
+            series,
+            definition: name.into(),
+            params: serde_json::from_str(params).unwrap(),
+        }
+    }
+
+    /// A store holding listeners, watching RSI on MSFT, after one pass with no
+    /// panes: the store and its holder's request id.
+    fn holding() -> (Store, u64) {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        store.set_watched(vec![watching(0, msft(), RSI)]);
+        store.pass(&[], &[], Instant::now());
+        let id = store.held_request(&msft()).expect("a holder");
+        (store, id)
+    }
+
+    /// A holder reads no further than its reach until a live pane is panned
+    /// past it, then back to where that pane looks, until its history ends.
+    #[test]
+    fn a_holder_reads_back_to_where_a_panned_pane_looks() {
+        let (mut store, id) = holding();
+        let all = ohlcv(400);
+        assert!(store.hear(&loaded(id, &all[200..])));
+        let (mut engine, _) = engine(&all, &[]);
+        // As the kernel fits a load.
+        engine.zoom_to_latest_day();
+        store.set_watched(vec![watching(0, msft(), RSI)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(!store.held_asking(&msft()), "a chart left alone");
+
+        engine
+            .set_visible_time_window(all[250].time, all[350].time)
+            .expect("in the extent");
+        store.set_watched(vec![watching(0, msft(), RSI)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(
+            store.held_asking(&msft()),
+            "panned past the holder's first bar"
+        );
+
+        let answer = |bars: &[OHLCV], exhausted| DataMessage::DeepHistory {
+            bars: bars.to_vec(),
+            exhausted,
+            refused: None,
+            scroll: true,
+            more: false,
+            source: crate::data::BarSource::Store,
+            request_id: id,
+            key: msft(),
+        };
+        assert!(store.hear(&answer(&all[100..200], false)));
+        assert_eq!(
+            store.held[&msft()]
+                .engine
+                .bars()
+                .first()
+                .map(|bar| bar.time),
+            Some(all[100].time)
+        );
+        store.set_watched(vec![watching(0, msft(), RSI)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(!store.held_asking(&msft()), "it holds that far back");
+
+        engine
+            .set_visible_time_window(all[100].time, all[200].time)
+            .expect("in the extent");
+        store.set_watched(vec![watching(0, msft(), RSI)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.held_asking(&msft()), "panned further");
+        assert!(store.hear(&answer(&[], true)));
+        store.set_watched(vec![watching(0, msft(), RSI)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(!store.held_asking(&msft()), "its history ended");
+    }
+
+    fn loaded(request_id: u64, bars: &[OHLCV]) -> DataMessage {
+        loaded_on(&msft(), request_id, bars)
+    }
+
+    fn loaded_on(series: &SubscriptionKey, request_id: u64, bars: &[OHLCV]) -> DataMessage {
+        DataMessage::AtomicLoad {
+            bars: bars.to_vec(),
+            source: crate::data::BarSource::Store,
+            request_id,
+            key: series.clone(),
+        }
+    }
+
+    fn updated(request_id: u64, bar: OHLCV, is_closed: bool) -> DataMessage {
+        updated_on(&msft(), request_id, bar, is_closed)
+    }
+
+    fn updated_on(
+        series: &SubscriptionKey,
+        request_id: u64,
+        bar: OHLCV,
+        is_closed: bool,
+    ) -> DataMessage {
+        DataMessage::BarUpdate {
+            snapshots: vec![BarSnapshot {
+                symbol: series.symbol.to_string(),
+                timeframe: series.timeframe,
+                bar,
+                is_closed,
+            }],
+            request_id,
+            key: series.clone(),
+            provider: taji_alpaca::provider(),
+        }
+    }
+
+    /// `spec`'s step over `bars` on `series`, every bar closed.
+    fn stream(spec: (&str, &str), series: &SubscriptionKey, bars: &[OHLCV]) -> Vec<Vec<f64>> {
+        stream_over(spec, series, bars, None)
+    }
+
+    /// [`stream`] reading `src[i]` at bar `i`, else the def's source.
+    fn stream_over(
+        (name, params): (&str, &str),
+        series: &SubscriptionKey,
+        bars: &[OHLCV],
+        src: Option<&[f64]>,
+    ) -> Vec<Vec<f64>> {
+        let def = defs::by_name(name).expect("a built-in");
+        let mut step = (def.make)(&serde_json::from_str(params).unwrap()).expect("its params make");
+        let mut calendars = Calendars::default();
+        let bars = bars_of(
+            calendars.of(&series.symbol, series.session),
+            series.timeframe.seconds(),
+            bars,
+        );
+        let mut cols = vec![Vec::new(); def.plots.len()];
+        for (i, b) in bars.iter().enumerate() {
+            step.next(b, src.map_or_else(|| def.source.of(b), |src| src[i]));
+            step.commit();
+            for (col, v) in cols.iter_mut().zip(step.outputs()) {
+                col.push(*v);
+            }
+        }
+        cols
+    }
+
+    fn bitwise(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len());
+        for (i, (g, w)) in got.iter().zip(want).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "row {i}: {g} vs {w}");
+        }
+    }
+
+    fn rsi_rows(store: &Store) -> (Vec<f64>, bool) {
+        let (rows, forming) = store
+            .watched(uuid::Uuid::nil(), 0, "rsi")
+            .expect("rows")
+            .expect("computes");
+        (rows.to_vec(), forming)
+    }
+
+    #[test]
+    fn a_watched_series_no_pane_carries_is_fed_by_its_holder() {
+        let all = ohlcv(60);
+        let (mut store, id) = holding();
+        assert!(
+            store.watched(uuid::Uuid::nil(), 0, "rsi").is_none(),
+            "no rows before the load"
+        );
+        assert!(store.hear(&loaded(id, &all[..50])));
+        let (rows, forming) = rsi_rows(&store);
+        bitwise(&rows, &stream(RSI, &msft(), &all[..50])[0]);
+        assert!(!forming);
+
+        assert!(store.hear(&updated(id, tick(&all[50], 90.0), false)));
+        let (rows, forming) = rsi_rows(&store);
+        assert_eq!((rows.len(), forming), (51, true));
+        assert!(store.hear(&updated(id, all[50], true)));
+        let (rows, forming) = rsi_rows(&store);
+        assert!(!forming);
+        bitwise(&rows, &stream(RSI, &msft(), &all[..51])[0]);
+    }
+
+    /// A holder reaches back the sessions its instances' `min_sessions`
+    /// asks, as a pane's history floor does; one asking none, its own span.
+    #[test]
+    fn a_holders_first_load_reaches_its_instances_min_sessions() {
+        let from = |spec: (&str, &str)| {
+            let (subscriber, mut rx) = crate::data::Subscriber::capturing();
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            store.set_subscriber(subscriber);
+            store.set_watched(vec![watching(0, msft(), spec)]);
+            store.pass(&[], &[], Instant::now());
+            match rx.try_recv() {
+                Ok(crate::data::DataCommand::Subscribe { from, .. }) => from,
+                _ => panic!("a subscribe"),
+            }
+        };
+        assert_eq!(from(RSI), None);
+        let now = jiff::Timestamp::now().as_second();
+        let reach = from(("relative_volume", "{}")).expect("a reach");
+        assert!(
+            now - reach > 11 * 86_400,
+            "12 sessions back: {}",
+            now - reach
+        );
+    }
+
+    #[test]
+    fn a_watched_key_a_pane_binding_holds_opens_no_holder_and_reads_its_rows() {
+        let all = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        store.set_watched(vec![watching(0, key(), RSI)]);
+        let (engine, ids) = engine(&all, &[RSI]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.held_request(&key()), None);
+        assert_eq!(store.instance_count(), 1);
+        let (rows, _) = rsi_rows(&store);
+        bitwise(&rows, store.read(ids[0]).unwrap().columns[0]);
+    }
+
+    #[test]
+    fn an_unwatched_series_drops_its_holder_and_its_instance_after_the_grace() {
+        let (mut store, _) = holding();
+        store.set_watched(vec![]);
+        let t0 = Instant::now();
+        store.pass(&[], &[], t0);
+        assert_eq!(store.held_request(&msft()), None);
+        assert_eq!(store.instance_count(), 1);
+        store.pass(&[], &[], t0 + GRACE + Duration::from_secs(1));
+        assert_eq!(store.instance_count(), 0);
+    }
+
+    #[test]
+    fn a_live_pane_on_a_holders_series_drops_the_holder() {
+        let (mut store, _) = holding();
+        let (engine, _) = engine(&ohlcv(30), &[]);
+        let pane = Pane {
+            id: 1,
+            series: msft(),
+            engine: &engine,
+            live: true,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        assert_eq!(store.held_request(&msft()), None);
+    }
+
+    #[test]
+    fn an_unknown_definition_or_plot_answers_why() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_watched(vec![
+            watching(0, msft(), ("nope", "{}")),
+            watching(1, msft(), RSI),
+        ]);
+        store.pass(&[], &[], Instant::now());
+        let nil = uuid::Uuid::nil();
+        assert_eq!(
+            store.watched(nil, 0, "rsi"),
+            Some(Err("no indicator nope".into()))
+        );
+        assert_eq!(
+            store.watched(nil, 1, "nope"),
+            Some(Err("no plot nope".into()))
+        );
+        assert_eq!(
+            store.held_request(&msft()),
+            None,
+            "no subscriber, no holders"
+        );
+    }
+
+    #[test]
+    fn a_message_for_another_listener_is_not_heard() {
+        let (mut store, id) = holding();
+        assert!(!store.hear(&loaded(id + 1, &ohlcv(30))));
+        assert!(store.watched(uuid::Uuid::nil(), 0, "rsi").is_none());
+        assert!(!store.held.get(&msft()).unwrap().loaded);
+    }
+
+    /// The pipeline sends each message once per listener, so the store hears a
+    /// bar once per pane on its key: a holder hearing each twice reads as once.
+    #[test]
+    fn a_holder_hearing_every_message_twice_reads_as_once() {
+        let all = ohlcv(52);
+        let mut messages = Vec::new();
+        for o in &all[50..] {
+            let c = px::to_f64(o.close);
+            messages.push((tick(o, c + 3.0), false));
+            messages.push((tick(o, c - 2.0), false));
+            messages.push((*o, true));
+        }
+        let (mut once, a) = holding();
+        let (mut twice, b) = holding();
+        once.hear(&loaded(a, &all[..50]));
+        twice.hear(&loaded(b, &all[..50]));
+        twice.hear(&loaded(b, &all[..50]));
+        for &(bar, closed) in &messages {
+            once.hear(&updated(a, bar, closed));
+            twice.hear(&updated(b, bar, closed));
+            twice.hear(&updated(b, bar, closed));
+        }
+        let (got, want) = (rsi_rows(&twice), rsi_rows(&once));
+        assert_eq!(got.1, want.1);
+        bitwise(&got.0, &want.0);
+        bitwise(&want.0, &stream(RSI, &msft(), &all)[0]);
+    }
+
+    /// As `turn` hands `msg` to the store: a holder's, else through the panes
+    /// holding its id (`loads`), after they apply it to `engine`.
+    fn hand(store: &mut Store, engine: &mut ChartEngine, msg: &DataMessage, loads: &[bool]) {
+        if store.hear(msg) {
+            return;
+        }
+        if let (false, DataMessage::BarUpdate { snapshots, .. }) = (loads.is_empty(), msg) {
+            for s in snapshots {
+                if s.is_closed {
+                    engine.append_bar(s.bar);
+                } else {
+                    engine.update_bar(s.bar);
+                }
+            }
+        }
+        if let Some(event) = Event::of_panes(msg, loads) {
+            store.event(&msft(), &event, engine.bars(), !engine.last_bar_is_closed());
+        }
+    }
+
+    /// A pane takes a holder's series over and the pass drops the holder; its
+    /// late messages reach `turn` with no pane holding their id, before the
+    /// pane's copies. They feed nothing: the rows equal a pane-only run's.
+    #[test]
+    fn a_dropped_holders_late_messages_feed_nothing() {
+        let all = ohlcv(52);
+        let c = |o: &OHLCV| px::to_f64(o.close);
+        let first = tick(&all[50], c(&all[50]) + 3.0);
+        let later = [
+            (tick(&all[50], c(&all[50]) - 2.0), false),
+            (all[50], true),
+            (tick(&all[51], c(&all[51]) + 1.0), false),
+            (all[51], true),
+        ];
+        let (mut handed, h) = holding();
+        handed.hear(&loaded(h, &all[..50]));
+        handed.hear(&updated(h, first, false));
+        let mut alone = Store::new(IndicatorHost::of(defs::DEFS));
+        alone.set_watched(vec![watching(0, msft(), RSI)]);
+        // The pane's load: the shared history, the forming bar in it.
+        let loaded_pane = || {
+            let mut engine = ChartEngine::new(800.0, 600.0);
+            engine.set_data(all[..50].to_vec());
+            engine.update_bar(first);
+            engine
+        };
+        let (mut a, mut b) = (loaded_pane(), loaded_pane());
+        for (store, engine) in [(&mut handed, &a), (&mut alone, &b)] {
+            let pane = Pane {
+                id: 1,
+                series: msft(),
+                engine,
+                live: true,
+            };
+            store.pass(&[pane], &[], Instant::now());
+        }
+        assert_eq!(handed.held_request(&msft()), None, "the pane took over");
+        let same = |x: &Store, y: &Store| {
+            let (x, y) = (rsi_rows(x), rsi_rows(y));
+            assert_eq!(x.1, y.1);
+            bitwise(&x.0, &y.0);
+        };
+        same(&handed, &alone);
+        for &(bar, closed) in &later {
+            hand(&mut handed, &mut a, &updated(h, bar, closed), &[]);
+            same(&handed, &alone);
+        }
+        let pane = h + 1;
+        for &(bar, closed) in &later {
+            hand(&mut handed, &mut a, &updated(pane, bar, closed), &[true]);
+            hand(&mut alone, &mut b, &updated(pane, bar, closed), &[true]);
+            same(&handed, &alone);
+        }
+        bitwise(&rsi_rows(&alone).0, &stream(RSI, &msft(), &all)[0]);
+    }
+
+    const RSI_TS: &str = include_str!("../../taji-script/examples/rsi.ts");
+    const CROSS_TS: &str = include_str!("../../taji-script/examples/rsi_ma_cross.ts");
+    const MACD_COLORS_TS: &str = include_str!("../../taji-script/examples/macd_colors.ts");
+    const ANCHORED_VWAP_TS: &str = include_str!("../../taji-script/examples/anchored_vwap.ts");
+    const ZIGZAG_TS: &str = include_str!("../../taji-script/examples/zigzag.ts");
+    /// A script with no plot that draws nothing.
+    const BLANK_TS: &str = "import { indicator } from \"@taji/indicators\";\n\
+export default indicator({ name: \"Blank\", pane: \"price\", setup: () => ({}), next() {} });\n";
+
+    /// `o` moved `by` past both its high and its low.
+    fn swung(o: &OHLCV, by: f64) -> OHLCV {
+        OHLCV {
+            high: o.high + d(by),
+            low: o.low - d(by),
+            ..*o
+        }
+    }
+
+    /// `source` as `name@n`, its manifest the lane's.
+    fn version(name: &str, n: u32, source: &str) -> Version {
+        let manifest = Lane::shared()
+            .compile(&format!("{name}@{n}.ts"), source)
+            .expect("the source compiles")
+            .manifest;
+        Version {
+            name: name.into(),
+            n,
+            source: source.into(),
+            test: None,
+            manifest,
+        }
+    }
+
+    /// A store resolving customs on one Desk, and the two.
+    pub(crate) fn scripted(
+        versions: &[(&str, u32, &str)],
+    ) -> (Store, Arc<taji_indicators_host::customs::Customs>, DeskId) {
+        let host = IndicatorHost::of(defs::DEFS);
+        let (customs, desk) = (host.customs.clone(), DeskId::new());
+        for &(name, n, source) in versions {
+            customs.insert(Some(desk), version(name, n, source));
+        }
+        let mut store = Store::new(host);
+        store.set_desk(Some(desk));
+        (store, customs, desk)
+    }
+
+    /// An alert pinned to a plugin's script at its plugin's version reads
+    /// that version alone: after an upgrade it says so, as a deleted custom
+    /// does, never computing the new script.
+    #[test]
+    fn a_watched_plugin_script_pinned_at_a_version_no_longer_installed_answers_why() {
+        let host = IndicatorHost::of(defs::DEFS);
+        let plugin = |version_word: &str| {
+            let owner = taji_indicators_host::Owner {
+                plugin: "taji-gex".into(),
+                version: version_word.into(),
+                enabled: Arc::new(|| Ok(())),
+            };
+            host.replug(vec![(version("rsi_plug", 1, RSI_TS), owner)], Vec::new());
+        };
+        plugin("0.1.0");
+        let mut store = Store::new(host.clone());
+        store.set_watched(vec![watching(0, msft(), ("rsi_plug@0.1.0", "{}"))]);
+        store.pass(&[], &[], Instant::now());
+        let nil = uuid::Uuid::nil();
+        assert_eq!(store.watched(nil, 0, "rsi"), None, "awaits its bars");
+        plugin("0.2.0");
+        store.pass(&[], &[], Instant::now());
+        assert_eq!(
+            store.watched(nil, 0, "rsi"),
+            Some(Err("no indicator rsi_plug@0.1.0".into()))
+        );
+    }
+
+    /// A binding of `definition` over `params` seated on `engine`, by id.
+    fn seat(engine: &mut ChartEngine, definition: &str, params: Value) -> ObjectId {
+        seat_as(engine, ObjectId::new(), definition, params)
+    }
+
+    pub(crate) fn seat_as(
+        engine: &mut ChartEngine,
+        id: ObjectId,
+        definition: &str,
+        params: Value,
+    ) -> ObjectId {
+        let source = ChartObjectSource {
+            owner: ObjectOwner::Builtin,
+            desk_id: DeskId::new(),
+            model: None,
+            turn_id: None,
+        };
+        let b = IndicatorBinding {
+            def: defs::resolve(definition),
+            ..IndicatorBinding::new(id, source, definition.into(), params)
+        };
+        engine.chart_objects_mut().add(Box::new(b)).expect("seats");
+        id
+    }
+
+    /// `source` at its defaults over `bars`, every bar closed, straight off the lane.
+    fn lane_batch(source: &str, bars: &[OHLCV]) -> Vec<Vec<f64>> {
+        let lane = Lane::shared();
+        let def = lane.compile("batch.ts", source).unwrap().def;
+        let id = lane.instance(def, &Value::Null).unwrap();
+        let mut sessions = Sessions::new(SessionSpec::US);
+        let bars = bars_of(&mut sessions, key().timeframe.seconds(), bars);
+        let cols = lane.history(id, &bars, &[], false).unwrap().values;
+        lane.drop_instance(id);
+        cols
+    }
+
+    /// `custom`'s first column against `builtin`'s, row for row: the largest
+    /// relative difference, asserted within 1e-9.
+    fn worst_gap(store: &Store, builtin: ObjectId, custom: ObjectId) -> f64 {
+        let (b, c) = (store.read(builtin).unwrap(), store.read(custom).unwrap());
+        assert_eq!(b.times, c.times);
+        let mut worst = 0.0_f64;
+        for (i, (&w, &g)) in b.columns[0].iter().zip(c.columns[0]).enumerate() {
+            assert_eq!(w.is_nan(), g.is_nan(), "row {i}: {g} vs {w}");
+            if w.is_nan() || w == g {
+                continue;
+            }
+            let gap = (g - w).abs() / w.abs().max(g.abs());
+            assert!(gap <= 1e-9, "row {i}: {g} vs {w}");
+            worst = worst.max(gap);
+        }
+        worst
+    }
+
+    #[test]
+    fn a_custom_rsi_streams_as_the_built_in() {
+        let all = ohlcv(400);
+        let (mut store, _, _) = scripted(&[("rsi_ts", 1, RSI_TS)]);
+        let params = (defs::by_name("rsi").unwrap().defaults)().to_string();
+        let (mut engine, ids) = engine(&all[..300], &[("rsi", &params)]);
+        let custom = seat(&mut engine, "rsi_ts", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let mut worst = worst_gap(&store, ids[0], custom);
+        for o in &all[300..] {
+            let c = px::to_f64(o.close);
+            for (bar, closed) in [
+                (tick(o, c + 3.0), false),
+                (tick(o, c - 2.0), false),
+                (*o, true),
+            ] {
+                live(&mut store, &mut engine, bar, closed);
+                worst = worst.max(worst_gap(&store, ids[0], custom));
+            }
+        }
+        println!("custom rsi vs built-in: max relative difference {worst:e}");
+        assert_eq!(store.read(custom).unwrap().times.len(), all.len());
+    }
+
+    /// `ctx.syminfo` is the chart symbol's: a future's tick, multiplier and type reach the script and
+    /// `series.tostring`'s `"mintick"` pads to that tick, while an equity's unknown type stays null.
+    #[test]
+    fn a_scripts_syminfo_is_its_charts_symbol() {
+        const SYMINFO_TS: &str = "import { indicator, plot, series } from \"@taji/indicators\";\n\
+export default indicator({ name: \"Syminfo\", pane: \"own\",\n\
+  plots: { tick: plot.line(), point: plot.line(), pad: plot.line(), id: plot.line(), type: plot.line(), session: plot.line() },\n\
+  setup: () => ({}),\n\
+  next(bar, s, { ctx }) {\n\
+    const i = ctx.syminfo;\n\
+    return { tick: i.mintick ?? -1, point: i.pointvalue ?? -1, pad: series.tostring(1.5, \"mintick\").length,\n\
+      id: i.tickerid?.length ?? -1, type: i.type?.length ?? -1, session: i.session?.length ?? -1 };\n\
+  } });\n";
+        let all = ohlcv(60);
+        let last = |series: &SubscriptionKey| {
+            let (mut store, _, _) = scripted(&[("syminfo", 1, SYMINFO_TS)]);
+            let (mut engine, _) = engine(&all, &[]);
+            let id = seat(&mut engine, "syminfo", json!({}));
+            pass_on(&mut store, series, &[(1, &engine)], Instant::now());
+            let read = store.read(id).unwrap();
+            read.columns
+                .iter()
+                .map(|c| *c.last().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let session = |series: &SubscriptionKey| series.session.wire().len() as f64;
+        let euro = SubscriptionKey::new(crate::it("future:6EZ26"), Timeframe::OneMinute);
+        assert_eq!(
+            last(&euro),
+            [0.00005, 125_000.0, 7.0, 12.0, 7.0, session(&euro)]
+        );
+        let apple = key();
+        assert_eq!(last(&apple), [0.01, 1.0, 4.0, 11.0, -1.0, session(&apple)]);
+    }
+
+    /// A script's slots ride its rows: after ticks then a close on each live
+    /// bar, `paints` are a cold recompute's, bit for bit.
+    #[test]
+    fn a_scripts_paints_after_ticks_and_a_close_are_a_recomputes() {
+        let all = ohlcv(300);
+        let (mut store, _, _) = scripted(&[("macd_colors", 1, MACD_COLORS_TS)]);
+        let (mut warm_engine, _) = engine(&all[..280], &[]);
+        let warm = seat(&mut warm_engine, "macd_colors", json!({}));
+        pass(&mut store, &[(1, &warm_engine)], Instant::now());
+        let count = recomputes(&store, warm);
+        for o in &all[280..] {
+            let c = px::to_f64(o.close);
+            for (bar, closed) in [
+                (tick(o, c + 3.0), false),
+                (tick(o, c - 2.0), false),
+                (*o, true),
+            ] {
+                live(&mut store, &mut warm_engine, bar, closed);
+                let read = store.read(warm).unwrap();
+                assert_eq!(read.paints[0].len(), read.times.len());
+            }
+        }
+        assert_eq!(recomputes(&store, warm), count, "every event advanced");
+
+        let (mut cold_store, _, _) = scripted(&[("macd_colors", 1, MACD_COLORS_TS)]);
+        let (mut fresh, _) = engine(&all, &[]);
+        let cold = seat(&mut fresh, "macd_colors", json!({}));
+        pass(&mut cold_store, &[(1, &fresh)], Instant::now());
+        let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
+        assert_eq!(got.times, want.times);
+        assert_eq!((got.paints.len(), want.paints.len()), (1, 1));
+        bitwise(got.paints[0], want.paints[0]);
+        for (g, w) in got.columns.iter().zip(&want.columns) {
+            bitwise(g, w);
+        }
+        assert!(got.paints[0][280..].iter().all(|s| (0.0..4.0).contains(s)));
+        assert_eq!(
+            (got.look.outputs[0].kind, got.look.outputs[0].title.as_str()),
+            ("columns", "Histogram")
+        );
+    }
+
+    /// Anchor `time` on the kernel's feed: NaN before the first bar opening at
+    /// or after `start` (UTC ms, `input.time`), one period from that
+    /// bar and no later reset; the start falls on a live bar that ticks first,
+    /// and after ticks then a close on each live bar the columns are a cold
+    /// recompute's, bit for bit. Unset, the binding faults naming the input.
+    #[test]
+    fn an_anchored_vwap_starts_once_at_its_time_and_ticks_then_closes_to_a_recompute() {
+        let all = ohlcv(300);
+        let params = json!({"start": all[290].time * 1000 - 1});
+        let (mut store, _, _) = scripted(&[("anchored_vwap", 1, ANCHORED_VWAP_TS)]);
+        let (mut warm_engine, _) = engine(&all[..280], &[]);
+        let warm = seat(&mut warm_engine, "anchored_vwap", params.clone());
+        let unset = seat(&mut warm_engine, "anchored_vwap", json!({}));
+        pass(&mut store, &[(1, &warm_engine)], Instant::now());
+        assert_eq!(
+            store
+                .read(unset)
+                .unwrap()
+                .fault
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some(
+                "params: set start: no default; the window picks confirm inputs on the chart (anchored_vwap@1)"
+            )
+        );
+        for o in &all[280..] {
+            let c = px::to_f64(o.close);
+            for (bar, closed) in [
+                (tick(o, c + 3.0), false),
+                (tick(o, c - 2.0), false),
+                (*o, true),
+            ] {
+                live(&mut store, &mut warm_engine, bar, closed);
+            }
+        }
+        let (mut cold_store, _, _) = scripted(&[("anchored_vwap", 1, ANCHORED_VWAP_TS)]);
+        let (mut fresh, _) = engine(&all, &[]);
+        let cold = seat(&mut fresh, "anchored_vwap", params);
+        pass(&mut cold_store, &[(1, &fresh)], Instant::now());
+        let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
+        assert_eq!(got.times, want.times);
+        bitwise(got.columns[0], want.columns[0]);
+        let vwap = want.columns[0];
+        assert!(vwap[..290].iter().all(|v| v.is_nan()));
+        let hlc3 = |o: &OHLCV| (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
+        let (mut pv, mut v) = (0.0, 0.0);
+        for (i, o) in all.iter().enumerate().skip(290) {
+            pv += hlc3(o) * px::to_f64(o.volume);
+            v += px::to_f64(o.volume);
+            assert_eq!(
+                vwap[i].to_bits(),
+                (pv / v).to_bits(),
+                "row {i}: one period, no reset"
+            );
+        }
+    }
+
+    /// A tick's lines are undone at the next tick and redone from the last
+    /// close: after ticks then a close on each live bar, `drawings` are a cold
+    /// recompute's string.
+    #[test]
+    fn a_zigzags_drawings_after_ticks_and_a_close_are_a_recomputes() {
+        let all = ohlcv(300);
+        let params = json!({"deviation": 1});
+        let (mut store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_TS)]);
+        let (mut warm_engine, _) = engine(&all[..250], &[]);
+        let warm = seat(&mut warm_engine, "zigzag", params.clone());
+        pass(&mut store, &[(1, &warm_engine)], Instant::now());
+        let count = recomputes(&store, warm);
+        let mut moved = 0;
+        for o in &all[250..] {
+            for (bar, closed) in [(swung(o, 6.0), false), (swung(o, 3.0), false), (*o, true)] {
+                let before = store.read(warm).unwrap().drawings;
+                live(&mut store, &mut warm_engine, bar, closed);
+                moved += usize::from(store.read(warm).unwrap().drawings != before);
+            }
+        }
+        assert_eq!(recomputes(&store, warm), count, "every event advanced");
+        assert!(moved > 0, "no tick moved a line");
+
+        let (mut cold_store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_TS)]);
+        let (mut fresh, _) = engine(&all, &[]);
+        let cold = seat(&mut fresh, "zigzag", params);
+        pass(&mut cold_store, &[(1, &fresh)], Instant::now());
+        let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
+        let drawings = want.drawings.clone().expect("legs");
+        assert!(drawings.matches("\"x1\"").count() >= 3, "{drawings}");
+        assert_eq!(got.drawings, want.drawings);
+    }
+
+    /// Ticks making new extremes on the forming bar move the last leg's end
+    /// and add no line; after the close, `drawings` are a cold recompute's.
+    #[test]
+    fn a_zigzags_last_leg_follows_the_forming_bars_extremes() {
+        let all = ohlcv(300);
+        let params = json!({"deviation": 1});
+        let (mut store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_TS)]);
+        let (mut warm_engine, _) = engine(&all[..299], &[]);
+        let warm = seat(&mut warm_engine, "zigzag", params.clone());
+        pass(&mut store, &[(1, &warm_engine)], Instant::now());
+        let lines = |store: &Store| -> Vec<Value> {
+            let drawings = store.read(warm).unwrap().drawings.clone().expect("legs");
+            let drawings: Value = serde_json::from_str(&drawings).unwrap();
+            drawings["lines"].as_array().unwrap().clone()
+        };
+        let before = lines(&store);
+        assert!(before.len() >= 3, "{before:?}");
+        let last = before.last().unwrap().clone();
+        let (y1, end) = (last["y1"].as_f64().unwrap(), last["y2"].as_f64().unwrap());
+        let up = end > y1;
+        let o = all[299];
+        let (high, low) = (px::to_f64(o.high), px::to_f64(o.low));
+        for k in 1..=3 {
+            let extreme = if up {
+                end.max(high) + f64::from(k)
+            } else {
+                end.min(low) - f64::from(k)
+            };
+            let bar = if up {
+                OHLCV {
+                    high: d(extreme),
+                    ..o
+                }
+            } else {
+                OHLCV {
+                    low: d(extreme),
+                    ..o
+                }
+            };
+            live(&mut store, &mut warm_engine, bar, false);
+            let now = lines(&store);
+            assert_eq!(now.len(), before.len(), "tick {k} added a line");
+            assert_eq!(now[..now.len() - 1], before[..before.len() - 1], "tick {k}");
+            let leg = now.last().unwrap();
+            assert_eq!(
+                (&leg["x1"], &leg["y1"]),
+                (&last["x1"], &last["y1"]),
+                "tick {k}"
+            );
+            assert_eq!(leg["x2"].as_i64(), Some(o.time), "tick {k}");
+            let y2 = leg["y2"].as_f64().unwrap();
+            assert_eq!(
+                y2.to_bits(),
+                extreme.to_bits(),
+                "tick {k}: {y2} vs {extreme}"
+            );
+        }
+        live(&mut store, &mut warm_engine, o, true);
+
+        let (mut cold_store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_TS)]);
+        let (mut fresh, _) = engine(&all, &[]);
+        let cold = seat(&mut fresh, "zigzag", params);
+        pass(&mut cold_store, &[(1, &fresh)], Instant::now());
+        let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
+        assert!(got.drawings.is_some());
+        assert_eq!(got.drawings, want.drawings);
+    }
+
+    /// A zero-output custom holds a row per bar and no column; its frame is
+    /// `start_dt` and its drawings, which a Rows slice after a tick carries.
+    #[test]
+    fn a_zero_output_custom_streams_start_dt_and_its_drawings() {
+        let all = ohlcv(200);
+        let (mut store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_TS), ("blank", 1, BLANK_TS)]);
+        let (mut engine, _) = engine(&all[..199], &[]);
+        let zigzag = seat(&mut engine, "zigzag", json!({"deviation": 1}));
+        let blank = seat(&mut engine, "blank", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        for id in [zigzag, blank] {
+            let read = store.read(id).unwrap();
+            assert_eq!(read.times.len(), 199);
+            assert!(read.columns.is_empty() && read.paints.is_empty());
+            assert!(read.fault.is_none());
+        }
+        let framed = |id| {
+            taji_brokerage::read::decode_ipc(&store.read(id).unwrap().ipc(id, None, None)).unwrap()
+        };
+        let (z, b) = (framed(zigzag), framed(blank));
+        for batch in [&z, &b] {
+            let schema = batch.schema();
+            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+            assert_eq!(names, ["start_dt"]);
+            assert_eq!(batch.num_rows(), 199);
+        }
+        let drawings = store.read(zigzag).unwrap().drawings.clone().unwrap();
+        assert_eq!(z.schema().metadata()["drawings"], *drawings);
+        assert!(!b.schema().metadata().contains_key("drawings"));
+
+        let mut held = store.read(zigzag).unwrap().slice(zigzag, i64::MIN);
+        store.drain_changed();
+        live(&mut store, &mut engine, swung(&all[199], 40.0), false);
+        let from = changed(&mut store)
+            .into_iter()
+            .find(|(id, _)| *id == zigzag)
+            .expect("the tick changed it")
+            .1;
+        let read = store.read(zigzag).unwrap();
+        let ticked = read.drawings.clone().unwrap();
+        assert_ne!(ticked, drawings, "the swing moved a leg");
+        held.merge(read.slice(zigzag, from));
+        assert_eq!(held.times.len(), 200);
+        assert!(held.columns.is_empty());
+        assert_eq!(held.drawings, Some(ticked));
+    }
+
+    /// A `calc` copy's drawings follow a tick of its calc series with no
+    /// message on the chart's, and the binding is pushed.
+    #[test]
+    fn a_calc_copys_drawings_move_on_a_tick_of_its_calc_series_alone() {
+        const LAST_TS: &str = "import { indicator, line, type Line } from \"@taji/indicators\";\n\
+export default indicator({ name: \"Last\", pane: \"price\", setup: () => ({ l: null as Line | null }),\n\
+  next(bar, s) { if (s.l) s.l.set({ x2: bar.time, y2: bar.close }); else s.l = line.new({ x1: bar.time, y1: bar.close, x2: bar.time, y2: bar.close, xloc: \"bar_time\" }); } });\n";
+        let five: Vec<OHLCV> = regular(&DAYS, (9, 30), 300)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 55))
+            .collect();
+        let hour: Vec<OHLCV> = regular(&DAYS, (9, 30), 3600)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 30))
+            .collect();
+        let m = hour.len();
+        let hours = spy(Timeframe::OneHour);
+        let (mut store, _, _) = scripted(&[("last", 1, LAST_TS)]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five, &[]);
+        let id = seat(&mut engine, "last", json!({"calc": "1h"}));
+        spy_pass(&mut store, &engine);
+        let held = load_hours(&mut store, &engine, &hour[..m - 1]);
+        let y2 = |store: &Store| {
+            let drawings = store.read(id).unwrap().drawings.expect("a line");
+            let d: Value = serde_json::from_str(&drawings).unwrap();
+            d["lines"][0]["y2"].as_f64().unwrap()
+        };
+        for close in [97.0, 91.0] {
+            store.drain_changed();
+            assert!(store.hear(&updated_on(&hours, held, tick(&hour[m - 1], close), false)));
+            assert_eq!(y2(&store), close);
+            assert!(store.drain_changed().iter().any(|(b, _)| *b == id));
+        }
+    }
+
+    /// A custom's fill from a plot to one of its levels runs to that level
+    /// as the binding's style moves it.
+    #[test]
+    fn a_custom_fill_to_a_level_follows_the_levels_style() {
+        const BAND_TS: &str = "import { fill, indicator, plot } from \"@taji/indicators\";\n\
+export default indicator({ name: \"Band\", pane: \"own\", plots: { v: plot.line(), bands: plot.levels([30, 70]) },\n\
+  fills: { over: fill(\"v\", 70) }, setup: () => ({}), next(bar) { return { v: bar.close }; } });\n";
+        let (mut store, _, _) = scripted(&[("band", 1, BAND_TS)]);
+        let (mut engine, _) = engine(&ohlcv(30), &[]);
+        let moved = seat(
+            &mut engine,
+            "band",
+            json!({"style": {"levels": [null, {"value": 75}]}}),
+        );
+        let plain = seat(&mut engine, "band", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let between = |id| store.read(id).unwrap().look.fills[0].between;
+        assert_eq!(between(plain), Between::PlotAt(0, 70.0));
+        assert_eq!(between(moved), Between::PlotAt(0, 75.0));
+    }
+
+    #[test]
+    fn a_plots_unit_is_its_fields_metadata() {
+        const NET_TS: &str = "import { indicator, plot } from \"@taji/indicators\";\n\
+export default indicator({ name: \"Net\", pane: \"own\", plots: { net: plot.line({ unit: \"usd\" }), raw: plot.line() },\n\
+  setup: () => ({}), next(bar) { return { net: bar.close, raw: bar.close }; } });\n";
+        let (mut store, _, _) = scripted(&[("net", 1, NET_TS)]);
+        let (mut engine, _) = engine(&ohlcv(30), &[]);
+        let id = seat(&mut engine, "net", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let batch =
+            taji_brokerage::read::decode_ipc(&store.read(id).unwrap().ipc(id, None, None)).unwrap();
+        let schema = batch.schema();
+        let unit = |name: &str| {
+            let field = schema.field_with_name(name).unwrap();
+            field.metadata().get("unit").cloned()
+        };
+        assert_eq!(unit("net").as_deref(), Some("usd"));
+        assert_eq!(unit("raw"), None);
+    }
+
+    #[test]
+    fn a_zero_output_binding_is_no_plot_source() {
+        let (mut store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_TS)]);
+        let (mut engine, _) = engine(&ohlcv(60), &[]);
+        let zigzag = seat(&mut engine, "zigzag", json!({}));
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(zigzag, "zigzag", json!({"period": 9})),
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = store.read(sma).unwrap();
+        assert_eq!(
+            read.fault.as_ref().map(ToString::to_string).as_deref(),
+            Some("source: Zig Zag has no plot zigzag")
+        );
+        assert!(read.times.is_empty());
+    }
+
+    /// The manifest's `pane: "own"` places it: the store's look, the frame's
+    /// metadata and the tree's indicator node all say `subplot`.
+    #[test]
+    fn rsi_ts_lands_in_a_subplot() {
+        let (mut store, _, _) = scripted(&[("rsi_ts", 1, RSI_TS)]);
+        let (mut stack, pane_id) = crate::tree::tests::stack_with_pane("equity:RKLB");
+        let id = {
+            let pane = stack
+                .active_mut()
+                .unwrap()
+                .layout
+                .as_grid_mut()
+                .unwrap()
+                .chart_pane_mut(pane_id)
+                .unwrap();
+            let mut engine = pane.engine_mut(taji_chart::DirtyReasons::DATA);
+            engine.set_data(ohlcv(80));
+            seat(&mut engine, "rsi_ts", json!({"length": 10}))
+        };
+        let desk = stack.active().unwrap();
+        let chart = desk.layout.as_grid().unwrap().chart_pane(pane_id).unwrap();
+        let engine = chart.engine_ref();
+        pass(&mut store, &[(pane_id, &*engine)], Instant::now());
+
+        let read = store.read(id).unwrap();
+        assert_eq!(
+            (
+                read.look.name.as_str(),
+                read.look.definition.as_str(),
+                read.look.pane
+            ),
+            ("RSI", "rsi_ts@1", "subplot")
+        );
+        assert_eq!(
+            read.look.legend,
+            vec![("10".to_string(), Some("length".to_string()))]
+        );
+        let level = |value| Level {
+            title: String::new(),
+            value,
+            color: "#787b86".into(),
+            line: "dashed",
+            visible: true,
+        };
+        assert_eq!(read.look.levels, vec![level(30.0), level(70.0)]);
+        let batch = taji_brokerage::read::decode_ipc(&read.ipc(id, None, None)).unwrap();
+        assert_eq!(batch.schema().metadata()["pane"], "subplot");
+        assert!(!batch.schema().metadata().contains_key("fault"));
+
+        let tree = crate::tree::Tree::from_desk(desk).with_indicators(&store);
+        let node = tree.chart_path(pane_id, &format!("indicators/{}", id.0));
+        let described = tree.describe(&node).unwrap();
+        assert!(described.starts_with("A  RSI"), "{described}");
+        assert!(described.contains(" · subplot · "), "{described}");
+        let rows = tree.read(&tree.chart_path(pane_id, "indicators")).unwrap();
+        assert_eq!(rows[0]["definition"]["pane"], "subplot");
+        assert_eq!(rows[0]["definition"]["source"], "RSI");
+    }
+
+    #[test]
+    fn a_bare_binding_follows_the_latest_version_and_a_pin_stays() {
+        let bars = ohlcv(200);
+        let (mut store, customs, desk) = scripted(&[("x", 1, RSI_TS)]);
+        let (mut engine, _) = engine(&bars, &[]);
+        let bare = seat(&mut engine, "x", json!({}));
+        let pinned = seat(&mut engine, "x@1", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.read(bare).unwrap().look.definition, "x@1");
+
+        customs.insert(Some(desk), version("x", 2, CROSS_TS));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = store.read(bare).unwrap();
+        assert_eq!(read.look.definition, "x@2");
+        assert_eq!(read.look.outputs.len(), 3);
+        assert_eq!(read.look.outputs[2].kind, "marker");
+        reads(&store, bare, &bars, &lane_batch(CROSS_TS, &bars));
+        assert_eq!(store.read(pinned).unwrap().look.definition, "x@1");
+        reads(&store, pinned, &bars, &lane_batch(RSI_TS, &bars));
+    }
+
+    /// A custom plotting the close as `a` and `b`, `painted` the one with a
+    /// two-colour palette, slot 0 on even minutes.
+    fn repainted(painted: &str) -> String {
+        let plot = |name: &str| {
+            if name == painted {
+                r##"plot.columns({ colors: ["#26a69a", "#ff5252"] })"##
+            } else {
+                "plot.columns({})"
+            }
+        };
+        format!(
+            r#"import {{ indicator, plot }} from "@taji/indicators";
+export default indicator({{
+  name: "Repainted",
+  pane: "own",
+  inputs: {{}},
+  plots: {{ a: {a}, b: {b} }},
+  setup: () => ({{}}),
+  next(bar) {{
+    return {{ a: bar.close, b: bar.close, colors: {{ {painted}: bar.time % 120 === 0 ? 0 : 1 }} }};
+  }},
+}});
+"#,
+            a = plot("a"),
+            b = plot("b"),
+        )
+    }
+
+    /// A bare custom follows its latest version: a style checked against the
+    /// palette of `a` reaches no plot once `b` is the painted one.
+    #[test]
+    fn a_style_the_latest_version_no_longer_takes_is_skipped() {
+        let bars = ohlcv(60);
+        let (mut store, customs, desk) = scripted(&[("pp", 1, &repainted("a"))]);
+        let (mut engine, _) = engine(&bars, &[]);
+        let style = json!({"style": {"plots": {"a": {"colors": ["#000000", "#111111"]}}}});
+        let id = seat(&mut engine, "pp", style);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let batch = batch_of(&store, id);
+        let a = owned(batch.schema().field_with_name("a").unwrap().metadata());
+        assert_eq!(a["colors"], r##"["#000000","#111111"]"##);
+        assert!(batch.column_by_name("a:color").is_some());
+
+        customs.insert(Some(desk), version("pp", 2, &repainted("b")));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let batch = batch_of(&store, id);
+        let schema = batch.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["start_dt", "a", "b", "b:color"]);
+        assert!(
+            !schema
+                .field_with_name("a")
+                .unwrap()
+                .metadata()
+                .contains_key("colors")
+        );
+        let b = owned(schema.field_with_name("b").unwrap().metadata());
+        assert_eq!(b["colors"], r##"["#26a69a","#ff5252"]"##);
+        let want: Vec<Option<u8>> = bars
+            .iter()
+            .map(|o| Some(u8::from(o.time % 120 != 0)))
+            .collect();
+        assert_eq!(slots(&batch, "b:color"), want);
+    }
+
+    /// A custom `Boom` plotting `v`, the close, that throws from bar time `at` on.
+    fn boom(at: i64) -> String {
+        format!(
+            "import {{ indicator, plot }} from \"@taji/indicators\";\n\
+export default indicator({{ name: \"Boom\", pane: \"own\", plots: {{ v: plot.line() }}, setup: () => ({{}}),\n\
+  next(bar) {{ if (bar.time >= {at}) throw new Error(\"boom\"); return {{ v: bar.close }}; }} }});\n"
+        )
+    }
+
+    #[test]
+    fn a_throw_at_a_bar_empties_its_rows_and_names_the_fault() {
+        let all = ohlcv(320);
+        let (mut store, _, _) = scripted(&[("boom", 1, &boom(all[305].time))]);
+        let (mut engine, ids) = engine(&all[..300], &[RSI]);
+        let custom = seat(&mut engine, "boom", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.read(custom).unwrap().times.len(), 300);
+        assert!(store.read(custom).unwrap().fault.is_none());
+        store.drain_changed();
+
+        for o in &all[300..306] {
+            live(&mut store, &mut engine, *o, true);
+        }
+        let read = store.read(custom).unwrap();
+        assert!(read.times.is_empty() && read.columns.iter().all(|c| c.is_empty()));
+        let fault = read.fault.clone().expect("a fault");
+        assert_eq!(
+            (fault.kind, fault.message.as_str(), fault.at, fault.line),
+            (Some("threw"), "Error: boom", Some(all[305].time), Some(3)),
+            "{fault}"
+        );
+        let framed = taji_brokerage::read::decode_ipc(&read.ipc(custom, None, None)).unwrap();
+        assert_eq!(framed.num_rows(), 0);
+        let served: Value = serde_json::from_str(&framed.schema().metadata()["fault"]).unwrap();
+        assert_eq!(
+            served,
+            json!({"kind": "threw", "message": "Error: boom", "at": all[305].time, "line": 3, "column": fault.column.expect("a column")})
+        );
+        assert!(
+            changed(&mut store).contains(&(custom, i64::MIN)),
+            "resent whole"
+        );
+
+        for o in &all[306..] {
+            live(&mut store, &mut engine, tick(o, 90.0), false);
+            live(&mut store, &mut engine, *o, true);
+        }
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = store.read(custom).unwrap();
+        assert!(read.times.is_empty(), "a faulted instance stays inert");
+        assert_eq!(read.fault, Some(fault));
+        reads(&store, ids[0], &all, &batch(RSI, &all));
+    }
+
+    #[test]
+    fn params_a_newer_version_refuses_fault_the_bare_binding() {
+        let bars = ohlcv(120);
+        let (mut store, customs, desk) = scripted(&[("x", 1, CROSS_TS)]);
+        let (mut engine, _) = engine(&bars, &[]);
+        let bare = seat(&mut engine, "x", json!({"ma_length": 9}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.read(bare).unwrap().fault.is_none());
+        reads(&store, bare, &bars, &lane_batch(CROSS_TS, &bars));
+
+        customs.insert(Some(desk), version("x", 2, RSI_TS));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = store.read(bare).unwrap();
+        assert_eq!(
+            read.fault.as_ref().map(ToString::to_string).as_deref(),
+            Some("params: unknown input ma_length (x@2)")
+        );
+        assert!(read.times.is_empty());
+        assert_eq!(read.look.definition, "x@2");
+    }
+
+    #[test]
+    fn params_fault_a_plugin_script_by_its_bare_name() {
+        let bars = ohlcv(60);
+        let host = IndicatorHost::of(defs::DEFS);
+        let owner = taji_indicators_host::Owner {
+            plugin: "taji-gex".into(),
+            version: "0.1.0".into(),
+            enabled: Arc::new(|| Ok(())),
+        };
+        host.replug(vec![(version("rsi_plug", 1, RSI_TS), owner)], Vec::new());
+        let mut store = Store::new(host);
+        let (mut engine, _) = engine(&bars, &[]);
+        let bare = seat(&mut engine, "rsi_plug", json!({"ma_length": 9}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(
+            (store.read(bare).unwrap().fault.as_ref()).map(ToString::to_string),
+            Some("params: unknown input ma_length (rsi_plug)".into())
+        );
+    }
+
+    #[test]
+    fn params_that_canonicalize_alike_share_one_instance() {
+        let bars = ohlcv(100);
+        let (mut store, _, _) = scripted(&[("x", 1, RSI_TS)]);
+        let (mut engine, _) = engine(&bars, &[]);
+        let a = seat(&mut engine, "x", json!({}));
+        let b = seat(&mut engine, "x", json!({"length": 14.0}));
+        let c = seat(&mut engine, "x@1", json!({"length": 14}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instance_count(), 1);
+        let want = lane_batch(RSI_TS, &bars);
+        for id in [a, b, c] {
+            reads(&store, id, &bars, &want);
+        }
+    }
+
+    /// `rest` with a `source` reading `plot` of `upstream`.
+    fn reading(upstream: ObjectId, plot: &str, mut rest: Value) -> Value {
+        rest["source"] = json!({"binding": upstream.0.to_string(), "plot": plot});
+        rest
+    }
+
+    fn column_of(store: &Store, id: ObjectId, at: usize) -> Vec<f64> {
+        store.read(id).expect("a read").columns[at].to_vec()
+    }
+
+    /// `sma`'s rows are an SMA(9) streamed over column `at` of `upstream`,
+    /// bit for bit.
+    fn reads_an_ma_over(
+        store: &Store,
+        sma: ObjectId,
+        upstream: ObjectId,
+        at: usize,
+        bars: &[OHLCV],
+    ) {
+        let src = column_of(store, upstream, at);
+        assert_eq!(src.len(), bars.len());
+        let want = stream_over(("sma", r#"{"period": 9}"#), &key(), bars, Some(&src));
+        reads(store, sma, bars, &want);
+    }
+
+    #[test]
+    fn an_ma_of_obv_streams_over_obvs_column() {
+        let all = ohlcv(102);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..100], &[("obv", "{}")]);
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        reads_an_ma_over(&store, sma, ids[0], 0, engine.bars());
+        assert!(store.read(sma).unwrap().fault.is_none());
+        for o in &all[100..] {
+            live(&mut store, &mut engine, tick(o, 90.0), false);
+            reads_an_ma_over(&store, sma, ids[0], 0, engine.bars());
+            live(&mut store, &mut engine, *o, true);
+            reads_an_ma_over(&store, sma, ids[0], 0, engine.bars());
+        }
+    }
+
+    #[test]
+    fn an_ema_of_hl2_streams_over_hl2() {
+        let all = ohlcv(80);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&all, &[("ema", r#"{"period": 9, "source": "hl2"}"#)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let hl2: Vec<f64> = all
+            .iter()
+            .map(|o| (px::to_f64(o.high) + px::to_f64(o.low)) / 2.0)
+            .collect();
+        let want = stream_over(("ema", r#"{"period": 9}"#), &key(), &all, Some(&hl2));
+        reads(&store, ids[0], &all, &want);
+        let legend = &store.read(ids[0]).unwrap().look.legend;
+        assert_eq!(legend[1], ("hl2".to_string(), Some("source".to_string())));
+    }
+
+    #[test]
+    fn two_bindings_reading_one_plot_share_an_instance() {
+        let bars = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&bars, &[("obv", "{}")]);
+        let params = reading(ids[0], "obv", json!({"period": 9}));
+        let a = seat(&mut engine, "sma", params.clone());
+        let b = seat(&mut engine, "sma@1", params);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instance_count(), 2);
+        reads_an_ma_over(&store, a, ids[0], 0, &bars);
+        reads_an_ma_over(&store, b, ids[0], 0, &bars);
+    }
+
+    #[test]
+    fn a_source_that_cannot_resolve_faults_its_binding() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&ohlcv(60), &[("obv", "{}")]);
+        let (a, b, gone) = (ObjectId::new(), ObjectId::new(), ObjectId::new());
+        seat_as(
+            &mut engine,
+            a,
+            "sma",
+            reading(b, "sma", json!({"period": 9})),
+        );
+        seat_as(
+            &mut engine,
+            b,
+            "sma",
+            reading(a, "sma", json!({"period": 9})),
+        );
+        let missing = seat(
+            &mut engine,
+            "sma",
+            reading(gone, "obv", json!({"period": 9})),
+        );
+        let no_plot = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "nope", json!({"period": 9})),
+        );
+        let ichimoku = seat(&mut engine, "ichimoku", json!({"source": "hl2"}));
+        store.set_watched(vec![watching(
+            0,
+            key(),
+            (
+                "sma",
+                &reading(gone, "obv", json!({"period": 10})).to_string(),
+            ),
+        )]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let unbound = format!("source: no indicator {} on a equity:AAPL 1m chart", gone.0);
+        let gone = format!("source: no indicator {} on this pane", gone.0);
+        for (id, fault) in [
+            (a, "source: cycle"),
+            (b, "source: cycle"),
+            (missing, gone.as_str()),
+            (no_plot, "source: OBV has no plot nope"),
+            (ichimoku, "ichimoku reads no source"),
+        ] {
+            let read = store.read(id).expect("listed");
+            assert_eq!(
+                read.fault.as_ref().map(ToString::to_string).as_deref(),
+                Some(fault)
+            );
+            assert!(read.times.is_empty() && read.columns.iter().all(|c| c.is_empty()));
+        }
+        assert_eq!(
+            store.watched(uuid::Uuid::nil(), 0, "sma"),
+            Some(Err(unbound))
+        );
+        assert!(store.read(ids[0]).unwrap().fault.is_none());
+    }
+
+    #[test]
+    fn removing_a_source_faults_its_reader_on_the_next_pass() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&ohlcv(60), &[("obv", "{}")]);
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.read(sma).unwrap().fault.is_none());
+        engine.chart_objects_mut().objects.remove(&ids[0]).unwrap();
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let fault = format!("source: no indicator {} on this pane", ids[0].0);
+        assert_eq!(store.read(sma).unwrap().fault, Some(fault.into()));
+    }
+
+    /// obv, an SMA of it, and an EMA of that, on one engine over `bars`.
+    fn chain(bars: &[OHLCV]) -> (ChartEngine, [ObjectId; 3]) {
+        let (mut engine, ids) = engine(bars, &[("obv", "{}")]);
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
+        );
+        let ema = seat(
+            &mut engine,
+            "ema",
+            reading(sma, "sma", json!({"period": 5})),
+        );
+        (engine, [ids[0], sma, ema])
+    }
+
+    /// Every column of `x`'s chain equals `y`'s, bit for bit.
+    fn same_chain(x: &Store, xs: [ObjectId; 3], y: &Store, ys: [ObjectId; 3]) {
+        for (a, b) in xs.into_iter().zip(ys) {
+            let (a, b) = (x.read(a).unwrap(), y.read(b).unwrap());
+            assert_eq!((a.times, a.forming), (b.times, b.forming));
+            assert_eq!(a.columns.len(), b.columns.len());
+            for (a, b) in a.columns.iter().zip(&b.columns) {
+                bitwise(a, b);
+            }
+        }
+    }
+
+    /// Two panes on one key hear every bar twice (`Subscription::send`): a
+    /// chain hearing each snapshot twice reads as once, and as a cold pass.
+    #[test]
+    fn a_chain_hearing_every_snapshot_twice_reads_as_once_and_as_cold() {
+        let all = ohlcv(103);
+        let mut messages = Vec::new();
+        for o in &all[100..] {
+            let c = px::to_f64(o.close);
+            messages.push((tick(o, c + 3.0), false));
+            messages.push((tick(o, c - 2.0), false));
+            messages.push((*o, true));
+        }
+        let now = Instant::now();
+        let ((mut one, a), (mut two, b)) = (chain(&all[..100]), chain(&all[..100]));
+        let (mut once, mut twice) = (
+            Store::new(IndicatorHost::of(defs::DEFS)),
+            Store::new(IndicatorHost::of(defs::DEFS)),
+        );
+        pass(&mut once, &[(1, &one)], now);
+        pass(&mut twice, &[(1, &two)], now);
+        for &(bar, closed) in &messages {
+            live(&mut once, &mut one, bar, closed);
+            live(&mut twice, &mut two, bar, closed);
+            let event = Event::Bars(vec![(bar, closed)]);
+            twice.event(&key(), &event, two.bars(), !two.last_bar_is_closed());
+            same_chain(&twice, b, &once, a);
+        }
+        for _ in 0..2 {
+            twice.event(&key(), &Event::Reload, two.bars(), false);
+        }
+        let (engine, c) = chain(two.bars());
+        let mut cold = Store::new(IndicatorHost::of(defs::DEFS));
+        pass(&mut cold, &[(1, &engine)], now);
+        same_chain(&twice, b, &cold, c);
+        same_chain(&once, a, &cold, c);
+    }
+
+    #[test]
+    fn a_plot_sources_legend_names_the_upstream_and_its_plot() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&ohlcv(40), &[("obv", "{}")]);
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(
+            store.read(sma).unwrap().look.legend,
+            vec![
+                ("9".to_string(), Some("period".to_string())),
+                (
+                    "OBV: OnBalanceVolume".to_string(),
+                    Some("source".to_string())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn readers_of_two_plots_of_one_upstream_are_two_instances() {
+        let bars = ohlcv(80);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let params = (defs::by_name("macd").unwrap().defaults)().to_string();
+        let (mut engine, ids) = engine(&bars, &[("macd", &params)]);
+        let on = |plot| reading(ids[0], plot, json!({"period": 9}));
+        let a = seat(&mut engine, "sma", on("macd"));
+        let b = seat(&mut engine, "sma", on("signal"));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instance_count(), 3);
+        reads_an_ma_over(&store, a, ids[0], 1, &bars);
+        reads_an_ma_over(&store, b, ids[0], 2, &bars);
+
+        engine.chart_objects_mut().objects.remove(&b).unwrap();
+        seat_as(&mut engine, b, "sma", on("hist"));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        reads_an_ma_over(&store, b, ids[0], 0, &bars);
+        let legend = &store.read(b).unwrap().look.legend;
+        assert_eq!(legend[1].0, "MACD: Histogram");
+    }
+
+    #[test]
+    fn a_source_whose_make_refuses_faults_its_reader() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&ohlcv(40), &[("obv", r#"{"bogus": 1}"#)]);
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.read(ids[0]).is_none(), "skipped");
+        let fault = store.read(sma).unwrap().fault.clone().expect("a fault");
+        assert!(
+            fault
+                .message
+                .starts_with("source: OBV faulted: unknown field"),
+            "{fault}"
+        );
+    }
+
+    #[test]
+    fn a_source_that_throws_faults_its_reader_on_the_next_pass() {
+        let all = ohlcv(320);
+        let (mut store, _, _) = scripted(&[("boom", 1, &boom(all[305].time))]);
+        let (mut engine, _) = engine(&all[..300], &[]);
+        let up = seat(&mut engine, "boom", json!({}));
+        let sma = seat(&mut engine, "sma", reading(up, "v", json!({"period": 9})));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.read(sma).unwrap().fault.is_none());
+        reads_an_ma_over(&store, sma, up, 0, &all[..300]);
+
+        for o in &all[300..306] {
+            live(&mut store, &mut engine, *o, true);
+        }
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let thrown = store.read(up).unwrap().fault.clone().expect("it threw");
+        let read = store.read(sma).unwrap();
+        assert_eq!(
+            read.fault,
+            Some(format!("source: Boom faulted: {thrown}").into())
+        );
+        assert!(read.times.is_empty());
+    }
+
+    /// An alert reads the chart's own instance however either names its
+    /// params: a binding naming a default, one leaving it out, and an alert
+    /// slot leaving it out share one.
+    #[test]
+    fn params_that_differ_only_by_defaults_share_one_instance() {
+        let bars = ohlcv(60);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&bars, &[RSI]);
+        let bare = seat(&mut engine, "rsi", json!({}));
+        store.set_watched(vec![watching(0, key(), ("rsi", "{}"))]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instance_count(), 1);
+        let want = batch(RSI, &bars);
+        reads(&store, ids[0], &bars, &want);
+        reads(&store, bare, &bars, &want);
+        bitwise(&rsi_rows(&store).0, &want[0]);
+        assert_eq!(store.read(bare).unwrap().look.legend[0].0, "14");
+
+        let (mut store, _, desk) = scripted(&[("x", 1, RSI_TS)]);
+        let (mut scripted, _) = self::engine(&bars, &[]);
+        let named = seat(&mut scripted, "x", json!({"length": 14}));
+        let bare = seat(&mut scripted, "x", json!({}));
+        store.set_watched(vec![Watched {
+            desk,
+            definition: "x".into(),
+            params: json!({}),
+            ..watching(0, key(), ("rsi", "{}"))
+        }]);
+        pass(&mut store, &[(1, &scripted)], Instant::now());
+        assert_eq!(store.instance_count(), 1);
+        let want = lane_batch(RSI_TS, &bars);
+        reads(&store, named, &bars, &want);
+        reads(&store, bare, &bars, &want);
+    }
+
+    /// SPY on `tf`, the regular session.
+    fn spy(tf: Timeframe) -> SubscriptionKey {
+        SubscriptionKey::new(crate::it("equity:SPY"), tf).session(EquitySession::Regular)
+    }
+
+    /// 2025-11-`day` at `h:m` New York time, unix seconds.
+    fn et(day: i8, h: i8, m: i8) -> i64 {
+        let date = jiff::civil::date(2025, 11, day);
+        taji_brokerage::calendar::et_wall_instant(date, h, m)
+            .expect("a New York instant")
+            .as_second()
+    }
+
+    /// Bars every `step` seconds from `h:m` New York time until each day's
+    /// regular close, over November 2025's `days`, a seeded random walk.
+    fn regular(days: &[i8], (h, m): (i8, i8), step: i64) -> Vec<OHLCV> {
+        let us = taji_brokerage::calendar::SessionCalendar::UsEquities;
+        let times: Vec<i64> = days
+            .iter()
+            .flat_map(|&day| {
+                let date = jiff::civil::date(2025, 11, day);
+                let close = us.session(date).expect("a trading day").close.as_second();
+                let first = et(day, h, m);
+                (0..)
+                    .map(move |k| first + k * step)
+                    .take_while(move |&t| t < close)
+            })
+            .collect();
+        ohlcv(times.len())
+            .into_iter()
+            .zip(times)
+            .map(|(o, time)| OHLCV { time, ..o })
+            .collect()
+    }
+
+    /// When the bar opening at `time`, `span` seconds long, closes: clipped
+    /// at its New York date's regular close.
+    fn closes_at(time: i64, span: i64) -> i64 {
+        let ny = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let date = jiff::Timestamp::from_second(time)
+            .unwrap()
+            .to_zoned_datetime(ny)
+            .date();
+        let us = taji_brokerage::calendar::SessionCalendar::UsEquities;
+        let close = us.session(date).expect("a trading day").close.as_second();
+        (time + span).min(close)
+    }
+
+    /// One pass over `engine` as the live SPY 5m pane.
+    fn spy_pass(store: &mut Store, engine: &ChartEngine) {
+        let pane = Pane {
+            id: 1,
+            series: spy(Timeframe::FiveMinute),
+            engine,
+            live: true,
+        };
+        store.pass(&[pane], &[], Instant::now());
+    }
+
+    /// `store`'s 1h SPY holder loaded with `bars`, then a pass over `engine`.
+    fn load_hours(store: &mut Store, engine: &ChartEngine, bars: &[OHLCV]) -> u64 {
+        load_held(store, engine, &spy(Timeframe::OneHour), bars)
+    }
+
+    /// [`load_hours`] on `series`.
+    fn load_held(
+        store: &mut Store,
+        engine: &ChartEngine,
+        series: &SubscriptionKey,
+        bars: &[OHLCV],
+    ) -> u64 {
+        let id = store.held_request(series).expect("a holder");
+        assert!(store.hear(&loaded_on(series, id, bars)));
+        spy_pass(store, engine);
+        id
+    }
+
+    const RSI_1H: (&str, &str) = ("rsi", r#"{"length": 14, "calc": "1h"}"#);
+
+    /// The test's own selection: at each 5m bar, the newest 1h bar whose
+    /// calendar end is at or before the 5m bar's; with `wait`
+    /// (`calc_closes`), only on the first 5m bar that selects it.
+    fn picks(five: &[OHLCV], hour: &[OHLCV], wait: bool) -> Vec<Option<usize>> {
+        let ends: Vec<i64> = hour.iter().map(|o| closes_at(o.time, 3600)).collect();
+        let mut seen = None;
+        five.iter()
+            .map(|o| {
+                let end = closes_at(o.time, 300);
+                let k = ends.iter().rposition(|&e| e <= end);
+                let new = k != seen;
+                seen = k;
+                k.filter(|_| new || !wait)
+            })
+            .collect()
+    }
+
+    /// The 1h RSI at each of [`picks`].
+    fn selected(five: &[OHLCV], hour: &[OHLCV], wait: bool) -> Vec<f64> {
+        let rsi = stream(RSI, &spy(Timeframe::OneHour), hour).remove(0);
+        picks(five, hour, wait)
+            .into_iter()
+            .map(|k| k.map_or(f64::NAN, |k| rsi[k]))
+            .collect()
+    }
+
+    /// Trading days around Thanksgiving 2025: the 27th closed, the 28th closing 13:00.
+    const DAYS: [i8; 7] = [19, 20, 21, 24, 25, 26, 28];
+
+    /// `calc_closes` on (the default) carries each 1h row on the 5m bar its
+    /// close falls by, other bars null; off, every 5m bar holds the newest
+    /// 1h row closed by its end.
+    #[test]
+    fn rsi_on_1h_carries_each_1h_row_on_the_5m_bar_closing_it_or_off_on_every_bar() {
+        let five = regular(&DAYS, (9, 30), 300);
+        let hour = regular(&DAYS, (9, 30), 3600);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let off = (
+            "rsi",
+            r#"{"length": 14, "calc": "1h", "calc_closes": false}"#,
+        );
+        let (engine, ids) = engine(&five, &[RSI_1H, off]);
+        spy_pass(&mut store, &engine);
+        load_hours(&mut store, &engine, &hour);
+
+        let filled = store.read(ids[1]).expect("listed");
+        bitwise(filled.columns[0], &selected(&five, &hour, false));
+        let read = store.read(ids[0]).expect("listed");
+        assert_eq!(read.fault, None);
+        let times: Vec<i64> = five.iter().map(|o| o.time).collect();
+        assert_eq!(read.times, times.as_slice());
+        bitwise(read.columns[0], &selected(&five, &hour, true));
+        let rsi = stream(RSI, &spy(Timeframe::OneHour), &hour).remove(0);
+        let row = |h, m| five.iter().position(|o| o.time == et(25, h, m)).unwrap();
+        let hourly = |h, m| rsi[hour.iter().position(|o| o.time == et(25, h, m)).unwrap()];
+        for (h, m, want) in [(15, 55, hourly(15, 30)), (15, 25, hourly(14, 30))] {
+            assert_eq!(read.columns[0][row(h, m)].to_bits(), want.to_bits());
+            assert_eq!(filled.columns[0][row(h, m)].to_bits(), want.to_bits());
+        }
+        assert!(read.columns[0][row(15, 50)].is_nan());
+        assert_eq!(
+            filled.columns[0][row(15, 50)].to_bits(),
+            hourly(14, 30).to_bits()
+        );
+        assert!(hourly(15, 30).is_finite() && hourly(15, 30) != hourly(14, 30));
+
+        assert_eq!(read.look.legend[0].0, "14");
+        assert_eq!(
+            read.look.legend.last(),
+            Some(&("1h".to_string(), Some("calc".to_string())))
+        );
+        let framed = taji_brokerage::read::decode_ipc(&read.ipc(ids[0], None, None)).unwrap();
+        let meta = framed.schema().metadata().clone();
+        assert_eq!(meta["calc"], "1h");
+        assert!(!meta.contains_key("origin"));
+
+        let key = store.bound[&ids[0]].key.clone();
+        let before = store.instances[&key].recomputes;
+        spy_pass(&mut store, &engine);
+        assert_eq!(
+            store.instances[&key].recomputes, before,
+            "no upstream moved, no recompute"
+        );
+    }
+
+    #[test]
+    fn a_1h_macd_on_5m_copies_the_1h_rows_hist_colors() {
+        let five = regular(&DAYS, (9, 30), 300);
+        let hour = regular(&DAYS, (9, 30), 3600);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let macd = r#"{"fast": 12, "slow": 26, "signal": 9, "calc": "1h"}"#;
+        let (engine, ids) = engine(&five, &[("macd", macd)]);
+        spy_pass(&mut store, &engine);
+        load_hours(&mut store, &engine, &hour);
+
+        let def = defs::by_name("macd").unwrap();
+        let cols = stream(
+            ("macd", r#"{"fast": 12, "slow": 26, "signal": 9}"#),
+            &spy(Timeframe::OneHour),
+            &hour,
+        );
+        let hourly: Vec<Option<u8>> = (0..hour.len())
+            .map(|k| {
+                painted(def)
+                    .next()
+                    .unwrap()
+                    .slot(&cols, Candle::default(), &Value::Null, k)
+            })
+            .collect();
+        let want: Vec<Option<u8>> = picks(&five, &hour, true)
+            .into_iter()
+            .map(|k| k.and_then(|k| hourly[k]))
+            .collect();
+        let batch = batch_of(&store, ids[0]);
+        assert_eq!(batch.schema().metadata()["calc"], "1h");
+        let got = slots(&batch, "hist:color");
+        assert_eq!(got, want);
+        let seen: HashSet<u8> = got.iter().flatten().copied().collect();
+        assert!(seen.len() >= 2, "the 1h colours vary: {seen:?}");
+    }
+
+    /// Alligator with `calc` copies the 1h lines onto the 5m bars closing
+    /// them, each drawn at its own offset, as its script's `timeframe=""`.
+    #[test]
+    fn a_1h_alligator_on_5m_copies_the_1h_lines_at_their_offsets() {
+        let five = regular(&DAYS, (9, 30), 300);
+        let hour = regular(&DAYS, (9, 30), 3600);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (engine, ids) = engine(&five, &[("alligator", r#"{"calc": "1h"}"#)]);
+        spy_pass(&mut store, &engine);
+        load_hours(&mut store, &engine, &hour);
+
+        let cols = stream(("alligator", "{}"), &spy(Timeframe::OneHour), &hour);
+        let picked = picks(&five, &hour, true);
+        let batch = batch_of(&store, ids[0]);
+        assert_eq!(batch.schema().metadata()["calc"], "1h");
+        for (i, (plot, offset)) in [("jaw", "8"), ("teeth", "5"), ("lips", "3")]
+            .into_iter()
+            .enumerate()
+        {
+            let want: Vec<f64> = picked
+                .iter()
+                .map(|k| k.map_or(f64::NAN, |k| cols[i][k]))
+                .collect();
+            assert!(want.iter().any(|v| v.is_finite()), "{plot}");
+            bitwise(&floats(&batch, plot), &want);
+            let field = batch.schema().field_with_name(plot).unwrap().clone();
+            assert_eq!(field.metadata()["offset"], offset, "{plot}");
+        }
+    }
+
+    /// Donchian's Offset shifts all three plots, as its script's.
+    #[test]
+    fn a_donchian_offset_shifts_every_plot() {
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(&ohlcv(60), &[("donchian", r#"{"offset": 3}"#)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let batch = batch_of(&store, ids[0]);
+        for plot in ["basis", "upper", "lower"] {
+            let field = batch.schema().field_with_name(plot).unwrap().clone();
+            assert_eq!(field.metadata()["offset"], "3", "{plot}");
+        }
+    }
+
+    /// What a probe delivers before its pass.
+    #[derive(Clone, Copy, Debug)]
+    enum Probe {
+        /// The 10:55 5m close.
+        Five,
+        /// The 10:00 1h close, to the holder.
+        Hour,
+        /// The holder's load again, the closed 10:00 bar in it.
+        Greet,
+        /// A tick of the 5m bar at 11:00.
+        Tick,
+        /// A pass between turns.
+        Pass,
+    }
+
+    /// The probe: 5m bars from 09:30 and 1h bars on the clock hour, so the
+    /// 5m bar at 10:55 and the 1h bar at 10:00 both close at 11:00; the
+    /// store starts with each last bar forming, hears `messages`, then
+    /// passes. The 1h RSI column on the 5m pane through 10:55, its 10:55 row
+    /// before the pass, and the final bars through 10:55 and 10:00.
+    fn probe(messages: &[Probe]) -> (Vec<f64>, f64, Vec<OHLCV>, Vec<OHLCV>) {
+        let days = [20, 21, 24, 25];
+        let five: Vec<OHLCV> = regular(&days, (9, 30), 300)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 55))
+            .collect();
+        let hour: Vec<OHLCV> = regular(&days, (9, 0), 3600)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 0))
+            .collect();
+        let (n, m) = (five.len(), hour.len());
+        let (fives, hours) = (spy(Timeframe::FiveMinute), spy(Timeframe::OneHour));
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, ids) = engine(&five[..n - 1], &[RSI_1H]);
+        engine.update_bar(tick(&five[n - 1], 99.0));
+        spy_pass(&mut store, &engine);
+        let id = load_hours(&mut store, &engine, &hour[..m - 1]);
+        assert!(store.hear(&updated_on(&hours, id, tick(&hour[m - 1], 99.0), false)));
+        spy_pass(&mut store, &engine);
+        for message in messages {
+            match message {
+                Probe::Five => live_on(&mut store, &mut engine, &fives, five[n - 1], true),
+                Probe::Hour => assert!(store.hear(&updated_on(&hours, id, hour[m - 1], true))),
+                Probe::Greet => assert!(store.hear(&loaded_on(&hours, id, &hour))),
+                Probe::Tick => {
+                    let eleven = OHLCV {
+                        time: et(25, 11, 0),
+                        ..five[n - 1]
+                    };
+                    live_on(&mut store, &mut engine, &fives, eleven, false);
+                }
+                Probe::Pass => spy_pass(&mut store, &engine),
+            }
+        }
+        let before = store.read(ids[0]).expect("listed").columns[0][n - 1];
+        spy_pass(&mut store, &engine);
+        let read = store.read(ids[0]).expect("listed");
+        assert_eq!(read.times[n - 1], five[n - 1].time);
+        (read.columns[0][..n].to_vec(), before, five, hour)
+    }
+
+    /// Cross-series order and duplicates: whichever series' close arrives
+    /// first, each twice, with the holder's load re-sent, or the 1h close a
+    /// turn later beside the next 5m tick, the pass leaves the 1h column on
+    /// the 5m pane as a cold computation over both final series, the 10:55
+    /// row on the 1h bar closing 11:00.
+    #[test]
+    fn a_calc_column_is_the_same_whatever_order_or_count_its_series_messages_arrive() {
+        use Probe::{Five, Greet, Hour, Pass, Tick};
+        let deliveries: [&[Probe]; 5] = [
+            &[Five, Hour],
+            &[Hour, Five],
+            &[Five, Five, Hour, Hour],
+            &[Five, Hour, Greet],
+            // The hour boundary across turns: the 5m bar after 10:55 ticks
+            // after the 1h close and before the pass.
+            &[Five, Pass, Hour, Tick],
+        ];
+        let (first, before, five, hour) = probe(deliveries[0]);
+        let mut cold = Store::new(IndicatorHost::of(defs::DEFS));
+        cold.set_subscriber(crate::data::Subscriber::none());
+        let (engine, ids) = engine(&five, &[RSI_1H]);
+        spy_pass(&mut cold, &engine);
+        load_hours(&mut cold, &engine, &hour);
+        let cold = cold.read(ids[0]).unwrap().columns[0].to_vec();
+        let rsi = stream(RSI, &spy(Timeframe::OneHour), &hour).remove(0);
+        assert!(rsi[hour.len() - 1].is_finite());
+        assert!(
+            before.is_nan(),
+            "the 5m close first selects the 1h bar its 9:55 bar carried; the pass catches up"
+        );
+        for delivery in deliveries {
+            let (got, _, _, _) = probe(delivery);
+            bitwise(&got, &first);
+            bitwise(&got, &cold);
+            assert_eq!(
+                got[five.len() - 1].to_bits(),
+                rsi[hour.len() - 1].to_bits(),
+                "{delivery:?}: 10:55 reads the 1h bar closing 11:00"
+            );
+        }
+        bitwise(&cold, &selected(&five, &hour, true));
+    }
+
+    /// `calc_closes` keys the projection alone: on and off share the `calc`
+    /// series' instance, and without `calc` it is no part of the key.
+    #[test]
+    fn calc_closes_on_and_off_share_the_calc_instance_and_without_calc_is_ignored() {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (engine, ids) = engine(
+            &five,
+            &[
+                RSI_1H,
+                (
+                    "rsi",
+                    r#"{"length": 14, "calc": "1h", "calc_closes": false}"#,
+                ),
+                RSI,
+                ("rsi", r#"{"length": 14, "calc_closes": false}"#),
+            ],
+        );
+        spy_pass(&mut store, &engine);
+        let key = |i: usize| store.bound[&ids[i]].key.clone();
+        assert_eq!(key(0).keyed, Keyed::Projected { closes: true });
+        assert_eq!(key(1).keyed, Keyed::Projected { closes: false });
+        assert_eq!(key(0).sources, key(1).sources, "one calc instance");
+        assert_eq!(key(2), key(3));
+        assert_eq!(store.instance_count(), 4);
+    }
+
+    /// With `calc_closes` off the forming 5m bar copies the 1h bar forming
+    /// with it, on a tick and on a recompute, marked repainting, over
+    /// forward-filled history; on, it is null until the 1h bar closes, then
+    /// carries it on the 5m bar closing with it, over gapped history.
+    #[test]
+    fn calc_closes_off_copies_the_forming_calc_row_onto_the_live_bar() {
+        let days = [20, 21, 24, 25];
+        let five: Vec<OHLCV> = regular(&days, (9, 30), 300)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 55))
+            .collect();
+        let hour: Vec<OHLCV> = regular(&days, (9, 0), 3600)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 0))
+            .collect();
+        let (n, m) = (five.len(), hour.len());
+        let (fives, hours) = (spy(Timeframe::FiveMinute), spy(Timeframe::OneHour));
+        let off = |period: u32| json!({"length": period, "calc": "1h", "calc_closes": false});
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, mut ids) = engine(&five[..n - 1], &[RSI_1H]);
+        ids.push(seat(&mut engine, "rsi", off(14)));
+        engine.update_bar(tick(&five[n - 1], 99.0));
+        spy_pass(&mut store, &engine);
+        let id = load_hours(&mut store, &engine, &hour[..m - 1]);
+        let rsi_1h = |period: u32, close: f64| {
+            let mut bars = hour[..m - 1].to_vec();
+            bars.push(tick(&hour[m - 1], close));
+            let params = json!({"length": period}).to_string();
+            stream(("rsi", &params), &hours, &bars).remove(0)
+        };
+        let last = |store: &Store, id: ObjectId| store.read(id).unwrap().columns[0][n - 1];
+        let ticks = |store: &mut Store, engine: &mut ChartEngine, close: f64| {
+            assert!(store.hear(&updated_on(&hours, id, tick(&hour[m - 1], close), false)));
+            live_on(store, engine, &fives, tick(&five[n - 1], close), false);
+        };
+
+        ticks(&mut store, &mut engine, 99.0);
+        assert!(last(&store, ids[0]).is_nan());
+        assert_eq!(
+            last(&store, ids[1]).to_bits(),
+            rsi_1h(14, 99.0)[m - 1].to_bits()
+        );
+        let (on, off_read) = (store.read(ids[0]).unwrap(), store.read(ids[1]).unwrap());
+        let (closed_five, closed_hour) = (&five[..n - 1], &hour[..m - 1]);
+        bitwise(
+            &on.columns[0][..n - 1],
+            &selected(closed_five, closed_hour, true),
+        );
+        bitwise(
+            &off_read.columns[0][..n - 1],
+            &selected(closed_five, closed_hour, false),
+        );
+        assert!(!owned(batch_of(&store, ids[0]).schema().metadata()).contains_key("repaints"));
+        let bridge = |id: ObjectId| {
+            let batch = batch_of(&store, id);
+            let schema = batch.schema();
+            let field = schema.field_with_name("rsi").unwrap();
+            field.metadata().get("bridge").cloned()
+        };
+        assert_eq!(
+            bridge(ids[0]).as_deref(),
+            Some("true"),
+            "closes on joins the gaps"
+        );
+        assert_eq!(bridge(ids[1]), None, "closes off has none");
+        assert_eq!(
+            owned(batch_of(&store, ids[1]).schema().metadata())["repaints"],
+            "true"
+        );
+        ticks(&mut store, &mut engine, 97.0);
+        assert!(last(&store, ids[0]).is_nan());
+        assert_eq!(
+            last(&store, ids[1]).to_bits(),
+            rsi_1h(14, 97.0)[m - 1].to_bits()
+        );
+
+        // A new instance computes over the forming tails.
+        let fresh = seat(&mut engine, "rsi", off(10));
+        let macd = seat(&mut engine, "macd", json!({"calc": "1h"}));
+        spy_pass(&mut store, &engine);
+        assert_eq!(
+            last(&store, fresh).to_bits(),
+            rsi_1h(10, 97.0)[m - 1].to_bits()
+        );
+        // Every output of a multi-output calc binding bridges.
+        let batch = batch_of(&store, macd);
+        let outputs: Vec<_> = batch
+            .schema()
+            .fields()
+            .iter()
+            .filter(|f| f.metadata().contains_key("kind"))
+            .map(|f| f.metadata().get("bridge").cloned())
+            .collect();
+        assert!(outputs.len() >= 3, "macd has several outputs");
+        assert!(outputs.iter().all(|b| b.as_deref() == Some("true")));
+
+        // The 1h close, then the 5m close ending with it.
+        let hour_close = tick(&hour[m - 1], 97.0);
+        assert!(store.hear(&updated_on(&hours, id, hour_close, true)));
+        live_on(
+            &mut store,
+            &mut engine,
+            &fives,
+            tick(&five[n - 1], 97.0),
+            true,
+        );
+        for id in ids {
+            assert_eq!(
+                last(&store, id).to_bits(),
+                rsi_1h(14, 97.0)[m - 1].to_bits()
+            );
+        }
+    }
+
+    /// An alert on a default `calc` plot reads it as drawn: it judges, and
+    /// fires, on the 5m bar that closes the 1h bar, and has no value on the
+    /// 5m bars between.
+    #[test]
+    fn an_alert_on_a_calc_plot_judges_on_the_bar_closing_the_calc_bar_and_waits_between() {
+        let days = [20, 21, 24, 25];
+        let five: Vec<OHLCV> = regular(&days, (9, 30), 300)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 55))
+            .collect();
+        let hour: Vec<OHLCV> = regular(&days, (9, 0), 3600)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 0))
+            .collect();
+        let (n, m) = (five.len(), hour.len());
+        // An alert's series is its chart's default: extended hours for SPY.
+        let on =
+            |tf| SubscriptionKey::new(crate::it("equity:SPY"), tf).session(EquitySession::Extended);
+        let (fives, hours) = (on(Timeframe::FiveMinute), on(Timeframe::OneHour));
+        let pass = |store: &mut Store, engine: &ChartEngine| {
+            let pane = Pane {
+                id: 1,
+                series: fives.clone(),
+                engine,
+                live: true,
+            };
+            store.pass(&[pane], &[], Instant::now());
+        };
+        let desk = DeskId::new();
+        let body = json!({"symbol": "equity:SPY", "when": "above", "price": 0,
+            "of": {"indicator": {"name": "rsi", "params": {"length": 14, "calc": "1h"}, "plot": "rsi"}}});
+        let (mut trigger, alert) =
+            crate::watches::adding(&serde_json::from_value(body).expect("a body"), 0)
+                .expect("takes");
+        crate::watches::chart_interval(&mut trigger, Timeframe::FiveMinute);
+        let sets = crate::watches::Sets::new();
+        crate::watches::bind(
+            &mut trigger,
+            &alert,
+            &sets,
+            true,
+            0,
+            &IndicatorHost::of(defs::DEFS),
+            desk,
+            taji_pane_layout::desk::BarSession::Extended,
+            false,
+        )
+        .expect("binds");
+        let mut watch: taji_pane_layout::Watch = crate::watches::new(trigger, alert, 0);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        store.set_watched(crate::watches::watched(desk, std::slice::from_ref(&watch)));
+        let (mut engine, _) = engine(&five[..n - 1], &[]);
+        engine.update_bar(tick(&five[n - 1], 99.0));
+        pass(&mut store, &engine);
+        let id = store.held_request(&hours).expect("a holder on 1h");
+        assert!(store.hear(&loaded_on(&hours, id, &hour[..m - 1])));
+        let zone = crate::watches::zone("America/New_York");
+        // One poll as `turn` runs it after its events: the pass, then the watch.
+        let poll =
+            |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, now| {
+                spy_pass(store, engine);
+                let plots = crate::watches::slots(store, watch);
+                let (why, closes) =
+                    crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+                (why, crate::watches::trip(watch, 1.0, &closes, now, &zone))
+            };
+        let no_value = Some(crate::watches::Unready::Waiting(
+            "rsi (1h, 14) has no value at the bar now".into(),
+        ));
+
+        // 10:55 forms inside the forming 10:00 hour.
+        let (why, fired) = poll(&mut store, &engine, &mut watch, 1);
+        assert_eq!((why, fired), (no_value.clone(), None));
+
+        // The hour closes, then the 5m bar closing with it.
+        assert!(store.hear(&updated_on(&hours, id, hour[m - 1], true)));
+        live_on(&mut store, &mut engine, &fives, five[n - 1], true);
+        let (why, fired) = poll(&mut store, &engine, &mut watch, 2);
+        assert_eq!(why, None);
+        assert!(fired.is_some(), "the closing bar fires");
+        let rsi = stream(RSI, &hours, &hour).remove(0);
+        assert_eq!(watch.of_value.map(f64::to_bits), Some(rsi[m - 1].to_bits()));
+
+        // 11:00 forms: no value until the next hour closes.
+        let eleven = OHLCV {
+            time: et(25, 11, 0),
+            ..five[n - 1]
+        };
+        live_on(&mut store, &mut engine, &fives, tick(&eleven, 99.0), false);
+        let (why, _) = poll(&mut store, &engine, &mut watch, 3);
+        assert_eq!(why, no_value);
+    }
+
+    /// Implicitly closing a forming bar with `calc_closes: false` must rebuild
+    /// its closing feed with `forming = false` so the committed row carries the
+    /// closed upstream calc row rather than the forming one, without recomputing.
+    #[test]
+    fn implicit_close_of_a_calc_off_bar_reads_the_closed_calc_row() {
+        let days = [20, 21, 24, 25];
+        let five: Vec<OHLCV> = regular(&days, (9, 30), 300)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 55))
+            .collect();
+        let hour: Vec<OHLCV> = regular(&days, (9, 0), 3600)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 0))
+            .collect();
+        let (n, m) = (five.len(), hour.len());
+        let (fives, hours) = (spy(Timeframe::FiveMinute), spy(Timeframe::OneHour));
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five[..n - 2], &[]);
+        let id_off = seat(
+            &mut engine,
+            "rsi",
+            json!({"length": 14, "calc": "1h", "calc_closes": false}),
+        );
+        engine.update_bar(tick(&five[n - 2], 99.0));
+        spy_pass(&mut store, &engine);
+        let id = load_hours(&mut store, &engine, &hour[..m - 1]);
+        assert!(store.hear(&updated_on(&hours, id, tick(&hour[m - 1], 99.0), false)));
+        live_on(
+            &mut store,
+            &mut engine,
+            &fives,
+            tick(&five[n - 2], 99.0),
+            false,
+        );
+        let before = recomputes(&store, id_off);
+        // A newer 5m tick with no explicit close of 10:50: implicit close.
+        live_on(
+            &mut store,
+            &mut engine,
+            &fives,
+            tick(&five[n - 1], 99.0),
+            false,
+        );
+        assert_eq!(recomputes(&store, id_off), before);
+        let got = store.read(id_off).unwrap().columns[0][n - 2];
+        let mut closed_five = five[..n - 2].to_vec();
+        closed_five.push(tick(&five[n - 2], 99.0));
+        let want = *selected(&closed_five, &hour[..m - 1], false)
+            .last()
+            .unwrap();
+        assert_eq!(got.to_bits(), want.to_bits(), "got {got} want {want}");
+    }
+
+    #[test]
+    fn an_origin_starts_the_rows_at_its_first_bar() {
+        let all = ohlcv(120);
+        let (origin, later) = (all[50].time - 30, all[105].time);
+        let at = |t: i64| format!(r#"{{"length": 14, "origin": {t}}}"#);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..100], &[("rsi", &at(origin)), ("rsi", &at(later))]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        reads(
+            &store,
+            ids[0],
+            &all[50..100],
+            &stream(RSI, &key(), &all[50..100]),
+        );
+        assert!(store.read(ids[1]).unwrap().times.is_empty());
+        for o in &all[100..] {
+            live(&mut store, &mut engine, tick(o, 90.0), false);
+            live(&mut store, &mut engine, *o, true);
+        }
+        reads(&store, ids[0], &all[50..], &stream(RSI, &key(), &all[50..]));
+        reads(
+            &store,
+            ids[1],
+            &all[105..],
+            &stream(RSI, &key(), &all[105..]),
+        );
+        let read = store.read(ids[0]).unwrap();
+        let framed = taji_brokerage::read::decode_ipc(&read.ipc(ids[0], None, None)).unwrap();
+        let meta = framed.schema().metadata().clone();
+        assert_eq!(meta["origin"], origin.to_string());
+        assert!(!meta.contains_key("calc"));
+        assert_eq!(read.look.origin, Some(origin));
+    }
+
+    #[test]
+    fn a_session_vwap_starts_at_a_mid_session_origin() {
+        let bars = eth();
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FifteenMinute);
+        let mut params = (defs::by_name("vwap").unwrap().defaults)();
+        params["origin"] = json!(bars[10].time);
+        let (engine, ids) = engine(&bars, &[("vwap", &params.to_string())]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let pane = Pane {
+            id: 1,
+            series,
+            engine: &engine,
+            live: true,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        let read = store.read(ids[0]).unwrap();
+        assert_eq!(read.times[0], bars[10].time);
+        let vwap = read.columns[0];
+        assert!(vwap.iter().all(|v| v.is_finite()));
+        // A bar that opens a period: its VWAP is its own hlc3 × volume over volume.
+        let own = |o: &OHLCV| {
+            let v = px::to_f64(o.volume);
+            (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0 * v / v
+        };
+        assert_eq!(vwap[0].to_bits(), own(&bars[10]).to_bits());
+        assert_eq!(
+            read.times[54], bars[64].time,
+            "the next session's first bar"
+        );
+        assert_eq!(vwap[54].to_bits(), own(&bars[64]).to_bits());
+    }
+
+    /// 5m bars with the random-walk values of [`ohlcv`] over each `(from, to)`
+    /// span of unix seconds.
+    fn five_minutes(spans: &[(i64, i64)]) -> Vec<OHLCV> {
+        let times: Vec<i64> = spans
+            .iter()
+            .flat_map(|&(from, to)| {
+                (0..)
+                    .map(move |k| from + k * 300)
+                    .take_while(move |&t| t < to)
+            })
+            .collect();
+        ohlcv(times.len())
+            .into_iter()
+            .zip(times)
+            .map(|(o, time)| OHLCV { time, ..o })
+            .collect()
+    }
+
+    /// The times of the bars where a `vwap` anchored on `anchor` restarts (its
+    /// value is the bar's own hlc3), and its values.
+    fn vwap_resets(series: &SubscriptionKey, bars: &[OHLCV], anchor: &str) -> (Vec<i64>, Vec<f64>) {
+        let mut params = (defs::by_name("vwap").unwrap().defaults)();
+        params["anchor"] = json!(anchor);
+        let vwap = stream(("vwap", &params.to_string()), series, bars).remove(0);
+        let own = |o: &OHLCV| {
+            let v = px::to_f64(o.volume);
+            (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0 * v / v
+        };
+        let resets = bars
+            .iter()
+            .zip(&vwap)
+            .filter(|(o, v)| v.to_bits() == own(o).to_bits())
+            .map(|(o, _)| o.time)
+            .collect();
+        (resets, vwap)
+    }
+
+    /// The `24h` session day opens at 20:00 ET: the Sunday-night bars
+    /// are Monday's.
+    #[test]
+    fn a_24h_chart_dates_the_night_to_the_next_session() {
+        let first = et(9, 20, 0); // Sunday 2025-11-09.
+        let bars = five_minutes(&[(first, first + 9 * 3600)]);
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
+            .session(EquitySession::H24);
+        let (cols, ends) = classified_on(&series, &bars);
+        assert!(cols.iter().all(|b| b.date == 20_251_110.0), "Monday's");
+        assert!(cols[0].opens);
+        assert!(cols[1..].iter().all(|b| !b.opens));
+        assert_eq!(ends[0], first + 300);
+    }
+
+    /// A session VWAP restarts at the view's open alone: on 24h at 20:00, and
+    /// not at 04:00, 09:30 or 16:00; the post-market bars move it.
+    #[test]
+    fn a_24h_session_vwap_resets_at_each_2000_only() {
+        let bars = five_minutes(&[(et(9, 20, 0), et(10, 20, 0) + 3600)]);
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
+            .session(EquitySession::H24);
+        let (resets, vwap) = vwap_resets(&series, &bars, "session");
+        assert_eq!(resets, [et(9, 20, 0), et(10, 20, 0)]);
+        let at = |t: i64| bars.iter().position(|o| o.time == t).unwrap();
+        assert_ne!(
+            vwap[at(et(10, 17, 0))].to_bits(),
+            vwap[at(et(10, 15, 55))].to_bits()
+        );
+    }
+
+    /// A week VWAP on a 24h chart restarts at the week's first session open,
+    /// Sunday 20:00, and not at Monday's 20:00.
+    #[test]
+    fn a_24h_week_vwap_resets_at_sunday_2000_only() {
+        let bars = five_minutes(&[(et(7, 15, 0), et(7, 20, 0)), (et(9, 20, 0), et(11, 5, 0))]);
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
+            .session(EquitySession::H24);
+        let (resets, _) = vwap_resets(&series, &bars, "week");
+        assert_eq!(resets, [et(7, 15, 0), et(9, 20, 0)]);
+    }
+
+    #[test]
+    fn an_extended_session_vwap_resets_at_0400_only() {
+        let day = |d| (et(d, 4, 0), et(d, 20, 0));
+        let bars = five_minutes(&[day(10), day(11)]);
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
+            .session(EquitySession::Extended);
+        let (resets, _) = vwap_resets(&series, &bars, "session");
+        assert_eq!(resets, [et(10, 4, 0), et(11, 4, 0)]);
+    }
+
+    #[test]
+    fn a_regular_session_vwap_resets_at_0930_only() {
+        let day = |d| (et(d, 9, 30), et(d, 16, 0));
+        let bars = five_minutes(&[day(10), day(11)]);
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
+            .session(EquitySession::Regular);
+        let (resets, _) = vwap_resets(&series, &bars, "session");
+        assert_eq!(resets, [et(10, 9, 30), et(11, 9, 30)]);
+    }
+
+    /// ES's Globex day opens at 18:00 ET the evening before.
+    #[test]
+    fn a_futures_extended_session_vwap_resets_at_1800_only() {
+        let bars = five_minutes(&[(et(9, 18, 0), et(10, 17, 0)), (et(10, 18, 0), et(11, 6, 0))]);
+        let series = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::FiveMinute)
+            .session(EquitySession::Extended);
+        let (resets, _) = vwap_resets(&series, &bars, "session");
+        assert_eq!(resets, [et(9, 18, 0), et(10, 18, 0)]);
+    }
+
+    #[test]
+    fn a_futures_regular_session_vwap_resets_at_0930_only() {
+        let day = |d| (et(d, 9, 30), et(d, 16, 15));
+        let bars = five_minutes(&[day(10), day(11)]);
+        let series = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::FiveMinute)
+            .session(EquitySession::Regular);
+        let (resets, _) = vwap_resets(&series, &bars, "session");
+        assert_eq!(resets, [et(10, 9, 30), et(11, 9, 30)]);
+    }
+
+    #[test]
+    fn calc_faults_name_why_and_calc_at_the_charts_interval_is_the_plain_instance() {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = engine(
+            &five,
+            &[
+                ("obv", "{}"),
+                ("rsi", r#"{"length": 14}"#),
+                ("rsi", r#"{"length": 14, "calc": "5m"}"#),
+                ("rsi", r#"{"length": 14, "calc": "1m"}"#),
+            ],
+        );
+        spy_pass(&mut store, &engine);
+        assert_eq!(store.bound[&ids[1]].key, store.bound[&ids[2]].key);
+        assert_eq!(
+            store.read(ids[2]).unwrap().look.legend.len(),
+            2,
+            "no calc word"
+        );
+        let read = store.read(ids[3]).expect("listed");
+        assert_eq!(
+            read.fault.as_ref().map(ToString::to_string).as_deref(),
+            Some("calc 1m is below the chart's 5m")
+        );
+        assert!(read.times.is_empty());
+        assert!(store.read(ids[1]).unwrap().fault.is_none());
+
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let pane = Pane {
+            id: 1,
+            series: spy(Timeframe::FiveMinute),
+            engine: &engine,
+            live: false,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        let read = store.read(ids[3]).unwrap();
+        assert_eq!(
+            read.fault.as_ref().map(ToString::to_string).as_deref(),
+            Some("calc 1m is below the chart's 5m")
+        );
+        let (frozen, f) = self::engine(&five, &[RSI_1H]);
+        let pane = Pane {
+            id: 2,
+            series: spy(Timeframe::FiveMinute),
+            engine: &frozen,
+            live: false,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        assert_eq!(
+            store
+                .read(f[0])
+                .unwrap()
+                .fault
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("calc needs a live chart")
+        );
+    }
+
+    /// A 1h SMA of the 5m chart's OBV computes on each 1h bar over the OBV
+    /// row closed by that bar's end, and carries its rows as any `calc`
+    /// does; its inner key reads the chart's OBV key, shared by an equal
+    /// binding.
+    #[test]
+    fn calc_on_a_plot_source_computes_on_the_upstream_closed_by_each_calc_bar() {
+        let five = regular(&DAYS, (9, 30), 300);
+        let hour = regular(&DAYS, (9, 30), 3600);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, ids) = engine(&five, &[("obv", "{}")]);
+        let params = reading(ids[0], "obv", json!({"period": 9, "calc": "1h"}));
+        let sma = seat(&mut engine, "sma", params.clone());
+        let twin = seat(&mut engine, "sma", params);
+        let plain = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
+        );
+        spy_pass(&mut store, &engine);
+        load_hours(&mut store, &engine, &hour);
+
+        let key = store.bound[&sma].key.clone();
+        assert_eq!(key.keyed, Keyed::Projected { closes: true });
+        assert_eq!(store.bound[&twin].key, key);
+        let inner = &key.sources[0];
+        assert_eq!(inner.series, spy(Timeframe::OneHour));
+        assert_eq!(inner.sources, [store.bound[&ids[0]].key.clone()]);
+        let plain = &store.bound[&plain].key;
+        assert_eq!(
+            (&plain.keyed, &plain.series, &plain.sources),
+            (&inner.keyed, &spy(Timeframe::FiveMinute), &inner.sources)
+        );
+        assert!(
+            matches!(&inner.keyed, Keyed::Indicator { params, .. } if params.contains("\"@0.obv\""))
+        );
+
+        let obv = column_of(&store, ids[0], 0);
+        let ends: Vec<i64> = five.iter().map(|o| closes_at(o.time, 300)).collect();
+        let src: Vec<f64> = hour
+            .iter()
+            .map(|o| {
+                let end = closes_at(o.time, 3600);
+                ends.iter()
+                    .rposition(|&e| e <= end)
+                    .map_or(f64::NAN, |k| obv[k])
+            })
+            .collect();
+        let hourly = stream_over(
+            ("sma", r#"{"period": 9}"#),
+            &spy(Timeframe::OneHour),
+            &hour,
+            Some(&src),
+        );
+        let want: Vec<f64> = picks(&five, &hour, true)
+            .into_iter()
+            .map(|k| k.map_or(f64::NAN, |k| hourly[0][k]))
+            .collect();
+        let read = store.read(sma).expect("listed");
+        assert_eq!(read.fault, None);
+        assert!(want.iter().filter(|v| v.is_finite()).count() > 20);
+        bitwise(read.columns[0], &want);
+    }
+
+    /// With `calc_closes` off, a 1h SMA of the 5m chart's OBV serves on the
+    /// live bar the forming 1h row over the forming OBV row, as a field
+    /// source's forming calc row.
+    #[test]
+    fn calc_closes_off_on_a_plot_source_serves_the_forming_calc_row_on_the_live_bar() {
+        let five: Vec<OHLCV> = regular(&DAYS, (9, 30), 300)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 55))
+            .collect();
+        let hour: Vec<OHLCV> = regular(&DAYS, (9, 30), 3600)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 30))
+            .collect();
+        let (n, m) = (five.len(), hour.len());
+        let (fives, hours) = (spy(Timeframe::FiveMinute), spy(Timeframe::OneHour));
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, ids) = engine(&five[..n - 1], &[("obv", "{}")]);
+        let params = json!({"period": 9, "calc": "1h", "calc_closes": false});
+        let sma = seat(&mut engine, "sma", reading(ids[0], "obv", params));
+        engine.update_bar(tick(&five[n - 1], 99.0));
+        spy_pass(&mut store, &engine);
+        let id = load_hours(&mut store, &engine, &hour[..m - 1]);
+        let forming = tick(&hour[m - 1], 97.0);
+        assert!(store.hear(&updated_on(&hours, id, forming, false)));
+        live_on(
+            &mut store,
+            &mut engine,
+            &fives,
+            tick(&five[n - 1], 97.0),
+            false,
+        );
+
+        let obv = column_of(&store, ids[0], 0);
+        let ends: Vec<i64> = five.iter().map(|o| closes_at(o.time, 300)).collect();
+        let mut src: Vec<f64> = hour[..m - 1]
+            .iter()
+            .map(|o| {
+                let end = closes_at(o.time, 3600);
+                ends.iter()
+                    .rposition(|&e| e <= end)
+                    .map_or(f64::NAN, |k| obv[k])
+            })
+            .collect();
+        src.push(obv[n - 1]);
+        let mut bars = hour[..m - 1].to_vec();
+        bars.push(forming);
+        let hourly = stream_over(("sma", r#"{"period": 9}"#), &hours, &bars, Some(&src));
+        let last = store.read(sma).expect("listed").columns[0][n - 1];
+        assert_ne!(hourly[0][m - 1].to_bits(), hourly[0][m - 2].to_bits());
+        assert_eq!(last.to_bits(), hourly[0][m - 1].to_bits(), "{last}");
+    }
+
+    /// A Desk custom takes `calc` and `origin` beside its manifest's inputs,
+    /// bound and in an alert slot.
+    #[test]
+    fn a_custom_bound_or_watched_with_calc_or_origin_computes() {
+        let five = regular(&DAYS, (9, 30), 300);
+        let hour = regular(&DAYS, (9, 30), 3600);
+        let (mut store, _, desk) = scripted(&[("x", 1, RSI_TS)]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five, &[]);
+        let origin = five[100].time;
+        let from = seat(&mut engine, "x", json!({"origin": origin}));
+        let hourly = seat(&mut engine, "x", json!({"calc": "1h"}));
+        store.set_watched(vec![Watched {
+            desk,
+            definition: "x".into(),
+            params: json!({"calc": "1h", "origin": origin}),
+            ..watching(0, spy(Timeframe::FiveMinute), ("rsi", "{}"))
+        }]);
+        spy_pass(&mut store, &engine);
+        load_hours(&mut store, &engine, &hour);
+
+        let read = store.read(from).unwrap();
+        assert_eq!(read.fault, None);
+        assert_eq!(read.times.first(), Some(&origin));
+        assert_eq!(read.times.len(), five.len() - 100);
+        assert_eq!(read.look.origin, Some(origin));
+        let read = store.read(hourly).unwrap();
+        assert_eq!(read.fault, None);
+        assert_eq!(read.times.len(), five.len());
+        assert!(read.columns[0].last().unwrap().is_finite());
+        assert_eq!(read.look.legend.last().unwrap().0, "1h");
+        let (rows, _) = rsi_rows(&store);
+        assert_eq!(rows.len(), five.len() - 100);
+        assert!(rows.last().unwrap().is_finite());
+    }
+
+    /// An upstream's close before its reader's origin leaves the reader
+    /// nothing to catch up on: no pass recomputes it.
+    #[test]
+    fn an_upstream_close_before_the_readers_origin_recomputes_nothing() {
+        let all = ohlcv(120);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (mut engine, ids) = engine(&all[..100], &[("obv", "{}")]);
+        let origin = all[110].time;
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9, "origin": origin})),
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let reader = store.bound[&sma].key.clone();
+        let before = store.instances[&reader].recomputes;
+        live(&mut store, &mut engine, all[100], true);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instances[&reader].recomputes, before);
+        assert!(store.read(sma).unwrap().times.is_empty());
+        for o in &all[101..] {
+            live(&mut store, &mut engine, *o, true);
+        }
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instances[&reader].recomputes, before);
+        let src = column_of(&store, ids[0], 0);
+        let want = stream_over(
+            ("sma", r#"{"period": 9}"#),
+            &key(),
+            &all[110..],
+            Some(&src[110..]),
+        );
+        reads(&store, sma, &all[110..], &want);
+    }
+
+    const MA_SRC: &str = include_str!("../../taji-script/examples/ma_src.ts");
+    const RSI_HTF: &str = include_str!("../../taji-script/examples/rsi_htf.ts");
+    const VWAP_ANCHOR: &str = include_str!("../../taji-script/examples/vwap_anchor.ts");
+
+    /// `a`'s rows equal `b`'s, times, forming and each of `b`'s columns bit for bit.
+    fn same_reads(store: &Store, a: ObjectId, b: ObjectId) {
+        let (a, b) = (store.read(a).unwrap(), store.read(b).unwrap());
+        assert_eq!((&a.fault, &b.fault), (&None, &None));
+        assert_eq!((a.times, a.forming), (b.times, b.forming));
+        assert!(a.columns.len() >= b.columns.len());
+        for (a, b) in a.columns.iter().zip(&b.columns) {
+            bitwise(a, b);
+        }
+    }
+
+    #[test]
+    fn ma_src_of_obv_is_the_built_in_sma_of_obv() {
+        let all = ohlcv(102);
+        let (mut store, _, _) = scripted(&[("ma_src", 1, MA_SRC)]);
+        let (mut engine, ids) = engine(&all[..100], &[("obv", "{}")]);
+        let obv = json!({"binding": ids[0].0.to_string(), "plot": "obv"});
+        let custom = seat(&mut engine, "ma_src", json!({"src": obv, "length": 9}));
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
+        );
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        same_reads(&store, sma, custom);
+        for o in &all[100..] {
+            live(&mut store, &mut engine, tick(o, 90.0), false);
+            same_reads(&store, sma, custom);
+            live(&mut store, &mut engine, *o, true);
+            same_reads(&store, sma, custom);
+        }
+        assert!(
+            store.read(custom).unwrap().columns[0]
+                .last()
+                .unwrap()
+                .is_finite()
+        );
+        let key = &store.bound[&custom].key;
+        assert_eq!(key.sources, vec![store.bound[&ids[0]].key.clone()]);
+        assert_eq!(key.depth(), 1);
+        assert_eq!(
+            store.read(custom).unwrap().look.legend,
+            vec![
+                ("OBV: OnBalanceVolume".to_string(), Some("src".to_string())),
+                ("9".to_string(), Some("length".to_string())),
+            ]
+        );
+    }
+
+    /// SPY 5m bars from 09:30 and 1h bars on the clock hour, 19–25 November
+    /// 2025, through 10:55 and 10:00 on the 25th: both last bars close at 11:00.
+    fn fives_and_hours() -> (Vec<OHLCV>, Vec<OHLCV>) {
+        let days = [19, 20, 21, 24, 25];
+        let five = regular(&days, (9, 30), 300)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 55))
+            .collect();
+        let hour = regular(&days, (9, 0), 3600)
+            .into_iter()
+            .filter(|o| o.time <= et(25, 10, 0))
+            .collect();
+        (five, hour)
+    }
+
+    /// `engine` holds all of `five` but the last; that one forms, the 1h
+    /// holder loads all of `hour` but the last, which forms, and a pass; then
+    /// the 5m close, the late 1h close, a pass, and a tick and the close of
+    /// the 5m bar at 11:00: `check` after each.
+    fn late_hour(
+        store: &mut Store,
+        engine: &mut ChartEngine,
+        (five, hour): (&[OHLCV], &[OHLCV]),
+        mut check: impl FnMut(&Store),
+    ) {
+        let (n, m) = (five.len(), hour.len());
+        let hours = spy(Timeframe::OneHour);
+        engine.update_bar(tick(&five[n - 1], 99.0));
+        spy_pass(store, engine);
+        let id = load_hours(store, engine, &hour[..m - 1]);
+        assert!(store.hear(&updated_on(&hours, id, tick(&hour[m - 1], 99.0), false)));
+        spy_pass(store, engine);
+        check(store);
+        live_on(
+            store,
+            engine,
+            &spy(Timeframe::FiveMinute),
+            five[n - 1],
+            true,
+        );
+        check(store);
+        assert!(store.hear(&updated_on(&hours, id, hour[m - 1], true)));
+        check(store);
+        spy_pass(store, engine);
+        check(store);
+        let eleven = OHLCV {
+            time: et(25, 11, 0),
+            ..five[n - 1]
+        };
+        for (bar, closed) in [(tick(&eleven, 99.0), false), (eleven, true)] {
+            live_on(store, engine, &spy(Timeframe::FiveMinute), bar, closed);
+            check(store);
+        }
+    }
+
+    /// `id`'s instance's recompute count.
+    fn recomputes(store: &Store, id: ObjectId) -> usize {
+        store.instances[&store.bound[&id].key].recomputes
+    }
+
+    #[test]
+    fn rsi_htf_is_the_built_in_rsi_on_1h_with_a_shared_origin() {
+        let (five, hour) = fives_and_hours();
+        let origin = et(20, 10, 0);
+        let (mut store, _, _) = scripted(&[("rsi_htf", 1, RSI_HTF)]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let rsi =
+            format!(r#"{{"length": 14, "calc": "1h", "calc_closes": false, "origin": {origin}}}"#);
+        let (mut engine, ids) = engine(&five[..five.len() - 1], &[("rsi", &rsi)]);
+        let custom = seat(
+            &mut engine,
+            "rsi_htf",
+            json!({"length": 14, "origin": origin}),
+        );
+        let (mut last, mut counts) = (Vec::new(), Vec::new());
+        late_hour(&mut store, &mut engine, (&five, &hour), |store| {
+            if last.is_empty() {
+                // The forming 5m bar copies the forming 1h row, which the
+                // script's `.last` never reads: every row but that one.
+                let (a, b) = (store.read(ids[0]).unwrap(), store.read(custom).unwrap());
+                assert!(a.forming && b.forming);
+                assert_eq!(a.times, b.times);
+                let closed = a.times.len() - 1;
+                for (a, b) in a.columns.iter().zip(&b.columns) {
+                    bitwise(&a[..closed], &b[..closed]);
+                }
+            } else {
+                same_reads(store, ids[0], custom);
+            }
+            last.push(*store.read(custom).unwrap().columns[0].last().unwrap());
+            counts.push(recomputes(store, custom));
+        });
+        assert!(last[3].is_finite() && last[5].is_finite());
+        assert_eq!(
+            counts[3..],
+            [counts[3]; 3],
+            "the 11:00 tick and close advance"
+        );
+        assert_eq!(last[1].to_bits(), last[2].to_bits(), "no pass yet");
+        assert_ne!(
+            last[2].to_bits(),
+            last[3].to_bits(),
+            "the pass read the late close"
+        );
+        let key = &store.bound[&custom].key;
+        let bars = Key {
+            keyed: Keyed::Bars,
+            series: spy(Timeframe::OneHour),
+            frozen: None,
+            sources: Vec::new(),
+            origin: Some(origin),
+        };
+        assert_eq!((&key.sources, key.depth()), (&vec![bars], 1));
+    }
+
+    /// A hub answering `corporate_actions` with Alpaca's body of `actions`
+    /// and `earnings` with Robinhood's of `earnings`, each row on the
+    /// symbol asked.
+    struct Rows {
+        actions: Value,
+        earnings: Value,
+    }
+
+    #[async_trait::async_trait]
+    impl taji_trading::hub::HistoryPlane for Rows {
+        async fn get(
+            &self,
+            g: &taji_brokerage::Get,
+            policy: &taji_brokerage::Policy,
+            now: i64,
+        ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
+        {
+            let empty =
+                taji_trading::hub::store::Store::new(std::env::temp_dir().join("taji-empty-store"));
+            taji_trading::hub::answer(self, &empty, g, policy, now).await
+        }
+
+        async fn fetch(
+            &self,
+            ask: &taji_brokerage::Get,
+            _: &taji_brokerage::Policy,
+            _: &taji_trading::hub::store::Paid,
+        ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
+            let symbol = ask.symbols.first().map(|s| s.key()).unwrap_or_default();
+            let on = |rows: &Value, key: &str| {
+                let mut rows = rows.clone();
+                for row in rows.as_array_mut().into_iter().flatten() {
+                    row[key] = json!(symbol);
+                }
+                rows
+            };
+            let body = match ask.product {
+                taji_brokerage::DataProduct::Earnings => json!({"product": "earnings",
+                    "class": "equity", "provider": "robinhood-agentic",
+                    "rows": on(&self.earnings, "symbol")}),
+                _ => json!({"product": "corporate_actions", "class": "equity",
+                    "provider": "alpaca", "rows": on(&self.actions, "symbol")}),
+            };
+            Ok(taji_trading::hub::native_answer(ask, &body))
+        }
+    }
+
+    /// AAPL's rows: a cash dividend ex 2024-01-09, a spin-off ex 2024-01-10
+    /// and a forward split ex 2024-01-11; reports before the open on
+    /// 2024-01-04 and after the close on 2024-01-10.
+    fn actioned() -> Rows {
+        let _vendors = crate::wire::fixture::composed();
+        Rows {
+            actions: json!([
+                {"type": "cash_dividend", "ex_date": "2024-01-09", "rate": 0.24},
+                {"type": "spin_off", "source_symbol": "AAPL", "new_symbol": "X", "ex_date": "2024-01-10"},
+                {"type": "split", "kind": "forward", "ex_date": "2024-01-11", "old_rate": 1, "new_rate": 4},
+            ]),
+            earnings: json!([
+                {"date": "2024-01-04", "timing": "am", "year": 2024, "quarter": 1,
+                    "eps_estimate": "2.10", "eps_actual": "2.18"},
+                {"date": "2024-01-10", "timing": "pm", "year": 2024, "quarter": 2,
+                    "eps_estimate": "1.00", "eps_actual": "0.90"},
+            ]),
+        }
+    }
+
+    /// `rows`' earnings for `symbol` as a fetch at `at` holds them: every
+    /// row's `knowable_utc` that fetch, reported or not.
+    fn fetched_at(rows: &Rows, item: &Subject, at: i64) -> Dates {
+        let now = chrono::Utc::now().timestamp();
+        let g = taji_brokerage::Get {
+            from: Some(0),
+            ..taji_brokerage::Get::new(
+                taji_brokerage::DataProduct::Earnings,
+                vec![item.clone()],
+                now,
+            )
+        };
+        let answer = crate::wire::data::answer(&g, &taji_brokerage::Policy::default(), rows, now)
+            .expect("an answer");
+        let mut dates = Dates::new();
+        for batch in answer.parts.iter().filter_map(|part| part.rows.batch()) {
+            let mut columns = batch.columns().to_vec();
+            let at_col = batch.schema().index_of("knowable_utc").expect("a knowable");
+            columns[at_col] = Arc::new(arrow::array::Int64Array::from(vec![at; batch.num_rows()]));
+            let batch = RecordBatch::try_new(batch.schema(), columns).expect("the same schema");
+            for (event, d) in dated_of(&batch) {
+                dates.insert(event, d.into());
+            }
+        }
+        dates
+    }
+
+    /// AAPL daily bars from 2024-01-02, one a day.
+    fn daily(n: usize) -> (SubscriptionKey, Vec<OHLCV>) {
+        let bars = ohlcv(n)
+            .into_iter()
+            .enumerate()
+            .map(|(i, o)| OHLCV {
+                time: 1_704_153_600 + i as i64 * 86_400,
+                ..o
+            })
+            .collect();
+        (
+            SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::Daily),
+            bars,
+        )
+    }
+
+    /// A weekly bar holds the event dated inside its week: `request.dividends`
+    /// lands on the bar whose span holds the ex date.
+    #[test]
+    fn a_weekly_bar_carries_the_events_inside_its_week() {
+        let bars: Vec<OHLCV> = ohlcv(6)
+            .into_iter()
+            .enumerate()
+            .map(|(i, o)| OHLCV {
+                // Mondays from 2024-01-08.
+                time: 1_704_672_000 + i as i64 * 7 * 86_400,
+                ..o
+            })
+            .collect();
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::Weekly);
+        let (engine, ids) = engine(&bars, &[("vwap", r#"{"anchor": "dividends"}"#)]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        // A Wednesday in the third week, and a Friday in the fifth.
+        store.set_dates(
+            &crate::it("equity:AAPL"),
+            anchor::Event::Dividends,
+            vec![20_240_124.0, 20_240_209.0],
+        );
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let read = store.read(ids[0]).expect("a read");
+        assert_eq!(read.fault, None);
+        let hlc3 = |o: &OHLCV| (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
+        let vwap = read.columns[0];
+        assert!(vwap[..2].iter().all(|v| v.is_nan()), "{vwap:?}");
+        assert_eq!(vwap[2], hlc3(&bars[2]));
+        assert_ne!(vwap[3], hlc3(&bars[3]));
+        assert_eq!(vwap[4], hlc3(&bars[4]));
+    }
+
+    /// Polls `store` on `series` until `done`, or fails naming `what`.
+    fn until(
+        store: &mut Store,
+        series: &SubscriptionKey,
+        engine: &ChartEngine,
+        now: Instant,
+        what: &str,
+        done: impl Fn(&Store) -> bool,
+    ) {
+        for _ in 0..500 {
+            pass_on(store, series, &[(1, engine)], now);
+            if done(store) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what}");
+    }
+
+    /// An alert's slot on dividends waits on the read, then says why it refused.
+    #[test]
+    fn an_alert_on_an_event_anchor_waits_then_says_why_its_read_refused() {
+        let (series, bars) = daily(12);
+        let (engine, _) = engine(&bars, &[]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_read_actions(Arc::new(|_, _, _| Err("vendor down".into())));
+        store.set_watched(vec![watching(
+            0,
+            series.clone(),
+            ("vwap", r#"{"anchor": "dividends"}"#),
+        )]);
+        let fault = |store: &Store| match store.watched(uuid::Uuid::nil(), 0, "vwap") {
+            Some(Err(why)) => Some(why),
+            _ => None,
+        };
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        assert_eq!(fault(&store).as_deref(), Some(WAITING));
+        until(
+            &mut store,
+            &series,
+            &engine,
+            Instant::now(),
+            "never refused",
+            |s| fault(s).as_deref() == Some("corporate actions: vendor down"),
+        );
+    }
+
+    /// A read that ends without an answer refuses, and each refusal in a row
+    /// doubles the wait before the next read.
+    #[test]
+    fn a_refused_read_is_asked_again_after_a_doubling_wait() {
+        let (series, bars) = daily(12);
+        let (engine, ids) = engine(&bars, &[("vwap", r#"{"anchor": "splits"}"#)]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        store.set_read_actions(Arc::new(move |_, _, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            panic!("the reader broke")
+        }));
+        let reads = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let refused = |s: &Store| {
+            let fault = s.read(ids[0]).expect("a read").fault;
+            fault
+                == Some(
+                    "corporate actions: the read ended without an answer"
+                        .to_string()
+                        .into(),
+                )
+        };
+        let t0 = Instant::now();
+        until(&mut store, &series, &engine, t0, "never refused", refused);
+        assert_eq!(reads(), 1);
+        // One refusal: asked again 60 s after the read.
+        pass_on(
+            &mut store,
+            &series,
+            &[(1, &engine)],
+            t0 + Duration::from_secs(59),
+        );
+        assert_eq!(reads(), 1);
+        let t1 = t0 + Duration::from_secs(60);
+        until(
+            &mut store,
+            &series,
+            &engine,
+            t1,
+            "never asked again",
+            |_| reads() == 2,
+        );
+        until(
+            &mut store,
+            &series,
+            &engine,
+            t1,
+            "never refused again",
+            |s| {
+                refused(s)
+                    && s.actions[&(crate::it("equity:AAPL"), EventRead::Actions)]
+                        .reading
+                        .is_none()
+            },
+        );
+        // Two in a row: 120 s.
+        pass_on(
+            &mut store,
+            &series,
+            &[(1, &engine)],
+            t1 + Duration::from_secs(119),
+        );
+        assert_eq!(reads(), 2);
+        let t2 = t1 + Duration::from_secs(120);
+        until(
+            &mut store,
+            &series,
+            &engine,
+            t2,
+            "never asked a third time",
+            |_| reads() == 3,
+        );
+    }
+
+    /// A binding whose params fail their schema reads no corporate actions.
+    #[test]
+    fn an_event_anchor_with_bad_params_reads_nothing() {
+        let (series, bars) = daily(12);
+        let (engine, ids) = engine(&bars, &[("vwap", r#"{"anchor": "dividends", "nope": 1}"#)]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_read_actions(Arc::new(|_, _, _| panic!("a read was asked")));
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let fault = store.read(ids[0]).expect("a read").fault.expect("a fault");
+        assert!(fault.message.contains("nope"), "{fault}");
+        assert!(store.actions.is_empty());
+    }
+
+    #[test]
+    fn corporate_actions_and_earnings_read_as_dated_events() {
+        let now = chrono::Utc::now().timestamp();
+        let rows = actioned();
+        let read = |symbol: &str, read: EventRead| {
+            read_actions(&crate::it(symbol), 1_704_153_600, read, &rows, now).expect("read")
+        };
+        let actions = read("equity:AAPL", EventRead::Actions);
+        let midnight = |day: i8| {
+            jiff::civil::date(2024, 1, day)
+                .to_zoned_datetime(jiff::tz::TimeZone::get("America/New_York").unwrap())
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let nan = f64::NAN;
+        let fields = |d: &Dated| (d.date, d.knowable, d.values.map(f64::to_bits));
+        let of = |dates: &Dates, e: anchor::Event| dates[&e].iter().map(fields).collect::<Vec<_>>();
+        let want = |date, knowable, values: [f64; 4]| (date, knowable, values.map(f64::to_bits));
+        // Alpaca states no announcement: knowable when its ex date ends.
+        assert_eq!(
+            of(&actions, anchor::Event::Dividends),
+            [want(20_240_109.0, midnight(10), [0.24, nan, nan, nan])]
+        );
+        assert_eq!(
+            of(&actions, anchor::Event::Splits),
+            [want(20_240_111.0, midnight(12), [1.0, 4.0, nan, nan])]
+        );
+        assert!(!actions.contains_key(&anchor::Event::Earnings));
+        // Before the open: knowable at 09:30; after the close: when its day ends.
+        let earnings = read("equity:AAPL", EventRead::Earnings);
+        let open = midnight(4) + 9 * 3600 + 1800;
+        assert_eq!(
+            of(&earnings, anchor::Event::Earnings),
+            [
+                want(20_240_104.0, open, [2.10, 2.18, 0.08, 3.8095]),
+                want(20_240_110.0, midnight(11), [1.0, 0.9, -0.1, -10.0]),
+            ]
+        );
+        // Fetched before either report: each known when it is out.
+        let early = fetched_at(&rows, &crate::it("equity:AAPL"), midnight(2));
+        let known: Vec<i64> = early[&anchor::Event::Earnings]
+            .iter()
+            .map(|d| d.knowable)
+            .collect();
+        assert_eq!(known, [open, midnight(11)]);
+        for read_ in [EventRead::Actions, EventRead::Earnings] {
+            let coin = read("crypto:BTC/USD", read_);
+            assert!(coin.values().all(|d| d.is_empty()));
+        }
+    }
+
+    #[test]
+    fn a_binding_on_dividends_or_earnings_waits_on_its_read_then_serves() {
+        let (series, bars) = daily(12);
+        let specs = [
+            ("vwap", r#"{"anchor": "dividends"}"#),
+            ("vwap", r#"{"anchor": "earnings"}"#),
+        ];
+        let (engine, ids) = engine(&bars, &specs);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        store.set_read_actions(Arc::new(move |symbol, from, read| {
+            let _ = gate.lock().expect("the gate").recv();
+            read_actions(
+                symbol,
+                from,
+                read,
+                &actioned(),
+                chrono::Utc::now().timestamp(),
+            )
+        }));
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        for (id, waits) in [(ids[0], WAITING), (ids[1], WAITING_EARNINGS)] {
+            let read = store.read(id).expect("a read");
+            assert_eq!(
+                read.fault.as_ref().map(ToString::to_string).as_deref(),
+                Some(waits)
+            );
+            assert!(read.times.is_empty());
+        }
+
+        open.send(()).expect("the reader waits");
+        open.send(()).expect("the reader waits");
+        until(
+            &mut store,
+            &series,
+            &engine,
+            Instant::now(),
+            "the reads never arrived",
+            |s| {
+                ids.iter()
+                    .all(|&id| s.read(id).expect("a read").fault.is_none())
+            },
+        );
+        let hlc3 = |o: &OHLCV| (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
+        let vwap = |id: ObjectId| store.read(id).expect("a read").columns[0].to_vec();
+        // Each event's bar opens its period: na before the first, its own hlc3 on it.
+        for (id, events) in [(ids[0], vec![7]), (ids[1], vec![2, 8])] {
+            let vwap = vwap(id);
+            assert_eq!(vwap.len(), bars.len());
+            assert!(vwap[..events[0]].iter().all(|v| v.is_nan()), "{vwap:?}");
+            for k in events {
+                assert_eq!(vwap[k], hlc3(&bars[k]), "bar {k}");
+            }
+        }
+        let dividends = vwap(ids[0]);
+        let (v7, v8) = (px::to_f64(bars[7].volume), px::to_f64(bars[8].volume));
+        assert_eq!(
+            dividends[8],
+            (hlc3(&bars[7]) * v7 + hlc3(&bars[8]) * v8) / (v7 + v8)
+        );
+    }
+
+    #[test]
+    fn vwap_anchor_resets_where_the_built_in_session_vwap_does() {
+        let bars = eth();
+        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FifteenMinute);
+        let held = bars.len() - 64;
+        let (mut store, _, _) = scripted(&[("vwap_anchor", 1, VWAP_ANCHOR)]);
+        let params = (defs::by_name("vwap").unwrap().defaults)().to_string();
+        let (mut engine, ids) = engine(&bars[..held], &[("vwap", &params)]);
+        let custom = seat(&mut engine, "vwap_anchor", json!({}));
+        let pane = Pane {
+            id: 1,
+            series: series.clone(),
+            engine: &engine,
+            live: true,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        for o in &bars[held..] {
+            live_on(&mut store, &mut engine, &series, tick(o, 90.0), false);
+            live_on(&mut store, &mut engine, &series, *o, true);
+        }
+        // A reset bar's VWAP is its own: hlc3 × volume over volume.
+        let resets = |id: ObjectId| -> Vec<usize> {
+            let read = store.read(id).unwrap();
+            assert_eq!(read.times.len(), bars.len());
+            (0..bars.len())
+                .filter(|&i| {
+                    let (o, v) = (&bars[i], px::to_f64(bars[i].volume));
+                    let hlc3 = (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
+                    read.columns[0][i].to_bits() == (hlc3 * v / v).to_bits()
+                })
+                .collect()
+        };
+        let want = resets(ids[0]);
+        assert_eq!(want.len(), 20, "each session's first bar: {want:?}");
+        assert_eq!(resets(custom), want);
+        assert_eq!(
+            store.read(custom).unwrap().look.legend,
+            vec![("session".to_string(), Some("anchor".to_string()))]
+        );
+    }
+
+    /// A custom plotting its `data.h` entry, `data.bars(<bars>)`: `.last.time` and `changed`.
+    fn data_script(bars: &str) -> String {
+        format!(
+            "import {{ data, indicator, plot }} from \"@taji/indicators\";\n\
+export default indicator({{ name: \"Data\", pane: \"own\", data: {{ h: data.bars({bars}) }},\n\
+  plots: {{ t: plot.line(), ch: plot.line() }}, setup: () => ({{}}),\n\
+  next(bar, s, {{ data }}) {{ return {{ t: data.h.last.time, ch: data.h.changed ? 1 : 0 }}; }} }});\n"
+        )
+    }
+
+    const HOURLY: &str = r#"{ interval: "1h" }"#;
+
+    /// `changed` is 1 exactly where `t` (`.last.time`) moves from the row before.
+    fn changes_where_time_moves(store: &Store, id: ObjectId) -> usize {
+        let read = store.read(id).unwrap();
+        assert_eq!(read.fault, None);
+        let (t, ch) = (read.columns[0], read.columns[1]);
+        for i in 0..t.len() {
+            let moved = t[i].is_finite() && (i == 0 || t[i - 1].to_bits() != t[i].to_bits());
+            assert_eq!(ch[i], f64::from(u8::from(moved)), "row {i}");
+        }
+        ch.iter().filter(|&&c| c == 1.0).count()
+    }
+
+    /// `id`'s last row: forming, `.last.time` and `changed`.
+    fn last_row(store: &Store, id: ObjectId) -> (bool, f64, f64) {
+        let read = store.read(id).unwrap();
+        let last = |c: &[f64]| *c.last().unwrap();
+        (read.forming, last(read.columns[0]), last(read.columns[1]))
+    }
+
+    #[test]
+    fn a_data_entry_changes_exactly_where_its_last_time_does() {
+        let (five, hour) = fives_and_hours();
+        let (mut store, _, _) = scripted(&[("data", 1, &data_script(HOURLY))]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
+        let custom = seat(&mut engine, "data", json!({}));
+        let (mut changes, mut rows, mut counts) = (Vec::new(), Vec::new(), Vec::new());
+        late_hour(&mut store, &mut engine, (&five, &hour), |store| {
+            changes.push(changes_where_time_moves(store, custom));
+            rows.push(last_row(store, custom));
+            counts.push(recomputes(store, custom));
+        });
+        assert_eq!(changes[3], hour.len(), "one change per 1h bar");
+        assert!(
+            counts[3] > counts[2],
+            "the pass recomputed it over the late close"
+        );
+        assert_eq!(
+            counts[3..],
+            [counts[3]; 3],
+            "the 11:00 tick and close advance"
+        );
+        let ten = hour[hour.len() - 1].time as f64;
+        assert_eq!(
+            rows[4],
+            (true, ten, 0.0),
+            "the tick reads the 1h bar closed at 11:00"
+        );
+        assert_eq!(rows[5], (false, ten, 0.0));
+    }
+
+    #[test]
+    fn a_data_entry_on_the_charts_series_reads_the_bar_its_close_appended() {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let n = five.len();
+        let fives = spy(Timeframe::FiveMinute);
+        let (mut store, _, _) = scripted(&[("data", 1, &data_script("{}"))]);
+        let (mut engine, _) = engine(&five[..n - 2], &[]);
+        let custom = seat(&mut engine, "data", json!({}));
+        spy_pass(&mut store, &engine);
+        assert_eq!(store.bound[&custom].key.sources[0].series, fives);
+        let count = recomputes(&store, custom);
+        for i in n - 2..n {
+            live_on(&mut store, &mut engine, &fives, tick(&five[i], 90.0), false);
+            let before = five[i - 1].time as f64;
+            assert_eq!(last_row(&store, custom), (true, before, 0.0), "tick {i}");
+            live_on(&mut store, &mut engine, &fives, five[i], true);
+            let time = five[i].time as f64;
+            assert_eq!(last_row(&store, custom), (false, time, 1.0), "close {i}");
+        }
+        assert_eq!(recomputes(&store, custom), count, "every event advanced");
+        assert_eq!(changes_where_time_moves(&store, custom), n);
+    }
+
+    /// The interval words a refusal names offer none `from_word` refuses:
+    /// one day is `D`, an hour `1h`, and a bare count no word.
+    #[test]
+    fn the_interval_words_offer_only_words_the_parser_reads() {
+        for refused in ["1D", "1W", "1M", "7", "60m", "1440m"] {
+            assert_eq!(Timeframe::from_word(refused), None, "{refused}");
+        }
+        for offered in ["ND (1-", "NW (1-", "NM (1-", "N or Nm", "(1-1440)"] {
+            assert!(!INTERVAL_WORDS.contains(offered), "{INTERVAL_WORDS}");
+        }
+    }
+
+    #[test]
+    fn a_data_entry_faults_on_a_bad_interval_or_a_frozen_pane_and_projects_with_calc() {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let (mut store, _, _) = scripted(&[
+            ("bad", 1, &data_script(r#"{ interval: "7x" }"#)),
+            ("data", 1, &data_script(HOURLY)),
+        ]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five, &[]);
+        let bad = seat(&mut engine, "bad", json!({}));
+        let hourly = seat(&mut engine, "data", json!({"calc": "1h"}));
+        spy_pass(&mut store, &engine);
+        let hour = regular(&[24, 25], (9, 30), 3600);
+        load_hours(&mut store, &engine, &hour);
+        let read = store.read(bad).unwrap();
+        // A refusal is its message alone, never split at its colons.
+        let fault = format!("data h: interval 7x: {INTERVAL_WORDS}");
+        assert_eq!(json!(read.fault), json!({ "message": fault }));
+        assert!(read.times.is_empty());
+        let key = &store.bound[&hourly].key;
+        assert_eq!(key.keyed, Keyed::Projected { closes: true });
+        let inner = &key.sources[0];
+        assert_eq!(inner.series, spy(Timeframe::OneHour));
+        assert_eq!(inner.sources[0].keyed, Keyed::Bars);
+        assert_eq!(inner.sources[0].series, spy(Timeframe::OneHour));
+        // Each 1h bar's inner rows land on the 5m bar its close falls by.
+        let rows = &store.instances[inner];
+        let read = store.read(hourly).unwrap();
+        assert_eq!(read.fault, None);
+        let picks = picks(&five, &hour, true);
+        for (c, got) in read.columns.iter().enumerate() {
+            let want: Vec<f64> = picks
+                .iter()
+                .map(|k| k.map_or(f64::NAN, |k| rows.cols[c][k]))
+                .collect();
+            bitwise(got, &want);
+        }
+        assert!(read.columns[0].last().unwrap().is_finite());
+
+        let (mut store, _, _) = scripted(&[("data", 1, &data_script(HOURLY))]);
+        let (mut frozen, _) = self::engine(&five, &[]);
+        let id = seat(&mut frozen, "data", json!({}));
+        let pane = Pane {
+            id: 1,
+            series: spy(Timeframe::FiveMinute),
+            engine: &frozen,
+            live: false,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        assert_eq!(
+            store
+                .read(id)
+                .unwrap()
+                .fault
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("data needs a live chart")
+        );
+    }
+
+    /// A `data.bars` interval finer than the one its reader computes on
+    /// binds where its bars nest in that one by the calendar (1m in 5m, 5m
+    /// in 1h) and faults where not (2m in 5m, 7m in 1h) or on another
+    /// symbol's calendar; a finer entry's
+    /// `.last` throws naming `.intrabars`.
+    #[test]
+    fn a_finer_data_entry_binds_where_it_nests() {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let (mut store, _, _) = scripted(&[
+            ("last", 1, &data_script(r#"{ interval: "1m" }"#)),
+            ("two", 1, &data_script(r#"{ interval: "2m" }"#)),
+            ("seven", 1, &data_script(r#"{ interval: "7m" }"#)),
+            (
+                "coin",
+                1,
+                &data_script(r#"{ symbol: "crypto:BTC/USD", interval: "1m" }"#),
+            ),
+            (
+                "vix",
+                1,
+                &data_script(r#"{ symbol: "index:$VIX", interval: "1m" }"#),
+            ),
+            (
+                "opt",
+                1,
+                &data_script(r#"{ symbol: "option:SPY261106C00700000", interval: "1m" }"#),
+            ),
+            (
+                "intra",
+                1,
+                &reach(r#"{ h: data.bars({ interval: "5m" }) }"#, INTRA),
+            ),
+        ]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five, &[]);
+        let vix = seat(&mut engine, "vix", json!({}));
+        let opt = seat(&mut engine, "opt", json!({}));
+        let last = seat(&mut engine, "last", json!({}));
+        let two = seat(&mut engine, "two", json!({}));
+        let seven = seat(&mut engine, "seven", json!({"calc": "1h"}));
+        let coin = seat(&mut engine, "coin", json!({}));
+        let hourly = seat(&mut engine, "intra", json!({"calc": "1h"}));
+        spy_pass(&mut store, &engine);
+        for (id, fault) in [
+            (two, "data h: 2m does not nest in the 5m it computes on"),
+            (seven, "data h: 7m does not nest in the 1h it computes on"),
+            (
+                coin,
+                "data h: crypto:BTC/USD trades on another calendar than equity:SPY",
+            ),
+        ] {
+            let read = store.read(id).unwrap();
+            assert_eq!(
+                read.fault.as_ref().map(ToString::to_string).as_deref(),
+                Some(fault)
+            );
+            assert!(read.times.is_empty());
+        }
+        // An index and an option trade on equities' calendar: they bind.
+        for id in [vix, opt] {
+            let fault = store.read(id).unwrap().fault;
+            assert!(
+                fault.as_ref().is_some_and(|f| f
+                    .message
+                    .ends_with("is finer than the interval it computes on: read data.h.intrabars")),
+                "{fault:?}"
+            );
+        }
+        let fault = store.read(last).unwrap().fault;
+        assert!(
+            fault.as_ref().is_some_and(|f| f.message.ends_with(
+                "data.h.last: 1m is finer than the interval it computes on: read data.h.intrabars"
+            )),
+            "{fault:?}"
+        );
+        assert_eq!(
+            store.bound[&last].key.sources[0].series,
+            spy(Timeframe::OneMinute)
+        );
+        assert_eq!(store.read(hourly).unwrap().fault, None);
+        let inner = &store.bound[&hourly].key.sources[0];
+        assert_eq!(inner.sources[0].series, spy(Timeframe::FiveMinute));
+    }
+
+    /// Count, first time, last close and volume summed oldest first of each
+    /// bar's `data.h.intrabars`.
+    const INTRA: &str = "const b = data.h.intrabars; let v = 0; for (let i = 0; i < b.length; i++) v += b[i].volume;\n\
+        return { a: b.length, b: b.length ? b[0].time : NaN, c: b.length ? b[b.length - 1].close : NaN, d: v };";
+
+    /// [`INTRA`]'s columns by the test's own selection: per 5m bar, the
+    /// bars of `minutes`, then `ticking`, opening inside it.
+    fn intra_cols(five: &[OHLCV], minutes: &[OHLCV], ticking: Option<&OHLCV>) -> Vec<Vec<f64>> {
+        let mut cols = vec![Vec::new(); 4];
+        for o in five {
+            let inside: Vec<&OHLCV> = minutes
+                .iter()
+                .chain(ticking)
+                .filter(|m| o.time <= m.time && m.time < o.time + 300)
+                .collect();
+            cols[0].push(inside.len() as f64);
+            cols[1].push(inside.first().map_or(f64::NAN, |m| m.time as f64));
+            cols[2].push(inside.last().map_or(f64::NAN, |m| px::to_f64(m.close)));
+            cols[3].push(inside.iter().fold(0.0, |v, m| v + px::to_f64(m.volume)));
+        }
+        cols
+    }
+
+    /// 1m bars from 09:30 on the 24th through 10:29 on the 25th: the last is
+    /// the 10:25 bar's last intrabar.
+    fn minutes() -> Vec<OHLCV> {
+        regular(&[24, 25], (9, 30), 60)
+            .into_iter()
+            .filter(|o| o.time < et(25, 10, 30))
+            .collect()
+    }
+
+    /// Each 5m bar's `.intrabars` are its own 1m bars, oldest first; the
+    /// forming 5m bar holds the 1m bars closed so far and the forming one;
+    /// through a tick and a close as a cold computation of the bars then
+    /// held has it.
+    #[test]
+    fn intrabars_are_each_bars_own_through_a_tick_and_a_close() {
+        let (five, _) = to_a_completing_hour();
+        let minutes = minutes();
+        let (mut store, _, _) = scripted(&[(
+            "intra",
+            1,
+            &reach(r#"{ h: data.bars({ interval: "1m" }) }"#, INTRA),
+        )]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
+        let custom = seat(&mut engine, "intra", json!({}));
+        let mut stages = 0;
+        tick_then_close(
+            &mut store,
+            &mut engine,
+            (&five, (Timeframe::OneMinute, &minutes)),
+            |store, five, minutes, ticking| {
+                let want = intra_cols(five, minutes, ticking);
+                assert!(want[0].iter().all(|&n| n == 5.0), "{:?}", want[0]);
+                leads_with(store, custom, &want);
+                assert!(!store.read(custom).unwrap().look.repaints);
+                stages += 1;
+            },
+        );
+        assert_eq!(stages, 3);
+    }
+
+    /// A `Keyed::Bars` instance over `bars` on `series`, as the store makes
+    /// one.
+    fn held_on(series: &SubscriptionKey, bars: &[OHLCV]) -> Instance {
+        let (bars, ends) = classified_on(series, bars);
+        let mut inst = Instance::new(Recipe::Bars, None).unwrap();
+        inst.recompute(&bars, false, &[], &ends, &[], &Value::Null);
+        inst
+    }
+
+    /// `bars` on `series` with their session fields, and when each closes.
+    fn classified_on(series: &SubscriptionKey, bars: &[OHLCV]) -> (Vec<Bar>, Vec<i64>) {
+        let mut calendars = Calendars::default();
+        let sessions = calendars.of(&series.symbol, series.session);
+        let bars = bars_of(sessions, series.timeframe.seconds(), bars);
+        let ends = ends_of(sessions, series, &bars);
+        (bars, ends)
+    }
+
+    /// Past the cap, chart bars from the earliest whose intrabars through the
+    /// newest fit are served whole, every earlier one empty, never a part;
+    /// the chart bar holding the first held intrabar is whole only on an
+    /// intraday chart opening on it; a daily bar holds its session's.
+    #[test]
+    fn intrabars_are_whole_within_the_cap_and_empty_before() {
+        let minutes = regular(&[24, 25], (9, 30), 60);
+        let up = held_on(&spy(Timeframe::OneMinute), &minutes);
+        let (five, ends) = classified_on(
+            &spy(Timeframe::FiveMinute),
+            &regular(&[24, 25], (9, 30), 300),
+        );
+        let n = five.len();
+        let at = |up: &Instance, i: usize, cap: usize| intrabars(up, &five[i], ends[i], cap);
+        for (cap, served) in [(12, 2), (15, 3), (INTRABARS, n)] {
+            for (i, bar) in five.iter().enumerate() {
+                let r = at(&up, i, cap);
+                if i + served < n {
+                    assert!(r.is_empty(), "cap {cap} bar {i}");
+                } else {
+                    assert_eq!(r.len(), 5, "cap {cap} bar {i}");
+                    assert_eq!(up.times[r.start], bar.time);
+                }
+            }
+        }
+        let late = held_on(&spy(Timeframe::OneMinute), &minutes[1..]);
+        assert!(at(&late, 0, INTRABARS).is_empty());
+        assert_eq!(at(&late, 1, INTRABARS).len(), 5);
+        let days: Vec<OHLCV> = [24, 25]
+            .map(|day| OHLCV {
+                time: jiff::civil::date(2025, 11, day)
+                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp()
+                    .as_second(),
+                ..minutes[0]
+            })
+            .to_vec();
+        let (daily, ends) = classified_on(&spy(Timeframe::Daily), &days);
+        assert!(intrabars(&up, &daily[0], ends[0], INTRABARS).is_empty());
+        let r = intrabars(&up, &daily[1], ends[1], INTRABARS);
+        assert_eq!(r.len(), 390);
+        assert_eq!(up.times[r.start], et(25, 9, 30));
+    }
+
+    /// A daily bar's intrabars are its session date's rows alone, past the
+    /// undated rows outside every session window before and after them.
+    #[test]
+    fn a_daily_bars_intrabars_skip_undated_rows() {
+        let mut minutes = regular(&[24, 25], (0, 0), 60);
+        let o = minutes[0];
+        for day in [24, 25] {
+            minutes.extend((0..60).map(|k| OHLCV {
+                time: et(day, 21, 0) + k * 60,
+                ..o
+            }));
+        }
+        minutes.sort_by_key(|o| o.time);
+        let up = held_on(&spy(Timeframe::OneMinute), &minutes);
+        let dates = &up.cols[5];
+        assert!(dates.iter().any(|d| d.is_nan()));
+        let days: Vec<OHLCV> = [24, 25]
+            .map(|day| OHLCV {
+                time: jiff::civil::date(2025, 11, day)
+                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp()
+                    .as_second(),
+                ..minutes[0]
+            })
+            .to_vec();
+        let (daily, ends) = classified_on(&spy(Timeframe::Daily), &days);
+        for (i, end) in [(0, ends[0]), (1, ends[1]), (1, i64::MAX)] {
+            let want: Vec<usize> = (0..dates.len())
+                .filter(|&k| dates[k] == daily[i].date)
+                .collect();
+            assert!(!want.is_empty());
+            let r = intrabars(&up, &daily[i], end, INTRABARS);
+            assert_eq!(r, want[0]..want[want.len() - 1] + 1, "day {i} end {end}");
+        }
+    }
+
+    /// Midnight UTC of 2025-11-`day`s, a daily or weekly bar's time.
+    fn midnights(days: &[i8], o: OHLCV) -> Vec<OHLCV> {
+        days.iter()
+            .map(|&day| OHLCV {
+                time: jiff::civil::date(2025, 11, day)
+                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp()
+                    .as_second(),
+                ..o
+            })
+            .collect()
+    }
+
+    /// A Globex daily bar's intrabars run from its session's 18:00 ET open
+    /// the evening before, across midnight, to its 17:00 close.
+    #[test]
+    fn a_globex_daily_bars_intrabars_span_midnight() {
+        let series = |tf| SubscriptionKey::new(crate::it("future:ESZ25"), tf);
+        // Every minute of the sessions dated the 24th and 25th.
+        let times: Vec<i64> = [23, 24]
+            .into_iter()
+            .flat_map(|day| {
+                let open = et(day, 18, 0);
+                (0..23 * 60).map(move |k| open + k * 60)
+            })
+            .collect();
+        let minutes: Vec<OHLCV> = ohlcv(times.len())
+            .into_iter()
+            .zip(&times)
+            .map(|(o, &time)| OHLCV { time, ..o })
+            .collect();
+        let up = held_on(&series(Timeframe::OneMinute), &minutes);
+        let (daily, ends) =
+            classified_on(&series(Timeframe::Daily), &midnights(&[24, 25], minutes[0]));
+        assert!(intrabars(&up, &daily[0], ends[0], INTRABARS).is_empty());
+        let r = intrabars(&up, &daily[1], ends[1], INTRABARS);
+        assert_eq!(r, 23 * 60..2 * 23 * 60);
+        assert_eq!(up.times[r.start], et(24, 18, 0));
+        assert_eq!(up.times[r.end - 1], et(25, 16, 59));
+    }
+
+    /// A weekly bar's intrabars are every session's of its week, the
+    /// Friday after Thanksgiving's short one last; the week holding the first
+    /// held intrabar is not whole.
+    #[test]
+    fn a_weekly_bars_intrabars_are_its_weeks_sessions() {
+        let minutes = regular(&[17, 18, 19, 20, 21, 24, 25, 26, 28], (9, 30), 60);
+        let up = held_on(&spy(Timeframe::OneMinute), &minutes);
+        let (weekly, ends) =
+            classified_on(&spy(Timeframe::Weekly), &midnights(&[17, 24], minutes[0]));
+        assert!(intrabars(&up, &weekly[0], ends[0], INTRABARS).is_empty());
+        let r = intrabars(&up, &weekly[1], ends[1], INTRABARS);
+        assert_eq!(r, 5 * 390..minutes.len());
+        assert_eq!(r.len(), 3 * 390 + 210);
+        assert_eq!(up.times[r.start], et(24, 9, 30));
+        assert_eq!(up.times[r.end - 1], et(28, 12, 59));
+    }
+
+    /// On an extended-hours chart a `calc` of a day or longer reads a 1m
+    /// `data` entry's regular-hours minutes as its intrabars (390 a day), not a refusal.
+    #[test]
+    fn a_daily_calc_on_an_extended_hours_chart_reads_regular_hours_intrabars() {
+        let minutes = regular(&[24, 25], (9, 30), 60);
+        let (mut store, _, _) = scripted(&[(
+            "intra",
+            1,
+            &reach(r#"{ h: data.bars({ interval: "1m" }) }"#, INTRA),
+        )]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let five = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::FiveMinute)
+            .session(EquitySession::Extended);
+        let (mut engine, _) = engine(&regular(&[24, 25], (9, 30), 300), &[]);
+        let custom = seat(&mut engine, "intra", json!({"calc": "D"}));
+        pass_on(&mut store, &five, &[(1, &engine)], Instant::now());
+        assert_eq!(store.read(custom).unwrap().fault, None);
+        let inner = store.bound[&custom].key.sources[0].clone();
+        let series = spy(Timeframe::OneMinute);
+        assert_eq!(inner.sources[0].series, series);
+        for (series, bars) in [
+            (spy(Timeframe::Daily), midnights(&[24, 25], minutes[0])),
+            (series, minutes),
+        ] {
+            let id = store.held_request(&series).expect("a holder");
+            assert!(store.hear(&loaded_on(&series, id, &bars)));
+        }
+        pass_on(&mut store, &five, &[(1, &engine)], Instant::now());
+        assert_eq!(store.read(custom).unwrap().fault, None);
+        assert_eq!(store.instances[&inner].cols[0], [0.0, 390.0]);
+    }
+
+    /// A restated 1m bar recomputes the 5m bar holding it.
+    #[test]
+    fn a_restated_intrabar_recomputes_its_bar() {
+        let (five, _) = to_a_completing_hour();
+        let mut minutes = minutes();
+        let (mut store, _, _) = scripted(&[(
+            "intra",
+            1,
+            &reach(r#"{ h: data.bars({ interval: "1m" }) }"#, INTRA),
+        )]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five, &[]);
+        let custom = seat(&mut engine, "intra", json!({}));
+        spy_pass(&mut store, &engine);
+        let series = spy(Timeframe::OneMinute);
+        let id = load_held(&mut store, &engine, &series, &minutes);
+        let was = intra_cols(&five, &minutes, None);
+        leads_with(&store, custom, &was);
+        let k = minutes.len() - 7;
+        minutes[k].volume *= rust_decimal::Decimal::TEN;
+        assert!(store.hear(&DataMessage::HistoricalExtension {
+            bars: vec![minutes[k]],
+            request_id: id,
+            key: series,
+        }));
+        spy_pass(&mut store, &engine);
+        let want = intra_cols(&five, &minutes, None);
+        let at = five
+            .iter()
+            .rposition(|o| o.time <= minutes[k].time)
+            .unwrap();
+        assert_ne!(want[3][at], was[3][at]);
+        leads_with(&store, custom, &want);
+    }
+
+    /// SPY's rows around 24–25 November 2025: a dividend ex the 24th and a
+    /// split ex the 25th, each knowable when its ex date ends (Alpaca's);
+    /// reports after the close on the 21st and the 24th (knowable when
+    /// their day ends) and before the open on the 25th (at 09:30).
+    fn spy_rows() -> Rows {
+        let _vendors = crate::wire::fixture::composed();
+        Rows {
+            actions: json!([
+                {"type": "cash_dividend", "ex_date": "2025-11-24", "rate": 1.5},
+                {"type": "split", "kind": "forward", "ex_date": "2025-11-25", "old_rate": 1, "new_rate": 2},
+            ]),
+            earnings: json!([
+                {"date": "2025-11-21", "timing": "pm", "eps_estimate": "1.00", "eps_actual": "1.20"},
+                {"date": "2025-11-24", "timing": "pm", "eps_estimate": "2.00", "eps_actual": "1.50"},
+                {"date": "2025-11-25", "timing": "am", "eps_estimate": "3.00", "eps_actual": "3.30"},
+            ]),
+        }
+    }
+
+    /// A dividend's and a split's `.last` is the newest dated by a bar's
+    /// close, from the first bar of its ex date; an earnings report's the
+    /// newest out by it, though fetched at noon on the 24th, before that
+    /// day's after-close report; `changed` where it moves;
+    /// through a tick and a close as a cold computation of the bars then
+    /// held has it.
+    #[test]
+    fn data_events_serve_actions_from_their_ex_date_and_a_report_once_out() {
+        let (five, hour) = to_a_completing_hour();
+        let data = r#"{ h: data.bars({ interval: "1h" }), dv: data.events("dividends"), sp: data.events("splits"), er: data.events("earnings") }"#;
+        let body = "return { a: data.dv.last.date, b: data.dv.last.amount, c: data.sp.last.ratio_to, d: data.er.last.date, e: data.er.last.eps_surprise, f: data.er.changed ? 1 : 0 };";
+        let (mut store, _, _) = scripted(&[("ev", 1, &reach(data, body))]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        store.set_read_actions(Arc::new(|symbol, from, read| match read {
+            EventRead::Earnings => Ok(fetched_at(&spy_rows(), symbol, et(24, 12, 0))),
+            EventRead::Actions => read_actions(
+                symbol,
+                from,
+                read,
+                &spy_rows(),
+                chrono::Utc::now().timestamp(),
+            ),
+        }));
+        let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
+        let custom = seat(&mut engine, "ev", json!({}));
+        spy_pass(&mut store, &engine);
+        let waits = store.read(custom).unwrap().fault;
+        assert!(
+            waits.as_ref().is_some_and(|f| waiting(&f.message)),
+            "{waits:?}"
+        );
+        until(
+            &mut store,
+            &spy(Timeframe::FiveMinute),
+            &engine,
+            Instant::now(),
+            "the events never arrived",
+            |s| s.read(custom).unwrap().fault.is_none(),
+        );
+        assert!(matches!(
+            store.bound[&custom].key.keyed,
+            Keyed::Script {
+                events: Some(_),
+                ..
+            }
+        ));
+        // (date, when out, field) per kind.
+        let dividends = [(20_251_124.0, i64::MIN, 1.5)];
+        let splits = [(20_251_125.0, i64::MIN, 2.0)];
+        let earnings = [
+            (20_251_121.0, et(24, 12, 0), 0.2),
+            (20_251_124.0, et(25, 0, 0), -0.5),
+            (20_251_125.0, et(25, 9, 30), 0.3),
+        ];
+        let data = (Timeframe::OneHour, hour.as_slice());
+        tick_then_close(
+            &mut store,
+            &mut engine,
+            (&five, data),
+            |store, five, _, _| {
+                let newest = |rows: &[(f64, i64, f64)], o: &OHLCV| {
+                    let end = closes_at(o.time, 300);
+                    let day = last_date(end).unwrap();
+                    rows.iter()
+                        .rev()
+                        .find(|(date, out, _)| *date <= day && *out <= end)
+                        .copied()
+                };
+                let col =
+                    |rows: &[(f64, i64, f64)], pick: fn((f64, i64, f64)) -> f64| -> Vec<f64> {
+                        five.iter()
+                            .map(|o| newest(rows, o).map_or(f64::NAN, pick))
+                            .collect()
+                    };
+                let (date, field) = (|r: (f64, i64, f64)| r.0, |r: (f64, i64, f64)| r.2);
+                let d = col(&earnings, date);
+                let changed: Vec<f64> = (0..five.len())
+                    .map(|i| {
+                        let moved =
+                            d[i].is_finite() && (i == 0 || d[i - 1].to_bits() != d[i].to_bits());
+                        f64::from(u8::from(moved))
+                    })
+                    .collect();
+                let on_24 = five.iter().filter(|o| o.time < et(25, 0, 0)).count();
+                assert!(
+                    d[..on_24].iter().all(|x| x.is_nan() || *x == 20_251_121.0)
+                        && d[..on_24].contains(&20_251_121.0),
+                    "{d:?}"
+                );
+                assert_eq!(d.last(), Some(&20_251_125.0));
+                assert_eq!(col(&dividends, date)[0], 20_251_124.0);
+                assert_eq!(col(&splits, field)[on_24], 2.0);
+                leads_with(
+                    store,
+                    custom,
+                    &[
+                        col(&dividends, date),
+                        col(&dividends, field),
+                        col(&splits, field),
+                        d,
+                        col(&earnings, field),
+                        changed,
+                    ],
+                );
+            },
+        );
+    }
+
+    /// On daily bars a dividend and a split land on their ex-date bars and an
+    /// after-close report on the session after it, where the Earnings anchor
+    /// marks the report date's own bar.
+    #[test]
+    fn data_events_land_dividends_and_splits_on_their_ex_date_bars() {
+        let (series, bars) = daily(12);
+        let data = r#"{ dv: data.events("dividends"), sp: data.events("splits"), er: data.events("earnings") }"#;
+        let body = "return { a: data.dv.last.date, b: data.dv.changed ? 1 : 0, c: data.sp.last.date, d: data.sp.changed ? 1 : 0, e: data.er.last.date, f: data.er.changed ? 1 : 0 };";
+        let (mut store, _, _) = scripted(&[("ev", 1, &reach(data, body))]);
+        store.set_read_actions(Arc::new(|symbol, from, read| {
+            read_actions(
+                symbol,
+                from,
+                read,
+                &actioned(),
+                chrono::Utc::now().timestamp(),
+            )
+        }));
+        let (mut engine, _) = engine(&bars, &[]);
+        let custom = seat(&mut engine, "ev", json!({}));
+        until(
+            &mut store,
+            &series,
+            &engine,
+            Instant::now(),
+            "the events never arrived",
+            |s| s.read(custom).unwrap().fault.is_none(),
+        );
+        // From bar `at` (2024-01-02 is bar 0) on, `date`; `changed` on `at`.
+        let from = |marks: &[(usize, f64)]| -> [Vec<f64>; 2] {
+            let date = (0..bars.len())
+                .map(|i| {
+                    marks
+                        .iter()
+                        .rev()
+                        .find(|(at, _)| *at <= i)
+                        .map_or(f64::NAN, |m| m.1)
+                })
+                .collect();
+            let changed = (0..bars.len())
+                .map(|i| f64::from(u8::from(marks.iter().any(|(at, _)| *at == i))))
+                .collect();
+            [date, changed]
+        };
+        let [dv, dv_changed] = from(&[(7, 20_240_109.0)]);
+        let [sp, sp_changed] = from(&[(9, 20_240_111.0)]);
+        let [er, er_changed] = from(&[(2, 20_240_104.0), (9, 20_240_110.0)]);
+        leads_with(
+            &store,
+            custom,
+            &[dv, dv_changed, sp, sp_changed, er, er_changed],
+        );
+    }
+
+    /// A custom over `data` whose `next` runs `body`, plotting `a` to `f`.
+    fn reach(data: &str, body: &str) -> String {
+        format!(
+            "import {{ data, indicator, input, plot }} from \"@taji/indicators\";\n\
+export default indicator({{ name: \"Reach\", pane: \"own\", inputs: {{ tf: input.interval(\"1h\") }}, data: {data},\n\
+  plots: {{ a: plot.line(), b: plot.line(), c: plot.line(), d: plot.line(), e: plot.line(), f: plot.line() }},\n\
+  setup: () => ({{}}), next(bar, s, {{ data }}) {{ {body} }} }});\n"
+        )
+    }
+
+    /// `toy-p5.levels`, registered once: a plugin product taking `dte` (an
+    /// int, 0 to 365, 30 by default), its rows a time, a float, a decimal, a
+    /// decimal list, a string and a bool.
+    fn toy_levels() -> DataProduct {
+        static TOY: std::sync::OnceLock<DataProduct> = std::sync::OnceLock::new();
+        *TOY.get_or_init(|| {
+            use taji_brokerage::read::DEC;
+            let list = DataType::List(Arc::new(Field::new("item", DEC, false)));
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("ts_utc", DataType::Int64, false),
+                Field::new("value", DataType::Float64, false),
+                Field::new("strike", DEC, false),
+                Field::new("levels", list, false),
+                Field::new("name", DataType::Utf8, true),
+                Field::new("up", DataType::Boolean, true),
+            ]));
+            crate::plugin::declare_product_words(
+                "toy-p5.levels",
+                vec![taji_plugin::Word {
+                    name: "dte".into(),
+                    r#type: taji_plugin::WordType::Int,
+                    default: json!(30),
+                    min: Some(0.into()),
+                    max: Some(365.into()),
+                    values: None,
+                    doc: None,
+                }],
+            );
+            DataProduct::register(
+                "toy-p5.levels",
+                "Toy levels.",
+                &[("dte".into(), "30".into())],
+                schema,
+            )
+            .expect("registers")
+        })
+    }
+
+    /// A store reading `rows` as `product` under `words`, once the custom
+    /// `name`, over `data` and `body` ([`reach`]), is seated on `daily(8)` and
+    /// has computed once with none: the rows `ends` builds off that custom's
+    /// bar closes. The custom's id once the rows arrive, and its store.
+    fn product_read(
+        product: DataProduct,
+        words: &'static [(&str, &str)],
+        name: &str,
+        data: &str,
+        body: &str,
+        rows: impl Fn(&[i64]) -> RecordBatch,
+    ) -> (Store, ObjectId) {
+        let (series, bars) = daily(8);
+        let (mut store, _, _) = scripted(&[(name, 1, &reach(data, body))]);
+        let (mut engine, _) = engine(&bars, &[]);
+        let custom = seat(&mut engine, name, json!({}));
+        let now = Instant::now();
+        pass_on(&mut store, &series, &[(1, &engine)], now);
+        let ends = store.instances[&store.bound[&custom].key].ends.clone();
+        let rows = rows(&ends);
+        store.set_read_products(Arc::new(move |_, p, asked, _| {
+            assert_eq!(p, product);
+            assert_eq!(asked.len(), words.len());
+            for (w, v) in words {
+                assert_eq!(asked[*w].as_str(), *v);
+            }
+            Ok(ProductAnswer {
+                batches: vec![rows.clone()],
+                ..Default::default()
+            })
+        }));
+        until(
+            &mut store,
+            &series,
+            &engine,
+            now,
+            "the rows never arrived",
+            |s| {
+                (s.instances.values())
+                    .any(|i| matches!(&i.recipe, Recipe::Product(r) if !r.knowable.is_empty()))
+            },
+        );
+        (store, custom)
+    }
+
+    /// A row is `.last` from the bar whose close reaches its knowable
+    /// instant, `changed` there alone, in that bar's `.rows`; a decimal
+    /// list is a `Float64Array`, a decimal a number, a bool a bool, and the
+    /// string column absent.
+    #[test]
+    fn data_product_serves_a_row_from_the_bar_whose_close_reaches_it() {
+        let body = "const l = data.p.last; return { a: l.value, b: data.p.changed ? 1 : 0, c: data.p.rows.length, d: l.levels instanceof Float64Array ? l.levels[1] : -1, e: (\"name\" in l ? 1 : 0) + l.strike, f: l.up === null ? -1 : l.up ? 1 : 0 };";
+        let (store, custom) = product_read(
+            toy_levels(),
+            &[("dte", "30")],
+            "levels",
+            r#"{ p: data.product("toy-p5.levels") }"#,
+            body,
+            |ends| {
+                let row = |at: i64, value: f64, up: bool| json!({ "ts_utc": at, "value": value, "strike": "500.5", "levels": ["1.5", value.to_string()], "name": "x", "up": up });
+                let rows = json!([
+                    row(ends[2], 10.0, true),
+                    row(ends[2] + 1, 11.0, false),
+                    row(ends[2] + 2, 12.0, false)
+                ]);
+                toy_levels().batch(&rows).expect("a batch")
+            },
+        );
+        let nan = f64::NAN;
+        assert!(store.read(custom).unwrap().columns.len() >= 6);
+        leads_with(
+            &store,
+            custom,
+            &[
+                vec![nan, nan, 10.0, 12.0, 12.0, 12.0, 12.0, 12.0],
+                vec![0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+                vec![-1.0, -1.0, 10.0, 12.0, 12.0, 12.0, 12.0, 12.0],
+                vec![nan, nan, 500.5, 500.5, 500.5, 500.5, 500.5, 500.5],
+                vec![-1.0, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+        );
+    }
+
+    /// `option_flow` rows net to call minus put premium bought: a call bought
+    /// adds, a put bought subtracts, a call sold subtracts, a put sold adds,
+    /// and a null side or premium, served NaN, adds nothing.
+    #[test]
+    fn data_product_option_flow_nets_call_minus_put_premium_bought() {
+        let body = "let n = 0; for (const r of data.flow.rows) if (!Number.isNaN(r.side) && !Number.isNaN(r.premium)) n += r.side * r.premium * (r.call ? 1 : -1); return { a: n, b: data.flow.rows.length, c: 0, d: 0, e: 0, f: 0 };";
+        let (store, custom) = product_read(
+            DataProduct::OptionFlow,
+            &[],
+            "flow",
+            r#"{ flow: data.product("option_flow") }"#,
+            body,
+            |ends| {
+                let row = |at: i64, call: bool, side: Option<i64>, premium: Option<i64>| {
+                    taji_brokerage::reference::option_flow::Row {
+                        symbol: "SPY".into(),
+                        contract: "option:SPY261218C00600000".into(),
+                        ts_event: at * 1_000_000_000,
+                        ts_init: at * 1_000_000_000,
+                        ts_utc: at,
+                        call: Some(call),
+                        side,
+                        premium: premium.map(rust_decimal::Decimal::from),
+                        ..Default::default()
+                    }
+                };
+                taji_brokerage::reference::option_flow::to_batch(&[
+                    row(ends[1], true, Some(1), Some(100)),
+                    row(ends[1], false, Some(1), Some(40)),
+                    row(ends[2], true, Some(-1), Some(25)),
+                    row(ends[2], false, Some(-1), Some(10)),
+                    row(ends[2], true, None, Some(999)),
+                    row(ends[3], true, Some(1), None),
+                ])
+                .expect("a batch")
+            },
+        );
+        let read = store.read(custom).unwrap();
+        assert_eq!(read.fault, None);
+        let col = |c: usize| read.columns[c][..5].to_vec();
+        assert_eq!(col(0), vec![0.0, 60.0, -15.0, 0.0, 0.0]);
+        assert_eq!(col(1), vec![0.0, 2.0, 3.0, 1.0, 0.0]);
+    }
+
+    /// `.rows` holds a bar's newest 4,096 rows, oldest first.
+    #[test]
+    fn data_product_rows_cap_at_the_newest_4096() {
+        let body = "const r = data.p.rows; return { a: r.length, b: r.length ? r[0].value : NaN, c: r.length ? r[r.length - 1].value : NaN, d: data.p.last.value, e: 0, f: 0 };";
+        let (store, custom) = product_read(
+            toy_levels(),
+            &[("dte", "30")],
+            "many",
+            r#"{ p: data.product("toy-p5.levels", { dte: 30 }) }"#,
+            body,
+            |ends| {
+                let rows = (0..5_000)
+                    .map(|i| json!({ "ts_utc": ends[2] - 5_000 + i, "value": i, "strike": "1", "levels": [] }))
+                    .collect();
+                toy_levels().batch(&rows).expect("a batch")
+            },
+        );
+        let read = store.read(custom).unwrap();
+        assert_eq!(read.fault, None);
+        let at = |c: usize| read.columns[c][2];
+        assert_eq!(
+            (at(0), at(1), at(2), at(3)),
+            (4_096.0, 904.0, 4_999.0, 4_999.0)
+        );
+        assert_eq!((read.columns[0][1], read.columns[0][3]), (0.0, 0.0));
+    }
+
+    /// A store whose pages are `rows`' first [`MAX_LIMIT`] at or past each
+    /// `from`, as the hub's read answers, every `from` asked noted.
+    ///
+    /// [`MAX_LIMIT`]: taji_trading::hub::MAX_LIMIT
+    fn pages(
+        product: DataProduct,
+        rows: Arc<std::sync::Mutex<Vec<Value>>>,
+        asked: Arc<std::sync::Mutex<Vec<i64>>>,
+    ) -> impl FnMut(i64) -> Result<Vec<RecordBatch>, String> {
+        move |from| {
+            asked.lock().unwrap().push(from);
+            let page: Vec<Value> = (rows.lock().unwrap().iter())
+                .filter(|row| row["ts_utc"].as_i64().unwrap() >= from)
+                .take(taji_trading::hub::MAX_LIMIT)
+                .cloned()
+                .collect();
+            Ok(vec![product.batch(&Value::Array(page))?])
+        }
+    }
+
+    /// A read past one page re-asks from each page's newest second, that
+    /// second's rows read once; a second over a page, and over 2,000,000
+    /// rows, fault.
+    #[test]
+    fn a_product_read_pages_from_each_newest_second() {
+        let product = toy_levels();
+        let row = |ts: i64, value: i64| json!({ "ts_utc": ts, "value": value, "strike": "1", "levels": [] });
+        let rows: Vec<Value> = (0..25_000).map(|i| row(1_000 + i / 3, i)).collect();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let read = paged(
+            "toy-p5.levels",
+            1_000,
+            pages(product, Arc::new(rows.into()), asked.clone()),
+        )
+        .expect("pages");
+        let values: Vec<f64> = (read.iter())
+            .flat_map(|b| {
+                let col = b.column_by_name("value").unwrap();
+                let col = arrow::compute::cast(col, &DataType::Float64).unwrap();
+                arrow::array::AsArray::as_primitive::<arrow::datatypes::Float64Type>(&col)
+                    .values()
+                    .to_vec()
+            })
+            .collect();
+        assert_eq!(values, (0..25_000).map(f64::from).collect::<Vec<_>>());
+        assert_eq!(*asked.lock().unwrap(), [1_000, 4_333, 7_666]);
+
+        let crowded: Vec<Value> = (0..10_001).map(|i| row(5, i)).collect();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert_eq!(
+            paged(
+                "toy-p5.levels",
+                0,
+                pages(product, Arc::new(crowded.into()), asked)
+            )
+            .err(),
+            Some("`toy-p5.levels` has more than 10,000 rows in one second".into())
+        );
+
+        let endless = |from: i64| {
+            let ts = Arc::new(arrow::array::Int64Array::from_iter_values(
+                from + 1..=from + 10_000,
+            )) as ArrayRef;
+            let schema = Arc::new(Schema::new(vec![Field::new(
+                "ts_utc",
+                DataType::Int64,
+                false,
+            )]));
+            Ok(vec![RecordBatch::try_new(schema, vec![ts]).unwrap()])
+        };
+        assert_eq!(
+            paged("toy-p5.levels", 0, endless).err(),
+            Some("`toy-p5.levels` has over 2,000,000 rows on this chart: load fewer bars".into())
+        );
+    }
+
+    /// A row on the product's stream reads again from the newest held
+    /// second, so a row inside the last bar recomputes it with no bar
+    /// opening; a read that changed no row moves no generation.
+    #[test]
+    fn a_row_on_the_products_stream_reads_from_the_newest_second() {
+        use taji_trading::hub::{Feed, TickEvent};
+        let product = toy_levels();
+        let body = "return { a: data.p.last.value, b: 0, c: 0, d: 0, e: 0, f: 0 };";
+        let (mut store, _, _) = scripted(&[(
+            "tail",
+            1,
+            &reach(r#"{ p: data.product("toy-p5.levels") }"#, body),
+        )]);
+        let (series, bars) = daily(8);
+        let (mut engine, _) = engine(&bars, &[]);
+        let custom = seat(&mut engine, "tail", json!({}));
+        let row = |ts: i64, value: f64| json!({ "ts_utc": ts, "value": value, "strike": "1", "levels": [] });
+        let rows = Arc::new(std::sync::Mutex::new(vec![row(bars[2].time + 1, 5.0)]));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let page = std::sync::Mutex::new(pages(product, rows.clone(), asked.clone()));
+        store.set_read_products(Arc::new(move |_, _, _, from| {
+            paged("toy-p5.levels", from, &mut *page.lock().unwrap()).map(|batches| ProductAnswer {
+                batches,
+                ..Default::default()
+            })
+        }));
+        let ticks = Arc::new(std::sync::Mutex::new(None));
+        let tx = ticks.clone();
+        store.set_watch_products(Arc::new(move |item, p, _| {
+            let (ticks, feed) = Feed::fed(p, item, EquitySession::H24, taji_databento::provider());
+            *tx.lock().unwrap() = Some(ticks);
+            Ok(feed)
+        }));
+        let now = Instant::now();
+        let last = |s: &Store| s.read(custom).and_then(|r| r.columns[0].last().copied());
+        until(
+            &mut store,
+            &series,
+            &engine,
+            now,
+            "the rows never arrived",
+            |s| last(s) == Some(5.0),
+        );
+        let key = store.bound[&custom].key.sources.last().cloned().unwrap();
+        let tick = || {
+            let batch = product.batch(&json!([])).unwrap();
+            let ticks = ticks.lock().unwrap();
+            ticks
+                .as_ref()
+                .expect("a stream held")
+                .send(TickEvent::Batch(batch))
+                .unwrap();
+        };
+
+        rows.lock().unwrap().push(row(bars[7].time + 1, 7.0));
+        tick();
+        until(
+            &mut store,
+            &series,
+            &engine,
+            now,
+            "the new row never arrived",
+            |s| last(s) == Some(7.0),
+        );
+        assert_eq!(asked.lock().unwrap()[1..], [bars[2].time + 1]);
+
+        let generation = store.instances[&key].generation;
+        tick();
+        until(
+            &mut store,
+            &series,
+            &engine,
+            now,
+            "the read never answered",
+            |s| asked.lock().unwrap().len() == 3 && s.products[&key].reading.is_none(),
+        );
+        assert_eq!(asked.lock().unwrap()[2], bars[7].time + 1);
+        assert_eq!(store.instances[&key].generation, generation);
+    }
+
+    /// A read answered while a provider still reads behind may lack that
+    /// provider's rows, so it is asked again [`REREAD`] after, like a refusal.
+    #[test]
+    fn a_product_read_with_a_provider_pending_is_asked_again_after_a_wait() {
+        let product = toy_levels();
+        let body = "return { a: data.p.last.value, b: 0, c: 0, d: 0, e: 0, f: 0 };";
+        let (mut store, _, _) = scripted(&[(
+            "behind",
+            1,
+            &reach(r#"{ p: data.product("toy-p5.levels") }"#, body),
+        )]);
+        let (series, bars) = daily(8);
+        let (mut engine, _) = engine(&bars, &[]);
+        let custom = seat(&mut engine, "behind", json!({}));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let at = bars[2].time + 1;
+        store.set_read_products(Arc::new(move |_, _, _, _| {
+            let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let rows = if first {
+                json!([])
+            } else {
+                json!([{ "ts_utc": at, "value": 5.0, "strike": "1", "levels": [] }])
+            };
+            Ok(ProductAnswer {
+                batches: vec![product.batch(&rows).expect("a batch")],
+                pending: first,
+                ..Default::default()
+            })
+        }));
+        let reads = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let last = |s: &Store| s.read(custom).and_then(|r| r.columns[0].last().copied());
+        let t0 = Instant::now();
+        until(&mut store, &series, &engine, t0, "never asked", |s| {
+            reads() == 1 && s.products.values().all(|r| r.reading.is_none())
+        });
+        pass_on(
+            &mut store,
+            &series,
+            &[(1, &engine)],
+            t0 + Duration::from_secs(59),
+        );
+        assert_eq!(reads(), 1);
+        let t1 = t0 + Duration::from_secs(60);
+        until(
+            &mut store,
+            &series,
+            &engine,
+            t1,
+            "the rows never arrived",
+            |s| last(s) == Some(5.0),
+        );
+        assert_eq!(reads(), 2);
+    }
+
+    /// Rows replaced from a second on keep the rows before it, append past
+    /// them, and say whether any changed.
+    #[test]
+    fn product_rows_replace_from_a_second() {
+        let rows = |held: &[(i64, f64)]| {
+            let mut out = ProductRows::default();
+            for &(ts, v) in held {
+                out.push(ts * 1_000_000_000, ts, &[v]);
+            }
+            out
+        };
+        let mut held = rows(&[(1, 1.0), (2, 2.0), (2, 2.5)]);
+        assert!(!held.replace_from(2, &rows(&[(2, 2.0), (2, 2.5)])));
+        assert!(held.replace_from(2, &rows(&[(2, 2.0), (2, 2.5), (3, 3.0)])));
+        assert!(held.same(&rows(&[(1, 1.0), (2, 2.0), (2, 2.5), (3, 3.0)])));
+        assert!(held.replace_from(i64::MIN, &rows(&[(0, 0.0)])));
+        assert!(held.same(&rows(&[(0, 0.0)])));
+        assert_eq!(held.newest(), Some(0));
+    }
+
+    /// A write refuses a snapshot product with the sentence, a word the
+    /// product does not declare, and a word out of its range.
+    #[test]
+    fn data_product_refuses_a_snapshot_an_undeclared_word_and_one_out_of_range() {
+        toy_levels();
+        let refused = |entry: &str| {
+            let source = reach(
+                &format!("{{ p: {entry} }}"),
+                "return { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 };",
+            );
+            let errors = crate::customs::check(&source, None).errors;
+            errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            refused(r#"data.product("chains")"#),
+            "data p: `chains` is a snapshot, many rows an instant: `data.product` reads a row an instant."
+        );
+        assert_eq!(
+            refused(r#"data.product("toy-p5.levels", { strikes: 4 })"#),
+            "data p: toy-p5.levels takes no word strikes"
+        );
+        assert_eq!(
+            refused(r#"data.product("trades", { dte: 4 })"#),
+            "data p: trades takes no word dte"
+        );
+        assert_eq!(
+            refused(r#"data.product("option_flow", { dte: 4 })"#),
+            "data p: option_flow takes no word dte"
+        );
+        assert_eq!(
+            refused(r#"data.product("toy-p5.levels", { dte: 400 })"#),
+            "data p: word dte: 400 is above its max 365"
+        );
+        assert_eq!(refused(r#"data.product("toy-p5.levels", { dte: 7 })"#), "");
+        assert_eq!(
+            refused(r#"data.product("trades", { stat: "iv_rank" })"#),
+            "data p: trades takes no word stat"
+        );
+        assert!(
+            refused(r#"data.product("statistics", { stat: "ivrank" })"#)
+                .starts_with("data p: word stat: \"ivrank\" is no statistic; one of open, ")
+        );
+    }
+
+    /// SPY's daily option statistics, each knowable at 21:00 UTC: Robinhood
+    /// web's `iv` over the 281 weekdays to Monday 2026-11-30 (a year and 30
+    /// sessions) and call and put volume over the last 30, IBKR's call and put
+    /// volume over those 30 alone. An unpinned read walks IBKR, then
+    /// Robinhood web; a fetch answers the rows its span holds.
+    struct OptionStats(
+        Vec<(
+            taji_brokerage::ProviderId,
+            taji_brokerage::reference::statistics::Row,
+        )>,
+    );
+
+    const STATS_LAST: i64 = 1_795_996_800;
+
+    fn option_stats() -> OptionStats {
+        use taji_brokerage::reference::Stat;
+        let mut days = Vec::new();
+        let mut day = STATS_LAST;
+        while days.len() < 281 {
+            // 1970-01-01 was a Thursday: days 2 and 3 of the week are a weekend.
+            if (day / 86_400).rem_euclid(7) < 2 || (day / 86_400).rem_euclid(7) > 3 {
+                days.push(day);
+            }
+            day -= 86_400;
+        }
+        days.reverse();
+        let row = |at: i64, stat: Stat, price: f64| taji_brokerage::reference::statistics::Row {
+            symbol: "SPY".into(),
+            ts_event: at * 1_000_000_000,
+            ts_init: (at + 21 * 3_600) * 1_000_000_000,
+            stat: Some(stat),
+            price: rust_decimal::Decimal::from_f64_retain(price),
+            ..Default::default()
+        };
+        let (robinhood, ibkr) = (taji_robinhood_web::provider(), taji_ibkr::provider());
+        let mut rows = Vec::new();
+        for (k, at) in days.iter().enumerate() {
+            let k = k as f64;
+            rows.push((
+                robinhood,
+                row(*at, Stat::Iv, 0.12 + 0.04 * (k / 9.0).sin() + k / 4_000.0),
+            ));
+            if days.len() - (k as usize) <= 30 {
+                for (p, base) in [(robinhood, 0.0), (ibkr, 500_000.0)] {
+                    rows.push((
+                        p,
+                        row(*at, Stat::CallVolume, base + 2_000_000.0 + 1_000.0 * k),
+                    ));
+                    rows.push((
+                        p,
+                        row(*at, Stat::PutVolume, base + 2_600_000.0 - 1_000.0 * k),
+                    ));
+                }
+            }
+        }
+        OptionStats(rows)
+    }
+
+    fn option_stats_order() -> [taji_brokerage::ProviderId; 2] {
+        [taji_ibkr::provider(), taji_robinhood_web::provider()]
+    }
+
+    #[async_trait::async_trait]
+    impl taji_trading::hub::HistoryPlane for OptionStats {
+        fn source(
+            &self,
+            _: &taji_brokerage::Get,
+            _: taji_trading::hub::products::Span,
+            _: taji_brokerage::InstrumentClass,
+            policy: &taji_brokerage::Policy,
+        ) -> Result<Vec<taji_brokerage::ProviderId>, taji_brokerage::ReadError> {
+            Ok(policy
+                .provider
+                .map_or_else(|| option_stats_order().to_vec(), |p| vec![p]))
+        }
+
+        async fn get(
+            &self,
+            g: &taji_brokerage::Get,
+            policy: &taji_brokerage::Policy,
+            now: i64,
+        ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
+        {
+            let empty = tempfile::tempdir().expect("an empty store");
+            let empty = taji_trading::hub::store::Store::new(empty.path().to_path_buf());
+            taji_trading::hub::answer(self, &empty, g, policy, now).await
+        }
+
+        async fn fetch(
+            &self,
+            g: &taji_brokerage::Get,
+            policy: &taji_brokerage::Policy,
+            _: &taji_trading::hub::store::Paid,
+        ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
+            let provider = policy.provider.unwrap_or(option_stats_order()[0]);
+            let span = g.from.expect("a span") * 1_000_000_000..g.to * 1_000_000_000;
+            let rows: Vec<_> = (self.0.iter())
+                .filter(|(p, r)| *p == provider && span.contains(&r.ts_event))
+                .map(|(_, r)| r.clone())
+                .collect();
+            let batch = taji_brokerage::reference::statistics::to_batch(&rows).expect("rows");
+            Ok(taji_brokerage::Answer {
+                product: g.product,
+                parts: vec![taji_brokerage::Part {
+                    symbol: g.symbols.first().cloned(),
+                    class: Some(taji_brokerage::InstrumentClass::Equity),
+                    provider: Some(provider),
+                    source: taji_brokerage::Source::Vendor,
+                    fetched_at_utc: None,
+                    through_utc: None,
+                    count: rows.len(),
+                    clamped: false,
+                    rows: taji_brokerage::Rows::Batch(batch),
+                    error: None,
+                    cost_usd: None,
+                    segments: Vec::new(),
+                }],
+                missing: Vec::new(),
+            })
+        }
+    }
+
+    /// The exit: a script writes `data.product("statistics", { stat })` for
+    /// `iv_rank` and `put_call_volume`, and its read of SPY over 30 sessions
+    /// is 30 rows of that stat, each naming its provider; the rank Taji
+    /// derives over the year of Robinhood web's `iv` before each day, the
+    /// ratio off IBKR's volumes, which rank first, each marked `computed`. The
+    /// read of every stat names both.
+    #[test]
+    fn data_product_reads_iv_rank_and_put_call_of_spy_over_30_sessions() {
+        use arrow::array::AsArray;
+        let _vendors = crate::wire::fixture::composed();
+        let plane = option_stats();
+        let spy: Subject = "equity:SPY".parse().expect("an item");
+        let (robinhood, ibkr) = (taji_robinhood_web::provider(), taji_ibkr::provider());
+        let from = (plane.0.iter())
+            .filter(|(p, _)| *p == ibkr)
+            .map(|(_, r)| r.ts_event / 1_000_000_000)
+            .min()
+            .expect("IBKR's rows");
+        let now = STATS_LAST + 2 * 86_400;
+        for (stat, by) in [("iv_rank", robinhood), ("put_call_volume", ibkr)] {
+            let source = reach(
+                &format!(r#"{{ s: data.product("statistics", {{ stat: "{stat}" }}) }}"#),
+                "return { a: data.s.last.price, b: 0, c: 0, d: 0, e: 0, f: 0 };",
+            );
+            let errors = crate::customs::check(&source, None).errors;
+            assert!(
+                errors.is_empty(),
+                "{:?}",
+                errors.first().map(|e| &e.message)
+            );
+            let words = [("stat".to_string(), stat.to_string())].into();
+            let ProductAnswer {
+                batches,
+                providers,
+                pending,
+            } = read_product(&spy, DataProduct::Statistics, &words, from, &plane, now)
+                .expect("rows");
+            assert_eq!(providers, [by.wire()], "{stat}");
+            assert!(!pending, "{stat}");
+            let rows: Vec<_> = (batches.iter())
+                .flat_map(|b| {
+                    let stats = b.column_by_name("stat").expect("stat").as_string::<i32>();
+                    let computed = b
+                        .column_by_name("computed")
+                        .expect("computed")
+                        .as_list::<i32>();
+                    (0..b.num_rows())
+                        .map(|i| (stats.value(i).to_string(), computed.value(i).len()))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(rows.len(), 30, "{stat}");
+            assert!(rows.iter().all(|(s, computed)| s == stat && *computed == 1));
+        }
+        let every = Default::default();
+        let answer =
+            read_product(&spy, DataProduct::Statistics, &every, from, &plane, now).expect("rows");
+        assert_eq!(answer.providers, [ibkr.wire(), robinhood.wire()]);
+    }
+
+    /// The `indicators` plugin's four statistics scripts pass their own tests
+    /// and plot a held row in their units: IV and HV as percent of the
+    /// fractions stated, rank and percentile as stated, the ratio on its basis.
+    #[test]
+    fn the_statistics_scripts_plot_a_held_row_in_their_units() {
+        use taji_brokerage::reference::{Stat, statistics};
+        let mut b = taji_plugin::Build::new(taji_plugin::Post::new(|_| {}));
+        taji_plugin::Plugin::build(&::indicators::Indicators, &mut b);
+        let scripts: Vec<_> = b.scripts.iter().collect();
+        assert_eq!(scripts.len(), 4);
+        for s in &scripts {
+            let answer = crate::wire::to_wire(crate::customs::check(&s.source, s.test.as_deref()));
+            assert_eq!(answer["errors"], json!([]), "{}", s.name);
+            let rows = ["invariants", "tests"]
+                .map(|k| answer["report"][k].as_array().cloned().unwrap_or_default());
+            assert!(rows.iter().flatten().all(|r| r["ok"] == true), "{}", s.name);
+        }
+        let stated = |stat: &str| match stat {
+            "iv" => 0.15,
+            "hv" => 0.12,
+            "iv_rank" => 25.0,
+            "iv_percentile" => 40.0,
+            "put_call_volume" => 1.25,
+            "put_call_oi" => 1.5,
+            other => panic!("read {other}"),
+        };
+        let (series, bars) = daily(8);
+        let run =
+            |name: &str, params: Value| {
+                let source = &scripts.iter().find(|s| s.name == name).expect(name).source;
+                let (mut store, _, _) = scripted(&[(name, 1, source)]);
+                let (mut engine, _) = engine(&bars, &[]);
+                let custom = seat(&mut engine, name, params);
+                let now = Instant::now();
+                pass_on(&mut store, &series, &[(1, &engine)], now);
+                let at = store.instances[&store.bound[&custom].key].ends[2];
+                store.set_read_products(Arc::new(move |_, p, asked, _| {
+                    assert_eq!(p, DataProduct::Statistics);
+                    let stat = asked["stat"].as_str();
+                    let row = statistics::Row {
+                        symbol: "SPY".into(),
+                        ts_event: at * 1_000_000_000,
+                        ts_init: at * 1_000_000_000,
+                        stat: Some(Stat::of_word(stat).expect("a stat")),
+                        price: rust_decimal::Decimal::from_f64_retain(stated(stat)),
+                        ..Default::default()
+                    };
+                    let provider = if stat == "hv" { "alpaca" } else { "ibkr" };
+                    Ok(ProductAnswer {
+                        batches: vec![statistics::to_batch(&[row]).expect("a batch")],
+                        providers: vec![provider.to_string()],
+                        ..Default::default()
+                    })
+                }));
+                until(
+                    &mut store,
+                    &series,
+                    &engine,
+                    now,
+                    "the rows never arrived",
+                    |s| {
+                        (s.instances.values())
+                    .filter(|i| matches!(&i.recipe, Recipe::Product(r) if !r.knowable.is_empty()))
+                    .count()
+                    == if name == "iv" { 2 } else { 1 }
+                    },
+                );
+                let read = store.read(custom).unwrap();
+                assert_eq!(read.fault, None, "{name}");
+                let providers: &[&str] = match name {
+                    "iv" => &["alpaca", "ibkr"],
+                    _ => &["ibkr"],
+                };
+                assert_eq!(read.providers, providers, "{name}");
+                let batch = taji_brokerage::read::decode_ipc(&read.ipc(custom, None, None))
+                    .expect("an IPC stream");
+                assert_eq!(
+                    batch.schema().metadata()["provider"],
+                    json!(providers).to_string(),
+                    "{name}"
+                );
+                // Bar 1 precedes the row, bar 3 holds it.
+                read.columns
+                    .iter()
+                    .map(|c| (c[1], c[3]))
+                    .collect::<Vec<_>>()
+            };
+        let near = |got: (f64, f64), want: f64, what: &str| {
+            assert!(
+                got.0.is_nan() && (got.1 - want).abs() < 1e-9,
+                "{what}: {got:?}"
+            );
+        };
+        let iv = run("iv", json!({}));
+        near(iv[0], 15.0, "iv");
+        near(iv[1], 12.0, "hv");
+        let off = run("iv", json!({ "hv": false }));
+        assert!(off[1].0.is_nan() && off[1].1.is_nan());
+        near(run("iv_rank", json!({}))[0], 25.0, "rank");
+        near(run("iv_percentile", json!({}))[0], 40.0, "percentile");
+        near(run("put_call", json!({}))[0], 1.25, "volume");
+        near(
+            run("put_call", json!({ "basis": "open_interest" }))[0],
+            1.5,
+            "oi",
+        );
+    }
+
+    /// Two scripts reading one product under the same words, one of them
+    /// its default, share one instance.
+    #[test]
+    fn two_scripts_on_one_product_and_its_words_share_one_instance() {
+        toy_levels();
+        let body = "return { a: data.p.last.value, b: 0, c: 0, d: 0, e: 0, f: 0 };";
+        let (mut store, _, _) = scripted(&[
+            (
+                "one",
+                1,
+                &reach(r#"{ p: data.product("toy-p5.levels") }"#, body),
+            ),
+            (
+                "two",
+                1,
+                &reach(r#"{ p: data.product("toy-p5.levels", { dte: 30 }) }"#, body),
+            ),
+        ]);
+        let (series, bars) = daily(8);
+        let (mut engine, _) = engine(&bars, &[]);
+        let one = seat(&mut engine, "one", json!({}));
+        let two = seat(&mut engine, "two", json!({}));
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let product = |id: ObjectId| store.bound[&id].key.sources.last().cloned().unwrap();
+        assert_eq!(product(one), product(two));
+        assert_eq!(
+            product(one).keyed,
+            Keyed::Product {
+                product: "toy-p5.levels".into(),
+                words: r#"{"dte":30}"#.into()
+            }
+        );
+        let held = (store.instances.keys()).filter(|k| matches!(k.keyed, Keyed::Product { .. }));
+        assert_eq!(held.count(), 1);
+    }
+
+    const FORMING: &str = "const f = data.h.forming; return { a: f.time, b: f.open, c: f.high, d: f.low, e: f.close, f: f.volume };";
+
+    /// Each bar's fold of the bars since its 1h bar's open, the hours
+    /// counted from each day's first bar (09:30): time, OHLCV.
+    fn hour_folds(bars: &[OHLCV]) -> Vec<Vec<f64>> {
+        let mut cols = vec![Vec::new(); 6];
+        let (mut day, mut fold) = (0, [f64::NAN; 6]);
+        for (i, o) in bars.iter().enumerate() {
+            if i == 0 || o.time - bars[i - 1].time > 300 {
+                day = o.time;
+            }
+            let hour = (day + (o.time - day) / 3600 * 3600) as f64;
+            let f = |x| px::to_f64(x);
+            if fold[0].to_bits() != hour.to_bits() {
+                fold = [hour, f(o.open), f(o.high), f(o.low), f(o.close), 0.0];
+            }
+            fold[2] = fold[2].max(f(o.high));
+            fold[3] = fold[3].min(f(o.low));
+            fold[4] = f(o.close);
+            fold[5] += f(o.volume);
+            for (col, x) in cols.iter_mut().zip(fold) {
+                col.push(x);
+            }
+        }
+        cols
+    }
+
+    /// `id`'s first columns equal `want`, bit for bit.
+    fn leads_with(store: &Store, id: ObjectId, want: &[Vec<f64>]) {
+        let read = store.read(id).unwrap();
+        assert_eq!(read.fault, None);
+        for (got, want) in read.columns.iter().zip(want) {
+            bitwise(got, want);
+        }
+    }
+
+    #[test]
+    fn a_forming_read_folds_the_charts_bars_since_its_hours_open_and_repaints() {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let n = five.len();
+        let (mut store, _, _) = scripted(&[
+            (
+                "hour",
+                1,
+                &reach(r#"{ h: data.bars({ interval: "1h" }) }"#, FORMING),
+            ),
+            (
+                "seven",
+                1,
+                &reach(r#"{ h: data.bars({ interval: "7m" }) }"#, FORMING),
+            ),
+        ]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five[..n - 1], &[]);
+        let hour = seat(&mut engine, "hour", json!({}));
+        let seven = seat(&mut engine, "seven", json!({}));
+        spy_pass(&mut store, &engine);
+        leads_with(&store, hour, &hour_folds(&five[..n - 1]));
+        assert!(store.read(hour).unwrap().look.repaints);
+        assert!(
+            store
+                .read(seven)
+                .unwrap()
+                .fault
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref()
+                .is_some_and(|f| f.ends_with("data.h.forming: the chart's bars do not nest in 7m")),
+            "{:?}",
+            store.read(seven).unwrap().fault
+        );
+        let fives = spy(Timeframe::FiveMinute);
+        let ticked = tick(&five[n - 1], 90.0);
+        live_on(&mut store, &mut engine, &fives, ticked, false);
+        let mut bars = five[..n - 1].to_vec();
+        bars.push(ticked);
+        leads_with(&store, hour, &hour_folds(&bars));
+        live_on(&mut store, &mut engine, &fives, five[n - 1], true);
+        leads_with(&store, hour, &hour_folds(&five));
+    }
+
+    /// 5m bars from 09:30 through the 10:25 that completes the 09:30 hour on
+    /// the 25th, and the 1h bars through that hour.
+    fn to_a_completing_hour() -> (Vec<OHLCV>, Vec<OHLCV>) {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let hour = regular(&[24, 25], (9, 30), 3600);
+        (
+            five.into_iter()
+                .filter(|o| o.time <= et(25, 10, 25))
+                .collect(),
+            hour.into_iter()
+                .filter(|o| o.time <= et(25, 9, 30))
+                .collect(),
+        )
+    }
+
+    /// `engine` over all of `five` but the last, the holder of the `data`
+    /// series (SPY on its interval) loaded with all of its bars but the last;
+    /// then both last bars tick, then close. `check` reads the store after
+    /// each against the bars it then holds as a cold computation sees them:
+    /// 5m through the tick, `data` through its last close, and its ticking
+    /// bar while it ticks.
+    fn tick_then_close(
+        store: &mut Store,
+        engine: &mut ChartEngine,
+        (five, (tf, data)): (&[OHLCV], (Timeframe, &[OHLCV])),
+        mut check: impl FnMut(&Store, &[OHLCV], &[OHLCV], Option<&OHLCV>),
+    ) {
+        let (n, m) = (five.len(), data.len());
+        let (fives, series) = (spy(Timeframe::FiveMinute), spy(tf));
+        spy_pass(store, engine);
+        let id = load_held(store, engine, &series, &data[..m - 1]);
+        check(store, &five[..n - 1], &data[..m - 1], None);
+        let ticked = tick(&five[n - 1], 90.0);
+        let ticking = tick(&data[m - 1], 90.0);
+        assert!(store.hear(&updated_on(&series, id, ticking, false)));
+        live_on(store, engine, &fives, ticked, false);
+        let mut bars = five[..n - 1].to_vec();
+        bars.push(ticked);
+        check(store, &bars, &data[..m - 1], Some(&ticking));
+        assert!(store.hear(&updated_on(&series, id, data[m - 1], true)));
+        live_on(store, engine, &fives, five[n - 1], true);
+        spy_pass(store, engine);
+        check(store, five, data, None);
+    }
+
+    #[test]
+    fn asof_open_reads_the_previous_bars_last_and_differs_where_a_close_completes_an_hour() {
+        let (five, hour) = to_a_completing_hour();
+        let data = r#"{ cl: data.bars({ interval: "1h" }), op: data.bars({ interval: "1h", asof: "open" }) }"#;
+        let body =
+            "return { a: data.cl.last.time, b: data.op.last.time, c: data.op.changed ? 1 : 0 };";
+        let (mut store, _, _) = scripted(&[("asof", 1, &reach(data, body))]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
+        let custom = seat(&mut engine, "asof", json!({}));
+        tick_then_close(
+            &mut store,
+            &mut engine,
+            (&five, (Timeframe::OneHour, &hour)),
+            |store, five, hour, _| {
+                let ends: Vec<i64> = hour.iter().map(|o| closes_at(o.time, 3600)).collect();
+                let time = |k: Option<usize>| k.map_or(f64::NAN, |k| hour[k].time as f64);
+                let close: Vec<f64> = picks(five, hour, false).into_iter().map(time).collect();
+                let open: Vec<f64> = five
+                    .iter()
+                    .map(|o| time(ends.iter().rposition(|&e| e <= o.time)))
+                    .collect();
+                let changed: Vec<f64> = (0..five.len())
+                    .map(|i| {
+                        let moved = open[i].is_finite()
+                            && (i == 0 || open[i - 1].to_bits() != open[i].to_bits());
+                        f64::from(u8::from(moved))
+                    })
+                    .collect();
+                leads_with(store, custom, &[close.clone(), open.clone(), changed]);
+                let completing = five
+                    .iter()
+                    .filter(|o| ends.contains(&closes_at(o.time, 300)))
+                    .count();
+                let differ = (0..five.len())
+                    .filter(|&i| close[i].to_bits() != open[i].to_bits())
+                    .count();
+                assert_eq!(differ, completing);
+            },
+        );
+    }
+
+    #[test]
+    fn at_k_reads_the_kth_previous_closed_hour() {
+        let (five, hour) = to_a_completing_hour();
+        let body = "return { a: data.h.at(0).close, b: data.h.at(1).close, c: data.h.at(2).close, d: data.h.last.close };";
+        let (mut store, _, _) = scripted(&[(
+            "at",
+            1,
+            &reach(r#"{ h: data.bars({ interval: "1h", depth: 3 }) }"#, body),
+        )]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
+        let custom = seat(&mut engine, "at", json!({}));
+        tick_then_close(
+            &mut store,
+            &mut engine,
+            (&five, (Timeframe::OneHour, &hour)),
+            |store, five, hour, _| {
+                let picks = picks(five, hour, false);
+                let at = |k: usize| -> Vec<f64> {
+                    picks
+                        .iter()
+                        .map(|p| {
+                            p.and_then(|p| p.checked_sub(k))
+                                .map_or(f64::NAN, |p| px::to_f64(hour[p].close))
+                        })
+                        .collect()
+                };
+                assert!(at(2).iter().any(|x| x.is_finite()));
+                leads_with(store, custom, &[at(0), at(1), at(2), at(0)]);
+                assert!(!store.read(custom).unwrap().look.repaints);
+            },
+        );
+    }
+
+    #[test]
+    fn a_function_form_data_reads_the_bindings_params() {
+        let five = regular(&[24, 25], (9, 30), 300);
+        let src = reach(
+            "({ inputs }) => ({ h: data.bars({ interval: inputs.tf }) })",
+            "return { a: data.h.last.time };",
+        );
+        let (mut store, _, _) = scripted(&[("by", 1, &src)]);
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (mut engine, _) = engine(&five, &[]);
+        let hourly = seat(&mut engine, "by", json!({}));
+        let daily = seat(&mut engine, "by", json!({"tf": "D"}));
+        let bad = seat(&mut engine, "by", json!({"tf": "7x"}));
+        spy_pass(&mut store, &engine);
+        let series = |id: ObjectId| store.bound[&id].key.sources[0].series.clone();
+        assert_eq!(series(hourly), spy(Timeframe::OneHour));
+        assert_eq!(series(daily), spy(Timeframe::Daily));
+        assert_eq!(store.read(hourly).unwrap().fault, None);
+        assert!(
+            store
+                .read(bad)
+                .unwrap()
+                .fault
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref()
+                .is_some_and(|f| f.contains("7x")),
+            "{:?}",
+            store.read(bad).unwrap().fault
+        );
+    }
+
+    /// A daily `data` entry turns where `request.security(.., "D", close)`
+    /// does: on an extended-hours or 24h chart on the bar ending at that
+    /// day's extended close, on a regular-hours chart on the one ending at its
+    /// regular close.
+    #[test]
+    fn a_daily_data_entry_turns_at_the_charts_session_close() {
+        let midnight = |day: i8| {
+            let date = jiff::civil::date(2025, 11, day);
+            date.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let daily: Vec<OHLCV> = ohlcv(3)
+            .into_iter()
+            .zip([21, 24, 25])
+            .map(|(o, day)| OHLCV {
+                time: midnight(day),
+                ..o
+            })
+            .collect();
+        let ny = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        for (session, open, close) in [
+            (EquitySession::Extended, (4, 0), (20, 0)),
+            (EquitySession::H24, (4, 0), (20, 0)),
+            (EquitySession::Regular, (9, 30), (16, 0)),
+        ] {
+            let thirty: Vec<OHLCV> = [24, 25]
+                .into_iter()
+                .flat_map(|day| {
+                    let (first, end) = (et(day, open.0, open.1), et(day, close.0, close.1));
+                    (0..)
+                        .map(move |k| first + k * 1800)
+                        .take_while(move |&t| t < end)
+                })
+                .zip(ohlcv(64))
+                .map(|(time, o)| OHLCV { time, ..o })
+                .collect();
+            let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+                .session(session);
+            let (mut store, _, _) = scripted(&[("data", 1, &data_script(r#"{ interval: "D" }"#))]);
+            store.set_subscriber(crate::data::Subscriber::none());
+            let (mut engine, _) = engine(&thirty, &[]);
+            let custom = seat(&mut engine, "data", json!({}));
+            pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            let days =
+                SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily).session(session);
+            let id = store.held_request(&days).expect("a holder on 1D");
+            assert!(store.hear(&loaded_on(&days, id, &daily)));
+            pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            let want: Vec<f64> = thirty
+                .iter()
+                .map(|o| {
+                    let day = jiff::Timestamp::from_second(o.time)
+                        .unwrap()
+                        .to_zoned_datetime(ny.clone())
+                        .day();
+                    let closes = o.time + 1800 == et(day, close.0, close.1);
+                    let read = match (closes, day) {
+                        (true, _) => day,
+                        (false, 24) => 21,
+                        (false, _) => 24,
+                    };
+                    midnight(read) as f64
+                })
+                .collect();
+            bitwise(store.read(custom).unwrap().columns[0], &want);
+        }
+    }
+
+    /// 30m extended-hours SPY bars from 04:00 New York: `bars` of them on
+    /// each of November 2025's `days`.
+    fn eth_thirty(days: &[(i8, i64)]) -> Vec<OHLCV> {
+        days.iter()
+            .flat_map(|&(day, bars)| (0..bars).map(move |k| et(day, 4, 0) + k * 1800))
+            .zip(ohlcv(days.iter().map(|d| d.1 as usize).sum()))
+            .map(|(time, o)| OHLCV { time, ..o })
+            .collect()
+    }
+
+    /// The traditional pivot of `day`'s regular-hours bars in `bars`.
+    fn regular_pivot(bars: &[OHLCV], day: i8) -> f64 {
+        let rth: Vec<&OHLCV> = bars
+            .iter()
+            .filter(|o| (et(day, 9, 30)..et(day, 16, 0)).contains(&o.time))
+            .collect();
+        let h = rth
+            .iter()
+            .map(|o| px::to_f64(o.high))
+            .fold(f64::MIN, f64::max);
+        let l = rth
+            .iter()
+            .map(|o| px::to_f64(o.low))
+            .fold(f64::MAX, f64::min);
+        (h + l + px::to_f64(rth.last().unwrap().close)) / 3.0
+    }
+
+    /// Pivot Points daily-based read the symbol's daily bars through a `1D`
+    /// holder: a period's levels are its prior day's daily bar's, not its
+    /// regular-hours bars', the chart's first period's included, and each
+    /// pass serves its lines and labels. A daily bar not closed by a chart
+    /// bar's end (the 25th's, the chart ending at 14:00) is never handed: the
+    /// next period draws from the 25th's regular-hours bars.
+    #[test]
+    fn daily_based_pivots_read_the_daily_bars_and_serve_their_drawings() {
+        let midnight = |day: i8| {
+            jiff::civil::date(2025, 11, day)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let daily: Vec<OHLCV> = [
+            (21, 120.0, 80.0, 90.0),
+            (24, 130.0, 70.0, 110.0),
+            (25, 1000.0, 1.0, 500.0),
+        ]
+        .into_iter()
+        .zip(ohlcv(3))
+        .map(|((day, h, l, c), o)| OHLCV {
+            time: midnight(day),
+            high: d(h),
+            low: d(l),
+            close: d(c),
+            ..o
+        })
+        .collect();
+        let thirty = eth_thirty(&[(24, 32), (25, 20)]);
+        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+            .session(EquitySession::Extended);
+        let (engine, ids) = engine(&thirty, &[("pivot_point_levels", r#"{"anchor": "daily"}"#)]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
+            .session(EquitySession::Extended);
+        let id = store.held_request(&days).expect("a holder on 1D");
+        assert!(store.hear(&loaded_on(&days, id, &daily)));
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let read = store.read(ids[0]).unwrap();
+        let p = read.columns[0];
+        let regular = |day: i8| {
+            thirty
+                .iter()
+                .position(|o| o.time == et(day, 9, 30))
+                .unwrap()
+        };
+        assert_eq!(p[regular(24)], (120.0 + 80.0 + 90.0) / 3.0);
+        assert_eq!(p[regular(25)], (130.0 + 70.0 + 110.0) / 3.0);
+        let drawn: Value =
+            serde_json::from_str(read.drawings.as_deref().expect("drawings")).unwrap();
+        let texts: Vec<&str> = drawn["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l["text"].as_str())
+            .collect();
+        assert_eq!(texts[0], "P (96.67)");
+        let next = format!("P ({:.2})", regular_pivot(&thirty, 25));
+        assert!(texts.contains(&next.as_str()), "{texts:?}");
+        assert!(!texts.contains(&"P (500.33)"), "{texts:?}");
+    }
+
+    /// Weekly daily-based Pivot Points from a Tuesday: the first week reads
+    /// the daily bars before the chart (its levels the week before's, from
+    /// the first bar), and a two-day hole in the chart folds both days' daily
+    /// bars into the next week's prior.
+    #[test]
+    fn weekly_pivots_read_the_daily_history_and_fold_a_hole() {
+        let midnight = |day: i8| {
+            jiff::civil::date(2025, 11, day)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let days = [10, 11, 12, 13, 14, 17, 18, 19, 20, 21];
+        let hlc = |day: i8| match day {
+            19 => (500.0, 95.0, 100.0),
+            _ => (
+                110.0 + f64::from(day),
+                90.0 - f64::from(day),
+                100.0 + f64::from(day),
+            ),
+        };
+        let daily: Vec<OHLCV> = days
+            .into_iter()
+            .zip(ohlcv(days.len()))
+            .map(|(day, o)| {
+                let (h, l, c) = hlc(day);
+                OHLCV {
+                    time: midnight(day),
+                    high: d(h),
+                    low: d(l),
+                    close: d(c),
+                    ..o
+                }
+            })
+            .collect();
+        let thirty = eth_thirty(&[(18, 32), (21, 32), (24, 13)]);
+        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+            .session(EquitySession::Extended);
+        let (engine, ids) = engine(
+            &thirty,
+            &[("pivot_point_levels", r#"{"anchor": "weekly"}"#)],
+        );
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let held = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
+            .session(EquitySession::Extended);
+        let id = store.held_request(&held).expect("a holder on 1D");
+        assert!(store.hear(&loaded_on(&held, id, &daily)));
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let p = store.read(ids[0]).unwrap().columns[0].to_vec();
+        let week = |from: i8, to: i8| {
+            let (mut h, mut l) = (f64::MIN, f64::MAX);
+            for day in days.into_iter().filter(|d| (from..=to).contains(d)) {
+                h = h.max(hlc(day).0);
+                l = l.min(hlc(day).1);
+            }
+            (h + l + hlc(to).2) / 3.0
+        };
+        assert_eq!(p[0], week(10, 14), "{p:?}");
+        let monday = thirty.iter().position(|o| o.time == et(24, 9, 30)).unwrap();
+        assert_eq!(p[monday], week(17, 21), "{p:?}");
+    }
+
+    /// Prior Day Levels over `bars` on `series`, its daily holder fed
+    /// `daily` (`(day, high, low, close)` at 2025-11-`day`'s UTC midnight):
+    /// its pdh, pdl and pdc columns.
+    fn prior_day_levels_on(
+        series: &SubscriptionKey,
+        bars: &[OHLCV],
+        daily: &[(i8, f64, f64, f64)],
+    ) -> Vec<Vec<f64>> {
+        let daily: Vec<OHLCV> = daily
+            .iter()
+            .zip(ohlcv(daily.len()))
+            .map(|(&(day, h, l, c), o)| OHLCV {
+                high: d(h),
+                low: d(l),
+                close: d(c),
+                ..midnights(&[day], o)[0]
+            })
+            .collect();
+        let (engine, ids) = engine(bars, &[("prior_day_levels", "{}")]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        pass_on(&mut store, series, &[(1, &engine)], Instant::now());
+        let days =
+            SubscriptionKey::new(series.symbol.clone(), Timeframe::Daily).session(series.session);
+        let id = store.held_request(&days).expect("a holder on 1D");
+        assert!(store.hear(&loaded_on(&days, id, &daily)));
+        pass_on(&mut store, series, &[(1, &engine)], Instant::now());
+        let read = store.read(ids[0]).unwrap();
+        read.columns[..3].iter().map(|c| c.to_vec()).collect()
+    }
+
+    /// What the header's previous close reads for `series`' bar at `time`
+    /// (`quotes::close_before` of its `trading_day`): the high, low and close
+    /// of `daily`'s bar dated `quotes::day_before` it, NaN where none is.
+    fn header_prior(
+        series: &SubscriptionKey,
+        time: i64,
+        daily: &[(i8, f64, f64, f64)],
+    ) -> [f64; 3] {
+        let day = taji_trading::quotes::trading_day(
+            &series.symbol,
+            series.timeframe,
+            series.session,
+            time,
+        )
+        .expect("an intraday bar's trading day");
+        let prior = taji_trading::quotes::day_before(&series.symbol, day).expect("a day before");
+        daily
+            .iter()
+            .find(|&&(d, ..)| jiff::civil::date(2025, 11, d) == prior)
+            .map_or([f64::NAN; 3], |&(_, h, l, c)| [h, l, c])
+    }
+
+    /// `cols`' pdh, pdl and pdc at bar `i`, NaN printed as `NaN`.
+    fn levels_at(cols: &[Vec<f64>], i: usize) -> String {
+        format!("{:?}", [cols[0][i], cols[1][i], cols[2][i]])
+    }
+
+    /// A future's prior-day levels are its previous trade date's daily bar,
+    /// not that session's regular-hours high, low and
+    /// last close, on every bar of the next Globex session, as the header's
+    /// previous close picks it; the chart's first session reads the daily bar
+    /// before the chart, and a session's own daily bar, closed by its last
+    /// bar, moves nothing inside it.
+    #[test]
+    fn a_futures_prior_day_levels_are_the_previous_daily_bar() {
+        let opens = [et(23, 18, 0), et(24, 18, 0)];
+        // 30m Globex bars from each 18:00 ET open to the 17:00 close.
+        let times: Vec<i64> = opens
+            .iter()
+            .flat_map(|&open| (0..46).map(move |k| open + k * 1800))
+            .collect();
+        let bars: Vec<OHLCV> = ohlcv(times.len())
+            .into_iter()
+            .zip(&times)
+            .map(|(o, &time)| OHLCV { time, ..o })
+            .collect();
+        let series = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::ThirtyMinute);
+        let daily = [
+            (21, 120.0, 80.0, 90.0),
+            (24, 130.0, 70.0, 110.0),
+            (25, 1000.0, 1.0, 500.0),
+        ];
+        let cols = prior_day_levels_on(&series, &bars, &daily);
+        let rth_high = bars
+            .iter()
+            .filter(|o| (et(24, 9, 30)..et(24, 16, 15)).contains(&o.time))
+            .map(|o| px::to_f64(o.high))
+            .fold(f64::MIN, f64::max);
+        assert_ne!(rth_high, 130.0);
+        for (i, o) in bars.iter().enumerate() {
+            let want = if o.time < opens[1] {
+                [120.0, 80.0, 90.0]
+            } else {
+                [130.0, 70.0, 110.0]
+            };
+            assert_eq!(header_prior(&series, o.time, &daily), want);
+            assert_eq!(
+                levels_at(&cols, i),
+                format!("{want:?}"),
+                "bar {i} at {}",
+                o.time
+            );
+        }
+    }
+
+    /// An equity's pdc is the header's previous close, its previous
+    /// session's vendor daily close, on every bar of the session, its
+    /// pre-market included; that daily bar missing (the 21st's), every level
+    /// is NaN, never an older day's.
+    #[test]
+    fn an_equitys_pdc_is_the_previous_vendor_daily_close() {
+        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
+        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+            .session(EquitySession::Extended);
+        let daily = [(20, 120.0, 80.0, 90.0), (24, 130.0, 70.0, 110.0)];
+        let cols = prior_day_levels_on(&series, &thirty, &daily);
+        for (i, o) in thirty.iter().enumerate() {
+            let want = if o.time < et(25, 4, 0) {
+                [f64::NAN; 3]
+            } else {
+                [130.0, 70.0, 110.0]
+            };
+            let header = header_prior(&series, o.time, &daily);
+            assert_eq!(format!("{header:?}"), format!("{want:?}"));
+            assert_eq!(
+                levels_at(&cols, i),
+                format!("{want:?}"),
+                "bar {i} at {}",
+                o.time
+            );
+        }
+    }
+
+    /// On a frozen pane daily-based Pivot Points read no daily bars and fold
+    /// their own regular-hours bars, faulting nothing.
+    #[test]
+    fn frozen_daily_based_pivots_fold_their_own_bars() {
+        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
+        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+            .session(EquitySession::Extended);
+        let (frozen, ids) = engine(&thirty, &[("pivot_point_levels", r#"{"anchor": "daily"}"#)]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let pane = Pane {
+            id: 1,
+            series: series.clone(),
+            engine: &frozen,
+            live: false,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
+            .session(EquitySession::Extended);
+        assert_eq!(store.held_request(&days), None);
+        let read = store.read(ids[0]).unwrap();
+        assert_eq!(read.fault, None);
+        let at = thirty.iter().position(|o| o.time == et(25, 9, 30)).unwrap();
+        assert_eq!(read.columns[0][at], regular_pivot(&thirty, 24));
+    }
+
+    /// On a frozen pane Prior Day Levels, the vendor's daily bar alone, hold
+    /// no daily series and fault why rather than drawing empty.
+    #[test]
+    fn frozen_prior_day_levels_fault_needing_a_live_chart() {
+        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
+        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+            .session(EquitySession::Extended);
+        let (frozen, ids) = engine(&thirty, &[("prior_day_levels", "{}")]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let pane = Pane {
+            id: 1,
+            series: series.clone(),
+            engine: &frozen,
+            live: false,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
+            .session(EquitySession::Extended);
+        assert_eq!(store.held_request(&days), None);
+        let read = store.read(ids[0]).unwrap();
+        assert_eq!(
+            read.fault.as_ref().map(ToString::to_string).as_deref(),
+            Some("daily bars need a live chart")
+        );
+    }
+
+    /// A futures chart's session VWAP resets at each Globex trading day's
+    /// open, 18:00 ET the evening before, not at midnight or 09:30.
+    #[test]
+    fn a_futures_session_vwap_resets_at_the_globex_open() {
+        let opens: Vec<i64> = [19, 20, 21]
+            .into_iter()
+            .map(|day| {
+                let date = jiff::civil::date(2026, 10, day);
+                taji_brokerage::calendar::et_wall_instant(date, 18, 0)
+                    .unwrap()
+                    .as_second()
+            })
+            .collect();
+        // 23 hourly bars per Globex day, 18:00 to the 17:00 close.
+        let times: Vec<i64> = opens
+            .iter()
+            .flat_map(|&open| (0..23).map(move |k| open + k * 3600))
+            .collect();
+        let bars: Vec<OHLCV> = ohlcv(times.len())
+            .into_iter()
+            .zip(&times)
+            .map(|(o, &time)| OHLCV { time, ..o })
+            .collect();
+        let series = SubscriptionKey::new(crate::it("future:ESZ26"), Timeframe::OneHour);
+        let params = (defs::by_name("vwap").unwrap().defaults)().to_string();
+        let (engine, ids) = engine(&bars, &[("vwap", &params)]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let read = store.read(ids[0]).unwrap();
+        // A reset bar's VWAP is its own: hlc3 × volume over volume.
+        let resets: Vec<i64> = (0..bars.len())
+            .filter(|&i| {
+                let (o, v) = (&bars[i], px::to_f64(bars[i].volume));
+                let hlc3 = (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
+                read.columns[0][i].to_bits() == (hlc3 * v / v).to_bits()
+            })
+            .map(|i| bars[i].time)
+            .collect();
+        assert_eq!(resets, opens);
+    }
+
+    /// The fire `poll_watches` makes, in-process: an alert on a pinned
+    /// `macd@1` hist reads the chart binding's instance, and crosses 0 on the
+    /// first event whose last hist changes sign, its `of_value` that hist.
+    #[test]
+    fn a_macd_hist_alert_fires_on_the_event_its_last_hist_changes_sign() {
+        let all = ohlcv(400);
+        let params = (defs::by_name("macd").expect("a built-in").defaults)();
+        let (engine, ids) = engine(&all[..200], &[("macd", params.to_string().as_str())]);
+        hist_alert_fires_on_its_sign_change(&all, engine, ids[0], params);
+    }
+
+    /// An alert slot whose source is the chart's OBV (`{binding, plot}`)
+    /// reads the chart's MACD of OBV, one key, and fires where its hist
+    /// changes sign.
+    #[test]
+    fn an_alert_on_a_plot_source_reads_the_charts_instance_and_fires_on_its_bar() {
+        let all = ohlcv(400);
+        let (mut engine, ids) = engine(&all[..200], &[("obv", "{}")]);
+        let defaults = (defs::by_name("macd").expect("a built-in").defaults)();
+        let params = reading(ids[0], "obv", defaults);
+        let macd = seat(&mut engine, "macd", params.clone());
+        hist_alert_fires_on_its_sign_change(&all, engine, macd, params);
+    }
+
+    /// With its Desk switched off screen, an alert on the MACD of the Desk's
+    /// OBV chart binding resolves the OBV off the Desk's bindings, keeps the
+    /// chart's key, and fires on the close whose hist changes sign, its
+    /// series held.
+    #[test]
+    fn an_alert_on_a_plot_source_fires_with_its_desk_off_screen() {
+        let all = ohlcv(400);
+        let (mut engine, ids) = engine(&all[..200], &[("obv", "{}")]);
+        let defaults = (defs::by_name("macd").expect("a built-in").defaults)();
+        let params = reading(ids[0], "obv", defaults);
+        let macd = seat(&mut engine, "macd", params.clone());
+        let hist_at = defs::by_name("macd")
+            .expect("a built-in")
+            .plots
+            .iter()
+            .position(|p| p.name == "hist")
+            .expect("a hist");
+        let desk = DeskId::new();
+        let body = json!({"symbol": "equity:AAPL", "when": "crosses", "price": 0,
+            "of": {"indicator": {"name": "macd", "params": params, "plot": "hist"}}});
+        let (mut trigger, alert) =
+            crate::watches::adding(&serde_json::from_value(body).expect("a body"), 0)
+                .expect("takes");
+        crate::watches::chart_interval(&mut trigger, key().timeframe);
+        let sets = crate::watches::Sets::new();
+        crate::watches::bind(
+            &mut trigger,
+            &alert,
+            &sets,
+            true,
+            0,
+            &IndicatorHost::of(defs::DEFS),
+            desk,
+            taji_pane_layout::desk::BarSession::Extended,
+            false,
+        )
+        .expect("binds");
+        let mut watch: taji_pane_layout::Watch = crate::watches::new(trigger, alert, 0);
+        let watched = crate::watches::watched(desk, std::slice::from_ref(&watch));
+        let series = watched[0].series.clone();
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        store.set_watched(watched);
+        store.set_bindings(HashMap::from([(desk, desk_bindings(&engine, &series))]));
+        // On screen, then the Desk switched away: no pane.
+        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+        let chart = store.bound[&macd].key.clone();
+        assert_eq!(store.slots[&(watch.id, 0)], Ok(chart.clone()));
+        store.pass(&[], &[], Instant::now());
+        assert_eq!(store.slots[&(watch.id, 0)], Ok(chart), "the chart's key");
+        let id = store.held_request(&series).expect("a holder");
+        assert!(store.hear(&loaded_on(&series, id, &all[..200])));
+
+        let (mut full, _) = self::engine(&all, &[]);
+        seat_as(&mut full, ids[0], "obv", json!({}));
+        let whole = seat(
+            &mut full,
+            "macd",
+            reading(ids[0], "obv", (defs::by_name("macd").unwrap().defaults)()),
+        );
+        let mut cold = Store::new(IndicatorHost::of(defs::DEFS));
+        pass_on(&mut cold, &series, &[(1, &full)], Instant::now());
+        let hist = column_of(&cold, whole, hist_at);
+
+        let zone = crate::watches::zone("America/New_York");
+        let poll = |store: &mut Store, watch: &mut taji_pane_layout::Watch, spot: f64, now| {
+            store.pass(&[], &[], Instant::now());
+            let plots = crate::watches::slots(store, watch);
+            let (why, closes) =
+                crate::watches::replot(watch, plots, Some(spot), &IndicatorHost::of(defs::DEFS));
+            assert_eq!(why, None);
+            crate::watches::trip(watch, spot, &closes, now, &zone)
+        };
+        assert!(
+            poll(&mut store, &mut watch, 1.0, 1).is_none(),
+            "the load re-seeds"
+        );
+        for (k, o) in all.iter().enumerate().skip(200) {
+            assert!(store.hear(&updated_on(&series, id, *o, true)));
+            let fired = poll(&mut store, &mut watch, px::to_f64(o.close), k as i64);
+            if (hist[k] >= 0.0) == (hist[k - 1] >= 0.0) {
+                assert!(fired.is_none(), "bar {k}: no sign change, yet fired");
+                continue;
+            }
+            assert!(
+                fired.is_some(),
+                "bar {k}: hist {} → {} did not fire",
+                hist[k - 1],
+                hist[k]
+            );
+            assert_eq!(watch.of_value.map(f64::to_bits), Some(hist[k].to_bits()));
+            return;
+        }
+        panic!("hist never changed sign");
+    }
+
+    /// Every indicator binding on `engine`, as the kernel lists a Desk's
+    /// chart on `series`.
+    fn desk_bindings(engine: &ChartEngine, series: &SubscriptionKey) -> Vec<DeskBinding> {
+        engine
+            .chart_objects()
+            .objects
+            .values()
+            .filter_map(|o| o.as_any().downcast_ref::<IndicatorBinding>())
+            .map(|b| DeskBinding {
+                id: b.id,
+                series: series.clone(),
+                definition: b.definition.clone(),
+                params: b.params.clone(),
+            })
+            .collect()
+    }
+
+    /// `engine` over `all[..200]` holding `macd`, a MACD binding over
+    /// `params`, and an alert on its hist crossing 0: the slot reads the
+    /// binding's instance, and over `all[200..]`'s ticks and closes fires on
+    /// the first event whose last hist changes sign, its `of_value` that hist.
+    fn hist_alert_fires_on_its_sign_change(
+        all: &[OHLCV],
+        mut engine: ChartEngine,
+        macd: ObjectId,
+        params: Value,
+    ) {
+        let hist_at = defs::by_name("macd")
+            .expect("a built-in")
+            .plots
+            .iter()
+            .position(|p| p.name == "hist")
+            .expect("a hist");
+        let desk = DeskId::new();
+        let body = json!({"symbol": "equity:AAPL", "when": "crosses", "price": 0,
+            "of": {"indicator": {"name": "macd", "params": params, "plot": "hist"}}});
+        let (mut trigger, alert) =
+            crate::watches::adding(&serde_json::from_value(body).expect("a body"), 0)
+                .expect("takes");
+        crate::watches::chart_interval(&mut trigger, key().timeframe);
+        let sets = crate::watches::Sets::new();
+        crate::watches::bind(
+            &mut trigger,
+            &alert,
+            &sets,
+            true,
+            0,
+            &IndicatorHost::of(defs::DEFS),
+            desk,
+            taji_pane_layout::desk::BarSession::Extended,
+            false,
+        )
+        .expect("binds");
+        let mut watch: taji_pane_layout::Watch = crate::watches::new(trigger, alert, 0);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let watched = crate::watches::watched(desk, std::slice::from_ref(&watch));
+        let bindings = desk_bindings(&engine, &watched[0].series);
+        store.set_bindings(HashMap::from([(desk, bindings)]));
+        store.set_watched(watched);
+        let zone = crate::watches::zone("America/New_York");
+        let last_hist = |store: &Store| *store.read(macd).unwrap().columns[hist_at].last().unwrap();
+        // One poll as `turn` runs it after its events: the pass, then the watch.
+        let poll = |store: &mut Store,
+                    engine: &ChartEngine,
+                    watch: &mut taji_pane_layout::Watch,
+                    spot: f64,
+                    now| {
+            pass(store, &[(1, engine)], Instant::now());
+            let plots = crate::watches::slots(store, watch);
+            let (why, closes) =
+                crate::watches::replot(watch, plots, Some(spot), &IndicatorHost::of(defs::DEFS));
+            assert_eq!(why, None);
+            crate::watches::trip(watch, spot, &closes, now, &zone)
+        };
+        assert!(
+            poll(&mut store, &engine, &mut watch, 1.0, 1).is_none(),
+            "the first poll seeds"
+        );
+        assert_eq!(
+            store.slots[&(watch.id, 0)],
+            Ok(store.bound[&macd].key.clone()),
+            "the chart's instance"
+        );
+        let mut was = last_hist(&store);
+        let mut events = 0;
+        for o in &all[200..] {
+            let c = px::to_f64(o.close);
+            for (bar, closed) in [
+                (tick(o, c + 3.0), false),
+                (tick(o, c - 2.0), false),
+                (*o, true),
+            ] {
+                live(&mut store, &mut engine, bar, closed);
+                events += 1;
+                let fired = poll(
+                    &mut store,
+                    &engine,
+                    &mut watch,
+                    px::to_f64(bar.close),
+                    events + 1,
+                );
+                let hist = last_hist(&store);
+                if (hist >= 0.0) == (was >= 0.0) {
+                    assert!(fired.is_none(), "event {events}: no sign change, yet fired");
+                    was = hist;
+                    continue;
+                }
+                assert!(
+                    fired.is_some(),
+                    "event {events}: hist {was} → {hist} did not fire"
+                );
+                assert_eq!(watch.of_value.map(f64::to_bits), Some(hist.to_bits()));
+                return;
+            }
+        }
+        panic!("hist never changed sign over {events} events");
+    }
+
+    /// An EMA long enough that a hole in its bars moves its newest value.
+    const EMA_60: (&str, &str) = ("ema", r#"{"period": 60}"#);
+
+    /// The newest EMA of `bars`, as a full compute draws it.
+    fn last_ema(bars: &[OHLCV]) -> f64 {
+        *batch(EMA_60, bars)[0].last().expect("a row")
+    }
+
+    /// A store over a chart of `bars` holding [`EMA_60`], and an alert on
+    /// that EMA crossing `price`, seeded by a first poll.
+    fn ema_alert(
+        bars: &[OHLCV],
+        price: f64,
+    ) -> (
+        Store,
+        ChartEngine,
+        taji_pane_layout::Watch,
+        jiff::tz::TimeZone,
+    ) {
+        indicator_alert(bars, EMA_60, json!({"when": "crosses", "price": price}))
+    }
+
+    /// A store over a chart of `bars` holding `spec`, and an alert on its
+    /// first plot under `condition`, seeded by a first poll.
+    fn indicator_alert(
+        bars: &[OHLCV],
+        spec: (&str, &str),
+        condition: serde_json::Value,
+    ) -> (
+        Store,
+        ChartEngine,
+        taji_pane_layout::Watch,
+        jiff::tz::TimeZone,
+    ) {
+        let (engine, _) = engine(bars, &[spec]);
+        let (mut watch, watched) = bound_alert("equity:AAPL", key().timeframe, spec, condition);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_watched(watched);
+        let zone = crate::watches::zone("America/New_York");
+        assert!(
+            ema_poll(&mut store, &engine, &mut watch, &zone, 1).is_none(),
+            "the first poll seeds"
+        );
+        (store, engine, watch, zone)
+    }
+
+    /// An alert on `symbol`'s `spec` (its first plot) under `condition` on a
+    /// `tf` chart, bound, and what a store computes for it.
+    fn bound_alert(
+        symbol: &str,
+        tf: Timeframe,
+        (name, params): (&str, &str),
+        condition: serde_json::Value,
+    ) -> (taji_pane_layout::Watch, Vec<Watched>) {
+        let params: serde_json::Value = serde_json::from_str(params).unwrap();
+        let plot = defs::by_name(name).expect("a built-in").plots[0].name;
+        let desk = DeskId::new();
+        let mut body = condition;
+        body["symbol"] = symbol.into();
+        body["of"] = json!({"indicator": {"name": name, "params": params, "plot": plot}});
+        let (mut trigger, alert) =
+            crate::watches::adding(&serde_json::from_value(body).expect("a body"), 0)
+                .expect("takes");
+        crate::watches::chart_interval(&mut trigger, tf);
+        let sets = crate::watches::Sets::new();
+        crate::watches::bind(
+            &mut trigger,
+            &alert,
+            &sets,
+            true,
+            0,
+            &IndicatorHost::of(defs::DEFS),
+            desk,
+            taji_pane_layout::desk::BarSession::Extended,
+            false,
+        )
+        .expect("binds");
+        let watch = crate::watches::new(trigger, alert, 0);
+        let watched = crate::watches::watched(desk, std::slice::from_ref(&watch));
+        (watch, watched)
+    }
+
+    /// One poll as `turn` runs it after its events: the pass, then the watch.
+    fn ema_poll(
+        store: &mut Store,
+        engine: &ChartEngine,
+        watch: &mut taji_pane_layout::Watch,
+        zone: &jiff::tz::TimeZone,
+        now: i64,
+    ) -> Option<taji_pane_layout::Fired> {
+        pass(store, &[(1, engine)], Instant::now());
+        let plots = crate::watches::slots(store, watch);
+        let (why, closes) =
+            crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+        assert_eq!(why, None);
+        crate::watches::trip(watch, 1.0, &closes, now, zone)
+    }
+
+    /// Live closed bars after `from` at `close` until the alert fires, at
+    /// most 60: the poll it fired on, and the EMA then.
+    fn drive(
+        store: &mut Store,
+        engine: &mut ChartEngine,
+        watch: &mut taji_pane_layout::Watch,
+        zone: &jiff::tz::TimeZone,
+        from: &OHLCV,
+        close: f64,
+    ) -> Option<(i64, f64)> {
+        for i in 1..=60 {
+            let bar = OHLCV {
+                time: from.time + i * 60,
+                ..tick(from, close)
+            };
+            live(store, engine, bar, true);
+            if ema_poll(store, engine, watch, zone, 10 + i).is_some() {
+                return Some((i, last_ema(engine.bars())));
+            }
+        }
+        None
+    }
+
+    /// A held hole mended under an EMA alert moves the EMA's newest value
+    /// across the alert's price: a cross only the repaired history made,
+    /// which re-baselines the alert rather than firing it.
+    #[test]
+    fn a_mended_hole_rebaselines_an_indicator_alert() {
+        let all = ohlcv(300);
+        let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
+        let (holed_ema, full_ema) = (last_ema(&holed), last_ema(&all));
+        assert!(
+            (holed_ema - full_ema).abs() > 1e-6,
+            "the hole moved nothing"
+        );
+        let price = (holed_ema + full_ema) / 2.0;
+        let (mut store, mut engine, mut watch, zone) = ema_alert(&holed, price);
+        engine.merge_historical(all[100..200].to_vec());
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        assert!(
+            ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
+            "a mend's cross fired"
+        );
+        // A live cross after the re-baseline is genuine and fires.
+        let back = if full_ema > price {
+            price - 50.0
+        } else {
+            price + 50.0
+        };
+        let fired = drive(&mut store, &mut engine, &mut watch, &zone, &all[299], back);
+        assert!(fired.is_some(), "the live cross after the mend never fired");
+        let now = last_ema(engine.bars());
+        assert_eq!(
+            now > price,
+            holed_ema > price,
+            "fired before the EMA crossed back"
+        );
+    }
+
+    /// With no reload, a live cross fires as ever.
+    #[test]
+    fn a_live_cross_with_no_reload_fires() {
+        let all = ohlcv(300);
+        let ema = last_ema(&all);
+        let (mut store, mut engine, mut watch, zone) = ema_alert(&all, ema + 1.0);
+        let fired = drive(
+            &mut store,
+            &mut engine,
+            &mut watch,
+            &zone,
+            &all[299],
+            ema + 60.0,
+        );
+        assert!(fired.is_some(), "a live cross never fired");
+        assert!(last_ema(engine.bars()) > ema + 1.0);
+    }
+
+    /// An instance rebuilt on its key (evicted, then built off other bars)
+    /// re-baselines an alert reading it, as a reload does.
+    #[test]
+    fn a_rebuilt_instance_rebaselines_an_indicator_alert() {
+        let all = ohlcv(300);
+        let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
+        let (holed_ema, full_ema) = (last_ema(&holed), last_ema(&all));
+        let price = (holed_ema + full_ema) / 2.0;
+        let (mut store, mut engine, mut watch, zone) = ema_alert(&holed, price);
+        store.instances.clear();
+        engine.set_data(all.clone());
+        assert!(
+            ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
+            "a rebuilt instance's cross fired"
+        );
+    }
+
+    const EMA_1H: (&str, &str) = ("ema", r#"{"period": 20, "calc": "1h"}"#);
+
+    /// A 1h EMA alert on a 5m chart reads its hours off another series: a
+    /// mend of the hours re-baselines it as a mend of the chart's own does.
+    #[test]
+    fn a_1h_ema_alert_on_a_5m_chart_rebaselines_when_its_hours_reload() {
+        let five = regular(&DAYS, (9, 30), 300);
+        let hour = regular(&DAYS, (9, 30), 3600);
+        let on_21st = |o: &&OHLCV| (et(21, 0, 0)..et(22, 0, 0)).contains(&o.time);
+        let holed: Vec<OHLCV> = hour.iter().filter(|o| !on_21st(o)).copied().collect();
+        let missing: Vec<OHLCV> = hour.iter().filter(on_21st).copied().collect();
+        let ema = |bars: &[OHLCV]| {
+            *stream(("ema", r#"{"period": 20}"#), &spy(Timeframe::OneHour), bars)
+                .remove(0)
+                .last()
+                .unwrap()
+        };
+        let (holed_ema, full_ema) = (ema(&holed), ema(&hour));
+        assert!(
+            (holed_ema - full_ema).abs() > 1e-6,
+            "the hole moved nothing"
+        );
+        let price = (holed_ema + full_ema) / 2.0;
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        store.set_subscriber(crate::data::Subscriber::none());
+        let (engine, _) = engine(&five, &[EMA_1H]);
+        let (mut watch, mut watched) = bound_alert(
+            "equity:SPY",
+            Timeframe::FiveMinute,
+            EMA_1H,
+            json!({"when": "crosses", "price": price}),
+        );
+        // On the pane's regular-session series, which the hours' holder serves.
+        for one in &mut watched {
+            one.series = spy(Timeframe::FiveMinute);
+        }
+        store.set_watched(watched);
+        spy_pass(&mut store, &engine);
+        let id = load_hours(&mut store, &engine, &holed);
+        let zone = crate::watches::zone("America/New_York");
+        let poll = |store: &mut Store, watch: &mut taji_pane_layout::Watch, now| {
+            spy_pass(store, &engine);
+            let plots = crate::watches::slots(store, watch);
+            let (why, closes) =
+                crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+            assert_eq!(why, None);
+            crate::watches::trip(watch, 1.0, &closes, now, &zone)
+        };
+        assert!(
+            poll(&mut store, &mut watch, 1).is_none(),
+            "the first poll seeds"
+        );
+        let side = |watch: &taji_pane_layout::Watch| watch.of_value.unwrap() > price;
+        assert_eq!(side(&watch), holed_ema > price);
+        let mend = DataMessage::HistoricalExtension {
+            bars: missing,
+            request_id: id,
+            key: spy(Timeframe::OneHour),
+        };
+        assert!(store.hear(&mend));
+        assert!(
+            poll(&mut store, &mut watch, 2).is_none(),
+            "the hours' mend fired"
+        );
+        assert_eq!(side(&watch), full_ema > price, "the mend moved no side");
+    }
+
+    /// A bar at `price` on every field, at `o`'s time.
+    fn flat(o: &OHLCV, price: f64) -> OHLCV {
+        OHLCV {
+            open: d(price),
+            high: d(price),
+            low: d(price),
+            close: d(price),
+            ..*o
+        }
+    }
+
+    /// A moving alert reads its plot's closes back, not a side: a mend that
+    /// rewrites them (a spike the hole held) re-baselines it, and a live move
+    /// after still fires.
+    #[test]
+    fn a_moving_alert_rebaselines_when_a_mend_rewrites_its_closes() {
+        let all: Vec<OHLCV> = ohlcv(300)
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                flat(
+                    o,
+                    if (290..296).contains(&i) {
+                        200.0
+                    } else {
+                        100.0
+                    },
+                )
+            })
+            .collect();
+        let holed: Vec<OHLCV> = all[..290].iter().chain(&all[296..]).copied().collect();
+        let (mut store, mut engine, mut watch, zone) = indicator_alert(
+            &holed,
+            ("ema", r#"{"period": 5}"#),
+            json!({"when": "moving_down_pct", "value": 0.5, "bars": 3}),
+        );
+        engine.merge_historical(all[290..296].to_vec());
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        assert!(
+            ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
+            "a mend's move fired"
+        );
+        let bar = OHLCV {
+            time: all[299].time + 60,
+            ..flat(&all[299], 50.0)
+        };
+        live(&mut store, &mut engine, bar, true);
+        assert!(
+            ema_poll(&mut store, &engine, &mut watch, &zone, 3).is_some(),
+            "a live move after the mend never fired"
+        );
+    }
+
+    /// When a reload's custom-script recomputes exhaust the per-message budget,
+    /// the remaining script keys carry over to the next pass instead of holding
+    /// the loop for N * HISTORY.
+    #[test]
+    fn a_reload_carries_over_script_recomputes_past_budget() {
+        let all = ohlcv(120);
+        let (mut store, _, _) = scripted(&[("rsi_a", 1, RSI_TS), ("rsi_b", 1, RSI_TS)]);
+        let (mut engine, _) = engine(&all[..60], &[]);
+        let a = seat(&mut engine, "rsi_a", json!({}));
+        let b = seat(&mut engine, "rsi_b", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(recomputes(&store, a), 1);
+        assert_eq!(recomputes(&store, b), 1);
+        assert!(!store.has_pending());
+
+        store.set_script_budget(Duration::ZERO);
+        engine.set_data(all.clone());
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+
+        assert_eq!(
+            recomputes(&store, a) + recomputes(&store, b),
+            3,
+            "only one script should recompute before carrying the rest to the next turn"
+        );
+        assert!(store.has_pending());
+
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(recomputes(&store, a), 2);
+        assert_eq!(recomputes(&store, b), 2);
+        assert!(!store.has_pending());
+        assert_eq!(store.read(a).unwrap().times.len(), all.len());
+        assert_eq!(store.read(b).unwrap().times.len(), all.len());
+    }
+
+    /// A recompute carried over for an instance no pane reads any more is
+    /// dropped with it at the next pass, not held pending through [`GRACE`]
+    /// (the kernel would spin on it); read again, it is remade in full.
+    #[test]
+    fn a_carried_over_recompute_nobody_reads_is_dropped() {
+        let all = ohlcv(120);
+        let (mut store, _, _) = scripted(&[("rsi_a", 1, RSI_TS), ("rsi_b", 1, RSI_TS)]);
+        let (mut engine, _) = engine(&all[..60], &[]);
+        let a = seat(&mut engine, "rsi_a", json!({}));
+        let b = seat(&mut engine, "rsi_b", json!({}));
+        let t0 = Instant::now();
+        pass(&mut store, &[(1, &engine)], t0);
+        engine.chart_objects_mut().objects.remove(&a).unwrap();
+        engine.chart_objects_mut().objects.remove(&b).unwrap();
+        pass(&mut store, &[(1, &engine)], t0 + Duration::from_secs(1));
+
+        store.set_script_budget(Duration::ZERO);
+        engine.set_data(all.clone());
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        assert!(store.has_pending());
+
+        pass(&mut store, &[(1, &engine)], t0 + Duration::from_secs(2));
+        assert!(!store.has_pending(), "an unread key stays pending");
+
+        seat_as(&mut engine, b, "rsi_b", json!({}));
+        pass(&mut store, &[(1, &engine)], t0 + Duration::from_secs(3));
+        assert_eq!(store.read(b).unwrap().times.len(), all.len());
+    }
+
+    /// Routine bar sequences that ChartEngine accepts without reloading —
+    /// opening a new bar while the previous is still forming, and an
+    /// in-progress tick at the last closed bar's time — must advance without
+    /// triggering a full recompute, while a late correction still recomputes.
+    #[test]
+    fn routine_bar_sequences_advance_without_recompute() {
+        let all = ohlcv(120);
+        let (mut store, _, _) = scripted(&[("rsi_s", 1, RSI_TS)]);
+        let (mut engine, ids) = engine(&all[..100], &[EMA]);
+        let script = seat(&mut engine, "rsi_s", json!({}));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(recomputes(&store, ids[0]), 1);
+        assert_eq!(recomputes(&store, script), 1);
+
+        // (a) A new bar while the previous bar is still forming: implicit close, no recompute.
+        live(&mut store, &mut engine, tick(&all[100], 95.0), false);
+        live(&mut store, &mut engine, tick(&all[101], 96.0), false);
+        assert_eq!(
+            recomputes(&store, ids[0]),
+            1,
+            "implicit close of forming bar must not recompute built-in"
+        );
+        assert_eq!(
+            recomputes(&store, script),
+            1,
+            "implicit close of forming bar must not recompute script"
+        );
+        let held = engine.bars().to_vec();
+        reads(&store, ids[0], &held, &batch(EMA, &held));
+        assert_eq!(store.read(script).unwrap().times.len(), held.len());
+
+        // Close bar 101, then send (b) an in-progress tick at the closed bar's time: dropped, no recompute.
+        live(&mut store, &mut engine, all[101], true);
+        let bits = |col: &[f64]| col.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let before_ema = bits(store.read(ids[0]).unwrap().columns[0]);
+        let before_script = bits(store.read(script).unwrap().columns[0]);
+        live(&mut store, &mut engine, tick(&all[101], 99.0), false);
+        assert_eq!(
+            recomputes(&store, ids[0]),
+            1,
+            "in-progress tick at closed bar time must not recompute built-in"
+        );
+        assert_eq!(
+            recomputes(&store, script),
+            1,
+            "in-progress tick at closed bar time must not recompute script"
+        );
+        assert_eq!(bits(store.read(ids[0]).unwrap().columns[0]), before_ema);
+        assert_eq!(bits(store.read(script).unwrap().columns[0]), before_script);
+
+        // A genuine late correction (closed bar at last_closed with different price) still recomputes.
+        live(&mut store, &mut engine, tick(&all[101], 105.0), true);
+        assert_eq!(recomputes(&store, ids[0]), 2);
+        assert_eq!(recomputes(&store, script), 2);
+        let held = engine.bars().to_vec();
+        reads(&store, ids[0], &held, &batch(EMA, &held));
+    }
+
+    /// A product's new row crossing an alert's level is a live move: it fires
+    /// though a reload that rewrote none of the reader's rows landed between
+    /// the same two polls.
+    #[test]
+    fn a_product_cross_fires_beside_a_reload_that_rewrote_no_row() {
+        let product = toy_levels();
+        let body = "return { a: data.p.last.value, b: 0, c: 0, d: 0, e: 0, f: 0 };";
+        let (mut store, _, desk) = scripted(&[(
+            "net",
+            1,
+            &reach(r#"{ p: data.product("toy-p5.levels") }"#, body),
+        )]);
+        let (_, bars) = daily(8);
+        let row = |at: i64, value: f64| json!({ "ts_utc": at + 1, "value": value, "strike": "1", "levels": [] });
+        let rows = Arc::new(std::sync::Mutex::new(json!([row(bars[2].time, 5.0)])));
+        let held = rows.clone();
+        store.set_read_products(Arc::new(move |_, _, _, _| {
+            Ok(ProductAnswer {
+                batches: vec![product.batch(&held.lock().unwrap()).expect("a batch")],
+                ..Default::default()
+            })
+        }));
+        let body = json!({"symbol": "equity:AAPL", "when": "crosses", "price": 0,
+            "of": {"indicator": {"name": "net@1", "params": {}, "plot": "a"}}});
+        let (mut trigger, alert) =
+            crate::watches::adding(&serde_json::from_value(body).expect("a body"), 0)
+                .expect("takes");
+        crate::watches::chart_interval(&mut trigger, Timeframe::Daily);
+        crate::watches::bind(
+            &mut trigger,
+            &alert,
+            &crate::watches::Sets::new(),
+            true,
+            0,
+            &store.host,
+            desk,
+            taji_pane_layout::desk::BarSession::Extended,
+            false,
+        )
+        .expect("binds");
+        let mut watch: taji_pane_layout::Watch = crate::watches::new(trigger, alert, 0);
+        let watched = crate::watches::watched(desk, std::slice::from_ref(&watch));
+        let series = watched[0].series.clone();
+        store.set_watched(watched);
+        let (mut engine, _) = engine(&bars, &[]);
+        let zone = crate::watches::zone("America/New_York");
+        let now = Instant::now();
+        let read = |store: &Store, id| match store.watched(id, 0, "a") {
+            Some(Ok((rows, _))) => rows.last().copied(),
+            _ => None,
+        };
+        let poll =
+            |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, at| {
+                pass_on(store, &series, &[(1, engine)], now);
+                let plots = crate::watches::slots(store, watch);
+                let (why, closes) = crate::watches::replot(watch, plots, Some(1.0), &store.host);
+                assert_eq!(why, None);
+                crate::watches::trip(watch, 1.0, &closes, at, &zone)
+            };
+        until(
+            &mut store,
+            &series,
+            &engine,
+            now,
+            "the rows never arrived",
+            |s| read(s, watch.id) == Some(5.0),
+        );
+        assert!(
+            poll(&mut store, &engine, &mut watch, 1).is_none(),
+            "the first poll seeds"
+        );
+
+        // A new bar opens, so the product is read again: its new row is under 0.
+        let next = OHLCV {
+            time: bars[7].time + 86_400,
+            ..bars[7]
+        };
+        rows.lock()
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(row(next.time, -5.0));
+        live_on(&mut store, &mut engine, &series, next, true);
+        pass_on(&mut store, &series, &[(1, &engine)], now);
+        // Before the new row lands, the series reloads bars equal to those held.
+        store.event(&series, &Event::Reload, engine.bars(), false);
+        until(
+            &mut store,
+            &series,
+            &engine,
+            now,
+            "the new row never arrived",
+            |s| read(s, watch.id) == Some(-5.0),
+        );
+        assert!(
+            poll(&mut store, &engine, &mut watch, 2).is_some(),
+            "the product's cross never fired"
+        );
+    }
+
+    /// `taji-gex.<word>`, a layer over `taji-gex.levels`, its words `lens`
+    /// and `rate_pct`, its style `opacity`.
+    pub(crate) fn gex_layer(word: &str, shader: Option<&str>) -> taji_indicators_host::Layer {
+        taji_indicators_host::Layer {
+            decl: serde_json::from_value(json!({
+                "id": format!("taji-gex.{word}"), "label": "GEX levels",
+                "product": "taji-gex.levels", "renderer": "taji.levels", "shader": shader,
+                "style": [{"name": "opacity", "type": "float", "default": 0.8, "min": 0, "max": 1}],
+            }))
+            .unwrap(),
+            words: serde_json::from_value(json!([
+                {"name": "lens", "type": "string", "values": ["gamma", "delta"], "default": "gamma"},
+                {"name": "rate_pct", "type": "float", "default": 4, "min": 0, "max": 20},
+            ]))
+            .unwrap(),
+            model: Some("Each contract priced by Black-Scholes at 0.01 steps. Walls: the largest nets.".into()),
+        }
+    }
+
+    /// The catalog with `taji-gex.walls` (its shader `ui/walls.wgsl`) and
+    /// `taji-gex.flat` (none), `taji-gex` enabled while `on`.
+    pub(crate) fn gex_host(on: bool) -> IndicatorHost {
+        let host = IndicatorHost::of(defs::DEFS);
+        let owner = taji_indicators_host::Owner {
+            plugin: "taji-gex".into(),
+            version: "0.1.0".into(),
+            enabled: Arc::new(move || if on { Ok(()) } else { Err("off".into()) }),
+        };
+        host.replug(
+            Vec::new(),
+            vec![
+                (gex_layer("walls", Some("ui/walls.wgsl")), owner.clone()),
+                (gex_layer("flat", None), owner),
+            ],
+        );
+        host
+    }
+
+    /// `definition` over `params` as `add_indicator` binds it, seated on `engine`.
+    fn add_layer(
+        host: &IndicatorHost,
+        engine: &mut ChartEngine,
+        definition: &str,
+        params: Value,
+    ) -> Result<ObjectId, String> {
+        let source = ChartObjectSource {
+            owner: ObjectOwner::Builtin,
+            desk_id: DeskId::new(),
+            model: None,
+            turn_id: None,
+        };
+        let obj = taji_chart_objects::IndicatorRegistry::get_or_build(
+            host,
+            definition,
+            params,
+            ObjectId::new(),
+            source,
+        )
+        .map_err(|e| match e {
+            taji_chart_objects::RegistryError::InvalidParams { message } => message,
+            other => format!("{other:?}"),
+        })?;
+        let id = obj.id();
+        engine.chart_objects_mut().add(obj).expect("seats");
+        Ok(id)
+    }
+
+    /// `id`'s `get/indicators` batch: its schema metadata and row count.
+    fn layer_batch(store: &Store, id: ObjectId) -> (HashMap<String, String>, Vec<String>, usize) {
+        let ipc = store.read(id).expect("listed").ipc(id, None, None);
+        let batch = taji_brokerage::read::decode_ipc(&ipc).unwrap();
+        let fields = (batch.schema().fields().iter())
+            .map(|f| f.name().clone())
+            .collect();
+        (
+            batch.schema().metadata().clone().into(),
+            fields,
+            batch.num_rows(),
+        )
+    }
+
+    #[test]
+    fn a_layer_binds_and_serves_its_read_and_shader_with_no_rows() {
+        let host = gex_host(true);
+        let (mut engine, _) = engine(&ohlcv(30), &[]);
+        let walls = add_layer(
+            &host,
+            &mut engine,
+            "taji-gex.walls",
+            json!({"lens": "delta", "style": {"opacity": 0.6}}),
+        )
+        .expect("binds");
+        let flat = add_layer(&host, &mut engine, "taji-gex.flat", json!({})).expect("binds");
+        let mut store = Store::new(host);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        live(&mut store, &mut engine, ohlcv(31)[30], true);
+
+        let (meta, fields, rows) = layer_batch(&store, walls);
+        assert_eq!((fields, rows), (vec!["start_dt".to_string()], 0));
+        let reads: Value = serde_json::from_str(&meta["reads"]).unwrap();
+        assert_eq!(
+            reads,
+            json!([{"product": "taji-gex.levels", "query": "symbols=equity:AAPL&lens=delta&rate_pct=4"}])
+        );
+        assert_eq!(
+            (&*meta["name"], &*meta["definition"], &*meta["pane"]),
+            ("GEX levels", "taji-gex.walls", "overlay")
+        );
+        assert_eq!(meta["shader"], "ui/walls.wgsl");
+        assert!(!meta.contains_key("fault"));
+
+        let (meta, _, rows) = layer_batch(&store, flat);
+        assert_eq!(rows, 0);
+        assert!(
+            meta["reads"].ends_with("&lens=gamma&rate_pct=4\"}]"),
+            "{}",
+            meta["reads"]
+        );
+        assert!(!meta.contains_key("shader"));
+    }
+
+    #[test]
+    fn a_layer_refuses_a_word_out_of_range_an_unknown_word_and_a_bad_style_naming_it() {
+        let host = gex_host(true);
+        let (mut engine, _) = engine(&ohlcv(5), &[]);
+        let mut add = |params| add_layer(&host, &mut engine, "taji-gex.walls", params);
+        assert_eq!(
+            add(json!({"rate_pct": 30})),
+            Err("rate_pct: 30 is above its max 20".into())
+        );
+        assert_eq!(
+            add(json!({"lens": "vega"})),
+            Err("lens: \"vega\" is none of gamma, delta".into())
+        );
+        assert_eq!(
+            add(json!({"dte": 30})),
+            Err("dte: no word of taji-gex.levels".into())
+        );
+        assert_eq!(
+            add(json!({"style": {"opacity": 2}})),
+            Err("style: opacity: 2 is above its max 1".into())
+        );
+        assert_eq!(
+            add(json!({"style": {"glow": 1}})),
+            Err("style: no row glow".into())
+        );
+    }
+
+    #[test]
+    fn a_layers_read_follows_its_words_and_never_its_style() {
+        let host = gex_host(true);
+        let (mut engine, _) = engine(&ohlcv(10), &[]);
+        let mut add = |params| add_layer(&host, &mut engine, "taji-gex.walls", params).unwrap();
+        let plain = add(json!({}));
+        let styled = add(json!({"style": {"opacity": 0.2}}));
+        let delta = add(json!({"lens": "delta"}));
+        let mut store = Store::new(host);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let reads = |id| layer_batch(&store, id).0["reads"].clone();
+        assert_eq!(reads(plain), reads(styled));
+        assert_ne!(reads(plain), reads(delta));
+    }
+
+    #[test]
+    fn a_layer_off_a_time_chart_or_its_plugin_faults() {
+        let (mut engine, _) = engine(&ohlcv(10), &[]);
+        let id = add_layer(&gex_host(true), &mut engine, "taji-gex.walls", json!({})).unwrap();
+        let fault = |store: &Store| {
+            let meta = layer_batch(store, id).0;
+            assert!(!meta.contains_key("reads"));
+            serde_json::from_str::<Value>(&meta["fault"]).unwrap()["message"].clone()
+        };
+
+        let mut store = Store::new(gex_host(true));
+        store.set_untimed(HashSet::from([1]));
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(fault(&store), "a plugin layer draws on time charts only");
+
+        for host in [gex_host(false), IndicatorHost::of(defs::DEFS)] {
+            let mut store = Store::new(host);
+            pass(&mut store, &[(1, &engine)], Instant::now());
+            assert_eq!(fault(&store), "taji-gex is not enabled");
+        }
+    }
+}

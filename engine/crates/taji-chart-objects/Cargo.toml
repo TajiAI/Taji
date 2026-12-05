@@ -1,0 +1,29 @@
+[package]
+name = "taji-chart-objects"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+static_assertions = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true, features = ["v4", "v7", "serde"] }
+rstar = { workspace = true }
+# JsonSchema derives on the agent-facing command surface; the
+# compiled schema drives the validate-before-deserialize ingest gate.
+schemars = { workspace = true }
+# The ingest gate compiles each
+# per-tool `schemars` schema into a reusable `jsonschema::Validator`. Pinned to
+# the SAME version the indicator-host param path uses (default-features = false)
+# so the dependency tree resolves a single `jsonschema`.
+jsonschema = { version = "0.64", default-features = false }
+taji-types = { workspace = true }
+# `parse_item`: a nav command names one typed item.
+taji-brokerage = { workspace = true }
+
+[lints]
+workspace = true

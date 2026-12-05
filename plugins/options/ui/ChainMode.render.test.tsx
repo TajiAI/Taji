@@ -1,0 +1,130 @@
+import { afterEach, expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { registerDom } from "@taji/kit/test/dom";
+import { chainsArrow, install, live, sent } from "@taji/plugin/test";
+import type { ChainBody, ChainRow } from "@taji/plugin";
+import ChainMode from "./ChainMode";
+
+registerDom();
+const watchers: (() => void)[] = [];
+globalThis.ResizeObserver = class {
+  constructor(cb: ResizeObserverCallback) {
+    watchers.push(() => cb([], this as unknown as ResizeObserver));
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const roots: ReturnType<typeof createRoot>[] = [];
+afterEach(async () => {
+  await act(async () => roots.splice(0).forEach((root) => root.unmount()));
+  watchers.length = 0;
+  sent.length = 0;
+  document.body.innerHTML = "";
+});
+
+const ITEM = "equity:SPY";
+const occ = (strike: number, right: "call" | "put") => `SPY261120${right === "call" ? "C" : "P"}${strike}`;
+const row = (strike: number, right: "call" | "put") =>
+  ({ contract: occ(strike, right), root: "SPY", expiry: "2026-11-20", strike: String(strike), right, listed: true, bid: "1.10", ask: "1.20", last: "1.15", delta: "0.5", iv: "0.2", volume: 10, open_interest: 100, computed: [] }) as unknown as ChainRow;
+const EXPIRY = { expiry: "2026-11-20", root: "SPY", dte: 3 };
+const SNAPSHOT = Date.parse("2026-11-17T19:45:00Z");
+
+async function shown(held: ChainRow[] = []) {
+  install();
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  const symbols = encodeURIComponent(ITEM);
+  client.setQueryData(["data", `get/chains?symbols=${symbols}&strikes=0`], { spot: 600, expiries: [EXPIRY], rows: [], snapshot: null } satisfies ChainBody);
+  const rows = [...[599, 600, 601].flatMap((strike) => [row(strike, "call"), row(strike, "put")]), ...held];
+  client.setQueryData(["data", `get/chains?symbols=${symbols}&expiry=2026-11-20&root=SPY`], { spot: 600, expiries: [EXPIRY], rows, snapshot: SNAPSHOT } satisfies ChainBody);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  roots.push(root);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <ChainMode chart={null} underlying={ITEM} onUnderlying={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  // Past SymbolSearch's 150 ms pause, whose timer sets state.
+  await act(async () => void (await new Promise((done) => setTimeout(done, 200))));
+  return host;
+}
+
+test("overflowing, only the chain header's two sides are keyboard stops; a row's sides stay plain however many rows", async () => {
+  const host = await shown();
+  const sides = [...host.querySelectorAll<HTMLElement>(".ox-sx")];
+  expect(sides).toHaveLength(2 + 6);
+  for (const side of sides) for (const [key, value] of Object.entries({ clientWidth: 200, scrollWidth: 300, clientHeight: 40, scrollHeight: 40 })) Object.defineProperty(side, key, { configurable: true, value });
+  await act(async () => watchers.forEach((fire) => fire()));
+  const stops = (within: string) => [...host.querySelectorAll<HTMLElement>(`${within} .ox-sx`)].map((side) => side.getAttribute("aria-label"));
+  expect(stops(".ox-h2")).toEqual(["Calls", "Puts"]);
+  for (const side of host.querySelectorAll<HTMLElement>(".ox-row .ox-sx")) {
+    expect(side.hasAttribute("tabindex")).toBe(false);
+    expect(side.hasAttribute("role")).toBe(false);
+  }
+});
+
+test("a horizontal wheel over a row scrolls the header's side, a vertical one does not", async () => {
+  const host = await shown();
+  const head = host.querySelector<HTMLElement>(".ox-h2 .ox-sx")!;
+  const row = host.querySelector<HTMLElement>(".ox-row")!;
+  row.dispatchEvent(new WheelEvent("wheel", { deltaX: 5, deltaY: 40, bubbles: true }));
+  expect(head.scrollLeft).toBe(0);
+  row.dispatchEvent(new WheelEvent("wheel", { deltaX: 40, deltaY: 5, bubbles: true }));
+  expect(head.scrollLeft).toBe(40);
+});
+
+test("the chain states when its read expiries stood and offers a refresh", async () => {
+  const host = await shown();
+  expect(host.querySelector('[data-eid="options.asof"]')?.textContent).toBe("As of Tue, Nov 17 · 2:45 PM");
+  expect(host.querySelector('[data-eid="options.refresh"]')?.getAttribute("aria-label")).toBe("Refresh chain");
+});
+
+/** Every row's cells by strike and column, as shown. */
+const cells = (host: HTMLElement) =>
+  Object.fromEntries([...host.querySelectorAll<HTMLElement>(".ox-row [data-eid^='options.cell.']")].map((cell) => [`${cell.closest<HTMLElement>(".ox-row")!.dataset.strike} ${cell.dataset.eid}`, cell.textContent]));
+/** The expiry's `chains` stream, as the pane asked it. */
+const stream = () => sent.find((one) => one.type === "stream" && one.product === "chains")!;
+/** `rows` as one frame of the chain stream, taken at `at` (UTC ms), the frames' wake run. */
+const frame = (header: object, rows?: Record<string, unknown>[], at?: number) =>
+  act(async () => {
+    live().frame({ id: stream().id, ...header }, rows && chainsArrow({ parts: [{ symbol: ITEM, fetched_at_utc: at && at / 1000, rows: { rows } }] }));
+    await new Promise((done) => setTimeout(done, 20));
+  });
+
+test("a held leg's row outside the asked strikes does not widen the stream", async () => {
+  await shown([{ ...row(550, "put"), listed: false } as ChainRow]);
+  expect([stream().strike_min, stream().strike_max]).toEqual(["599", "601"]);
+});
+
+test("a streamed frame moves its contract's cells in place and no other row's", async () => {
+  const host = await shown();
+  expect([stream().symbols, stream().expiry, stream().strike_min, stream().strike_max]).toEqual([[ITEM], "2026-11-20", "599", "601"]);
+  const before = cells(host);
+  await frame({ type: "rows", history: false }, [{ contract: occ(600, "call"), root: "SPY", expiry: "2026-11-20", strike: "600", right: "Call", bid: "1.25", delta: "0.55" }]);
+  const after = cells(host);
+  const moved = Object.keys(before).filter((key) => before[key] !== after[key]);
+  expect(moved.sort()).toEqual(["600 options.cell.call.bid", "600 options.cell.call.delta"]);
+  expect([after["600 options.cell.call.bid"], after["600 options.cell.call.delta"]]).toEqual(["$1.25", "0.5500"]);
+});
+
+test("the head's time advances to the newest streamed frame's", async () => {
+  const host = await shown();
+  const asof = () => host.querySelector('[data-eid="options.asof"]')?.textContent;
+  expect(asof()).toBe("As of Tue, Nov 17 · 2:45 PM");
+  await frame({ type: "rows", history: false }, [{ contract: occ(600, "call"), root: "SPY", expiry: "2026-11-20", strike: "600", right: "Call", bid: "1.25" }], SNAPSHOT + 90_000);
+  expect(asof()).toBe("As of Tue, Nov 17 · 2:46 PM");
+});
+
+test("a lapsed stream leaves the snapshot showing and says so beside its time", async () => {
+  const host = await shown();
+  const before = cells(host);
+  await frame({ type: "rows", history: false }, [{ contract: occ(600, "call"), root: "SPY", expiry: "2026-11-20", strike: "600", right: "Call", bid: "1.25" }]);
+  await frame({ type: "status", symbol: "SPY", provider: "tradestation", liveness: "disconnected", error: "upstream closed" });
+  expect(cells(host)).toEqual(before);
+  expect(host.querySelector('[data-eid="options.asof"]')?.textContent).toBe("As of Tue, Nov 17 · 2:45 PM · Live prices lapsed (upstream closed)");
+});

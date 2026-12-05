@@ -1,0 +1,35 @@
+http POST /v1/auth/accesstokenrequest
+accept: */*
+accept-encoding: gzip
+content-length: 141
+content-type: application/json
+body {"appId":"Taji","appVersion":"0.1.0","cid":"cid-test","deviceId":"device-test","name":"name-test","password":"pw-test-rest","sec":"sec-test"}
+
+http GET /v1/account/list
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+
+http GET /v1/contract/find?name=MNQZ6
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+
+http GET /v1/contract/suggest?t=MNQ&l=5
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+
+http POST /v1/cashBalance/getcashbalancesnapshot
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+content-length: 21
+content-type: application/json
+body {"accountId":1234567}
+
+http GET /v1/auth/me
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+

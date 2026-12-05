@@ -1,0 +1,5 @@
+[
+  {"name": "write", "method": "POST", "route": "/verb/desk/{desk}/indicators/write", "body": {"name": "stretch", "source": {"$file": "stretch.ts"}}},
+  {"name": "bind", "method": "POST", "route": "/verb/desk/{desk}/chart/1/add_indicator", "body": {"pane_id": 1, "definition": "stretch", "params": {}}},
+  {"name": "rows", "method": "GET", "route": "/get/indicators?chart=desk/{desk}/chart/1&binding={bind.node | split(\"/\") | last}&from=2026-11-18T00%3A00%3A00Z&to=2026-12-02T00%3A00%3A00Z", "until": "length >= 1", "shot": true}
+]

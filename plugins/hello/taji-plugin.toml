@@ -1,0 +1,24 @@
+id = "hello"
+name = "Hello"
+version = "0.1.0"
+skill = ["SKILL.md"]
+
+[[kernel.verbs]]
+route = "hello/wave"
+name = "hello_wave"
+description = "Wave at Taji: the hello plugin counts it and frames `changed hello`."
+schema = { type = "object", properties = {} }
+scopes = ["local", "agent", "page"]
+
+[[kernel.nodes]]
+path = "hello"
+description = "how many waves this kernel has seen"
+
+[[kernel.fields]]
+node = ""
+key = "hello_waves"
+description = "how many waves this kernel has seen, as `GET /read/hello` reads it"
+
+[[kernel.indicators]]
+name = "hello_rsi"
+source = "indicators/hello_rsi.ts"

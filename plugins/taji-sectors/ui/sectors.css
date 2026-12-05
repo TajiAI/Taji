@@ -1,0 +1,48 @@
+.sectors {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.sectors-plot {
+  flex: 1;
+  min-height: 0;
+}
+.sectors-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-12);
+  padding: var(--sp-4) var(--sp-8);
+  font-size: var(--fs-micro);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.sectors-foot > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sectors-key {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.sectors-swatch {
+  min-width: 30px;
+  padding: 0 var(--sp-2);
+  font-family: var(--mono);
+  text-align: center;
+  color: var(--ink);
+}
+.sectors-swatch:first-child {
+  margin-left: var(--sp-8);
+}
+.sectors-said {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  margin: 0;
+  padding: var(--sp-12);
+  text-align: center;
+  font-size: var(--fs-ui);
+  color: var(--ink-2);
+}

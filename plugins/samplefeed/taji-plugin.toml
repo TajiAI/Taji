@@ -1,0 +1,20 @@
+id = "samplefeed"
+name = "Samplefeed"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["samplefeed.py"]
+python = {}
+
+[[sources]]
+id = "samplefeed"
+reads = [
+  { class = "equity", product = "bars", span = "history" },
+  { class = "equity", product = "bars", span = "live", delay_s = 0 },
+  { class = "equity", product = "quotes", span = "now" },
+  { class = "equity", product = "quotes", span = "live", delay_s = 0 },
+  { class = "option", product = "chains", span = "history" },
+  { class = "equity", product = "earnings", span = "history" },
+]
+bars = { timeframes = ["1m"] }

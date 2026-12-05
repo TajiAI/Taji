@@ -1,0 +1,17 @@
+{
+  "id": "01a24251-a990-7366-a0fd-7bec3a7dceb8",
+  "route": "trading/taji_sim/draft/place",
+  "body": {
+    "rev": "01a24251-a8bf-76f7-882c-bea71e23fcbe"
+  },
+  "account": "taji_sim",
+  "summary": "SPY · BUY · MARKET · 1 shares · DAY on taji_sim",
+  "preview": null,
+  "state": "pending",
+  "parked_at": 1796408977,
+  "expires_at": 1796412577,
+  "by": null,
+  "result": null,
+  "agent": null,
+  "why": "Approvals are on for this account."
+}

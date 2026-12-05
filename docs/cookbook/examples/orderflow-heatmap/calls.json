@@ -1,0 +1,6 @@
+[
+  {"name": "depth", "method": "GET", "route": "/get/taji-orderflow.depth?symbols=future:ESZ26", "until": "length >= 1"},
+  {"name": "zoom", "method": "POST", "route": "/verb/desk/{desk}/chart/set_visible_range", "body": {"from": "{depth.[0].ts_utc / 60 | floor * 60 - 300}", "to": "{depth.[0].ts_utc / 60 | floor * 60 - 60}"}},
+  {"name": "prints", "method": "GET", "route": "/get/taji-orderflow.prints?symbols=future:ESZ26&from={depth.[0].ts_utc + 40}&to={depth.[0].ts_utc + 70}", "until": "length >= 1"},
+  {"name": "delta", "method": "GET", "route": "/get/taji-orderflow.delta?symbols=future:ESZ26&from={depth.[0].ts_utc + 40}&to={depth.[0].ts_utc + 70}", "until": "length >= 1", "shot": true}
+]

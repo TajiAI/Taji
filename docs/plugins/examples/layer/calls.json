@@ -1,0 +1,7 @@
+[
+  {"name": "bars", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=15m&limit=1", "until": "length >= 1"},
+  {"name": "symbol", "method": "POST", "route": "/verb/desk/{desk}/chart/1/set_symbol", "body": {"symbol": "equity:SPY"}},
+  {"name": "timeframe", "method": "POST", "route": "/verb/desk/{desk}/chart/1/set_timeframe", "body": {"timeframe": "15m"}},
+  {"name": "bind", "method": "POST", "route": "/verb/desk/{desk}/chart/1/add_indicator", "body": {"pane_id": 1, "definition": "ladder.strikes", "params": {"spot": "{bars.[-1].close | round}"}}},
+  {"name": "strikes", "method": "GET", "route": "/get/ladder.strikes?symbols=equity:SPY&spot={bars.[-1].close | round}&limit=1", "until": "length >= 1", "shot": true}
+]

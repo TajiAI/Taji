@@ -1,0 +1,17 @@
+http POST /v1/auth/accesstokenrequest
+accept: */*
+accept-encoding: gzip
+content-length: 142
+content-type: application/json
+body {"appId":"Taji","appVersion":"0.1.0","cid":"cid-test","deviceId":"device-test","name":"name-test","password":"pw-test-renew","sec":"sec-test"}
+
+http GET /v1/auth/renewaccesstoken
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+
+http GET /v1/account/list
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-two
+

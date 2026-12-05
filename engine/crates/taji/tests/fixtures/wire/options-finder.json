@@ -1,0 +1,174 @@
+{
+  "as_of": "2026-10-08T14:30:00Z",
+  "candidates": [
+    {
+      "ask": "7.4",
+      "bid": "7.1",
+      "breakevens": [
+        "492.75",
+        "503.625"
+      ],
+      "days": 8,
+      "expected_payoff": "7043.75",
+      "expiry": "2026-10-16",
+      "formula": [
+        "2×500C",
+        "500P"
+      ],
+      "legs": [
+        {
+          "instrument": "option:SPY261016C00500000",
+          "ratio": 2,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261016P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "max_loss": "725",
+      "max_loss_90": "725",
+      "max_loss_99": "725",
+      "max_profit": null,
+      "moneyness": "atm",
+      "name": "Strap",
+      "reward_risk": null,
+      "spread_pct": "4.68",
+      "theo": "17.3611",
+      "type": "strap",
+      "vertices": [
+        [
+          "450",
+          "4275"
+        ],
+        [
+          "500",
+          "-725"
+        ],
+        [
+          "550",
+          "9275"
+        ]
+      ],
+      "win_rate": "0.6985"
+    },
+    {
+      "ask": "7.4",
+      "bid": "7.1",
+      "breakevens": [
+        "492.75",
+        "503.625"
+      ],
+      "days": 15,
+      "expected_payoff": "7043.75",
+      "expiry": "2026-10-23",
+      "formula": [
+        "2×500C",
+        "500P"
+      ],
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 2,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "max_loss": "725",
+      "max_loss_90": "725",
+      "max_loss_99": "725",
+      "max_profit": null,
+      "moneyness": "atm",
+      "name": "Strap",
+      "reward_risk": null,
+      "spread_pct": "4.68",
+      "theo": "23.4716",
+      "type": "strap",
+      "vertices": [
+        [
+          "450",
+          "4275"
+        ],
+        [
+          "500",
+          "-725"
+        ],
+        [
+          "550",
+          "9275"
+        ]
+      ],
+      "win_rate": "0.7733"
+    },
+    {
+      "ask": "17.9",
+      "bid": "17.6",
+      "breakevens": [
+        "477.25",
+        "503.875"
+      ],
+      "days": 8,
+      "expected_payoff": "6993.75",
+      "expiry": "2026-10-16",
+      "formula": [
+        "2×495C",
+        "495P"
+      ],
+      "legs": [
+        {
+          "instrument": "option:SPY261016C00495000",
+          "ratio": 2,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261016P00495000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "max_loss": "1775",
+      "max_loss_90": "1775",
+      "max_loss_99": "1775",
+      "max_profit": null,
+      "moneyness": "itm",
+      "name": "Strap",
+      "reward_risk": null,
+      "spread_pct": "4.61",
+      "theo": "21.5999",
+      "type": "strap",
+      "vertices": [
+        [
+          "445.5",
+          "3175"
+        ],
+        [
+          "495",
+          "-1775"
+        ],
+        [
+          "544.5",
+          "8125"
+        ]
+      ],
+      "win_rate": "0.4674"
+    }
+  ],
+  "cap": 20000,
+  "capped": false,
+  "evaluated": 80,
+  "feed": "indicative",
+  "from": "2026-10-08",
+  "provider": "tradestation",
+  "range": [
+    5.0,
+    10.0
+  ],
+  "spot": "501.25",
+  "to": "2026-10-31",
+  "underlying": "SPY"
+}

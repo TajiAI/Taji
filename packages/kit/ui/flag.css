@@ -1,0 +1,2 @@
+.flag{display:block;flex:none;border-radius:50%}
+i.flag{display:grid;place-items:center;background:var(--surface-3);font-size:var(--fs-micro);font-style:normal;font-weight:600;color:var(--ink)}

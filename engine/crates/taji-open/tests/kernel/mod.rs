@@ -1,0 +1,180 @@
+//! The headless kernel these tests boot, one rule for all: it takes a free
+//! port (`TAJI_WIRE=0`) and publishes it in `wire-port` before its token; it is
+//! ready at the first answer under that token that satisfies the test; a dead
+//! kernel fails the boot at once. [`BACKSTOP`] bounds only a hung kernel.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const BACKSTOP: Duration = Duration::from_secs(300);
+
+/// Kills the kernel however the test ends.
+pub struct Kernel {
+    pub child: Child,
+    pub port: u16,
+    pub token: String,
+    pub root: tempfile::TempDir,
+}
+
+/// `exe` headless on `root`'s `state`, `store` and `home`, `TAJI_WIRE=0`, stderr kept in `root/kernel.log`.
+/// A fresh state dir gets `data.yahoo` off, so no answer depends on Yahoo; a
+/// relaunch keeps the settings it finds.
+pub fn command(exe: &Path, root: &Path) -> Command {
+    let state = root.join("state");
+    let settings = state.join("settings.json");
+    if !settings.exists() {
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(settings, r#"{"data.yahoo":false}"#).unwrap();
+    }
+    let mut command = Command::new(exe);
+    command
+        .current_dir(root)
+        .env("HOME", root)
+        .env("TAJI_HOME", root.join("home"))
+        .env("TAJI_STATE_DIR", &state)
+        .env("TAJI_STORE_DIR", root.join("store"))
+        .env("TAJI_HEADLESS", "1")
+        .env("TAJI_NO_UPDATE_CHECK", "1")
+        .env("TAJI_NO_REPORT", "1")
+        .env("TAJI_WIRE", "0")
+        .env_remove("TAJI_SNAPSHOT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(root.join("kernel.log")).unwrap());
+    command
+}
+
+impl Kernel {
+    /// The rule above, running `exe`; panics with `tails` on exit or at `BACKSTOP`.
+    pub fn boot(
+        exe: &Path,
+        root: tempfile::TempDir,
+        set: impl FnOnce(&mut Command),
+        ready: impl Fn(&Kernel) -> bool,
+    ) -> Kernel {
+        let state = root.path().join("state");
+        // The last run's: a relaunch must not read them as this one's.
+        for published in ["wire-token", "agent-token", "wire-port"] {
+            let path = state.join(published);
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                panic!("{}: {e}", path.display());
+            }
+        }
+        let mut command = command(exe, root.path());
+        set(&mut command);
+        let mut kernel = Kernel {
+            child: command.spawn().unwrap(),
+            port: 0,
+            token: String::new(),
+            root,
+        };
+        let deadline = Instant::now() + BACKSTOP;
+        loop {
+            if let Some(status) = kernel.child.try_wait().unwrap() {
+                panic!(
+                    "the kernel exited before its wire answered: {status}\n{}",
+                    tails(kernel.root.path())
+                );
+            }
+            if let Ok(token) = std::fs::read_to_string(state.join("wire-token"))
+                && !token.is_empty()
+            {
+                // The port lands before the token.
+                let Some(port) = std::fs::read_to_string(state.join("wire-port"))
+                    .ok()
+                    .and_then(|port| port.trim().parse().ok())
+                else {
+                    panic!(
+                        "the kernel minted a token with no wire-port\n{}",
+                        tails(kernel.root.path())
+                    );
+                };
+                kernel.port = port;
+                kernel.token = token.trim().to_string();
+                if ready(&kernel) {
+                    return kernel;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the kernel was not ready in {BACKSTOP:?}\n{}",
+                tails(kernel.root.path())
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Status and body; `None` for no connection, no answer within `BACKSTOP`, or no status line.
+    pub fn ask(&self, method: &str, path: &str, body: &str) -> Option<(u16, Vec<u8>)> {
+        self.ask_within(BACKSTOP, method, path, body)
+    }
+
+    /// [`Kernel::ask`] with `bound` in place of [`BACKSTOP`]. HTTP/1.0, so the
+    /// answer is never chunked and ends at close.
+    pub(crate) fn ask_within(
+        &self,
+        bound: Duration,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> Option<(u16, Vec<u8>)> {
+        let mut stream =
+            TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), bound)
+                .ok()?;
+        stream.set_read_timeout(Some(bound)).ok()?;
+        stream.set_write_timeout(Some(bound)).ok()?;
+        let request = format!(
+            "{method} {path} HTTP/1.0\r\nhost: 127.0.0.1\r\nx-taji-token: {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            self.token,
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).ok()?;
+        let mut answer = Vec::new();
+        // A reset after the answer still leaves the answer; a timeout leaves none.
+        if let Err(e) = stream.read_to_end(&mut answer)
+            && matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+        {
+            return None;
+        }
+        if !answer.starts_with(b"HTTP/") {
+            return None;
+        }
+        let status = std::str::from_utf8(answer.get(9..12)?).ok()?.parse().ok()?;
+        let body = answer
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or_else(Vec::new, |at| answer[at + 4..].to_vec());
+        Some((status, body))
+    }
+}
+
+impl Drop for Kernel {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The last lines of the kernel's stderr and of its log, which goes to the state dir.
+fn tails(root: &Path) -> String {
+    ["kernel.log", "state/taji.log"]
+        .iter()
+        .map(|file| {
+            let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            format!(
+                "{file}:\n{}",
+                lines[lines.len().saturating_sub(20)..].join("\n")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

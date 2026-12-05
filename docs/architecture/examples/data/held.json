@@ -1,0 +1,17 @@
+[
+  {
+    "product": "bars",
+    "provider": "csv-source",
+    "symbol": "equity:SPY",
+    "timeframe": "D",
+    "adjustment": "raw",
+    "spans": [
+      {
+        "from": 1505672974,
+        "to": 1796342400,
+        "session": "regular"
+      }
+    ],
+    "rows": 2318
+  }
+]

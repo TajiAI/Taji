@@ -1,0 +1,44 @@
+[package]
+name = "taji-ibkr"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+# The TWS API client (MIT); Taji ships no IB code. Pinned: the adapter's `Tws`
+# seam is written against this version's shapes.
+ibapi = "=5.8.0"
+time = "0.3"
+time-tz = "2"
+futures-util.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "net"] }
+jiff.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes = "1"
+arrow = { version = "60", default-features = false }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+log.workspace = true
+uuid.workspace = true
+
+[features]
+# `fake::FakeTws` and `source::{Ibkr::over, over}`, for the hub's tests over this crate.
+fake = []
+
+[dev-dependencies]
+# `hub::fake::{round_trips, quarterly}`, which the source's tests read.
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+taji-live = { path = "../../substrate/taji-live" }
+# The live suite names the vocabulary directly.
+taji-brokerage = { workspace = true }
+taji-types = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "test-util"] }
+
+[lints]
+workspace = true

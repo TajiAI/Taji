@@ -1,0 +1,13 @@
+id = "csv-source"
+name = "CSV source"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["csv_source.py"]
+python = {}
+
+[[sources]]
+id = "csv-source"
+reads = [{ class = "equity", product = "bars", span = "history" }]
+bars = { timeframes = ["D"] }

@@ -1,0 +1,97 @@
+/* The window and what the frame holds: the pane grid and a pane's head.
+   The frame's own regions, the top bar's menus among them, are frame.css. */
+.win{height:100%;min-width:320px;container-type:inline-size;container-name:win;display:flex;flex-direction:column;background:var(--surface-3)}
+.app{flex:1;min-height:0;display:flex;position:relative;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.confirm .cf-said{color:var(--ink)}
+.confirm .close-said{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink);text-wrap:balance}
+
+/* ───────────────────── the canvas ───────────────────── */
+/* One flat layer of panes placed from the kernel's split tree (`rects()`), --frame-gap apart; of two or more shown,
+   each an opaque card rounded --r-chrome on the gutter in a 6% rim (--hair-glass) and --card-edge, the focused one's rim
+   --focus-ring, so the plot never moves. */
+.grid{position:relative;min-width:0;min-height:0;margin:calc(var(--frame-gap) / -2)}
+.grid:is([data-pending],:has(>[data-eid="grid.refused"],>[data-eid="canvas.empty"])){margin:0}
+.pane{position:relative;z-index:1;background:var(--ground);overflow:hidden;min-width:0;min-height:0;
+  container-type:inline-size;container-name:pane}
+/* The frame while the layout loads: its one bare pane fills the canvas. */
+.grid[data-pending]>.pane,.grid>[data-eid="grid.refused"],.grid>[data-eid="canvas.empty"]{position:absolute;inset:0}
+.grid:has(>.pane:not([inert],[data-popup]) ~ .pane:not([inert],[data-popup])){background:var(--gutter)}
+.grid:has(>.pane:not([inert],[data-popup]) ~ .pane:not([inert],[data-popup])) .pane:not([data-popup]){border-radius:var(--r-chrome);box-shadow:var(--card-edge)}
+.grid:has(>.pane:not([inert],[data-popup]) ~ .pane:not([inert],[data-popup])) .pane:not([data-popup])::after{content:"";position:absolute;inset:0;
+  border-radius:inherit;box-shadow:inset 0 0 0 1px var(--hair-glass);z-index:6;pointer-events:none}
+.grid:has(>.pane:not([inert],[data-popup]) ~ .pane:not([inert],[data-popup])) .pane:not([data-popup])[data-active="true"]::after{box-shadow:inset 0 0 0 1px var(--focus-ring)}
+/* A split's sash lies in the gap, its hit area the gap and a few px either side; under the pointer or while held the gap
+   lights as the drop preview does, the accent at low alpha in a 1px accent edge. */
+.sash{outline:none;touch-action:none}
+.sash[aria-orientation="vertical"]{cursor:col-resize}
+.sash[aria-orientation="horizontal"]{cursor:row-resize}
+.sash::after{content:"";position:absolute;border-radius:var(--r-chrome);background:var(--accent-grip);box-shadow:inset 0 0 0 1px var(--accent);opacity:0}
+.sash[aria-orientation="vertical"]::after{top:0;bottom:0;left:calc(50% - var(--frame-gap) / 2);width:var(--frame-gap)}
+.sash[aria-orientation="horizontal"]::after{left:0;right:0;top:calc(50% - var(--frame-gap) / 2);height:var(--frame-gap)}
+.sash:hover::after,.sash[data-drag]::after,html:not([data-input="pointer"]) .sash:focus-visible::after{opacity:1}
+@media (forced-colors:active){.sash::after{background:Highlight}
+  .grid:has(>.pane:not([inert],[data-popup]) ~ .pane:not([inert],[data-popup])) .pane:not([data-popup]){outline:1px solid CanvasText;outline-offset:-1px}
+  .grid .pane[data-active="true"]::after{outline:2px solid Highlight;outline-offset:-2px}}
+/* The popup's pane lies on its Taji glass (Canvas.tsx `.popup-glass`): no ground, no head or body fill of its own. */
+.pane[data-popup]{background:none;border-radius:var(--r-glass-dialog)}
+.pane[data-popup]>:is(.pane-head,.pane-body){background:none}
+/* 24px targets (WCAG 2.5.8): the 22px faces are `::before`, the box 1px out on each side of the head's flow */
+.ph-place{position:relative;isolation:isolate;flex:none;height:var(--row);margin:-1px 0;padding:0 var(--sp-8);color:var(--ink-2);font:inherit}
+.ph-place::before{content:"";position:absolute;inset:1px 0;z-index:-1;border-radius:var(--r-field)}
+.ph-place:hover{color:var(--ink)}
+.ph-place:hover::before{background:var(--surface-2)}
+/* Ask is the agent's orb's still likeness (Orb.tsx) at 16px. */
+.ph-ask{display:grid;place-items:center;padding:0 var(--sp-4)}
+/* Every pane's head, 28px: its title or one tab per pane of its stack, the kind's tool slot, ⋮ and ✕. A bare pane's body
+   (the chart) starts under it. */
+.pane-head{position:absolute;left:0;right:0;top:0;height:var(--pane-head);display:flex;align-items:center;gap:var(--sp-4);
+  padding:0 var(--sp-6);border-bottom:1px solid var(--line);background:var(--surface-1);font-size:var(--fs-table-3);color:var(--ink-2);user-select:none}
+.pane-head~.chart{top:var(--pane-head)}
+.ph-kind{flex:none;padding:0 var(--sp-2);color:var(--ink);cursor:grab}
+.ph-item{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2)}
+/* A stack's tabs that do not fit scroll (a trackpad, or the arrows' focus), their bar hidden. */
+.ph-tabs{align-self:stretch;display:flex;min-width:0;overflow:auto hidden;scrollbar-width:none}
+.ph-tablist{display:flex;gap:var(--sp-16)}
+.ph-tab{flex:none;max-width:160px;padding:0 var(--sp-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--ink-2);font:inherit}
+.ph-tab:hover,.ph-tab[aria-selected="true"]{color:var(--ink)}
+.ph-tab[aria-selected="true"]{background:linear-gradient(var(--accent),var(--accent)) bottom/100% 2px no-repeat}
+/* The tools keep their width; the title's item or the stack's tabs give way first. */
+.ph-tools{flex:1 0 auto;display:flex;align-items:center;gap:var(--sp-4)}
+/* The link key (Linking.tsx) leads a head's tools: a 24px key in the bar's quiet family, a 12px ring or its syncing group's
+   emoji (an idle group's at 45 %); the 2px pull keeps its old gap to the chart's tools, whose fold counts it. Its Chart syncing menu is 222
+   wide: a caps head and its 18px help over one row of five 38px picks rounded 4px, 12px in */
+.ph-tools>.ch-link{height:24px;min-width:24px;padding:0 2px;margin-right:-2px;font-size:var(--fs-table-2)}
+.ph-tools>.ch-link::before{inset:0}
+.ch-link-dot{width:12px;height:12px;box-sizing:border-box;border:1px solid var(--ink-3);border-radius:50%}
+.ch-link:hover .ch-link-dot{border-color:var(--ink-2)}
+.ch-link-emoji{font-size:var(--fs-table-2);line-height:1}
+.lk-menu.ctxmenu.float{width:222px;padding:var(--sp-6) var(--sp-12) var(--sp-8);box-sizing:border-box}
+.lk-head{display:flex;align-items:center;gap:var(--sp-6);height:24px;font-size:var(--fs-section);letter-spacing:.4px;text-transform:uppercase;color:var(--ink)}
+.lk-row{display:flex}
+.lk-pick{display:grid;place-items:center;width:38px;height:38px;border-radius:var(--r-card);font-size:var(--fs-emoji);line-height:1;cursor:pointer;outline:none}
+.lk-pick[data-highlighted]{background:var(--surface-2)}
+.lk-pick[data-on]{background:var(--surface-3)}
+.ch-link[data-idle] .ch-link-emoji{opacity:.45}
+.ph-said{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--over)}
+.ph-x{position:relative;isolation:isolate;display:grid;place-items:center;flex:none;width:var(--row);height:var(--row);margin:-1px;color:var(--ink-3)}
+.ph-x::before{content:"";position:absolute;inset:1px;z-index:-1;border-radius:50%}
+.ph-x:hover,.ph-x[data-popup-open]{color:var(--ink)}
+.ph-x:hover::before,.ph-x[data-popup-open]::before{background:var(--surface-2)}
+.pane-body{position:absolute;inset:28px 0 0;display:flex;flex-direction:column;overflow:auto;padding:var(--sp-12);background:var(--surface-1);
+  --fs-micro:12px;--fs-dense:12px;--fs-body:13px;--fs-ui:14px;--fs-figure:24px;--lh-dense:18px;--lh-body:19px}
+/* A drag's drop preview, one element over the panes and sashes, at a pane's corners, and the pane's title following the pointer. */
+.drop{position:absolute;z-index:10;pointer-events:none;border-radius:var(--r-chrome);
+  background:var(--accent-grip);box-shadow:inset 0 0 0 1px var(--accent)}
+.drop-ghost{position:fixed;z-index:40;pointer-events:none;padding:var(--sp-4) var(--sp-8);border-radius:var(--r-chrome);
+  background:var(--menu-bg);box-shadow:var(--menu-drop);font-size:var(--fs-table-3);color:var(--ink)}
+/* A reorder's insertion line (reorder.tsx), 2px --accent across a list's rows (y) or down its tabs (x), centred on the slot's edge. */
+.reorder-line{position:absolute;z-index:10;pointer-events:none;background:var(--accent)}
+.reorder-line[data-axis="y"]{left:0;right:0;height:2px;margin-top:-1px}
+.reorder-line[data-axis="x"]{top:0;bottom:0;width:2px;margin-left:-1px}
+@media (forced-colors:active){.drop{forced-color-adjust:none;background:color-mix(in srgb,Highlight 30%,transparent);outline:1px solid Highlight;outline-offset:-1px}
+  .reorder-line{forced-color-adjust:none;background:Highlight}}
+
+/* ───────────────────── stage ───────────────────── */
+.stage{position:relative;flex:1;display:flex;min-width:0;min-height:0;overflow:clip;background:var(--ground)}
+.stage>.grid,.stage>.center{flex:1}

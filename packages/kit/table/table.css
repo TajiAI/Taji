@@ -1,0 +1,78 @@
+/* Every rule a table wears a bordered box on the
+   ground it sits on, no fills, a sentence-case head, full-width row dividers, the
+   name column over quieter values. `.dense` is a panel's. */
+
+/* a table wider than its column scrolls sideways inside its own border; while more
+   lies to the right its edge fades, run off the scroll itself, so a table that fits
+   (no scroll, no timeline) never fades (scroll-fade, tokens.css) */
+.tbl{border:1px solid var(--line);border-radius:var(--r-card);overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent;
+  mask-image:linear-gradient(to left,transparent,black var(--scroll-fade));animation:scroll-fade linear both;animation-timeline:scroll(self inline)}
+.tbl:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
+.tbl table{border-collapse:collapse;width:100%;table-layout:fixed}
+.tbl th{height:var(--h-head);padding:0 var(--sp-16);border-bottom:1px solid var(--line);
+  text-align:left;font-size:var(--fs-table);font-weight:400;color:var(--ink-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tbl td{height:var(--h-row);padding:0 var(--sp-16);border-bottom:1px solid var(--line);
+  font-size:var(--fs-table-2);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tbl td:first-child{font-size:var(--fs-table);font-weight:500;color:var(--ink)}
+/* its own last row only: a row may hold a table of its own */
+.tbl>table>tbody>tr:last-child>td{border-bottom:0}
+/* a cell whose words may take a second line rather than cut, an option's expiry */
+.tbl td.wrap{white-space:normal}
+.tbl .n{text-align:right}
+/* an account's tail after a record's name, muted */
+.tbl .tail{font-weight:400;color:var(--ink-3)}
+/* a row's quiet act: its word in ink-3 until pointed at, then its danger */
+.tbl .act.ghost{--side:transparent;padding:0;background:none;box-shadow:none;color:var(--ink-3)}
+.tbl .act.ghost:is(:hover,:focus-visible){background:none;box-shadow:none;color:var(--danger)}
+.tbl tbody tr:not(.none,.said,.detail):has(td):hover{background:var(--surface-2)}
+.tbl.dense tbody tr:not(.none,.said,.detail):has(td):hover{background:var(--wash)}
+.tbl tr[aria-current="true"]{background:var(--surface-3)}
+.tbl tr.pick{cursor:pointer}
+/* the acting row's keyboard way in, its first cell's words kept to one line */
+.tbl td>.row-go{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:inherit}
+.tbl tr.none td{text-align:center;font-weight:400;color:var(--ink-2)}
+/* a leg of a venue group, marked on its name */
+.tbl tr.oco td:first-child{box-shadow:inset 2px 0 0 var(--ink-3)}
+/* a row's own answer, on its own line under it */
+.tbl tr.said td{color:var(--ink-2);box-shadow:inset 2px 0 0 var(--ink-3)}
+.tbl tr.said td.problem{color:var(--over);box-shadow:inset 2px 0 0 var(--over)}
+/* a row's detail line, read as one record with the row above it */
+.tbl tr:has(+ tr.detail) td{border-bottom:0}
+.tbl:not(.dense) tr.detail td{height:auto;padding-bottom:var(--sp-12);white-space:normal;font-size:var(--fs-table-2);font-weight:400;color:var(--ink-2)}
+.tbl.dense tr.detail td{height:auto;padding-bottom:var(--sp-6);font-size:var(--fs-micro);font-weight:400;color:var(--ink-3)}
+.tbl .c{text-align:center}
+/* a group is a body opened by its own head row: a quiet label over its rows */
+.tbl th[scope="colgroup"]{height:auto;padding-top:var(--sp-24);padding-bottom:var(--sp-8);font-size:var(--fs-table-3);font-weight:500;color:var(--ink-3)}
+
+/* `.fit`, the Connections orders matrix: columns sized to their words so no head clips,
+   the first taking what is left. */
+.tbl.fit table{table-layout:auto}
+.tbl.fit th,.tbl.fit td{overflow:visible}
+.tbl.fit th:first-child{width:100%}
+.tbl.fit th:not(:first-child),.tbl.fit td:not(:first-child){padding:0 var(--sp-12)}
+/* the row names hold still while the providers scroll under them, on a frosted strip of the card's tint: the scroll's mask
+   makes the box the strip's backdrop, so what blurs is the cells it covers */
+.tbl.fit th:first-child,.tbl.fit td:first-child{position:sticky;left:0;z-index:1;background:color-mix(in srgb,var(--glass-pane-tint,var(--ground)) 12%,transparent);backdrop-filter:blur(12px)}
+@media (prefers-reduced-transparency:reduce){
+  .tbl.fit th:first-child,.tbl.fit td:first-child{background:var(--glass-pane-tint,var(--ground));backdrop-filter:none}
+}
+/* a group's head spans the row, so its label holds still instead */
+.tbl.fit th[scope="colgroup"]{position:static;background:none}
+.tbl.fit th[scope="colgroup"] .pin{position:sticky;left:var(--sp-16)}
+
+/* `.dense`, a panel's: a well set into the glass, 34px rows. 10px between columns: at 4px a right-aligned column fused
+   with the left-aligned one beside it (`P&L DESK`), and at 12px a 360px panel clipped `AAPL`, `SELL` and the order's state. */
+.tbl.dense{border:0;border-radius:var(--r-well);background:var(--well-card);box-shadow:var(--rim-well)}
+.tbl.dense th{height:28px;padding:0 var(--sp-6) 0 var(--sp-4);border-bottom-color:var(--rule-well);font-size:var(--fs-caption);color:var(--ink-2)}
+.tbl.dense td{height:34px;padding:0 var(--sp-6) 0 var(--sp-4);border-bottom-color:var(--rule-well);font-size:var(--fs-dense);line-height:var(--lh-dense)}
+.tbl.dense td:first-child{font-size:var(--fs-dense)}
+.tbl.dense th:first-child,.tbl.dense td:first-child{padding-left:var(--sp-12)}
+
+/* forced colours drop the shadows marking a venue group's leg, a row's own answer (a problem's dashed, its red gone)
+   and the dense well's rim: borders and an outline in CanvasText instead */
+@media (forced-colors:active){
+  .tbl :is(tr.oco td:first-child,tr.said td){border-left:2px solid CanvasText}
+  .tbl tr.said td.problem{border-left-style:dashed}
+  .tbl.dense{outline:1px solid CanvasText;outline-offset:-1px}
+}

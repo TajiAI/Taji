@@ -1,0 +1,99 @@
+[
+  {
+    "header": {
+      "type": "hello",
+      "seq": 0
+    }
+  },
+  {
+    "header": {
+      "type": "rows",
+      "id": "q1",
+      "history": false,
+      "seq": 1
+    },
+    "rows": [
+      {
+        "symbol": "SPY",
+        "ts": "2026-12-04T18:58:42.315433+00:00",
+        "ts_init": 1796410722315433000,
+        "provider": "samplefeed",
+        "delayed": false,
+        "halted": null,
+        "session": null,
+        "bid": 142.3,
+        "ask": 142.32,
+        "last": null,
+        "bid_size": null,
+        "ask_size": null,
+        "book_ts": null,
+        "last_ts": null,
+        "last_exchange": null,
+        "last_conditions": [],
+        "prev_close": 142.62,
+        "change": null,
+        "change_pct": null,
+        "session_close": null,
+        "session_change": null,
+        "session_change_pct": null,
+        "market_session": "regular",
+        "next_session": "post",
+        "next_at": "2026-12-04T21:00:00+00:00"
+      }
+    ]
+  },
+  {
+    "header": {
+      "type": "status",
+      "id": "q1",
+      "symbol": "equity:SPY",
+      "provider": "samplefeed",
+      "liveness": "live",
+      "delay_s": null,
+      "last_tick_utc": null,
+      "session": null,
+      "adjusted": null,
+      "prev_close": "142.62",
+      "error": null,
+      "code": null,
+      "seq": 2
+    }
+  },
+  {
+    "header": {
+      "type": "rows",
+      "id": "q1",
+      "history": false,
+      "seq": 3
+    },
+    "rows": [
+      {
+        "symbol": "SPY",
+        "ts": "2026-12-04T18:58:43.317684+00:00",
+        "ts_init": 1796410723317684000,
+        "provider": "samplefeed",
+        "delayed": false,
+        "halted": null,
+        "session": null,
+        "bid": 142.3,
+        "ask": 142.32,
+        "last": null,
+        "bid_size": null,
+        "ask_size": null,
+        "book_ts": null,
+        "last_ts": null,
+        "last_exchange": null,
+        "last_conditions": [],
+        "prev_close": 142.62,
+        "change": null,
+        "change_pct": null,
+        "session_close": null,
+        "session_change": null,
+        "session_change_pct": null,
+        "market_session": "regular",
+        "next_session": "post",
+        "next_at": "2026-12-04T21:00:00+00:00"
+      }
+    ]
+  }
+]

@@ -1,0 +1,32 @@
+{
+  "name": "@taji/plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "index.ts",
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "test": "bun test --isolate"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@taji/kit": "workspace:*",
+    "@taji/wire": "workspace:*",
+    "@tanstack/react-query": "5.108.4",
+    "apache-arrow": "21.2.0",
+    "lucide-react": "1.85.0",
+    "motion": "14.14.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "ajv": "8.20.0",
+    "playwright-core": "1.65.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
+  }
+}

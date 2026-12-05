@@ -1,0 +1,3589 @@
+{
+  "Answer": {
+    "description": "`Err` only for a refusal of the whole ask: `bad_ask`, `budget`, `not_linked`\nof a pinned provider, `fetch_first` on the whole span, `not_served` for every\nclass group. Everything else is per symbol in `missing`. On the wire: 200\nwhen any part answered, else the first `missing` error's status and body.",
+    "properties": {
+      "missing": {
+        "description": "One per symbol that did not, with why.",
+        "items": {
+          "properties": {
+            "error": {
+              "description": "One body: `{\"error\": <code>, \"reason\": <words>, …fields}`.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "error": {
+                      "const": "bad_ask",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "No credential, or it did not read.",
+                  "properties": {
+                    "error": {
+                      "const": "not_linked",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "provider",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A credential sealed in the vault this session has not opened.",
+                  "properties": {
+                    "error": {
+                      "const": "vault_locked",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "provider",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The vendor lists no such symbol.",
+                  "properties": {
+                    "error": {
+                      "const": "not_listed",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "symbol": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "symbol",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "`reason` is today's `\"<p>: <why>; …\"`.",
+                  "properties": {
+                    "class": {
+                      "description": "`None` for a product of no instrument class.",
+                      "enum": [
+                        "equity",
+                        "index",
+                        "future",
+                        "option",
+                        "crypto",
+                        "future_option",
+                        "forex",
+                        null
+                      ],
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error": {
+                      "const": "not_served",
+                      "type": "string"
+                    },
+                    "product": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "bars",
+                            "trades",
+                            "quotes",
+                            "depth",
+                            "chains",
+                            "corporate_actions",
+                            "news",
+                            "screener",
+                            "fundamentals",
+                            "earnings"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "const": "filings",
+                          "description": "A filer's SEC filings index: one row per accession.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "filing_sections",
+                          "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "insider_trades",
+                          "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "holdings",
+                          "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "ownership_stakes",
+                          "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "executive_comp",
+                          "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "search",
+                          "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "statistics",
+                          "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "imbalance",
+                          "description": "The auction imbalance a venue publishes before an open or close.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "status",
+                          "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "instrument",
+                          "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                          "type": "string"
+                        },
+                        {
+                          "const": "details",
+                          "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "series",
+                          "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                          "type": "string"
+                        },
+                        {
+                          "const": "economic",
+                          "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                          "type": "string"
+                        },
+                        {
+                          "const": "ipos",
+                          "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                          "type": "string"
+                        },
+                        {
+                          "const": "index_daily",
+                          "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "constituents",
+                          "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "option_flow",
+                          "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                          "type": "string"
+                        },
+                        {
+                          "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                          "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                          "type": "string"
+                        }
+                      ],
+                      "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "skipped": {
+                      "items": {
+                        "properties": {
+                          "provider": {
+                            "pattern": "^[a-z0-9_-]+$",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "provider",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "product",
+                    "class",
+                    "skipped",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "error": {
+                      "const": "fetch_first",
+                      "type": "string"
+                    },
+                    "from": {
+                      "description": "The gaps' hull.",
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    "gaps": {
+                      "description": "Every span the store lacks; empty where the path has none.",
+                      "items": true,
+                      "type": "array"
+                    },
+                    "provider": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "quote_usd": {
+                      "default": null,
+                      "description": "What buying them costs, `None` where no provider prices it.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "format": "int64",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "provider",
+                    "from",
+                    "to",
+                    "gaps",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A buy the device's data budget refuses; `reason` says how the user\nraises it.",
+                  "properties": {
+                    "budget_usd": {
+                      "description": "The device's data budget.",
+                      "type": "string"
+                    },
+                    "error": {
+                      "const": "budget",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "default": null,
+                      "description": "The provider the buy is from, `null` where none is named.",
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "quote_usd": {
+                      "description": "What the buy would cost.",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "spent_usd": {
+                      "description": "What the pull log and the buys held before this one have spent.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "spent_usd",
+                    "budget_usd",
+                    "quote_usd",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A `cursor` the kernel no longer holds.",
+                  "properties": {
+                    "error": {
+                      "const": "cursor_expired",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "error": {
+                      "const": "no_replay",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "provider",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "error": {
+                      "const": "rate_limited",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "rest_after": {
+                      "format": "int64",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "provider",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "error": {
+                      "const": "vendor",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "provider",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A seat's read unanswered within its `timeout_s`.",
+                  "properties": {
+                    "after_s": {
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "error": {
+                      "const": "timeout",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "after_s",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A styled bars read past its row cap, or over a span past `limit`.",
+                  "properties": {
+                    "error": {
+                      "const": "too_many_rows",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A [`Get`] whose `to` is past its `at`.",
+                  "properties": {
+                    "at": {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    "error": {
+                      "const": "lookahead",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "format": "int64",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "at",
+                    "to",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Rows with no column saying when they became known, so a read at an\ninstant cannot cut them: the kernel's defect, never a pass.",
+                  "properties": {
+                    "error": {
+                      "const": "unknowable",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A joined read's candidate still reading behind it: only ever on an\nerror part, its figures absent until a `changed` frame.",
+                  "properties": {
+                    "error": {
+                      "const": "pending",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "provider",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Two providers' bars disagree where a composed series joins them at\n`at`, after the older side was fetched again: ask again from `at`.",
+                  "properties": {
+                    "at": {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    "error": {
+                      "const": "seam",
+                      "type": "string"
+                    },
+                    "providers": {
+                      "description": "The higher-ranked side, then the lower.",
+                      "items": {
+                        "pattern": "^[a-z0-9_-]+$",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "providers",
+                    "at",
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "product": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "bars",
+                    "trades",
+                    "quotes",
+                    "depth",
+                    "chains",
+                    "corporate_actions",
+                    "news",
+                    "screener",
+                    "fundamentals",
+                    "earnings"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "filings",
+                  "description": "A filer's SEC filings index: one row per accession.",
+                  "type": "string"
+                },
+                {
+                  "const": "filing_sections",
+                  "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                  "type": "string"
+                },
+                {
+                  "const": "insider_trades",
+                  "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                  "type": "string"
+                },
+                {
+                  "const": "holdings",
+                  "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                  "type": "string"
+                },
+                {
+                  "const": "ownership_stakes",
+                  "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                  "type": "string"
+                },
+                {
+                  "const": "executive_comp",
+                  "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                  "type": "string"
+                },
+                {
+                  "const": "search",
+                  "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                  "type": "string"
+                },
+                {
+                  "const": "statistics",
+                  "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                  "type": "string"
+                },
+                {
+                  "const": "imbalance",
+                  "description": "The auction imbalance a venue publishes before an open or close.",
+                  "type": "string"
+                },
+                {
+                  "const": "status",
+                  "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                  "type": "string"
+                },
+                {
+                  "const": "instrument",
+                  "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                  "type": "string"
+                },
+                {
+                  "const": "details",
+                  "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                  "type": "string"
+                },
+                {
+                  "const": "series",
+                  "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                  "type": "string"
+                },
+                {
+                  "const": "economic",
+                  "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                  "type": "string"
+                },
+                {
+                  "const": "ipos",
+                  "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                  "type": "string"
+                },
+                {
+                  "const": "index_daily",
+                  "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                  "type": "string"
+                },
+                {
+                  "const": "constituents",
+                  "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                  "type": "string"
+                },
+                {
+                  "const": "option_flow",
+                  "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                  "type": "string"
+                },
+                {
+                  "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                  "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                  "type": "string"
+                }
+              ],
+              "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+            },
+            "symbol": {
+              "type": "string"
+            },
+            "timeframe": {
+              "description": "The stream subscription's, where it has one.",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "4h",
+                "D",
+                "W",
+                "M",
+                "Y",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "product",
+            "symbol",
+            "timeframe",
+            "error"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "parts": {
+        "description": "One per symbol that answered, in the asked order. A product keyed by no symbol\nanswers one part per (class, provider) that answered, `symbol: None`.",
+        "items": {
+          "properties": {
+            "clamped": {
+              "description": "`limit` cut the rows; ask again from `through_utc`.",
+              "type": "boolean"
+            },
+            "class": {
+              "description": "`None` for a part of no instrument class (a `series:` item, the\neconomic calendar).",
+              "enum": [
+                "equity",
+                "index",
+                "future",
+                "option",
+                "crypto",
+                "future_option",
+                "forex",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cost_usd": {
+              "default": null,
+              "description": "`dry_run`: what the uncovered span costs, `rows` the product's shape empty\n(a zero-row batch, `Native([])`), `count` 0. Else what this read\nspent, if anything.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "count": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "description": "One body: `{\"error\": <code>, \"reason\": <words>, …fields}`.",
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "error": {
+                          "const": "bad_ask",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "No credential, or it did not read.",
+                      "properties": {
+                        "error": {
+                          "const": "not_linked",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "provider",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A credential sealed in the vault this session has not opened.",
+                      "properties": {
+                        "error": {
+                          "const": "vault_locked",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "provider",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "The vendor lists no such symbol.",
+                      "properties": {
+                        "error": {
+                          "const": "not_listed",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "symbol": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "symbol",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "`reason` is today's `\"<p>: <why>; …\"`.",
+                      "properties": {
+                        "class": {
+                          "description": "`None` for a product of no instrument class.",
+                          "enum": [
+                            "equity",
+                            "index",
+                            "future",
+                            "option",
+                            "crypto",
+                            "future_option",
+                            "forex",
+                            null
+                          ],
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "const": "not_served",
+                          "type": "string"
+                        },
+                        "product": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "bars",
+                                "trades",
+                                "quotes",
+                                "depth",
+                                "chains",
+                                "corporate_actions",
+                                "news",
+                                "screener",
+                                "fundamentals",
+                                "earnings"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "const": "filings",
+                              "description": "A filer's SEC filings index: one row per accession.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "filing_sections",
+                              "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "insider_trades",
+                              "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "holdings",
+                              "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "ownership_stakes",
+                              "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "executive_comp",
+                              "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "search",
+                              "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "statistics",
+                              "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "imbalance",
+                              "description": "The auction imbalance a venue publishes before an open or close.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "status",
+                              "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "instrument",
+                              "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                              "type": "string"
+                            },
+                            {
+                              "const": "details",
+                              "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "series",
+                              "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                              "type": "string"
+                            },
+                            {
+                              "const": "economic",
+                              "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                              "type": "string"
+                            },
+                            {
+                              "const": "ipos",
+                              "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                              "type": "string"
+                            },
+                            {
+                              "const": "index_daily",
+                              "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "constituents",
+                              "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "option_flow",
+                              "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                              "type": "string"
+                            },
+                            {
+                              "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                              "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                              "type": "string"
+                            }
+                          ],
+                          "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "skipped": {
+                          "items": {
+                            "properties": {
+                              "provider": {
+                                "pattern": "^[a-z0-9_-]+$",
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "provider",
+                              "reason"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "product",
+                        "class",
+                        "skipped",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "const": "fetch_first",
+                          "type": "string"
+                        },
+                        "from": {
+                          "description": "The gaps' hull.",
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "gaps": {
+                          "description": "Every span the store lacks; empty where the path has none.",
+                          "items": true,
+                          "type": "array"
+                        },
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "quote_usd": {
+                          "default": null,
+                          "description": "What buying them costs, `None` where no provider prices it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "provider",
+                        "from",
+                        "to",
+                        "gaps",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A buy the device's data budget refuses; `reason` says how the user\nraises it.",
+                      "properties": {
+                        "budget_usd": {
+                          "description": "The device's data budget.",
+                          "type": "string"
+                        },
+                        "error": {
+                          "const": "budget",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "default": null,
+                          "description": "The provider the buy is from, `null` where none is named.",
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "quote_usd": {
+                          "description": "What the buy would cost.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "spent_usd": {
+                          "description": "What the pull log and the buys held before this one have spent.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "spent_usd",
+                        "budget_usd",
+                        "quote_usd",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A `cursor` the kernel no longer holds.",
+                      "properties": {
+                        "error": {
+                          "const": "cursor_expired",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "const": "no_replay",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "provider",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "const": "rate_limited",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "rest_after": {
+                          "format": "int64",
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "provider",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "error": {
+                          "const": "vendor",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "provider",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A seat's read unanswered within its `timeout_s`.",
+                      "properties": {
+                        "after_s": {
+                          "format": "uint32",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "error": {
+                          "const": "timeout",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "after_s",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A styled bars read past its row cap, or over a span past `limit`.",
+                      "properties": {
+                        "error": {
+                          "const": "too_many_rows",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A [`Get`] whose `to` is past its `at`.",
+                      "properties": {
+                        "at": {
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "error": {
+                          "const": "lookahead",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "at",
+                        "to",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "Rows with no column saying when they became known, so a read at an\ninstant cannot cut them: the kernel's defect, never a pass.",
+                      "properties": {
+                        "error": {
+                          "const": "unknowable",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A joined read's candidate still reading behind it: only ever on an\nerror part, its figures absent until a `changed` frame.",
+                      "properties": {
+                        "error": {
+                          "const": "pending",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "provider",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "Two providers' bars disagree where a composed series joins them at\n`at`, after the older side was fetched again: ask again from `at`.",
+                      "properties": {
+                        "at": {
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "error": {
+                          "const": "seam",
+                          "type": "string"
+                        },
+                        "providers": {
+                          "description": "The higher-ranked side, then the lower.",
+                          "items": {
+                            "pattern": "^[a-z0-9_-]+$",
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "providers",
+                        "at",
+                        "reason"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A partial answer. A span part's `rows` are always contiguous from the ask's\n`from_utc`: a refused uncovered head refuses the whole part (it goes to\n`missing`); a refused tail (a rate limit mid-fetch) is this partial answer."
+            },
+            "fetched_at_utc": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "provider": {
+              "description": "Who served it. `None` only for a part read from a custom dataset.",
+              "pattern": "^[a-z0-9_-]+$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rows": {
+              "anyOf": [
+                {
+                  "description": "A registered table's rows ([`DataProduct::Series`]), UTC seconds:\n`values` one column each, in `columns`' order.",
+                  "properties": {
+                    "columns": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "knowable_utc": {
+                      "items": {
+                        "format": "int64",
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "t": {
+                      "items": {
+                        "format": "int64",
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "values": {
+                      "items": {
+                        "items": {
+                          "format": "double",
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "columns",
+                    "t",
+                    "knowable_utc",
+                    "values"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Every other product: the vendor's rows, each stamped `ts_utc`.",
+                  "items": true,
+                  "type": "array"
+                }
+              ],
+              "description": "Serialized untagged: the client knows the product it asked. Read back, an\nobject is `Series` and an array `Native`."
+            },
+            "segments": {
+              "description": "A composed equity bars part: which provider's series answers each\nstretch of `rows`, in time order. Empty for every other part.",
+              "items": {
+                "description": "One provider's stretch of a stitched part (composed bars, a tick span over\ndays), `[from_utc, to_utc)`.",
+                "properties": {
+                  "from_utc": {
+                    "description": "The stretch's start, Unix seconds, inclusive.",
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "provider": {
+                    "description": "Who answered this stretch.",
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "to_utc": {
+                    "description": "The stretch's end, Unix seconds, exclusive.",
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "from_utc",
+                  "to_utc"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "source": {
+              "description": "`Store` what the store answered (a held span or a stored now answer);\n`Vendor` a round trip this read made.",
+              "enum": [
+                "store",
+                "vendor"
+              ],
+              "type": "string"
+            },
+            "symbol": {
+              "description": "The asked item, its `Display` form on the wire; `None` for a product\nkeyed by no symbol.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "through_utc": {
+              "description": "Span reads: every row the provider serves in `[from_utc, through_utc)` is in\n`rows` (the end of the last closed bar, or the limit's cut). Page or stream on from it.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "class",
+            "provider",
+            "source",
+            "count",
+            "clamped",
+            "rows"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "product": {
+        "anyOf": [
+          {
+            "enum": [
+              "bars",
+              "trades",
+              "quotes",
+              "depth",
+              "chains",
+              "corporate_actions",
+              "news",
+              "screener",
+              "fundamentals",
+              "earnings"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "filings",
+            "description": "A filer's SEC filings index: one row per accession.",
+            "type": "string"
+          },
+          {
+            "const": "filing_sections",
+            "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+            "type": "string"
+          },
+          {
+            "const": "insider_trades",
+            "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+            "type": "string"
+          },
+          {
+            "const": "holdings",
+            "description": "13F-HR holdings: one row per position of a filer's quarter.",
+            "type": "string"
+          },
+          {
+            "const": "ownership_stakes",
+            "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+            "type": "string"
+          },
+          {
+            "const": "executive_comp",
+            "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+            "type": "string"
+          },
+          {
+            "const": "search",
+            "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+            "type": "string"
+          },
+          {
+            "const": "statistics",
+            "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+            "type": "string"
+          },
+          {
+            "const": "imbalance",
+            "description": "The auction imbalance a venue publishes before an open or close.",
+            "type": "string"
+          },
+          {
+            "const": "status",
+            "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+            "type": "string"
+          },
+          {
+            "const": "instrument",
+            "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+            "type": "string"
+          },
+          {
+            "const": "details",
+            "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+            "type": "string"
+          },
+          {
+            "const": "series",
+            "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+            "type": "string"
+          },
+          {
+            "const": "economic",
+            "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+            "type": "string"
+          },
+          {
+            "const": "ipos",
+            "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+            "type": "string"
+          },
+          {
+            "const": "index_daily",
+            "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+            "type": "string"
+          },
+          {
+            "const": "constituents",
+            "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+            "type": "string"
+          },
+          {
+            "const": "option_flow",
+            "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+            "type": "string"
+          },
+          {
+            "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+            "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+            "type": "string"
+          }
+        ],
+        "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+      }
+    },
+    "required": [
+      "product",
+      "parts",
+      "missing"
+    ],
+    "title": "Answer",
+    "type": "object"
+  },
+  "ReadError": {
+    "description": "One body: `{\"error\": <code>, \"reason\": <words>, …fields}`.",
+    "oneOf": [
+      {
+        "properties": {
+          "error": {
+            "const": "bad_ask",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "No credential, or it did not read.",
+        "properties": {
+          "error": {
+            "const": "not_linked",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "provider",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A credential sealed in the vault this session has not opened.",
+        "properties": {
+          "error": {
+            "const": "vault_locked",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "provider",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The vendor lists no such symbol.",
+        "properties": {
+          "error": {
+            "const": "not_listed",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "symbol",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "`reason` is today's `\"<p>: <why>; …\"`.",
+        "properties": {
+          "class": {
+            "description": "`None` for a product of no instrument class.",
+            "enum": [
+              "equity",
+              "index",
+              "future",
+              "option",
+              "crypto",
+              "future_option",
+              "forex",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "const": "not_served",
+            "type": "string"
+          },
+          "product": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bars",
+                  "trades",
+                  "quotes",
+                  "depth",
+                  "chains",
+                  "corporate_actions",
+                  "news",
+                  "screener",
+                  "fundamentals",
+                  "earnings"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "filings",
+                "description": "A filer's SEC filings index: one row per accession.",
+                "type": "string"
+              },
+              {
+                "const": "filing_sections",
+                "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                "type": "string"
+              },
+              {
+                "const": "insider_trades",
+                "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                "type": "string"
+              },
+              {
+                "const": "holdings",
+                "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                "type": "string"
+              },
+              {
+                "const": "ownership_stakes",
+                "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                "type": "string"
+              },
+              {
+                "const": "executive_comp",
+                "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                "type": "string"
+              },
+              {
+                "const": "search",
+                "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                "type": "string"
+              },
+              {
+                "const": "statistics",
+                "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                "type": "string"
+              },
+              {
+                "const": "imbalance",
+                "description": "The auction imbalance a venue publishes before an open or close.",
+                "type": "string"
+              },
+              {
+                "const": "status",
+                "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                "type": "string"
+              },
+              {
+                "const": "instrument",
+                "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                "type": "string"
+              },
+              {
+                "const": "details",
+                "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                "type": "string"
+              },
+              {
+                "const": "series",
+                "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "economic",
+                "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "ipos",
+                "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "index_daily",
+                "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                "type": "string"
+              },
+              {
+                "const": "constituents",
+                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "type": "string"
+              },
+              {
+                "const": "option_flow",
+                "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                "type": "string"
+              },
+              {
+                "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                "type": "string"
+              }
+            ],
+            "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "skipped": {
+            "items": {
+              "properties": {
+                "provider": {
+                  "pattern": "^[a-z0-9_-]+$",
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "provider",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "error",
+          "product",
+          "class",
+          "skipped",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "error": {
+            "const": "fetch_first",
+            "type": "string"
+          },
+          "from": {
+            "description": "The gaps' hull.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "gaps": {
+            "description": "Every span the store lacks; empty where the path has none.",
+            "items": true,
+            "type": "array"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "quote_usd": {
+            "default": null,
+            "description": "What buying them costs, `None` where no provider prices it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "to": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error",
+          "provider",
+          "from",
+          "to",
+          "gaps",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A buy the device's data budget refuses; `reason` says how the user\nraises it.",
+        "properties": {
+          "budget_usd": {
+            "description": "The device's data budget.",
+            "type": "string"
+          },
+          "error": {
+            "const": "budget",
+            "type": "string"
+          },
+          "provider": {
+            "default": null,
+            "description": "The provider the buy is from, `null` where none is named.",
+            "pattern": "^[a-z0-9_-]+$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quote_usd": {
+            "description": "What the buy would cost.",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "spent_usd": {
+            "description": "What the pull log and the buys held before this one have spent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "spent_usd",
+          "budget_usd",
+          "quote_usd",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A `cursor` the kernel no longer holds.",
+        "properties": {
+          "error": {
+            "const": "cursor_expired",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "error": {
+            "const": "no_replay",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "provider",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "error": {
+            "const": "rate_limited",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rest_after": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "error",
+          "provider",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "error": {
+            "const": "vendor",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "provider",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A seat's read unanswered within its `timeout_s`.",
+        "properties": {
+          "after_s": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "const": "timeout",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "after_s",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A styled bars read past its row cap, or over a span past `limit`.",
+        "properties": {
+          "error": {
+            "const": "too_many_rows",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A [`Get`] whose `to` is past its `at`.",
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "const": "lookahead",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "to": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error",
+          "at",
+          "to",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Rows with no column saying when they became known, so a read at an\ninstant cannot cut them: the kernel's defect, never a pass.",
+        "properties": {
+          "error": {
+            "const": "unknowable",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A joined read's candidate still reading behind it: only ever on an\nerror part, its figures absent until a `changed` frame.",
+        "properties": {
+          "error": {
+            "const": "pending",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "provider",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Two providers' bars disagree where a composed series joins them at\n`at`, after the older side was fetched again: ask again from `at`.",
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "const": "seam",
+            "type": "string"
+          },
+          "providers": {
+            "description": "The higher-ranked side, then the lower.",
+            "items": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "providers",
+          "at",
+          "reason"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "ReadError"
+  },
+  "Update": {
+    "description": "What a `Feed` yields. A request-level refusal is `Hub::stream`'s `Err`; a\nsymbol's arrives as [`Update::Refused`]. Serialized, `event` is the tag;\na `Batch`, and a trade off a `trades` stream ([`trades_batch`]), reach\nthe wire as Arrow.",
+    "oneOf": [
+      {
+        "description": "A bar's window finished: what a caller saw.",
+        "properties": {
+          "bar": {
+            "description": "A stream bar: `t` epoch seconds, `o`..`v` exact decimal strings.",
+            "properties": {
+              "c": {
+                "type": "string"
+              },
+              "h": {
+                "type": "string"
+              },
+              "l": {
+                "type": "string"
+              },
+              "o": {
+                "type": "string"
+              },
+              "t": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "v": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "o",
+              "h",
+              "l",
+              "c",
+              "v"
+            ],
+            "type": "object"
+          },
+          "event": {
+            "const": "closed",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "timeframe": {
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "4h",
+              "D",
+              "W",
+              "M",
+              "Y"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "symbol",
+          "provider",
+          "timeframe",
+          "bar"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "An in-progress republish of the current window, revised in place by\n(symbol, timeframe, bar.t). Kept apart from `Closed`, not a flag, as\n`hub/feed.rs` `FeedEvent` explains.",
+        "properties": {
+          "bar": {
+            "description": "A stream bar: `t` epoch seconds, `o`..`v` exact decimal strings.",
+            "properties": {
+              "c": {
+                "type": "string"
+              },
+              "h": {
+                "type": "string"
+              },
+              "l": {
+                "type": "string"
+              },
+              "o": {
+                "type": "string"
+              },
+              "t": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "v": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "o",
+              "h",
+              "l",
+              "c",
+              "v"
+            ],
+            "type": "object"
+          },
+          "event": {
+            "const": "forming",
+            "type": "string"
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "timeframe": {
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "4h",
+              "D",
+              "W",
+              "M",
+              "Y"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "symbol",
+          "provider",
+          "timeframe",
+          "bar"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A quote: the top of book. `ts_event` is the vendor's instant in\nns at its own precision, never Taji's; `ts_init` when Taji took it; both ride\nas decimal strings of nanoseconds, past a JSON number's 2^53.",
+        "properties": {
+          "ask_price": {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "ask_size": {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "bid_price": {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "bid_size": {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "class": {
+            "enum": [
+              "equity",
+              "index",
+              "future",
+              "option",
+              "crypto",
+              "future_option",
+              "forex"
+            ],
+            "type": "string"
+          },
+          "delayed": {
+            "description": "Whether the vendor says the tick is delayed; null where it does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "event": {
+            "const": "quote",
+            "type": "string"
+          },
+          "halted": {
+            "default": null,
+            "description": "Whether the vendor says the symbol is halted; null where it does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "session": {
+            "default": null,
+            "description": "The session the vendor says the quote is of (`pre`, `regular`, `post`,\n`24h`); null where it does not say. Never off the clock.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "ts_event": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ts_init": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "symbol",
+          "class",
+          "provider",
+          "ts_init"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A `trades` print. Corrections and retractions are not typed yet.",
+        "properties": {
+          "aggressor": {
+            "default": null,
+            "description": "The side that initiated the print, only where the venue states it.",
+            "enum": [
+              "buy",
+              "sell",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ask": {
+            "default": null,
+            "description": "The ask standing at the print, as `bid`.",
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "bid": {
+            "default": null,
+            "description": "The bid standing at the print as the provider states it; null where it states none.",
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "class": {
+            "enum": [
+              "equity",
+              "index",
+              "future",
+              "option",
+              "crypto",
+              "future_option",
+              "forex"
+            ],
+            "type": "string"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delayed": {
+            "description": "As [`QuoteTick::delayed`].",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "event": {
+            "const": "trade",
+            "type": "string"
+          },
+          "exchange": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_eligible": {
+            "description": "Whether the provider's reading of `conditions` lets this print set the\nlast sale (an odd lot or an out-of-sequence print does not); null where\nthe provider does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "off_exchange": {
+            "default": null,
+            "description": "Whether the print was reported to a FINRA facility (TRF, ADF, ORF), not\nan exchange; null where the source does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "price": {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "size": {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "ts_event": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ts_init": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "symbol",
+          "class",
+          "provider",
+          "price",
+          "conditions",
+          "ts_init"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "That subscription's upstream ended; nothing restarts it.",
+        "properties": {
+          "event": {
+            "const": "lapsed",
+            "type": "string"
+          },
+          "product": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bars",
+                  "trades",
+                  "quotes",
+                  "depth",
+                  "chains",
+                  "corporate_actions",
+                  "news",
+                  "screener",
+                  "fundamentals",
+                  "earnings"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "filings",
+                "description": "A filer's SEC filings index: one row per accession.",
+                "type": "string"
+              },
+              {
+                "const": "filing_sections",
+                "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                "type": "string"
+              },
+              {
+                "const": "insider_trades",
+                "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                "type": "string"
+              },
+              {
+                "const": "holdings",
+                "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                "type": "string"
+              },
+              {
+                "const": "ownership_stakes",
+                "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                "type": "string"
+              },
+              {
+                "const": "executive_comp",
+                "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                "type": "string"
+              },
+              {
+                "const": "search",
+                "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                "type": "string"
+              },
+              {
+                "const": "statistics",
+                "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                "type": "string"
+              },
+              {
+                "const": "imbalance",
+                "description": "The auction imbalance a venue publishes before an open or close.",
+                "type": "string"
+              },
+              {
+                "const": "status",
+                "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                "type": "string"
+              },
+              {
+                "const": "instrument",
+                "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                "type": "string"
+              },
+              {
+                "const": "details",
+                "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                "type": "string"
+              },
+              {
+                "const": "series",
+                "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "economic",
+                "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "ipos",
+                "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "index_daily",
+                "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                "type": "string"
+              },
+              {
+                "const": "constituents",
+                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "type": "string"
+              },
+              {
+                "const": "option_flow",
+                "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                "type": "string"
+              },
+              {
+                "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                "type": "string"
+              }
+            ],
+            "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "timeframe": {
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "4h",
+              "D",
+              "W",
+              "M",
+              "Y",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "product",
+          "symbol",
+          "timeframe",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "That subscription's source does not publish now, for `reason` (its\nprovider and hours). Not terminal: the subscription stays open, and its\nnext row is the resume.",
+        "properties": {
+          "event": {
+            "const": "shut",
+            "type": "string"
+          },
+          "product": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bars",
+                  "trades",
+                  "quotes",
+                  "depth",
+                  "chains",
+                  "corporate_actions",
+                  "news",
+                  "screener",
+                  "fundamentals",
+                  "earnings"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "filings",
+                "description": "A filer's SEC filings index: one row per accession.",
+                "type": "string"
+              },
+              {
+                "const": "filing_sections",
+                "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                "type": "string"
+              },
+              {
+                "const": "insider_trades",
+                "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                "type": "string"
+              },
+              {
+                "const": "holdings",
+                "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                "type": "string"
+              },
+              {
+                "const": "ownership_stakes",
+                "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                "type": "string"
+              },
+              {
+                "const": "executive_comp",
+                "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                "type": "string"
+              },
+              {
+                "const": "search",
+                "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                "type": "string"
+              },
+              {
+                "const": "statistics",
+                "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                "type": "string"
+              },
+              {
+                "const": "imbalance",
+                "description": "The auction imbalance a venue publishes before an open or close.",
+                "type": "string"
+              },
+              {
+                "const": "status",
+                "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                "type": "string"
+              },
+              {
+                "const": "instrument",
+                "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                "type": "string"
+              },
+              {
+                "const": "details",
+                "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                "type": "string"
+              },
+              {
+                "const": "series",
+                "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "economic",
+                "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "ipos",
+                "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "index_daily",
+                "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                "type": "string"
+              },
+              {
+                "const": "constituents",
+                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "type": "string"
+              },
+              {
+                "const": "option_flow",
+                "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                "type": "string"
+              },
+              {
+                "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                "type": "string"
+              }
+            ],
+            "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+          },
+          "provider": {
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "timeframe": {
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "4h",
+              "D",
+              "W",
+              "M",
+              "Y",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "product",
+          "symbol",
+          "timeframe",
+          "provider",
+          "reason"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "That subscription was refused before any row, or every provider's plan\nrefused it mid-stream.",
+        "properties": {
+          "error": {
+            "description": "One body: `{\"error\": <code>, \"reason\": <words>, …fields}`.",
+            "oneOf": [
+              {
+                "properties": {
+                  "error": {
+                    "const": "bad_ask",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "No credential, or it did not read.",
+                "properties": {
+                  "error": {
+                    "const": "not_linked",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "provider",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A credential sealed in the vault this session has not opened.",
+                "properties": {
+                  "error": {
+                    "const": "vault_locked",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "provider",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The vendor lists no such symbol.",
+                "properties": {
+                  "error": {
+                    "const": "not_listed",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "symbol": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "symbol",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "`reason` is today's `\"<p>: <why>; …\"`.",
+                "properties": {
+                  "class": {
+                    "description": "`None` for a product of no instrument class.",
+                    "enum": [
+                      "equity",
+                      "index",
+                      "future",
+                      "option",
+                      "crypto",
+                      "future_option",
+                      "forex",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "not_served",
+                    "type": "string"
+                  },
+                  "product": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "bars",
+                          "trades",
+                          "quotes",
+                          "depth",
+                          "chains",
+                          "corporate_actions",
+                          "news",
+                          "screener",
+                          "fundamentals",
+                          "earnings"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "const": "filings",
+                        "description": "A filer's SEC filings index: one row per accession.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "filing_sections",
+                        "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "insider_trades",
+                        "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "holdings",
+                        "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "ownership_stakes",
+                        "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "executive_comp",
+                        "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "search",
+                        "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "statistics",
+                        "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "imbalance",
+                        "description": "The auction imbalance a venue publishes before an open or close.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "status",
+                        "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "instrument",
+                        "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                        "type": "string"
+                      },
+                      {
+                        "const": "details",
+                        "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "series",
+                        "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                        "type": "string"
+                      },
+                      {
+                        "const": "economic",
+                        "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                        "type": "string"
+                      },
+                      {
+                        "const": "ipos",
+                        "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                        "type": "string"
+                      },
+                      {
+                        "const": "index_daily",
+                        "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "constituents",
+                        "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "option_flow",
+                        "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                        "type": "string"
+                      },
+                      {
+                        "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                        "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                        "type": "string"
+                      }
+                    ],
+                    "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "skipped": {
+                    "items": {
+                      "properties": {
+                        "provider": {
+                          "pattern": "^[a-z0-9_-]+$",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "error",
+                  "product",
+                  "class",
+                  "skipped",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "const": "fetch_first",
+                    "type": "string"
+                  },
+                  "from": {
+                    "description": "The gaps' hull.",
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "gaps": {
+                    "description": "Every span the store lacks; empty where the path has none.",
+                    "items": true,
+                    "type": "array"
+                  },
+                  "provider": {
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "quote_usd": {
+                    "default": null,
+                    "description": "What buying them costs, `None` where no provider prices it.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "error",
+                  "provider",
+                  "from",
+                  "to",
+                  "gaps",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A buy the device's data budget refuses; `reason` says how the user\nraises it.",
+                "properties": {
+                  "budget_usd": {
+                    "description": "The device's data budget.",
+                    "type": "string"
+                  },
+                  "error": {
+                    "const": "budget",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "default": null,
+                    "description": "The provider the buy is from, `null` where none is named.",
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "quote_usd": {
+                    "description": "What the buy would cost.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "spent_usd": {
+                    "description": "What the pull log and the buys held before this one have spent.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "spent_usd",
+                  "budget_usd",
+                  "quote_usd",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A `cursor` the kernel no longer holds.",
+                "properties": {
+                  "error": {
+                    "const": "cursor_expired",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "const": "no_replay",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "provider",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "const": "rate_limited",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "rest_after": {
+                    "format": "int64",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "error",
+                  "provider",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "const": "vendor",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "provider",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A seat's read unanswered within its `timeout_s`.",
+                "properties": {
+                  "after_s": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "error": {
+                    "const": "timeout",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "after_s",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A styled bars read past its row cap, or over a span past `limit`.",
+                "properties": {
+                  "error": {
+                    "const": "too_many_rows",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A [`Get`] whose `to` is past its `at`.",
+                "properties": {
+                  "at": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "error": {
+                    "const": "lookahead",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "error",
+                  "at",
+                  "to",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Rows with no column saying when they became known, so a read at an\ninstant cannot cut them: the kernel's defect, never a pass.",
+                "properties": {
+                  "error": {
+                    "const": "unknowable",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A joined read's candidate still reading behind it: only ever on an\nerror part, its figures absent until a `changed` frame.",
+                "properties": {
+                  "error": {
+                    "const": "pending",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "pattern": "^[a-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "provider",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Two providers' bars disagree where a composed series joins them at\n`at`, after the older side was fetched again: ask again from `at`.",
+                "properties": {
+                  "at": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "error": {
+                    "const": "seam",
+                    "type": "string"
+                  },
+                  "providers": {
+                    "description": "The higher-ranked side, then the lower.",
+                    "items": {
+                      "pattern": "^[a-z0-9_-]+$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "providers",
+                  "at",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "event": {
+            "const": "refused",
+            "type": "string"
+          },
+          "product": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bars",
+                  "trades",
+                  "quotes",
+                  "depth",
+                  "chains",
+                  "corporate_actions",
+                  "news",
+                  "screener",
+                  "fundamentals",
+                  "earnings"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "filings",
+                "description": "A filer's SEC filings index: one row per accession.",
+                "type": "string"
+              },
+              {
+                "const": "filing_sections",
+                "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+                "type": "string"
+              },
+              {
+                "const": "insider_trades",
+                "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+                "type": "string"
+              },
+              {
+                "const": "holdings",
+                "description": "13F-HR holdings: one row per position of a filer's quarter.",
+                "type": "string"
+              },
+              {
+                "const": "ownership_stakes",
+                "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+                "type": "string"
+              },
+              {
+                "const": "executive_comp",
+                "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+                "type": "string"
+              },
+              {
+                "const": "search",
+                "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+                "type": "string"
+              },
+              {
+                "const": "statistics",
+                "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+                "type": "string"
+              },
+              {
+                "const": "imbalance",
+                "description": "The auction imbalance a venue publishes before an open or close.",
+                "type": "string"
+              },
+              {
+                "const": "status",
+                "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+                "type": "string"
+              },
+              {
+                "const": "instrument",
+                "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+                "type": "string"
+              },
+              {
+                "const": "details",
+                "description": "One instrument's identity, profile, contract and key statistics\n([`crate::details`]), composed off the linked sources' `instrument`\nand `fundamentals`.",
+                "type": "string"
+              },
+              {
+                "const": "series",
+                "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "economic",
+                "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is not in [`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "ipos",
+                "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so not in\n[`Self::ALL`].",
+                "type": "string"
+              },
+              {
+                "const": "index_daily",
+                "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+                "type": "string"
+              },
+              {
+                "const": "constituents",
+                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "type": "string"
+              },
+              {
+                "const": "option_flow",
+                "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+                "type": "string"
+              },
+              {
+                "description": "A plugin's own product, `<id>.<name>`, known by registration alone\n([`DataProduct::register`]): not in [`Self::ALL`].",
+                "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                "type": "string"
+              }
+            ],
+            "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "timeframe": {
+            "description": "The stream subscription's, where it has one.",
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "4h",
+              "D",
+              "W",
+              "M",
+              "Y",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "product",
+          "symbol",
+          "timeframe",
+          "error"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "Update"
+  }
+}

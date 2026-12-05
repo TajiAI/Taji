@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- A link with no target (an agent answer's) opens outside: the page is never navigated away. -->
+    <base target="_blank" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="dark" />
+    <title>Taji</title>
+    <!-- No icon: else the browser asks /favicon.ico with no wire token and logs the 401. -->
+    <link rel="icon" href="data:," />
+    <!-- The phone installs Taji off these; /app/ is tokenless, so no 401. -->
+    <link rel="manifest" href="/app/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/app/icon-180.png" />
+    <!-- The faces the first paint uses, fetched with the page rather than after its stylesheet. -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="../packages/kit/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="../packages/kit/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

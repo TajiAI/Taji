@@ -1,0 +1,94 @@
+/* The left bar (LeftBar.tsx): a frame card of Taji glass (frame.css), --frame-side wide, the window's gutter round it.
+   The pages, then the desks scrolling, then the foot. A row's hover and the current one an inset --wash box. */
+.side{flex:none;display:flex;flex-direction:column;gap:var(--sp-2);box-sizing:border-box;width:var(--frame-side);min-height:0;
+  margin:var(--frame-gap) 0 var(--frame-gap) var(--frame-gap);padding:var(--sp-8);font-size:var(--fs-body);color:var(--ink)}
+.side[data-open="false"]{display:none}
+.sd-group{display:flex;flex-direction:column;gap:var(--sp-2);padding-bottom:var(--sp-8)}
+.sd-desks{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:var(--sp-2);overflow:auto}
+.sd-row,.sd-name{display:flex;align-items:center;gap:var(--sp-6);min-width:0;height:32px;padding:0 var(--sp-8);border:0;
+  border-radius:var(--r-control);background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.sd-row:hover:not(:disabled),.sd-row[aria-current]{background:var(--wash)}
+.sd-row:disabled{color:var(--ink-3);cursor:default}
+.sd-row svg{flex:none;color:var(--ink-2)}
+.sd-tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.sd-desk-row{display:flex;align-items:center;border-radius:var(--r-control)}
+.sd-desk-row:hover,.sd-desk-row[data-current]{background:var(--wash)}
+/* A conversation dragged over another desk: that desk's head ringed, where the release moves it. */
+.sd-desk[data-drop]>.sd-desk-row{box-shadow:inset 0 0 0 2px var(--accent)}
+.sd-desk-row[data-current] .sd-name{font-weight:600}
+.sd-name{flex:1;padding-left:0}
+.sd-chev,.sd-more{flex:none;display:grid;place-items:center;width:24px;height:32px;padding:0;border:0;background:none;color:var(--ink-2);cursor:pointer}
+.sd-desk[data-open="true"] .sd-chev svg{transform:rotate(90deg)}
+.sd-more{margin-right:var(--sp-2);opacity:0}
+.sd-desk-row:is(:hover,:focus-within) .sd-more,.sd-more[data-popup-open]{opacity:1}
+.sd-chev:hover,.sd-more:hover{color:var(--ink)}
+.sd-field{height:32px;min-width:0;padding:0 var(--sp-8);font:inherit;color:var(--ink);border:0;border-radius:var(--r-control);
+  background:var(--well);box-shadow:var(--rim-focus);outline:none}
+.sd-desk-row .sd-field{flex:1}
+.sd-said{font-size:var(--fs-micro);color:var(--over)}
+.sd-find{position:relative;display:flex;align-items:center}
+.sd-find svg{position:absolute;left:var(--sp-8);color:var(--ink-3);pointer-events:none}
+.sd-find .sd-search{flex:1;border-radius:var(--r-tab);padding-left:calc(var(--sp-8) + 14px + var(--sp-6));box-shadow:var(--rim-well)}
+.sd-find .sd-search:focus{box-shadow:var(--rim-focus)}
+.sd-nomatch{display:none;margin:0;padding:0 var(--sp-8);color:var(--ink-3)}
+.sd-desks:not(:has(.sd-desk, .sd-deep)) .sd-nomatch{display:block}
+.sd-deep{display:flex;flex-direction:column;gap:var(--sp-2)}
+.sd-deep-head{margin:var(--sp-8) 0 var(--sp-4);padding:0 var(--sp-8);font-size:var(--fs-micro);color:var(--ink-3)}
+.sd-deep .sd-thread{flex:none;border-radius:var(--r-control)}
+.sd-deep .sd-thread:hover{background:var(--wash)}
+.sd-snippet{font-size:var(--fs-micro);color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+/* A desk's conversations: indented under its name, one 32px line (two with a hand), the agent's mark leading, a pinned one's
+   pin after it; the list holds the reorder line among the pinned ones. */
+.sd-threads{position:relative;display:flex;flex-direction:column;gap:var(--sp-2);padding-left:24px}
+.sd-threads[hidden]{display:none}
+.sd-th-row{position:relative;display:flex;align-items:center;border-radius:var(--r-control)}
+.sd-th-row .sd-more{position:absolute;right:var(--sp-2);top:0;height:100%;border-radius:var(--r-control);background:var(--wash);margin:0}
+.sd-th-row:hover,.sd-th-row[data-current]{background:var(--wash)}
+.sd-th-row:is(:hover,:focus-within) .sd-more,.sd-th-row .sd-more[data-popup-open]{opacity:1}
+.sd-thread{flex:1;min-width:0;display:flex;align-items:center;gap:var(--sp-8);min-height:32px;padding:var(--sp-4) 0 var(--sp-4) var(--sp-8);
+  border:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.sd-pin{flex:none;color:var(--ink-3)}
+.sd-th-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.sd-th-row[data-current] .sd-tt{font-weight:600}
+.sd-thread .hand-thread{font-size:var(--fs-micro);color:var(--ink-2)}
+.sd-th-row .sd-field{flex:1}
+.sd-none,.sd-threads .sd-row{margin:0;padding:0 var(--sp-8);font-size:var(--fs-micro);color:var(--ink-3)}
+.sd-none{display:flex;align-items:center;height:28px}
+.sd-threads .sd-row{height:28px;color:var(--ink-2)}
+.sd-refused{color:var(--over)}
+/* An MCP session under the conversations: a conversation's two lines, its mark or a dot, its name over its act count and
+   last act's time; its acts in a popover, each its words over its time, Undo at its end. */
+.sd-threads .sd-mcp{height:auto;min-height:32px;gap:var(--sp-8);padding-block:var(--sp-4);font-size:var(--fs-body);color:var(--ink)}
+.sd-mcp[data-popup-open]{background:var(--wash)}
+.sd-mcp .dot{margin:0 4px;background:var(--ink-3)}
+.sd-mcp-at{font-size:var(--fs-micro);color:var(--ink-2)}
+.float.sd-mcp-pop{display:flex;flex-direction:column;width:300px;padding:var(--sp-6)}
+.sd-mcp-head{display:flex;align-items:baseline;gap:var(--sp-6);margin:0;padding:var(--sp-4) var(--sp-8) var(--sp-6);font-weight:600}
+.sd-mcp-ver{font-size:var(--fs-micro);font-weight:400;color:var(--ink-2)}
+.sd-mcp-acts{display:flex;flex-direction:column;margin:0;padding:0;list-style:none}
+.sd-mcp-act{display:flex;align-items:center;gap:var(--sp-8);min-height:32px;padding:var(--sp-4) var(--sp-8);border-radius:var(--r-glass-row)}
+
+.sd-foot{display:flex;align-items:center;gap:var(--sp-4);padding-top:var(--sp-8)}
+.sd-account{flex:1}
+.sd-logos{padding:var(--sp-4) var(--sp-8) 0;font-size:var(--fs-micro);color:var(--ink-3);text-decoration:none}
+.sd-logos:hover{color:var(--ink-2)}
+.tb-item :is(.sd-dot,.sd-badge),.sd-sub svg{margin-left:auto}
+.sd-sub svg{color:var(--ink-2)}
+.float .tb-item.sd-sub[data-popup-open]{background:var(--wash)}
+.sd-dot{display:block;flex:none;width:8px;height:8px;border-radius:var(--r-pill)}
+.sd-swatch{display:block;flex:none;width:var(--sp-12);height:var(--sp-12);border-radius:var(--r-pill)}
+.sd-badge{min-width:16px;height:16px;padding:0 5px;box-sizing:border-box;border-radius:var(--r-badge);background:var(--danger);
+  color:var(--ink-white);font-size:var(--fs-section);line-height:16px;text-align:center}
+
+/* Under 900px: a drawer over the frame from the window's left edge, the frame dimmed and inert behind it. */
+.side-scrim{position:fixed;inset:0;z-index:44;background:var(--scrim)}
+.side-drawer{position:fixed;z-index:45;top:0;bottom:0;left:0;display:flex;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left)}
+
+@media (forced-colors:active){
+  .sd-row[aria-current],.sd-desk-row[data-current],.sd-th-row[data-current]{forced-color-adjust:none;background:Highlight;color:HighlightText}
+  .sd-th-row[data-current] .hand-thread{color:inherit}
+  .sd-desk[data-drop]>.sd-desk-row{forced-color-adjust:none;box-shadow:inset 0 0 0 2px Highlight}
+  :is(.sd-field,.sd-find .sd-search){outline:1px solid CanvasText;outline-offset:-1px}
+}

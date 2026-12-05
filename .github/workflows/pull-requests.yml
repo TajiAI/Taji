@@ -1,0 +1,31 @@
+name: pull-requests
+
+# CONTRIBUTING.md: pull requests are not accepted yet. Each open one from outside the maintainers is closed with a
+# pointer to it; the maintainers' and Dependabot's stay open. A schedule rather than `pull_request_target`, which
+# GitHub refuses on a public repository by default: this job runs from `main` and never touches a pull request's code.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pull-requests
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/pulls?state=open&per_page=100" --paginate \
+            --jq '.[] | select(.user.type != "Bot" and ([.author_association] | inside(["OWNER","MEMBER","COLLABORATOR"]) | not)) | .number' |
+          while read -r n; do
+            gh pr close "$n" -R "$REPO" --comment "Thanks for this. Taji does not accept pull requests yet (CONTRIBUTING.md): please open an issue with what you observed and the commands that reproduce it."
+          done

@@ -1,0 +1,62 @@
+id = "alpaca"
+name = "Alpaca"
+version = "0.1.0"
+about = "A US broker with a free paper account: trade stocks, options and crypto through it and read its market data."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "alpaca"
+
+[[link]]
+form = "alpaca-paper"
+env = "paper"
+kind = "fields"
+group = "Brokerages"
+title = "Alpaca"
+lede = "Paste the paper API key and secret; Taji seals them in the vault."
+next = "Paste the paper key pair"
+risk = "No real money: fills are simulated."
+act = "Link paper"
+redo = "Replace key"
+brief = { why = "Practice with simulated money on Alpaca's market data. The recommended first link.", reads = "Taji reads your paper balances, positions and orders, and Alpaca's market data.", never = "Taji never moves money in or out, and never asks for your password.", need = "A free Alpaca account (email only, no funding), then the paper API key and secret from its dashboard." }
+steps = [
+  { id = "account", yours = true, title = "Open your Alpaca account", say = "Sign up for a Paper Only Account with your email; no funding is needed.", open = "https://app.alpaca.markets/signup" },
+  { id = "keys", title = "Generate your key pair", say = "On the dashboard, switch the top navigation to Paper Trading.\nIn the API Keys module on the right, press Generate New Key.\nCopy both the API Key and Secret Key immediately; the secret appears once.", open = "https://app.alpaca.markets/dashboard/overview" },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+  { name = "secret", label = "API secret", kind = "secret" },
+]
+sources = [
+  ["Market data plans", "https://docs.alpaca.markets/docs/about-market-data-api"],
+  ["Trading API", "https://docs.alpaca.markets/docs/trading-api"],
+  ["Orders", "https://docs.alpaca.markets/docs/orders-at-alpaca"],
+  ["Options", "https://docs.alpaca.markets/docs/options-trading"],
+]
+
+[[link]]
+form = "alpaca-live"
+env = "live"
+kind = "fields"
+group = "Brokerages"
+title = "Alpaca"
+lede = "Paste the live API key and secret, not the paper pair; Taji seals them in the vault."
+next = "Paste the live key pair"
+risk = "Real money: every order this key sends is real."
+act = "Link live"
+redo = "Replace key"
+brief = { why = "Trade your funded Alpaca account in this window; your agent reads it.", reads = "Taji reads your balances, positions and orders, and Alpaca's market data.", never = "Taji never moves money in or out, and never asks for your password.", need = "The live API key and secret from your Alpaca dashboard, not the paper pair." }
+steps = [
+  { id = "account", yours = true, title = "Open your Alpaca account", say = "Start live onboarding with Alpaca Securities LLC from your paper-only account.\nSubmit your identity details to open the live brokerage account.\nFund the account from the dashboard and complete the MFA code prompt." },
+  { id = "keys", title = "Generate your key pair", say = "Switch your dashboard to the live account; live keys are separate from paper keys.\nIn the dashboard's API Keys module, generate a new live key pair.\nCopy both the API Key and Secret Key immediately; the secret appears once." },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+  { name = "secret", label = "API secret", kind = "secret" },
+]
+sources = [
+  ["Market data plans", "https://docs.alpaca.markets/docs/about-market-data-api"],
+  ["Trading API", "https://docs.alpaca.markets/docs/trading-api"],
+  ["Orders", "https://docs.alpaca.markets/docs/orders-at-alpaca"],
+  ["Options", "https://docs.alpaca.markets/docs/options-trading"],
+]

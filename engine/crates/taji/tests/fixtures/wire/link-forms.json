@@ -1,0 +1,1856 @@
+{
+  "forms": [
+    {
+      "act": "Link paper",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "A free Alpaca account (email only, no funding), then the paper API key and secret from its dashboard.",
+        "never": "Taji never moves money in or out, and never asks for your password.",
+        "reads": "Taji reads your paper balances, positions and orders, and Alpaca's market data.",
+        "why": "Practice with simulated money on Alpaca's market data. The recommended first link."
+      },
+      "env": "paper",
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API secret",
+          "name": "secret",
+          "on": null
+        }
+      ],
+      "form": "alpaca-paper",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste the paper API key and secret; Taji seals them in the vault.",
+      "next": "Paste the paper key pair",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "alpaca",
+      "post": {
+        "body": {
+          "env": "paper",
+          "venue": "alpaca"
+        },
+        "route": "link/venue/link"
+      },
+      "record": "alpaca",
+      "redo": "Replace key",
+      "refusals": {},
+      "relink": null,
+      "risk": "No real money: fills are simulated.",
+      "sources": [
+        [
+          "Market data plans",
+          "https://docs.alpaca.markets/docs/about-market-data-api"
+        ],
+        [
+          "Trading API",
+          "https://docs.alpaca.markets/docs/trading-api"
+        ],
+        [
+          "Orders",
+          "https://docs.alpaca.markets/docs/orders-at-alpaca"
+        ],
+        [
+          "Options",
+          "https://docs.alpaca.markets/docs/options-trading"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": "https://app.alpaca.markets/signup",
+          "say": "Sign up for a Paper Only Account with your email; no funding is needed.",
+          "title": "Open your Alpaca account",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "keys",
+          "open": "https://app.alpaca.markets/dashboard/overview",
+          "say": "On the dashboard, switch the top navigation to Paper Trading.\nIn the API Keys module on the right, press Generate New Key.\nCopy both the API Key and Secret Key immediately; the secret appears once.",
+          "title": "Generate your key pair",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Alpaca",
+      "waiting": null
+    },
+    {
+      "act": "Link live",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "The live API key and secret from your Alpaca dashboard, not the paper pair.",
+        "never": "Taji never moves money in or out, and never asks for your password.",
+        "reads": "Taji reads your balances, positions and orders, and Alpaca's market data.",
+        "why": "Trade your funded Alpaca account in this window; your agent reads it."
+      },
+      "env": "live",
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API secret",
+          "name": "secret",
+          "on": null
+        }
+      ],
+      "form": "alpaca-live",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste the live API key and secret, not the paper pair; Taji seals them in the vault.",
+      "next": "Paste the live key pair",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "alpaca",
+      "post": {
+        "body": {
+          "env": "live",
+          "venue": "alpaca"
+        },
+        "route": "link/venue/link"
+      },
+      "record": "alpaca-live",
+      "redo": "Replace key",
+      "refusals": {},
+      "relink": null,
+      "risk": "Real money: every order this key sends is real.",
+      "sources": [
+        [
+          "Market data plans",
+          "https://docs.alpaca.markets/docs/about-market-data-api"
+        ],
+        [
+          "Trading API",
+          "https://docs.alpaca.markets/docs/trading-api"
+        ],
+        [
+          "Orders",
+          "https://docs.alpaca.markets/docs/orders-at-alpaca"
+        ],
+        [
+          "Options",
+          "https://docs.alpaca.markets/docs/options-trading"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": null,
+          "say": "Start live onboarding with Alpaca Securities LLC from your paper-only account.\nSubmit your identity details to open the live brokerage account.\nFund the account from the dashboard and complete the MFA code prompt.",
+          "title": "Open your Alpaca account",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "keys",
+          "open": null,
+          "say": "Switch your dashboard to the live account; live keys are separate from paper keys.\nIn the dashboard's API Keys module, generate a new live key pair.\nCopy both the API Key and Secret Key immediately; the secret appears once.",
+          "title": "Generate your key pair",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Alpaca",
+      "waiting": null
+    },
+    {
+      "act": "Sign in",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Your own TradeStation API key and secret, which TradeStation issues for a funded account, then a sign-in in your browser.",
+        "never": "Taji never moves money in or out, and never asks for your password.",
+        "reads": "Taji reads your balances, positions and orders, and TradeStation's market data.",
+        "why": "Stocks, options and futures with deep history, from your TradeStation account."
+      },
+      "env": "paper",
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API secret",
+          "name": "secret",
+          "on": null
+        }
+      ],
+      "form": "tradestation-sim",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "kind": "oauth",
+      "lede": "Paste the API key and secret; Taji seals them in your vault, then you sign in in your browser.",
+      "next": "Paste your API key and secret",
+      "opens": [
+        "signin.tradestation.com"
+      ],
+      "pairs": false,
+      "paste": false,
+      "plugin": "tradestation",
+      "post": {
+        "body": {
+          "venue": "tradestation"
+        },
+        "route": "link/venue/oauth"
+      },
+      "record": "tradestation",
+      "redo": null,
+      "refusals": {},
+      "relink": null,
+      "risk": "Real money: signing in also lists your funded accounts, where orders are real.",
+      "sources": [
+        [
+          "API key FAQ",
+          "https://api.tradestation.com/docs/faq"
+        ],
+        [
+          "Authentication",
+          "https://api.tradestation.com/docs/fundamentals/authentication/auth-overview"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": "https://www.tradestation.com/platforms-and-tools/trading-api/",
+          "say": "Open a TradeStation account; TradeStation issues API keys only to funded accounts.\nFund the account with at least the $10,000 minimum balance shown on the API page.",
+          "title": "Fund your TradeStation account",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "ask",
+          "open": "https://developer.tradestation.com",
+          "say": "Press Request an API Key, or ask TradeStation's Client Experience team for one by email.\nTradeStation sends your key once the account is funded.",
+          "title": "Ask for an API key",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "issued",
+          "open": "https://api.tradestation.com/docs/fundamentals/authentication/api-keys",
+          "say": "TradeStation sends your API key and secret after your request is reviewed.\nNothing to do until then.",
+          "title": "Wait for the key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "TradeStation",
+      "waiting": null
+    },
+    {
+      "act": "Connect",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Nothing to type: you approve Taji on Robinhood's page in your browser.",
+        "never": "Taji never moves money in or out, and never asks for your password.",
+        "reads": "Taji reads that account's balance, positions and orders, and Robinhood's price history.",
+        "why": "Robinhood's Agentic Trading account, the separate account you fund for agent trading: stocks, options and crypto, no margin. Orders are disabled until the live walk passes; Taji reads the account and Robinhood's market data."
+      },
+      "env": "live",
+      "fields": [],
+      "form": "robinhood-agentic",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "kind": "start",
+      "lede": "Robinhood's account for agent trading: a separate account you fund; stocks, options and crypto, no margin.",
+      "next": "Approve Taji in your browser",
+      "opens": [
+        "robinhood.com"
+      ],
+      "pairs": false,
+      "paste": false,
+      "plugin": "robinhood-agentic",
+      "post": {
+        "body": {
+          "venue": "robinhood-agentic"
+        },
+        "route": "link/venue/start"
+      },
+      "record": "robinhood-agentic",
+      "redo": null,
+      "refusals": {
+        "many_agentic": "This login lists more than one Agentic account, which Taji cannot choose between.",
+        "no_agentic": "No Agentic account on this login. Open one in the Robinhood app, then try again."
+      },
+      "relink": null,
+      "risk": "Real money: orders are disabled until the live walk passes; once enabled, every order on this account is real.",
+      "sources": [
+        [
+          "Agentic Trading",
+          "https://robinhood.com/us/en/support/agentic-trading/"
+        ],
+        [
+          "Agentic Trading overview",
+          "https://robinhood.com/us/en/support/articles/agentic-trading-overview/"
+        ],
+        [
+          "Trading with your agent",
+          "https://robinhood.com/us/en/support/articles/trading-with-your-agent/"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [
+            "no_agentic",
+            "many_agentic"
+          ],
+          "id": "account",
+          "open": "https://robinhood.com/us/en/agentic-trading/",
+          "say": "Hold an individual investing account in good standing.\nOn Robinhood's page, choose Get started to continue in the Robinhood mobile app.\nIn the Robinhood mobile app, open Agents, choose Get started, and fund the account.",
+          "title": "Open an Agentic account",
+          "wait_s": null,
+          "yours": true
+        }
+      ],
+      "title": "Robinhood Agentic",
+      "waiting": "Waiting for Robinhood"
+    },
+    {
+      "act": "Connect",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Nothing to type: IB Gateway running and logged in, with \"Read-Only API\" off.",
+        "never": "Taji never moves money in or out, and never sees your IBKR password: the Gateway holds the login.",
+        "reads": "Taji reads your paper balances, positions and orders, and IBKR's daily and minute bars.",
+        "why": "Practice on your IBKR paper account in this window; your agent reads it."
+      },
+      "env": "paper",
+      "fields": [],
+      "form": "ibkr-paper",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "kind": "start",
+      "lede": "Taji finds the IB Gateway on this device, logged into your paper account, and seals where it listens in the vault.",
+      "next": "Connect to the Gateway",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "ibkr",
+      "post": {
+        "body": {
+          "env": "paper",
+          "venue": "ibkr"
+        },
+        "route": "link/venue/link"
+      },
+      "record": "ibkr",
+      "redo": "Find the Gateway again",
+      "refusals": {
+        "client_id": "Other API clients hold every client id Taji tries. Disconnect one, then try again.",
+        "env": "IB Gateway is logged into the wrong account type. Log in to your paper account, then try again.",
+        "no_accounts": "IB Gateway listed no account. Make sure your account is open and funded, then try again.",
+        "not_running": "Taji could not reach IB Gateway. Start IB Gateway and log in, then try again.",
+        "unreachable": "IB Gateway blocked the connection. Accept its incoming connection prompt, then try again."
+      },
+      "relink": null,
+      "risk": "No real money: fills are simulated.",
+      "sources": [
+        [
+          "IB Gateway",
+          "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php"
+        ],
+        [
+          "TWS API",
+          "https://www.interactivebrokers.com/campus/ibkr-api-page/twsapi-doc/"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": "https://ndcdyn.interactivebrokers.com/Universal/Application",
+          "say": "Press Open Account, then Start Application to open an IBKR Pro account.\nFund your live account; paper trading requires a funded IBKR Pro account.\nTurn on two-factor authentication on the account.",
+          "title": "Open your IBKR account",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [
+            "no_accounts"
+          ],
+          "id": "paper",
+          "open": "https://ndcdyn.interactivebrokers.com/sso/Login",
+          "say": "In Client Portal, open the User menu at the top right.\nOpen Settings, Account Settings, Account Configuration, then Paper Trading Account.\nCreate a User ID and password, then press Continue.",
+          "title": "Turn on paper trading",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "issued",
+          "open": null,
+          "say": "IBKR emails you when your paper trading login is ready.\nNothing to do until then.",
+          "title": "Wait for the paper login",
+          "wait_s": 86400,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "install",
+          "open": "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php",
+          "say": "On the IB Gateway page, choose the Stable tab and press Download for this device.\nRun the installer and press Next through the defaults.\nOpen IB Gateway; on its login screen choose IB API and Paper Trading.",
+          "title": "Install IB Gateway",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [
+            "not_running",
+            "env"
+          ],
+          "id": "login",
+          "open": null,
+          "say": "In IB Gateway, log in with your paper username, paper password, and two-factor code.",
+          "title": "Log in to IB Gateway",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [
+            "unreachable",
+            "client_id"
+          ],
+          "id": "api",
+          "open": null,
+          "say": "In IB Gateway, open Configure, Settings, API, then Settings.\nCheck Enable ActiveX and Socket Clients, uncheck Read-Only API, then press Apply and OK.\nUnder Configure, Lock and Exit, turn on Auto Restart to skip daily logins.\nAccept the incoming connection prompt when IB Gateway asks.",
+          "title": "Let Taji connect",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "IBKR",
+      "waiting": "Looking for IB Gateway"
+    },
+    {
+      "act": "Connect",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Nothing to type: IB Gateway running and logged in, with \"Read-Only API\" off.",
+        "never": "Taji never moves money in or out, and never sees your IBKR password: the Gateway holds the login.",
+        "reads": "Taji reads your balances, positions and orders, and IBKR's daily and minute bars.",
+        "why": "Trade your funded IBKR account in this window; your agent reads it."
+      },
+      "env": "live",
+      "fields": [],
+      "form": "ibkr-live",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "kind": "start",
+      "lede": "Taji finds the IB Gateway on this device, logged into your funded account, and seals where it listens in the vault.",
+      "next": "Connect to the Gateway",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "ibkr",
+      "post": {
+        "body": {
+          "env": "live",
+          "live": true,
+          "venue": "ibkr"
+        },
+        "route": "link/venue/link"
+      },
+      "record": "ibkr-live",
+      "redo": "Find the Gateway again",
+      "refusals": {
+        "client_id": "Other API clients hold every client id Taji tries. Disconnect one, then try again.",
+        "env": "IB Gateway is logged into the wrong account type. Log in to your live account, then try again.",
+        "no_accounts": "IB Gateway listed no account. Make sure your account is open and funded, then try again.",
+        "not_running": "Taji could not reach IB Gateway. Start IB Gateway and log in, then try again.",
+        "unreachable": "IB Gateway blocked the connection. Accept its incoming connection prompt, then try again."
+      },
+      "relink": null,
+      "risk": "Real money: every order through this Gateway is real.",
+      "sources": [
+        [
+          "IB Gateway",
+          "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php"
+        ],
+        [
+          "TWS API",
+          "https://www.interactivebrokers.com/campus/ibkr-api-page/twsapi-doc/"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [
+            "no_accounts"
+          ],
+          "id": "account",
+          "open": "https://ndcdyn.interactivebrokers.com/Universal/Application",
+          "say": "Press Open Account, then Start Application to open an IBKR Pro account.\nFund the account later under Fund Your Account.\nTurn on two-factor authentication on the account.",
+          "title": "Open your IBKR account",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "install",
+          "open": "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php",
+          "say": "On the IB Gateway page, choose the Stable tab and press Download for this device.\nRun the installer and press Next through the defaults.\nOpen IB Gateway; on its login screen choose IB API and Live Trading.",
+          "title": "Install IB Gateway",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [
+            "not_running",
+            "env"
+          ],
+          "id": "login",
+          "open": null,
+          "say": "In IB Gateway, log in with your IBKR username, password, and two-factor code.",
+          "title": "Log in to IB Gateway",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [
+            "unreachable",
+            "client_id"
+          ],
+          "id": "api",
+          "open": null,
+          "say": "In IB Gateway, open Configure, Settings, API, then Settings.\nCheck Enable ActiveX and Socket Clients, uncheck Read-Only API, then press Apply and OK.\nUnder Configure, Lock and Exit, turn on Auto Restart to skip daily logins.\nAccept the incoming connection prompt when IB Gateway asks.",
+          "title": "Let Taji connect",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "IBKR",
+      "waiting": "Looking for IB Gateway"
+    },
+    {
+      "act": "Sign in",
+      "after": null,
+      "after_open": null,
+      "again": {
+        "body": {
+          "venue": "schwab"
+        },
+        "route": "link/venue/oauth"
+      },
+      "brief": {
+        "need": "Your own Trader API – Individual app (its client ID and client secret) with both products approved, then a sign-in in your browser every 7 days.",
+        "never": "Taji never moves money in or out, and never sees your Schwab password: you sign in on Schwab's own page.",
+        "reads": "Taji reads your balances, positions and orders, and Schwab's price history.",
+        "why": "Your Schwab accounts and their price history: the window shows them; your agent reads them."
+      },
+      "env": "live",
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "Client ID",
+          "name": "key",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "Client secret",
+          "name": "secret",
+          "on": null
+        },
+        {
+          "default": "https://127.0.0.1:8182",
+          "held": false,
+          "help": null,
+          "kind": "url",
+          "label": "Callback URL",
+          "name": "callback",
+          "on": null
+        }
+      ],
+      "form": "schwab",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "kind": "oauth",
+      "lede": "Your app's client ID, client secret and callback URL. Taji seals them in the vault, then you sign in in your browser. Your browser may warn about Taji's own certificate for 127.0.0.1: on a Mac, approve the system dialog on this device once if asked; then go on past any browser warning.",
+      "next": "Paste your app's client ID, client secret and callback",
+      "opens": [
+        "api.schwabapi.com"
+      ],
+      "pairs": false,
+      "paste": true,
+      "plugin": "schwab",
+      "post": {
+        "body": {
+          "venue": "schwab"
+        },
+        "route": "link/venue/oauth"
+      },
+      "record": "schwab",
+      "redo": null,
+      "refusals": {},
+      "relink": "Your Schwab sign-in lasts 7 days and is due",
+      "risk": "Real money: Schwab has no paper account; the order path has not been run against Schwab.",
+      "sources": [
+        [
+          "Schwab Developer Portal",
+          "https://developer.schwab.com"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "developer",
+          "open": "https://developer.schwab.com",
+          "say": "Hold a Schwab brokerage account before registering.\nOn the Schwab Developer Portal, create a developer account and sign in.",
+          "title": "Register as a developer",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "app",
+          "open": "https://developer.schwab.com",
+          "say": "Choose the Individual Developer role.\nIn API Products, Request Access on Trader API - Individual, then open Dashboard, Apps.\nPress Create App and pick Accounts and Trading Production and Market Data Production.\nSet Order Limit to 120 and Callback URL to https://127.0.0.1:8182 exactly, then submit.",
+          "title": "Create your app",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "review",
+          "open": null,
+          "say": "Schwab marks your app Ready For Use on the Apps dashboard when review finishes.\nNothing to do until then.",
+          "title": "Wait for Schwab's review",
+          "wait_s": 172800,
+          "yours": false
+        }
+      ],
+      "title": "Schwab",
+      "waiting": null
+    },
+    {
+      "act": "Link demo",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Your Tradovate username and password, and an API key (its cid and secret), which needs the API add-on on a funded account.",
+        "never": "Taji never moves money in or out. Your login stays sealed on this device.",
+        "reads": "Taji reads your demo balances, positions and orders. It reads no Tradovate market data.",
+        "why": "Trade futures on your Tradovate demo account in this window; your agent reads it."
+      },
+      "env": "paper",
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "text",
+          "label": "Username",
+          "name": "name",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": true,
+          "help": null,
+          "kind": "secret",
+          "label": "Password",
+          "name": "password",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key id (cid)",
+          "name": "cid",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API secret",
+          "name": "sec",
+          "on": null
+        }
+      ],
+      "form": "tradovate-demo",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {
+        "captcha": 3600,
+        "penalized": 60
+      },
+      "kind": "fields",
+      "lede": "Type your Username, Password, API key id and API secret for demo; Taji seals them.",
+      "next": "Type your login and API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "tradovate",
+      "post": {
+        "body": {
+          "env": "paper",
+          "venue": "tradovate"
+        },
+        "route": "link/venue/link"
+      },
+      "record": "tradovate",
+      "redo": "Log in again",
+      "refusals": {
+        "captcha": "Tradovate asked for a captcha and paused API logins. Try again later.",
+        "no_accounts": "Tradovate listed no active account. Open and fund a LIVE account, then try again.",
+        "penalized": "Tradovate is limiting logins for a moment. Try again later.",
+        "unreachable": "Tradovate did not answer. Check your connection and try again."
+      },
+      "relink": null,
+      "risk": "No real money: demo fills are simulated.",
+      "sources": [
+        [
+          "API docs",
+          "https://api.tradovate.com"
+        ],
+        [
+          "Examples",
+          "https://github.com/tradovate/example-api-js"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": "https://trader.tradovate.com/register",
+          "say": "Register with your email, press Sign Up and follow the inbox link.\nFill Username and Password, then press Create User.",
+          "title": "Make your Tradovate login",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "pick",
+          "open": "https://trader.tradovate.com",
+          "say": "In the user's browser, press Open Account in Tradovate Trader.\nAsk the user in chat which type they want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nSelect it and press Save and Continue.",
+          "title": "Pick the account type",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [
+            "no_accounts"
+          ],
+          "id": "apply",
+          "open": "https://trader.tradovate.com",
+          "say": "Complete the application in your legal name and press Submit.\nFund a LIVE account with more than $1000 in equity; demo shares this login.",
+          "title": "Apply and fund",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "addon",
+          "open": "https://trader.tradovate.com",
+          "say": "In Tradovate Trader, open Application Settings > Settings > Add-Ons.\nOn API Access at $25.00 / Monthly, press Buy and pick PAYMENT METHOD.\nAgree to Terms & Conditions, press BUY, then OK, and log out and back in.",
+          "title": "Buy API Access",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "agree",
+          "open": "https://trader.tradovate.com",
+          "say": "In Application Settings > API Access, press Generate API Key.\nIn User Self Attestation, press I agree.\nIn the API User Agreement, type your full name and the date, press Sign, then Done.",
+          "title": "Sign the API agreement",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "key",
+          "open": "https://trader.tradovate.com",
+          "say": "In Create New API Key, name the key and set permissions.\nLeave Protect with a dedicated password unchecked and press Generate.\nCopy API Key CID and the secret with Copy to Clipboard, then Done; it shows once.",
+          "title": "Generate your API key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Tradovate",
+      "waiting": null
+    },
+    {
+      "act": "Link live",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Your Tradovate username and password, and an API key (its cid and secret) from the API add-on.",
+        "never": "Taji never moves money in or out. Your login stays sealed on this device.",
+        "reads": "Taji reads your balances, positions and orders. It reads no Tradovate market data.",
+        "why": "Trade futures on your funded Tradovate account in this window; your agent reads it."
+      },
+      "env": "live",
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "text",
+          "label": "Username",
+          "name": "name",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": true,
+          "help": null,
+          "kind": "secret",
+          "label": "Password",
+          "name": "password",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key id (cid)",
+          "name": "cid",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API secret",
+          "name": "sec",
+          "on": null
+        }
+      ],
+      "form": "tradovate-live",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {
+        "captcha": 3600,
+        "penalized": 60
+      },
+      "kind": "fields",
+      "lede": "Type your Username, Password, API key id and API secret for live; Taji seals them.",
+      "next": "Type your login and API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "tradovate",
+      "post": {
+        "body": {
+          "env": "live",
+          "venue": "tradovate"
+        },
+        "route": "link/venue/link"
+      },
+      "record": "tradovate-live",
+      "redo": "Log in again",
+      "refusals": {
+        "captcha": "Tradovate asked for a captcha and paused API logins. Try again later.",
+        "no_accounts": "Tradovate listed no active account. Open and fund a LIVE account, then try again.",
+        "penalized": "Tradovate is limiting logins for a moment. Try again later.",
+        "unreachable": "Tradovate did not answer. Check your connection and try again."
+      },
+      "relink": null,
+      "risk": "Real money: every order on this login is real.",
+      "sources": [
+        [
+          "API docs",
+          "https://api.tradovate.com"
+        ],
+        [
+          "Examples",
+          "https://github.com/tradovate/example-api-js"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": "https://trader.tradovate.com/register",
+          "say": "Register with your email, press Sign Up and follow the inbox link.\nFill Username and Password, then press Create User.",
+          "title": "Make your Tradovate login",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "pick",
+          "open": "https://trader.tradovate.com",
+          "say": "In the user's browser, press Open Account in Tradovate Trader.\nAsk the user in chat which type they want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nSelect it and press Save and Continue.",
+          "title": "Pick the account type",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [
+            "no_accounts"
+          ],
+          "id": "apply",
+          "open": "https://trader.tradovate.com",
+          "say": "Complete the application in your legal name and press Submit.\nFund a LIVE account with more than $1000 in equity to enable API Access.",
+          "title": "Apply and fund",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "addon",
+          "open": "https://trader.tradovate.com",
+          "say": "In Tradovate Trader, open Application Settings > Settings > Add-Ons.\nOn API Access at $25.00 / Monthly, press Buy and pick PAYMENT METHOD.\nAgree to Terms & Conditions, press BUY, then OK, and log out and back in.",
+          "title": "Buy API Access",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "agree",
+          "open": "https://trader.tradovate.com",
+          "say": "In Application Settings > API Access, press Generate API Key.\nIn User Self Attestation, press I agree.\nIn the API User Agreement, type your full name and the date, press Sign, then Done.",
+          "title": "Sign the API agreement",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "key",
+          "open": "https://trader.tradovate.com",
+          "say": "In Create New API Key, name the key and set permissions.\nLeave Protect with a dedicated password unchecked and press Generate.\nCopy API Key CID and the secret with Copy to Clipboard, then Done; it shows once.",
+          "title": "Generate your API key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Tradovate",
+      "waiting": null
+    },
+    {
+      "act": "Link",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Your API key, and the one dollar cap every fetch is held to.",
+        "never": "Databento is data, not a brokerage: this key places no orders and reads no account.",
+        "reads": "Taji reads market data only.",
+        "why": "Exchange-grade market data: real-time bars on a plan, history on any key."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        }
+      ],
+      "form": "databento",
+      "group": "Data providers",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste the API key; one key serves either plan.",
+      "next": "Paste the API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "databento",
+      "post": {
+        "body": {
+          "provider": "databento"
+        },
+        "route": "link/data/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {},
+      "relink": null,
+      "risk": "Real spending per request; the budget you set here is the cap.",
+      "sources": [
+        [
+          "Pricing",
+          "https://databento.com/pricing"
+        ],
+        [
+          "US Equities Mini",
+          "https://databento.com/blog/databento-us-equities-mini-now-available"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "plan",
+          "open": "https://databento.com/signup",
+          "say": "Sign up at Databento; historical access is usage-based with $125 in free credits.\nOpen Plans and live data and press Activate live data for a live plan.\nComplete the license step, then press Update payment in Billing.",
+          "title": "Choose a plan",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "keys",
+          "open": "https://databento.com/portal/keys",
+          "say": "On API keys in the portal, press Create a new key.\nEnter a unique name, press Create, and use the copy icon.",
+          "title": "Copy your API key",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "cap",
+          "open": "https://databento.com/portal/billing",
+          "say": "In Billing, press Manage under usage-based access; usage-based defaults to Unlimited.\nTurn on Enable pay as you go and Set a monthly limit, then enter your limit amount.",
+          "title": "Set a spend limit",
+          "wait_s": null,
+          "yours": true
+        }
+      ],
+      "title": "Databento",
+      "waiting": null
+    },
+    {
+      "act": "Link",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Your Massive API key, from its dashboard.",
+        "never": "Massive is data, not a brokerage: this key places no orders and reads no account.",
+        "reads": "Taji reads market data only.",
+        "why": "1m bars on equities, options, futures, crypto and forex from one key; a class your plan serves streams, the rest are rate-limited."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        }
+      ],
+      "form": "massive",
+      "group": "Data providers",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste the API key; Taji reads 1m bars on each asset class your plan serves.",
+      "next": "Paste the API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "massive",
+      "post": {
+        "body": {
+          "provider": "massive"
+        },
+        "route": "link/data/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {},
+      "relink": null,
+      "risk": "Your plan's own limits apply; an unsubscribed class is 5 requests a minute. Massive's terms: personal, non-commercial use only; never share your key or its data. AI agents you run on your own systems may use it.",
+      "sources": [
+        [
+          "Pricing",
+          "https://massive.com/pricing"
+        ],
+        [
+          "API keys",
+          "https://massive.com/dashboard/keys"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "plan",
+          "open": "https://massive.com/pricing",
+          "say": "On Pricing, pick an asset class, Payment frequency, and tier.\nCreate your Massive account to continue.",
+          "title": "Choose a plan",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "keys",
+          "open": "https://massive.com/dashboard/keys",
+          "say": "On the dashboard, open the Keys page.\nCreate and name an API key, then copy it.",
+          "title": "Copy your API key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Massive",
+      "waiting": null
+    },
+    {
+      "act": "Sign in",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Google Chrome: you sign in on Robinhood's page, and Taji keeps the session token.",
+        "never": "Taji never places, cancels or reads an order, and never reads your account; your password and MFA stay in Chrome.",
+        "reads": "Taji reads market data only.",
+        "why": "Live quotes, prints and bars pushed as Robinhood's own web app reads them, ahead of Agentic's poll."
+      },
+      "env": null,
+      "fields": [],
+      "form": "robinhood-web",
+      "group": "Data providers",
+      "handoff": true,
+      "holds": {},
+      "kind": "start",
+      "lede": "Sign in on Robinhood's page in Chrome; your Agentic link is untouched.",
+      "next": "Sign in to Robinhood in Chrome",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "robinhood-web",
+      "post": {
+        "body": {
+          "venue": "robinhood-web"
+        },
+        "route": "link/venue/start"
+      },
+      "record": "robinhood-web",
+      "redo": null,
+      "refusals": {},
+      "relink": null,
+      "risk": "Uses Robinhood's web API; not officially supported by Robinhood. It can stop without notice.",
+      "sources": [
+        [
+          "Robinhood web app",
+          "https://robinhood.com/"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "chrome",
+          "open": null,
+          "say": "Install Google Chrome on this device.\nMake sure Chrome opens a normal browser window.",
+          "title": "Have Chrome ready",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Robinhood Web",
+      "waiting": "Waiting for Chrome sign-in"
+    },
+    {
+      "act": "Link",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "A free FRED API key from the St. Louis Fed.",
+        "never": "FRED is data, not a brokerage: this key places no orders and reads no account.",
+        "reads": "Taji reads economic series only.",
+        "why": "The economic calendar: each release's time and what it said."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        }
+      ],
+      "form": "fred",
+      "group": "Data providers",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste the API key; Taji seals it in your vault.",
+      "next": "Paste the API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "fred",
+      "post": {
+        "body": {
+          "provider": "fred"
+        },
+        "route": "link/data/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {},
+      "relink": null,
+      "risk": "FRED's terms forbid storing or caching its data and using it to train AI. This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.",
+      "sources": [
+        [
+          "Sign up and get a key",
+          "https://fredaccount.stlouisfed.org/apikeys"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": "https://fredaccount.stlouisfed.org/login/secure/",
+          "say": "Open the Create New Account tab, complete the form, and press Create Account.",
+          "title": "Make a FRED account",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "context",
+          "open": null,
+          "say": "In the user's browser, the New Account Created modal asks In what context do you use FRED?\nAsk the user in chat, pick their answer and press Okay.",
+          "title": "Answer FRED's question",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "keys",
+          "open": "https://fredaccount.stlouisfed.org/apikeys",
+          "say": "In your FRED account menu, open API Keys.\nRequest an API key and copy it.",
+          "title": "Copy your API key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "FRED",
+      "waiting": null
+    },
+    {
+      "act": "Link",
+      "after": "Message your bot in Discord to reach your agent.",
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "A Discord account, and a server you manage or a new empty one.",
+        "never": "Taji never reads a server's channels, and never asks for your Discord password.",
+        "reads": "Taji reads the direct messages your bot receives, and sends as it.",
+        "why": "Alerts in your Discord DMs, and your agent from your phone."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "Bot token",
+          "name": "token",
+          "on": null
+        }
+      ],
+      "form": "discord",
+      "group": "Channels",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "On your application's Bot page in the Discord Developer Portal, press Reset Token and paste the token here. It is sealed in your vault.",
+      "next": "Paste the bot token",
+      "opens": [],
+      "pairs": true,
+      "paste": false,
+      "plugin": "discord",
+      "post": {
+        "body": {
+          "channel": "discord"
+        },
+        "route": "channels/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {
+        "invalid_key": "Discord did not accept that bot token. Reset and copy the token on the Bot page, then try again.",
+        "no_dm": "Discord could not deliver the bot's DM. Make sure you share a server with the bot, then try again."
+      },
+      "relink": null,
+      "risk": "Whoever holds the token can act as your bot: send as it, and read what it is sent.",
+      "sources": [
+        [
+          "Gateway",
+          "https://docs.discord.com/developers/events/gateway"
+        ],
+        [
+          "Create a bot",
+          "https://docs.discord.com/developers/quick-start/getting-started"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "app",
+          "open": "https://discord.com/developers/applications?new_application=true",
+          "say": "In the Discord Developer Portal, name your application and press Create.\nOn its Installation page under Guild Install, add the bot scope.",
+          "title": "Make your bot",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [
+            "no_dm"
+          ],
+          "id": "install",
+          "open": "https://discord.com/developers/applications",
+          "say": "Open the Install Link on the application's Installation page.\nChoose a server you manage and press Authorize so the bot can DM you.\nNo server of your own? Press Add a Server, then Create My Own.",
+          "title": "Add the bot to your server",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Discord",
+      "waiting": null
+    },
+    {
+      "act": "Link",
+      "after": "Message your app in Slack to reach your agent.",
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "A Slack workspace where you may install an app.",
+        "never": "Taji reads only direct messages to your app; it never reads a channel.",
+        "reads": "Taji reads the direct messages your app receives, and sends as it.",
+        "why": "Alerts in your Slack DMs, and your agent from your phone."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "App-level token",
+          "name": "app_token",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "Bot token",
+          "name": "bot_token",
+          "on": null
+        }
+      ],
+      "form": "slack",
+      "group": "Channels",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste the app-level token starting with xapp- and the bot token starting with xoxb-. Both are sealed in your vault.",
+      "next": "Paste the app-level and bot tokens",
+      "opens": [],
+      "pairs": true,
+      "paste": false,
+      "plugin": "slack",
+      "post": {
+        "body": {
+          "channel": "slack"
+        },
+        "route": "channels/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {
+        "invalid_app_token": "Slack did not accept that app-level token. Paste an xapp- token with connections:write.",
+        "invalid_key": "Slack did not accept that bot token. Paste the xoxb- token from OAuth & Permissions."
+      },
+      "relink": null,
+      "risk": "Whoever holds the tokens can act as your app: send as it, and read what it is sent.",
+      "sources": [
+        [
+          "Socket Mode",
+          "https://docs.slack.dev/apis/events-api/using-socket-mode"
+        ],
+        [
+          "message.im",
+          "https://docs.slack.dev/reference/events/message.im"
+        ],
+        [
+          "App manifests",
+          "https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests"
+        ],
+        [
+          "Manifest reference",
+          "https://docs.slack.dev/reference/app-manifest"
+        ],
+        [
+          "Creating an app",
+          "https://docs.slack.dev/tools/bolt-js/creating-an-app"
+        ],
+        [
+          "App settings",
+          "https://docs.slack.dev/app-management/quickstart-app-settings"
+        ],
+        [
+          "Tokens",
+          "https://docs.slack.dev/authentication/tokens"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "app",
+          "open": "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Taji%22%7D%2C%22features%22%3A%7B%22bot_user%22%3A%7B%22display_name%22%3A%22Taji%22%7D%2C%22app_home%22%3A%7B%22messages_tab_enabled%22%3Atrue%2C%22messages_tab_read_only_enabled%22%3Afalse%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22chat%3Awrite%22%2C%22im%3Awrite%22%2C%22im%3Ahistory%22%2C%22files%3Awrite%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22message.im%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22socket_mode_enabled%22%3Atrue%7D%7D",
+          "say": "Open Slack's app creation page, which pre-fills Taji's settings.\nPick your workspace, press Next, review the summary, and press Create.",
+          "title": "Make your Slack app",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "token",
+          "open": "https://api.slack.com/apps",
+          "say": "On Basic Information under App-Level Tokens, press Generate Token and Scopes.\nAdd the connections:write scope, generate the token, and copy the xapp- value.",
+          "title": "Generate the app-level token",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "install",
+          "open": "https://api.slack.com/apps",
+          "say": "On OAuth & Permissions, press Install to Workspace, then press Allow.\nCopy the xoxb- bot token shown under OAuth Tokens on that page.",
+          "title": "Install the app to your workspace",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Slack",
+      "waiting": null
+    },
+    {
+      "act": "Show the QR",
+      "after": "Message yourself on WhatsApp to reach your agent; open WhatsApp every 14 days to keep the link.",
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "WhatsApp on your phone, on a separate number if you can.",
+        "never": "Taji never reads another chat.",
+        "reads": "Taji reads the chat you have with yourself, and sends into it.",
+        "why": "Alerts on WhatsApp, and your agent from your phone."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": "Only to type a code instead of scanning. Country code first.",
+          "kind": "text",
+          "label": "Your WhatsApp number",
+          "name": "phone",
+          "on": "scan"
+        }
+      ],
+      "form": "whatsapp",
+      "group": "Channels",
+      "handoff": false,
+      "holds": {},
+      "kind": "start",
+      "lede": "Taji links as one of your phone's devices. It sends to your chat with yourself and hears what you send there.",
+      "next": "",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "whatsapp",
+      "post": {
+        "body": {
+          "channel": "whatsapp"
+        },
+        "route": "channels/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {
+        "logged_out": "WhatsApp signed this linked device out. Scan a new code on your phone to link again.",
+        "no_scan": "No phone scanned the code. Point WhatsApp on your phone at the code, then try again."
+      },
+      "relink": null,
+      "risk": "WhatsApp forbids unofficial clients and can ban your number: use a separate number.",
+      "sources": [
+        [
+          "Link a device",
+          "https://faq.whatsapp.com/1317564962315842"
+        ],
+        [
+          "Link with phone number",
+          "https://faq.whatsapp.com/1324084875126592"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [
+            "no_scan",
+            "logged_out"
+          ],
+          "id": "scan",
+          "open": null,
+          "say": "On your phone, open WhatsApp, go to Linked devices, and tap Link a device.\nPoint your phone at the code Taji shows.",
+          "title": "Scan the code with your phone",
+          "wait_s": null,
+          "yours": true
+        }
+      ],
+      "title": "WhatsApp",
+      "waiting": "Waiting for the scan"
+    },
+    {
+      "act": "Link",
+      "after": "Taji sent a hello to your URL. Every alert is posted there.",
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "An https URL that takes a POST.",
+        "never": "Taji never sends an order or a key to it.",
+        "reads": "Taji only sends: nothing comes back from it.",
+        "why": "Every alert posted to an address of yours."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "url",
+          "label": "URL",
+          "name": "url",
+          "on": null
+        }
+      ],
+      "form": "webhook",
+      "group": "Channels",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste the https URL that takes a POST; Taji posts each alert to it as JSON.",
+      "next": "Paste the webhook URL",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "webhook",
+      "post": {
+        "body": {
+          "channel": "webhook"
+        },
+        "route": "channels/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {
+        "send": "Your URL did not take Taji's hello. It must answer a POST with a 2xx status within ten seconds."
+      },
+      "relink": null,
+      "risk": "Every alert is posted to this URL, so whoever runs it sees them.",
+      "sources": [],
+      "steps": [
+        {
+          "fails": [],
+          "id": "receiver",
+          "open": null,
+          "say": "Use an https URL, or an http one on this device.\nIt must answer a POST with a 2xx status within ten seconds.\nTaji posts JSON: text, and a PNG image when your agent sends a chart.",
+          "title": "Have a URL that takes a POST",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Webhook",
+      "waiting": null
+    },
+    {
+      "act": "Link",
+      "after": "Text yourself in Messages to reach your agent. Taji's own messages start with \"Taji:\".",
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Full Disk Access for Taji, and one iMessage sent to yourself.",
+        "never": "Taji never reads another conversation: its query selects only your chat with yourself.",
+        "reads": "Taji reads the chat you text yourself, and sends into it.",
+        "why": "Alerts as texts to yourself, and your agent from your phone."
+      },
+      "env": null,
+      "fields": [],
+      "form": "imessage",
+      "group": "Channels",
+      "handoff": false,
+      "holds": {},
+      "kind": "start",
+      "lede": "Taji sends from your Messages app and hears the texts you send yourself.",
+      "next": "",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "imessage",
+      "post": {
+        "body": {
+          "channel": "imessage"
+        },
+        "route": "channels/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {
+        "access": "macOS is not letting Taji read your Messages.",
+        "automation": "macOS is not letting Taji control Messages.",
+        "no_answer": "Messages did not answer. A macOS prompt may be waiting, or Messages is stuck.",
+        "no_chat": "This device has no iMessage chat with yourself yet."
+      },
+      "relink": null,
+      "risk": "Taji reads your Messages database to hear the texts you send yourself.",
+      "sources": [],
+      "steps": [
+        {
+          "fails": [
+            "access"
+          ],
+          "id": "access",
+          "open": "settings:full-disk-access",
+          "say": "Taji hears the texts you send yourself by reading the Messages database on this device. In System Settings, turn on Taji under Full Disk Access, then quit and reopen Taji. If Taji was started from a terminal or by your agent's app, turn on that app instead.",
+          "title": "Let Taji read Messages",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [
+            "no_chat"
+          ],
+          "id": "chat",
+          "open": "app:messages",
+          "say": "Taji talks to the user in their chat with themselves. Ask the user in chat for the number or Apple ID email they use with iMessage, then in their shell send it one text: osascript -e 'tell application \"Messages\" to send \"Hi\" to participant \"<address>\" of (1st account whose service type = iMessage)'. If macOS asks to let the shell control Messages, that Allow is the user's.",
+          "title": "Text yourself once",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [
+            "automation",
+            "no_answer"
+          ],
+          "id": "send",
+          "open": "settings:automation",
+          "say": "Taji sends you one text, \"Taji: Linked to Taji.\" The first time, macOS asks whether Taji may control Messages: choose Allow. If you chose Don't Allow, turn on Messages for Taji under Automation in System Settings.",
+          "title": "Let Taji send from Messages",
+          "wait_s": null,
+          "yours": true
+        }
+      ],
+      "title": "iMessage",
+      "waiting": "Checking"
+    },
+    {
+      "act": "Link",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "An OpenAI API key with billing.",
+        "never": "The voice never places or approves an order and reads no account.",
+        "reads": "While voice is on, everything the microphone hears goes to OpenAI, billed to your key.",
+        "why": "Talk to your desk's agent and hear it answer."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        }
+      ],
+      "form": "openai",
+      "group": "Voice",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste your OpenAI API key; Taji verifies it with one models read and seals it in your vault.",
+      "next": "Paste the API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "openai",
+      "post": {
+        "body": {
+          "provider": "openai"
+        },
+        "route": "voice/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {
+        "invalid_key": "OpenAI did not accept that API key. Check or create a key on OpenAI's API keys page, then link again.",
+        "no_credit": "OpenAI refused for billing or quota. Add credit or raise the billing limit on your OpenAI account, then try again."
+      },
+      "relink": null,
+      "risk": "Voice sessions are billed to your OpenAI key.",
+      "sources": [
+        [
+          "API keys",
+          "https://platform.openai.com/api-keys"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "key",
+          "open": "https://platform.openai.com/api-keys",
+          "say": "On OpenAI's API keys page, create a secret key and copy it.",
+          "title": "Copy your API key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "OpenAI",
+      "waiting": null
+    },
+    {
+      "act": "Link",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "A Gemini API key with billing.",
+        "never": "The voice never places or approves an order and reads no account.",
+        "reads": "While voice is on, everything the microphone hears goes to Gemini, billed to your key.",
+        "why": "Talk to your desk's agent and hear it answer."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        }
+      ],
+      "form": "gemini",
+      "group": "Voice",
+      "handoff": false,
+      "holds": {},
+      "kind": "fields",
+      "lede": "Paste your Gemini API key; Taji verifies it with one models read and seals it in your vault.",
+      "next": "Paste the API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "gemini",
+      "post": {
+        "body": {
+          "provider": "gemini"
+        },
+        "route": "voice/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {
+        "invalid_key": "Google did not accept that API key. Check or create a key in Google AI Studio, then link again.",
+        "no_credit": "Google's prepay credit balance is depleted. Add credit to your Google AI Studio billing, then try again."
+      },
+      "relink": null,
+      "risk": "Voice sessions are billed to your Gemini key.",
+      "sources": [
+        [
+          "API keys",
+          "https://aistudio.google.com/apikey"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "key",
+          "open": "https://aistudio.google.com/apikey",
+          "say": "In Google AI Studio, create an API key and copy it.",
+          "title": "Copy your API key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Gemini",
+      "waiting": null
+    }
+  ]
+}

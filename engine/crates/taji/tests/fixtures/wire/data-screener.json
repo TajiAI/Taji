@@ -1,0 +1,67 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"\":\"alpaca\"}",
+    "source": "{\"\":\"vendor\"}"
+  },
+  "pretty": "+------+--------+-------------+--------------+------+---------------+---------------+----------------+---------------------+------------------------+-------------------+\n| rank | symbol | item        | knowable_utc | name | last          | change        | change_pct     | volume              | list                   | trade_count       |\n+------+--------+-------------+--------------+------+---------------+---------------+----------------+---------------------+------------------------+-------------------+\n| 1    | ABCD   | equity:ABCD | 1791469800   |      | 4.1200000000  | 1.3700000000  | 49.8200000000  |                     | percent_change_gainers |                   |\n| 2    | WXYZ   | equity:WXYZ | 1791469800   |      | 11.5000000000 | 2.9000000000  | 33.7200000000  |                     | percent_change_gainers |                   |\n| 1    | QRST   | equity:QRST | 1791469800   |      | 2.0500000000  | -1.1000000000 | -34.9200000000 |                     | percent_change_losers  |                   |\n| 1    | SPY    | equity:SPY  | 1791469800   |      |               |               |                | 31250000.0000000000 | share_volume_leaders   | 412000.0000000000 |\n+------+--------+-------------+--------------+------+---------------+---------------+----------------+---------------------+------------------------+-------------------+",
+  "rows": 4,
+  "schema": [
+    [
+      "rank",
+      "Int64",
+      false
+    ],
+    [
+      "symbol",
+      "Utf8",
+      false
+    ],
+    [
+      "item",
+      "Utf8",
+      false
+    ],
+    [
+      "knowable_utc",
+      "Int64",
+      false
+    ],
+    [
+      "name",
+      "Utf8",
+      true
+    ],
+    [
+      "last",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "change",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "change_pct",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "volume",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "list",
+      "Utf8",
+      true
+    ],
+    [
+      "trade_count",
+      "Decimal128(38, 10)",
+      true
+    ]
+  ]
+}

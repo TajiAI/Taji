@@ -1,0 +1,16 @@
+id = "probe"
+name = "Probe"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["probe"]
+
+[grants]
+net.hosts = ["127.0.0.1:9"]
+
+[[kernel.verbs]]
+route = "probe/run"
+description = "Try each way out a process plugin must not have, and the one it declared: a row per attempt, `refused` or `open`."
+schema = { type = "object", properties = { state = { type = "string" }, wire = { type = "integer" }, declared = { type = "string" } }, required = ["state", "wire", "declared"] }
+scopes = ["local"]

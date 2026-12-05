@@ -1,0 +1,21 @@
+id = "toyfeed"
+name = "Toy feed"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["toyfeed.py"]
+python = {}
+
+[[sources]]
+id = "toyfeed"
+reads = [{ class = "index", product = "toyfeed.levels", span = "history" }]
+
+[[products]]
+name = "levels"
+description = "Levels."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "decimal" },
+  { name = "size", type = "float", nullable = true },
+]

@@ -1,0 +1,11 @@
+# {{id}}
+
+The screener's most active equities as a treemap: each tile sized by volume and coloured by the day's change.
+
+## Use
+
+| Pane | Draws |
+|---|---|
+| `{{id}}.map` | `GET /get/screener`: one tile a symbol, labelled with its symbol and `change_pct` |
+
+It has no backend: the window half alone, drawn by `Chart` from `@taji/plugin/chart`. Build and check: [AGENTS.md](AGENTS.md); to write more panes, `docs/plugins/pane.md` in the Taji checkout.

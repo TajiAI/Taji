@@ -1,0 +1,18 @@
+/* the article, over the whole window */
+.nw-article{position:fixed;inset:0;z-index:45;overflow-y:auto;background:var(--surface-1);color:var(--ink)}
+/* its close and steps liquikit's clear icon Buttons; the story one card */
+.nw-x,.nw-step{position:fixed;z-index:1}
+.nw-x{top:16px;right:16px}
+.nw-step{top:calc(50% - 15px)}
+.nw-step[data-side="prev"]{left:30px}
+.nw-step[data-side="next"]{right:30px}
+.nw-col{width:min(776px,calc(100% - 160px));margin:96px auto 80px}
+.nw-col{padding:var(--sp-48)}
+.nw-crumb{display:flex;gap:var(--sp-8);min-width:0;font-size:var(--fs-ui);color:var(--ink-2);white-space:nowrap}
+.nw-crumb-t{overflow:hidden;text-overflow:ellipsis}
+.nw-by-provider{margin-top:var(--sp-24);font-size:var(--fs-dense);font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-2)}
+.nw-h{margin:var(--sp-16) 0 0;font-size:var(--fs-article-title);font-weight:700;line-height:var(--lh-article-title)}
+.nw-meta{margin-top:var(--sp-24);font-size:var(--fs-ui);color:var(--ink-2)}
+.nw-chips{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin-top:var(--sp-24)}
+.nw-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 6px;border-radius:var(--r-tab);background:var(--surface-2);font-size:var(--fs-ui)}
+.nw-author,.nw-p{margin:var(--sp-16) 0 0;font-size:var(--fs-article);line-height:var(--lh-article)}

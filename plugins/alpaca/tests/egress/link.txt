@@ -1,0 +1,16 @@
+http GET /v2/stocks/SPY/trades/latest
+accept: */*
+accept-encoding: gzip
+apca-api-key-id: PK-TEST
+apca-api-secret-key: SK-TEST
+
+handshake /v2/sip
+connection: Upgrade
+content-type: application/msgpack
+sec-websocket-version: 13
+upgrade: websocket
+
+frame hex:83a6616374696f6ea461757468a36b6579a7504b2d54455354a6736563726574a7534b2d54455354
+
+frame hex:82a6616374696f6ea9737562736372696265a674726164657391a3535059
+

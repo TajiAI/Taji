@@ -1,0 +1,20 @@
+{
+  "metadata": {
+    "computed_by": "{\"plugin\":\"toy\",\"version\":\"0.1.0\"}",
+    "model": "From each chain snapshot's contracts with open interest at least min_oi: call_peak and put_peak are the strikes holding the most call and put open interest; put_call is total put open interest divided by total call open interest.",
+    "provider": "{\"index:$TOY\":\"toy\"}",
+    "source": "{\"index:$TOY\":\"vendor\"}"
+  },
+  "rows": [
+    {
+      "ts_utc": 1796414964,
+      "spot": 100.5,
+      "call_peak": 102,
+      "put_peak": 95,
+      "put_call": 0.8,
+      "knowable_utc": 1796414964,
+      "recorded": true,
+      "version": "0.1.0"
+    }
+  ]
+}

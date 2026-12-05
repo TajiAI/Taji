@@ -1,0 +1,26 @@
+[
+  {
+    "alias": "sim",
+    "allocated_usd": "0",
+    "approvals": false,
+    "approved": true,
+    "arm": "sim",
+    "bound": true,
+    "brokerage": "sim",
+    "classes": [
+      "equity",
+      "option",
+      "future",
+      "crypto"
+    ],
+    "id": "taji_sim",
+    "kind": "",
+    "linked_at": "2026-12-04T18:32:29.048539Z",
+    "live": false,
+    "reason": null,
+    "record": "",
+    "settling": false,
+    "state": "bound",
+    "tail": ""
+  }
+]

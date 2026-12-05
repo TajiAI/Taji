@@ -1,0 +1,21 @@
+[package]
+name = "taji-indicators"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+description = "Indicator math, one implementation: the chart's catalog and the columns a caller computes."
+
+# Explicit pins, not `workspace = true`: a copy built outside this
+# workspace has none above it.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# civil.rs cross-checks against chrono only.
+[dev-dependencies]
+chrono = "0.4"
+
+[lints]
+workspace = true

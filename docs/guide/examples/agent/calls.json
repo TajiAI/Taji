@@ -1,0 +1,6 @@
+[
+  {"name": "view", "method": "GET", "route": "/read/desk/{desk}/chart/1/view"},
+  {"name": "indicator", "method": "POST", "route": "/verb/desk/{desk}/chart/add_indicator", "body": {"pane_id": 1, "definition": "rsi", "params": {}}},
+  {"name": "quote", "method": "GET", "route": "/get/quotes?symbols=equity%3ASPY"},
+  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 10, "price": 135, "spot": 142.3, "order_type": "limit"}, "shot": true}
+]

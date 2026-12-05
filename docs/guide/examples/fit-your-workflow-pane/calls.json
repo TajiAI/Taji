@@ -1,0 +1,5 @@
+[
+  {"name": "memo", "method": "POST", "route": "/verb/memo/write", "body": {"text": "Watch SPY's 105 from my own file"}},
+  {"name": "chart", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "chart", "symbol": "equity:QQQ", "position": "right"}},
+  {"name": "pane", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"anchor_pane_id": "{chart.pane_ids[0]}", "position": "below", "kind": "memo.view"}, "shot": "{pane.pane_ids[0]}"}
+]

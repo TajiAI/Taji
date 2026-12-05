@@ -1,0 +1,46 @@
+{
+  "definition": "typical@1",
+  "report": {
+    "bars": 1024,
+    "drawings": {
+      "bar_categories": 0,
+      "boxes": 0,
+      "cards": 0,
+      "labels": 0,
+      "lines": 0,
+      "polylines": 0,
+      "tables": 0
+    },
+    "fault": null,
+    "invariants": [
+      {
+        "detail": null,
+        "name": "determinism",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "name": "prefix",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "name": "ticks_then_close",
+        "ok": true
+      }
+    ],
+    "logs": [],
+    "ms": 2.3639170000000003,
+    "plots": [
+      {
+        "first": 1705656600,
+        "last": 96.70046529297619,
+        "max": 101.6293794824592,
+        "min": 92.1008215806068,
+        "na": 2,
+        "name": "typical"
+      }
+    ],
+    "tests": []
+  }
+}

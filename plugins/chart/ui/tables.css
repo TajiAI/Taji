@@ -1,0 +1,54 @@
+/* A script's tables and cards over the plot (`ScriptTables.tsx`): `.plot`'s box, inert to the pointer. Tables lie under the canvas (`chart.css`), so plots draw over them; cards over it, under the crosshair and the legend. */
+.script-tables,.script-cards{position:absolute;z-index:0;left:0;top:0;right:var(--axis-price);bottom:var(--axis-time);overflow:hidden;pointer-events:none}
+.script-cards{z-index:2}
+.st-region{position:absolute;left:0;right:0}
+.st-region[data-price]{top:var(--main-top,0px);bottom:var(--main-below,0px)}
+.chart[data-main-hidden="true"] .st-region[data-price]{display:none}
+/* The table: text at size.* with its line the size, so a row is the text
+   plus 8 / 9 / 12 / 16 / 26 px (16 / 19 / 26 / 36 / 62 tall), a cell centring its own text in the row's tallest; 10 px from the
+   pane's edges; `frame_width` an outline outside the cells (ScriptTables.tsx), the 1 px borders only between cells. A card sits the same,
+   but 34 px under a strip's top, clear of the strip's legend row. */
+.st-table{position:absolute;display:grid;white-space:nowrap;line-height:1;font-variant-numeric:proportional-nums}
+:is(.st-table,.st-card)[data-pos^="top"]{top:10px}
+:is(.st-table,.st-card)[data-pos^="middle"]{top:50%;translate:0 -50%}
+:is(.st-table,.st-card)[data-pos^="bottom"]{bottom:10px}
+:is(.st-table,.st-card)[data-pos$="left"]{left:10px}
+:is(.st-table,.st-card)[data-pos$="center"]{left:50%;translate:-50% 0}
+:is(.st-table,.st-card)[data-pos$="right"]{right:10px}
+:is(.st-table,.st-card)[data-pos="middle_center"]{translate:-50% -50%}
+.st-region:not([data-price]) .st-card[data-pos^="top"]{top:34px}
+.st-cell{display:grid;align-content:center}
+.st-cell[data-size="tiny"]{font-size:var(--fs-script-tiny);padding:4px}
+.st-cell[data-size="small"]{font-size:var(--fs-script-small);padding:4.5px 4px}
+.st-cell[data-size="normal"]{font-size:var(--fs-script-normal);padding:6px 5px}
+.st-cell[data-size="large"]{font-size:var(--fs-script-large);padding:8px 7px}
+.st-cell[data-size="huge"]{font-size:var(--fs-script-huge);padding:13px 11px}
+/* The card: a labelled-values box, 100 px a column (`--cols`, at most four to a row), headed by a pill and its caption; in a
+   region too short for two rows under a strip's legend (34 px, a 106 px card, 10 px) and wide enough, every value in one row. */
+.st-card{--cols:var(--few);position:absolute;box-sizing:border-box;width:calc(100px * var(--cols));padding:var(--sp-6) var(--sp-12) var(--sp-8);background:color-mix(in srgb,var(--surface-card) 94%,transparent);border-radius:var(--r-well);box-shadow:var(--rim-well),var(--card-edge);color:var(--ink);font-variant-numeric:tabular-nums}
+.st-card header{display:flex;align-items:center;gap:var(--sp-12);margin-bottom:var(--sp-6);font-size:var(--fs-micro);color:var(--ink-2)}
+.st-pill{display:inline-flex;align-items:center;gap:var(--sp-6);height:22px;padding:0 var(--sp-8);border-radius:var(--r-pill);font-size:var(--fs-body);font-weight:500;color:var(--ink);background:var(--surface-3)}
+.st-pill[data-tone="positive"]{background:color-mix(in srgb,var(--series-1) 26%,var(--surface-card))}
+.st-pill[data-tone="negative"]{background:color-mix(in srgb,var(--fin-2) 26%,var(--surface-card))}
+.st-pill i{font-style:normal;font-weight:600}
+.st-card dl{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:var(--sp-4) var(--sp-12);margin:0}
+.st-card dt{font-size:var(--fs-micro);color:var(--ink-2);white-space:nowrap}
+.st-card dd{margin:0;font-size:var(--fs-body);color:var(--ink);white-space:nowrap}
+.st-card dd small{font-size:var(--fs-micro);color:var(--ink-2);margin-left:2px}
+.script-cards .st-region{container-type:size}
+@container (max-height:150px) and (min-width:820px){.st-card{--cols:var(--all)}}
+/* A bars panel (`ScriptBars.tsx`): opaque over its strip, over the canvas and under the crosshair and the strip's legend. */
+.script-bars{position:absolute;z-index:2;left:0;right:0;background:var(--ground);pointer-events:none;font-variant-numeric:tabular-nums}
+.script-bars svg{position:absolute;inset:0;width:100%;height:100%}
+.script-bars text{font-family:var(--sans);text-anchor:middle}
+.sb-grid{stroke:var(--grid);stroke-dasharray:1 3}
+.sb-zero{stroke:var(--base-line)}
+.sb-bar{fill:var(--series-1)}
+.sb-bar[data-sign="negative"]{fill:var(--fin-2)}
+.sb-value{font-size:var(--fs-micro);fill:var(--ink-2)}
+.sb-label{font-size:var(--fs-dense);fill:var(--axis-ink)}
+.sb-sub{font-size:var(--fs-micro);fill:var(--ink-3)}
+.lg-cap{padding-left:3px;color:var(--ink-2)}
+@media (forced-colors:active){
+  .st-card{outline:1px solid CanvasText;outline-offset:-1px}
+}

@@ -1,0 +1,1087 @@
+/* One pane's own surface: the plot the canvas fills, the two DOM axes, the
+   crosshair and its tags, the trade marks, and the legend's inline rows. */
+/* grayscale smoothing holds thin glyphs on the dark ground */
+.chart{position:absolute;inset:0;cursor:crosshair;touch-action:none;-webkit-font-smoothing:antialiased}
+.plot canvas{position:absolute;display:block;z-index:1}
+.gridline{position:absolute;pointer-events:none}
+/* The dotted grid, 1px on and 3 off */
+.gridline.h{left:0;right:0;height:1px;background:var(--grid-h,repeating-linear-gradient(to right,var(--grid) 0 1px,transparent 1px 4px))}
+.gridline.base{left:0;right:0;height:1px;background:var(--base-line)}
+.gridline.v{top:0;bottom:0;width:1px;background:var(--grid-v,repeating-linear-gradient(to bottom,var(--grid) 0 1px,transparent 1px 4px))}
+.session{position:absolute;top:0;bottom:0;pointer-events:none}
+.session.pre{background:var(--session-pre)}
+/* A future's Globex hours and a closed day are out of hours with no pre or post to tell: post's blue. */
+.session.post,.session.eth,.session.closed{background:var(--session-post)}
+.session.overnight{background:var(--session-overnight)}
+.sbreak{position:absolute;top:0;bottom:0;width:1px;pointer-events:none;background:repeating-linear-gradient(to bottom,var(--session-break) 0 5px,transparent 5px 11px)}
+/* The volume profile: right-anchored rows, up then down; outside the value area dimmer. */
+.profile{position:absolute;right:0;display:flex;pointer-events:none}
+.profile b.u{background:color-mix(in srgb,var(--up) 30%,transparent)}
+.profile b.d{background:color-mix(in srgb,var(--down) 30%,transparent)}
+.profile.out{opacity:.45}
+.profile-poc{position:absolute;left:0;right:0;height:0;border-top:1px solid color-mix(in srgb,var(--ink) 55%,transparent);pointer-events:none}
+
+.plot{position:absolute;left:0;top:0;right:var(--axis-price);bottom:var(--axis-time);overflow:hidden}
+/* The axes hold no line box of their own; each label sets its own. */
+.axis-p{position:absolute;right:0;top:0;bottom:var(--axis-time);width:var(--axis-price);z-index:3;cursor:ns-resize;line-height:0}
+.axis-p .tk,.axis-t .tk,.lasttag,.hilo{line-height:var(--lh-body)}
+.axis-p .tk,.axis-t .tk{position:absolute;font-size:var(--fs-axis);
+  color:var(--axis-ink);white-space:nowrap}
+/* Labels start 10px into the axis. */
+.axis-p .tk{left:10px;transform:translateY(round(-50%,1px))}
+.axis-t{position:absolute;left:0;right:var(--axis-price);bottom:0;height:var(--axis-time);z-index:3;cursor:ew-resize;line-height:0}
+/* An axis drag is the window's, not captured, so its cursor holds wherever the pointer goes. */
+:root[data-axis-drag="ns"] *{cursor:ns-resize!important}
+:root[data-axis-drag="ew"] *{cursor:ew-resize!important}
+.axis-t .tk{top:7px;transform:translateX(round(-50%,1px))}
+.axis-p .tk.b,.axis-t .tk.b{font-weight:700}
+/* The price pane's axis foot: the A and L over its bottom, shown while the pointer is on that pane's axis,
+   on the pane's own ground, so no box shows round them and the labels under them stay hidden. */
+.axis-foot{position:absolute;left:calc(100% - var(--axis-price) + 1px);width:calc(var(--axis-price) - 2px);height:30px;z-index:4;
+  display:flex;align-items:center;justify-content:center;gap:var(--sp-4);background:var(--ground);
+  opacity:0;visibility:hidden}
+.axis-foot[data-shown="true"],.chart[data-scale-modes="always"] .axis-foot{opacity:1;visibility:visible}
+.chart[data-scale-modes="never"] .axis-foot{display:none}
+.axis-foot button{box-sizing:border-box;width:20px;height:22px;padding:1px 0;border:1px solid var(--line-strong);background:none;
+  border-radius:var(--r-chip);cursor:pointer;font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink)}
+.axis-foot button:hover{background:var(--surface-2)}
+.axis-foot button[aria-pressed="true"]{color:var(--ground);background:var(--ink-on);border-color:var(--ink-on)}
+.axis-foot button[aria-pressed="true"]:hover{background:var(--ink);border-color:var(--ink)}
+/* The currency label: the axis's top, 4 px in, under the axis's tags; by its default shown only while the pointer is on
+   the price axis, opaque over the labels under it, none culled */
+.axis-unit{position:absolute;left:4px;top:4px;width:calc(100% - 8px);height:26px;z-index:1;opacity:0;
+  box-sizing:border-box;display:flex;padding:0;background:var(--surface-1);border:1px solid var(--line-strong);border-radius:var(--r-chip);
+  font-size:var(--fs-ui);line-height:0;text-align:start;color:var(--ink);cursor:default}
+.axis-unit .row{flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 3px}
+.axis-unit .row span{font-size:var(--fs-axis);line-height:12px;white-space:nowrap}
+.axis-unit[data-shown="true"],.axis-unit[data-popup-open],.axis-unit:focus-visible{opacity:1}
+.axis-unit:hover{background:var(--surface-2)}
+/* The Currencies menu: its head, a search row, the current unit inverted, then the rest */
+.unitmenu.float{display:flex;flex-direction:column;width:220px;max-height:382px;padding:0;box-shadow:var(--menu-drop)}
+.unitmenu.float>.glass-pane__content{overflow-y:auto;padding-top:6px}
+.unitmenu .head{padding:var(--sp-4) var(--sp-12);font-size:var(--fs-micro);line-height:var(--lh-dense);letter-spacing:.4px;white-space:nowrap;text-transform:uppercase;color:var(--ink-2)}
+.unitmenu .search{display:flex;align-items:center;height:38px;padding:0 0 0 var(--sp-12);color:var(--ink-search)}
+.unitmenu .find{flex:1;min-width:0;height:22px;margin:0 0 0 var(--sp-8);padding:0;border:none;border-radius:0;background:none;box-shadow:none;
+  font:inherit;color:var(--ink-search);outline:none}
+.unitmenu ul{list-style:none;margin:0;padding:7px 5px 0 0}
+.unitmenu li{box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;min-height:49px;padding:3px 3px 3px var(--sp-12)}
+.unitmenu li b{font-weight:400;font-size:var(--fs-ui);color:var(--ink)}
+.unitmenu li span{font-size:var(--fs-dense);color:var(--ink-2)}
+.unitmenu li[aria-current]{background:var(--ink-on)}
+.unitmenu li[aria-current] :is(b,span){color:var(--ground)}
+.unitmenu li[aria-disabled]{opacity:.4;cursor:default}
+.unitmenu li.sep{min-height:0;height:1px;margin:var(--sp-4) 0;padding:0;background:var(--line-strong)}
+/* The axis tag: flush with the axis's border, square to the plot, its text where the labels' is, 17 px tall
+   with its extra px above the text and 6 px after it (50 px over "763.25", the crosshair's the same) */
+.lasttag{position:absolute;left:1px;transform:translateY(round(down,-50%,1px));z-index:5;
+  font-size:var(--fs-axis);line-height:var(--lh-dense);
+  padding:1px 6px 0 8px;border-radius:0 var(--r-mark) var(--r-mark) 0;color:var(--ink-white)}
+.lasttag.u{background:var(--up);color:var(--ink-on-mark);box-shadow:var(--glow-up)}
+.lasttag.d{background:var(--down);color:var(--ink-on-mark);box-shadow:var(--glow-down)}
+/* The volume's in its columns' colour, unblended (#ef5350 over columns of #ef5350 at half) */
+.lasttag.vol{z-index:4}
+/* The last visible bar's, while the last bar is off the right: the outline in the bar's colour on the plot's ground. */
+.lasttag.edge{box-shadow:inset 0 0 0 1px currentColor}
+/* an indicator tag on a light fill takes the dark words, its name too (axes.ts lightFill) */
+.lasttag[data-light]{color:var(--ink-on-light)}
+/* Two lines: the price stays on the level, the bar's time left hangs under it. */
+.lasttag.cd{padding-top:0;transform:translateY(calc(-2px - var(--lh-body) / 2))}
+.lasttag .left{display:block;line-height:15px;opacity:.7}
+/* The window's High and Low: a navy tag flush with the axis's border, 17 px
+   and padded as the last tag, its word in a tag of its own on the plot beside it, a grey dotted line
+   across the plot at the price. */
+.hilo{position:absolute;left:1px;transform:translateY(round(down,-50%,1px));z-index:4;pointer-events:none;
+  font-size:var(--fs-axis);line-height:var(--lh-dense);
+  padding:1px 6px 0 8px;border-radius:0 var(--r-mark) var(--r-mark) 0;background:var(--hilo);color:var(--ink-white)}
+.hilo .lb{position:absolute;right:calc(100% + 1px);top:0;padding:1px 4px 0 5px;border-radius:var(--r-mark) 0 0 var(--r-mark);background:var(--hilo)}
+/* The extended session's last trade: a tag as the last one in the session's colour, its word in a tag of
+   its own on the plot beside it, a dotted line across. On post's gold the words are dark, the colorFromBackground. */
+.exttag{position:absolute;left:1px;transform:translateY(round(-50%,1px));z-index:4;pointer-events:none;
+  font-size:var(--fs-axis);line-height:var(--lh-dense);
+  padding:0 7px 0 8px;border-radius:0 var(--r-mark) var(--r-mark) 0;background:var(--c);color:var(--ink-white)}
+.exttag .lb{position:absolute;right:calc(100% + 1px);top:0;padding:0 4px;border-radius:var(--r-mark) 0 0 var(--r-mark);background:var(--c)}
+.ext-line{position:absolute;left:0;right:0;height:1px;z-index:3;pointer-events:none;
+  background:repeating-linear-gradient(to right,var(--c) 0 1px,transparent 1px 4px)}
+:is(.exttag,.ext-line)[data-market="pre"]{--c:var(--st-pre)}
+:is(.exttag,.ext-line)[data-market="post"]{--c:var(--ext-post)}
+.exttag[data-market="post"]{color:var(--ground)}
+:is(.exttag,.ext-line)[data-market="overnight"]{--c:var(--ext-overnight)}
+/* The previous day's close (price only) and the quote's bid and ask (with their word) take the same tag and line in their own colour */
+:is(.exttag,.ext-line)[data-level="prev"]{--c:var(--prev-close)}
+:is(.exttag,.ext-line)[data-level="bid"]{--c:var(--bid)}
+:is(.exttag,.ext-line)[data-level="ask"]{--c:var(--ask)}
+/* Symbol name and indicator name labels: a word in a tag of its own on the plot beside the axis tag, as High's */
+.lasttag .lb{position:absolute;right:calc(100% + 1px);top:0;padding:1px 4px 0;white-space:nowrap;border-radius:var(--r-mark) 0 0 var(--r-mark);background:inherit}
+/* beside a countdown's first line, still one 17 px row */
+.lasttag.cd .lb{padding:0 4px 1px}
+.hilo-line{position:absolute;left:0;right:0;height:1px;z-index:3;pointer-events:none;
+  background:repeating-linear-gradient(to right,var(--hilo-line) 0 1px,transparent 1px 4px)}
+.xh{position:absolute;z-index:4;pointer-events:none}
+/* A gradient, not a dashed border, sets its length. */
+.xh.v{top:0;bottom:0;width:1px;background:var(--xh-v,repeating-linear-gradient(to bottom,var(--crosshair) 0 4.5px,transparent 4.5px 11px))}
+/* Lock vertical cursor line by time's lock, on the line 2 px above the plot's foot, the line knocked out behind it */
+.xh.v .xlock{position:absolute;bottom:2px;left:-5px;fill:var(--ground);stroke:var(--crosshair);stroke-width:1}
+.xh.v .xlock .hole{fill:var(--crosshair);stroke:none}
+.xh.h{left:0;right:0;height:1px;background:var(--xh-h,repeating-linear-gradient(to right,var(--crosshair) 0 4.5px,transparent 4.5px 11px))}
+.xtag{position:absolute;z-index:5;background:var(--tag-cross);color:var(--ink-white);
+  font-size:var(--fs-axis);
+  padding:0 7px 0 8px;white-space:nowrap}
+.xtag.p{left:1px;line-height:21px;padding-right:6px;border-radius:0 var(--r-mark) var(--r-mark) 0;transform:translateY(round(-50%,1px))}
+/* From the axis's top, its text on the labels' line */
+.xtag.t{top:0;white-space:pre;box-sizing:border-box;height:24px;padding-top:7px;line-height:var(--lh-body);border-radius:0 0 var(--r-mark) var(--r-mark);
+  transform:translateX(round(-50%,1px));z-index:6}
+/* at the plot's left edge, where the missing bars are, centred on the plot's height */
+.loadcap{position:absolute;left:var(--sp-8);top:calc((100% - var(--axis-time)) / 2);transform:translateY(-50%);z-index:5;pointer-events:none}
+.orderline{position:absolute;left:0;right:0;height:0;z-index:4;pointer-events:none}
+/* right-aligned against the price gutter, not to the left: the legend
+   owns the top-left corner and a level near it ran under its words */
+.orderline .lb{position:absolute;right:8px;top:-8px;font-size:var(--fs-axis);line-height:normal;
+  color:inherit;background:none;border:0;padding:0;white-space:nowrap;pointer-events:auto;cursor:pointer}
+/* the chip is the label inside, so a finger's 44px target leaves it the size it is */
+.orderline .lb>span{display:block;background:var(--ground);padding:1px 5px;border-radius:var(--r-chip);
+  transition:box-shadow var(--dur-1) var(--ease-out)}
+.orderline .lb:hover>span,.orderline[data-selected="true"] .lb>span{box-shadow:var(--glass-drop)}
+@media (pointer:coarse){.orderline .lb{top:-21px;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:flex-end}}
+/* a selected horizontal lifts in its own colour (the line itself is the canvas's) */
+.orderline[data-selected="true"][data-kind="horizontal"]{box-shadow:var(--mark-lit)}
+/* the desk's alerts (alerts.tsx): a 1px line dashed 5 on 6 off, a 7x11 notch
+   pointing into the price axis from its left edge; hovered, the level's tag on the axis and a 19px tooltip mid-plot; a
+   stopped one grey, its tooltip's words --ink-2 */
+.alerts{position:absolute;left:0;top:0;right:var(--axis-price);bottom:var(--axis-time);z-index:4;pointer-events:none;
+  clip-path:inset(0 calc(-1 * var(--axis-price)) 0 0)}
+.alertline{--c:var(--alert);position:absolute;left:0;right:0;height:1px;background:repeating-linear-gradient(to right,var(--c) 0 5px,transparent 5px 11px);color:var(--c)}
+.alertline:not([data-state="active"]){--c:var(--alert-off)}
+.alertline[data-line="false"]{background:none}
+.alertline[data-refused="true"]{opacity:.4}
+.alertline .hit{position:absolute;left:0;right:0;top:-4px;height:8px;cursor:ns-resize;touch-action:none;pointer-events:auto}
+.alertline .notch{position:absolute;left:calc(100% + 1px);top:-5px;width:7px;height:11px;background:var(--c);
+  clip-path:polygon(0 0,100% 50%,0 100%);cursor:ns-resize;touch-action:none;pointer-events:auto}
+.alertline .tag{position:absolute;left:100%;width:var(--axis-price);display:none;transform:translateY(round(-50%,1px));z-index:5;
+  font-size:var(--fs-axis);line-height:var(--lh-dense);text-align:center;white-space:nowrap;background:var(--c);color:var(--ground);border-radius:var(--r-chip)}
+.alertline .tip{position:absolute;left:50%;top:-9px;display:none;align-items:center;height:19px;padding:0;max-width:calc(100% - 94px);transform:translateX(-50%);cursor:ns-resize;touch-action:none;
+  font-size:var(--fs-axis);white-space:nowrap;background:var(--ground);border:1px solid var(--c);border-radius:var(--r-chip);pointer-events:auto}
+.alertline .tip .tx{min-width:0;padding:0 8px;overflow:hidden;text-overflow:ellipsis}
+.alertline:not([data-state="active"]) .tip{color:var(--ink-2)}
+.alertline .tip .why{padding-right:8px;margin-left:-8px}
+.alertline .tip .why[data-state="paused"]{color:var(--ink-2)}
+.alertline .tip .why[data-state="triggered"]{color:var(--fib-orange)}
+.alertline .tip .why[data-state="expired"]{color:var(--down)}
+.alertline .tip button{display:grid;place-items:center;flex:none;align-self:stretch;width:27px;padding:0;border:0;border-left:1px solid var(--line);
+  background:none;color:inherit;cursor:pointer}
+.alertline .tip button:hover{background:var(--surface-2)}
+.alertline:hover .tag,.alertline.dragging .tag{display:block}
+.alertline:hover .tip,.alertline.dragging .tip{display:flex}
+/* the Create alert dialog's pending line (alerts.tsx): unsaved, so its tag is always on the axis, hollow */
+.alertline.pending .tag{display:block;background:var(--ground);color:var(--c);box-shadow:inset 0 0 0 1px var(--c)}
+/* The plot's keyboard ring rides on top: the canvas (z-index 1) would paint over the plot's own outline */
+html:not([data-input="pointer"]) .chart:focus-visible::after{content:"";position:absolute;inset:0;z-index:6;pointer-events:none;outline:1.5px solid var(--focus-ring);outline-offset:-3.5px}
+.chart[data-tool="hline"] .plot,.chart[data-tool="hray"] .plot,.chart[data-tool="cross"] .plot{cursor:copy}
+.chart[data-tool="text"] .plot{cursor:text}
+.chart[data-tool="zoom"] .plot{cursor:zoom-in}
+/* The strip's cursors: Dot shows only a dot where the lines cross, Arrow the system arrow and no lines, Eraser a cell. */
+.chart[data-pointer="dot"] .xh,.chart[data-pointer="arrow"] .xh,.chart[data-pointer="eraser"] .xh{background:none}
+.chart[data-pointer="dot"] .xh.h::after{content:"";position:absolute;left:var(--x);top:-2px;width:5px;height:5px;margin-left:-2px;
+  border-radius:50%;background:var(--crosshair)}
+.chart[data-pointer="arrow"][data-tool="cursor"]{cursor:default}
+.chart[data-pointer="eraser"][data-tool="cursor"]{cursor:cell}
+/* A text drawing sits at its point, left edge on its time, middle on its price; the edit field takes its place. */
+.text-note{position:absolute;z-index:4;pointer-events:auto;transform:translateY(-50%);font-family:var(--sans);font-size:var(--fs-ui);line-height:normal;
+  color:inherit;background:none;border:0;padding:1px 3px;border-radius:var(--r-chip);white-space:nowrap;cursor:pointer}
+.text-note[data-selected="true"]{box-shadow:0 0 0 1px currentColor}
+input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px var(--focus);cursor:text;outline:none}
+/* A fib level's ratio and price, left-aligned over the level's left end. */
+.fib-tag{position:absolute;z-index:3;transform:translateY(-100%);display:flex;gap:var(--sp-4);padding:0 4px;
+  background:var(--ground);border-radius:var(--r-chip);
+  font-size:var(--fs-micro);white-space:nowrap;pointer-events:none}
+/* A drawing's readout (a measurer's, an info line's, a regression's, a trend angle's): stacked rows off its point, by side. */
+.draw-tag{position:absolute;z-index:3;display:flex;flex-direction:column;align-items:center;padding:2px 6px;
+  background:var(--ground);border-radius:var(--r-chip);
+  font-size:var(--fs-micro);white-space:nowrap;pointer-events:none}
+.draw-tag[data-side="above"]{transform:translate(-50%,calc(-100% - 6px))}
+.draw-tag[data-side="below"]{transform:translate(-50%,6px)}
+.draw-tag[data-side="right"]{transform:translate(8px,-50%);align-items:start}
+/* A position's figures, centred on its box: beyond the zone a price bounds, or on the entry line. */
+.pos-tag{position:absolute;z-index:3;transform:translate(-50%,-100%);display:flex;gap:var(--sp-6);padding:0 4px;
+  background:var(--ground);border-radius:var(--r-chip);color:var(--ink-2);
+  font-size:var(--fs-micro);white-space:nowrap;pointer-events:none}
+.pos-tag[data-at="below"]{transform:translate(-50%,0)}
+.pos-tag[data-at="on"]{transform:translate(-50%,-50%)}
+/* a staged position's kernel size and dollars under its R:R, the entry line between them */
+.pos-tag[data-sized="true"]{flex-direction:column;align-items:center}
+/* A drawing in the making and the selected one's handles, in the drawing's own colour. */
+.draw-layer{position:absolute;left:0;top:0;overflow:visible;pointer-events:none;z-index:3}
+.draw-layer .ghost{fill:none;stroke:currentColor;stroke-width:1}
+.draw-layer rect.ghost,.draw-layer .ghost-fill{fill:color-mix(in oklch,currentColor 8%,transparent)}
+.draw-layer .handle,.draw-layer .end{fill:var(--ground);stroke:currentColor;stroke-width:1.5}
+.draw-layer .handle{pointer-events:auto;cursor:grab}
+/* The cursor over a drawing a press grabs (`overObject`), and while one is dragged, over its handle too. */
+.chart[data-tool="cursor"][data-over="line"]{cursor:pointer}
+.chart[data-over="grabbing"],.chart[data-over="grabbing"] *{cursor:grabbing}
+.sel-box{position:absolute;pointer-events:none;z-index:2}
+/* the drawings' page layers, clipped to the price's pane (Pane.tsx); a stacking context at the notes' and labels' z, under the orders and alerts by DOM order */
+.drawn{position:absolute;inset:0;z-index:4;pointer-events:none}
+
+/* the selected drawing's bar */
+.drawing-bar{display:flex;align-items:center;gap:var(--sp-6);min-height:32px;padding:0 var(--sp-6)}
+.drawing-bar .dv{align-self:stretch;width:1px;margin:var(--sp-6) 0;background:var(--line)}
+:is(.drawing-bar,.pos-settings) .stage{height:24px;padding:0 var(--sp-8);border:0;border-radius:var(--r-chip);background:none;
+  font-family:var(--sans);font-size:var(--fs-ui);color:var(--ink);cursor:pointer}
+:is(.drawing-bar,.pos-settings) .stage:hover:not(:disabled){background:var(--surface-2)}
+.drawing-bar .stage:disabled{opacity:.4;cursor:default}
+.drawing-bar .risk{display:flex;align-items:center;gap:var(--sp-6);font-size:var(--fs-ui);color:var(--ink-2);white-space:nowrap}
+.drawing-bar .risk .tk-in{width:64px}
+.drawing-bar .gear,:is(.drawing-bar,.pos-settings) .unit{height:24px;min-width:24px;padding:0 var(--sp-6);border:0;border-radius:var(--r-chip);background:none;
+  font-family:var(--sans);font-size:var(--fs-ui);color:var(--ink);cursor:pointer}
+.drawing-bar .gear{display:inline-flex;align-items:center;gap:var(--sp-4);color:var(--ink-2)}
+.drawing-bar .gear:hover,:is(.drawing-bar,.pos-settings) .unit:hover{background:var(--surface-2)}
+.pos-settings{padding:var(--sp-8);font-size:var(--fs-ui);color:var(--ink-2)}
+.pos-form{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-6) var(--sp-8);align-items:center}
+.pos-settings label{display:contents}
+.pos-settings .tk-in{width:88px}
+.pos-settings .risk{grid-column:1/-1;display:flex;align-items:center;gap:var(--sp-6)}
+.pos-settings .stage{grid-column:1/-1;justify-self:end}
+.pos-settings .said{grid-column:1/-1;font-size:var(--fs-micro);color:var(--over)}
+.sheet .sh-said{max-width:320px;font-size:var(--fs-micro);color:var(--over)}
+.drawing-bar .said{max-width:320px;padding:var(--sp-4) 0;font-size:var(--fs-micro);color:var(--over)}
+
+/* the undo note, bottom-left over the time axis */
+.undo-note{position:absolute;left:12px;bottom:calc(var(--axis-time) + 12px);z-index:6;padding:var(--sp-6) var(--sp-12);
+  font-size:var(--fs-micro);color:var(--ink-2);pointer-events:none}
+.undo-note .refused{color:var(--over)}
+
+/* the GPU-lost alert (Lost.tsx), centred over the dead plot */
+.pane-lost{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;display:flex;align-items:center;gap:var(--sp-12);
+  padding:var(--sp-8) var(--sp-12);background:var(--ground);border:1px solid var(--line-strong);border-radius:var(--r-card);
+  font-size:var(--fs-dense);color:var(--over)}
+.pane-lost button{padding:var(--sp-2) var(--sp-8);border:1px solid var(--line-strong);border-radius:var(--r-card);background:var(--ground);color:var(--ink);cursor:pointer}
+.pane-lost button:hover{background:var(--surface-2)}
+
+/* the order on the chart (orders.tsx): the lines, pills, chips and axis tags, over the plot
+   and its price gutter */
+.orders{position:absolute;left:0;top:0;right:var(--axis-price);bottom:var(--axis-time);z-index:4;pointer-events:none;
+  clip-path:inset(0 calc(-1 * var(--axis-price)) 0 0)}
+/* each hue with the ink its axis tag's words take on it (tokens.test.ts holds them at 4.5:1) */
+.orders .o-entry,.orders .o-pos{--c:var(--accent);--c-ink:var(--on-accent)} .orders .o-tp{--c:var(--up);--c-ink:var(--ink-on-mark)} .orders .o-sl{--c:var(--down);--c-ink:var(--ink-on-mark)}
+/* held across accounts (merged or loose legs), Brief B's: the line wears its P&L's hue; flat or unstated keeps the gold */
+.orders .o-pos[data-pl="up"]{--c:var(--up);--c-ink:var(--ink-on-mark)} .orders .o-pos[data-pl="down"]{--c:var(--down);--c-ink:var(--ink-on-mark)}
+.orders .ol,.orders .tag{--lit:0 0 8px color-mix(in oklch,var(--c) 45%,transparent)}
+/* no z-index: a line is no stacking context, so every pill (.grp, z 4) sits above every line */
+.orders .ol{position:absolute;left:0;right:0;height:0;border:0 solid var(--c);border-top-width:1px;transition:box-shadow var(--dur-1) var(--ease-out)}
+.orders .ol[data-state="staged"],.orders .ol.ghost{border-top-style:dashed}
+.orders .ol.mkt{border-top-color:transparent}
+.orders .ol.held{border-top:0;height:1px;background:repeating-linear-gradient(90deg,var(--c) 0 4px,transparent 4px 7px)}
+/* Extended price lines off: the short line, from the pill to the axis */
+.orders[data-extended="false"] .ol:not(.held){border-top-color:transparent}
+.orders[data-extended="false"] .ol:not(.mkt,.held) .grp::before{content:"";position:absolute;z-index:-1;left:0;width:100cqw;
+  top:calc(50% - var(--lift,0px));border-top:1px solid var(--c)}
+.orders[data-extended="false"] .ol[data-state="staged"] .grp::before{border-top-style:dashed}
+.orders .hit{position:absolute;left:0;right:0;top:-4px;height:8px;cursor:ns-resize;touch-action:none;pointer-events:auto}
+.orders .grp{position:absolute;top:0;transform:translateY(round(-50%,1px));display:flex;align-items:center;gap:var(--sp-8);z-index:4;pointer-events:auto}
+/* No transition on a mark's place: `y()` sets it every render, so it moves with the candles. Inside the plot at every width; left of the ticket while one is staged. */
+.orders .grp,.orders .said{right:clamp(var(--sp-12), var(--marks-right), calc(100cqw - var(--axis-price) - 240px))}
+.orders[data-ticket="true"]{--marks-right:calc(300px + var(--sp-32))}
+.orders[data-align="left"] :is(.grp,.said){right:auto;left:var(--sp-12)}
+.orders[data-align="center"] :is(.grp,.said){right:auto;left:50%}
+.orders[data-align="center"] .grp{transform:translate(-50%,round(-50%,1px))}
+.orders .dragging{z-index:6}
+/* a mark lifts while hovered or dragged; --mark-lit takes the line's own hue as currentColor */
+.orders .ol:has(.pill:hover),.orders .ol:has(.hit:hover),.orders .ol.dragging{color:var(--c);box-shadow:var(--mark-lit)}
+/* The pill: 19 tall, its cells split by its hue's dark tint, words and ✕ in its hue */
+.orders .pill{display:flex;align-items:stretch;box-sizing:border-box;height:19px;font-size:var(--fs-dense);line-height:17px;white-space:nowrap;
+  color:var(--c);background:var(--surface-1);border:1px solid var(--c);border-radius:var(--r-mark);
+  pointer-events:auto;cursor:ns-resize;touch-action:none;transition:box-shadow var(--dur-1) var(--ease-out)}
+.orders .pill:hover,.orders .dragging .pill{box-shadow:var(--glass-drop),var(--lit)}
+.orders .mkt .pill,.orders .replacing .pill{cursor:default}
+.orders .pill .q{min-width:22px;box-sizing:border-box;padding:0 var(--sp-6);text-align:center}
+.orders .pill .w,.orders .pill .w-n{padding:0 13px}
+.orders .pill .w-n{display:none}
+.orders .pill .dv{width:1px;background:color-mix(in oklch,var(--c) 35%,var(--surface-1))}
+.orders .pill .pending{padding:0 var(--sp-6);color:var(--ink-3)}
+/* A 24px target (WCAG 2.5.8) over the 22x17 face, which `::before` draws */
+.orders .pill .x{position:relative;isolation:isolate;width:24px;height:24px;margin:-3.5px -1px;border:none;background:none;padding:0;display:grid;place-items:center;color:inherit;cursor:pointer}
+.orders .pill .x::before{content:"";position:absolute;inset:3.5px 1px;z-index:-1}
+.orders .pill .x:hover::before{background:var(--c)}
+.orders .pill .x:hover{color:var(--ground)}
+/* the position's: its quantity filled in its hue, the P&L in up or down */
+.orders .o-pos .pill .q{min-width:44px;background:var(--c);color:var(--ground)}
+.orders .pill .pl{min-width:72px;box-sizing:border-box;padding:0 var(--sp-6);text-align:center;color:var(--ink)}
+.orders .pl.up{color:var(--up)} .orders .pl.dn{color:var(--down)}
+.orders .chip{display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:19px;padding:0 var(--sp-6);
+  font:inherit;font-size:var(--fs-dense);line-height:17px;white-space:nowrap;color:var(--c);background:var(--surface-1);
+  border:1px solid var(--c);border-radius:var(--r-mark);pointer-events:auto;cursor:pointer}
+.orders .adds,.orders .mod{display:flex;gap:var(--sp-4)}
+/* 24px tall (WCAG 2.5.8) in the 19px its row holds; `::before` draws the 19px dashed box */
+.orders .chip.add{position:relative;isolation:isolate;width:32px;height:24px;margin:-2.5px 0;padding:0;border:0;background:none;cursor:grab;touch-action:none}
+.orders .chip.add::before{content:"";position:absolute;inset:2.5px 0;z-index:-1;box-sizing:border-box;border:1px dashed var(--c);border-radius:var(--r-mark);background:var(--surface-1)}
+.orders .chip.add:hover{box-shadow:none}
+.orders .chip.add:hover::before{box-shadow:var(--lit)}
+.orders .add-tp{--c:var(--up)} .orders .add-sl{--c:var(--order-sl)}
+.orders .chip.rev{width:29px;padding:0}
+.orders .chip:hover{box-shadow:var(--lit)}
+.orders .chip.discard{--c:var(--ink-2);color:var(--ink)}
+.orders .chip.ol-confirm{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+/* a projected order: its side's label, the rest faded until sent */
+.orders .ol-side{display:flex;align-items:center;justify-content:center;width:36px;height:19px;font:inherit;font-size:var(--fs-dense);
+  padding:0;border:0;border-radius:var(--r-mark);background:var(--side);color:var(--ground);cursor:pointer}
+.orders .ol-side:hover:not(:disabled){box-shadow:var(--lit)}
+.orders .ol-side:disabled{opacity:.4;cursor:default}
+.orders .pill .w[data-flip]{cursor:pointer}
+.orders .pill .w[data-flip]:hover{background:color-mix(in oklch,var(--c) 18%,transparent)}
+.orders .ol-side.buy{--side:var(--accent)} .orders .ol-side.sell{--side:var(--down)}
+.orders .ol[data-state="staged"] :is(.pill,.adds){opacity:.6}
+.orders .ol[data-state="staged"] :is(.pill,.adds):hover,.orders .ol[data-state="staged"].dragging .pill{opacity:1}
+.orders .ring{width:8px;height:8px;border-radius:50%;border:1px solid var(--c);background:var(--ground);
+  cursor:ns-resize;touch-action:none;pointer-events:auto;scale:1;transition:scale var(--dur-1) var(--ease-out),box-shadow var(--dur-1) var(--ease-out)}
+.orders .ring:hover,.orders .dragging .ring{scale:1.25;box-shadow:var(--lit)}
+.orders .said{position:absolute;top:12px;font-size:var(--fs-micro);
+  color:var(--over);background:var(--ground);padding:0 var(--sp-4);white-space:nowrap}
+.orders .rail{position:absolute;width:0;border-left:1px solid var(--line-strong);z-index:2}
+.orders .rail i{position:absolute;left:-4px;width:4px;border-top:1px solid var(--line-strong)}
+.orders .ghost{opacity:.8}
+/* a working order a staged draft will replace: dimmed, still cancellable, no grip */
+.orders .ol.replacing{opacity:.45}
+/* a held level Taji suspended: disabled, its word and tip saying why, its axis tag dimmed with it */
+.orders :is(.ol,.tag).suspended{opacity:.4}
+/* the axis tag boxed in the line's hue, the words in its ink; a projected one outlined */
+.orders .tag{position:absolute;left:100%;margin:0;width:var(--axis-price);transform:translateY(round(-50%,1px));z-index:5;
+  font-size:var(--fs-axis);white-space:nowrap;line-height:var(--lh-dense);
+  text-align:center;background:var(--c);border:1px solid var(--c);border-radius:var(--r-chip);color:var(--c-ink);box-shadow:var(--glow-order)}
+.orders .tag.staged,.orders .tag.ghost{background:var(--surface-1);color:var(--ink)}
+/* the dragged line's price reads as it moves */
+.orders .tag.dragging{box-shadow:var(--lit)}
+/* A narrow pane: every pill starts at the left, in the short words ("1 | Buy LMT | ✕"). */
+@container pane (max-width:700px){
+  .orders .grp,.orders .said{right:auto;left:var(--sp-4)}
+  .orders[data-align="center"] .grp{transform:translateY(round(-50%,1px))}
+  .orders .pill .w:has(+ .w-n){display:none}
+  .orders .pill .w-n{display:block}
+}
+
+/* the axis +: at the price it holds where the pointer was on it or its tag, else the crosshair's, and the menu of what to start there */
+/* its tag is the crosshair's (.xtag.p) over it, the + in the plot to its left */
+.axcross{position:absolute;left:calc(100% - var(--axis-price) + 1px);transform:translateY(round(-50%,1px));z-index:6}
+.axcross.off{opacity:0;pointer-events:none}
+.axcross.off:focus-within{opacity:1;pointer-events:auto}
+/* One tag, not the crosshair's under the +'s: two antialiased layers square the corners and bolden the text */
+.pane:has(.axcross:not(.off)) .xtag.p{visibility:hidden}
+/* A hovered alert or order line's tag stands alone: the + and the pointer's tag give way (a drag hides them by `ordering`) */
+.pane:has(.alertline:hover,.orders .ol:hover,.orders .ol[data-menu]) :is(.axcross,.xtag.p){visibility:hidden}
+.axcross .axtag{display:block;font-size:var(--fs-axis);white-space:nowrap;line-height:21px;
+  background:var(--tag-cross);border-radius:0 var(--r-mark) var(--r-mark) 0;padding:0 6px 0 8px;color:var(--ink-white);cursor:ns-resize}
+/* A 21px square of the tag's grey, 1px off its left, a 15px ringed + (SPY): the face is `::before`,
+   inside a 24px target (WCAG 2.5.8) that reaches 3px past it away from the tag and 2px above and under */
+.plus{position:absolute;isolation:isolate;right:calc(100% + 1px);top:-2px;width:var(--row);height:calc(var(--row) + 1px);box-sizing:border-box;padding:2px 0 2px 3px;
+  display:grid;place-items:center;color:var(--ink-white);cursor:pointer}
+.plus::before{content:"";position:absolute;z-index:-1;inset:2px 0 2px 3px;border-radius:var(--r-mark) 0 0 var(--r-mark);background:var(--tag-cross)}
+/* The 1px seam to its tag is the +'s: a pointer there keeps the hold, else the tag goes off under it */
+.plus::after{content:"";position:absolute;left:100%;top:2px;width:1px;height:21px}
+.axfoot{padding:var(--sp-4) var(--sp-12) var(--sp-2) 36px;font-size:var(--fs-caption);color:var(--ink-3);white-space:nowrap}
+.axfoot [role="menuitem"]{display:inline-flex;align-items:center;gap:var(--sp-4);color:inherit;cursor:pointer}
+.axfoot [role="menuitem"]:is(:hover,[data-highlighted]){color:var(--ink)}
+.axsaid{position:absolute;top:12px;right:calc(var(--axis-price) + var(--sp-8));z-index:6;max-width:50%;
+  font-size:var(--fs-micro);color:var(--over);background:var(--ground);padding:0 var(--sp-4);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* execution marks: a 12×14 arrow under the bar to buy, over it to sell, its label beyond; no tooltip */
+.tm-buy,.tm-sell{position:absolute;display:flex;flex-direction:column;align-items:center;transform:translateX(-50%);z-index:4;pointer-events:none}
+.tm-sell{flex-direction:column-reverse;transform:translate(-50%,-100%)}
+.tm-buy{color:var(--accent)} .tm-sell{color:var(--down)}
+.tm-a{display:block;width:12px;height:14px}
+.tm-l span{display:block}
+.tm-l{margin:var(--sp-2) 0;font-size:var(--fs-micro);line-height:13px;color:var(--axis-ink);text-align:center;white-space:nowrap}
+
+/* the HUD glass: the measure tag, the jump to live, the dead pane */
+.glass-hud{
+  background:var(--glass);backdrop-filter:var(--glass-filter);border-radius:var(--r-card);
+  box-shadow:var(--glass-shadow);
+}
+/* The auto timeframe's gate (AutoGate.tsx): liquikit's tab bar (upstream `.glass-ui-tabbar*`, liquikit.css) centred on
+   the plot; words alone at the chart's type, where upstream's 10px sits under an icon */
+.az-gate{position:absolute;left:calc((100% - var(--axis-price)) / 2);top:calc((100% - var(--axis-time)) / 2);z-index:6;pointer-events:none}
+.az-inner{padding:4px}
+.az-hint{position:absolute;top:100%;left:50%;transform:translateX(-50%);margin-top:8px;white-space:nowrap;font:var(--fs-micro) / 1.2 var(--sans);color:var(--ink-3);text-shadow:var(--halo);pointer-events:none}
+.glass-segmented__box.az-row{--toggle-track:transparent;--toggle-label:rgb(var(--glass-ui-ink) / 0.72);--toggle-selected:var(--glass-accent);
+  --glass-body:rgb(var(--glass-ui-ink) / 0.12)}
+/* the rung in hand rests raised and lit from above, as a row's lit pill (upstream's dark thumb is flat at rest) */
+.az-row .glass-segmented__glass>.glass__tint,
+.az-row:not([data-measured]) .glass-segmented__option[data-selected]::before{box-shadow:var(--row-lit),var(--row-drop)}
+.az-row .glass-segmented__option{width:var(--az-seg);padding:0;font:600 var(--fs-ui) / 1 var(--sans)}
+/* The legend: the inline rows at the plot's top-left, no card; a halo in the ground keeps the words over bars.
+   The OHLC runs on after the identity, wrapping under it only when the pane is too narrow. */
+.pane-hud{position:absolute;left:var(--sp-6);top:calc(var(--main-top,0px) + var(--sp-4));bottom:calc(var(--main-below,0px) + var(--axis-time) + 12px);z-index:5;
+  display:flex;flex-direction:column;align-items:flex-start;pointer-events:none}
+/* the legend keeps its height (up to the HUD's), so the strip under it gives way and scrolls, never covering Buy and Sell */
+.pane-hud>.legend{position:relative;left:auto;top:auto;max-height:100%;min-height:0;flex:none}
+.legend{position:absolute;left:var(--sp-8);z-index:5;max-width:calc(100cqw - var(--axis-price) - 24px);
+  max-height:calc(100% - var(--axis-time) - 24px);overflow:clip;text-shadow:var(--halo);
+  display:flex;flex-direction:column;pointer-events:none}
+/* The titles: a 24px block 4px clear of the status, its 20px cells the logo and description or ticker,
+   then the interval and exchange each after a dot in its 12px lead */
+.lg-id{display:flex;align-items:center;min-width:0;flex-wrap:wrap;text-align:left;height:24px}
+.lg-id>.tf{margin-left:var(--sp-6)}
+/* its card's edge 2px before the words (L2: the card at 60, the symbol at 62); the symbol and interval words are buttons
+   (the arrow over them), each lit by a 3px-round box 2px past the symbol and 4px past the interval's word */
+.lg-id>.lg-t{margin-left:-2px;padding-left:1px}
+/* the card's 4px right inset is the 4px the status sat after the titles before it */
+.lg-id :is(.sym,.meta){margin:0;padding:0;border:0;background:none;font:inherit;letter-spacing:inherit;text-align:inherit;text-shadow:inherit;cursor:default}
+.lg-id :is(.sym,.meta)::after{content:"";position:absolute;inset:0 -2px;z-index:-1;border-radius:3px}
+.lg-id .meta::after{inset:0 -4px 0 8px}
+.lg-id button:is(.sym,.meta):hover::after{background:var(--surface-2)}
+.lg-id button:is(.sym,.meta):focus-visible{outline:2px solid var(--focus);outline-offset:-1px}
+.lg-id .sym{position:relative;min-width:var(--row);isolation:isolate;display:inline-flex;align-items:center;column-gap:var(--sp-4);height:20px;padding-left:3px;font-size:var(--fs-title);font-weight:400;
+  color:var(--ink);white-space:nowrap}
+.lg-id .meta{position:relative;isolation:isolate;display:inline-flex;align-items:center;column-gap:var(--sp-4);height:20px;padding-left:12px;
+  font-size:var(--fs-title);color:var(--ink);white-space:nowrap}
+.lg-id .meta::before{content:"·";position:absolute;left:3px}
+.lg-id .sym .lg-dim{color:var(--ink-2);white-space:pre}
+/* The status (Status.tsx): an 18px pill 4px in, its chips each a mark on its 20% ground, 2px wider at the
+   pill's ends when it holds two; the words for a reader */
+[data-chip="open"]{--c:var(--st-open);--t:var(--st-open-bg)}
+[data-chip="pre"]{--c:var(--st-pre);--t:var(--st-pre-bg)}
+[data-chip="post"]{--c:var(--st-post);--t:var(--st-post-bg)}
+[data-chip="overnight"]{--c:var(--st-night);--t:var(--st-night-bg)}
+:is([data-chip="closed"],[data-chip="sim"]){--c:var(--st-closed);--t:var(--st-closed-bg)}
+[data-chip="delay"]{--c:var(--st-delay);--t:var(--st-delay-bg)}
+[data-chip="problem"]{--c:var(--st-problem);--t:var(--st-problem-bg)}
+[data-chip="down"]{--c:var(--ink-white);--t:var(--down)}
+/* The pill's button is the 24px box (WCAG 2.5.8), its 18px chips drawn inside by `.st-chips` */
+.lg-status{display:flex;align-items:center;height:24px;pointer-events:auto}
+.lg-status .pill{display:inline-flex;align-items:center;height:100%;padding:0 var(--sp-4);cursor:default}
+.st-chips{display:inline-flex;border-radius:9px;overflow:hidden}
+.st-chip{box-sizing:content-box;display:grid;place-items:center;width:18px;height:18px;color:var(--c);background:var(--t);
+  font-size:var(--fs-micro);font-weight:600;line-height:1;text-shadow:none}
+.st-chips>.st-chip:first-child:not(:last-child){padding-left:2px}
+.st-chips>.st-chip:last-child:not(:first-child){padding-right:2px}
+.lg-status .words:not([data-shown]){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.lg-status .words[data-shown]{margin-left:var(--sp-4);color:var(--st-delay);white-space:nowrap}
+/* the rate-limit chip (Limits.tsx): an 18px pill after the status, the provider answering the chart, a 24px meter and
+   its used share; full, the share in the problem's red. Its card, 340 wide: who served the chart (a strip of its
+   segments and gaps, the providers' dots under it), a section per login it spends (each scope a row: name, what it
+   serves as icons, pills, the clear ring and count; under it the meter or a small cap's slots and the share), then the
+   source switch */
+.lg-limits{display:flex;align-items:center;height:24px;padding:0 var(--sp-4);pointer-events:auto}
+.rl-chip{display:inline-flex;align-items:center;gap:var(--sp-6);height:18px;padding:0 var(--sp-8);border:0;border-radius:9px;
+  background:var(--st-closed-bg);color:var(--ink-2);font:inherit;font-size:var(--fs-dense);line-height:1;text-shadow:none;cursor:default}
+.rl-chip:hover,.rl-chip[data-popup-open]{color:var(--ink)}
+.rl-chip .rl-name{color:var(--ink)}
+.rl-chip[data-full] .rl-words{color:var(--st-problem)}
+.rl-pin{flex:none;margin-right:calc(-1 * var(--sp-2))}
+.rl-meter{position:relative;flex:none;width:24px;height:4px;border-radius:var(--r-mark);background:var(--surface-3);overflow:hidden}
+.rl-meter>i{position:absolute;inset:0;border-radius:inherit;background:var(--ink)}
+.rl-meter[data-full]>i{background:var(--st-problem)}
+.rl-chip .rl-meter{background:var(--line-strong)}
+.rl-card.float{display:flow-root;width:340px;box-shadow:var(--menu-drop)}
+.rl-sec{padding:var(--sp-12) var(--sp-16);border-bottom:1px solid var(--line)}
+.rl-sec:first-child{margin-top:var(--sp-4)}
+.rl-sec:last-child{margin-bottom:var(--sp-4);border-bottom:0}
+.rl-head{display:flex;align-items:center;gap:var(--sp-6);margin-bottom:var(--sp-6);font-size:var(--fs-body);font-weight:600;line-height:18px;color:var(--ink)}
+.rl-login{font-size:var(--fs-micro);font-weight:400;color:var(--ink-3)}
+/* the strip: the status card's 7px session bar, a block per stretch 2px apart, sized by its time share; each grows in from
+   its left, the next 40ms later */
+.rl-strip{display:flex;gap:2px;height:7px}
+.rl-strip i{flex:1 1 0;min-width:4px;border-radius:4px;background:var(--c);transform-origin:left;animation:rl-grow var(--dur-2) var(--ease-out) both}
+.rl-strip i[data-gap]{min-width:6px;background:repeating-linear-gradient(-45deg,var(--line-strong) 0 1.5px,transparent 1.5px 4px);box-shadow:inset 0 0 0 1px var(--line)}
+.rl-strip i:hover{filter:brightness(1.25)}
+:is(.rl-strip i,.rl-src)[data-n="0"]{--c:var(--series-1)}
+:is(.rl-strip i,.rl-src)[data-n="1"]{--c:var(--fin-1)}
+:is(.rl-strip i,.rl-src)[data-n="2"]{--c:var(--series-2)}
+:is(.rl-strip i,.rl-src)[data-n="3"]{--c:var(--series-3)}
+:is(.rl-strip i,.rl-src)[data-n="4"]{--c:var(--series-4)}
+@keyframes rl-grow{from{transform:scaleX(0);opacity:0}}
+.rl-who{display:flex;flex-wrap:wrap;gap:var(--sp-4) var(--sp-12);margin-top:var(--sp-8);font-size:var(--fs-dense);line-height:16px;color:var(--ink-2)}
+.rl-src{display:inline-flex;align-items:center;gap:var(--sp-6);white-space:nowrap}
+.rl-src[data-live]{color:var(--ink)}
+.rl-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--c)}
+.rl-src[data-live] .rl-dot{box-shadow:0 0 0 2px color-mix(in oklch,var(--c) 30%,transparent);animation:pulse var(--dur-pulse) ease-in-out infinite}
+.rl-feed{padding:0 var(--sp-4);border-radius:var(--r-chip);background:var(--st-open-bg);font-size:var(--fs-micro);font-weight:500;line-height:14px;color:var(--st-open)}
+.rl-src[data-live="delayed"] .rl-feed{background:var(--st-delay-bg);color:var(--st-delay)}
+/* a scope: name, icons and pills left, the clear and count right; the meter or slots under, its share at the count's edge */
+.rl-row{display:grid;grid-template-columns:minmax(0,1fr) auto 30px;grid-template-areas:"top end end" "gauge gauge pct";column-gap:var(--sp-12);align-items:center;padding:var(--sp-4) 0}
+.rl-top{grid-area:top;display:flex;align-items:center;gap:var(--sp-8);min-width:0;overflow:hidden}
+.rl-nm{font-size:var(--fs-body);line-height:18px;color:var(--ink);white-space:nowrap}
+.rl-serves{display:inline-flex;align-items:center;gap:var(--sp-4);color:var(--ink-3)}
+.rl-serves>span{display:inline-flex}
+.rl-serves>span:hover{color:var(--ink)}
+.rl-pill{flex:none;font-weight:400;padding:0 var(--sp-6);border-radius:var(--r-pill);background:var(--st-closed-bg);font-size:var(--fs-micro);line-height:16px;color:var(--ink-2);white-space:nowrap}
+.rl-head .rl-pill{margin-left:auto}
+.rl-pill[data-debt]{background:var(--st-problem-bg);font-weight:600;color:var(--st-problem)}
+.rl-end{grid-area:end;display:flex;align-items:center;justify-content:flex-end;gap:var(--sp-8)}
+.rl-n{font-size:var(--fs-dense);color:var(--ink);text-align:right;white-space:nowrap}
+.rl-clr{display:inline-flex;align-items:center;gap:var(--sp-4);font-size:var(--fs-micro);line-height:1;color:var(--ink-2)}
+.rl-clr[data-held]{color:var(--st-problem)}
+.rl-ring{width:13px;height:13px;transform:rotate(-90deg);fill:none;stroke-width:2.5}
+.rl-ring circle:first-child{stroke:var(--line-strong)}
+.rl-ring circle:last-child{stroke:var(--ink);stroke-linecap:round;transition:stroke-dashoffset var(--dur-tick) linear}
+.rl-row>.rl-meter,.rl-slots{grid-area:gauge;width:auto;height:4px;margin-top:var(--sp-4)}
+.rl-row>.rl-meter>i{transition:translate var(--dur-2) var(--ease-out)}
+.rl-slots{display:flex;gap:3px}
+.rl-slots i{flex:1;border-radius:var(--r-mark);background:var(--surface-3)}
+.rl-slots i[data-on]{background:var(--ink)}
+.rl-pct{grid-area:pct;margin-top:var(--sp-4);font-size:var(--fs-micro);line-height:12px;color:var(--ink-2);text-align:right}
+.rl-row[data-level="warn"] :is(.rl-meter>i,.rl-slots i[data-on]){background:var(--st-delay)}
+.rl-row[data-level="full"] :is(.rl-meter>i,.rl-slots i[data-on]){background:var(--st-problem)}
+.rl-row[data-level="warn"] .rl-pct{color:var(--st-delay)}
+.rl-row[data-level="full"] .rl-pct{color:var(--st-problem)}
+.rl-switch .rl-pick{width:100%}
+.rl-opt{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);width:100%}
+.rl-why{font-size:var(--fs-dense);color:var(--ink-2)}
+@media (prefers-reduced-motion:reduce){.rl-strip i,.rl-dot{animation:none!important}}
+/* its card: 344 wide, a section per chip (the icon, then the title in its colour over 14px words), ruled
+   between */
+.st-card.float{display:flow-root;width:344px;box-shadow:var(--menu-drop)}
+.st-sec{display:flex;align-items:flex-start;padding:var(--sp-16);border-bottom:1px solid var(--line);color:var(--ink)}
+.st-sec:not([data-chip]){--c:var(--ink)}
+.st-sec:first-child{margin-top:6px;padding-top:11px}
+.st-sec:last-child{margin-bottom:6px;padding-bottom:10px;border-bottom:0}
+.st-icon{flex:none;width:18px;height:18px;margin:2px var(--sp-6) 2px 0}
+.st-icon .st-chip{border-radius:9px}
+.st-desc{flex:1;min-width:0}
+.st-title{display:flex;margin-bottom:var(--sp-4);font-size:var(--fs-title);font-weight:600;line-height:22px;color:var(--c)}
+.st-text{font-size:var(--fs-ui);line-height:21px;color:var(--ink)}
+.st-text b{font-weight:700}
+/* the market's timeline: a 30px weekday, then the day's spans in a 7px bar,
+   each 2px shy of its neighbours and rounded at the session's own edges, now's line over it; now's span's edges under
+   it, the zone below */
+.st-day{display:flex;flex-direction:column;margin-top:12px;padding-right:15px}
+.st-row{display:flex}
+.st-row .wd{flex:none;width:30px;padding-top:3px;font-size:var(--fs-weekday);color:var(--ink);text-transform:uppercase}
+.st-day .spans{position:relative;flex:1;height:7px;margin-top:6px}
+.spans i{position:absolute;height:100%;padding:0 2px;box-sizing:border-box;color:var(--c)}
+.spans i:first-child{padding-left:0}
+.spans i:nth-last-child(2){padding-right:0}
+.spans i[data-small]{margin-left:-1px;padding:0}
+.spans i::before{content:"";display:block;height:100%;min-width:1px;background:currentColor}
+.spans i[data-start]::before{border-radius:4px 0 0 4px}
+.spans i[data-end]::before{border-radius:0 4px 4px 0}
+.spans i[data-start][data-end]::before{border-radius:4px}
+.spans [data-kind="open"]{--c:var(--st-open)}
+.spans [data-kind="pre"]{--c:var(--st-pre)}
+.spans [data-kind="post"]{--c:var(--st-post)}
+.spans [data-kind="overnight"]{--c:var(--st-night)}
+.spans [data-kind="closed"]{--c:var(--surface-3)}
+.spans .now{position:absolute;top:-4px;width:1px;height:14px;background:var(--ink);outline:1px solid var(--ground)}
+.st-day .marks{position:relative;flex:1;height:16px;margin-top:3px}
+.marks>div{position:absolute;display:flex;justify-content:center;font-size:var(--fs-micro);line-height:14px;
+  font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.marks>div:not([data-ends]) span:first-child{padding-right:4px}
+.marks>div:not([data-ends]) span:last-child{padding-left:4px}
+.marks>div[data-ends]{justify-content:space-between}
+.marks>div[data-ends] span:first-child{transform:translateX(-50%)}
+.marks>div[data-ends] span:last-child{transform:translateX(50%)}
+.st-day .tz{padding-top:4px;font-size:var(--fs-micro);line-height:var(--lh-body);text-align:center;color:var(--ink-2)}
+/* the title row hovered: its titles a card and its end (flag, ⋯) taking room after them; on the focused pane of
+   several the end stays */
+.lg-id{pointer-events:auto}
+.lg-id:is(:hover,:focus-within,:has([data-popup-open])) .lg-t{background:var(--ground);border-color:var(--surface-3);text-shadow:none}
+:is(.lg-id:is(:hover,:focus-within,:has([data-popup-open])),.grid:has(.pane:not([data-active="true"])) .pane[data-active="true"] .lg-id) .lg-acts{position:static;opacity:1;pointer-events:auto}
+.legend:focus-within .lg-id .lg-acts{position:static}
+/* the flag (L3): FlagTab's 12px flag cut from its row tab, the unflagged grey; hovered, a 28x20 box rounded 2px */
+.lg-flag{position:relative;isolation:isolate}
+.lg-flag-glyph{margin:-8px -3px -8px 0}
+.lg-flag:hover{background:none}
+.lg-flag:not([aria-disabled="true"]):hover::before{content:"";position:absolute;inset:1px 0;z-index:-1;border-radius:var(--r-mark);background:var(--surface-2)}
+.lg-flag[aria-disabled="true"]{cursor:default}
+.lg-flag-said{padding:0 var(--sp-4);white-space:nowrap}
+/* Symbol info: the 480px dialog, two 212px columns 12px apart of a 12px/600 label over its
+   13px value, groups ruled in --line, the Session bar, the week's other days at .3 */
+.float.sheet.si{width:480px}
+.si-head{display:flex;align-items:center;flex:none;height:68px;padding:0 20px;box-shadow:inset 0 -1px 0 var(--line-strong)}
+.si-body{overflow-y:auto;padding:4px 20px 20px}
+.si-group{display:grid;grid-template-columns:212px 212px;column-gap:12px;margin:0;padding:12px 0;border-bottom:1px solid var(--line)}
+.si-field{padding:6px 0}
+.si-field dt{font-size:var(--fs-dense);font-weight:600;line-height:var(--lh-dense);color:var(--ink)}
+.si-field dd{margin:2px 0 0;font-size:var(--fs-body);line-height:var(--lh-body);color:var(--ink)}
+.si-none{color:var(--ink-2)}
+.si-session{padding-top:16px}
+.si-session-head{display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-dense);font-weight:600}
+.si-all{display:inline-flex;align-items:center;gap:var(--sp-4);height:28px;padding:0 8px;border:0;border-radius:var(--r-menu);background:none;
+  color:var(--ink-2);font:inherit;font-size:var(--fs-ui);font-weight:400;cursor:pointer}
+.si-all:hover{background:var(--surface-2)}
+.si .st-day{padding-right:0}
+.si .st-row:has(.spans)+.st-row:has(.spans){margin-top:16px}
+.st-row[data-dim]{opacity:.3}
+/* The key chips: 18 px, flush with the words' line, a 1 px rule 10 px after the words and
+   8 px before the first */
+.tip:has(kbd){max-width:420px}
+.tip kbd{display:inline-block;vertical-align:top;margin-left:var(--sp-4);padding:1px var(--sp-6);border:0;border-radius:var(--r-chip);
+  background:var(--tip-key);color:var(--ink-white);font:inherit;line-height:var(--lh-dense)}
+.tip kbd:first-of-type{position:relative;margin-left:19px}
+.tip kbd:first-of-type::before{content:"";position:absolute;left:-9px;top:0;bottom:0;width:1px;background:var(--tip-key)}
+/* 13px rows 4px after the status, each value in its bar's direction, the letters in the ink */
+.lg-ohlc{font-size:var(--fs-body);text-align:left;display:flex;gap:var(--sp-6);flex-wrap:nowrap;padding-left:var(--sp-4)}
+.lg-ohlc>span{white-space:nowrap}
+.lg-ohlc b{font-weight:400;color:var(--up)}
+.lg-ohlc[data-dir="down"] b{color:var(--down)}
+.lg-ohlc i{font-style:normal;color:var(--ink);padding-right:1px}
+.lg-ind{display:flex;flex-direction:column;align-items:flex-start;text-align:left}
+/* Over a raster layer (a heatmap fills the plot), each legend row sits on the ground, since a halo alone is lost on the field. */
+.chart:has(> .plot canvas[data-layer-shapes*=":raster:"]) .legend :is(.lg-morph-content,.lg-ind .r){width:fit-content;max-width:100%;border-radius:var(--r-card);
+  background:color-mix(in srgb,var(--ground) 72%,transparent)}
+/* the identity and OHLC, which a new symbol morphs as particles (packages/kit/ui/morph.ts useFlight) */
+.lg-morph{position:relative}
+.lg-morph-content{display:flex;flex-wrap:wrap;align-items:center;row-gap:3px;transition:opacity var(--dur-morph-fade)}
+.lg-morph .morph-gl{position:absolute;left:0;top:0;width:100%;pointer-events:none}
+/* The study row: its titles (the name 3px in, its inputs in the second ink), then its values 4px on;
+   hovered, the titles take the ground and Hide, Settings, Remove and More stand over the values */
+.lg-ind .r{display:flex;align-items:center;height:24px;font-size:var(--fs-body);white-space:nowrap;pointer-events:auto;margin-left:-2px}
+[data-eid="pane.legend.indicators"] .sw{display:none}
+.lg-t{display:flex;align-items:center;height:24px;padding:0 var(--sp-4) 0 4px;border:1px solid transparent;border-right-width:0;border-radius:var(--r-card) 0 0 var(--r-card)}
+.lg-ind .nm{color:var(--ink)}
+/* The red exclamation point on a study that stopped: its error is the tip */
+.lg-fault{display:grid;place-items:center;flex:none;width:16px;height:16px;margin-right:var(--sp-4);padding:0;border:0;border-radius:50%;background:var(--down);color:var(--ink-on-mark);font:inherit;font-weight:700;font-size:var(--fs-dense);line-height:1;cursor:pointer}
+/* a finger's 44px target around the 16px disc */
+@media (pointer:coarse){.lg-fault{width:44px;height:44px;background:radial-gradient(circle,var(--down) 8px,transparent 8.5px)}}
+.lg-fault-card.float{display:flex;flex-direction:column;gap:var(--sp-4);max-width:360px;padding:var(--sp-8) var(--sp-12);font-size:var(--fs-body);color:var(--ink)}
+.lg-fault-kind{color:var(--down)}
+.lg-fault-msg{font-family:var(--mono);overflow-wrap:anywhere}
+.lg-fault-line{color:var(--ink-2)}
+.lg-fault-card[data-need] .lg-fault-msg{font-family:inherit}
+.lg-fault-act.act{align-self:flex-start;margin-top:var(--sp-4)}
+.lg-out{display:inline-flex;margin-right:var(--sp-4);color:var(--ink-3)}
+.lg-in,.lg-key{display:flex;gap:var(--sp-4);padding-left:3px;color:var(--ink-2)}
+.lg-note{min-width:0;padding-left:3px;overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
+/* A plugin layer's row: its plugin's badge, and its product's model one click away. */
+.plug-badge{display:inline-flex;align-items:center;flex:none;height:16px;padding:0 var(--sp-6);margin-left:var(--sp-6);border-radius:var(--r-pill);background:var(--tag);color:var(--ink);font-size:var(--fs-micro);letter-spacing:.01em;text-shadow:none}
+.lg-pill{display:inline-flex;align-items:center;flex:none;height:16px;padding:0 var(--sp-6);margin-left:var(--sp-6);border-radius:var(--r-pill);background:var(--t);color:var(--c);font-size:var(--fs-micro);text-shadow:none}
+.lg-model{display:inline-flex;align-items:center;gap:var(--sp-4);height:20px;margin-left:var(--sp-8);padding:0 var(--sp-6);border:0;border-radius:var(--r-card);background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-dense);cursor:pointer}
+.lg-model:hover{background:var(--surface-2);color:var(--ink)}
+.lg-model::after{content:"";width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(45deg)}
+.lg-model[aria-expanded="true"]::after{transform:translateY(1px) rotate(-135deg)}
+.lg-model-note{width:380px;margin:var(--sp-4) 0;padding:var(--sp-8) var(--sp-12);background:var(--menu-bg);border-radius:var(--r-menu);box-shadow:var(--menu-shadow);color:var(--ink-2);font-size:var(--fs-ui);line-height:20px;white-space:normal;text-shadow:none;pointer-events:auto}
+.lg-model-note b{font-weight:500;color:var(--ink)}
+/* A layer's labels sit under the drawings; its tip names the layer over its row's columns. */
+.layer-labels{position:absolute;inset:0;z-index:3;pointer-events:none}
+.layer-label{position:absolute;transform:translate(-100%,-100%);padding:0 var(--sp-4) 2px 0;font-size:var(--fs-dense);line-height:var(--lh-dense);white-space:nowrap;text-shadow:var(--halo);font-variant-numeric:tabular-nums}
+/* A level's tag covers the axis to its far edge: the axis's own wider label never shows past it. */
+.lasttag.layer-tag{right:0;padding:1px 4px 0;font-size:var(--fs-micro);font-weight:600;white-space:nowrap;color:var(--ink-on-mark)}
+.layer-tip b{font-weight:500;color:var(--ink)}
+.layer-tip i{font-style:normal;color:var(--ink-3)}
+.lg-v{position:relative;display:flex;align-items:center;gap:var(--sp-6);height:24px;padding-left:var(--sp-4)}
+.lg-ind .r:is(:hover,:focus-within,:has([data-popup-open])) .lg-t{background:var(--ground);border-color:var(--surface-3);text-shadow:none}
+/* A row's acts take no room and no pointer at rest, focus still reaching them; hovered they stand in the values' place. */
+.lg-acts{position:absolute;left:0;top:0;display:flex;align-items:center;height:24px;padding-right:1px;background:var(--ground);border:1px solid var(--surface-3);border-left-width:0;
+  border-radius:0 var(--r-card) var(--r-card) 0;opacity:0;pointer-events:none}
+.lg-ind .r:is(:hover,:focus-within,:has([data-popup-open])) .lg-acts{position:static;margin-left:calc(-1 * var(--sp-4));opacity:1;pointer-events:auto}
+.lg-ind .r:is(:hover,:focus-within,:has([data-popup-open])) .lg-v > :not(.lg-acts){display:none}
+/* a row the eye hides: dimmed, its series undrawn in this window only */
+.lg-ind .r:is(.hid,.out) .nm,.lg-ind .r:is(.hid,.out) :is(.lg-in,.lg-key),.lg-ind .r.hid .iv{color:var(--ink-3)}
+.lg-ind[data-titles="false"] .nm,.lg-ind[data-inputs="false"] .lg-in,.lg-ind[data-values="false"] .lg-v .iv{display:none}
+.lg-ind .r.hid .sw{opacity:.4}
+.lg-act{display:grid;place-items:center;width:28px;height:22px;padding:0;border:0;background:none;border-radius:0;
+  color:var(--ink);cursor:pointer}
+.lg-act:hover{background:var(--surface-2)}
+.lg-act:last-child{border-radius:0 var(--r-card) var(--r-card) 0}
+.lg-act:focus-visible,.lg-fold:focus-visible{outline:2px solid var(--focus);outline-offset:-1px}
+/* The chart's head tools (Head.tsx) in the pane head's 28px: the bar's quiet family at 24px, a hover's inset box the
+   button's own, glyphs at 20px keeping their 1px strokes, the words at 13px. */
+.ch-head{display:flex;align-items:center;gap:var(--sp-2);min-width:0}
+.ch-head :is(.tb-btn,.select){height:24px;font-size:var(--fs-table-2)}
+.ch-head .tb-btn{min-width:24px;padding:0 2px}
+.ch-head .tb-btn::before{inset:0}
+.ch-head .tb-labelled{padding:0 var(--sp-6) 0 2px}
+.ch-head .tb-word{margin-left:2px}
+.ch-head .tb-fav{min-width:14px;width:14px;margin-left:-2px}
+.ch-head .tb-text{min-width:24px;padding:0 var(--sp-4)}
+.ch-head .select{padding:0 2px 0 var(--sp-6);margin:0 var(--sp-2)}
+.ch-head .select.icon{width:24px;padding:0}
+.ch-head svg:not(.lucide){width:20px;height:20px}
+.ch-head svg:not(.lucide) *{vector-effect:non-scaling-stroke}
+.ch-head .lucide{width:18px;height:18px}
+/* The chart's tools fold by the pane's width, each
+   step where the head before it no longer fits beside the kind's word, a 57px item, ⋮ and ✕: under 664px the words and
+   the quick picks (starred intervals, pinned styles) go, then one tool a step from the end, Settings first; the interval
+   never (`chart-head-narrow`'s title says where a dropped tool is still reached; the plot's menu holds Compare and the
+   style). */
+@container pane (width < 664px){
+  .ch-head :is(.tb-word,[data-eid$=".interval.favorite"],[data-eid*=".style."]){display:none}
+  .ch-head .tb-labelled{padding:0 2px}
+}
+@container pane (width < 454px){.ch-head [data-eid$=".settings"]{display:none}}
+@container pane (width < 428px){.ch-head [data-eid$=".redo"]{display:none}}
+@container pane (width < 402px){.ch-head [data-eid$=".undo"]{display:none}}
+@container pane (width < 376px){.ch-head [data-eid$=".alert"]{display:none}}
+@container pane (width < 350px){.ch-head :is([data-eid$=".indicators"],[data-eid$=".favorites"]){display:none}}
+@container pane (width < 308px){.ch-head [data-eid$=".style"]{display:none}}
+@container pane (width < 278px){.ch-head [data-eid$=".compare"]{display:none}}
+/* A head's refusal (an interval, an indicator) is the kernel's whole sentence: it hangs under its own pane's head and
+   wraps, taking no width from it; a press passes through it to the legend under it. */
+.ch-said{position:absolute;z-index:42;pointer-events:none;top:calc(100% + var(--sp-8));left:50%;transform:translateX(-50%);width:max-content;
+  max-width:min(640px,calc(100% - var(--sp-16)));padding:var(--sp-6) var(--sp-12);border-radius:var(--r-card);
+  background:var(--menu-bg);box-shadow:var(--menu-drop);font-size:var(--fs-micro);color:var(--over)}
+/* The toggler: a 29×21 key 3px under the rows, the pane's ground at 80 % over the plot */
+.lg-fold{align-self:flex-start;display:grid;place-items:center;width:29px;height:21px;margin:3px 0 3px 3px;padding:0;border:1px solid var(--surface-3);border-radius:calc(var(--r-card) - 1px);
+  background:var(--plot-fold,var(--ground-80));color:var(--ink);cursor:pointer;pointer-events:auto}
+.lg-fold:hover{background:var(--surface-2)}
+.lg-ind .sw{width:8px;height:8px;border-radius:var(--r-mark);flex:none}
+.lg-ind .sw.vp{background:var(--ink-3)}
+/* a compared symbol's row: its logo before its words, its value in its line's colour */
+[data-eid="pane.compare"] .lg-t{column-gap:var(--sp-4)}
+/* a compared symbol the kernel refused: its words are the row's title, and nothing draws */
+.lg-ind .r.off{opacity:.4}
+.legend .problem{font-size:var(--fs-dense);color:var(--over)}
+
+/* the box field: the only control in the legend's identity a pointer reaches */
+.legend .tf{pointer-events:auto}
+
+/* the symbol search: the dialog, 840 wide and min(680, the window less 40) tall, centred in the window.
+   Plain and Add symbol are the 2026-10-26 restyle: no head, a borderless
+   field, round tabs, 56px two-line rows on a rounded inset ground. Compare keeps its head and ruled grid rows */
+.float.search{position:fixed;inset:var(--frame-gap) 0 0;margin:auto;width:840px;max-width:calc(100vw - 32px);
+  height:min(680px,calc(100dvh - var(--frame-gap) - 40px));display:flex;flex-direction:column;z-index:41}
+.sr-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.sr-top{display:flex;flex-direction:column;min-height:0;flex:1}
+.sr-well{display:flex;align-items:center;height:40px;box-sizing:border-box;border-radius:var(--r-field);color:var(--ink-2);cursor:text}
+.search:not([data-mode="compare"]) .sr-well{margin:16px 20px 0;padding:6px 0}
+.search[data-mode="compare"] .sr-well{margin:0 20px 8px;padding:0 8px;border:1px solid var(--line-control)}
+.search[data-mode="compare"] .sr-well:focus-within{border-color:var(--ink-3)}
+.sr-well input{flex:1;min-width:0;height:24px;padding:0;border:0;outline:none;background:none;color:var(--ink);font:inherit;font-size:var(--fs-title);
+  line-height:24px;text-transform:uppercase}
+.sr-clear{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);cursor:pointer}
+.sr-clear:hover{background:var(--surface-2);color:var(--ink)}
+.search .problem{margin:0 20px var(--sp-8);font-size:var(--fs-dense);color:var(--over)}
+.search:not([data-mode="compare"]) .problem{margin-top:var(--sp-8)}
+.sr-tabs{display:flex;gap:var(--sp-4);padding:var(--sp-8) 20px;margin-bottom:var(--sp-8)}
+.search .list{flex:1;overflow-y:auto;min-height:0;padding:1px 0 6px 0}
+.search .sy{font-size:var(--fs-title);line-height:24px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search em.hit{font-style:normal;color:var(--accent)}
+.sr-two{display:flex;flex-direction:column;min-width:0}
+.search .ds{font-size:var(--fs-dense);color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search .empty{padding:var(--sp-16) 20px;font-size:var(--fs-dense);color:var(--ink-2)}
+.sr-searching{padding:var(--sp-8) 20px;font-size:var(--fs-dense);color:var(--ink-2)}
+
+/* plain and Add symbol: a row's ground is its ::before, inset 12px, so a lit row and an opened future's group read
+   rounded cards; lit adds the white 5% over the row's own ground */
+.search:not([data-mode="compare"]) .row{--sr-bg:transparent;position:relative;isolation:isolate;display:flex;align-items:center;height:56px;
+  padding:8px 20px;box-sizing:border-box;cursor:pointer}
+.search:not([data-mode="compare"]) .row::before{content:"";position:absolute;inset-block:0;inset-inline:12px;z-index:-1;border-radius:var(--r-field);
+  background:var(--sr-bg)}
+.search:not([data-mode="compare"]) .row[data-highlighted]::before{background:linear-gradient(var(--search-lit),var(--search-lit)) var(--sr-bg)}
+.search:not([data-mode="compare"]) :is(.row[data-nested],.sr-line:has(+ .sr-line>[data-nested])>.row){--sr-bg:var(--search-lift)}
+.search:not([data-mode="compare"]) .sr-line:has(+ .sr-line>[data-nested])>.row::before{border-bottom-left-radius:0;border-bottom-right-radius:0}
+.search:not([data-mode="compare"]) .row[data-nested]::before{border-top-left-radius:0;border-top-right-radius:0}
+.search:not([data-mode="compare"]) .row[data-nested]{padding-left:64px}
+.search:not([data-mode="compare"]) .sr-info{flex:1;display:flex;align-items:center;gap:var(--sp-8);min-width:0}
+.search:not([data-mode="compare"]) .logo-disc{background:var(--search-lift);font-size:var(--fs-title);font-weight:700;color:var(--ink-hint)}
+.sr-l2{display:flex;align-items:center;gap:var(--sp-4);height:16px;min-width:0}
+.sr-l2 .ds{line-height:var(--lh-dense)}
+.sr-badge{flex:none;height:12px;padding:0 6px;border-radius:var(--r-box);background:var(--search-badge);color:var(--ink);
+  font-size:var(--fs-search-type);font-weight:700;line-height:12px;letter-spacing:.5px;text-transform:uppercase}
+.search:not([data-mode="compare"]) .sr-ex{flex:none;display:flex;align-items:center;gap:var(--sp-8);padding-left:24px}
+/* an opened future's toggle, the +N pill */
+.search:not([data-mode="compare"]) .sr-open{display:inline-flex;align-items:center;gap:var(--sp-2);height:24px;padding:0 4px 0 8px;border:0;
+  border-radius:var(--r-pill);background:var(--search-pill);color:var(--ink-bright);font:inherit;font-size:var(--fs-ui);line-height:var(--lh-body);cursor:pointer}
+.search:not([data-mode="compare"]) .sr-open[aria-expanded="true"]{background:var(--ink-on);color:var(--ink-day)}
+.sr-open[aria-expanded="true"] svg{rotate:180deg}
+
+/* Compare: 52px rows of three ruled cells on one grid, the name under the symbol, the
+   exchange over the type; a labelled group's head over its rows; a lit row's three buttons in the exchange's place; an
+   added row's 28px ✓ */
+.search[data-mode="compare"] .list:not([hidden]){display:grid;grid-template-columns:min-content minmax(0,1fr) min-content;align-content:start}
+/* a subgrid, not display:contents: Base UI's arrow keys skip a row checkVisibility() calls hidden */
+.search[data-mode="compare"] :is(.sr-line,.row){display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.search[data-mode="compare"] .row{cursor:pointer}
+.search[data-mode="compare"] .row>*{display:flex;align-items:center;height:52px;box-sizing:border-box;border-bottom:1px solid var(--surface-3);
+  background:var(--menu-bg)}
+.search[data-mode="compare"] .row[data-nested]>*{background:var(--surface-2)}
+.search[data-mode="compare"] .row[data-highlighted]>*{background:var(--surface-3)}
+.search[data-mode="compare"] .sr-info{gap:var(--sp-8);padding:0 24px 0 0;overflow:hidden}
+.search[data-mode="compare"] .sr-info::before{content:"";flex:none;width:12px}
+.search[data-mode="compare"] .row[data-nested] .sr-info::before{width:44px}
+.search[data-mode="compare"] .nm{padding:0 24px 0 0}
+.search[data-mode="compare"] .sr-ex{display:grid;grid-template-columns:auto auto;gap:var(--sp-8) var(--sp-16);align-content:center;justify-content:end;
+  justify-items:end;padding:0 20px 0 0}
+.search[data-mode="compare"] .row[data-nested] .sr-ex{padding-right:46px}
+.search[data-mode="compare"] .sy{line-height:22px}
+.search[data-mode="compare"] .ds{line-height:var(--lh-body)}
+.search[data-mode="compare"] :is(.ex,.pv){grid-area:1/1;font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink)}
+.search[data-mode="compare"] .ty{grid-area:2/1;font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.search[data-mode="compare"] .sr-ex:has(.ex) .pv{display:none}
+.search[data-mode="compare"] .sr-open{display:grid;place-items:center;width:24px;height:24px;margin:0 -2px 0 var(--sp-2);padding:0;border:0;
+  border-radius:var(--r-chip);background:none;color:var(--ink);cursor:pointer}
+.search[data-mode="compare"] .sr-open:hover{background:var(--surface-2)}
+.search[data-mode="compare"] .sr-group{display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.sr-group-head{grid-column:1/-1;display:flex;align-items:center;height:40px;padding:0 20px;
+  font-size:var(--fs-section);text-transform:uppercase;color:var(--ink-2);background:var(--menu-bg)}
+.sr-acts{display:none;gap:var(--sp-8)}
+.search[data-mode="compare"] .row:is([data-highlighted],[data-added]) .sr-acts{display:flex;grid-area:1/2/3/3;align-items:center}
+.search[data-mode="compare"] .row[data-highlighted]:not([data-added]) .sr-ex>:not(.sr-acts){display:none}
+.sr-scale{height:28px;padding:0 8px;border:1px solid var(--line-strong);border-radius:var(--r-field);background:var(--menu-bg);color:var(--ink-bright);
+  font:inherit;font-size:var(--fs-ui);white-space:nowrap;cursor:pointer}
+.sr-scale:hover:not(:disabled){background:var(--ink);border-color:var(--ink);color:var(--ground)}
+.sr-scale:disabled{opacity:.4;cursor:default}
+.sr-uncompare{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);cursor:pointer}
+.sr-uncompare:hover{background:var(--surface-2);color:var(--ink)}
+
+/* the Watchlist's Add symbol: each row's + (✓ when listed), and the 40px foot naming Shift's close */
+.sr-add{display:grid;place-items:center;width:24px;height:24px;color:var(--ink)}
+.sr-foot{flex:none;height:40px;padding:9px 20px;box-sizing:border-box;background:var(--surface-2);font-size:var(--fs-body);color:var(--ink-2)}
+.sr-foot kbd{font:inherit;color:var(--ink)}
+/* Add symbol's listed row: Remove from Watchlist and Go to symbol, 28px each */
+button.sr-add{width:28px;height:28px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-act);cursor:pointer}
+button.sr-add:hover{background:var(--surface-2);color:var(--ink)}
+@media (max-width:700px){
+  .float.search,.float.search:not([data-mode="compare"]){inset:0;width:100vw;max-width:100vw;height:100dvh;border-radius:0}
+  .search[data-mode="compare"] .row{grid-template-columns:148px minmax(0,1fr)}
+  .search[data-mode="compare"] .nm{display:none}
+}
+.lg-id .tf{border:none;background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-dense);
+  cursor:pointer;border-radius:var(--r-chip);padding:1px 4px;box-sizing:border-box;min-width:var(--row);min-height:var(--row);margin:-3px 0}
+.lg-id .tf:hover:not(:disabled){color:var(--ink);background:var(--surface-2)}
+.lg-id input.box{field-sizing:content;max-width:10ch;cursor:text;appearance:textfield}
+.lg-id input.box::-webkit-inner-spin-button,.lg-id input.box::-webkit-outer-spin-button{appearance:none;margin:0}
+.lg-id input.box:focus{outline:none;color:var(--ink);background:var(--surface-2)}
+/* The Change interval box: 271 wide, centred in the window; 40px round a 191px column of the title,
+   the 48px field and the words it names */
+.float.tf-box{position:fixed;inset:var(--frame-gap) 0 0;margin:auto;width:271px;height:193px;padding:40px;box-sizing:border-box;z-index:41;box-shadow:var(--menu-drop)}
+.tf-head{display:flex;justify-content:center;align-items:center;gap:var(--sp-8);height:28px;margin-bottom:var(--sp-16)}
+.tf-t{margin:0;font-size:var(--fs-dialog);font-weight:700;line-height:28px;color:var(--ink);white-space:nowrap}
+.tf-info{display:flex;color:var(--ink-2)}
+.tf-in{display:block;width:100%;height:48px;box-sizing:border-box;padding:0 var(--sp-12);border:1px solid var(--line-control);border-radius:var(--r-field);
+  background:none;color:var(--ink);font:inherit;font-size:var(--fs-title);text-align:center;text-transform:uppercase;outline:none}
+.tf-in:focus-visible{border-color:var(--ink-3)}
+.tf-in[aria-invalid="true"]{border-color:var(--down);box-shadow:inset 0 0 0 1px var(--down)}
+.tf-hint{height:18px;margin-top:3px;font-size:var(--fs-dense);line-height:var(--lh-body);color:var(--ink-2);text-align:center}
+
+/* Under 520px the legend is one strip of SYM · status · swatches · acts, the name cut short with an ellipsis to keep
+   them on its line (it starts at no width, as flex lines break on each part's whole one, and grows to its words): the
+   interval and exchange go first; the source chip, the OHLC (cut short too, the phone's wrapped) and Buy and Sell each a line of their own. */
+@container pane (max-width:520px){
+  .legend{flex-direction:row;align-items:center;gap:var(--sp-8);max-height:none;flex-wrap:wrap;
+    max-width:calc(100cqw - var(--axis-price) - 24px);padding:var(--sp-4) var(--sp-6)}
+  .legend .lg-fold,.lg-id .meta{display:none}
+  .legend .lg-ohlc{order:2;flex-basis:100%;display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:0}
+  .legend .lg-ohlc>span{margin-right:var(--sp-6)}
+  .lg-morph,.lg-morph-content{display:contents}
+  /* the identity row flattens into the strip so the swatches come before the
+     acts, which are the strip's last word */
+  .lg-id{display:contents}
+  .lg-id>span{display:flex;align-items:center}
+  .lg-id>.lg-t{flex:1 1 0;min-width:0;max-width:max-content}
+  .lg-id .lg-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .lg-ind{flex-direction:row;flex-wrap:nowrap;gap:var(--sp-6)}
+  .lg-ind .r{flex:none}
+  /* the title gives way to the swatch, all but a fault's !, the row's one way to its reason */
+  .lg-ind .lg-t>:not(.lg-fault),.lg-ind .lg-v{display:none}
+  .lg-ind .lg-t:not(:has(.lg-fault)){display:none}
+  .lg-ind .lg-t{padding:0}
+  [data-eid="pane.legend.indicators"] .sw{display:block}
+  .legend .act{order:1}
+  /* the status's words, like the name, start at no width and are cut short, so they never push the swatches off the strip */
+  .legend .lg-status{flex:1 1 0;min-width:0;max-width:max-content}
+  .lg-status .pill{min-width:0}
+  .st-chips{flex:none}
+  .lg-status .words[data-shown]{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  /* the source chip, on every sourced chart, under the strip (on it, on the phone); only the chip takes the pointer, so the plot under the row's rest stays pressable */
+  .legend .lg-limits{order:1;flex-basis:100%;pointer-events:none}
+  .legend .lg-limits>*{pointer-events:auto}
+}
+
+/* a pane with nothing to draw says why, in the kernel's own words */
+.pane-dead{position:absolute;left:12px;bottom:12px;z-index:5;
+  max-width:min(360px,calc(100cqw - var(--axis-price) - 24px));
+  padding:8px 10px;display:flex;flex-direction:column;gap:3px}
+
+/* An indicator's confirm inputs being picked: one line centred at the plot's foot, clear of the legend */
+.pane-pick{position:absolute;left:calc((100% - var(--axis-price)) / 2);bottom:calc(var(--main-below,0px) + var(--axis-time) + 12px);transform:translateX(-50%);z-index:6;
+  display:flex;align-items:center;gap:var(--sp-4);padding:6px 10px;white-space:nowrap;pointer-events:none;color:var(--ink)}
+.pane-pick-x{color:var(--ink-2)}
+.chart[data-main-hidden="true"] .pane-hud{display:none}
+/* The pane separator across the plot and its price axis: a 1px line, its 7px grip lit under the pointer and while dragged */
+.pane-sep{position:absolute;left:0;right:0;height:1px;background:var(--separator,var(--line));z-index:6;cursor:row-resize}
+.pane-sep::before{content:"";position:absolute;left:0;right:0;top:-3px;height:7px}
+.pane-sep:hover::before,.pane-sep[data-drag]::before{background:var(--accent-grip)}
+/* the fills' arrows over the plot, never under the pointer */
+.pane-trades{position:absolute;inset:0;pointer-events:none}
+/* The pane buttons: 24px squares 4px apart, 4px under the pane's top and left of the axis +, on the hovered pane */
+.pane-btns{position:absolute;right:calc(var(--axis-price) + var(--row) + var(--sp-4));margin-top:var(--sp-4);display:flex;gap:var(--sp-4);z-index:6;
+  transition:opacity .4s ease}
+@starting-style{.pane-btns{opacity:0}}
+/* hidden (no hovered pane, or a pill group under them), they are inert: out of reach of the pointer and the tab order */
+.pane-btns[inert]{opacity:0}
+.pane-btn{width:24px;height:24px;padding:0;display:grid;place-items:center;border:1px solid var(--line-strong);border-radius:var(--r-card);
+  background:var(--ground);color:var(--ink);cursor:pointer}
+.pane-btn:hover{background:var(--surface-2)}
+.pane-btn[data-on="true"]{background:var(--ink-on);color:var(--ground);border-width:0}
+/* a subplot indicator's own legend rows, at the top-left of its strip */
+.legend.lg-strip{left:var(--sp-6);padding-top:var(--sp-2)}
+/* The corner under the price axis, beside the time axis: its settings gear centred */
+.axis-corner{position:absolute;right:0;bottom:0;z-index:3;cursor:auto;display:grid;place-items:center;width:var(--axis-price);height:var(--axis-time)}
+.axis-corner button{display:grid;place-items:center;padding:0;border:0;background:none;color:var(--ink)}
+.axis-corner button:disabled{opacity:.4}
+/* Move scale to left: the price axis, its tags, foot, + and corner on the plot's left, every tag square to the plot */
+/* The event badges (events.tsx), under the alerts and orders; the card's left stripe is its event's colour. */
+.events{position:absolute;left:0;top:0;right:var(--axis-price);bottom:var(--axis-time);z-index:3;pointer-events:none}
+.ev-badge{position:absolute;width:19px;height:20px;padding:0;display:grid;place-items:center;pointer-events:auto}
+.ev-badge>*,.ev-mark>*{grid-area:1/1}
+.ev-shape{fill:var(--ground);stroke:currentColor;stroke-width:1.5px;overflow:visible}
+/* The ~1px ring in the badge's fill outside its outline: a ground stroke under it */
+.ev-ring{fill:none;stroke:var(--ground);stroke-width:3.5px}
+.ev-mark .ev-ring{display:none}
+.ev-glyph{font-size:var(--fs-micro);font-weight:600;line-height:1;color:currentColor}
+.ev-badge[data-on="true"] .ev-shape{fill:currentColor}
+.ev-badge[data-on="true"] .ev-glyph{color:var(--ink-white)}
+.ev-line{position:absolute;width:1px;pointer-events:none;background:repeating-linear-gradient(to bottom,currentColor 0 4px,transparent 4px 8px)}
+.ev-card.float{position:absolute;width:300px;box-sizing:border-box;padding:16px 16px 16px 20px;
+  box-shadow:var(--menu-drop);color:var(--ink);font-size:var(--fs-ui);pointer-events:auto;overflow:hidden;display:flex;flex-direction:column;gap:var(--sp-12)}
+.ev-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+.ev-head{display:flex;align-items:center;gap:var(--sp-8)}
+.ev-mark{display:grid;place-items:center;width:19px;height:20px;color:var(--c)}
+.ev-title{font-size:var(--fs-event);font-weight:600}
+.ev-rows{display:flex;flex-direction:column;gap:var(--sp-6)}
+.ev-row{display:grid;grid-template-columns:132px 1fr;align-items:center}
+.ev-row>.num{display:inline-flex;align-items:center;gap:var(--sp-6)}
+.ev-row[data-tone]{font-weight:700}
+.ev-row[data-tone="up"]{color:var(--up)} .ev-row[data-tone="down"]{color:var(--down)}
+.ev-sec{font-size:var(--fs-section);color:var(--ink-2);text-transform:uppercase}
+.ev-act{align-self:flex-start}
+.ev-call{align-self:stretch;justify-content:center}
+.ev-news{display:flex;flex-direction:column;gap:var(--sp-6)}
+.ev-story{display:flex;flex-direction:column;gap:var(--sp-6);padding:0;text-align:left;color:inherit;cursor:pointer}
+.ev-story:hover .ev-headline{text-decoration:underline}
+.ev-meta{color:var(--ink-2)} .ev-tag{color:var(--c)}
+.ev-headline{font-size:var(--fs-title);font-weight:600;line-height:1.35}
+.ev-more{align-self:flex-start;padding:0;color:var(--ink-2)}
+.ev-more:hover{color:var(--ink)}
+.chart[data-axis="left"]{
+  .plot,.orders,.events{left:var(--axis-price);right:0}
+  .orders{clip-path:inset(0 0 0 calc(-1 * var(--axis-price)))}
+  .orders .tag{left:auto;right:100%}
+  .axis-t{left:var(--axis-price);right:0}
+  .axis-p,.axis-corner{right:auto;left:0}
+  .axis-p .tk{left:auto;right:10px}
+  .lasttag,.hilo,.xtag.p{left:auto;right:1px;padding:0 8px 0 7px;border-radius:var(--r-mark) 0 0 var(--r-mark)}
+  .xtag.p{padding-left:6px}
+  .lasttag,.hilo{padding:1px 8px 0 6px}
+  .lasttag.cd{padding-top:0}
+  .lasttag.layer-tag{left:0}
+  .axis-foot{left:1px}
+  .axis-unit{left:4px}
+  .axcross{left:auto;right:calc(100% - var(--axis-price) + 1px)}
+  .axcross .axtag{padding:0 8px 0 6px;border-radius:var(--r-mark) 0 0 var(--r-mark)}
+  .plus{right:auto;left:calc(100% + 1px);padding:2px 3px 2px 0}
+  .plus::before{inset:2px 3px 2px 0;border-radius:0 var(--r-mark) var(--r-mark) 0}
+  .plus::after{left:auto;right:100%}
+  .axsaid{right:auto;left:calc(var(--axis-price) + var(--sp-8))}
+  .loadcap{left:calc(var(--axis-price) + var(--sp-8))}
+  .pane-btns{right:calc(var(--sp-8) + var(--sp-2))}
+  .pane-hud,.legend.lg-strip{left:calc(var(--axis-price) + var(--sp-6))}
+  .undo-note{left:calc(var(--axis-price) + 12px)}
+}
+.ctxmenu .ctx[data-disabled]{opacity:.4}
+/* A line's account (orders.tsx `tagFor`): its brokerage's mark and name beside the pill, where the chart spans accounts */
+.orders .acct-tag{display:flex;align-items:center;box-sizing:border-box;height:19px;padding:0 var(--sp-6);font-size:var(--fs-dense);color:var(--ink);
+  background:var(--menu-bg);border:1px solid var(--line-strong);border-radius:var(--r-mark);pointer-events:auto}
+/* the merged position's: its basis beside the quantity, its accounts a chip opening its legs */
+.orders .pill.merged{cursor:default}
+.orders .pill.merged .w{padding:0 var(--sp-6)}
+.orders .chip.legs{gap:var(--sp-4);--c:var(--accent)}
+.ch-legs{min-width:300px;padding:var(--sp-4) 0}
+.ch-leg{display:grid;grid-template-columns:minmax(0,1fr) auto 84px 24px;align-items:center;column-gap:var(--sp-12);min-height:30px;padding:0 var(--sp-6) 0 var(--sp-12);font-size:var(--fs-ui)}
+.ch-leg>.num:not(:first-child){text-align:right}
+.ch-leg .up{color:var(--up)} .ch-leg .down{color:var(--down)}
+.ch-leg-x{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);cursor:pointer}
+.ch-leg-x:hover{background:var(--surface-2);color:var(--down)}
+.ch-legs-foot{margin-top:var(--sp-2);padding:var(--sp-6) var(--sp-12) var(--sp-4);border-top:1px solid var(--line);font-size:var(--fs-table-3);color:var(--ink-2)}
+
+/* The phone (`compact`). The chip row (Chips.tsx) over the plot: 44px targets 8px apart scrolling
+   sideways, each a 30px control pill, the range presets bare but the pressed one; Draw's strip a row of 44px buttons
+   under it; the plot 8px under the last row, so the legend's first target is no neighbour of a chip. */
+.ch-top{position:absolute;left:0;right:0;top:0;z-index:6;background:var(--surface-1)}
+/* a sheet over the chart (the ticket, its review) leaves the plot answering above it: no chip row, no Sell and Buy */
+html[data-sheet] :is(.ch-top,.ch-sides,.ch-refused){visibility:hidden}
+.ch-top~.chart{top:48px}
+.ch-top[data-draw]~.chart{top:104px}
+.ch-row{display:flex;align-items:center}
+.ch-chips{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:44px;padding:0 10px;overflow:auto hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+/* Expand stands 8px clear of the scroll's edge, where a chip may be cut */
+.ch-expand{flex:none;display:grid;place-items:center;width:44px;height:44px;margin:0 4px 0 8px;padding:0;border:0;border-radius:50%;background:none;color:var(--ink-2)}
+.ch-chips :is(.chip,.select,.foot){position:relative;isolation:isolate;flex:none;display:flex;align-items:center;justify-content:center;gap:4px;
+  width:auto;min-width:44px;height:44px;margin:0;padding:0 10px;border:0;border-radius:0;background:none;color:var(--ink);font:inherit;font-size:var(--fs-body);white-space:nowrap}
+.ch-chips :is(.chip,.select)::before{content:"";position:absolute;inset:7px 0;z-index:-1;border-radius:var(--r-button);background:var(--control);box-shadow:var(--rim-control)}
+.ch-chips :is(.chip,.select):is(:active,[data-popup-open])::before{background:var(--control-hover)}
+.ch-chips .chip[aria-pressed="true"]::before{background:var(--surface-3)}
+.ch-chips :is(.chip,.select) svg{width:16px;height:16px;color:var(--ink-2)}
+.ch-chips .select.icon svg{width:20px;height:20px;color:var(--ink)}
+.ch-chips .rangebar{display:contents}
+.ch-chips .foot{padding:0 6px;color:var(--ink-2)}
+.ch-chips .foot[aria-pressed="true"]{color:var(--ink)}
+.ch-chips .foot[aria-pressed="true"]::before{content:"";position:absolute;inset:7px 0;z-index:-1;border-radius:var(--r-button);background:var(--surface-3)}
+.ch-div{flex:none;width:1px;height:18px;background:var(--line-strong)}
+/* the favourites stay starred in their menus; Go to opens from ⋯ */
+.ch-chips :is([data-eid$=".interval.favorite"],[data-eid*=".style."],[data-eid="bottom.date"]){display:none}
+.ch-more .tb-item{min-height:44px}
+.ch-more .tb-item>svg{margin-left:auto;color:var(--ink-2)}
+.ch-top .tl-dock{flex-direction:row;gap:8px;width:auto;height:44px;margin:8px 0 0;padding:0 10px;border-radius:0;overflow:auto hidden;overscroll-behavior-x:contain}
+.ch-top .tl-main{width:44px;height:44px}
+.ch-top .tl-main::before{inset:0}
+/* the legend: the header names the symbol and the chips the interval; 24px rows, no gap between them, the
+   status, swatches and source chip on the first. The status and limits are 44px targets 8px apart that reach 10px past
+   their row each way (a row's height is its layout, a target's its reach), so the legend starts 10px lower to keep them
+   8px from the chips. */
+.chart[data-compact] .legend{row-gap:0;padding-top:calc(var(--sp-4) + 10px)}
+.chart[data-compact] .lg-id{display:none}
+.chart[data-compact] :is(.lg-status,.lg-limits,.lg-ind .r:has(.lg-fault)){height:44px;margin-block:-10px}
+.chart[data-compact] .lg-ind .lg-t:has(.lg-fault){height:44px}
+.chart[data-compact] .lg-status .pill{min-width:44px;justify-content:center}
+.chart[data-compact] .legend .lg-limits{flex-basis:auto;padding:0 0 0 8px}
+/* the OHLC wraps by whole figures, never cut */
+.chart[data-compact] .legend .lg-ohlc{display:flex;flex-wrap:wrap;gap:0 var(--sp-6);overflow:visible;line-height:24px}
+.chart[data-compact] .legend .lg-ohlc>span{margin-right:0}
+.chart[data-compact] .rl-chip{position:relative;isolation:isolate;height:44px;background:none}
+.chart[data-compact] .rl-chip::before{content:"";position:absolute;inset:13px 0;z-index:-1;border-radius:9px;background:var(--st-closed-bg)}
+.chart[data-compact] .axis-corner button{min-width:44px;min-height:44px}
+/* the navigation bar answers a mouse's approach: the phone pinches and drags */
+.chart[data-compact] .pane-nav{display:none}
+/* upright, Chart settings is in ⋯ */
+.chart[data-compact="compact"] .axis-corner{display:none}
+/* Sell | Buy under the legend: in --ink-2 while the link is down */
+.ch-sides{display:flex;gap:8px;margin-top:8px;pointer-events:auto}
+.ch-sides button{height:44px;min-width:108px;padding:0 12px;border:0;border-radius:var(--r-button);background:var(--ground);box-shadow:var(--rim-control);
+  font:inherit;font-size:var(--fs-title);font-weight:600;text-shadow:none}
+.ch-sides button:active{background:var(--surface-3)}
+.ch-sides .sell{color:var(--down)} .ch-sides .buy{color:var(--accent)}
+.ch-sides[data-off] button{color:var(--ink-2)}
+/* a tap on either while the link is down: the refusal under them, in words */
+.ch-refused{max-width:300px;margin:8px 0 0;font-size:var(--fs-body);line-height:1.35;color:var(--ink);text-shadow:var(--halo)}
+/* theatre (the phone's `html[data-theatre]`): the plot alone, the legend under the symbol and Exit floating on it */
+html[data-theatre] :is(.ch-top,.ch-sides){display:none}
+html[data-theatre] .ch-top~.chart{top:0}
+html[data-theatre] .chart[data-compact="compact"] .pane-hud{top:60px}
+/* a tapped line's acts, then its TP and SL chips, under its pill (over it near the plot's foot, which clips it) */
+.orders .ol-acts{position:absolute;top:14px;left:var(--sp-4);z-index:6;display:flex;gap:8px;pointer-events:auto}
+.orders .ol-acts .act{height:44px;min-width:88px}
+.orders .ol-acts[data-up]{top:auto;bottom:14px}
+.orders .ol-acts[data-dragging]{opacity:0}
+.orders .ol-acts .adds{gap:8px}
+.orders .ol-acts .chip.add{width:44px;height:44px;margin:0}
+.orders .ol-acts .chip.add::before{inset:0;border-radius:var(--r-button)}
+/* The phone's Indicators (IndicatorSheet.tsx): 48px rows 4px apart, so their 44px acts stand 8px clear, Add indicator held
+   at the foot; Add's search 16px, so iOS keeps the page's zoom */
+.ind-sheet{display:flex;flex-direction:column;gap:var(--sp-4);flex:1;padding:0 var(--sp-8) calc(var(--sp-8) + env(safe-area-inset-bottom))}
+.ind-row{display:flex;align-items:center;gap:var(--sp-8);min-height:48px;padding-left:var(--sp-12)}
+.ind-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-title)}
+.ind-x{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:none;color:var(--ink-2)}
+.ind-none{margin:0;padding:var(--sp-6) var(--sp-12);font-size:var(--fs-ui);color:var(--ink-2)}
+.ind-add{position:sticky;bottom:0;display:flex;align-items:center;justify-content:center;gap:var(--sp-8);min-height:48px;margin-top:auto;
+  border:0;border-radius:var(--r-button);background:var(--control);box-shadow:var(--rim-control);color:var(--ink);font:inherit;font-size:var(--fs-title);font-weight:500}
+.ind-well{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:var(--sp-8);height:48px;padding:0 var(--sp-12);margin-bottom:var(--sp-4);
+  border-radius:var(--r-field);background:linear-gradient(var(--well),var(--well)) var(--menu-bg);box-shadow:var(--rim-well);color:var(--ink-2)}
+.ind-well:has(input:focus-visible){box-shadow:var(--rim-focus)}
+.ind-well input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--ink);font:inherit;font-size:var(--fs-title)}
+.ind-head{margin:0;padding:var(--sp-12) var(--sp-12) var(--sp-4);font-size:var(--fs-body);font-weight:400;color:var(--ink-2)}
+.ind-pick{display:flex;align-items:center;width:100%;min-height:48px;padding:0 var(--sp-12);border:0;border-radius:var(--r-glass-row);background:none;color:var(--ink);font:inherit;font-size:var(--fs-title);text-align:start}
+.ind-pick:active{background:var(--wash)}
+.ind-pick:disabled{opacity:.4}
+/* forced colours drop every shadow-drawn edge of the chart's DOM (the plot is a canvas and keeps its colours): the off-plot
+   last tag's and a pending alert's outline, the note field's ring, the HUD's edge, the auto rung's pick, a gap's box,
+   the live source's ring, the symbol info's rule and the sheets' controls and well; outlines and borders instead */
+@media (forced-colors:active){
+  :is(.lasttag.edge,.alertline.pending .tag,.glass-hud,.rl-strip i[data-gap],.ind-well,.lg-model-note){outline:1px solid CanvasText;outline-offset:-1px}
+  input.text-note{outline:1px solid Highlight}
+  .az-row .glass-segmented__glass>.glass__tint{outline:2px solid Highlight;outline-offset:-2px}
+  .rl-src[data-live] .rl-dot{outline:2px solid CanvasText}
+  .si-head{border-bottom:1px solid CanvasText}
+  :is(.ch-chips :is(.chip,.select)::before,.ch-sides button,.ind-add){outline:1px solid ButtonBorder;outline-offset:-1px}
+  /* a legend's swatch is its series' colour, the plot's key */
+  .lg-ind .sw{forced-color-adjust:none}
+}

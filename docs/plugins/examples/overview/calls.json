@@ -1,0 +1,5 @@
+[
+  { "name": "say", "method": "POST", "route": "/verb/echo/say", "body": { "text": "hello" } },
+  { "name": "node", "method": "GET", "route": "/read/echo" },
+  { "name": "plugins", "method": "GET", "route": "/describe/plugins" }
+]

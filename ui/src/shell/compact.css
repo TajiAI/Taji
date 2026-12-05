@@ -1,0 +1,140 @@
+/* The phone's arrangement (Phone.tsx; the skeleton ui/mock/phone/skeleton.html): the header, the pane strip, one pane,
+   the bar with the agent's orb raised 14px over it and the orb's chip 36px over the bar, above the chart's time axis. The frame's gutters go: the pane
+   meets the screen's edges, the header and the bar sit inside the safe areas (`.app`'s padding). */
+.frame[data-compact]{--frame-gap:0px;display:flex;flex-direction:column;padding:0;background:var(--field)}
+.frame[data-compact] .fr-center{flex:1;border-radius:0}
+.frame[data-compact] :is(.fr-center,.fr-chart){border-radius:0}
+.frame[data-compact] .fr-center::after{content:none}
+.frame[data-compact] .pane{border-radius:0}
+/* the centre stops 8px short of the bar: a pane's or a page's last target is no neighbour of a tab */
+.frame[data-compact="compact"] .fr-center{margin-bottom:8px}
+/* a chart has no bottom bar on the phone (its chips or nothing); every other pane's head holds 44px targets 8px apart */
+.frame[data-compact] .pane[data-kind="chart"]>.chart{bottom:0}
+.frame[data-compact] .pane-head{--pane-head:44px;gap:8px;padding:0 4px 0 8px}
+.frame[data-compact] .pane-body{top:44px}
+.frame[data-compact] .pane-head :is(.ph-place,.ph-x,.ch-link,.ph-tab){min-width:44px;height:44px;margin:0}
+
+.cf-head{flex:none;display:flex;align-items:center;gap:8px;min-height:52px;padding:4px 8px 8px 0}
+.cf-sym{display:flex;flex-direction:column;justify-content:center;min-width:0;margin-right:auto}
+.cf-sym .tb-pill{display:flex}
+.cf-sym .tb-symbol{width:auto;min-width:44px;max-width:180px;height:44px;padding:0 8px 12px;background:none;font-size:var(--fs-lead)}
+.cf-sym .tb-symbol:hover:not(:disabled){background:none}
+.cf-sym .tb-divw{display:none}
+/* the price sits in the symbol's 44px target, under its name */
+.cf-px{display:flex;gap:8px;margin-top:-18px;padding:0 8px;font-size:var(--fs-body);color:var(--ink);pointer-events:none}
+.cf-px [data-sign="up"]{color:var(--up)} .cf-px [data-sign="down"]{color:var(--down)}
+.cf-age{font-family:var(--sans);color:var(--ink-2)}
+/* the link down or its last frame 15 s old (`Frame.tsx` data-stale, the window's too): the figures read off the kernel go grey, as the skeleton's */
+.frame[data-stale] :is(.cf-px *,.lg-ohlc *,.tp-pnl,.tp-pnl *,.bk-l2 *,.tk-figs dd){color:var(--ink-2)}
+.cf-title{margin:0;padding:0 16px;font-size:var(--fs-lead);font-weight:600;line-height:44px}
+.cf-pick{flex:0 1 auto;display:flex;align-items:center;gap:4px;min-width:44px;height:44px;padding:0 8px;border:0;border-radius:var(--r-button);
+  background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-page-line)}
+.cf-pick-v{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
+.cf-strip{flex:none;display:flex;gap:8px;height:44px;padding:0 4px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain;
+  box-shadow:inset 0 -1px 0 var(--hair-glass)}
+.cf-strip button{flex:none;min-width:44px;height:44px;padding:0 8px;border:0;border-radius:0;background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-page-line);white-space:nowrap}
+.cf-strip button[aria-current="true"]{color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent)}
+/* 8px clear of the strip: a target at the pane's top edge is no neighbour of a strip target */
+.frame[data-compact] .cf-head~.cf-strip~.fr-center .stage{padding-top:8px}
+
+/* the tabs and lists the bar shows in place of the desk */
+.cf-list,.cf-pane{position:absolute;inset:0;overflow:hidden auto;overscroll-behavior:contain;background:var(--surface-1)}
+.cf-list{display:flex;flex-direction:column;padding:8px 0}
+.cf-pane{display:flex;flex-direction:column}
+.cf-sec{padding:16px 16px 6px;font-size:var(--fs-body);font-weight:400;color:var(--ink-2)}
+h2.cf-sec{margin:0}
+/* a row's target is 48 high on a 56 pitch: two rows' targets lie 8px apart */
+.cf-group{display:flex;flex-direction:column}
+.cf-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;min-height:48px;margin:4px 0;padding:0 16px;border:0;border-radius:0;
+  background:none;color:var(--ink);font:inherit;font-size:var(--fs-title);text-align:start}
+.cf-row::after{content:"";position:absolute;left:16px;right:0;bottom:-4px;height:1px;background:var(--hair-glass)}
+.cf-row svg{flex:none;color:var(--ink-2)}
+.cf-row-main{flex:1;min-width:0;display:grid;gap:2px}
+.cf-row-main>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.cf-item-sub{font-size:var(--fs-body);color:var(--ink-2)}
+.cf-new{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;margin:0 16px 4px;border:0;border-radius:var(--r-button);
+  background:var(--control);box-shadow:var(--rim-control);color:var(--ink);font:inherit;font-size:var(--fs-title);font-weight:500}
+.cf-mark{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.cf-menu .tb-item{min-height:44px}
+.cf-desk{display:grid;justify-items:start;gap:2px}
+/* More's rows of the toolbar's notes (Toolbar.tsx), each act a 44px target */
+.cf-list .tb-note{height:auto;min-height:44px;margin:8px 16px}
+.cf-list .tb-note button{min-height:44px}
+
+/* the bar: opaque, the tabs worded, the orb raised at the centre */
+.cf-bar{position:relative;z-index:5;flex:none;background:var(--gutter);box-shadow:inset 0 1px 0 var(--line)}
+.cf-tabs{display:grid;grid-template-columns:1fr 1fr 72px 1fr 1fr;gap:8px;padding:0 8px env(safe-area-inset-bottom)}
+.cf-tabs>button:not(.cf-orb){display:grid;justify-items:center;align-content:center;gap:2px;height:52px;padding:0;border:0;border-radius:var(--r-button);
+  background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-dense);font-weight:500}
+.cf-tabs>button[aria-current="page"]{color:var(--ink)}
+.cf-orb{position:relative;justify-self:center;display:grid;place-items:center;width:56px;height:56px;margin-top:-14px;padding:0;border:0;border-radius:50%;
+  background:none;box-shadow:var(--menu-drop);-webkit-tap-highlight-color:transparent;--orb-ground:var(--gutter);--orb-edge:14px}
+.cf-badge{position:absolute;top:-3px;right:-5px;min-width:20px;height:20px;padding:0 6px;border-radius:var(--r-pill);background:var(--ground);
+  box-shadow:0 0 0 1px var(--accent);color:var(--accent);font-size:var(--fs-dense);font-weight:600;line-height:20px;text-align:center}
+/* 8px over the chart's time axis (28px, Pane.tsx PAD.bottom), which stands over the bar and clears the orb's 14px */
+.cf-float{position:absolute;left:12px;right:12px;bottom:calc(100% + 36px);display:grid;justify-items:center;pointer-events:none}
+.cf-chip{display:flex;align-items:center;gap:8px;max-width:100%;height:44px;padding:0 16px;border:0;border-radius:var(--r-pill);background:var(--composer);
+  box-shadow:var(--rim-control),var(--glass-shadow);color:var(--ink);font:inherit;font-size:var(--fs-page-line);font-weight:500;pointer-events:auto}
+.cf-chip span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* on its side and in theatre no bar: the chip floats over the pane's foot, above its time axis */
+:is(.frame[data-compact="landscape"],html[data-theatre] .frame[data-compact])>.cf-float{position:fixed;bottom:calc(36px + env(safe-area-inset-bottom));z-index:5}
+html[data-theatre] .frame[data-compact="compact"]>.cf-float{bottom:calc(32px + env(safe-area-inset-bottom))}
+
+/* Theatre (`useTheatre`): the front pane alone inside the safe areas; the front chart's symbol and Exit float on a chart's
+   plot, and over any other pane are a 60px row of its own */
+html[data-theatre] .frame[data-compact="compact"]{position:relative}
+html[data-theatre] .frame[data-compact="compact"] .fr-center{margin-bottom:0}
+html[data-theatre] .frame[data-compact] .pane-head{display:none}
+html[data-theatre] .frame[data-compact] .pane-body{top:0}
+.cf-th{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;height:60px;padding:0 8px 0 16px}
+.cf-th[data-over]{position:absolute;z-index:7;top:8px;left:10px;right:8px;height:44px;padding:0;pointer-events:none}
+.cf-th[data-over]>*{pointer-events:auto}
+.cf-thsym{display:flex;align-items:baseline;gap:8px;min-width:0;text-shadow:var(--halo)}
+.cf-thsym b{font-size:var(--fs-lead);font-weight:600;color:var(--ink)}
+.cf-thsym .cf-px{margin:0;padding:0}
+.cf-exit{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:var(--menu-bg);box-shadow:var(--rim-control);color:var(--ink)}
+/* into and out of theatre the chrome slides away and back, by a view transition named only for that change */
+html.cf-thv .cf-head{view-transition-name:cf-head}
+html.cf-thv .cf-strip{view-transition-name:cf-strip}
+html.cf-thv .cf-bar{view-transition-name:cf-bar}
+@keyframes cf-away-up{to{translate:0 -100%;opacity:0}}
+@keyframes cf-away-down{to{translate:0 100%;opacity:0}}
+::view-transition-old(cf-head):only-child,::view-transition-old(cf-strip):only-child{animation:var(--dur-2) var(--ease-out) both cf-away-up}
+::view-transition-new(cf-head):only-child,::view-transition-new(cf-strip):only-child{animation:var(--dur-2) var(--ease-out) both reverse cf-away-up}
+::view-transition-old(cf-bar):only-child{animation:var(--dur-2) var(--ease-out) both cf-away-down}
+::view-transition-new(cf-bar):only-child{animation:var(--dur-2) var(--ease-out) both reverse cf-away-down}
+
+/* under any sheet (kit/ui/Sheet.tsx, the link sheet's) the bar and the chip hide, their room kept: nothing behind resizes */
+html[data-sheet] :is(.cf-bar,.cf-float){visibility:hidden}
+
+/* Touch, on the phone only (compact.ts's two queries): 16px fields (Safari zooms into a smaller one), an explicit dark
+   page under iOS's toolbar tint, the approvals' acts 44px tall as the phone's pages' (remote/phone.css). */
+@media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){
+  html,body{background:var(--gutter)}
+  :is(input:not([type="checkbox"],[type="radio"],[type="range"]),select,textarea){font-size:max(16px,1em)}
+  .apv-card .glass-ui-button[data-size] .glass-ui-button__label{height:44px}
+}
+/* the Home Screen card over the bar's top, not over its tabs; the approvals' glass, which reaches past its card, inside
+   the screen */
+@media (max-width:699.98px) and (pointer:coarse){
+  :root .home-hint{bottom:calc(60px + env(safe-area-inset-bottom))}
+  :root .apv:not(.cp-gates>.apv){width:calc(100vw - 48px)}
+}
+/* the full-window pages (Connections, the vault, plugins) and the link sheet on a touch screen: every act a 44px target */
+@media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){
+  :is(.connections,.lsheet) .glass-ui-button[data-size] .glass-ui-button__label{height:44px}
+  :is(.connections,.lsheet) :is(.vr-act,.prov-link,.vs-go,.vs-copy,.ls-quiet,.ls-fold,.pback,.flip,.node,.seg-btn){min-width:44px;min-height:44px}
+  :is(.connections,.lsheet) .seg{height:48px}
+  :is(.connections,.lsheet) .vr{min-height:56px}
+  .lsheet .ls-tabs{margin-bottom:4px}
+  .lsheet .ls-src{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px}
+  .lsheet .ls-src a{display:inline-flex;align-items:center;min-width:44px;min-height:44px}
+}
+/* forced colours drop the strip's and bar's hairlines and the buttons' and badge's rims: real edges instead */
+@media (forced-colors:active){
+  .cf-strip{border-bottom:1px solid CanvasText}
+  .cf-bar{border-top:1px solid CanvasText}
+  :is(.cf-new,.cf-chip,.cf-exit){outline:1px solid ButtonBorder;outline-offset:-1px}
+  .cf-badge{outline:1px solid CanvasText}
+}

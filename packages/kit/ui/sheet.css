@@ -1,0 +1,46 @@
+/* The phone's one sheet (Sheet.tsx; ui/mock/phone/skeleton.html): docked to the foot, at most 520px wide, its body opaque.
+   Its heights are of what the keyboard leaves (--kb): full is that less the safe area's top and a 10px reveal, half at
+   least 300px and never past full. It takes taps wherever it is mounted: a chart's order layer passes them through. */
+.ksheet{--avail:calc(100dvh - var(--kb,0px));--full:calc(var(--avail) - env(safe-area-inset-top) - 10px);
+  --half:min(var(--full),max(calc(var(--avail) * .5),min(420px,calc(var(--avail) * .62)),300px));
+  position:fixed;inset:auto 0 var(--kb,0px);pointer-events:auto;width:100%;max-width:520px;height:var(--half);max-height:none;margin:0 auto;padding:0;border:0;overflow:hidden;
+  border-radius:var(--r-glass-dialog) var(--r-glass-dialog) 0 0;background:var(--menu-bg);box-shadow:var(--glass-shadow);color:var(--ink);
+  translate:0 100%;transition:translate var(--dur-sheet) var(--ease-out),height var(--dur-sheet) var(--ease-out),display var(--dur-sheet),overlay var(--dur-sheet);transition-behavior:allow-discrete}
+.ksheet:modal{overscroll-behavior:contain}
+.ksheet::backdrop{overflow:hidden;overscroll-behavior:contain;background:var(--scrim)}
+.ksheet[open]{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr);translate:0 0}
+@starting-style{.ksheet[open]{translate:0 100%}}
+.ksheet[data-h="hug"]{height:auto;max-height:var(--full)}
+.ksheet:is([data-h="full"],[data-typing]){height:var(--full)}
+.ksheet.ks-still{transition:none}
+.ks-probe{position:absolute;visibility:hidden;pointer-events:none}
+.ks-probe[data-h="half"]{height:var(--half)} .ks-probe[data-h="full"]{height:var(--full)}
+
+.ks-head{position:relative;display:flex;align-items:center;gap:8px;height:56px;padding:4px 6px 8px 20px;touch-action:none;-webkit-user-select:none;user-select:none}
+/* a title that is itself a target (the conversation's chats) sits a row under the grabber, 8px clear of it and the body */
+.ks-head:has(.ks-title :is(button,[role="button"])){height:104px;align-items:flex-end;padding:4px 6px 8px 12px}
+.ks-title{flex:1;min-width:0;display:flex;align-items:center;gap:8px;margin:0;font-size:var(--fs-lead);font-weight:600;white-space:nowrap}
+.ks-title:focus-visible{outline:none}
+.ks-grab{position:absolute;top:0;left:50%;width:88px;height:44px;padding:0;border:0;translate:-50% 0;border-radius:0 0 var(--r-button) var(--r-button);background:none}
+.ks-grab::before{content:"";position:absolute;top:7px;left:26px;width:36px;height:5px;border-radius:var(--r-pill);background:var(--line-control)}
+.ks-close{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:none;color:var(--ink)}
+.ks-close>span{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--control);box-shadow:var(--rim-control)}
+/* an act of the head's beside Close (the conversation's New chat) */
+.ks-act{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:none;color:var(--ink-2)}
+.ks-act:disabled{opacity:.4}
+.ks-body{min-height:0;display:flex;flex-direction:column;overflow:hidden auto;overscroll-behavior:contain}
+
+/* A phone on its side: one height, so no grabber, and the head one row */
+@media (pointer:coarse) and (max-height:499.98px){
+  .ksheet{--half:var(--full)}
+  .ks-grab{display:none}
+  .ks-head:has(.ks-title :is(button,[role="button"])){height:56px;align-items:center;padding:4px 6px 8px 12px}
+}
+@media (prefers-reduced-motion:reduce){
+  .ksheet{translate:none;transition:none}
+}
+/* forced colours drop the sheet's edge and the close's rim: real edges instead */
+@media (forced-colors:active){
+  .ksheet{outline:1px solid CanvasText;outline-offset:-1px}
+  .ks-close>span{outline:1px solid ButtonBorder;outline-offset:-1px}
+}

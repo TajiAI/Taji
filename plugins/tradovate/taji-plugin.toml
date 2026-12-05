@@ -1,0 +1,74 @@
+id = "tradovate"
+name = "Tradovate"
+version = "0.1.0"
+about = "A futures broker: trade futures through your own Tradovate account and API key."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "tradovate"
+
+[[link]]
+form = "tradovate-demo"
+env = "paper"
+kind = "fields"
+group = "Brokerages"
+title = "Tradovate"
+lede = "Type your Username, Password, API key id and API secret for demo; Taji seals them."
+next = "Type your login and API key"
+risk = "No real money: demo fills are simulated."
+act = "Link demo"
+redo = "Log in again"
+holds = { captcha = 3600, penalized = 60 }
+refusals = { captcha = "Tradovate asked for a captcha and paused API logins. Try again later.", no_accounts = "Tradovate listed no active account. Open and fund a LIVE account, then try again.", penalized = "Tradovate is limiting logins for a moment. Try again later.", unreachable = "Tradovate did not answer. Check your connection and try again." }
+brief = { why = "Trade futures on your Tradovate demo account in this window; your agent reads it.", reads = "Taji reads your demo balances, positions and orders. It reads no Tradovate market data.", never = "Taji never moves money in or out. Your login stays sealed on this device.", need = "Your Tradovate username and password, and an API key (its cid and secret), which needs the API add-on on a funded account." }
+steps = [
+  { id = "account", yours = true, title = "Make your Tradovate login", say = "Register with your email, press Sign Up and follow the inbox link.\nFill Username and Password, then press Create User.", open = "https://trader.tradovate.com/register" },
+  { id = "pick", title = "Pick the account type", say = "In the user's browser, press Open Account in Tradovate Trader.\nAsk the user in chat which type they want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nSelect it and press Save and Continue.", open = "https://trader.tradovate.com" },
+  { id = "apply", yours = true, title = "Apply and fund", say = "Complete the application in your legal name and press Submit.\nFund a LIVE account with more than $1000 in equity; demo shares this login.", open = "https://trader.tradovate.com", fails = ["no_accounts"] },
+  { id = "addon", yours = true, title = "Buy API Access", say = "In Tradovate Trader, open Application Settings > Settings > Add-Ons.\nOn API Access at $25.00 / Monthly, press Buy and pick PAYMENT METHOD.\nAgree to Terms & Conditions, press BUY, then OK, and log out and back in.", open = "https://trader.tradovate.com" },
+  { id = "agree", yours = true, title = "Sign the API agreement", say = "In Application Settings > API Access, press Generate API Key.\nIn User Self Attestation, press I agree.\nIn the API User Agreement, type your full name and the date, press Sign, then Done.", open = "https://trader.tradovate.com" },
+  { id = "key", title = "Generate your API key", say = "In Create New API Key, name the key and set permissions.\nLeave Protect with a dedicated password unchecked and press Generate.\nCopy API Key CID and the secret with Copy to Clipboard, then Done; it shows once.", open = "https://trader.tradovate.com" },
+]
+fields = [
+  { name = "name", label = "Username", kind = "text" },
+  { name = "password", label = "Password", kind = "secret", held = true },
+  { name = "cid", label = "API key id (cid)", kind = "secret" },
+  { name = "sec", label = "API secret", kind = "secret" },
+]
+sources = [
+  ["API docs", "https://api.tradovate.com"],
+  ["Examples", "https://github.com/tradovate/example-api-js"],
+]
+
+[[link]]
+form = "tradovate-live"
+env = "live"
+kind = "fields"
+group = "Brokerages"
+title = "Tradovate"
+lede = "Type your Username, Password, API key id and API secret for live; Taji seals them."
+next = "Type your login and API key"
+risk = "Real money: every order on this login is real."
+act = "Link live"
+redo = "Log in again"
+holds = { captcha = 3600, penalized = 60 }
+refusals = { captcha = "Tradovate asked for a captcha and paused API logins. Try again later.", no_accounts = "Tradovate listed no active account. Open and fund a LIVE account, then try again.", penalized = "Tradovate is limiting logins for a moment. Try again later.", unreachable = "Tradovate did not answer. Check your connection and try again." }
+brief = { why = "Trade futures on your funded Tradovate account in this window; your agent reads it.", reads = "Taji reads your balances, positions and orders. It reads no Tradovate market data.", never = "Taji never moves money in or out. Your login stays sealed on this device.", need = "Your Tradovate username and password, and an API key (its cid and secret) from the API add-on." }
+steps = [
+  { id = "account", yours = true, title = "Make your Tradovate login", say = "Register with your email, press Sign Up and follow the inbox link.\nFill Username and Password, then press Create User.", open = "https://trader.tradovate.com/register" },
+  { id = "pick", title = "Pick the account type", say = "In the user's browser, press Open Account in Tradovate Trader.\nAsk the user in chat which type they want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nSelect it and press Save and Continue.", open = "https://trader.tradovate.com" },
+  { id = "apply", yours = true, title = "Apply and fund", say = "Complete the application in your legal name and press Submit.\nFund a LIVE account with more than $1000 in equity to enable API Access.", open = "https://trader.tradovate.com", fails = ["no_accounts"] },
+  { id = "addon", yours = true, title = "Buy API Access", say = "In Tradovate Trader, open Application Settings > Settings > Add-Ons.\nOn API Access at $25.00 / Monthly, press Buy and pick PAYMENT METHOD.\nAgree to Terms & Conditions, press BUY, then OK, and log out and back in.", open = "https://trader.tradovate.com" },
+  { id = "agree", yours = true, title = "Sign the API agreement", say = "In Application Settings > API Access, press Generate API Key.\nIn User Self Attestation, press I agree.\nIn the API User Agreement, type your full name and the date, press Sign, then Done.", open = "https://trader.tradovate.com" },
+  { id = "key", title = "Generate your API key", say = "In Create New API Key, name the key and set permissions.\nLeave Protect with a dedicated password unchecked and press Generate.\nCopy API Key CID and the secret with Copy to Clipboard, then Done; it shows once.", open = "https://trader.tradovate.com" },
+]
+fields = [
+  { name = "name", label = "Username", kind = "text" },
+  { name = "password", label = "Password", kind = "secret", held = true },
+  { name = "cid", label = "API key id (cid)", kind = "secret" },
+  { name = "sec", label = "API secret", kind = "secret" },
+]
+sources = [
+  ["API docs", "https://api.tradovate.com"],
+  ["Examples", "https://github.com/tradovate/example-api-js"],
+]

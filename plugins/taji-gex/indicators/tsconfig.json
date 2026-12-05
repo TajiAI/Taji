@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "types": []
+  },
+  "include": [
+    "../../../agent/skills/taji/references/taji.d.ts",
+    "products.d.ts",
+    "gex_net.ts",
+    "gex_net.test.ts",
+    "gex_expiries.ts",
+    "gex_expiries.test.ts",
+    "products.test-d.ts"
+  ]
+}

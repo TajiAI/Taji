@@ -1,0 +1,60 @@
+id = "ibkr"
+name = "Interactive Brokers"
+version = "0.1.0"
+about = "Interactive Brokers, reached through the Gateway or TWS you keep logged in: stocks, options, futures and more."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "ibkr"
+
+[[link]]
+form = "ibkr-paper"
+env = "paper"
+kind = "start"
+group = "Brokerages"
+title = "IBKR"
+lede = "Taji finds the IB Gateway on this device, logged into your paper account, and seals where it listens in the vault."
+next = "Connect to the Gateway"
+risk = "No real money: fills are simulated."
+act = "Connect"
+redo = "Find the Gateway again"
+waiting = "Looking for IB Gateway"
+refusals = { client_id = "Other API clients hold every client id Taji tries. Disconnect one, then try again.", env = "IB Gateway is logged into the wrong account type. Log in to your paper account, then try again.", no_accounts = "IB Gateway listed no account. Make sure your account is open and funded, then try again.", not_running = "Taji could not reach IB Gateway. Start IB Gateway and log in, then try again.", unreachable = "IB Gateway blocked the connection. Accept its incoming connection prompt, then try again." }
+brief = { why = "Practice on your IBKR paper account in this window; your agent reads it.", reads = "Taji reads your paper balances, positions and orders, and IBKR's daily and minute bars.", never = "Taji never moves money in or out, and never sees your IBKR password: the Gateway holds the login.", need = "Nothing to type: IB Gateway running and logged in, with \"Read-Only API\" off." }
+steps = [
+  { id = "account", yours = true, title = "Open your IBKR account", say = "Press Open Account, then Start Application to open an IBKR Pro account.\nFund your live account; paper trading requires a funded IBKR Pro account.\nTurn on two-factor authentication on the account.", open = "https://ndcdyn.interactivebrokers.com/Universal/Application" },
+  { id = "paper", yours = true, title = "Turn on paper trading", say = "In Client Portal, open the User menu at the top right.\nOpen Settings, Account Settings, Account Configuration, then Paper Trading Account.\nCreate a User ID and password, then press Continue.", open = "https://ndcdyn.interactivebrokers.com/sso/Login", fails = ["no_accounts"] },
+  { id = "issued", title = "Wait for the paper login", say = "IBKR emails you when your paper trading login is ready.\nNothing to do until then.", wait_s = 86400 },
+  { id = "install", title = "Install IB Gateway", say = "On the IB Gateway page, choose the Stable tab and press Download for this device.\nRun the installer and press Next through the defaults.\nOpen IB Gateway; on its login screen choose IB API and Paper Trading.", open = "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php" },
+  { id = "login", yours = true, title = "Log in to IB Gateway", say = "In IB Gateway, log in with your paper username, paper password, and two-factor code.", fails = ["not_running", "env"] },
+  { id = "api", title = "Let Taji connect", say = "In IB Gateway, open Configure, Settings, API, then Settings.\nCheck Enable ActiveX and Socket Clients, uncheck Read-Only API, then press Apply and OK.\nUnder Configure, Lock and Exit, turn on Auto Restart to skip daily logins.\nAccept the incoming connection prompt when IB Gateway asks.", fails = ["unreachable", "client_id"] },
+]
+sources = [
+  ["IB Gateway", "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php"],
+  ["TWS API", "https://www.interactivebrokers.com/campus/ibkr-api-page/twsapi-doc/"],
+]
+
+[[link]]
+form = "ibkr-live"
+env = "live"
+kind = "start"
+group = "Brokerages"
+title = "IBKR"
+lede = "Taji finds the IB Gateway on this device, logged into your funded account, and seals where it listens in the vault."
+next = "Connect to the Gateway"
+risk = "Real money: every order through this Gateway is real."
+act = "Connect"
+redo = "Find the Gateway again"
+waiting = "Looking for IB Gateway"
+refusals = { client_id = "Other API clients hold every client id Taji tries. Disconnect one, then try again.", env = "IB Gateway is logged into the wrong account type. Log in to your live account, then try again.", no_accounts = "IB Gateway listed no account. Make sure your account is open and funded, then try again.", not_running = "Taji could not reach IB Gateway. Start IB Gateway and log in, then try again.", unreachable = "IB Gateway blocked the connection. Accept its incoming connection prompt, then try again." }
+brief = { why = "Trade your funded IBKR account in this window; your agent reads it.", reads = "Taji reads your balances, positions and orders, and IBKR's daily and minute bars.", never = "Taji never moves money in or out, and never sees your IBKR password: the Gateway holds the login.", need = "Nothing to type: IB Gateway running and logged in, with \"Read-Only API\" off." }
+steps = [
+  { id = "account", yours = true, title = "Open your IBKR account", say = "Press Open Account, then Start Application to open an IBKR Pro account.\nFund the account later under Fund Your Account.\nTurn on two-factor authentication on the account.", open = "https://ndcdyn.interactivebrokers.com/Universal/Application", fails = ["no_accounts"] },
+  { id = "install", title = "Install IB Gateway", say = "On the IB Gateway page, choose the Stable tab and press Download for this device.\nRun the installer and press Next through the defaults.\nOpen IB Gateway; on its login screen choose IB API and Live Trading.", open = "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php" },
+  { id = "login", yours = true, title = "Log in to IB Gateway", say = "In IB Gateway, log in with your IBKR username, password, and two-factor code.", fails = ["not_running", "env"] },
+  { id = "api", title = "Let Taji connect", say = "In IB Gateway, open Configure, Settings, API, then Settings.\nCheck Enable ActiveX and Socket Clients, uncheck Read-Only API, then press Apply and OK.\nUnder Configure, Lock and Exit, turn on Auto Restart to skip daily logins.\nAccept the incoming connection prompt when IB Gateway asks.", fails = ["unreachable", "client_id"] },
+]
+sources = [
+  ["IB Gateway", "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php"],
+  ["TWS API", "https://www.interactivebrokers.com/campus/ibkr-api-page/twsapi-doc/"],
+]

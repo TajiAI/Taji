@@ -1,0 +1,28 @@
+[package]
+name = "taji-types"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+# Explicit pins, not `workspace = true`: a copy built outside this
+# workspace has none above it.
+[features]
+# `JsonSchema` on the types the wire answers with.
+schema = ["dep:schemars"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+jiff = "1"
+# Canonical home for DeskId / TurnId (UUID v7 newtypes).
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+# Exact prices (`px`).
+rust_decimal = { version = "1", features = ["serde"] }
+schemars = { version = "1.2.1", optional = true }
+
+[lints]
+workspace = true

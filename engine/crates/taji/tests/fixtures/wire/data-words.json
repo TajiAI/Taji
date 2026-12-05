@@ -1,0 +1,67 @@
+{
+  "adjustment": [
+    "raw",
+    "split",
+    "split-spinoff",
+    "split-dividend-spinoff"
+  ],
+  "calendar_class": [
+    "equity",
+    "index",
+    "future",
+    "option",
+    "future_option"
+  ],
+  "class": [
+    "equity",
+    "index",
+    "future",
+    "option",
+    "crypto",
+    "future_option",
+    "forex"
+  ],
+  "fetch_timeframe": [
+    "1m",
+    "5m",
+    "30m",
+    "1h",
+    "4h",
+    "D"
+  ],
+  "provider": [
+    "alpaca",
+    "tradestation",
+    "databento",
+    "robinhood-agentic",
+    "robinhood-web",
+    "massive",
+    "ibkr",
+    "schwab",
+    "tradovate",
+    "edgar",
+    "fred",
+    "yahoo",
+    "cboe-daily",
+    "ssga"
+  ],
+  "session": [
+    "regular",
+    "extended",
+    "24h",
+    "pre",
+    "post"
+  ],
+  "timeframe": [
+    "1m",
+    "5m",
+    "15m",
+    "30m",
+    "1h",
+    "4h",
+    "D",
+    "W",
+    "M",
+    "Y"
+  ]
+}

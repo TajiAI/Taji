@@ -1,0 +1,18 @@
+[
+  {
+    "active": true,
+    "id": 1,
+    "name": "My setup",
+    "panes": [
+      1,
+      8,
+      10,
+      6,
+      2,
+      4,
+      5
+    ],
+    "symbol": "equity:QQQ",
+    "timeframe": "D"
+  }
+]

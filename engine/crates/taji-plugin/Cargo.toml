@@ -1,0 +1,71 @@
+[package]
+name = "taji-plugin"
+description = "The one seam a Taji plugin builds on"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `schema`: `LinkDecl` and its parts are a `GET /read/link/forms` row on the wire.
+schemars = { workspace = true, optional = true }
+# A process plugin's `taji` range against `API` (`Manifest::runs_on`).
+semver = "1"
+# `state_dir`'s platform default.
+dirs.workspace = true
+toml.workspace = true
+# The indicator vocabulary a `Build::indicator` names: serde-only, Apache.
+taji-indicators = { path = "../../../substrate/taji-indicators" }
+tokio = { workspace = true, optional = true, features = ["rt", "sync", "time", "macros"] }
+# The product, class and fill words a `needs` row is held to; `vendor`: the
+# vocabulary a source's signatures name.
+taji-brokerage.workspace = true
+taji-types = { workspace = true, optional = true }
+# A compiled-in source's Python worker (`Cx::worker`); never the embedded interpreter.
+taji-python = { path = "../../../substrate/taji-python", optional = true }
+arrow = { version = "60", default-features = false, optional = true }
+bytes = { version = "1", optional = true }
+rust_decimal = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The JSON Schema of the link declaration, for the kernel's wire document.
+schema = ["dep:schemars"]
+# `voice`, the contract a compiled-in voice provider builds on.
+voice = ["dep:tokio"]
+# `vendor`, the contract a compiled-in data source builds on.
+vendor = [
+    "dep:tokio",
+    "taji-brokerage/egress",
+    "dep:taji-types",
+    "dep:taji-python",
+    "dep:arrow",
+    "dep:bytes",
+    "dep:rust_decimal",
+    "dep:chrono",
+    "dep:jiff",
+    "dep:thiserror",
+    "dep:log",
+    "dep:futures-util",
+]
+# A plugin's `test-support`: the brokerage's loopback sign-in (`egress::harness`).
+egress-harness = ["vendor", "taji-brokerage/egress-harness"]
+
+[dev-dependencies]
+jsonschema = { version = "0.64", default-features = false }
+sha2 = "0.11"
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

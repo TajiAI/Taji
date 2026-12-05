@@ -1,0 +1,46 @@
+http POST /v1/auth/accesstokenrequest
+accept: */*
+accept-encoding: gzip
+content-length: 143
+content-type: application/json
+body {"appId":"Taji","appVersion":"0.1.0","cid":"cid-test","deviceId":"device-test","name":"name-test","password":"pw-test-orders","sec":"sec-test"}
+
+http GET /v1/contract/find?name=MNQZ6
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+
+http POST /v1/order/placeorder
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+content-length: 218
+content-type: application/json
+body {"accountId":1234567,"accountSpec":"acct-test","action":"Buy","clOrdId":"00000000-0000-0000-0000-000000000001","isAutomated":false,"orderQty":1,"orderType":"Limit","price":21000.25,"symbol":"MNQZ6","timeInForce":"Day"}
+
+http GET /v1/orderVersion/deps?masterid=1234567
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+
+http GET /v1/command/deps?masterid=1234567
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+
+http POST /v1/order/modifyorder
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+content-length: 129
+content-type: application/json
+body {"clOrdId":"modify:7","isAutomated":false,"orderId":1234567,"orderQty":1,"orderType":"Limit","price":21000.5,"timeInForce":"Day"}
+
+http POST /v1/order/cancelorder
+accept: */*
+accept-encoding: gzip
+authorization: Bearer at-test-one
+content-length: 46
+content-type: application/json
+body {"clOrdId":"cancel:1234567","orderId":1234567}
+

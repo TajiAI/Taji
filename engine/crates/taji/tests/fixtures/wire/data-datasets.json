@@ -1,0 +1,54 @@
+{
+  "datasets": [
+    {
+      "adjustment": "split-spinoff",
+      "cost_usd": "0",
+      "dataset_id": "bars:databento:SPY:D:split-spinoff",
+      "desk_id": "",
+      "fetched_at_utc": 2,
+      "fetches": [
+        {
+          "at_utc": 2,
+          "cost_usd": "0",
+          "from": 1704153600,
+          "rows": 3,
+          "to": 1709251200
+        }
+      ],
+      "from_utc": 1704153600,
+      "origin": "provider",
+      "provider": "databento",
+      "rows": 3,
+      "symbol": "SPY",
+      "tier": null,
+      "timeframe": "D",
+      "to_utc": 1709251200,
+      "vendor_dataset": null
+    },
+    {
+      "adjustment": "split-spinoff",
+      "cost_usd": "0",
+      "dataset_id": "bars:alpaca:SPY:D:split-spinoff",
+      "desk_id": "",
+      "fetched_at_utc": 1,
+      "fetches": [
+        {
+          "at_utc": 1,
+          "cost_usd": "0",
+          "from": 1704153600,
+          "rows": 3,
+          "to": 1709251200
+        }
+      ],
+      "from_utc": 1704153600,
+      "origin": "provider",
+      "provider": "alpaca",
+      "rows": 3,
+      "symbol": "SPY",
+      "tier": null,
+      "timeframe": "D",
+      "to_utc": 1709251200,
+      "vendor_dataset": null
+    }
+  ]
+}

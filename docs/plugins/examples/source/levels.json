@@ -1,0 +1,17 @@
+{
+  "metadata": {
+    "computed_by": "{\"plugin\":\"toyfeed\",\"version\":\"0.1.0\"}",
+    "provider": "{\"index:$TOY\":\"toyfeed\"}",
+    "source": "{\"index:$TOY\":\"vendor\"}"
+  },
+  "rows": [
+    {
+      "ts_utc": 1704153600,
+      "price": 20.25,
+      "size": 100.0,
+      "knowable_utc": 1796414978,
+      "recorded": false,
+      "version": "0.1.0"
+    }
+  ]
+}

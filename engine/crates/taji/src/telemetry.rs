@@ -1,0 +1,731 @@
+//! Latency instrumentation + SLA tracking.
+//!
+//! Each SLA metric ([`LatencyHistogram`]) counts the samples it is given and
+//! warns when one is over its budget. Used by:
+//! - `TIME_TO_DRAWABLE_LATENCY`: Subscribe → skeleton dismissed (user-visible
+//!   first-paint, at AtomicLoad).
+//! - `DEEP_HISTORY_CHUNK_LATENCY`: LoadDeepHistory → merge_historical
+//! - `CHART_SET_DATA_MS`: ChartEngine::set_data wall time
+//!
+//! Warnings go to `log::warn!` under the `taji::telemetry` target.
+//!
+//! The kernel loop's per-answer and per-turn lines ([`WireTiming`],
+//! [`TurnTiming`]) go to [`TIMING`] instead.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// SLA targets. A sample above target triggers `log::warn!` once per
+/// 100 over-budget samples to avoid log spam on a sustained breach.
+///
+/// Targets derived from competitor baselines + current architecture:
+/// - `TIME_TO_DRAWABLE_MS = 500`: cold-load reveal.
+/// - `DEEP_HISTORY_MS = 100`: parquet range read + merge_historical. 30-80 ms
+///   measured on local NVMe; 100 ms covers fsync pauses.
+/// - `CHART_SET_DATA_MS = 5`: engine.set_data on typical bar counts
+///   (~1000 bars) runs sub-millisecond; 5 ms catches regressions early.
+pub const SLA_TIME_TO_DRAWABLE_MS: u64 = 500;
+pub const SLA_DEEP_HISTORY_MS: u64 = 100;
+pub const SLA_CHART_SET_DATA_MS: u64 = 5;
+
+/// One SLA metric: sample and over-budget counts for the breach warning.
+pub struct LatencyHistogram {
+    name: &'static str,
+    target_ms: u64,
+    total_count: AtomicU64,
+    over_budget_count: AtomicU64,
+}
+
+impl LatencyHistogram {
+    pub const fn new(name: &'static str, target_ms: u64) -> Self {
+        Self {
+            name,
+            target_ms,
+            total_count: AtomicU64::new(0),
+            over_budget_count: AtomicU64::new(0),
+        }
+    }
+
+    /// Record a sample. Returns true if within SLA target.
+    pub fn record(&self, duration: Duration) -> bool {
+        let ms = duration.as_millis() as u64;
+        let within_budget = ms <= self.target_ms;
+
+        let total = self.total_count.fetch_add(1, Ordering::Relaxed) + 1;
+        if !within_budget {
+            let breaches = self.over_budget_count.fetch_add(1, Ordering::Relaxed) + 1;
+            // Log once per 100 over-budget samples (plus the first one) —
+            // noise floor stays low under a sustained breach; still visible
+            // for infrequent spikes.
+            if breaches == 1 || breaches.is_multiple_of(100) {
+                log::warn!(
+                    target: "taji::telemetry",
+                    "{} SLA breach: {} ms > {} ms target ({}/{} samples over budget)",
+                    self.name, ms, self.target_ms, breaches, total
+                );
+            }
+        }
+        within_budget
+    }
+}
+
+// ── Span timer (RAII) ──────────────────────────────────────────────────────
+
+/// RAII span that records its elapsed time into a histogram when dropped.
+///
+/// ```ignore
+/// let _span = SpanTimer::new(&CHART_SET_DATA_MS);
+/// // ... work ...
+/// // (span records duration on drop)
+/// ```
+///
+/// `ManualSpanTimer` (below) is used when the span boundaries cross async
+/// await points or span multiple functions — call `finish()` explicitly.
+pub struct SpanTimer<'a> {
+    histogram: &'a LatencyHistogram,
+    started_at: Instant,
+}
+
+impl<'a> SpanTimer<'a> {
+    pub fn new(histogram: &'a LatencyHistogram) -> Self {
+        Self {
+            histogram,
+            started_at: Instant::now(),
+        }
+    }
+}
+
+impl Drop for SpanTimer<'_> {
+    fn drop(&mut self) {
+        // Don't poison the histogram with panic-unwind samples. A span that
+        // ends via panic has an artificially long elapsed time (often
+        // seconds) and is not representative of steady-state latency.
+        if std::thread::panicking() {
+            return;
+        }
+        let elapsed = self.started_at.elapsed();
+        self.histogram.record(elapsed);
+    }
+}
+
+/// Non-RAII span for cross-function / cross-await boundaries. Construct at
+/// the logical start point, move ownership, call `finish()` at the end.
+pub struct ManualSpanTimer {
+    started_at: Instant,
+}
+
+impl ManualSpanTimer {
+    pub fn start() -> Self {
+        Self {
+            started_at: Instant::now(),
+        }
+    }
+
+    pub fn finish(self, histogram: &LatencyHistogram) -> Duration {
+        let elapsed = self.started_at.elapsed();
+        histogram.record(elapsed);
+        elapsed
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started_at.elapsed()
+    }
+}
+
+// ── Static histogram instances ─────────────────────────────────────────────
+
+/// Cold subscribe: Subscribe command → skeleton dismissed, when AtomicLoad
+/// authorizes reveal. User-perceived first-paint. Target ≤500 ms.
+pub static TIME_TO_DRAWABLE_LATENCY: LatencyHistogram =
+    LatencyHistogram::new("time_to_drawable", SLA_TIME_TO_DRAWABLE_MS);
+
+/// Deep-history chunk: LoadDeepHistory sent → merge_historical returns.
+/// Target <100 ms.
+pub static DEEP_HISTORY_CHUNK_LATENCY: LatencyHistogram =
+    LatencyHistogram::new("deep_history", SLA_DEEP_HISTORY_MS);
+
+/// Chart engine set_data wall time. If this exceeds ~20 ms the UI stutters.
+pub static CHART_SET_DATA_MS: LatencyHistogram =
+    LatencyHistogram::new("chart_set_data", SLA_CHART_SET_DATA_MS);
+
+/// The kernel loop's own lines: each wire answer, each `turn()`, each pass.
+/// Run with `RUST_LOG=info,crate::timing=debug`.
+pub const TIMING: &str = "crate::timing";
+
+/// The `turn()` and loop budget: one frame at 60 Hz.
+pub const FRAME: Duration = Duration::from_millis(16);
+
+/// How long one of `turn()`'s reconcilers runs before it has a [`TIMING`]
+/// line of its own.
+pub const RECONCILER_LINE: Duration = Duration::from_millis(1);
+
+/// What the active Desk's charts hold, beside a reconciler's line. Every
+/// reconciler's line counts the active Desk alone, as `indicators` and
+/// `mark_panes` work over it alone; `resize` sizes every Desk.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChartLoad {
+    pub panes: usize,
+    pub bars: usize,
+    pub indicators: usize,
+}
+
+/// The [`TIMING`] line of the reconciler `name` that took `took`.
+#[must_use]
+pub fn reconciler_line(name: &str, took: Duration, load: ChartLoad) -> String {
+    format!(
+        "reconcile {name} {:.2} ms panes={} bars={} indicators={}",
+        ms(took),
+        load.panes,
+        load.bars,
+        load.indicators
+    )
+}
+
+/// The budget a turn or an event is held to: [`FRAME`], or what a test on
+/// this thread set, so a test over the budget never waits on the clock.
+#[must_use]
+pub fn frame() -> Duration {
+    #[cfg(test)]
+    if let Some(set) = TEST_FRAME.with(std::cell::Cell::get) {
+        return set;
+    }
+    FRAME
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FRAME: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// This thread's budget for [`frame`]; `None` is [`FRAME`] again.
+#[cfg(test)]
+pub(crate) fn set_frame(frame: Option<Duration>) {
+    TEST_FRAME.with(|f| f.set(frame));
+}
+
+/// [`RECONCILER_LINE`], or what a test on this thread set.
+#[must_use]
+pub fn reconciler_over() -> Duration {
+    #[cfg(test)]
+    if let Some(set) = TEST_RECONCILER.with(std::cell::Cell::get) {
+        return set;
+    }
+    RECONCILER_LINE
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RECONCILER: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    static TEST_TIMING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// This thread's threshold for [`reconciler_over`]; `None` is
+/// [`RECONCILER_LINE`] again.
+#[cfg(test)]
+pub(crate) fn set_reconciler_over(over: Option<Duration>) {
+    TEST_RECONCILER.with(|r| r.set(over));
+}
+
+/// Whether [`timing_on`] holds on this thread whatever the process's log
+/// level, which tests running beside it read; `None` is the log's again.
+#[cfg(test)]
+pub(crate) fn set_timing(on: Option<bool>) {
+    TEST_TIMING.with(|t| t.set(on));
+}
+
+/// The [`timing_line`]s this thread wrote since the last call.
+#[cfg(test)]
+pub(crate) fn take_timing_lines() -> Vec<String> {
+    TEST_LINES.with(|lines| std::mem::take(&mut *lines.borrow_mut()))
+}
+
+/// Whether [`TIMING`]'s debug lines print: every one is built only then.
+#[must_use]
+pub fn timing_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_TIMING.with(std::cell::Cell::get) {
+        return on;
+    }
+    log::log_enabled!(target: TIMING, log::Level::Debug)
+}
+
+/// `line` as a [`TIMING`] debug line; a test on this thread reads it back
+/// with `take_timing_lines`.
+pub fn timing_line(line: &str) {
+    #[cfg(test)]
+    TEST_LINES.with(|lines| lines.borrow_mut().push(line.to_owned()));
+    log::debug!(target: TIMING, "{line}");
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// Where one request's root spent its time, over the fields its route built
+/// (a field it never read is 0): `linked()` (its families when timed) and the
+/// rest. `captures`
+/// is the layout captures the request ran: the root's one per Desk when it
+/// built the Desk rows, and the active tree's when it built that.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RootTiming {
+    pub linked: Option<crate::entitlements::link::LinkedTiming>,
+    pub linked_ms: f64,
+    pub captures: usize,
+    pub rest_ms: f64,
+    pub total_ms: f64,
+}
+
+impl RootTiming {
+    /// `total` split: `linked`, the rest whatever is left.
+    #[must_use]
+    pub fn of(linked: Duration, captures: usize, total: Duration) -> Self {
+        Self {
+            linked: None,
+            linked_ms: ms(linked),
+            captures,
+            rest_ms: ms(total.saturating_sub(linked)),
+            total_ms: ms(total),
+        }
+    }
+}
+
+/// The steps a Desk's tree is built in (the kernel's `tree_staged`), in order.
+#[derive(Debug, Clone, Copy)]
+pub enum Stage {
+    FromDesk,
+    Indicators,
+    Path,
+    TradingObjects,
+    Data,
+    Series,
+    Watchlist,
+    Zone,
+    Undo,
+}
+
+impl Stage {
+    const NAMES: [&'static str; 9] = [
+        "from_desk",
+        "indicators",
+        "path",
+        "trading_objects",
+        "data",
+        "series",
+        "watchlist",
+        "zone",
+        "undo",
+    ];
+}
+
+/// One tree build's ms per [`Stage`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TreeStages(pub [f64; Stage::NAMES.len()]);
+
+impl TreeStages {
+    #[must_use]
+    pub fn ms(&self, stage: Stage) -> f64 {
+        self.0[stage as usize]
+    }
+}
+
+/// `from_desk:4.10,indicators:0.30`: the stages over 0.05 ms, in build order;
+/// empty when none is.
+impl std::fmt::Display for TreeStages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut first = true;
+        for (name, ms) in Stage::NAMES.iter().zip(self.0) {
+            if ms > 0.05 {
+                write!(f, "{}{name}:{ms:.2}", if first { "" } else { "," })?;
+                first = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Times a tree build: each [`Lap::lap`] charges its stage the time since the
+/// clock started or the last lap.
+pub struct StageClock {
+    last: std::cell::Cell<Instant>,
+    stages: std::cell::Cell<TreeStages>,
+}
+
+impl StageClock {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            last: std::cell::Cell::new(Instant::now()),
+            stages: std::cell::Cell::new(TreeStages::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn stages(&self) -> TreeStages {
+        self.stages.get()
+    }
+
+    fn charge(&self, stage: Stage) {
+        let now = Instant::now();
+        let mut stages = self.stages.get();
+        stages.0[stage as usize] += ms(now - self.last.replace(now));
+        self.stages.set(stages);
+    }
+}
+
+impl Default for StageClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `.lap(&clock, stage)` after a builder step, in the chain, passing it on.
+pub(crate) trait Lap: Sized {
+    #[must_use]
+    fn lap(self, clock: &StageClock, stage: Stage) -> Self {
+        clock.charge(stage);
+        self
+    }
+}
+
+impl<T> Lap for T {}
+
+/// `GET /`'s body after its tree: the root's own values assembled (`fields`,
+/// past the fields [`RootTiming`] counts), the active Desk's node without its
+/// drawn values (`desk`), and the bytes written, those values among them
+/// (`serialize`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct BodyTiming {
+    pub fields_ms: f64,
+    pub desk_ms: f64,
+    pub serialize_ms: f64,
+}
+
+impl BodyTiming {
+    #[must_use]
+    pub fn of(fields: Duration, desk: Duration, serialize: Duration) -> Self {
+        Self {
+            fields_ms: ms(fields),
+            desk_ms: ms(desk),
+            serialize_ms: ms(serialize),
+        }
+    }
+}
+
+/// One wire answer on the loop: its root, its tree and what that copied, the
+/// answer itself.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WireTiming {
+    pub root: RootTiming,
+    pub tree_ms: f64,
+    /// `None` when the route built no tree: no Desk, or a route that reads none.
+    pub cost: Option<crate::tree::TreeCost>,
+    /// [`Self::tree_ms`] by stage; `None` as [`Self::cost`] is.
+    pub stages: Option<TreeStages>,
+    /// [`Self::answer_ms`] split for `GET /`; `None` for any other route, or untimed.
+    pub body: Option<BodyTiming>,
+    pub answer_ms: f64,
+    pub total_ms: f64,
+}
+
+impl WireTiming {
+    /// The [`TIMING`] line. A reply still `pending` has no bytes yet: its
+    /// connection thread waits on the work it handed off.
+    #[must_use]
+    pub fn line(&self, method: &str, path: &str, reply: &crate::wire::Reply) -> String {
+        let root = &self.root;
+        let linked = root.linked.map_or_else(
+            || format!("linked={:.2}", root.linked_ms),
+            |l| l.to_string(),
+        );
+        let cost = self
+            .cost
+            .map_or_else(|| "no tree".to_string(), |c| c.to_string());
+        let sent = if reply.pending.is_some() {
+            "pending=true".to_string()
+        } else {
+            format!("bytes={} pending=false", reply.body.len())
+        };
+        let stages = self
+            .stages
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty())
+            .map_or_else(String::new, |s| format!(" stages={s}"));
+        let body = self.body.map_or_else(String::new, |b| {
+            format!(
+                " (fields={:.2} desk={:.2} serialize={:.2})",
+                b.fields_ms, b.desk_ms, b.serialize_ms
+            )
+        });
+        format!(
+            "wire {method} {path} root={:.2} ({linked} captures={} rest={:.2}) tree={:.2} ({cost}){stages} answer={:.2}{body} total={:.2} ms {sent}",
+            root.total_ms, root.captures, root.rest_ms, self.tree_ms, self.answer_ms, self.total_ms,
+        )
+    }
+}
+
+/// One `turn()`: the pipeline messages it drained, by kind, the drain's time,
+/// what it carried to the next turn and conflated, its longest message, and
+/// its poll and persist passes.
+#[derive(Debug, Default, Clone)]
+pub struct TurnTiming {
+    pub drained: usize,
+    pub kinds: Vec<(&'static str, usize)>,
+    pub drain_ms: f64,
+    pub carried: usize,
+    pub conflated: usize,
+    pub longest: Option<(&'static str, f64)>,
+    pub reconcile_ms: f64,
+    pub prefetch_ms: f64,
+    pub poll_ms: f64,
+    pub persist_ms: f64,
+    pub turn_ms: f64,
+}
+
+impl TurnTiming {
+    /// One more drained message of `kind`, applied in `took`.
+    pub fn drained(&mut self, kind: &'static str, took: Duration) {
+        self.drained += 1;
+        match self.kinds.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) => *n += 1,
+            None => self.kinds.push((kind, 1)),
+        }
+        let took = ms(took);
+        if self.longest.is_none_or(|(_, longest)| took > longest) {
+            self.longest = Some((kind, took));
+        }
+    }
+
+    /// `warn` over [`frame`], else `debug`, and the line; `None` for a turn
+    /// within budget while [`TIMING`] is off, so nothing is built.
+    #[must_use]
+    pub fn report(&self, on: bool) -> Option<(log::Level, String)> {
+        let over = self.turn_ms > ms(frame());
+        if !over && !on {
+            return None;
+        }
+        let kinds = self
+            .kinds
+            .iter()
+            .map(|(kind, n)| format!("{kind}x{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let longest = self.longest.map_or_else(
+            || "none".to_string(),
+            |(kind, took)| format!("{kind} {took:.2}"),
+        );
+        let line = format!(
+            "turn {:.2} ms drained={} [{kinds}] drain={:.2} carried={} conflated={} longest={longest} reconcile={:.2} prefetch={:.2} poll={:.2} persist={:.2}",
+            self.turn_ms,
+            self.drained,
+            self.drain_ms,
+            self.carried,
+            self.conflated,
+            self.reconcile_ms,
+            self.prefetch_ms,
+            self.poll_ms,
+            self.persist_ms,
+        );
+        Some(if over {
+            (log::Level::Warn, format!("{line}, over the 16 ms budget"))
+        } else {
+            (log::Level::Debug, line)
+        })
+    }
+
+    /// [`Self::report`], logged. An over-budget turn warns on the first and
+    /// every 100th (as [`LatencyHistogram`] does, `over_budget` counting them);
+    /// the rest are `debug`.
+    pub fn log(&self, over_budget: &mut u64) {
+        match self.report(timing_on()) {
+            Some((log::Level::Warn, line)) => {
+                *over_budget += 1;
+                if *over_budget == 1 || over_budget.is_multiple_of(100) {
+                    log::warn!(target: TIMING, "{line}");
+                } else {
+                    log::debug!(target: TIMING, "{line}");
+                }
+            }
+            Some((_, line)) => log::debug!(target: TIMING, "{line}"),
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_within_budget_returns_true() {
+        let h = LatencyHistogram::new("test", 100);
+        assert!(h.record(Duration::from_millis(50)));
+        assert!(h.record(Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn records_over_budget_returns_false() {
+        let h = LatencyHistogram::new("test", 50);
+        assert!(!h.record(Duration::from_millis(100)));
+    }
+
+    /// A turn over the frame warns with what it drained by kind; one within
+    /// it is a debug line only while the timing target is on, else nothing.
+    #[test]
+    fn a_turn_reports_warn_over_the_frame_else_debug_when_on() {
+        let mut turn = TurnTiming::default();
+        turn.drained("AtomicLoad", Duration::from_millis(9));
+        turn.drained("BarUpdate", Duration::from_millis(1));
+        turn.drained("BarUpdate", Duration::from_millis(2));
+        turn.carried = 4;
+        turn.conflated = 5;
+        turn.reconcile_ms = 6.0;
+        turn.prefetch_ms = 0.5;
+        turn.turn_ms = 17.0;
+        let (level, line) = turn.report(false).expect("over the frame always reports");
+        assert_eq!(level, log::Level::Warn);
+        assert!(
+            line.contains("drained=3 [AtomicLoadx1,BarUpdatex2]"),
+            "{line}"
+        );
+        assert!(
+            line.contains("carried=4 conflated=5 longest=AtomicLoad 9.00"),
+            "{line}"
+        );
+        assert!(
+            line.contains("reconcile=6.00 prefetch=0.50 poll=0.00 persist=0.00"),
+            "{line}"
+        );
+        turn.turn_ms = 3.0;
+        assert!(turn.report(false).is_none());
+        assert_eq!(
+            turn.report(true).map(|(level, _)| level),
+            Some(log::Level::Debug)
+        );
+    }
+
+    /// A reconciler's line names it, its time and the charts it ran over.
+    #[test]
+    fn a_reconciler_line_names_it_its_time_and_the_charts() {
+        let load = ChartLoad {
+            panes: 3,
+            bars: 29_859,
+            indicators: 4,
+        };
+        assert_eq!(
+            reconciler_line("indicators", Duration::from_micros(61_250), load),
+            "reconcile indicators 61.25 ms panes=3 bars=29859 indicators=4"
+        );
+    }
+
+    /// A pending reply has no bytes yet; a settled one names its length.
+    #[test]
+    fn a_wire_line_names_bytes_or_pending() {
+        let timing = WireTiming {
+            root: RootTiming::of(Duration::from_millis(3), 3, Duration::from_millis(4)),
+            ..WireTiming::default()
+        };
+        assert!((timing.root.rest_ms - 1.0).abs() < 1e-9, "{timing:?}");
+        let reply = crate::wire::Reply::json(200, &serde_json::json!({ "a": 1 }));
+        let line = timing.line("GET", "/read/ui", &reply);
+        assert!(line.starts_with("wire GET /read/ui root=4.00 "), "{line}");
+        assert!(line.ends_with("bytes=7 pending=false"), "{line}");
+        let later = crate::wire::Reply::later(std::sync::mpsc::sync_channel(1).1);
+        let line = timing.line("POST", "/verb/link", &later);
+        assert!(line.ends_with("ms pending=true"), "{line}");
+    }
+
+    /// `GET /`'s timed line splits its answer into the root's fields, the
+    /// Desk's node and the serializing; any other line carries none of them.
+    #[test]
+    fn a_get_root_line_splits_its_answer() {
+        let mut timing = WireTiming {
+            answer_ms: 36.0,
+            body: Some(BodyTiming::of(
+                Duration::from_micros(1_250),
+                Duration::from_micros(4_500),
+                Duration::from_micros(30_250),
+            )),
+            total_ms: 36.5,
+            ..WireTiming::default()
+        };
+        let reply = crate::wire::Reply::json(200, &serde_json::json!({ "a": 1 }));
+        let line = timing.line("GET", "/", &reply);
+        assert!(
+            line.contains(" answer=36.00 (fields=1.25 desk=4.50 serialize=30.25) total=36.50 ms "),
+            "{line}"
+        );
+        timing.body = None;
+        assert!(
+            !timing
+                .line("GET", "/read/ui", &reply)
+                .contains("serialize=")
+        );
+    }
+
+    /// A timed tree's line splits it by stage, only the stages over 0.05 ms;
+    /// with none over, or untimed, it has no `stages` field.
+    #[test]
+    fn a_wire_line_splits_the_tree_by_stage() {
+        let mut stages = TreeStages::default();
+        stages.0[Stage::FromDesk as usize] = 4.1;
+        stages.0[Stage::Path as usize] = 0.01;
+        stages.0[Stage::TradingObjects as usize] = 0.3;
+        let mut timing = WireTiming {
+            tree_ms: 4.41,
+            stages: Some(stages),
+            ..WireTiming::default()
+        };
+        let reply = crate::wire::Reply::json(200, &serde_json::json!({ "a": 1 }));
+        let line = timing.line("GET", "/read/desk/1/chart/view", &reply);
+        assert!(
+            line.contains(
+                " tree=4.41 (no tree) stages=from_desk:4.10,trading_objects:0.30 answer="
+            ),
+            "{line}"
+        );
+        timing.stages = Some(TreeStages::default());
+        let line = timing.line("GET", "/", &reply);
+        assert!(!line.contains("stages="), "{line}");
+        timing.stages = None;
+        assert!(!timing.line("GET", "/", &reply).contains("stages="));
+
+        let clock = StageClock::new();
+        std::thread::sleep(Duration::from_millis(2));
+        let built = 7.lap(&clock, Stage::FromDesk).lap(&clock, Stage::Undo);
+        assert_eq!(built, 7);
+        let laps = clock.stages();
+        assert!(laps.ms(Stage::FromDesk) >= 2.0, "{laps:?}");
+        assert!(laps.ms(Stage::Undo) < laps.ms(Stage::FromDesk), "{laps:?}");
+    }
+
+    #[test]
+    fn over_budget_turn_warning_is_throttled() {
+        let logged = crate::fake::logged();
+        let marker = "ThrottleProbe";
+        let mut turn = TurnTiming::default();
+        turn.drained(marker, Duration::from_millis(20));
+        turn.turn_ms = 1e9;
+        let before = logged
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains(marker))
+            .count();
+        let mut over = 0;
+        for _ in 0..105 {
+            turn.log(&mut over);
+        }
+        let emitted = logged
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains(marker))
+            .count()
+            - before;
+        assert!(
+            emitted == 2,
+            "the first and the 100th of 105 over-budget turns warn, got {emitted}"
+        );
+    }
+}

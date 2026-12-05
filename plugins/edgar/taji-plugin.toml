@@ -1,0 +1,8 @@
+id = "edgar"
+name = "SEC EDGAR"
+version = "0.1.0"
+about = "The SEC's free public filings database: every US-listed company's filings to read and search, its financial statements, its insiders' trades and the funds that hold it, straight from what was filed."
+free = true
+
+[[sources]]
+id = "edgar"

@@ -1,0 +1,216 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  # Full debuginfo overflowed a hosted runner's disk (ld SIGBUS, ENOSPC).
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
+      RUSTY_V8_ARCHIVE_SHA256: b6683e9afcb77fbd8cb2c3acf45d34d52029ab216b332522c95179c12f0fed3c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.10"
+      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
+      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
+      # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: make setup
+      # make setup fetches the browsers alone; WebKit needs its system libraries on Linux.
+      - run: pnpm --filter @taji/ui exec playwright-core install-deps chromium-headless-shell webkit
+      - run: pnpm --filter @taji/ui build
+      - run: cargo build --locked -p taji-open
+      - run: cargo test --locked --no-fail-fast --workspace
+      - run: cargo test --locked --no-fail-fast --workspace
+        working-directory: substrate
+      # Its own workspace, which no workspace run reaches.
+      - run: cargo test --locked
+        working-directory: substrate/taji-indicators-wasm
+      - run: make test
+      - run: make type-check
+      - run: make lint
+      - run: bash engine/crates/taji/scripts/python_gate.sh
+      - run: bash engine/crates/taji/scripts/desk_gate.sh
+      - run: bash engine/crates/taji/scripts/register_gate.sh
+      - run: git diff --exit-code
+
+  # A sample, not every scene (a full run is minutes): `reach.ts` exits with its FAIL count. docs/contribute/testing.md names the globs.
+  scenes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install_args: node pnpm bun
+      - run: pnpm install --frozen-lockfile
+      # The runner's Google Chrome, which `reach.ts` launches.
+      - run: pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach" --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'
+
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install_args: node pnpm
+      - run: make docs
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+      # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
+      RUSTY_V8_ARCHIVE_SHA256: b6683e9afcb77fbd8cb2c3acf45d34d52029ab216b332522c95179c12f0fed3c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain and the rustfmt and clippy components rust-toolchain.toml pins.
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo fmt --all --check
+        working-directory: substrate
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: substrate
+      # Out of tree, so no workspace run reaches them.
+      - run: cargo fmt --all --check
+        working-directory: plugins/outsider
+      - run: cargo fmt --all --check
+        working-directory: plugins/keyed
+      - run: cargo fmt --all --check
+        working-directory: substrate/taji-indicators-wasm
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: plugins/outsider
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: plugins/keyed
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: substrate/taji-indicators-wasm
+
+  licences:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo install --locked cargo-deny@0.22.1
+      - run: cargo deny check
+      - run: cargo deny check
+        working-directory: substrate
+      - run: cargo deny --manifest-path substrate/taji-indicators-wasm/Cargo.toml --config substrate/deny.toml check
+      # 0.10.3 matches supply-chain/'s store version; a newer cargo-vet fails --locked.
+      - run: cargo install --locked cargo-vet@0.10.3
+      - run: cargo vet --locked
+      - run: cargo vet --locked
+        working-directory: substrate
+      # The release's staging holds the vendored notices to the lockfiles; these catch a stale row on the pull request.
+      - run: python3 -I engine/crates/taji/scripts/notices_test.py
+      - run: python3 -I engine/crates/taji/scripts/stage_check_test.py
+
+  sidecar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: plugins/tailscale/sidecar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Go at .mise.toml's line; govulncheck needs mise's go first on PATH.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install_args: go
+      - run: go mod verify
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go test -race ./...
+      # The release's three targets (stage.sh), so a go.mod compile error fails here, not in the signed job.
+      - run: |
+          for target in darwin/arm64 linux/amd64 windows/amd64; do
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o /dev/null .
+          done
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  workflows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          collect: workflows
+          advanced-security: false
+      # rhysd/actionlint 1.7.12.
+      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # GitHub's dependency graph does not read two-document pnpm lockfiles or uv's requirements.lock.
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --lockfile=pnpm-lock.yaml
+            --lockfile=docs-site/pnpm-lock.yaml
+            --lockfile=requirements.txt:substrate/taji-python/requirements.lock
+            --lockfile=requirements.txt:plugins/pyvendor/requirements.lock
+            --lockfile=go.mod:plugins/tailscale/sidecar/go.mod
+      - run: rustup toolchain install
+      - run: cargo install --locked cargo-deny@0.22.1
+      - run: cargo deny check advisories
+      - run: cargo deny check advisories
+        working-directory: substrate
+      - run: cargo deny --manifest-path substrate/taji-indicators-wasm/Cargo.toml --config substrate/deny.toml check advisories
+      - run: cargo deny --manifest-path plugins/keyed/Cargo.toml --config deny.toml check advisories
+      - run: cargo deny --manifest-path plugins/outsider/Cargo.toml --config deny.toml check advisories

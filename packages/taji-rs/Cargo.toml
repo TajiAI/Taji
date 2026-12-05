@@ -1,0 +1,26 @@
+[package]
+name = "taji-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Taji's Rust plugin SDK: a plugin process speaking taji-plugin/1"
+repository = "https://github.com/TajiAI/Taji"
+readme = "README.md"
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.1"
+rust_decimal = { version = "1", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The test binary is the plugin it spawns: the protocol owns its stdout from
+# the first byte, and libtest prints first.
+[[test]]
+name = "serve"
+harness = false

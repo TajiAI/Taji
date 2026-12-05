@@ -1,0 +1,129 @@
+// The approval's deep link (`Approvals.tsx`): on the phone a page opened at `?approve=<id>` shows that approval's card in
+// the sheet once `boot()` has dropped the query; its Approve posts once, and none while the link is down; an id no longer
+// listed says so; at window width nothing opens.
+import { registerDom } from "@taji/kit/test/dom";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+
+const ID = "01a1d1b3-aa55-76d7-a9a4-0000000000a1";
+registerDom(`http://localhost/app/?view=desk&approve=${ID}`);
+let compact = true;
+window.matchMedia = ((media: string) => ({ media, matches: compact && media.includes("max-width"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+// happy-dom has no visual viewport, which the open sheet follows.
+Object.defineProperty(globalThis, "visualViewport", { value: Object.assign(new EventTarget(), { height: 844, offsetTop: 0 }), configurable: true });
+
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { QueryClientProvider } = await import("@tanstack/react-query");
+const { queryClient } = await import("@taji/plugin/window");
+const { default: Approvals } = await import("./Approvals");
+const { LinkNow } = await import("@taji/kit/state/link");
+const { boot } = await import("@taji/plugin/host");
+await boot();
+
+const LIVE = "acme_live_0000";
+const ROW = {
+  id: ID,
+  route: "orders/equity/place",
+  body: { account: LIVE, symbol: "AAPL", side: "buy", qty: "10" },
+  account: LIVE,
+  summary: `AAPL · BUY · LIMIT 185.00 · 10 shares · DAY on ${LIVE}`,
+  preview: null,
+  state: "pending",
+  parked_at: Math.floor(Date.now() / 1000) - 2 * 60,
+  expires_at: Math.floor(Date.now() / 1000) + 58 * 60,
+  by: null,
+  result: null,
+  agent: { session: "s1", agent: "claude", name: "Claude Code" },
+  why: "Approvals are on for this live account.",
+};
+const LINK = { accounts: [{ id: LIVE, brokerage: "acme", alias: "Acme live", tail: "0000", live: true, approvals: true }], venues: {} };
+
+let rows: unknown[] = [];
+let posts: string[] = [];
+let land = () => {};
+let root: ReturnType<typeof createRoot> | null = null;
+beforeEach(() => {
+  posts = [];
+  compact = true;
+  rows = [ROW];
+  queryClient.clear();
+  document.body.innerHTML = "";
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/read/approvals") return Response.json(rows);
+    if (path === "/read/link") return Response.json(LINK);
+    posts.push(path);
+    return new Promise((done) => (land = () => done(Response.json({ status: 200 }))));
+  }) as typeof fetch;
+});
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+});
+
+async function open(state: "on" | "off" = "on") {
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <LinkNow.Provider value={{ state, heard: "2:41 PM", stale: false }}>
+          <Approvals />
+        </LinkNow.Provider>
+      </QueryClientProvider>,
+    ),
+  );
+  await act(() => new Promise<void>((wake) => setTimeout(wake, 20)));
+}
+const sheet = () => document.querySelector<HTMLDialogElement>('[data-eid="ph.sheet"]');
+const press = (eid: string) => act(async () => sheet()!.querySelector<HTMLElement>(`[data-eid="${eid}"]`)!.click());
+
+test("?approve=<id> opens that approval in the sheet, the query already gone", async () => {
+  expect(location.search).toBe("");
+  await open();
+  expect(sheet()?.open).toBe(true);
+  expect(sheet()!.querySelector('[data-eid="approvals.sheet"]')!.getAttribute("data-id")).toBe(ID);
+  expect(sheet()!.textContent).toContain("Claude Code");
+  expect(sheet()!.textContent).toContain("Approvals are on for this live account.");
+  expect(sheet()!.querySelector('[data-eid="approvals.approve"]')!.textContent).toBe("Approve · AAPL · BUY · LIMIT 185.00 · 10 shares · DAY");
+});
+
+test("Approve posts once: a second tap while it waits posts nothing", async () => {
+  await open();
+  await press("approvals.approve");
+  await press("approvals.approve");
+  expect(posts).toEqual([`/verb/approvals/${ID}/approve`]);
+  expect(sheet()!.querySelector('[data-eid="approvals.decline"]')!.hasAttribute("disabled")).toBe(true);
+  await act(async () => land());
+});
+
+test("with the link down Approve is refused over the link's line, and a tap posts nothing", async () => {
+  await open("off");
+  const approve = sheet()!.querySelector<HTMLButtonElement>('[data-eid="approvals.approve"]')!;
+  expect(approve.disabled).toBe(true);
+  expect(document.getElementById(approve.getAttribute("aria-describedby")!)?.textContent).toBe(
+    "Can't reach your device · last heard 2:41 PM. Orders at your broker keep working. Alerts and your agent need your device. Approvals are refused, not queued.",
+  );
+  await press("approvals.approve");
+  expect(posts).toEqual([]);
+});
+
+test("an id read/approvals no longer lists says so, and Done closes the sheet", async () => {
+  rows = [{ ...ROW, id: "01a1d1b3-aa55-76d7-a9a4-0000000000ff" }];
+  await open();
+  expect(sheet()!.querySelector('[data-eid="approvals.ended"]')!.textContent).toBe("This approval is no longer waiting.");
+  await press("approvals.done");
+  expect(sheet()!.open).toBe(false);
+});
+
+test("an approval already approved shows its end and Done, no Approve", async () => {
+  rows = [{ ...ROW, state: "done" }];
+  await open();
+  expect(sheet()!.querySelector('[data-eid="approvals.ended"]')!.textContent).toBe("Approved on your device");
+  expect(sheet()!.querySelector('[data-eid="approvals.approve"]')).toBeNull();
+});
+
+test("at window width nothing opens", async () => {
+  compact = false;
+  await open();
+  expect(sheet()).toBeNull();
+});

@@ -1,0 +1,18 @@
+{
+  "date": "2026-12-04",
+  "commit": "a82cb0bdfe919a3f7befd8a458a3ef4c9aae8c97",
+  "ran": "Darwin 27.0.0 arm64",
+  "sources": {
+    "calls.json": "b8c958e2163c9d4374a98425d1c7bb0dd5596da1d5b0d74d3e0a8b7ae0f28d69",
+    "myplugin/indicators/bar_range.ts": "a372826cb943ce0fd053a4a177f1e85786b8f171b31e684b92e2929ad4172a65",
+    "myplugin/myplugin.py": "9206d5439ad9fab2db16161cfa7143b93a77f61d5e3a6b8bbcbc0f1e43f5b2a6",
+    "myplugin/taji-plugin.toml": "e4fc9c0100bc16c79794566743649edce28eb4db78fa9a22b5d94a78ac0f3d58",
+    "plugins": "f4c464d47ff6d92c45096dd156fb5afbab1b98755de605fa94df1f02f04be590"
+  },
+  "outputs": {
+    "bind.json": "83cbe4e90fdc464365a163e492465d8ce0d9fbc25c778edb2592191285ab4c75",
+    "node.json": "c0210bf902c973aeb228b427791c6ea85d94afb68548d1742fe7e304b593a5a1",
+    "say.json": "f3764b12ebaa992b9a1236e4f4dd0565a478a8f13e4f12bd83e57e366f3d81d3",
+    "shot.png": "19fccf3f18294e38650b38849197d321ad8447fc22613ef55bdd815360d68ef9"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "rows": [
+    {
+      "account": "taji_sim",
+      "acked_utc": 1796409031,
+      "adopted": false,
+      "answer": "PLACED BUY MKT 142.62",
+      "at_utc": 1796409031,
+      "avg_fill_price": null,
+      "chase": null,
+      "ended": null,
+      "ended_utc": null,
+      "exits": null,
+      "fees": null,
+      "filled_qty": "0",
+      "held": null,
+      "intent": {
+        "account": "taji_sim",
+        "intent_id": "01a24252-7a6c-7261-a3a1-f945557b1f3a",
+        "kind": {
+          "Order": {
+            "entry": "Market",
+            "instrument": {
+              "Equity": {
+                "symbol": "SPY"
+              }
+            },
+            "qty": "1",
+            "side": "Buy",
+            "tif": "Day"
+          }
+        },
+        "ref_price": "142.62",
+        "ref_price_asof": "2026-12-04T00:00:00Z",
+        "source": "Human"
+      },
+      "intent_id": "01a24252-7a6c-7261-a3a1-f945557b1f3a",
+      "item": "equity:SPY",
+      "limit_now": null,
+      "line_state": "WORKING",
+      "live": false,
+      "price_now": null,
+      "replaced_utc": [],
+      "resting_qty": "1",
+      "route_why": null,
+      "state": "Acked",
+      "stop_now": null,
+      "successor": null,
+      "why": null
+    }
+  ],
+  "rows_total": 1
+}

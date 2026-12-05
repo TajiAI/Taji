@@ -1,0 +1,22 @@
+[package]
+name = "taji-tailscale"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Remote Control: Taji on the user's phone over Tailscale Funnel."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin" }
+# `process` and `io-util`: the tsnet sidecar, spoken to in JSON lines.
+tokio = { workspace = true, features = ["process", "io-util"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+{
+  "date": "2026-12-04",
+  "commit": "a82cb0bdfe919a3f7befd8a458a3ef4c9aae8c97",
+  "ran": "Darwin 27.0.0 arm64",
+  "sources": {
+    "calls.json": "aec54b626e2da70468544a022aeb5494444bd977b2477eb50963f12c34b6c057",
+    "memo/memo.py": "a44e81639a2af308993c4d696717ccd8bb05e91824c7b487b0bc959a14af86b6",
+    "memo/taji-plugin.toml": "6fd4250d15d19d32286afc20f57e4d73fc6b58d1d877fbf521e407f29199883d",
+    "memo/ui/plugin.tsx": "92813b3bdf19eb9b21f7f07b9a45dd67e52ec79e24b1b61c25a6ed14a6f278a5",
+    "plugins": "2472c389e116ead35f30ab7cef9aff50a2f1ab49d57d93e49d35169520620744"
+  },
+  "outputs": {
+    "layout.json": "64d171eb5090800f6270e507574cd69146beed1da8b72e1c3217986e393e528a",
+    "pane.json": "2a8fe22c195bb678daca56d221cf2011821c3c830ddbc25e981882d6a7a2caba",
+    "shot.png": "50ddd8a23e44a1fd13be127c6bfc2434758ab3ee291d4148d5928e67f70417aa",
+    "write.json": "957d500b179a150c47b704b76bc0090920c3e26236e6bc411ed6350a6fbd5b75"
+  }
+}

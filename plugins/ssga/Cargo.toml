@@ -1,0 +1,33 @@
+[package]
+name = "ssga"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "SSGA's daily SPY holdings file: the workbook read as the members and weights of `index:$SPX`, served by the source that answers `constituents`."
+
+[lib]
+name = "ssga"
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+bytes = "1"
+calamine = "0.39"
+jiff.workspace = true
+rust_decimal.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+arrow = { version = "60", default-features = false }
+taji-live = { path = "../../substrate/taji-live" }
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
+wiremock.workspace = true
+# A test's workbook, written: calamine already brings it.
+zip = { version = "9.9", default-features = false }
+
+[lints]
+workspace = true

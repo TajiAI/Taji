@@ -1,0 +1,161 @@
+[workspace]
+members = [
+    "engine/crates/*",
+    "engine/crates/taji-open/ties",
+    "plugins/hello",
+    "plugins/echo",
+    "plugins/probe",
+    "plugins/cboe-daily",
+    "plugins/ssga",
+    "plugins/massive",
+    "plugins/alpaca",
+    "plugins/schwab",
+    "plugins/fred",
+    "plugins/databento",
+    "plugins/robinhood-agentic",
+    "plugins/robinhood-reads",
+    "plugins/robinhood-web",
+    "plugins/yahoo",
+    "plugins/edgar",
+    "plugins/ibkr",
+    "plugins/tradovate",
+    "plugins/tradestation",
+    "plugins/indicators",
+    "plugins/discord",
+    "plugins/imessage",
+    "plugins/slack",
+    "plugins/whatsapp",
+    "plugins/tailscale",
+    "plugins/webhook",
+    "plugins/openai",
+    "plugins/gemini",
+]
+exclude = [
+    # Each of these is a separate workspace in a subdirectory, which cargo refuses
+    # to nest inside this one.
+    "substrate",
+    "packages/taji-rs",
+    "plugins/taji-gex",
+    # Built outside the tree by `outsider_gate.sh`, against `schema/taji.json` alone.
+    "plugins/outsider",
+    # Likewise: built outside the tree by `outsider_gate.sh`'s signin leg.
+    "plugins/keyed",
+]
+resolver = "3"
+
+# Resolver v3 (RFC 3537) is MSRV-aware: cargo update auto-falls-back to
+# dep versions compatible with [workspace.package].rust-version. Default
+# for edition 2024 packages on rustc 1.84+; explicit here to ensure consistent
+# behavior across the workspace.
+
+# Minimum Supported Rust Version — pinned alongside `rust-toolchain.toml`.
+# Lift in a dedicated commit after re-running `cargo clippy -D warnings`.
+[workspace.package]
+version = "0.1.0"
+rust-version = "1.100"
+
+# Lint policy: each crate inherits it via `[lints] workspace = true`. No
+# workspace-wide `#[allow]`; an opt-out goes at the call site with a justification
+# comment.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+wildcard_imports = "warn"
+# Every unsafe block and impl states why it is sound.
+undocumented_unsafe_blocks = "warn"
+# `pedantic` is off: mostly stylistic noise.
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+# `float_roundtrip` — a snapshot reparses to the f64 it was written from, so a
+# pinned tree read back off disk is the tree that was drawn (`taji::tree`).
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+dirs = "7"
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
+# `http2`: ALPN picks h2 where the host offers it; `gzip`: the one encoding vendors serve.
+reqwest = { version = "0.13.5", features = ["json", "query", "form", "rustls", "http2", "gzip"], default-features = false }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+rust_decimal = { version = "1", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+# `HistoryPlane`, the one dyn seam whose methods are async.
+async-trait = "0.1"
+rand = "0.10"
+polars = { version = "0.55", features = ["parquet", "lazy", "dtype-datetime", "timezones", "dtype-decimal", "dtype-struct"], default-features = false }
+# R*-tree index for chart-object hit-testing (`taji-chart-objects`).
+rstar = "0.14"
+# JSON Schema of the agent-facing chart-mutation commands, checked before
+# deserializing (`taji-chart-objects`) and served per order class (`taji`).
+schemars = "1.2.1"
+log = "0.4"
+env_logger = "0.11"
+# `taji-chart`'s `DirtyReasons`.
+bitflags = "2"
+# Compile-time object-safety and `ZeroizeOnDrop` assertions.
+static_assertions = "1"
+# The hub store's SQLite (`taji-trading`). `bundled` vendors SQLite 3.54.1
+# (carries the March-2026 WAL-reset corruption fix).
+rusqlite = { version = "0.43", features = ["bundled"] }
+# Hermetic per-test directories.
+tempfile = "3"
+# A vendor's REST faked in a test, as the substrate's adapters do.
+wiremock = "0.6"
+# The webhook channel's picture.
+base64 = "0.23.1"
+# Pinned exactly: the isolate-scope API taji-script calls is v8 152's. Its prebuilt archive's SHA-256 per target is
+# RUSTY_V8_ARCHIVE_SHA256 in engine/crates/taji/scripts/stage.sh and each workflow job that builds it: a bump changes them.
+v8 = "=152.2.0"
+
+# Crates by path. Those under `substrate/` belong to a separate workspace but
+# build with this one.
+taji-types = { path = "substrate/taji-types" }
+taji-brokerage = { path = "substrate/taji-brokerage" }
+taji-alpaca = { path = "plugins/alpaca" }
+taji-tradestation = { path = "plugins/tradestation" }
+taji-databento = { path = "plugins/databento" }
+taji-massive = { path = "plugins/massive" }
+taji-fred = { path = "plugins/fred" }
+cboe-daily = { path = "plugins/cboe-daily" }
+ssga = { path = "plugins/ssga" }
+indicators = { path = "plugins/indicators" }
+taji-edgar = { path = "plugins/edgar" }
+taji-python = { path = "substrate/taji-python" }
+taji-yahoo = { path = "plugins/yahoo" }
+taji-ibkr = { path = "plugins/ibkr" }
+taji-schwab = { path = "plugins/schwab" }
+taji-tradovate = { path = "plugins/tradovate" }
+taji-robinhood = { path = "plugins/robinhood-agentic" }
+taji-robinhood-reads = { path = "plugins/robinhood-reads" }
+taji-robinhood-web = { path = "plugins/robinhood-web" }
+stadium = { path = "substrate/stadium" }
+taji-discord = { path = "plugins/discord" }
+taji-imessage = { path = "plugins/imessage" }
+taji-slack = { path = "plugins/slack" }
+taji-whatsapp = { path = "plugins/whatsapp" }
+taji-tailscale = { path = "plugins/tailscale" }
+taji-webhook = { path = "plugins/webhook" }
+taji-openai = { path = "plugins/openai" }
+taji-gemini = { path = "plugins/gemini" }
+
+toml = "1.1"
+
+# Full debuginfo puts these rlibs past 1 GB; polars-ops' 10 GB on Windows is more than lld-link reads.
+[profile.dev.package.polars-ops]
+debug = "line-tables-only"
+[profile.dev.package.polars-core]
+debug = "line-tables-only"
+# DuckDB's C++ unoptimized is tens of times slower: every store read pays it.
+[profile.dev.package.libduckdb-sys]
+opt-level = 3
+debug = false
+# Any other crate gets an opt-level only where its debug build runs over 5x slower than release.
+
+# Thin, not fat: this profile builds every workspace release binary, and fat LTO's link time buys too little.
+[profile.release]
+strip = "symbols"
+lto = "thin"

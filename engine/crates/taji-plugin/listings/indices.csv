@@ -1,0 +1,94 @@
+symbol,financedatabase,name
+$SPX,^GSPC,S&P 500
+$NDX,^NDX,Nasdaq-100
+$COMP,^IXIC,Nasdaq Composite
+$DJI,^DJI,Dow Jones Industrial Average
+$DJT,^DJT,Dow Jones Transportation Average
+$DJU,^DJU,Dow Jones Utility Average
+$DJA,^DJA,Dow Jones Composite Average
+$DJX,^DJX,Dow Jones Industrial Average 1/100
+$RUT,^RUT,Russell 2000
+$RUI,^RUI,Russell 1000
+$RUA,^RUA,Russell 3000
+$RLG,^RLG,Russell 1000 Growth
+$RLV,^RLV,Russell 1000 Value
+$RUO,^RUO,Russell 2000 Growth
+$RUJ,^RUJ,Russell 2000 Value
+$RMCC,^RMCC,Russell Midcap
+$R25I,^R25I,Russell 2500
+$OEX,^OEX,S&P 100
+$XEO,^XEO,S&P 100 European-Style
+$XSP,^XSP,Mini-SPX
+$MID,^SP400,S&P MidCap 400
+$SML,^SP600,S&P SmallCap 600
+$SPXEW,^SPXEW,S&P 500 Equal Weight
+$NYA,^NYA,NYSE Composite
+$XAX,^XAX,NYSE American Composite
+$W5000,^W5000,Wilshire 5000 Total Market
+$DWCF,^DWCF,Dow Jones U.S. Total Stock Market
+$NDXE,^NDXE,Nasdaq-100 Equal Weighted
+$NDXT,^NDXT,Nasdaq-100 Technology Sector
+$NDXX,^NDXX,Nasdaq-100 Ex-Tech Sector
+$XNDX,^XNDX,Nasdaq-100 Total Return
+$NQX,^NQX,Nasdaq-100 Reduced Value
+$NBI,^NBI,Nasdaq Biotechnology
+$SOX,^SOX,PHLX Semiconductor Sector
+$BKX,^BKX,KBW Nasdaq Bank
+$XAU,^XAU,PHLX Gold/Silver Sector
+$HGX,^HGX,PHLX Housing Sector
+$OSX,^OSX,PHLX Oil Service Sector
+$UTY,^UTY,PHLX Utility Sector
+$XOI,^XOI,NYSE Arca Oil
+$XNG,^XNG,NYSE Arca Natural Gas
+$XMI,^XMI,NYSE Arca Major Market
+$XBD,^XBD,NYSE Arca Securities Broker/Dealer
+$XCI,^XCI,NYSE Arca Computer Technology
+$XAL,^XAL,NYSE Arca Airline
+$NYFANG,^NYFANG,NYSE FANG+
+$NYXBT,^NYXBT,NYSE Bitcoin
+$DJUSRE,^DJUSRE,Dow Jones U.S. Real Estate
+$SPSIBK,^SPSIBK,S&P Banks Select Industry
+$SPSIRE,^SPSIRE,S&P Retail Select Industry
+$SPGSCI,^SPGSCI,S&P GSCI
+$VIX,^VIX,Cboe Volatility Index
+$VIX1D,,Cboe 1-Day Volatility Index
+$VIX9D,,Cboe S&P 500 9-Day Volatility Index
+$VIX3M,^VIX3M,Cboe S&P 500 3-Month Volatility Index
+$VIX6M,,Cboe S&P 500 6-Month Volatility Index
+$VVIX,^VVIX,Cboe VIX of VIX Index
+$VXN,^VXN,Cboe Nasdaq-100 Volatility Index
+$RVX,^RVX,Cboe Russell 2000 Volatility Index
+$VXD,^VXD,Cboe DJIA Volatility Index
+$SKEW,^SKEW,Cboe S&P 500 Skew Index
+$GVZ,^GVZ,Cboe Gold ETF Volatility Index
+$OVX,^OVX,Cboe Crude Oil ETF Volatility Index
+$EVZ,^EVZ,Cboe EuroCurrency ETF Volatility Index
+$VXEEM,^VXEEM,Cboe Emerging Markets ETF Volatility Index
+$VXEWZ,^VXEWZ,Cboe Brazil ETF Volatility Index
+$VXFXI,^VXFXI,Cboe China ETF Volatility Index
+$VXGDX,^VXGDX,Cboe Gold Miners ETF Volatility Index
+$VXSLV,^VXSLV,Cboe Silver ETF Volatility Index
+$VXXLE,^VXXLE,Cboe Energy Sector ETF Volatility Index
+$VXAPL,^VXAPL,Cboe Apple VIX Index
+$VXAZN,^VXAZN,Cboe Amazon VIX Index
+$VXGOG,^VXGOG,Cboe Google VIX Index
+$VXGS,^VXGS,Cboe Goldman Sachs VIX Index
+$VXIBM,^VXIBM,Cboe IBM VIX Index
+$BXM,^BXM,Cboe S&P 500 BuyWrite Index
+$PUT,,Cboe S&P 500 PutWrite Index
+$BXN,^BXN,Cboe Nasdaq-100 BuyWrite Index
+$BXR,^BXR,Cboe Russell 2000 BuyWrite Index
+$BXD,^BXD,Cboe DJIA BuyWrite Index
+$BXY,^BXY,Cboe S&P 500 2% OTM BuyWrite Index
+$CNDR,^CNDR,Cboe S&P 500 Iron Condor Index
+$BFLY,^BFLY,Cboe S&P 500 Iron Butterfly Index
+$PPUT,^PPUT,Cboe S&P 500 5% Put Protection Index
+$CLLZ,^CLLZ,Cboe S&P 500 Zero-Cost Put Spread Collar Index
+$CMBO,^CMBO,Cboe S&P 500 Covered Combo Index
+$LOVOL,^LOVOL,Cboe Low Volatility Index
+$TNX,^TNX,Cboe 10-Year Treasury Yield
+$TYX,^TYX,Cboe 30-Year Treasury Yield
+$FVX,^FVX,Cboe 5-Year Treasury Yield
+$IRX,^IRX,Cboe 13-Week Treasury Bill Yield
+$MOVE,^MOVE,ICE BofA MOVE Index
+$DXY,^NYICDX,ICE U.S. Dollar Index

@@ -1,0 +1,8 @@
+http POST /v1/oauth/token
+accept: application/json
+accept-encoding: gzip
+authorization: Basic Q0lELVRFU1Q6Q1MtVEVTVA==
+content-length: 46
+content-type: application/x-www-form-urlencoded
+body grant_type=refresh_token&refresh_token=RT-TEST
+

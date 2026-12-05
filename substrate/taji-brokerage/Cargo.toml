@@ -1,0 +1,65 @@
+[package]
+name = "taji-brokerage"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+# Explicit pins, not `workspace = true`: a copy built outside this
+# workspace has none above it.
+[features]
+default = ["kernel", "schema"]
+# The venue traits, the write queue, the order stream and the rule book: a
+# build without them, and without tokio and sha2.
+kernel = ["dep:tokio", "dep:sha2", "dep:reqwest"]
+# `JsonSchema` on `OrderKind`: the wire fixture the bridge's `order_place` imports.
+schema = ["dep:schemars"]
+# `egress`, the one engine every vendor's send, dial and auth frame passes
+# through to have its secret markers substituted.
+egress = ["kernel", "tokio/net", "dep:tokio-tungstenite", "dep:futures-util", "dep:rmpv", "dep:zeroize", "dep:base64", "dep:form_urlencoded", "dep:log"]
+# `egress::harness`: a loopback upstream that records what arrives, and goldens.
+egress-harness = ["egress", "tokio/rt", "dep:wiremock"]
+
+[dependencies]
+taji-types = { path = "../taji-types" }
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time"], optional = true }
+chrono = { version = "0.4", features = ["serde"] }
+rust_decimal = { version = "1", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = { version = "0.11", optional = true }
+# `http::pooled` and `http::order_client`, every adapter's clients.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"], optional = true }
+schemars = { version = "1.2.1", features = ["rust_decimal1"], optional = true }
+serde_json = "1"
+# `Raw`'s pages, a vendor's answer unparsed.
+bytes = "1"
+# `read::Got`'s rows and their IPC stream; its readers pin this major.
+arrow = { version = "60", default-features = false, features = ["ipc"] }
+# `erf`, which std lacks.
+libm = "0.2"
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"], optional = true }
+# `sink`: `Egress::authenticate` sends on the socket.
+futures-util = { version = "0.3", features = ["sink"], optional = true }
+rmpv = { version = "1", optional = true }
+zeroize = { version = "1.9", optional = true }
+wiremock = { version = "0.6", optional = true }
+# `Authorization: Basic`, decoded to swap its markers and encoded again.
+base64 = { version = "0.23", optional = true }
+form_urlencoded = { version = "1", optional = true }
+log = { version = "0.4", optional = true }
+
+[dev-dependencies]
+wiremock = "0.6"
+proptest = "1.11"
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros", "rt", "test-util"] }
+
+[[test]]
+name = "egress"
+required-features = ["egress-harness"]
+
+[lints]
+workspace = true

@@ -1,0 +1,4339 @@
+//! Trading, app-side: the chart objects and the bridge to `taji-trading`.
+//!
+//! No money-shaped state lives here. The draft, the plan, the pending reprice
+//! and the venue's last word on every order are the model's, read off its tree;
+//! what is here is the geometry that draws the answer. `tests/trading_vs_code.rs`
+//! scans this directory to keep any edge to the assistant runtime from ever
+//! appearing.
+
+pub mod bridge;
+pub mod config;
+pub mod objects;
+#[cfg(test)]
+pub(crate) mod rig;
+pub mod ticket;
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use futures_util::FutureExt;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
+use serde_json::Value;
+use taji_brokerage::intent::{Instrument, OrderKind};
+use taji_chart_objects::geometry::ChartObjectState;
+use taji_chart_objects::id::ObjectId;
+use taji_chart_objects::source::{ChartObjectSource, DeskId, ObjectOwner};
+#[cfg(test)]
+use taji_trading::Exec;
+use taji_trading::{
+    Actor, Arm, Draft, Inferred, LineState, ModelEvent, Size, SymbolView, TradingModel, session,
+};
+use tokio::runtime::Handle;
+use uuid::Uuid;
+
+use crate::native::{Parked, SeatSource, Seated, Sink};
+
+use crate::entitlements::link::AccountState;
+use bridge::TradingBridge;
+use objects::{OrderLine, PlanLegLine, PlanNote, PositionLine};
+
+/// How long a failed row waits before each probe: the attempts so far index
+/// it, the last repeating.
+const RETRY: [Duration; 5] = [
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+    Duration::from_secs(600),
+];
+
+/// How long the venue's last word stays on the chart.
+const ECHO_LINGER: Duration = Duration::from_secs(2);
+
+/// The venue's last word on `symbol`, drawn on the chart until it ages out: a
+/// place, a reprice, a cancel, or a refusal. One at a time, newest wins.
+#[derive(Debug, Clone)]
+struct VenueEcho {
+    symbol: String,
+    text: String,
+    /// The price the answer is about, where the app knows it: the seat of last
+    /// resort, so a receipt is never posted with nowhere to draw it.
+    at_price: Option<f64>,
+    at: Instant,
+}
+
+/// What a (re)boot binds over: the rows on disk, the state dir and the vault
+/// session. Read once by the caller so a test can hand its own.
+#[derive(Clone)]
+struct Ground {
+    rows: Vec<taji_trading::Account>,
+    state_dir: std::path::PathBuf,
+    vault: Option<Arc<taji_secrets::UnlockedVault>>,
+    /// How long [`Self::now`] read them for, on the loop: zero for a test's.
+    read: Duration,
+}
+
+impl Ground {
+    fn now() -> Self {
+        let reading = Instant::now();
+        let (rows, state_dir, vault) = (
+            TradingState::accounts(),
+            taji_persist::state_dir(),
+            crate::entitlements::vault::session(),
+        );
+        Self {
+            rows,
+            state_dir,
+            vault,
+            read: reading.elapsed(),
+        }
+    }
+
+    /// The rows `state_dir` holds, the vault closed: a kernel test's.
+    #[cfg(test)]
+    fn at(state_dir: &std::path::Path) -> Self {
+        Self {
+            rows: taji_trading::accounts::read_all(state_dir),
+            state_dir: state_dir.to_path_buf(),
+            vault: None,
+            read: Duration::ZERO,
+        }
+    }
+}
+
+/// Why a reboot ran, named on its `held the loop` line, so the time it held
+/// the loop is read per trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    Boot,
+    Unlock,
+    Credential,
+    Seats,
+    Rebind,
+    Probed,
+    /// The boot a request during the last flight asked for.
+    Next,
+}
+
+impl Trigger {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Boot => "boot",
+            Self::Unlock => "unlock",
+            Self::Credential => "credential",
+            Self::Seats => "seats",
+            Self::Rebind => "rebind",
+            Self::Probed => "probed",
+            Self::Next => "next",
+        }
+    }
+}
+
+/// The loop time one reboot held before its flight left: the ground read by
+/// its caller, the kept books marked (the flight renders them), the runners
+/// asked to park or stop, the unseat, the prepare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Held {
+    ground: Duration,
+    preserve: Duration,
+    runners: Duration,
+    unseat: Duration,
+    prepare: Duration,
+    carry: bool,
+    trigger: Trigger,
+}
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |d: Duration| d.as_millis();
+        write!(
+            f,
+            "reboot held the loop {} ms (ground={} preserve={} runners={} unseat={} prepare={} carry={} trigger={})",
+            ms(self.ground + self.preserve + self.runners + self.unseat + self.prepare),
+            ms(self.ground),
+            ms(self.preserve),
+            ms(self.runners),
+            ms(self.unseat),
+            ms(self.prepare),
+            self.carry,
+            self.trigger.word()
+        )
+    }
+}
+
+/// The history plane the wire's `data/*` reads answer through, re-seated
+/// whenever the trading root is.
+///
+/// Not the `Arc<Hub>` itself: a relink builds a NEW root over the credential
+/// the user just sealed, and a wire holding the old hub would keep fetching
+/// over the one it replaced, losing the vault-read-per-request rule. With no root seated the dataset cache still
+/// answers, which is [`taji_trading::hub::Local`].
+/// It holds the seated books too, which the views read.
+#[derive(Default)]
+pub struct Plane(
+    std::sync::Mutex<Option<Arc<taji_trading::hub::Hub>>>,
+    std::sync::Mutex<Vec<TradingModel>>,
+);
+
+impl Plane {
+    fn seat(&self, hub: Option<Arc<taji_trading::hub::Hub>>, models: Vec<TradingModel>) {
+        if let Some(hub) = &hub {
+            hub.seat_asked();
+            switch_data(hub);
+        }
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hub;
+        *self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = models;
+    }
+
+    /// Every seated book's model.
+    #[must_use]
+    pub fn models(&self) -> Vec<TradingModel> {
+        self.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The seated hub, `None` with no root.
+    pub fn held(&self) -> Option<Arc<taji_trading::hub::Hub>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The seated hub's providers on or off as the `data.<provider>`
+    /// settings now say.
+    pub fn switch_data(&self) {
+        if let Some(hub) = self.held() {
+            switch_data(&hub);
+        }
+    }
+
+    /// The seated hub's upstreams, one row each; none with no root.
+    #[must_use]
+    pub fn rows(&self) -> Vec<taji_trading::hub::Upstream> {
+        self.held().map(|hub| hub.rows()).unwrap_or_default()
+    }
+}
+
+/// `hub`'s providers off where its state dir's `data.<provider>` setting is
+/// `false`.
+fn switch_data(hub: &taji_trading::hub::Hub) {
+    hub.data_off(crate::wire::settings::data_off(hub.state_dir()));
+}
+
+#[async_trait::async_trait]
+impl taji_trading::hub::HistoryPlane for Plane {
+    fn hub(&self) -> Option<Arc<taji_trading::hub::Hub>> {
+        self.held()
+    }
+
+    async fn fetch(
+        &self,
+        g: &taji_brokerage::Get,
+        policy: &taji_brokerage::Policy,
+        paid: &taji_trading::hub::store::Paid,
+    ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
+        match self.held() {
+            Some(hub) => hub.fetch(g, policy, paid).await,
+            None => taji_trading::hub::Local.fetch(g, policy, paid).await,
+        }
+    }
+
+    async fn get(
+        &self,
+        g: &taji_brokerage::Get,
+        policy: &taji_brokerage::Policy,
+        now: i64,
+    ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
+    {
+        match self.held() {
+            Some(hub) => hub.get(g, policy, now).await,
+            None => taji_trading::hub::Local.get(g, policy, now).await,
+        }
+    }
+
+    fn held_spans(
+        &self,
+        product: Option<taji_brokerage::DataProduct>,
+        symbols: &[taji_brokerage::Subject],
+    ) -> Vec<taji_brokerage::HeldSpan> {
+        match self.held() {
+            Some(hub) => hub.held_spans(product, symbols),
+            None => taji_trading::hub::Local.held_spans(product, symbols),
+        }
+    }
+
+    async fn prefetch_chain(&self, item: &taji_brokerage::Subject) {
+        if let Some(hub) = self.held() {
+            hub.prefetch_chain(item).await;
+        }
+    }
+
+    fn linked(&self) -> Vec<taji_brokerage::ProviderId> {
+        self.held()
+            .map(|hub| taji_trading::hub::HistoryPlane::linked(&*hub))
+            .unwrap_or_default()
+    }
+
+    fn grants(&self) -> taji_trading::hub::grants::Grants {
+        self.held().map(|hub| hub.grants()).unwrap_or_default()
+    }
+
+    fn source(
+        &self,
+        ask: &taji_brokerage::Get,
+        span: taji_trading::hub::products::Span,
+        class: taji_brokerage::InstrumentClass,
+        policy: &taji_brokerage::Policy,
+    ) -> Result<Vec<taji_brokerage::ProviderId>, taji_brokerage::ReadError> {
+        match self.held() {
+            Some(hub) => hub.source(ask, span, class, policy),
+            None => Err(taji_trading::hub::source::not_served(
+                ask.product,
+                Some(class),
+                Vec::new(),
+            )),
+        }
+    }
+
+    fn stream(
+        &self,
+        ask: &taji_brokerage::StreamAsk,
+        policy: &taji_brokerage::Policy,
+    ) -> Result<taji_trading::hub::Feed, taji_brokerage::ReadError> {
+        match self.held() {
+            Some(hub) => hub.stream(ask, policy),
+            None => taji_trading::hub::Local.stream(ask, policy),
+        }
+    }
+}
+
+/// Everything the app holds for trading.
+pub struct TradingState {
+    /// `None` when the root refused to boot: every verb is then a no-op with
+    /// one log line, and the app still runs.
+    pub bridge: Option<TradingBridge>,
+    /// Every row the running root did not bring up, with why — `link.accounts`
+    /// reads it.
+    unbound: std::collections::BTreeMap<String, String>,
+    /// Per-symbol chart objects, rebuilt whole from the model's tree. The undo
+    /// stack inside is present and never written.
+    pub objects: HashMap<String, ChartObjectState>,
+    /// The last fold per symbol, refreshed by [`TradingState::rebuild`].
+    views: HashMap<String, SymbolView>,
+    echoed: Option<VenueEcho>,
+    /// The receipt already posted per intent, so a node that changed for
+    /// another reason does not re-post an answer the trader has already read.
+    said: HashMap<Uuid, String>,
+    /// A snapshot boot's `trading.json` — the subtree as it was recorded, which
+    /// is what [`Self::rebuild`] draws from when there is no model. Read-only
+    /// by construction: nothing here writes it, and no verb can, because a
+    /// recording has no bridge.
+    pinned: Option<Value>,
+    /// What runs on the root as a source of its own orders, told on every
+    /// (re)boot of the root: a seat's orders go through that root's account
+    /// handle, so each is handed the new root, or stopped.
+    seats: Option<Arc<dyn SeatSource>>,
+    /// The sources every hub a (re)boot seats holds.
+    vendors: taji_trading::hub::Vendors,
+    /// The longest a seat may take to park; a test shortens it.
+    park_deadline: Duration,
+    /// The seated root's hub, for the wire's `data/*` reads. Re-seated beside
+    /// the runners, which is every place the bridge changes.
+    plane: Arc<Plane>,
+    /// The handle the NATIVE window composes on — the window's choice, not the
+    /// kernel's, which holds every bound row and no favourite (the web page
+    /// picks its own). The first bound row in link order whose arm is not sim,
+    /// else sim; a recording's the same way over what it pinned. Recomputed on
+    /// every seat.
+    pub book: Option<String>,
+    /// The (re)boot generation: a boot lands under the one it started, a
+    /// rebind or retry timer wakes under the seated one, and a later boot
+    /// makes any of them stale.
+    boots: u64,
+    /// How a flight's end and a rebind or retry timer reach the kernel loop,
+    /// which owns this state.
+    wake: Option<Arc<dyn Fn(Wake) + Send + Sync>>,
+    /// The boot or the probe running off the kernel loop, one at a time.
+    flight: Option<Flight>,
+    /// What boots once the flight lands, for a request that came during it.
+    next: Option<Next>,
+    /// The carry a credential change during a probe kept as it dropped the
+    /// seated root: every arm but the changed record's, for the boot after
+    /// the probe.
+    pending: Option<taji_trading::config::Carry>,
+    /// The rows the flight is bringing up.
+    connecting: std::collections::BTreeSet<String>,
+    /// The rows the last boot left behind a locked vault, and any failed row
+    /// whose retry fell due while it is.
+    locked: std::collections::BTreeSet<String>,
+    /// The rows a probe may bring up, each with its failed probes so far; a
+    /// row leaves once it binds.
+    failed: std::collections::BTreeMap<String, u32>,
+    /// The failed rows whose retry fell due during another row's probe, each
+    /// probed in turn once that one fails: no seat follows to re-arm them.
+    due: std::collections::BTreeSet<String>,
+    /// The probe generation: a probe lands under the one it started.
+    probes: u64,
+    /// The rows a carry reboot keeps bound through its flight, each with the
+    /// classes its model traded: `link` reads them `bound` and `settling`, and
+    /// a seat on one stays seated. Empty once the flight lands.
+    kept: crate::entitlements::link::Bound,
+    /// Each kept row's model from [`Self::leave`] until the flight renders it
+    /// at quiesce ([`Wake::Preserved`]): read, never written (a verb on it is
+    /// `settling`), and let go then, since a model holds the root the flight
+    /// replaces.
+    keeping: Vec<TradingModel>,
+    /// Each kept row's `trading/<id>` subtree as the flight rendered its
+    /// model once the old root was quiet, its order history under `history`,
+    /// which a read answers until the flight lands: data, never a model.
+    preserved: Arc<std::collections::BTreeMap<String, Value>>,
+    /// `trading/exits` as the flight rendered it beside the kept books.
+    preserved_exits: Option<Value>,
+    /// What marking the kept books cost the reboot that took them, on the loop.
+    preserving: Duration,
+    /// The last root a flight landed, seated or not: the next flight boots
+    /// only once nothing holds it, so no two roots write one journal.
+    landed_root: Option<Weak<taji_trading::TradingRoot>>,
+    /// How long a flight waits for that root to go before it fails closed,
+    /// and how long a flight that failed so waits to boot again.
+    exit_wait: Duration,
+    /// Every reboot's [`Held`], for a test to read.
+    #[cfg(test)]
+    held: Vec<Held>,
+    /// Each flight's steps as [`retire`] and the boot took them, for a test.
+    #[cfg(test)]
+    flown: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    /// What each landed render took on its flight, for a test.
+    #[cfg(test)]
+    rendered: Vec<Duration>,
+}
+
+/// What a boot asked for as `next` carries: `pending`, the carry a credential
+/// change during a probe kept as it dropped the seated root, else off
+/// `bridge`, the root it replaces. An unlock's hub seats what the opened vault
+/// links before it is asked whether it carries.
+fn carried(
+    next: Next,
+    pending: Option<taji_trading::config::Carry>,
+    bridge: Option<TradingBridge>,
+    ground: &Ground,
+) -> Option<taji_trading::config::Carry> {
+    let carry = match (pending, bridge) {
+        (Some(carry), _) => carry,
+        (None, Some(bridge)) => bridge.root.carry(),
+        (None, None) => return None,
+    };
+    match next {
+        Next::Fresh => None,
+        Next::Carry => Some(carry),
+        Next::Opened => {
+            carry.hub.unlocked(ground.vault.as_ref());
+            carry
+                .hub
+                .carries(&ground.rows, &ground.state_dir, ground.vault.as_ref())
+                .then_some(carry)
+        }
+    }
+}
+
+/// What reaches the kernel loop for [`TradingState::woke`].
+#[derive(Debug)]
+pub enum Wake {
+    /// A rate-limited row's wait passed, under the seated boot's generation.
+    Rebind(u64),
+    /// A flight's boot landed, under the generation it started.
+    Booted(u64, Box<Result<TradingBridge, taji_trading::TradingError>>),
+    /// A failed row's retry fell due, under the seated boot's generation.
+    Due(u64, String),
+    /// A row's probe landed, under the probe generation it started.
+    Probed(
+        u64,
+        String,
+        Box<Result<taji_trading::config::Armed, String>>,
+    ),
+    /// A flight rendered the books it keeps once their old root was quiet,
+    /// under the generation it started.
+    Preserved(u64, Box<Rendered>),
+}
+
+/// The books a flight keeps bound, rendered off the loop at quiesce.
+#[derive(Debug)]
+pub struct Rendered {
+    /// Each kept row's `TradingModel::snapshot_with_history`.
+    books: std::collections::BTreeMap<String, Value>,
+    /// `trading/exits`, the one node across accounts.
+    exits: Option<Value>,
+    /// What rendering them took on the flight.
+    took: Duration,
+}
+
+impl Rendered {
+    /// `models`' books, off the loop, once their root has quiesced: its journal
+    /// takes no append and its read model was refolded over every event it took,
+    /// so the orders rendered are the journal's last word.
+    fn of(models: &[TradingModel]) -> Self {
+        let rendering = Instant::now();
+        let mut rendered = Self {
+            books: std::collections::BTreeMap::new(),
+            exits: models.first().map(|model| model.exits().node()),
+            took: Duration::ZERO,
+        };
+        for model in models {
+            let id = model.account().to_string();
+            rendered.books.insert(id, model.snapshot_with_history());
+        }
+        rendered.took = rendering.elapsed();
+        rendered
+    }
+}
+
+/// The one boot off the kernel loop: what it read, so a request during it can
+/// tell whether the boot already answers it.
+enum Flight {
+    Boot {
+        token: u64,
+        vault: Option<Arc<taji_secrets::UnlockedVault>>,
+        accounts: Vec<taji_trading::Account>,
+    },
+    /// One failed row's arm built and asked apart from the seated root.
+    Probe { id: u64, account: String },
+}
+
+/// The boot a request during a flight asks for, the greatest asked winning:
+/// over the landed root's arms, over its hub iff it carries what the opened
+/// vault would, or over nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Next {
+    Carry,
+    Opened,
+    Fresh,
+}
+
+impl TradingState {
+    /// Boot the trading root over every account this device has linked.
+    ///
+    /// A flight, as every reboot: this answers with the hub seated and every
+    /// row `connecting`, and the root seats when `wake` reaches
+    /// [`Self::woke`]. A boot failure is logged, not fatal: the chart is the
+    /// app, and a trader with no order path still has one. `hub` `None` boots
+    /// one off the vault; every hub booted holds `vendors`.
+    pub fn boot(
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+        seats: Option<Arc<dyn SeatSource>>,
+        hub: Option<Arc<taji_trading::hub::Hub>>,
+        vendors: taji_trading::hub::Vendors,
+        wake: impl Fn(Wake) + Send + Sync + 'static,
+    ) -> Self {
+        let mut state = Self {
+            wake: Some(Arc::new(wake)),
+            seats,
+            vendors,
+            ..Self::inert()
+        };
+        state.reboot(
+            Ground::now(),
+            tokio,
+            tx,
+            hub.map(taji_trading::config::Carry::hub),
+            Trigger::Boot,
+        );
+        state
+    }
+
+    /// `id` unbound for `why`, as a boot that could not bring it up leaves it.
+    #[cfg(test)]
+    pub(crate) fn unbind(&mut self, id: &str, why: &str) {
+        self.unbound.insert(id.to_string(), why.to_string());
+    }
+
+    /// A boot over `rows` that never lands, its rows `connecting`: the
+    /// slowest venue there is, for a kernel test.
+    #[cfg(test)]
+    pub(crate) fn flying(rows: Vec<taji_trading::Account>) -> Self {
+        let mut state = Self {
+            wake: Some(Arc::new(|_| {})),
+            boots: 1,
+            ..Self::inert()
+        };
+        for row in &rows {
+            state.connecting.insert(row.id.clone());
+            state.unbound.insert(
+                row.id.clone(),
+                format!("connecting to {}", row.brokerage.wire()),
+            );
+        }
+        state.flight = Some(Flight::Boot {
+            token: 1,
+            vault: None,
+            accounts: rows,
+        });
+        state
+    }
+
+    /// [`Self::vault_opened`] over `rows` in `state_dir`, the vault closed,
+    /// for a kernel test that reads no process state dir.
+    #[cfg(test)]
+    pub(crate) fn vault_opened_at(
+        &mut self,
+        rows: Vec<taji_trading::Account>,
+        state_dir: &std::path::Path,
+        tokio: &Handle,
+    ) {
+        let ground = Ground {
+            rows,
+            state_dir: state_dir.to_path_buf(),
+            vault: None,
+            read: Duration::ZERO,
+        };
+        self.vault_opened_over(ground, tokio, |_| {});
+    }
+
+    /// The rows `state_dir` holds booted and seated, over a hub that answers
+    /// a quote, each later flight landed by [`Self::land_at`]: for a kernel
+    /// test. `seats` is the seat source, as `run` passes the door's.
+    #[cfg(test)]
+    pub(crate) fn seated_at(
+        state_dir: &std::path::Path,
+        tokio: &Handle,
+        seats: Option<Arc<dyn SeatSource>>,
+    ) -> (Self, std::sync::mpsc::Receiver<Wake>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = Self {
+            wake: Some(Arc::new(move |wake| {
+                let _ = tx.send(wake);
+            })),
+            seats,
+            ..Self::inert()
+        };
+        let hub = taji_trading::hub::Hub::quiet(tokio.clone());
+        let carry = Some(taji_trading::config::Carry::hub(hub));
+        state.reboot(Ground::at(state_dir), tokio, |_| {}, carry, Trigger::Boot);
+        state.land_at(&rx, state_dir, tokio);
+        (state, rx)
+    }
+
+    /// [`Self::reseat`] over the rows `state_dir` holds, for a
+    /// kernel test.
+    #[cfg(test)]
+    pub(crate) fn reseat_at(&mut self, state_dir: &std::path::Path, tokio: &Handle) {
+        self.reseat_over(Ground::at(state_dir), tokio, |_| {}, Trigger::Seats);
+    }
+
+    /// Every wake off `rx` until the state settles, as the kernel loop takes
+    /// them, for a kernel test.
+    #[cfg(test)]
+    pub(crate) fn land_at(
+        &mut self,
+        rx: &std::sync::mpsc::Receiver<Wake>,
+        state_dir: &std::path::Path,
+        tokio: &Handle,
+    ) {
+        while self.settling() {
+            let wake = rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the flight lands");
+            self.woke_over(wake, || Ground::at(state_dir), tokio, |_| {});
+        }
+    }
+
+    /// Every wake off `rx` until the flight's render of the kept books lands,
+    /// as the kernel loop takes them, for a kernel test.
+    #[cfg(test)]
+    pub(crate) fn render_at(
+        &mut self,
+        rx: &std::sync::mpsc::Receiver<Wake>,
+        state_dir: &std::path::Path,
+        tokio: &Handle,
+    ) {
+        while !self.keeping.is_empty() {
+            let wake = rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the flight renders");
+            self.woke_over(wake, || Ground::at(state_dir), tokio, |_| {});
+        }
+    }
+
+    /// No root and no arm: every trading verb is a no-op. What a snapshot boot
+    /// (`TAJI_SNAPSHOT`) runs on — a recording has no order path.
+    #[must_use]
+    pub fn inert() -> Self {
+        Self {
+            bridge: None,
+            unbound: std::collections::BTreeMap::new(),
+            objects: HashMap::new(),
+            views: HashMap::new(),
+            echoed: None,
+            said: HashMap::new(),
+            pinned: None,
+            seats: None,
+            vendors: taji_trading::hub::Vendors::builtin(),
+            park_deadline: crate::native::PARK_DEADLINE,
+            plane: Arc::new(Plane::default()),
+            book: None,
+            boots: 0,
+            wake: None,
+            flight: None,
+            next: None,
+            pending: None,
+            connecting: std::collections::BTreeSet::new(),
+            locked: std::collections::BTreeSet::new(),
+            failed: std::collections::BTreeMap::new(),
+            due: std::collections::BTreeSet::new(),
+            probes: 0,
+            kept: std::collections::BTreeMap::new(),
+            keeping: Vec::new(),
+            preserved: Arc::default(),
+            preserved_exits: None,
+            preserving: Duration::ZERO,
+            landed_root: None,
+            exit_wait: crate::wire::EXIT_WAIT,
+            #[cfg(test)]
+            held: Vec::new(),
+            #[cfg(test)]
+            flown: Arc::default(),
+            #[cfg(test)]
+            rendered: Vec::new(),
+        }
+    }
+
+    /// The history plane the wire reads bars, prices and quotes through. Handed
+    /// to the wire once at boot and current from then on.
+    #[must_use]
+    pub fn plane(&self) -> Arc<Plane> {
+        self.plane.clone()
+    }
+
+    /// A recording's trading subtree, drawn as lines with no arm behind them:
+    /// what `TAJI_SNAPSHOT` boots. Every verb is still a no-op — there is no
+    /// bridge — so the lines are read like a venue-held row.
+    #[must_use]
+    pub fn pinned(trading: Value) -> Self {
+        let rows = trading.as_object().into_iter().flatten();
+        let book = rows
+            .clone()
+            .find(|(_, row)| row["account"]["arm"] != "sim")
+            .or_else(|| rows.clone().next())
+            .map(|(handle, _)| handle.clone());
+        Self {
+            pinned: Some(trading),
+            book,
+            ..Self::inert()
+        }
+    }
+
+    /// The vault holds the credential now — after an unlock, a mint that
+    /// follows a link, or a link: a flight starts when a row this device has
+    /// is not bound (the old bridge dropped, closing its forwarders), and the
+    /// hub seats what a lock dropped. Answers before the flight lands, a row
+    /// its carry keeps bound through it.
+    pub fn vault_opened(
+        &mut self,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) {
+        self.vault_opened_over(Ground::now(), tokio, tx);
+    }
+
+    /// The hub carries iff it opens nothing the now-readable vault would not
+    /// and has seated what it does ([`Hub::unlocked`] first, so a venue a link
+    /// just added is seated rather than a reason to boot a new hub). During a
+    /// flight over this same session and these same rows the flight already
+    /// answers it.
+    ///
+    /// [`Hub::unlocked`]: taji_trading::hub::Hub::unlocked
+    fn vault_opened_over(
+        &mut self,
+        ground: Ground,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) {
+        let vault = ground.vault.clone();
+        if let Some(hub) = self.plane.held() {
+            hub.unlocked(vault.as_ref());
+        }
+        if let Some(Flight::Boot {
+            vault: flying,
+            accounts,
+            ..
+        }) = &self.flight
+        {
+            let same = flying.as_ref().map(Arc::as_ptr) == vault.as_ref().map(Arc::as_ptr)
+                && accounts
+                    .iter()
+                    .map(|row| &row.id)
+                    .eq(ground.rows.iter().map(|row| &row.id));
+            if !same {
+                self.ask(Next::Opened);
+                self.mark_connecting(&ground.rows);
+            }
+        } else if self.flight.is_some() {
+            // A probe's row is unbound, so the root boots again once it lands.
+            self.ask(Next::Opened);
+            self.mark_connecting(&ground.rows);
+        } else {
+            let bound = self
+                .bridge
+                .as_ref()
+                .map(|b| b.accounts.len())
+                .unwrap_or_default();
+            if bound != ground.rows.len() {
+                let carry = self
+                    .leave()
+                    .filter(|b| {
+                        b.root
+                            .hub()
+                            .carries(&ground.rows, &ground.state_dir, ground.vault.as_ref())
+                    })
+                    .map(|b| b.root.carry());
+                self.reboot(ground, tokio, tx, carry, Trigger::Unlock);
+            }
+        }
+    }
+
+    /// Boot the root again now that the credential sealed under `records`
+    /// (each a record of `venue`) CHANGED under a running one — deleted (the
+    /// unlink) or replaced (the rotation, a re-link). The hub's `venue` client
+    /// on the old key goes at once ([`Hub::relink_venue`]); the root goes only
+    /// where it binds a row on one of `records`, and boots again over every
+    /// other row's arm and the hub, reading the vault as it is now for those
+    /// rows alone: unbound when the record is gone, the new key when it was
+    /// replaced. A root that binds none of them keeps running. A boot flying
+    /// over a venue row read the vault before the change and `Next` names no
+    /// record, so a fresh boot follows it, carrying nothing; so does a probe
+    /// of a row on `records`.
+    ///
+    /// [`Hub::relink_venue`]: taji_trading::hub::Hub::relink_venue
+    pub fn reboot_on_credential_change(
+        &mut self,
+        venue: taji_types::Venue,
+        records: &[&str],
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) {
+        self.reboot_on_credential_change_over(venue, records, Ground::now, tokio, tx);
+    }
+
+    /// Every row of `rows` the seated root does not bind reads `connecting`
+    /// until the boot asked behind the flight lands: a link's 200, answered
+    /// with the flight still up, names its minted row so, never `unbound`.
+    /// A row in `failed` or `locked` reads `connecting` too until then, its
+    /// reason replaced: the asked boot reads every row's credential again.
+    fn mark_connecting(&mut self, rows: &[taji_trading::Account]) {
+        let bound = self.bound();
+        for row in rows.iter().filter(|row| !bound.contains_key(&row.id)) {
+            if self.connecting.insert(row.id.clone()) {
+                self.unbound.insert(
+                    row.id.clone(),
+                    format!("connecting to {}", row.brokerage.wire()),
+                );
+            }
+        }
+        self.tell(None);
+    }
+
+    fn reboot_on_credential_change_over(
+        &mut self,
+        venue: taji_types::Venue,
+        records: &[&str],
+        ground: impl FnOnce() -> Ground,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) {
+        if let Some(Flight::Boot { accounts, .. }) = &self.flight {
+            if accounts.iter().any(|row| row.arm() != Arm::Sim) {
+                self.ask(Next::Fresh);
+            }
+            return;
+        }
+        let ground = ground();
+        if let Some(hub) = self.plane.held() {
+            hub.relink_venue(venue, ground.vault.as_ref());
+        }
+        let on = |row: &taji_trading::Account| records.contains(&row.record.as_str());
+        let kept = self.carry_without(records, &ground.rows);
+        let probing = match &self.flight {
+            Some(Flight::Probe { account, .. }) => Some(account.clone()),
+            _ => None,
+        };
+        let Some(probing) = probing else {
+            if let Some(kept) = kept {
+                // The carried reboot parks every seat, a kept row's keeping
+                // its module; a parked seat lets go of the old root, which
+                // `retire` quiesces and waits out before the boot.
+                let _ = self.leave();
+                self.reboot(ground, tokio, tx, Some(kept), Trigger::Credential);
+            }
+            return;
+        };
+        if ground.rows.iter().any(|row| row.id == probing && on(row)) {
+            self.ask(Next::Fresh);
+        }
+        match kept {
+            // A seated root on the old key goes now, as with no flight; the
+            // boot after the probe carries the rest.
+            Some(kept) => {
+                self.stop_seats();
+                if let Some(bridge) = self.bridge.take() {
+                    for row in &bridge.accounts {
+                        self.unbound.insert(
+                            row.id.clone(),
+                            format!("connecting to {}", row.brokerage.wire()),
+                        );
+                        self.connecting.insert(row.id.clone());
+                    }
+                }
+                self.unseat();
+                self.plane.seat(Some(kept.hub.clone()), Vec::new());
+                self.tell(None);
+                self.pending = Some(kept);
+                self.ask(Next::Carry);
+            }
+            None => {
+                self.pending = self.pending.take().map(|carry| {
+                    records.iter().fold(carry, |carry, record| {
+                        carry.without_record(record, &ground.rows)
+                    })
+                });
+            }
+        }
+    }
+
+    /// The seated root's carry less every arm on `records`, where it holds
+    /// one (a waiting row's included) or one `rows` no longer has: what a
+    /// credential change boots over. `None` when the root holds none, so
+    /// nothing reboots.
+    fn carry_without(
+        &self,
+        records: &[&str],
+        rows: &[taji_trading::Account],
+    ) -> Option<taji_trading::config::Carry> {
+        let whole = self.bridge.as_ref()?.root.carry();
+        let all = whole.accounts().count();
+        let kept = records
+            .iter()
+            .fold(whole, |carry, record| carry.without_record(record, rows));
+        (kept.accounts().count() != all).then_some(kept)
+    }
+
+    /// Nothing the kernel holds keeps the seated root, its journal or its arms:
+    /// the plane, the book and the seats' view of it let go.
+    fn unseat(&mut self) {
+        self.forget_kept();
+        self.unseat_except();
+    }
+
+    /// No row is kept through a flight: no model, book, exits or orders of one.
+    fn forget_kept(&mut self) {
+        self.kept.clear();
+        self.keeping.clear();
+        self.preserved = Arc::default();
+        self.preserved_exits = None;
+    }
+
+    /// [`Self::unseat`] but for the rows [`Self::kept`] holds: the book stays
+    /// on one of them, the seats are told them bound. Their models stay only
+    /// until the flight renders them at quiesce: each holds the root.
+    fn unseat_except(&mut self) {
+        self.plane.seat(None, Vec::new());
+        if !self
+            .book
+            .as_ref()
+            .is_some_and(|book| self.kept.contains_key(book))
+        {
+            self.book = None;
+        }
+        self.tell(None);
+    }
+
+    /// The seated bridge, taken for a reboot with each bound row marked kept,
+    /// its model read until the flight renders it once the old root is quiet
+    /// (the book moves until then): the reboot keeps bound those its carry
+    /// holds.
+    fn leave(&mut self) -> Option<TradingBridge> {
+        let bridge = self.bridge.take()?;
+        let preserving = Instant::now();
+        for model in &bridge.models {
+            self.kept
+                .insert(model.account().to_string(), model.classes().to_vec());
+        }
+        self.keeping = bridge.models.clone();
+        self.preserving = preserving.elapsed();
+        Some(bridge)
+    }
+
+    /// Boot the root again because the seats changed. The gate's row per seat
+    /// is built at boot, so the root boots again — over the arms it already
+    /// holds, reading no credential, so a locked vault drops no bound account;
+    /// a seat whose identity did not change keeps its module.
+    pub fn reseat(&mut self, tokio: &Handle, tx: impl Fn(ModelEvent) + Send + Sync + 'static) {
+        self.reseat_over(Ground::now(), tokio, tx, Trigger::Seats);
+    }
+
+    fn reseat_over(
+        &mut self,
+        ground: Ground,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+        trigger: Trigger,
+    ) {
+        if self.flight.is_some() {
+            self.ask(Next::Carry);
+            return;
+        }
+        let carry = self.leave().map(|b| b.root.carry());
+        self.reboot(ground, tokio, tx, carry, trigger);
+    }
+
+    /// A flight's end, a rebind timer or a retry timer, on the kernel loop.
+    /// `true` once settled ([`Self::settling`]).
+    ///
+    /// A rebind boots again over the arms the root holds, so a row the venue
+    /// rate limited at boot reconciles once more. A landed boot is seated only
+    /// when nothing was asked during its flight: its seat set and
+    /// credentials predate the ask, so the asked boot starts instead, over what
+    /// the ask lets it carry. A due retry probes its row alone, and only a
+    /// probe that answers boots the root again, over its arm.
+    pub fn woke(
+        &mut self,
+        wake: Wake,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) -> bool {
+        self.woke_over(wake, Ground::now, tokio, tx)
+    }
+
+    fn woke_over(
+        &mut self,
+        wake: Wake,
+        ground: impl FnOnce() -> Ground,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) -> bool {
+        match wake {
+            Wake::Rebind(token) => {
+                if token == self.boots {
+                    self.reseat_over(ground(), tokio, tx, Trigger::Rebind);
+                }
+            }
+            Wake::Booted(token, booted) => {
+                if matches!(&self.flight, Some(Flight::Boot { token: flying, .. }) if *flying == token)
+                {
+                    self.landed(*booted, ground, tokio, tx);
+                }
+            }
+            Wake::Due(token, row) => {
+                if token == self.boots {
+                    self.due(row, ground, tokio);
+                }
+            }
+            Wake::Probed(id, row, probed) => {
+                if matches!(&self.flight, Some(Flight::Probe { id: flying, account }) if *flying == id && *account == row)
+                {
+                    self.probed(row, *probed, ground, tokio, tx);
+                }
+            }
+            Wake::Preserved(token, rendered) => {
+                if matches!(&self.flight, Some(Flight::Boot { token: flying, .. }) if *flying == token)
+                {
+                    self.preserved_landed(*rendered);
+                }
+            }
+        }
+        !self.settling()
+    }
+
+    /// The flight rendered the kept books at quiesce: reads answer them from
+    /// here on, and the models go, so nothing here holds the old root. The
+    /// plane already swapped to the rendered orders on the flight.
+    fn preserved_landed(&mut self, rendered: Rendered) {
+        #[cfg(test)]
+        self.rendered.push(rendered.took);
+        let kept = &self.kept;
+        let books = rendered
+            .books
+            .into_iter()
+            .filter(|(id, _)| kept.contains_key(id));
+        let mut preserved = (*self.preserved).clone();
+        preserved.extend(books);
+        self.preserved = Arc::new(preserved);
+        if rendered.exits.is_some() && !self.kept.is_empty() {
+            self.preserved_exits = rendered.exits;
+        }
+        self.keeping.clear();
+    }
+
+    /// `row`'s retry: a probe on the runtime, the row `connecting` until it
+    /// lands; `true` once one starts. Dropped during a boot, whose seat arms
+    /// it again; during another row's probe it waits for that one. Dropped too
+    /// once the row is no longer failed, and when its record is sealed in the
+    /// locked vault, whose unlock boots it: the row then reads `locked`.
+    fn due(&mut self, row: String, ground: impl FnOnce() -> Ground, tokio: &Handle) -> bool {
+        if !self.failed.contains_key(&row) {
+            return false;
+        }
+        match self.flight {
+            Some(Flight::Probe { .. }) => {
+                self.due.insert(row);
+                return false;
+            }
+            Some(Flight::Boot { .. }) => return false,
+            None => {}
+        }
+        let Ground {
+            rows,
+            state_dir,
+            vault,
+            ..
+        } = ground();
+        let Some(account) = rows.into_iter().find(|account| account.id == row) else {
+            return false;
+        };
+        if vault.is_none()
+            && crate::entitlements::vault::state_at(&state_dir)
+                == crate::entitlements::vault::VaultState::Locked
+            && bridge::sealed(&account, &state_dir)
+        {
+            self.failed.remove(&row);
+            self.unbound
+                .insert(row.clone(), taji_brokerage::VAULT_LOCKED.to_string());
+            self.locked.insert(row);
+            self.tell(None);
+            return false;
+        }
+        let Some(wake) = self.wake.clone() else {
+            return false;
+        };
+        self.probes += 1;
+        let id = self.probes;
+        self.flight = Some(Flight::Probe {
+            id,
+            account: row.clone(),
+        });
+        self.connecting.insert(row.clone());
+        self.unbound.insert(
+            row.clone(),
+            format!("connecting to {}", account.brokerage.wire()),
+        );
+        self.tell(None);
+        let mut config = config::for_accounts(std::slice::from_ref(&account), state_dir, vault);
+        config.carry = self.plane.held().map(taji_trading::config::Carry::hub);
+        // A task, as a boot's flight.
+        tokio.spawn(async move {
+            let started = Instant::now();
+            let probed =
+                std::panic::AssertUnwindSafe(taji_trading::TradingRoot::probe(&config, &row))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| Err("bind: the probe panicked".to_string()));
+            let ms = started.elapsed().as_millis();
+            match &probed {
+                Ok(_) => log::info!("account {row} answered its probe in {ms} ms"),
+                Err(why) => log::warn!("account {row} failed its probe in {ms} ms ({why})"),
+            }
+            wake(Wake::Probed(id, row, Box::new(probed)));
+        });
+        true
+    }
+
+    /// A probe landed. One that answered boots the root again over the seated
+    /// root's arms and this one, or over what a request during the probe asks
+    /// for. One that failed says why and when it retries; then the asked boot
+    /// starts, else the next row due.
+    fn probed(
+        &mut self,
+        row: String,
+        probed: Result<taji_trading::config::Armed, String>,
+        ground: impl FnOnce() -> Ground,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) {
+        self.flight = None;
+        self.connecting.remove(&row);
+        match probed {
+            Ok(armed) => {
+                let ground = ground();
+                let next = self
+                    .next
+                    .take()
+                    .map_or(Next::Carry, |next| next.max(Next::Carry));
+                let carry = carried(next, self.pending.take(), self.leave(), &ground)
+                    .map(|carry| carry.arm(&row, armed));
+                self.reboot(ground, tokio, tx, carry, Trigger::Probed);
+            }
+            Err(why) => {
+                *self.failed.entry(row.clone()).or_default() += 1;
+                self.unbound.insert(row.clone(), why);
+                self.arm_retry(tokio, row);
+                self.tell(None);
+                if let Some(next) = self.next.take() {
+                    let ground = ground();
+                    let carry = carried(next, self.pending.take(), self.leave(), &ground);
+                    self.reboot(ground, tokio, tx, carry, Trigger::Next);
+                } else if !self.due.is_empty() {
+                    let ground = ground();
+                    while let Some(row) = self.due.pop_first() {
+                        if self.due(row, || ground.clone(), tokio) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn landed(
+        &mut self,
+        booted: Result<TradingBridge, taji_trading::TradingError>,
+        ground: impl FnOnce() -> Ground,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+    ) {
+        let Some(Flight::Boot { accounts: rows, .. }) = self.flight.take() else {
+            return;
+        };
+        if let Ok(bridge) = &booted {
+            self.landed_root = Some(Arc::downgrade(&bridge.root));
+        }
+        // The kept books ride into the asked boot, which keeps those its
+        // carry still holds.
+        if let Some(next) = self.next.take() {
+            let ground = ground();
+            let carry = carried(next, None, booted.ok(), &ground);
+            self.reboot(ground, tokio, tx, carry, Trigger::Next);
+            return;
+        }
+        match booted {
+            Ok(bridge) => {
+                self.unbound = bridge.unbound.clone();
+                self.bridge = Some(bridge);
+            }
+            Err(err) => {
+                // Nothing seated arms no retry: the boot is asked again, over
+                // what the vault holds then, once the old root has had as long
+                // again to go.
+                if matches!(&err, taji_trading::TradingError::Config(why) if why == STILL_HELD) {
+                    self.arm_rebind(tokio, Some(self.exit_wait));
+                }
+                self.unbound = boot_failed(&rows, &err);
+            }
+        }
+        // A kept book is the landed model's now, or nobody's: a frozen one
+        // never outlives its flight.
+        self.forget_kept();
+        self.connecting.clear();
+        self.arm_retries(tokio);
+        self.seat_bridge(Arc::new(tx));
+        self.arm_rebind(tokio, self.rate_limited());
+    }
+
+    /// One retry timer per row the seated root may probe, each keeping its
+    /// attempts; every other row leaves `failed`.
+    fn arm_retries(&mut self, tokio: &Handle) {
+        let retryable = self
+            .bridge
+            .as_ref()
+            .map(|bridge| bridge.root.retryable().clone())
+            .unwrap_or_default();
+        self.failed = retryable
+            .iter()
+            .map(|row| (row.clone(), self.failed.get(row).copied().unwrap_or(0)))
+            .collect();
+        for row in retryable {
+            self.arm_retry(tokio, row);
+        }
+    }
+
+    /// Wake `row`'s retry under the seated boot's generation after its
+    /// attempts' wait; its reason says when, as a rate-limited row's does.
+    fn arm_retry(&mut self, tokio: &Handle, row: String) {
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
+        let attempts = self.failed.get(&row).copied().unwrap_or(0) as usize;
+        let wait = RETRY[attempts.min(RETRY.len() - 1)];
+        if let Some(why) = self.unbound.get_mut(&row) {
+            let at = jiff::Timestamp::now() + wait;
+            why.push_str(&format!("; retries after {at:.0}"));
+        }
+        let token = self.boots;
+        tokio.spawn(async move {
+            tokio::time::sleep(wait).await;
+            wake(Wake::Due(token, row));
+        });
+    }
+
+    /// Whether a flight runs with no root seated: what a held exit or sign
+    /// waits out. A probe beside a seated root touches one unbound row, so
+    /// every bound row's request answers on its model, a boot asked behind the
+    /// probe following.
+    #[must_use]
+    pub fn settling(&self) -> bool {
+        matches!(self.flight, Some(Flight::Boot { .. }))
+            || (self.flight.is_some() && self.bridge.is_none())
+    }
+
+    /// Each row whose state is not the seated root's own answer:
+    /// `connecting` while a flight brings it up, else `locked` while its
+    /// record is sealed in the locked vault, which no probe can read, else
+    /// `failed` while it waits for a probe or out a rate limit.
+    #[must_use]
+    pub fn states(&self) -> std::collections::BTreeMap<String, AccountState> {
+        let waiting = self.bridge.iter().flat_map(|bridge| bridge.root.waiting());
+        self.failed
+            .keys()
+            .map(String::as_str)
+            .chain(waiting)
+            .map(|id| (id.to_string(), AccountState::Failed))
+            .chain(
+                self.locked
+                    .iter()
+                    .map(|id| (id.clone(), AccountState::Locked)),
+            )
+            .chain(
+                self.connecting
+                    .iter()
+                    .map(|id| (id.clone(), AccountState::Connecting)),
+            )
+            .collect()
+    }
+
+    /// `next` raised to at least `asked`.
+    fn ask(&mut self, asked: Next) {
+        self.next = self.next.max(Some(asked));
+    }
+
+    /// The seated root's longest rate-limit wait on a row it did not bind.
+    fn rate_limited(&self) -> Option<Duration> {
+        self.bridge.as_ref()?.root.rate_limited()
+    }
+
+    /// With `wait`, wake a rebind under the seated boot's generation a second
+    /// after the wait.
+    fn arm_rebind(&self, tokio: &Handle, wait: Option<Duration>) {
+        let (Some(wake), Some(wait)) = (self.wake.clone(), wait) else {
+            return;
+        };
+        let (token, after) = (self.boots, wait + Duration::from_secs(1));
+        log::info!("rate-limited rows rebind in {} ms", after.as_millis());
+        tokio.spawn(async move {
+            tokio::time::sleep(after).await;
+            wake(Wake::Rebind(token));
+        });
+    }
+
+    /// Start a flight: the root boots in a runtime task and lands through the
+    /// wake. Until then nothing the kernel holds keeps the old root, its
+    /// journal or its arms, but a kept row's model until it is rendered: the
+    /// plane holds the hub the new root boots on and the kept books, every
+    /// row the carry holds that [`Self::leave`] marked stays bound,
+    /// read off its model until the flight renders its book at quiesce and
+    /// off that book after, and every other row it brings up reads
+    /// `connecting`. The flight boots only once the old root is closed and
+    /// gone ([`retire`]), so nothing writes through it while the new one
+    /// replays its journals.
+    ///
+    /// `carry` is the previous root's hub and arms, taken by the caller as it
+    /// dropped that root: with it, a thread whose identity is unchanged keeps
+    /// its module and its upstreams across the boot. The arms travel WITH the
+    /// hub because two live sockets on one key is a 406 for the rest of the
+    /// process; without a carry the threads stop and the plane lets go of the
+    /// old hub BEFORE a new one dials.
+    fn reboot(
+        &mut self,
+        ground: Ground,
+        tokio: &Handle,
+        tx: impl Fn(ModelEvent) + Send + Sync + 'static,
+        carry: Option<taji_trading::config::Carry>,
+        trigger: Trigger,
+    ) {
+        // A recording's state has no wake, and nothing to land a boot on.
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
+        let mut lap = Instant::now();
+        let mut since = || {
+            let now = Instant::now();
+            now - std::mem::replace(&mut lap, now)
+        };
+        let carried = carry.is_some();
+        let keeps: std::collections::BTreeSet<&str> = carry
+            .iter()
+            .flat_map(taji_trading::config::Carry::accounts)
+            .filter(|id| ground.rows.iter().any(|row| row.id == *id))
+            .collect();
+        self.kept.retain(|id, _| keeps.contains(id.as_str()));
+        self.keeping
+            .retain(|model| self.kept.contains_key(model.account()));
+        // A row this flight renders again is read off its model until then.
+        let stale = |id: &String| {
+            !self.kept.contains_key(id) || self.keeping.iter().any(|model| model.account() == id)
+        };
+        if self.preserved.keys().any(stale) {
+            Arc::make_mut(&mut self.preserved).retain(|id, _| !stale(id));
+        }
+        if self.kept.is_empty() {
+            self.preserved_exits = None;
+        }
+        // Uncarried, the seats go BEFORE the root they trade through; either
+        // way the flight quiesces it once every seat parked or stopped has
+        // let it go.
+        if !carried {
+            self.stop_seats();
+        }
+        let parked = self
+            .seats
+            .as_ref()
+            .map(|seats| seats.park())
+            .unwrap_or_default();
+        let runners = since();
+        self.unseat_except();
+        let unseat = since();
+        let Ground {
+            rows,
+            state_dir,
+            vault,
+            read,
+        } = ground;
+        let gates = self
+            .seats
+            .as_ref()
+            .map(|seats| seats.gates())
+            .unwrap_or_default();
+        let prepared = bridge::prepare(
+            &rows,
+            tokio,
+            state_dir,
+            vault.clone(),
+            carry,
+            gates,
+            &self.vendors,
+        );
+        let held = Held {
+            ground: read,
+            preserve: std::mem::take(&mut self.preserving),
+            runners,
+            unseat,
+            prepare: since(),
+            carry: carried,
+            trigger,
+        };
+        log::info!("{held}");
+        #[cfg(test)]
+        self.held.push(held);
+        self.plane.seat(
+            prepared
+                .config
+                .carry
+                .as_ref()
+                .map(|carry| carry.hub.clone()),
+            Vec::new(),
+        );
+        self.unbound = prepared.unbound.clone();
+        self.locked = prepared.locked.clone();
+        let connecting = prepared
+            .accounts
+            .iter()
+            .filter(|row| !self.kept.contains_key(&row.id));
+        self.connecting = connecting.clone().map(|row| row.id.clone()).collect();
+        for row in connecting {
+            self.unbound.insert(
+                row.id.clone(),
+                format!("connecting to {}", row.brokerage.wire()),
+            );
+        }
+        self.tell(None);
+        // The seat arms every row still failed again.
+        self.due.clear();
+        self.failed.retain(|row, _| self.connecting.contains(row));
+        self.boots += 1;
+        let token = self.boots;
+        self.flight = Some(Flight::Boot {
+            token,
+            vault,
+            accounts: rows,
+        });
+        let (gone, deadline, exit_wait) =
+            (self.landed_root.clone(), self.park_deadline, self.exit_wait);
+        let render = {
+            let (keeping, wake) = (self.keeping.clone(), wake.clone());
+            move || {
+                if keeping.is_empty() {
+                    return None;
+                }
+                let rendered = Rendered::of(&keeping);
+                if crate::telemetry::timing_on() {
+                    log::debug!(
+                        target: crate::telemetry::TIMING,
+                        "reboot rendered {} kept book(s) in {:.3} ms off the loop",
+                        keeping.len(),
+                        rendered.took.as_secs_f64() * 1000.0
+                    );
+                }
+                drop(keeping);
+                Some(move || wake(Wake::Preserved(token, Box::new(rendered))))
+            }
+        };
+        #[cfg(test)]
+        let trace = {
+            let flown = self.flown.clone();
+            move |step| flown.lock().expect("the trace").push(step)
+        };
+        #[cfg(not(test))]
+        let trace = |_: &'static str| {};
+        // A task, never a thread's `block_on`: the runtime's shutdown at quit
+        // drops it, where a thread polled its timers once the time driver had
+        // stopped and panicked.
+        tokio.spawn(async move {
+            let started = Instant::now();
+            let booted = std::panic::AssertUnwindSafe(async {
+                let chased = retire(parked, gone, deadline, exit_wait, render, &trace).await?;
+                trace("booting");
+                let bridge = bridge::boot(prepared, tx).await?;
+                bridge.root.resume_chases(chased);
+                Ok(bridge)
+            })
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                Err(taji_trading::TradingError::Config(
+                    "the boot panicked".to_string(),
+                ))
+            });
+            let ms = started.elapsed().as_millis();
+            match &booted {
+                Ok(bridge) => log::info!("trading root booted over {} in {ms} ms", over(bridge)),
+                Err(err) => log::warn!("trading root did not boot in {ms} ms ({err})"),
+            }
+            wake(Wake::Booted(token, Box::new(booted)));
+        });
+    }
+
+    /// The landed bridge seated: the plane, the book and the seats over its
+    /// root, and with no root the seats stopped, there being nowhere for an
+    /// order to go.
+    fn seat_bridge(&mut self, tx: Sink) {
+        self.plane.seat(
+            self.bridge.as_ref().map(|bridge| bridge.root.hub().clone()),
+            self.models().to_vec(),
+        );
+        self.book = self.bridge.as_ref().and_then(|bridge| {
+            bridge
+                .models
+                .iter()
+                .find(|model| model.arm() != Arm::Sim)
+                .or(bridge.models.first())
+                .map(|model| model.account().to_string())
+        });
+        self.tell(Some(tx));
+    }
+
+    /// The seats told what they see now; `tx` at a landing.
+    fn tell(&self, tx: Option<Sink>) {
+        if let Some(seats) = &self.seats {
+            seats.seat(Some(&Seated {
+                root: self.bridge.as_ref().map(|bridge| bridge.root.clone()),
+                models: self.models().to_vec(),
+                bound: self.bound(),
+                unbound: self.unbound.clone(),
+                sink: tx,
+            }));
+        }
+    }
+
+    /// Every seat stopped: no root is left for one to trade through.
+    fn stop_seats(&self) {
+        if let Some(seats) = &self.seats {
+            seats.seat(None);
+        }
+    }
+
+    /// Every account this device has linked, with the sim row minted when it
+    /// has none: a launch always has a book.
+    fn accounts() -> Vec<taji_trading::Account> {
+        if let Err(e) = taji_trading::accounts::ensure_sim(&taji_persist::state_dir()) {
+            log::warn!("accounts: the sim row would not be written ({e})");
+        }
+        config::accounts()
+    }
+
+    /// The native window's model — every verb here calls it — or `None` when
+    /// no root came up.
+    #[must_use]
+    pub fn book_model(&self) -> Option<&TradingModel> {
+        self.bridge.as_ref()?.model_of(self.book.as_deref()?)
+    }
+
+    /// `account`'s draft and what the clamp did to it — its ticket's face.
+    #[must_use]
+    pub fn draft_of(&self, account: &str) -> Option<(Draft, Size)> {
+        let model = self.bridge.as_ref()?.model_of(account)?;
+        Some((model.draft()?, model.draft_size()?))
+    }
+
+    /// The arm `account` is bound on, for the native chip.
+    #[must_use]
+    pub fn arm_of(&self, account: &str) -> Option<Arm> {
+        Some(self.bridge.as_ref()?.model_of(account)?.arm())
+    }
+
+    /// Every bound account's model, in row order — what `trading/<id>/…`
+    /// answers from.
+    #[must_use]
+    pub fn models(&self) -> &[TradingModel] {
+        self.bridge.as_ref().map_or(&[], |b| &b.models)
+    }
+
+    /// The accounts the seated root brought up, and through a flight each row
+    /// it keeps bound ([`Self::carried`]), each with the classes its adapter
+    /// declares it trades. `link` reads it, because only the root knows which
+    /// rows found their credential.
+    #[must_use]
+    pub fn bound(
+        &self,
+    ) -> std::collections::BTreeMap<String, Vec<taji_brokerage::InstrumentClass>> {
+        let mut bound: std::collections::BTreeMap<_, _> = self
+            .bridge
+            .as_ref()
+            .map(|b| {
+                b.accounts
+                    .iter()
+                    .map(|row| {
+                        let classes = b.model_of(&row.id).map(TradingModel::classes);
+                        (row.id.clone(), classes.unwrap_or_default().to_vec())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (id, classes) in &self.kept {
+            bound.entry(id.clone()).or_insert_with(|| classes.clone());
+        }
+        bound
+    }
+
+    /// The rows a flight keeps bound, read and never written: `link` reads
+    /// each `settling`, and a verb on one is refused until it lands.
+    #[must_use]
+    pub fn carried(&self) -> std::collections::BTreeSet<String> {
+        self.kept.keys().cloned().collect()
+    }
+
+    /// Each kept row's rendered `trading/<id>` subtree through a flight, once
+    /// it rendered them at quiesce.
+    #[must_use]
+    pub fn preserved(&self) -> Arc<std::collections::BTreeMap<String, Value>> {
+        self.preserved.clone()
+    }
+
+    /// Each kept row's model through a flight until it renders them: read,
+    /// never written.
+    #[must_use]
+    pub fn keeping(&self) -> &[TradingModel] {
+        &self.keeping
+    }
+
+    /// `trading/exits` as a flight rendered it beside the kept books.
+    #[must_use]
+    pub fn preserved_exits(&self) -> Option<Value> {
+        self.preserved_exits.clone()
+    }
+
+    /// Every row the running root did not bring up, with why.
+    #[must_use]
+    pub fn unbound(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.unbound
+    }
+
+    /// The recording this state was seated from, when it was one: `App::tree`
+    /// seats it under `trading/` so a snapshot boot reads back the nodes it
+    /// recorded rather than nothing at all.
+    #[must_use]
+    pub fn pinned_trading(&self) -> Option<&Value> {
+        self.pinned.as_ref()
+    }
+
+    /// The book's row of a recording, which is what a snapshot boot draws.
+    fn pinned_book(&self) -> Option<&Value> {
+        self.pinned.as_ref()?.get(self.book.as_deref()?)
+    }
+
+    /// The draft the model holds.
+    #[must_use]
+    pub fn draft(&self) -> Option<Draft> {
+        self.book_model().and_then(TradingModel::draft)
+    }
+
+    /// Record the last price a pane shows for `symbol` as the model's mark —
+    /// what every order is priced against, as of `at`. Passed through: the
+    /// model rounds by class.
+    pub fn mark(&self, symbol: &str, price: f64, at: jiff::Timestamp) {
+        let (Some(model), Some(price)) = (self.book_model(), taji_types::px::from_f64(price))
+        else {
+            return;
+        };
+        model.mark(symbol, price, at);
+    }
+
+    /// The plan on `symbol`, an item's key.
+    #[must_use]
+    pub fn plan(&self, symbol: &str) -> Option<taji_trading::Plan> {
+        self.book_model()?.plan(symbol)
+    }
+
+    /// One [`ModelEvent`]. Every venue answer echoes on the chart, because the
+    /// gesture that asked happened there.
+    ///
+    /// The words are the model's — it owns what a place, a reprice and a
+    /// refusal are called. What is decided here is only where the receipt is
+    /// seated, and an answer about an intent no surface knows says nothing.
+    pub fn on_event(&mut self, event: &ModelEvent) {
+        match event {
+            ModelEvent::Changed { path } => {
+                let Some(id) = order_id(path) else { return };
+                let Some(word) = self.book_model().and_then(|m| m.answer(id)) else {
+                    return;
+                };
+                if self.said.get(&id) == Some(&word) {
+                    return;
+                }
+                if self.say_about(id, word.clone()) {
+                    self.said.insert(id, word);
+                }
+            }
+            // An account- or plan-wide failure has no line to sit on; the log
+            // the model already wrote is the record.
+            ModelEvent::Failed { path, err } => {
+                let Some(id) = order_id(path) else { return };
+                let text = format!("FAILED · {err}");
+                if self.say_about(id, text.clone()) {
+                    self.said.insert(id, text);
+                }
+            }
+            ModelEvent::Link { .. } => {}
+        }
+    }
+
+    /// Clear and re-add `symbol`'s objects from the model's tree. Cheap: a
+    /// handful of objects, and it is what makes the model's event the only
+    /// repaint trigger.
+    pub fn rebuild(&mut self, symbol: &str, desk_id: DeskId, spot: Option<f64>) {
+        let key = symbol.to_string();
+        let mut state = ChartObjectState::new();
+        let mut add = |obj: Box<dyn taji_chart_objects::object::ChartObject>| {
+            if let Err(err) = state.add(obj) {
+                log::warn!("trading object rejected: {err}");
+            }
+        };
+
+        // Every line names the node it projects: an object whose node does not
+        // read may not be drawn.
+        let account = self.book.clone();
+        let node = |tail: &str| account.as_ref().map(|a| format!("trading/{a}/{tail}"));
+        // No model, no verb: a recording's lines show and cannot be acted on.
+        let inert = self.book_model().is_none();
+
+        // The model's fold, or a recording's — the same shape either way, so
+        // every builder below is unchanged by which one it came from.
+        let view = match (self.book_model(), self.pinned_book()) {
+            (Some(model), _) => model.symbol(symbol),
+            (None, Some(pinned)) => SymbolView::from_pinned(pinned, symbol),
+            (None, None) => SymbolView::default(),
+        };
+        let mut rows = view.orders.clone();
+        // Between release and the venue's answer the line is PENDING at the
+        // asked price under its OLD id. The model clears it when the fold rests
+        // a row there — the same id after a native replace, the fallback's
+        // after a place — so on the fallback route the naked window is RENDERED.
+        let pending = self
+            .book_model()
+            .map(TradingModel::pending_reprices)
+            .unwrap_or_default();
+        for pending in pending.into_iter().filter(|p| p.symbol == symbol) {
+            let mut line = self
+                .line(
+                    desk_id,
+                    symbol,
+                    pending.price.to_f64().unwrap_or(0.0),
+                    Inferred {
+                        side: pending.side,
+                        exec: pending.exec,
+                    },
+                    LineState::Pending,
+                )
+                .with_qty(pending.qty);
+            line.intent_id = Some(pending.intent_id);
+            line.node = node(&format!("orders/{}", pending.intent_id));
+            rows.retain(|r| r.intent_id != pending.intent_id);
+            add(Box::new(line));
+        }
+        for row in &rows {
+            // The intent IS the identity: a fresh id every rebuild would lose
+            // the hover that triggered the rebuild.
+            add(Box::new(OrderLine {
+                id: ObjectId::from_uuid(row.intent_id),
+                source: source(desk_id),
+                node: node(&format!("orders/{}", row.intent_id)),
+                inert,
+                intent_id: Some(row.intent_id),
+                symbol: symbol.to_string(),
+                side: row.side,
+                exec: row.exec,
+                price: row.price.to_f64().unwrap_or(0.0),
+                qty: row.qty,
+                state: row.state,
+                actor: None,
+            }));
+        }
+        // An order the VENUE holds and this app did not place: a line at the
+        // price the venue was asked for, keyed by the venue's own id, whose
+        // first reprice or cancel adopts it. A row whose adapter could not say
+        // what was asked draws nothing — there is no price to draw it at.
+        for row in &view.venue_orders {
+            let (Some(side), Some(exec), Some(price)) = (row.side, row.exec, row.price) else {
+                continue;
+            };
+            add(Box::new(OrderLine {
+                id: ObjectId::from_uuid(Uuid::new_v5(
+                    &Uuid::NAMESPACE_OID,
+                    row.order_id.as_bytes(),
+                )),
+                source: source(desk_id),
+                node: node(&format!("orders/{}", row.order_id)),
+                inert,
+                intent_id: None,
+                symbol: symbol.to_string(),
+                side,
+                exec,
+                price: price.to_f64().unwrap_or(0.0),
+                qty: row.qty.unwrap_or(Decimal::ZERO),
+                state: LineState::Working,
+                actor: None,
+            }));
+        }
+        if let (false, Some(basis), Some(position_node)) = (
+            view.position_qty.is_zero(),
+            view.basis,
+            node(&format!("account/positions/{symbol}")),
+        ) {
+            let id = position_id(symbol);
+            let basis = basis.to_f64().unwrap_or(0.0);
+            let qty = view.position_qty.to_f64().unwrap_or(0.0);
+            add(Box::new(PositionLine {
+                id,
+                source: source(desk_id),
+                node: position_node,
+                inert,
+                symbol: symbol.to_string(),
+                qty: view.position_qty,
+                basis,
+                mark: spot.map(|spot| (spot - basis) * qty),
+            }));
+        }
+        if let Some(plan) = self.plan(symbol)
+            && let tail = taji_trading::Plan::tail(&plan.symbol)
+            && let Some(plan_node) = node(&tail)
+        {
+            let pending_legs: Vec<_> = self
+                .book_model()
+                .map(TradingModel::pending_legs)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| p.symbol == symbol)
+                .collect();
+            // A stop on another symbol is not in this chart's price.
+            for leg in (self.book_model())
+                .map(|model| model.plan_legs(symbol))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|leg| leg.on.is_none())
+            {
+                // Between the release and the venue's answer the leg is PENDING
+                // at the asked price, exactly as its order line is.
+                let pending = pending_legs
+                    .iter()
+                    .find(|p| p.tranche == leg.tranche && p.leg == leg.leg && p.from == leg.price);
+                let mark = plan.money(&leg);
+                add(Box::new(PlanLegLine {
+                    id: ObjectId::new(),
+                    source: source(desk_id),
+                    node: node(&format!("{tail}/legs/{}", leg.label)),
+                    inert,
+                    symbol: symbol.to_string(),
+                    label: leg.label,
+                    leg: leg.leg,
+                    price: match &pending {
+                        Some(p) => p.to.to_f64().unwrap_or(0.0),
+                        None => leg.price.to_f64().unwrap_or(0.0),
+                    },
+                    qty: leg.qty,
+                    state: if pending.is_some() {
+                        LineState::Pending
+                    } else {
+                        leg.state
+                    },
+                    ask: None,
+                    mark: Some(mark),
+                }));
+            }
+            let text = plan.caption(session());
+            add(Box::new(PlanNote {
+                id: ObjectId::new(),
+                source: source(desk_id),
+                node: plan_node,
+                symbol: symbol.to_string(),
+                anchor: plan.basis.to_f64().unwrap_or(0.0),
+                text,
+            }));
+        }
+        // A recording's plan: the legs as they were pinned. No `Plan` behind
+        // them, so no mark and no ceremony — a snapshot's line is read like a
+        // venue-held row.
+        if let (None, Some(pinned)) = (self.book_model(), self.pinned_book())
+            && let Some((item, legs)) = taji_trading::PlanLeg::from_pinned(pinned, symbol)
+        {
+            let tail = taji_trading::Plan::tail(&item);
+            for leg in legs {
+                add(Box::new(PlanLegLine {
+                    id: ObjectId::new(),
+                    source: source(desk_id),
+                    node: node(&format!("{tail}/legs/{}", leg.label)),
+                    inert,
+                    symbol: symbol.to_string(),
+                    label: leg.label,
+                    leg: leg.leg,
+                    price: leg.price.to_f64().unwrap_or(0.0),
+                    qty: leg.qty,
+                    state: leg.state,
+                    ask: None,
+                    mark: None,
+                }));
+            }
+        }
+
+        // The draft, drawn from the model: staged until the place spends it.
+        if let Some(draft) = self.draft().filter(|d| d.symbol.key() == symbol) {
+            let mut line = self
+                .line(
+                    desk_id,
+                    symbol,
+                    draft.price.to_f64().unwrap_or(0.0),
+                    draft.inferred,
+                    LineState::Staged,
+                )
+                .with_qty(draft.qty);
+            line.id = draft_id(symbol);
+            line.node = node("draft");
+            line.actor = actor_chip(&draft.actor);
+            add(Box::new(line));
+        }
+
+        // The venue's last word, seated at the price the answer is about, else
+        // the position's basis.
+        match self.echoed.as_ref() {
+            Some(e) if e.at.elapsed() >= ECHO_LINGER => self.echoed = None,
+            Some(e) if e.symbol == key => {
+                let seat = e.at_price.or_else(|| view.basis.and_then(|b| b.to_f64()));
+                if let Some(price) = seat {
+                    add(Box::new(objects::EchoChip {
+                        id: ObjectId::new(),
+                        source: source(desk_id),
+                        symbol: symbol.to_string(),
+                        price,
+                        text: e.text.clone(),
+                    }));
+                }
+            }
+            _ => {}
+        }
+
+        self.objects.insert(key.clone(), state);
+        self.views.insert(key, view);
+    }
+
+    /// Drop the receipt once its two seconds are up, and say whether it was
+    /// dropped: the caller owes one [`Self::rebuild`] to take the chip off the
+    /// chart. Dropping it here, pane or no pane, is what settles the demand.
+    pub fn expire_echo(&mut self) -> bool {
+        let done = self.echo_aged_out();
+        if done {
+            self.echoed = None;
+        }
+        done
+    }
+
+    fn echo_aged_out(&self) -> bool {
+        self.echoed
+            .as_ref()
+            .is_some_and(|e| e.at.elapsed() >= ECHO_LINGER)
+    }
+
+    /// Post the venue's last word on `symbol`. Newest wins: two receipts in one
+    /// place read as one sentence, and the second is the true one.
+    fn seat(&mut self, symbol: String, text: String, at_price: Option<f64>) {
+        self.echoed = Some(VenueEcho {
+            symbol,
+            text,
+            at_price,
+            at: Instant::now(),
+        });
+    }
+
+    /// The same, for an answer that names an intent rather than a symbol.
+    /// `false` when no surface knows the intent: there is no pane to say it on,
+    /// and the caller must not record a receipt nobody was shown.
+    fn say_about(&mut self, intent_id: Uuid, text: String) -> bool {
+        match self.known_intent(intent_id) {
+            Some((symbol, price)) => {
+                self.seat(symbol, text, Some(price));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Where the app knows an intent from — the reprice in flight, then the
+    /// model's own orders, then the last fold. The model is asked before the
+    /// fold because an answer about an order this rebuild has not drawn yet is
+    /// exactly the answer that opens one.
+    fn known_intent(&self, intent_id: Uuid) -> Option<(String, f64)> {
+        let model = self.book_model();
+        if let Some(p) = model
+            .map(TradingModel::pending_reprices)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.intent_id == intent_id || p.fallback_id == intent_id)
+        {
+            return Some((p.symbol.clone(), p.price.to_f64().unwrap_or(0.0)));
+        }
+        model
+            .into_iter()
+            .flat_map(TradingModel::orders)
+            .find(|o| o.intent_id == intent_id)
+            .map(|row| (row.symbol.clone(), row.price.to_f64().unwrap_or(0.0)))
+            .or_else(|| {
+                self.views.iter().find_map(|(key, view)| {
+                    let row = view.orders.iter().find(|o| o.intent_id == intent_id)?;
+                    Some((key.clone(), row.price.to_f64().unwrap_or(0.0)))
+                })
+            })
+    }
+
+    fn line(
+        &self,
+        desk_id: DeskId,
+        symbol: &str,
+        price: f64,
+        inferred: Inferred,
+        state: LineState,
+    ) -> OrderLine {
+        OrderLine {
+            id: ObjectId::new(),
+            source: source(desk_id),
+            // Until a caller that has a node says so.
+            node: None,
+            inert: self.book_model().is_none(),
+            intent_id: None,
+            symbol: symbol.to_string(),
+            side: inferred.side,
+            exec: inferred.exec,
+            price,
+            qty: Decimal::ZERO,
+            state,
+            actor: None,
+        }
+    }
+}
+
+/// The intent one `trading/<account>/orders/<id>` node names, or `None` for
+/// every other node in the tree.
+fn order_id(path: &str) -> Option<Uuid> {
+    let (head, id) = path.rsplit_once('/')?;
+    head.ends_with("/orders").then(|| id.parse().ok())?
+}
+
+/// The chip a staged line wears when the agent drafted it. The prefix is the
+/// whole of the actor's presence on the chart — provenance already rides
+/// `ChartObjectSource`.
+fn actor_chip(actor: &Actor) -> Option<&'static str> {
+    match actor {
+        Actor::Human => None,
+        Actor::Agent { .. } => Some("agent"),
+    }
+}
+
+impl OrderLine {
+    fn with_qty(mut self, qty: Decimal) -> Self {
+        self.qty = qty;
+        self
+    }
+}
+
+fn source(desk_id: DeskId) -> ChartObjectSource {
+    ChartObjectSource {
+        owner: ObjectOwner::Builtin,
+        desk_id,
+        model: None,
+        turn_id: None,
+    }
+}
+
+/// The log line's account list.
+fn over(bridge: &TradingBridge) -> String {
+    let handles: Vec<&str> = bridge.models.iter().map(TradingModel::account).collect();
+    format!("{} account(s): {}", handles.len(), handles.join(", "))
+}
+
+/// Why a flight did not boot when the root it replaces outlived its wait.
+const STILL_HELD: &str = "the previous root is still held";
+
+/// Close the root a flight replaces before the next one replays its journals:
+/// every parked thread acked, its root let go (one past `deadline` stopped),
+/// the root quiesced so no task, verb or exit writes through it, its chase
+/// rows taken for the next root to resume (the answer), the kept books
+/// rendered off it (`render`, answering its landing when it kept any, which
+/// lets go of the flight's models and the plane's, the loop's following on
+/// its wake), then nothing left holding it, waited up to `exit_wait`. `Err`
+/// fails the flight closed.
+async fn retire<L: FnOnce() + Send + 'static>(
+    parked: Vec<Parked>,
+    gone: Option<Weak<taji_trading::TradingRoot>>,
+    deadline: Duration,
+    exit_wait: Duration,
+    render: impl FnOnce() -> Option<L> + Send + 'static,
+    trace: &(dyn Fn(&'static str) + Sync),
+) -> Result<taji_trading::config::Chased, taji_trading::TradingError> {
+    let lap = Instant::now();
+    let (count, until) = (parked.len(), lap + deadline);
+    // Each wait blocks on its seat's ack: on a thread a quit does not wait for.
+    let (waited, stopped) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let stopped = parked
+            .into_iter()
+            .map(|seat| seat.wait(until.saturating_duration_since(Instant::now())))
+            .filter(|parked| !parked)
+            .count();
+        let _ = waited.send(stopped);
+    });
+    let stopped = stopped.await.expect("a park wait never panics");
+    if count > 0 {
+        log::info!(
+            "reboot parked {count} runner(s) in {} ms ({stopped} stopped at the deadline)",
+            lap.elapsed().as_millis()
+        );
+        trace(if stopped > 0 { "stopped" } else { "parked" });
+    }
+    // The trace precedes the landing: a test reads it on the wake.
+    let render = move || async move {
+        let land = tokio::task::spawn_blocking(render).await.map_err(|e| {
+            taji_trading::TradingError::Config(format!("the kept books' render: {e}"))
+        })?;
+        if let Some(land) = land {
+            trace("rendered");
+            land();
+        }
+        Ok::<_, taji_trading::TradingError>(())
+    };
+    let Some(gone) = gone else {
+        render().await?;
+        return Ok(taji_trading::config::Chased::default());
+    };
+    let mut chased = taji_trading::config::Chased::default();
+    if let Some(old) = gone.upgrade() {
+        let quiescing = Instant::now();
+        old.quiesce().await;
+        log::info!(
+            "reboot quiesced the previous root in {} ms",
+            quiescing.elapsed().as_millis()
+        );
+        trace("quiesced");
+        // Once quiet: no walk moves a row after it is taken.
+        chased = old.chased();
+    }
+    // Before the barrier, never during it: the render holds the old root,
+    // which the barrier waits out.
+    render().await?;
+    // The loop lets go on serving `Wake::Preserved`: stalled past `exit_wait`, the boot fails.
+    let waiting = Instant::now();
+    while gone.strong_count() > 0 {
+        if waiting.elapsed() >= exit_wait {
+            log::warn!(
+                "reboot: {STILL_HELD} after {} ms; the boot fails closed",
+                waiting.elapsed().as_millis()
+            );
+            return Err(taji_trading::TradingError::Config(STILL_HELD.into()));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    log::info!(
+        "reboot: the previous root let go in {} ms",
+        waiting.elapsed().as_millis()
+    );
+    trace("released");
+    Ok(chased)
+}
+
+/// A root that did not boot brought no row up, and each says why: its own
+/// reason where the root bound none, else the boot's error.
+fn boot_failed(
+    rows: &[taji_trading::Account],
+    err: &taji_trading::TradingError,
+) -> std::collections::BTreeMap<String, String> {
+    let own = match err {
+        taji_trading::TradingError::NoneBound(why) => Some(why),
+        _ => None,
+    };
+    rows.iter()
+        .map(|row| {
+            let why = own.and_then(|why| why.get(&row.id).cloned());
+            (
+                row.id.clone(),
+                why.unwrap_or_else(|| format!("boot: {err}")),
+            )
+        })
+        .collect()
+}
+
+/// One object per symbol per role, stable across rebuilds because the hover
+/// they carry triggers one: a fresh id every repaint would lose the chips the
+/// hover just grew.
+fn stable_id(symbol: &str, role: &str) -> ObjectId {
+    let mut h = DefaultHasher::new();
+    symbol.hash(&mut h);
+    let hi = h.finish();
+    role.hash(&mut h);
+    ObjectId::from_uuid(Uuid::from_u64_pair(hi, h.finish()))
+}
+
+fn position_id(symbol: &str) -> ObjectId {
+    stable_id(symbol, "position")
+}
+
+fn draft_id(symbol: &str) -> ObjectId {
+    stable_id(symbol, "draft")
+}
+
+/// What an order is keyed by: an option's underlying, else its instrument's
+/// id (`stadium::projection::underlying_key`'s rule).
+pub(crate) fn underlying(kind: &OrderKind) -> String {
+    match kind.instrument() {
+        Instrument::Option { root, .. } => root.clone(),
+        instrument => instrument.id(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rig::{alpaca_offline, sim_only, waking};
+    use super::*;
+    use crate::Block;
+    use crate::native::tests::StubSeats;
+    use taji_brokerage::intent::{Side, Tif};
+    use taji_trading::OrderRow;
+
+    fn d(v: f64) -> rust_decimal::Decimal {
+        taji_types::px::from_f64(v).unwrap()
+    }
+
+    fn alpaca() -> taji_types::Venue {
+        taji_alpaca::venue()
+    }
+
+    /// No root, no venue: everything under test here reads the last fold, which
+    /// is plain data.
+    fn state() -> TradingState {
+        TradingState::inert()
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime")
+    }
+
+    /// [`waking`] telling `seats` what its seats see.
+    fn waking_with(seats: &Arc<StubSeats>) -> (TradingState, std::sync::mpsc::Receiver<Wake>) {
+        let (mut app, rx) = waking();
+        app.seats = Some(seats.clone());
+        (app, rx)
+    }
+
+    /// Every wake until the state settles, taken as the kernel loop takes them.
+    fn settle(
+        app: &mut TradingState,
+        rx: &std::sync::mpsc::Receiver<Wake>,
+        rt: &tokio::runtime::Runtime,
+        ground: impl Fn() -> Ground,
+    ) {
+        while app.settling() {
+            let wake = rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the flight lands");
+            app.woke_over(wake, &ground, rt.handle(), |_| {});
+        }
+    }
+
+    /// Every wake until the flight's render of the kept books lands.
+    fn render(
+        app: &mut TradingState,
+        rx: &std::sync::mpsc::Receiver<Wake>,
+        rt: &tokio::runtime::Runtime,
+        ground: impl Fn() -> Ground,
+    ) {
+        while !app.keeping.is_empty() {
+            let wake = rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the flight renders");
+            app.woke_over(wake, &ground, rt.handle(), |_| {});
+        }
+    }
+
+    /// A row rate limited at boot never stays unbound until a relaunch. A wait
+    /// wakes once, a second after it, under the seated
+    /// boot's generation, which the next boot makes stale; no wait arms
+    /// nothing.
+    #[test]
+    fn a_rate_limit_wait_wakes_once_under_its_boot_and_none_arms_nothing() {
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.boots = 1;
+
+        app.arm_rebind(rt.handle(), Some(Duration::from_millis(10)));
+        app.arm_rebind(rt.handle(), None);
+        let heard: Vec<u64> =
+            std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(1300)).ok())
+                .map(|wake| match wake {
+                    Wake::Rebind(token) => token,
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+        assert_eq!(heard, vec![1]);
+        assert_eq!(app.boots, 1, "arming moves no generation");
+
+        app.boots = 2;
+        let settled = app.woke_over(
+            Wake::Rebind(1),
+            || unreachable!("a stale wake boots nothing"),
+            rt.handle(),
+            |_| {},
+        );
+        assert!(settled, "the second boot made the wake stale");
+    }
+
+    /// Ground over the sim row and a sealed Alpaca paper row, the vault open.
+    fn sealed(dir: &std::path::Path) -> impl Fn() -> Ground {
+        let _vendors = crate::wire::fixture::composed();
+        let vault = session_vault(dir);
+        assert!(taji_secrets::pair::store(
+            Some(&vault),
+            "alpaca",
+            "PK",
+            "SK"
+        ));
+        let sim = taji_trading::accounts::ensure_sim(dir).expect("the sim row");
+        let paper = taji_trading::accounts::mint(
+            dir,
+            None,
+            taji_trading::Brokerage::of(taji_alpaca::venue()),
+            false,
+            "PA1",
+            "",
+            "alpaca",
+        )
+        .expect("the paper row");
+        let dir = dir.to_path_buf();
+        move || Ground {
+            rows: vec![sim.clone(), paper.clone()],
+            state_dir: dir.clone(),
+            vault: Some(vault.clone()),
+            read: Duration::ZERO,
+        }
+    }
+
+    /// An unlock never blocks the kernel loop on the boot. It answers with the boot
+    /// still in flight and every row `connecting`; the sim row binds once it
+    /// lands, whatever the venue answered.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn an_unlock_answers_before_any_venue_check_lands() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sealed(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        assert!(app.bridge.is_none(), "the unlock answered after the boot");
+        assert!(app.settling());
+        assert!(
+            app.plane.held().is_some(),
+            "the hub serves while rows connect"
+        );
+        let link = crate::entitlements::link::linked_at(
+            dir.path(),
+            &ground().rows,
+            &taji_trading::hub::Vendors::default(),
+            std::collections::HashMap::new,
+            &app.bound(),
+            app.unbound(),
+            &app.states(),
+        );
+        let states: Vec<&Value> = link["accounts"]
+            .as_array()
+            .expect("the rows")
+            .iter()
+            .map(|row| &row["state"])
+            .collect();
+        assert_eq!(states, ["connecting", "connecting"], "{link}");
+        assert_eq!(
+            link["accounts"][1]["reason"], "connecting to alpaca",
+            "{link}"
+        );
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.bound().contains_key("taji_sim"), "{:?}", app.unbound());
+        let failed = std::collections::BTreeMap::from([(
+            "alpaca_paper_pa1".to_string(),
+            AccountState::Failed,
+        )]);
+        assert_eq!(app.states(), failed, "the fake key binds nothing");
+    }
+
+    /// A rotation, or a link that re-seals a record, during a flight: the
+    /// kernel's landing is a credential change then `after_vault_opened` over
+    /// the same session and rows. The boot that read the old key lands and is
+    /// dropped, and the one seated read the vault afresh over a new hub.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn a_credential_change_mid_flight_seats_only_the_fresh_boot() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sealed(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        let first = app.plane.held().expect("the flight's hub");
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        assert_eq!(app.next, None, "a re-seal alone looks like the same unlock");
+        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], &ground, rt.handle(), |_| {});
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        assert_eq!(app.next, Some(Next::Fresh));
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert_eq!(app.boots, 2, "one boot more, not one per ask");
+        let bridge = app.bridge.as_ref().expect("the fresh root");
+        assert!(!Arc::ptr_eq(bridge.root.hub(), &first), "nothing carried");
+        assert!(app.bound().contains_key("taji_sim"));
+    }
+
+    /// A seat added during a flight: the gate's rules are built at boot,
+    /// so the root boots once more, over the landed root's arms and hub.
+    #[test]
+    fn a_seat_change_mid_flight_boots_once_more_over_its_arms() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let seats = Arc::new(StubSeats::default());
+        let (mut app, rx) = waking_with(&seats);
+
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        let first = app.plane.held().expect("the flight's hub");
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert_eq!(app.boots, 2, "two asks, one boot more");
+        let bridge = app.bridge.as_ref().expect("the re-seated root");
+        assert!(Arc::ptr_eq(bridge.root.hub(), &first), "the hub carried");
+        assert!(seats.bound().contains_key("taji_sim"));
+    }
+
+    /// A link seals, a credential change follows, then `after_vault_opened`:
+    /// over the same session and rows as the flight, that is the same boot.
+    #[test]
+    fn a_second_unlock_mid_flight_is_the_same_boot() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], &ground, rt.handle(), |_| {});
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        assert_eq!(app.next, None);
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert_eq!(app.boots, 1);
+        assert!(app.bound().contains_key("taji_sim"));
+    }
+
+    /// A link that minted a row lands during a flight over the rows before
+    /// it: the root boots once more, over them all.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn an_unlock_over_new_rows_mid_flight_boots_once_more() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let before = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+
+        app.vault_opened_over(before(), rt.handle(), |_| {});
+        let after = sealed(dir.path());
+        app.vault_opened_over(after(), rt.handle(), |_| {});
+        assert_eq!(app.next, Some(Next::Opened));
+
+        settle(&mut app, &rx, &rt, &after);
+        assert_eq!(app.boots, 2, "{:?}", app.unbound());
+        assert!(app.bound().contains_key("taji_sim"));
+        assert!(
+            app.unbound().contains_key("alpaca_paper_pa1"),
+            "the minted row was booted over: {:?}",
+            app.unbound()
+        );
+    }
+
+    /// The vault opened again, another session over the same rows, during a
+    /// flight that read the first: the root boots once more on the second.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn a_second_unlock_with_another_vault_mid_flight_boots_once_more() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let first = sealed(dir.path());
+        let vault = session_vault(dir.path());
+        let rows = first().rows;
+        let second = || Ground {
+            rows: rows.clone(),
+            state_dir: dir.path().to_path_buf(),
+            vault: Some(vault.clone()),
+            read: Duration::ZERO,
+        };
+        assert!(!Arc::ptr_eq(
+            first().vault.as_ref().expect("a session"),
+            &vault
+        ));
+        let rt = runtime();
+        let (mut app, rx) = waking();
+
+        app.vault_opened_over(first(), rt.handle(), |_| {});
+        app.vault_opened_over(second(), rt.handle(), |_| {});
+        assert_eq!(app.next, Some(Next::Opened));
+
+        settle(&mut app, &rx, &rt, second);
+        assert_eq!(app.boots, 2);
+        assert!(app.bound().contains_key("taji_sim"));
+    }
+
+    /// A boot that failed or panicked with a follow-up asked still runs it,
+    /// carrying nothing; the failed flight's own landing, and any later one
+    /// under a spent token, is dropped.
+    #[test]
+    fn a_failed_boot_runs_its_follow_up_and_a_stale_landing_is_dropped() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let panicked = || {
+            Box::new(Err(taji_trading::TradingError::Config(
+                "the boot panicked".to_string(),
+            )))
+        };
+
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        let settled = app.woke_over(Wake::Booted(1, panicked()), &ground, rt.handle(), |_| {});
+        assert!(!settled, "the follow-up is in flight");
+        assert_eq!((app.boots, app.next), (2, None));
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert_eq!(app.boots, 2, "boot 1's own landing seated nothing");
+        assert!(app.bound().contains_key("taji_sim"));
+
+        let settled = app.woke_over(
+            Wake::Booted(1, panicked()),
+            || unreachable!("a stale landing boots nothing"),
+            rt.handle(),
+            |_| {},
+        );
+        assert!(settled);
+        assert!(app.bridge.is_some(), "the seated root stands");
+        assert!(app.unbound().is_empty(), "{:?}", app.unbound());
+    }
+
+    /// The sim row and an Alpaca paper row with no credential, no vault: a
+    /// root seated over the sim row alone, and the paper row's id.
+    fn seated_beside_paper(
+        dir: &std::path::Path,
+        app: &mut TradingState,
+        rx: &std::sync::mpsc::Receiver<Wake>,
+        rt: &tokio::runtime::Runtime,
+    ) -> (impl Fn() -> Ground + use<>, String) {
+        let sim = taji_trading::accounts::ensure_sim(dir).expect("the sim row");
+        let paper = taji_trading::accounts::mint(
+            dir,
+            None,
+            taji_trading::Brokerage::of(taji_alpaca::venue()),
+            false,
+            "PA1",
+            "",
+            "alpaca",
+        )
+        .expect("the paper row");
+        let id = paper.id.clone();
+        let dir = dir.to_path_buf();
+        let ground = move || Ground {
+            rows: vec![sim.clone(), paper.clone()],
+            state_dir: dir.clone(),
+            vault: None,
+            read: Duration::ZERO,
+        };
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        settle(app, rx, rt, &ground);
+        assert!(app.bound().contains_key("taji_sim"));
+        assert!(!app.bound().contains_key(&id));
+        (ground, id)
+    }
+
+    /// A venue whose bind never answers, waiting under a timer as a venue
+    /// socket read waits under its timeout.
+    struct Hung;
+
+    static HUNG: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
+        name: "Hung",
+        handle: "hung",
+        records: &[(taji_trading::Env::Paper, "hung")],
+        env_pair: Some(("HUNG_KEY", "HUNG_SECRET")),
+        ..taji_plugin::vendor::VenueFacts::NONE
+    };
+
+    #[async_trait::async_trait]
+    impl taji_plugin::vendor::VenueArm for Hung {
+        fn id(&self) -> &'static str {
+            "hung"
+        }
+
+        async fn bind(
+            &self,
+            _: &taji_plugin::Cx,
+            _: taji_plugin::vendor::Bind<'_>,
+        ) -> Result<taji_plugin::vendor::Bound, taji_plugin::vendor::BindError> {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Err(taji_plugin::vendor::BindError::Never(
+                taji_plugin::vendor::VendorError::NoStoredCredentials,
+            ))
+        }
+
+        fn facts(&self) -> &'static taji_plugin::vendor::VenueFacts {
+            &HUNG
+        }
+    }
+
+    /// [`Hung`] registered as a plugin's arm is, once a process.
+    fn hung_vendors() -> &'static taji_trading::hub::Vendors {
+        static VENDORS: std::sync::OnceLock<taji_trading::hub::Vendors> =
+            std::sync::OnceLock::new();
+        VENDORS.get_or_init(|| {
+            let mut vendors = taji_trading::hub::Vendors::default();
+            vendors
+                .add(Vec::new(), vec![Arc::new(Hung)], Vec::new())
+                .expect("the hung venue");
+            vendors
+        })
+    }
+
+    /// The sim row and a paper row on [`Hung`], its pair in the state dir's
+    /// `.env`, no vault.
+    fn beside_hung(dir: &std::path::Path) -> (impl Fn() -> Ground + use<>, String) {
+        hung_vendors();
+        let sim = taji_trading::accounts::ensure_sim(dir).expect("the sim row");
+        let venue = taji_types::Venue::from_wire("hung").expect("registered");
+        let hung = taji_trading::accounts::mint(
+            dir,
+            None,
+            taji_trading::Brokerage::of(venue),
+            false,
+            "H1",
+            "",
+            "hung",
+        )
+        .expect("the hung row");
+        std::fs::write(dir.join(".env"), "HUNG_KEY=k\nHUNG_SECRET=s\n").expect("the pair");
+        let id = hung.id.clone();
+        let dir = dir.to_path_buf();
+        let ground = move || Ground {
+            rows: vec![sim.clone(), hung.clone()],
+            state_dir: dir.clone(),
+            vault: None,
+            read: Duration::ZERO,
+        };
+        (ground, id)
+    }
+
+    /// Every wake the flights still land once the runtime has shut down and
+    /// the state is gone: none of them a probe's or a boot's.
+    fn after_quit(
+        rt: tokio::runtime::Runtime,
+        app: TradingState,
+        rx: &std::sync::mpsc::Receiver<Wake>,
+    ) {
+        rt.shutdown_timeout(Duration::from_millis(100));
+        drop(app);
+        // A hang guard: the last sender goes with the flight.
+        // The flight is hung, so any landing is one the quit did not drop.
+        while let Ok(wake) = rx.recv_timeout(Duration::from_secs(60)) {
+            assert!(
+                !matches!(wake, Wake::Probed(..) | Wake::Booted(..)),
+                "a flight landed after the quit"
+            );
+        }
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            ),
+            "every flight let go of its wake"
+        );
+    }
+
+    /// The timer-entry panic at quit: a flight driven by `block_on` on a
+    /// detached thread polled its timers after the runtime's time driver shut
+    /// down. Quit mid-probe lands no panicked flight.
+    #[test]
+    fn a_quit_mid_probe_lands_no_panicked_flight() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let (ground, hung) = beside_hung(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.vendors = hung_vendors().clone();
+        app.reboot(
+            sim_only(dir.path())(),
+            rt.handle(),
+            |_| {},
+            None,
+            Trigger::Boot,
+        );
+        settle(&mut app, &rx, &rt, sim_only(dir.path()));
+        app.failed.insert(hung.clone(), 0);
+        app.woke_over(
+            Wake::Due(app.boots, hung.clone()),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        assert!(matches!(&app.flight, Some(Flight::Probe { account, .. }) if *account == hung));
+        after_quit(rt, app, &rx);
+    }
+
+    /// [`a_quit_mid_probe_lands_no_panicked_flight`], mid-boot.
+    #[test]
+    fn a_quit_mid_boot_lands_no_panicked_flight() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let (ground, _) = beside_hung(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.vendors = hung_vendors().clone();
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        assert!(app.settling(), "a boot is up");
+        after_quit(rt, app, &rx);
+    }
+
+    /// A row that fails its boot check never stays unbound until a relaunch.
+    /// A failed probe says why and when it retries, and counts.
+    #[test]
+    fn a_failed_probe_says_why_and_when_it_retries() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+        app.probes = 1;
+        app.flight = Some(Flight::Probe {
+            id: 1,
+            account: paper.clone(),
+        });
+
+        let settled = app.woke_over(
+            Wake::Probed(1, paper.clone(), Box::new(Err("reconcile: down".into()))),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        assert!(settled, "a failed probe boots nothing");
+        let why = &app.unbound()[&paper];
+        assert!(why.starts_with("reconcile: down; retries after "), "{why}");
+        assert_eq!(app.failed.get(&paper), Some(&1));
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Failed));
+        assert!(
+            app.bound().contains_key("taji_sim"),
+            "the seated root stands"
+        );
+    }
+
+    /// A retry falls due only under the seated boot, for a row still failed,
+    /// and with no boot in flight; during another row's probe it waits, and
+    /// once that one fails the queue is popped until a probe starts. With no
+    /// vault open it still probes; a row sealed in the locked vault reads
+    /// `locked` instead.
+    #[test]
+    fn a_retry_due_stale_bound_locked_or_mid_flight_probes_nothing() {
+        let _session = crate::entitlements::vault::SESSION_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::entitlements::vault::lock_session();
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+        app.failed.insert(paper.clone(), 0);
+        let seated = app.boots;
+        let woke =
+            |app: &mut TradingState, wake: Wake| app.woke_over(wake, &ground, rt.handle(), |_| {});
+
+        assert!(
+            woke(&mut app, Wake::Due(seated - 1, paper.clone())),
+            "stale"
+        );
+        assert!(
+            woke(&mut app, Wake::Due(seated, "taji_sim".into())),
+            "bound"
+        );
+        assert!(app.flight.is_none() && app.connecting.is_empty());
+
+        app.probes = 9;
+        app.flight = Some(Flight::Probe {
+            id: 9,
+            account: "another".into(),
+        });
+        app.failed.insert("another".into(), 0);
+        assert!(woke(&mut app, Wake::Due(seated, paper.clone())));
+        app.due.insert("a_gone".into());
+        assert!(app.due.contains(&paper), "it waits for the running probe");
+        assert!(
+            matches!(&app.flight, Some(Flight::Probe { id: 9, .. })),
+            "one flight at a time"
+        );
+
+        let down = Box::new(Err("bind: down".to_string()));
+        woke(&mut app, Wake::Probed(9, "another".into(), down));
+        assert!(
+            matches!(&app.flight, Some(Flight::Probe { account, .. }) if *account == paper),
+            "past a row no longer failed, the next due probes, no vault open"
+        );
+        assert!(app.due.is_empty());
+        let Ok(probed @ Wake::Probed(..)) = rx.recv_timeout(Duration::from_secs(40)) else {
+            panic!("the probe lands");
+        };
+        woke(&mut app, probed);
+        assert_eq!(app.failed.get(&paper), Some(&1));
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Failed));
+
+        crate::entitlements::vault::seal_at(dir.path(), None, Some("a vault password"), None)
+            .expect("seal");
+        let open = crate::entitlements::vault::session().expect("the session vault");
+        assert!(taji_secrets::pair::store(Some(&open), "alpaca", "PK", "SK"));
+        crate::entitlements::vault::lock_session();
+        assert!(woke(&mut app, Wake::Due(seated, paper.clone())));
+        assert!(app.flight.is_none(), "a locked vault probes nothing");
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Locked));
+        assert_eq!(app.unbound()[&paper], taji_brokerage::VAULT_LOCKED);
+        assert!(!app.failed.contains_key(&paper));
+    }
+
+    /// A probe touches only its unbound row: while it runs nothing settles,
+    /// so an exit on a bound row answers at once, and the bound row stays
+    /// bound.
+    #[test]
+    fn a_probe_in_flight_leaves_the_bound_rows_settled() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+        let vault = session_vault(dir.path());
+        let open = || Ground {
+            vault: Some(vault.clone()),
+            ..ground()
+        };
+        app.failed.insert(paper.clone(), 0);
+
+        let settled = app.woke_over(
+            Wake::Due(app.boots, paper.clone()),
+            open,
+            rt.handle(),
+            |_| {},
+        );
+        assert!(matches!(&app.flight, Some(Flight::Probe { account, .. }) if *account == paper));
+        assert!(settled && !app.settling(), "a probe holds no request");
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Connecting));
+        let link = crate::entitlements::link::linked_at(
+            dir.path(),
+            &ground().rows,
+            &taji_trading::hub::Vendors::default(),
+            std::collections::HashMap::new,
+            &app.bound(),
+            app.unbound(),
+            &app.states(),
+        );
+        assert_eq!(link["accounts"][0]["state"], "bound", "{link}");
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        assert!(
+            !app.settling()
+                && matches!(&app.flight, Some(Flight::Probe { account, .. }) if *account == paper)
+                && app.next == Some(Next::Carry),
+            "the seated root answers; the asked boot follows the probe"
+        );
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(40)),
+            Ok(Wake::Probed(..))
+        ));
+    }
+
+    /// A probe that answered boots the root once more, over the seated arms
+    /// and the probed one: the row reads `connecting` through that boot, then
+    /// `bound`, and is failed no more.
+    #[test]
+    fn an_answered_probe_boots_once_over_its_arm() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+        let hub = app.plane.held().expect("the seated hub");
+        app.failed.insert(paper.clone(), 1);
+        app.probes = 1;
+        app.flight = Some(Flight::Probe {
+            id: 1,
+            account: paper.clone(),
+        });
+
+        let armed = taji_trading::config::Armed::sim(&hub);
+        let settled = app.woke_over(
+            Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        assert!(!settled && app.settling(), "one boot in flight");
+        assert_eq!(app.boots, 2);
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Connecting));
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert_eq!(app.boots, 2, "one boot");
+        assert!(app.bound().contains_key(&paper), "{:?}", app.unbound());
+        assert!(app.bound().contains_key("taji_sim"));
+        assert!(app.states().is_empty(), "{:?}", app.states());
+        assert!(app.failed.is_empty());
+    }
+
+    /// A credential deleted or replaced during a probe left
+    /// the seated root and its runners trading on the old key until the probe
+    /// landed. The root goes at once, as with no flight; the boot after the
+    /// probe carries every row but the changed record's, and the hub, which
+    /// serves reads meanwhile, the sim row
+    /// with it.
+    #[test]
+    fn a_credential_change_mid_probe_drops_the_seated_root_at_once() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+        let hub = app.plane.held().expect("the seated hub");
+        app.probes = 1;
+        app.flight = Some(Flight::Probe {
+            id: 1,
+            account: paper.clone(),
+        });
+        let armed = taji_trading::config::Armed::sim(&hub);
+        app.woke_over(
+            Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.bound().contains_key(&paper), "a venue row is seated");
+
+        app.probes = 2;
+        app.flight = Some(Flight::Probe {
+            id: 2,
+            account: "another".into(),
+        });
+        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], &ground, rt.handle(), |_| {});
+        assert!(app.bridge.is_none(), "the root on the old key is gone");
+        assert!(app.plane.models().is_empty());
+        assert!(
+            app.plane
+                .held()
+                .is_some_and(|held| Arc::ptr_eq(&held, &hub)),
+            "the hub serves through the probe"
+        );
+        assert!(app.settling(), "nothing is seated");
+        assert_eq!(app.next, Some(Next::Carry), "no fresh boot");
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Connecting));
+
+        app.woke_over(
+            Wake::Probed(2, "another".into(), Box::new(Err("bind: down".into()))),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.bound().contains_key("taji_sim"));
+        assert!(
+            !app.bound().contains_key(&paper),
+            "the changed record's arm is not carried"
+        );
+        let bridge = app.bridge.as_ref().expect("the carried root");
+        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
+        assert_eq!(app.held.last().map(|held| held.carry), Some(true));
+    }
+
+    /// The kernel follows every credential change with the
+    /// ceremony's unlock, which asks `Next::Opened` over a probe. The boot
+    /// after the probe still carries the hub and the sim row, after a
+    /// rotation (the new pair's client seated) and after an unlink (no client
+    /// can be, the row still on disk).
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn a_credential_change_mid_probe_then_the_unlock_carries() {
+        for unlink in [false, true] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let rt = runtime();
+            let (mut app, rx) = waking();
+            let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+            let hub = app.plane.held().expect("the seated hub");
+            app.probes = 1;
+            app.flight = Some(Flight::Probe {
+                id: 1,
+                account: paper.clone(),
+            });
+            let armed = taji_trading::config::Armed::sim(&hub);
+            app.woke_over(
+                Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
+                &ground,
+                rt.handle(),
+                |_| {},
+            );
+            settle(&mut app, &rx, &rt, &ground);
+            let vault = session_vault(dir.path());
+            if !unlink {
+                seal(&vault, "PK2");
+            }
+            let open = || Ground {
+                vault: Some(vault.clone()),
+                ..ground()
+            };
+
+            app.probes = 2;
+            app.flight = Some(Flight::Probe {
+                id: 2,
+                account: "another".into(),
+            });
+            app.reboot_on_credential_change_over(alpaca(), &["alpaca"], open, rt.handle(), |_| {});
+            app.vault_opened_over(open(), rt.handle(), |_| {});
+            assert_eq!(app.next, Some(Next::Opened), "unlink {unlink}");
+            app.woke_over(
+                Wake::Probed(2, "another".into(), Box::new(Err("bind: down".into()))),
+                open,
+                rt.handle(),
+                |_| {},
+            );
+            settle(&mut app, &rx, &rt, open);
+            let held = *app.held.last().expect("the boot after the probe");
+            assert!(held.carry, "unlink {unlink}: {held}");
+            let bridge = app.bridge.as_ref().expect("the carried root");
+            assert!(
+                Arc::ptr_eq(bridge.root.hub(), &hub),
+                "unlink {unlink}: the hub carried"
+            );
+            assert!(app.bound().contains_key("taji_sim"), "unlink {unlink}");
+        }
+    }
+
+    /// `provider`'s seated stream client on the plane's hub, as a bare pointer
+    /// to compare.
+    fn client_of(app: &TradingState, provider: taji_brokerage::ProviderId) -> Option<*const ()> {
+        let client = app.plane.held()?.seated_stream(provider)?;
+        Some(Arc::as_ptr(&client).cast::<()>())
+    }
+
+    /// `pair` sealed under the paper Alpaca record in `vault`.
+    fn seal(vault: &Arc<taji_secrets::UnlockedVault>, pair: &str) {
+        assert!(taji_secrets::pair::store(Some(vault), "alpaca", pair, "SK"));
+    }
+
+    /// A rotation dropped the whole root and
+    /// its hub, so every row booted anew. The changed record's row reboots on
+    /// the new pair; every other row's arm and the hub carry, the hub's Alpaca
+    /// client rebuilt off the new pair before the boot.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn a_credential_change_carries_every_row_the_record_does_not_bind() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+        let hub = app.plane.held().expect("the seated hub");
+        app.failed.insert(paper.clone(), 1);
+        app.probes = 1;
+        app.flight = Some(Flight::Probe {
+            id: 1,
+            account: paper.clone(),
+        });
+        let armed = taji_trading::config::Armed::sim(&hub);
+        app.woke_over(
+            Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.bound().contains_key(&paper), "the paper row is seated");
+        let vault = session_vault(dir.path());
+        seal(&vault, "PK1");
+        hub.unlocked(Some(&vault));
+        let old = client_of(&app, taji_alpaca::provider()).expect("seated");
+        let open = || Ground {
+            vault: Some(vault.clone()),
+            ..ground()
+        };
+
+        seal(&vault, "PK2");
+        let boots = app.boots;
+        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], open, rt.handle(), |_| {});
+        assert_eq!(app.boots, boots + 1, "the root boots again");
+        let held = *app.held.last().expect("the reboot");
+        assert!(held.carry && held.trigger == Trigger::Credential, "{held}");
+        let new = client_of(&app, taji_alpaca::provider()).expect("rebuilt");
+        assert_ne!(new, old, "the hub's client is on the new pair");
+
+        settle(&mut app, &rx, &rt, open);
+        let bridge = app.bridge.as_ref().expect("the carried root");
+        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
+        assert!(app.bound().contains_key("taji_sim"));
+        assert!(
+            !app.bound().contains_key(&paper),
+            "the paper row's old arm did not carry"
+        );
+        assert_eq!(client_of(&app, taji_alpaca::provider()), Some(new));
+    }
+
+    /// A credential change carried by the reboot must neither leave the old
+    /// root's reconcile and exits running on the old key beside the new one
+    /// over the same journal, nor restart cold a seat on a row the change
+    /// keeps. A seat parks and lets go, keeping its module, and
+    /// the boot waits for the old root to be quiesced and gone.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn a_credential_change_parks_the_seats_and_boots_once_the_old_root_is_gone() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let seats = Arc::new(StubSeats::default());
+        let (mut app, rx) = waking_with(&seats);
+        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
+        let hub = app.plane.held().expect("the seated hub");
+        app.probes = 1;
+        app.flight = Some(Flight::Probe {
+            id: 1,
+            account: paper.clone(),
+        });
+        let armed = taji_trading::config::Armed::sim(&hub);
+        app.woke_over(
+            Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        settle(&mut app, &rx, &rt, &ground);
+        let vault = session_vault(dir.path());
+        seal(&vault, "PK2");
+        let open = || Ground {
+            vault: Some(vault.clone()),
+            ..ground()
+        };
+        let root = app.bridge.as_ref().expect("the seated root").root.clone();
+        let old = Arc::downgrade(&root);
+        let (_, turn) = std::sync::mpsc::channel();
+        let ended = seats.hold("kept", root, turn);
+        app.flown.lock().unwrap().clear();
+
+        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], open, rt.handle(), |_| {});
+        let held = *app.held.last().expect("the reboot");
+        assert!(held.carry && held.trigger == Trigger::Credential, "{held}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !ended.load(std::sync::atomic::Ordering::SeqCst),
+            "the change stopped a seat"
+        );
+        settle(&mut app, &rx, &rt, open);
+        // `quiesced` only where something still held the old root then, and
+        // `rendered` where it kept a book.
+        let flown: Vec<_> = (app.flown.lock().unwrap().iter())
+            .filter(|step| !["quiesced", "rendered"].contains(*step))
+            .copied()
+            .collect();
+        assert_eq!(flown, ["parked", "released", "booting"]);
+        assert_eq!(old.strong_count(), 0, "the old root outlived its boot");
+        assert!(app.bound().contains_key("taji_sim"));
+    }
+
+    /// A first link from a sim-only root booted
+    /// a new hub, the sim row with it, because the hub held no client for the
+    /// new venue. The ceremony's credential change and unlock seat the venue
+    /// on the running hub, and the boot carries it and the sim row.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn a_first_link_from_a_sim_only_root_carries() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let before = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.reboot(before(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &before);
+        let hub = app.plane.held().expect("the seated hub");
+        assert!(client_of(&app, taji_alpaca::provider()).is_none());
+
+        let ground = sealed(dir.path());
+        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], &ground, rt.handle(), |_| {});
+        assert_eq!(app.boots, 1, "the sim root binds nothing on the record");
+        app.vault_opened_over(ground(), rt.handle(), |_| {});
+        let held = *app.held.last().expect("the link's boot");
+        assert!(held.carry && held.trigger == Trigger::Unlock, "{held}");
+        assert!(client_of(&app, taji_alpaca::provider()).is_some());
+
+        settle(&mut app, &rx, &rt, &ground);
+        let bridge = app.bridge.as_ref().expect("the carried root");
+        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
+        assert!(app.bound().contains_key("taji_sim"));
+    }
+
+    /// An unlock over a hub that already linked
+    /// one venue never wanted the next one a link added, so it never carried.
+    /// The unlock adds every venue the rows link to `wanted`, seats it, then
+    /// asks whether the hub carries.
+    #[test]
+    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
+    fn unlocked_recomputes_wanted_then_carries() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let vault = session_vault(dir.path());
+        assert!(taji_secrets::pair::store(
+            Some(&vault),
+            "ibkr",
+            "127.0.0.1:1",
+            "1701"
+        ));
+        let sim = taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row");
+        let ibkr = taji_trading::accounts::mint(
+            dir.path(),
+            None,
+            taji_trading::Brokerage::of(taji_ibkr::venue()),
+            false,
+            "DU1",
+            "",
+            "ibkr",
+        )
+        .expect("the ibkr row");
+        let state_dir = dir.path().to_path_buf();
+        let rows = vec![sim, ibkr];
+        let before = {
+            let (rows, state_dir, vault) = (rows.clone(), state_dir.clone(), vault.clone());
+            move || Ground {
+                rows: rows.clone(),
+                state_dir: state_dir.clone(),
+                vault: Some(vault.clone()),
+                read: Duration::ZERO,
+            }
+        };
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.reboot(before(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &before);
+        let hub = app.plane.held().expect("the seated hub");
+        assert!(client_of(&app, taji_ibkr::provider()).is_some());
+        assert!(client_of(&app, taji_alpaca::provider()).is_none());
+
+        seal(&vault, "PK");
+        let paper = taji_trading::accounts::mint(
+            dir.path(),
+            None,
+            taji_trading::Brokerage::of(taji_alpaca::venue()),
+            false,
+            "PA1",
+            "",
+            "alpaca",
+        )
+        .expect("the paper row");
+        let after = move || Ground {
+            rows: [rows.clone(), vec![paper.clone()]].concat(),
+            state_dir: state_dir.clone(),
+            vault: Some(vault.clone()),
+            read: Duration::ZERO,
+        };
+        app.vault_opened_over(after(), rt.handle(), |_| {});
+        let held = *app.held.last().expect("the unlock's boot");
+        assert!(held.carry && held.trigger == Trigger::Unlock, "{held}");
+        assert!(client_of(&app, taji_alpaca::provider()).is_some());
+
+        settle(&mut app, &rx, &rt, &after);
+        let bridge = app.bridge.as_ref().expect("the carried root");
+        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
+        assert!(client_of(&app, taji_ibkr::provider()).is_some());
+        assert!(app.bound().contains_key("taji_sim"));
+    }
+
+    /// A row unbound by its own journal keeps that reason when it was the only
+    /// row, rather than the bridge's "no account bound".
+    #[test]
+    fn a_lone_row_unbound_by_its_journal_says_journal() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rows = [taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row")];
+        std::fs::create_dir_all(dir.path().join("journal")).unwrap();
+        std::fs::write(dir.path().join("journal/taji_sim.jsonl"), "garbage\n").unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        let Err(err) = bridge::booted(&rows, &rt, dir.path().to_path_buf(), None, None) else {
+            panic!("no row bound, so no bridge");
+        };
+        let why = &boot_failed(&rows, &err)["taji_sim"];
+        assert!(
+            why.starts_with("journal: ") && why.contains(" line 1: "),
+            "{why}"
+        );
+    }
+
+    /// A pane's f64 mark enters the model as its shortest decimal: a coin's
+    /// 0.00001234 carries no binary tail, a share still prices in cents.
+    #[test]
+    fn a_pane_mark_enters_as_its_shortest_decimal() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rows = [taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row")];
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        let mut app = TradingState {
+            bridge: Some(
+                bridge::booted(&rows, &rt, dir.path().to_path_buf(), None, None)
+                    .expect("the sim arm boots"),
+            ),
+            ..TradingState::inert()
+        };
+        app.seat_bridge(Arc::new(|_| {}));
+        let spot = |app: &TradingState, symbol| app.book_model().unwrap().spot(symbol);
+
+        app.mark("SHIB/USD", 0.000_012_34, jiff::Timestamp::now());
+        assert_eq!(spot(&app, "SHIB/USD"), Some(Decimal::new(1234, 8)));
+        app.mark("AMD", 187.1234, jiff::Timestamp::now());
+        assert_eq!(spot(&app, "AMD"), Some(Decimal::new(18712, 2)));
+        app.mark("DOGE/USD", 0.123_45, jiff::Timestamp::now());
+        assert_eq!(spot(&app, "DOGE/USD"), Some(Decimal::new(12345, 5)));
+        app.mark("TSLA", 251.236, jiff::Timestamp::now());
+        assert_eq!(spot(&app, "TSLA"), Some(Decimal::new(25124, 2)));
+    }
+
+    /// The wire is handed its history plane once, at boot, over a root that
+    /// came up locked; the unlock re-seats the root, and the plane the wire
+    /// already holds reads through the new one, never answering "credential
+    /// did not read" with the vault unlocked.
+    #[test]
+    fn the_plane_the_wire_holds_reads_the_credential_an_unlock_opened() {
+        use taji_trading::hub::HistoryPlane;
+
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let vault = session_vault(dir.path());
+        assert!(taji_secrets::pair::store(
+            Some(&vault),
+            "alpaca",
+            "PK",
+            "SK"
+        ));
+        let rows = [taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row")];
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        let boot = |vault| {
+            Some(
+                bridge::booted(&rows, &rt, dir.path().to_path_buf(), vault, None)
+                    .expect("the sim arm boots"),
+            )
+        };
+        let tx: Sink = Arc::new(|_| {});
+        let ask = taji_brokerage::Get {
+            timeframe: Some(taji_types::Timeframe::Daily),
+            from: Some(1_700_000_000),
+            ..taji_brokerage::Get::new(
+                taji_brokerage::DataProduct::Bars,
+                vec!["equity:SPY".parse().unwrap()],
+                1_700_086_400,
+            )
+        };
+        let paid = taji_trading::hub::store::Paid::default();
+        let priced = taji_brokerage::Policy {
+            provider: Some(taji_alpaca::provider()),
+            dry_run: true,
+            ..taji_brokerage::Policy::default()
+        };
+
+        let mut app = TradingState {
+            bridge: boot(None),
+            ..TradingState::inert()
+        };
+        app.seat_bridge(tx.clone());
+        let wire = app.plane();
+        assert!(matches!(
+            wire.fetch(&ask, &priced, &paid).block(),
+            Err(taji_brokerage::ReadError::NotLinked { .. })
+        ));
+
+        app.bridge = boot(Some(vault));
+        app.seat_bridge(tx);
+        assert_eq!(
+            taji_trading::hub::sole_part(wire.fetch(&ask, &priced, &paid).block())
+                .expect("the unlocked credential reads")
+                .cost_usd,
+            Some(Decimal::ZERO)
+        );
+    }
+
+    /// A lock stops nothing running: the hub keeps the venue it seated and
+    /// the plane the wire holds still answers it, and the unlock after re-boots
+    /// nothing.
+    #[test]
+    fn a_vault_lock_leaves_the_running_hub_serving() {
+        use taji_trading::hub::HistoryPlane;
+
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let pass = session_vault(dir.path());
+        assert!(taji_secrets::pair::store(Some(&pass), "alpaca", "PK", "SK"));
+        let sim = taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row");
+        let paper = taji_trading::accounts::mint(
+            dir.path(),
+            None,
+            taji_trading::Brokerage::of(taji_alpaca::venue()),
+            false,
+            "PA1",
+            "",
+            "alpaca",
+        )
+        .expect("the paper row");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        // The hub a root over both rows boots; the arm is the sim's alone and
+        // Alpaca's source is on the discard port, so nothing dials the venue.
+        let vendors = crate::wire::fixture::composed().vendors().clone();
+        alpaca_offline(&vendors);
+        let hub = taji_trading::hub::Hub::boot(
+            &config::for_accounts(
+                &[sim.clone(), paper],
+                dir.path().to_path_buf(),
+                Some(pass.clone()),
+            ),
+            rt.handle().clone(),
+            &vendors,
+        );
+        let bridge = bridge::booted(
+            std::slice::from_ref(&sim),
+            &rt,
+            dir.path().to_path_buf(),
+            Some(pass.clone()),
+            Some(taji_trading::config::Carry::hub(hub)),
+        )
+        .expect("the sim arm boots");
+        let mut app = TradingState {
+            bridge: Some(bridge),
+            ..TradingState::inert()
+        };
+        app.seat_bridge(Arc::new(|_| {}));
+        let wire = app.plane();
+        let quotes = taji_brokerage::Get::new(
+            taji_brokerage::DataProduct::Quotes,
+            vec!["equity:AAPL".parse().unwrap()],
+            jiff::Timestamp::now().as_second(),
+        );
+        let paid = taji_trading::hub::store::Paid::default();
+        let priced = taji_brokerage::Policy {
+            provider: Some(taji_alpaca::provider()),
+            dry_run: true,
+            ..taji_brokerage::Policy::default()
+        };
+        assert!(wire.fetch(&quotes, &priced, &paid).block().is_ok());
+
+        pass.lock();
+        assert!(
+            wire.fetch(&quotes, &priced, &paid).block().is_ok(),
+            "the seated venue outlives the lock"
+        );
+
+        let reopened = session_vault(dir.path());
+        let ground = Ground {
+            rows: vec![sim],
+            state_dir: dir.path().to_path_buf(),
+            vault: Some(reopened),
+            read: Duration::ZERO,
+        };
+        app.vault_opened_over(ground, rt.handle(), |_| {});
+        assert!(!app.settling(), "every row is bound: nothing boots");
+        assert!(wire.fetch(&quotes, &priced, &paid).block().is_ok());
+    }
+
+    /// A sign while the vault is idle-locked never re-boots the root off the
+    /// vault and drops the bound account. A seat-set change
+    /// re-boots over the arms it holds: every bound row stays, on the same hub,
+    /// with no vault read.
+    #[test]
+    fn a_seat_reboot_keeps_every_bound_account_with_no_vault() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let seats = Arc::new(StubSeats::default());
+        let (mut app, rx) = waking_with(&seats);
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let bridge = app.bridge.as_ref().expect("the sim root");
+        let (bound, hub) = (bridge.accounts.clone(), bridge.root.hub().clone());
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        settle(&mut app, &rx, &rt, &ground);
+        let bridge = app.bridge.as_ref().expect("the re-seated root");
+        assert_eq!(bridge.accounts, bound);
+        assert!(seats.bound().contains_key("taji_sim"));
+        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
+    }
+
+    /// The sim row booted and seated, with one buy limit resting far below
+    /// the mark: a book with a working order.
+    fn seated_with_a_resting_order(
+        app: &mut TradingState,
+        rx: &std::sync::mpsc::Receiver<Wake>,
+        rt: &tokio::runtime::Runtime,
+        ground: &impl Fn() -> Ground,
+    ) {
+        // A hub that answers a quote, so the sim rests a limit.
+        let hub = taji_trading::hub::Hub::quiet(rt.handle().clone());
+        let carry = Some(taji_trading::config::Carry::hub(hub));
+        app.reboot(ground(), rt.handle(), |_| {}, carry, Trigger::Boot);
+        settle(app, rx, rt, ground);
+        let model = app.models()[0].clone();
+        model.mark("AMD", Decimal::new(20_000, 2), jiff::Timestamp::now());
+        let draft = taji_trading::Draft::human(
+            "equity:AMD".parse().unwrap(),
+            Decimal::new(10_000, 2),
+            Decimal::new(20_000, 2),
+            Side::Buy,
+        );
+        model.stage(draft).expect("the draft seats");
+        rt.block_on(model.place(false))
+            .expect("the sim arm accepted");
+        assert_eq!(app.models()[0].orders().len(), 1, "one order rests");
+    }
+
+    /// A sign blanked every book until the
+    /// root seated again, and unseated a seat on the row. Through the flight a row the carry holds
+    /// stays bound off its rendered book, and the landing hands it to the new
+    /// model.
+    #[test]
+    fn a_seat_reboot_leaves_every_bound_book_seated_through_the_flight() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let seats = Arc::new(StubSeats::default());
+        let (mut app, rx) = waking_with(&seats);
+        seated_with_a_resting_order(&mut app, &rx, &rt, &ground);
+        let resting: Vec<_> = (app.models()[0].orders().iter())
+            .map(|o| o.intent_id)
+            .collect();
+        let rendered = app.models()[0].snapshot();
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+
+        assert!(app.settling() && app.bridge.is_none(), "a flight is up");
+        assert_eq!(app.keeping()[0].snapshot()["orders"], rendered["orders"]);
+        render(&mut app, &rx, &rt, &ground);
+        assert!(app.settling(), "rendered before the boot");
+        assert!(seats.bound().contains_key("taji_sim"));
+        assert!(
+            app.states().is_empty(),
+            "nothing connecting: {:?}",
+            app.states()
+        );
+        assert!(app.bound().contains_key("taji_sim"));
+        assert!(
+            !app.unbound().contains_key("taji_sim"),
+            "{:?}",
+            app.unbound()
+        );
+        assert_eq!(app.carried(), ["taji_sim".to_string()].into());
+        assert_eq!(app.book.as_deref(), Some("taji_sim"));
+        let preserved = app.preserved();
+        let book = preserved.get("taji_sim").expect("the kept book");
+        assert_eq!(book["orders"], rendered["orders"]);
+        assert_eq!(book["account"]["account"], "taji_sim");
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.carried().is_empty() && app.preserved().is_empty());
+        let landed: Vec<_> = (app.models()[0].orders().iter())
+            .map(|o| o.intent_id)
+            .collect();
+        assert_eq!(landed, resting, "the new model's");
+        assert!(seats.bound().contains_key("taji_sim"));
+    }
+
+    /// The kept books were rendered
+    /// on the loop before the flight, while the old root still ran, so what a
+    /// book did between the reboot and the quiesce (a module mid-turn placing,
+    /// the venue answering a cancel) was missing from what the flight kept.
+    /// The flight renders them once the root is quiet, off the loop, with
+    /// every order's history and the held exits beside them.
+    #[test]
+    fn a_book_moving_before_the_quiesce_is_in_the_rendered_book() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let seats = Arc::new(StubSeats::default());
+        let (mut app, rx) = waking_with(&seats);
+        seated_with_a_resting_order(&mut app, &rx, &rt, &ground);
+        let model = app.models()[0].clone();
+        let resting = model.orders()[0].intent_id;
+        let old = app.bridge.as_ref().expect("the sim root").root.clone();
+        let (open, turn) = std::sync::mpsc::channel();
+        seats.hold("busy", old, turn);
+        app.flown.lock().unwrap().clear();
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        assert!(app.preserved().is_empty(), "the loop rendered no book");
+        model.mark("AMZN", Decimal::new(20_000, 2), jiff::Timestamp::now());
+        model
+            .stage(taji_trading::Draft::human(
+                "equity:AMZN".parse().unwrap(),
+                Decimal::new(10_000, 2),
+                Decimal::new(20_000, 2),
+                Side::Buy,
+            ))
+            .expect("the draft seats");
+        let placed = rt
+            .block_on(model.place(false))
+            .expect("the sim arm accepted");
+        rt.block_on(model.cancel(resting)).expect("the sim cancels");
+        drop(model);
+        assert!(
+            !app.flown.lock().unwrap().contains(&"quiesced"),
+            "moved before the quiesce: {:?}",
+            app.flown.lock().unwrap()
+        );
+
+        open.send(()).expect("the seat is mid-turn");
+        render(&mut app, &rx, &rt, &ground);
+        let preserved = app.preserved();
+        let book = preserved.get("taji_sim").expect("the kept book");
+        let ids = |list: &Value| -> Vec<String> {
+            (list.as_array().into_iter().flatten())
+                .filter_map(|row| row["intent_id"].as_str().map(str::to_string))
+                .collect()
+        };
+        assert_eq!(ids(&book["orders"]), [placed.to_string()], "{book}");
+        let history = ids(&book["history"]);
+        assert!(
+            history.contains(&placed.to_string()) && history.contains(&resting.to_string()),
+            "{history:?}"
+        );
+        assert!(
+            app.preserved_exits()
+                .is_some_and(|exits| exits["rows"].is_array())
+        );
+        assert_eq!(app.rendered.len(), 1);
+        assert_eq!(
+            app.flown.lock().unwrap()[..3],
+            ["parked", "quiesced", "rendered"]
+        );
+
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.preserved().is_empty() && app.preserved_exits().is_none());
+    }
+
+    /// A reboot ended every chase and its row read `relaunch` though none
+    /// happened. The walk carries: its order's row reads it as it was, its
+    /// next step kept.
+    #[test]
+    fn a_chase_walks_on_across_a_reboot() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let hub = taji_trading::hub::Hub::quiet(rt.handle().clone());
+        let carry = Some(taji_trading::config::Carry::hub(hub));
+        app.reboot(ground(), rt.handle(), |_| {}, carry, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let model = app.models()[0].clone();
+        model.mark("AMD", Decimal::new(20_000, 2), jiff::Timestamp::now());
+        let mut draft = taji_trading::Draft::human(
+            "equity:AMD".parse().unwrap(),
+            Decimal::new(10_000, 2),
+            Decimal::new(20_000, 2),
+            Side::Buy,
+        );
+        // No step lands in the test, open or shut.
+        draft.chase = Some(taji_brokerage::intent::Chase {
+            every_secs: 3600,
+            step: Decimal::new(50, 2),
+            cap: Decimal::new(10_100, 2),
+            then: taji_brokerage::intent::ChaseEnd::Cancel,
+        });
+        model.stage(draft).expect("the chased draft seats");
+        rt.block_on(model.place(false))
+            .expect("the sim arm accepted");
+        let path = format!(
+            "trading/{}/orders/{}",
+            model.account(),
+            model.orders()[0].intent_id
+        );
+        let walking = model.read(&path).expect("the order")["chase"].clone();
+        assert_eq!(walking["state"], "chasing", "{walking}");
+        drop(model);
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        settle(&mut app, &rx, &rt, &ground);
+        let carried = app.models()[0].read(&path).expect("the order")["chase"].clone();
+        assert_eq!(carried, walking);
+    }
+
+    /// Across a sign over two rows
+    /// `trading/<id>/…` answered nothing until the root seated again. Every
+    /// row reads through the flight, its book as rendered.
+    #[test]
+    fn the_trading_node_answers_every_row_across_a_two_row_sign() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let sim = taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row");
+        let paper = taji_trading::accounts::mint(
+            dir.path(),
+            None,
+            taji_trading::Brokerage::of(taji_alpaca::venue()),
+            false,
+            "PA1",
+            "",
+            "alpaca",
+        )
+        .expect("the paper row");
+        let state_dir = dir.path().to_path_buf();
+        let ground = move || Ground {
+            rows: vec![sim.clone(), paper.clone()],
+            state_dir: state_dir.clone(),
+            vault: None,
+            read: Duration::ZERO,
+        };
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        // The paper row on a carried arm, as a bound venue row carries: no
+        // credential is read.
+        let carry =
+            taji_trading::config::Carry::hub(taji_trading::hub::Hub::quiet(rt.handle().clone()))
+                .sim_armed(&ground().rows[1].id, None);
+        app.reboot(ground(), rt.handle(), |_| {}, Some(carry), Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let ids: Vec<String> = app.bound().into_keys().collect();
+        assert_eq!(ids.len(), 2, "both rows bound: {ids:?} {:?}", app.unbound());
+        let node = |app: &TradingState| {
+            crate::tree::TradingNode::live(app.models().to_vec(), Default::default())
+                .with_preserved(app.preserved())
+                .with_settling(app.keeping().to_vec(), app.preserved_exits())
+        };
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        assert!(app.bridge.is_none(), "the flight is up");
+        for id in &ids {
+            let account = node(&app).read(&format!("trading/{id}/account"));
+            assert_eq!(account.expect(id)["account"], id.as_str());
+        }
+        render(&mut app, &rx, &rt, &ground);
+        assert!(app.bridge.is_none() && app.keeping().is_empty());
+        for id in &ids {
+            let account = node(&app).read(&format!("trading/{id}/account"));
+            assert_eq!(account.expect(id)["account"], id.as_str());
+        }
+        settle(&mut app, &rx, &rt, &ground);
+        for id in &ids {
+            assert!(node(&app).read(&format!("trading/{id}/account")).is_some());
+        }
+    }
+
+    /// A reboot parked every seat thread on
+    /// the kernel loop, a module mid-turn holding the loop until its turn
+    /// ended. The loop only asks; the flight waits for the ack, quiesces the
+    /// old root, waits for it to go, and only then boots, so no fold begins
+    /// while anything can still write through the old one.
+    #[test]
+    fn a_reboot_parks_the_runners_off_the_loop_before_the_replay() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let seats = Arc::new(StubSeats::default());
+        let (mut app, rx) = waking_with(&seats);
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let old = app.bridge.as_ref().expect("the sim root").root.clone();
+        let gone = Arc::downgrade(&old);
+        let (open, turn) = std::sync::mpsc::channel();
+        let ended = seats.hold("busy", old.clone(), turn);
+        app.flown.lock().unwrap().clear();
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        assert!(seats.turning("busy"), "the loop held until the turn ended");
+
+        open.send(()).expect("the seat is mid-turn");
+        // `old` is a task still finishing with the old root once the thread parked.
+        render(&mut app, &rx, &rt, &ground);
+        assert!(old.is_quiet(), "quiesced while it was still held");
+        drop(old);
+        settle(&mut app, &rx, &rt, &ground);
+        assert_eq!(
+            *app.flown.lock().unwrap(),
+            ["parked", "quiesced", "rendered", "released", "booting"]
+        );
+        assert_eq!(gone.strong_count(), 0, "the old root is gone");
+        assert!(app.bridge.is_some() && seats.bound().contains_key("taji_sim"));
+        for _ in 0..200 {
+            if ended.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ended.load(std::sync::atomic::Ordering::SeqCst), "reaped");
+    }
+
+    /// A thread whose park outlasts the deadline is stopped and the flight
+    /// goes on: quiesced, its root let go once the thread ends, joined by
+    /// the reaper, and said.
+    #[test]
+    fn a_park_past_its_deadline_stops_that_seat_and_the_flight_goes_on() {
+        let logged = crate::logged();
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let seats = Arc::new(StubSeats::default());
+        let (mut app, rx) = waking_with(&seats);
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let old = app.bridge.as_ref().expect("the sim root").root.clone();
+        app.park_deadline = Duration::from_millis(100);
+        let (open, turn) = std::sync::mpsc::channel();
+        let ended = seats.hold("hung", old, turn);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = open.send(());
+        });
+        app.flown.lock().unwrap().clear();
+
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        settle(&mut app, &rx, &rt, &ground);
+
+        assert_eq!(
+            *app.flown.lock().unwrap(),
+            ["stopped", "quiesced", "rendered", "released", "booting"]
+        );
+        assert!(ended.load(std::sync::atomic::Ordering::SeqCst), "it ended");
+        assert!(app.bridge.is_some());
+        assert!(seats.names().is_empty(), "no stopped seat kept as seated");
+        let lines = logged.lock().unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("hung's thread held its root past ")
+                    && l.ends_with(" ms: stopped")),
+            "{lines:?}"
+        );
+    }
+
+    /// Asking every thread to park returns at once, however long a module
+    /// takes to finish its turn; the ack comes when it has.
+    #[test]
+    fn a_park_never_blocks_the_loop() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let sim = taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row");
+        let bridge = bridge::booted(&[sim], &rt, dir.path().to_path_buf(), None, None)
+            .expect("the sim arm boots");
+        let seats = StubSeats::default();
+        let (open, turn) = std::sync::mpsc::channel();
+        let ended = seats.hold("busy", bridge.root.clone(), turn);
+
+        let parked = seats.park();
+        assert!(seats.turning("busy"), "the ask waited out the turn");
+        open.send(()).expect("the seat is mid-turn");
+        // A hang guard on the ack the opened turn sends.
+        assert!(
+            parked
+                .into_iter()
+                .all(|seat| seat.wait(Duration::from_secs(60)))
+        );
+        assert!(!seats.turning("busy"), "acked after its turn");
+        seats.seat(None);
+        for _ in 0..200 {
+            if ended.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A seated root and a holder of it the test keeps: the shape of a
+    /// thread or task the reboot does not know of.
+    fn held_through_a_reboot(
+        exit_wait: Duration,
+        seats: &Arc<StubSeats>,
+    ) -> (
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        TradingState,
+        std::sync::mpsc::Receiver<Wake>,
+        Arc<taji_trading::TradingRoot>,
+        impl Fn() -> Ground,
+    ) {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let sim = taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row");
+        let state_dir = dir.path().to_path_buf();
+        let ground = move || Ground {
+            rows: vec![sim.clone()],
+            state_dir: state_dir.clone(),
+            vault: None,
+            read: Duration::ZERO,
+        };
+        let rt = runtime();
+        let (mut app, rx) = waking_with(seats);
+        seated_with_a_resting_order(&mut app, &rx, &rt, &ground);
+        app.exit_wait = exit_wait;
+        let held = app.bridge.as_ref().expect("the sim root").root.clone();
+        app.flown.lock().unwrap().clear();
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        (dir, rt, app, rx, held, ground)
+    }
+
+    /// The new root boots only once nothing
+    /// holds the old one, which is quiet meanwhile.
+    #[test]
+    fn the_flight_waits_for_the_old_root_to_release() {
+        let seats = Arc::new(StubSeats::default());
+        let (_dir, rt, mut app, rx, held, ground) =
+            held_through_a_reboot(Duration::from_secs(30), &seats);
+        for _ in 0..200 {
+            if app.flown.lock().unwrap().contains(&"quiesced") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(held.is_quiet(), "quiesced before the barrier");
+        render(&mut app, &rx, &rt, &ground);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "no boot while the old root is held"
+        );
+        assert_eq!(*app.flown.lock().unwrap(), ["quiesced", "rendered"]);
+
+        drop(held);
+        settle(&mut app, &rx, &rt, &ground);
+        assert_eq!(
+            *app.flown.lock().unwrap(),
+            ["quiesced", "rendered", "released", "booting"]
+        );
+        assert!(app.bridge.is_some() && seats.bound().contains_key("taji_sim"));
+    }
+
+    /// A root still held past the wait fails the flight closed, never two
+    /// roots on one journal, and the boot is asked again once the wait has
+    /// passed once more.
+    #[test]
+    fn a_held_old_root_fails_closed_and_rearms() {
+        let seats = Arc::new(StubSeats::default());
+        let (_dir, rt, mut app, rx, held, ground) =
+            held_through_a_reboot(Duration::from_millis(200), &seats);
+        render(&mut app, &rx, &rt, &ground);
+        let booted = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the flight lands");
+        assert!(
+            matches!(&booted, Wake::Booted(_, b) if matches!(&**b, Err(taji_trading::TradingError::Config(why)) if why == STILL_HELD)),
+            "{booted:?}"
+        );
+        app.woke_over(booted, &ground, rt.handle(), |_| {});
+        assert!(app.bridge.is_none(), "nothing seated over a held root");
+        assert!(!app.flown.lock().unwrap().contains(&"booting"));
+
+        let rearmed = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the boot is asked again");
+        assert!(
+            matches!(rearmed, Wake::Rebind(token) if token == app.boots),
+            "{rearmed:?}"
+        );
+        drop(held);
+        app.woke_over(rearmed, &ground, rt.handle(), |_| {});
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.bridge.is_some() && seats.bound().contains_key("taji_sim"));
+    }
+
+    /// A flight that fails drops the books it kept: a frozen book never
+    /// answers past its flight, nor holds the gate.
+    #[test]
+    fn a_frozen_book_drops_on_err() {
+        let seats = Arc::new(StubSeats::default());
+        let (_dir, rt, mut app, rx, held, ground) =
+            held_through_a_reboot(Duration::from_millis(100), &seats);
+        render(&mut app, &rx, &rt, &ground);
+        assert!(!app.preserved().is_empty(), "kept through the flight");
+        let booted = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the flight lands");
+        app.woke_over(booted, &ground, rt.handle(), |_| {});
+
+        assert!(app.preserved().is_empty() && app.carried().is_empty());
+        assert!(app.models().is_empty() && app.keeping().is_empty());
+        assert!(!seats.bound().contains_key("taji_sim"));
+        assert!(!app.bound().contains_key("taji_sim"));
+        assert!(
+            app.unbound()["taji_sim"].contains(STILL_HELD),
+            "{:?}",
+            app.unbound()
+        );
+        drop(held);
+    }
+
+    /// The cost of keeping a book through a flight: the loop's (marking it
+    /// kept, under 1 ms) and the render's (rendering the fixture rig's
+    /// largest book at quiesce), timed, debug. `TAJI_PRESERVE_ORDERS` sets how
+    /// many orders rest on it (default 200).
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn preserve_bench_renders_the_largest_book() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let hub = taji_trading::hub::Hub::quiet(rt.handle().clone());
+        let carry = Some(taji_trading::config::Carry::hub(hub));
+        app.reboot(ground(), rt.handle(), |_| {}, carry, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let orders: usize = std::env::var("TAJI_PRESERVE_ORDERS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(200);
+        let model = app.models()[0].clone();
+        for n in 0..orders {
+            // Letters alone: a digit could spell a future's contract.
+            let symbol: String = [n / 676, n / 26 % 26, n % 26]
+                .iter()
+                .map(|d| char::from(b'A' + *d as u8))
+                .collect();
+            model.mark(&symbol, Decimal::new(20_000, 2), jiff::Timestamp::now());
+            let draft = taji_trading::Draft::human(
+                format!("equity:{symbol}").parse().unwrap(),
+                Decimal::new(10_000, 2),
+                Decimal::new(20_000, 2),
+                Side::Buy,
+            );
+            model.stage(draft).expect("the draft seats");
+            rt.block_on(model.place(false))
+                .expect("the sim arm accepted");
+        }
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(300)).await });
+        let bytes = serde_json::to_vec(&model.snapshot()).unwrap().len();
+        drop(model);
+        let mut took = Vec::new();
+        for _ in 0..5 {
+            app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+            took.push(app.held.last().unwrap().preserve);
+            settle(&mut app, &rx, &rt, &ground);
+        }
+        let rendered = app.rendered.split_off(app.rendered.len() - 5);
+        println!(
+            "preserve bench: {orders} orders, {bytes} bytes rendered, preserve {:?}, rendered off the loop {:?}",
+            took, rendered
+        );
+        assert!(
+            took.iter()
+                .all(|loop_time| *loop_time < Duration::from_millis(1)),
+            "the loop held {took:?}"
+        );
+    }
+
+    /// Every reboot names the loop time it held
+    /// and why it ran, with a carry and without.
+    #[test]
+    fn a_reboot_logs_the_loop_time_it_held() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Seats);
+        settle(&mut app, &rx, &rt, &ground);
+
+        let held: Vec<(bool, Trigger)> = app.held.iter().map(|h| (h.carry, h.trigger)).collect();
+        assert_eq!(
+            held,
+            [(false, Trigger::Boot), (true, Trigger::Seats)],
+            "{:?}",
+            app.held
+        );
+        let line = app.held[1].to_string();
+        assert!(line.starts_with("reboot held the loop "), "{line}");
+        assert!(line.ends_with(" carry=true trigger=seats)"), "{line}");
+        for part in ["ground=0 ", "preserve=", "runners=", "unseat=", "prepare="] {
+            assert!(line.contains(part), "{line}");
+        }
+    }
+
+    /// `data.yahoo` set in the hub's own state dir, as the kernel does it: a
+    /// settings POST, then a switch. Off drops Yahoo from what the plane
+    /// links; on brings it back. Its worker is a fake that no read reaches.
+    #[test]
+    fn the_data_yahoo_setting_switches_yahoo() {
+        use taji_plugin::vendor::python::{CallError, Worker};
+        use taji_trading::hub::HistoryPlane;
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.vendors = crate::wire::fixture::composed().vendors().clone();
+        app.vendors.workers(Arc::new(|_: &str, _| {
+            Ok(Worker::fake(|_, name, _| {
+                Err(CallError::Worker(format!("{name}: no read is made")))
+            }))
+        }));
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let yahoo = |plane: &Plane| plane.linked().contains(&taji_yahoo::provider());
+        assert!(yahoo(&app.plane), "on with no setting");
+        let settings = crate::wire::settings::Settings::load(dir.path());
+        let changes = crate::wire::ws::Stamper::booted();
+        for on in [false, true] {
+            let set = crate::wire::Request {
+                method: "POST".into(),
+                path: "/verb/ui/settings/set".into(),
+                body: serde_json::json!({"key": "data.yahoo", "value": on})
+                    .to_string()
+                    .into_bytes(),
+                token: None,
+                scope: taji_plugin::Scope::Local,
+                hand: false,
+                nonce: None,
+                origin: None,
+                upgrade: None,
+                ws_key: None,
+                accept_encoding: None,
+                chat: None,
+                client: None,
+            };
+            let reply =
+                crate::wire::settings::intercept(&set, &settings, &changes, &Default::default())
+                    .expect("ours");
+            assert_eq!(reply.status, 200);
+            app.plane.switch_data();
+            assert_eq!(yahoo(&app.plane), on);
+        }
+    }
+
+    fn session_vault(dir: &std::path::Path) -> Arc<taji_secrets::UnlockedVault> {
+        Arc::new(
+            taji_secrets::VaultHandle::open(dir)
+                .and_then(|h| {
+                    h.unlock(&taji_secrets::SecretBytes::from_slice(
+                        b"the session password",
+                    ))
+                })
+                .expect("the vault opens"),
+        )
+    }
+
+    fn row(exec: Exec, price: Decimal, state: LineState) -> OrderRow {
+        OrderRow {
+            intent_id: Uuid::now_v7(),
+            symbol: "AMD".to_string(),
+            side: Side::Sell,
+            exec,
+            price,
+            qty: Decimal::new(600, 0),
+            tif: Tif::Day,
+            state,
+        }
+    }
+
+    fn seated(app: &mut TradingState, rows: Vec<OrderRow>) {
+        app.views.insert(
+            "AMD".to_string(),
+            SymbolView {
+                position_qty: Decimal::new(600, 0),
+                basis: Some(Decimal::new(10000, 2)),
+                orders: rows,
+                venue_orders: Vec::new(),
+            },
+        );
+    }
+
+    /// Every venue answer says so on the chart, and stops saying
+    /// it: an echo that stayed would be a log, and the book is the log.
+    #[test]
+    fn the_venue_echo_posts_on_an_answer_and_ages_out() {
+        let mut app = state();
+        let row = row(Exec::Lmt, Decimal::new(21240, 2), LineState::Working);
+        let intent_id = row.intent_id;
+        seated(&mut app, vec![row]);
+        app.on_event(&ModelEvent::Failed {
+            path: format!("trading/alpaca_paper_0000/orders/{intent_id}"),
+            err: "insufficient buying power".to_string(),
+        });
+        let echoed = app.echoed.clone().expect("an echo");
+        assert_eq!(echoed.symbol, "AMD".to_string());
+        assert_eq!(echoed.text, "FAILED · insufficient buying power");
+
+        let desk_id = DeskId(Uuid::now_v7());
+        app.rebuild("AMD", desk_id, Some(213.10));
+        assert!(app.echoed.is_some(), "still inside the linger");
+
+        app.echoed.as_mut().expect("an echo").at = Instant::now() - ECHO_LINGER;
+        app.rebuild("AMD", desk_id, Some(213.10));
+        assert!(app.echoed.is_none(), "it ages out on the next rebuild");
+    }
+
+    /// An answer about an intent no surface knows says nothing: there is no
+    /// pane to say it on.
+    #[test]
+    fn an_echo_about_an_unknown_intent_is_not_posted() {
+        let mut app = state();
+        app.on_event(&ModelEvent::Failed {
+            path: format!("trading/alpaca_paper_0000/orders/{}", Uuid::now_v7()),
+            err: "gone".to_string(),
+        });
+        assert!(app.echoed.is_none());
+    }
+
+    /// Only an order node names an intent; the account and the plan are not
+    /// receipts about one line.
+    #[test]
+    fn only_an_order_node_names_an_intent() {
+        let id = Uuid::now_v7();
+        assert_eq!(
+            order_id(&format!("trading/alpaca_paper_0000/orders/{id}")),
+            Some(id)
+        );
+        assert_eq!(order_id("trading/alpaca_paper_0000/account"), None);
+        assert_eq!(order_id("trading/alpaca_paper_0000/plans"), None);
+        assert_eq!(order_id("trading/alpaca_paper_0000/orders/not-an-id"), None);
+    }
+
+    /// A receipt is posted once. A node that changes again for another reason —
+    /// the pending line seated by the next drag — must not re-post an answer
+    /// the trader has already read.
+    #[test]
+    fn the_same_answer_is_not_posted_twice() {
+        let mut app = state();
+        let row = row(Exec::Lmt, Decimal::new(21240, 2), LineState::Working);
+        let intent_id = row.intent_id;
+        seated(&mut app, vec![row]);
+        let path = format!("trading/alpaca_paper_0000/orders/{intent_id}");
+        app.on_event(&ModelEvent::Failed {
+            path: path.clone(),
+            err: "gone".to_string(),
+        });
+        app.echoed = None;
+        app.on_event(&ModelEvent::Changed { path });
+        assert!(
+            app.echoed.is_none(),
+            "no model, no fresh answer — and nothing re-posted"
+        );
+    }
+
+    /// The plane forwards `get` and `held_spans` to its seated hub, whose
+    /// store holds the minutes: listed, and a store-only read past them a miss.
+    #[test]
+    fn a_seated_plane_gets_through_its_hub() {
+        use taji_brokerage::{DataProduct, EquitySession, Get, Policy};
+        use taji_trading::hub::HistoryPlane;
+        use taji_trading::hub::store::{Fetch, Series, Store};
+        use taji_types::Timeframe;
+        let from = 1_704_292_200;
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let cache = tempfile::tempdir().expect("a temp cache");
+        let store = Store::new(cache.path().to_path_buf());
+        let bars: Vec<taji_types::OHLCV> = (0..3)
+            .map(|i| taji_types::OHLCV {
+                time: from + i * 60,
+                open: d(1.0),
+                high: d(1.0),
+                low: d(1.0),
+                close: d(1.0),
+                volume: d(1.0),
+                vwap: None,
+                ..taji_types::OHLCV::default()
+            })
+            .collect();
+        store
+            .seed(
+                &Series {
+                    symbol: "AAPL".into(),
+                    class: taji_brokerage::InstrumentClass::Equity,
+                    interval: taji_brokerage::Interval::OneMinute,
+                    adjustment: taji_types::Adjustment::SplitSpinoff,
+                    provider: taji_alpaca::provider(),
+                    session: EquitySession::Regular,
+                },
+                &bars,
+                (from, from + 180),
+                false,
+                Fetch {
+                    at_utc: from + 180,
+                    from,
+                    to: from + 180,
+                    rows: bars.len(),
+                    cost_usd: Decimal::ZERO,
+                },
+                None,
+                None,
+            )
+            .expect("the minutes");
+        let plane = Plane::default();
+        plane.seat(
+            Some(taji_trading::hub::Hub::sourced(
+                Vec::new(),
+                crate::wire::fixture::composed().vendors().seat().0,
+                runtime.handle().clone(),
+                store,
+            )),
+            Vec::new(),
+        );
+        assert_eq!(plane.held_spans(None, &[crate::it("equity:AAPL")]).len(), 1);
+        let past = Get {
+            product: DataProduct::Bars,
+            provider: None,
+            class: None,
+            symbols: vec!["equity:AAPL".parse().unwrap()],
+            timeframe: Some(Timeframe::OneMinute),
+            adjustment: None,
+            session: None,
+            words: std::collections::BTreeMap::new(),
+            limit: None,
+            from: Some(from),
+            to: from + 600,
+            at: None,
+        };
+        let held = Policy {
+            store_only: true,
+            ..Policy::default()
+        };
+        let got = plane.get(&past, &held, from + 3_600).block();
+        assert!(matches!(got, Ok(Err(_))), "{got:?}");
+    }
+}

@@ -1,0 +1,43 @@
+# `cargo deny check`.
+[advisories]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# cargo-deny cannot warn on an unmaintained crate, so each one held now is named; a new one fails.
+ignore = [
+    { id = "RUSTSEC-2025-0141", reason = "bincode unmaintained, no flaw", expiry = "2027-02-17" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no flaw", expiry = "2027-02-17" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no flaw", expiry = "2027-02-17" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained, no flaw", expiry = "2027-02-17" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained, no flaw", expiry = "2027-02-17" },
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.39 under object_store 0.13 under polars 0.55 (latest; parquet forces polars-io/cloud). Only object_store's HTTP and S3 clients parse XML; Taji's polars reads (wire/register.rs parquet() on a canonicalized path, the ignored ticks test) scan local files, never a URL", expiry = "2027-02-17" },
+    { id = "RUSTSEC-2026-0195", reason = "as RUSTSEC-2026-0194", expiry = "2027-02-17" },
+]
+
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+wildcards = "deny"
+allow-wildcard-paths = true
+multiple-versions = "warn"

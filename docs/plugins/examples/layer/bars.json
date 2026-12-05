@@ -1,0 +1,17 @@
+[
+  {
+    "symbol": "SPY",
+    "provider": "samplefeed",
+    "start_dt": "2026-12-04T20:30:00+00:00",
+    "knowable": "2026-12-04T20:45:00+00:00",
+    "open": 143.27,
+    "high": 143.4,
+    "low": 143.22,
+    "close": 143.39,
+    "volume": 348000,
+    "vwap": null,
+    "trade_count": null,
+    "up_volume": null,
+    "down_volume": null
+  }
+]

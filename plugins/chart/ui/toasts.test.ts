@@ -1,0 +1,73 @@
+import { expect, test } from "bun:test";
+import { registerDom } from "@taji/kit/test/dom";
+
+if (!("document" in globalThis)) registerDom();
+const { act, createElement, useEffect } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { Toast } = await import("@base-ui/react/toast");
+const { default: ToastStack } = await import("@taji/kit/ui/ToastStack");
+const { ring } = await import("./toasts");
+
+test("a long sound strikes until it is stopped", async () => {
+  let struck = 0;
+  const stop = ring(1, 3, () => struck++, 10);
+  await Bun.sleep(25);
+  stop();
+  const at = struck;
+  await Bun.sleep(60);
+  expect(at).toBeGreaterThanOrEqual(2);
+  expect(struck).toBe(at);
+});
+
+test("a sound played once strikes once", async () => {
+  let struck = 0;
+  ring(1, 0, () => struck++, 10);
+  await Bun.sleep(40);
+  expect(struck).toBe(1);
+});
+
+test("a drag on a toast's words does not start its swipe-to-dismiss", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  function Probe() {
+    const toast = Toast.useToastManager();
+    useEffect(() => {
+      toast.add({
+        data: { eid: "notice" },
+        title: createElement("span", { className: "nt-head" }, "Limit order rejected on TSLA"),
+        description: createElement("span", { className: "nt-words" }, "insufficient buying power"),
+      });
+    }, []);
+    return createElement(ToastStack, { container: host });
+  }
+  act(() => root.render(createElement(Toast.Provider, null, createElement(Probe))));
+  const toastEl = host.querySelector(".toast")!;
+  const words = host.querySelector(".nt-words")!;
+  expect(host.querySelector(".toast-body")?.hasAttribute("data-swipe-ignore")).toBe(true);
+  act(() => {
+    words.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, pointerId: 1, bubbles: true }));
+    words.dispatchEvent(new PointerEvent("pointermove", { clientX: 140, clientY: 60, pointerId: 1, bubbles: true }));
+  });
+  expect(toastEl.hasAttribute("data-swiping")).toBe(false);
+  act(() => root.unmount());
+  host.remove();
+});
+
+test("a fire's toast names the ticker, not the kernel's item", async () => {
+  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+  const { default: AlertFires } = await import("./toasts");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const watch = { id: "w1", symbol: "equity:SPY", price: 500, message: "SPY crossing 500", notify: { toast: true, sound: false, sound_secs: 0 }, fires: [] as { at_utc: number }[] };
+  client.setQueryData(["read", "desk/d/watches"], [watch]);
+  const tree = () => createElement(QueryClientProvider, { client }, createElement(Toast.Provider, null, createElement(AlertFires, { deskId: "d", chart: null }), createElement(ToastStack, { container: host })));
+  await act(async () => root.render(tree()));
+  await act(async () => {
+    client.setQueryData(["read", "desk/d/watches"], [{ ...watch, fires: [{ at_utc: 1 }] }]);
+    await Bun.sleep(20);
+  });
+  expect(host.querySelector(".af-tick")?.textContent).toBe("SPY");
+  act(() => root.unmount());
+  host.remove();
+});

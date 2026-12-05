@@ -1,0 +1,29 @@
+id = "openai"
+name = "OpenAI"
+version = "0.1.0"
+about = "Voice conversations with the desk's agent through OpenAI Realtime."
+free = false
+
+[[link]]
+form = "openai"
+kind = "fields"
+group = "Voice"
+title = "OpenAI"
+lede = "Paste your OpenAI API key; Taji verifies it with one models read and seals it in your vault."
+next = "Paste the API key"
+risk = "Voice sessions are billed to your OpenAI key."
+act = "Link"
+brief = { why = "Talk to your desk's agent and hear it answer.", reads = "While voice is on, everything the microphone hears goes to OpenAI, billed to your key.", never = "The voice never places or approves an order and reads no account.", need = "An OpenAI API key with billing." }
+steps = [
+  { id = "key", title = "Copy your API key", say = "On OpenAI's API keys page, create a secret key and copy it.", open = "https://platform.openai.com/api-keys" },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+]
+sources = [
+  ["API keys", "https://platform.openai.com/api-keys"],
+]
+
+[link.refusals]
+invalid_key = "OpenAI did not accept that API key. Check or create a key on OpenAI's API keys page, then link again."
+no_credit = "OpenAI refused for billing or quota. Add credit or raise the billing limit on your OpenAI account, then try again."

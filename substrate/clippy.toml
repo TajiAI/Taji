@@ -1,0 +1,1 @@
+disallowed-methods = [{ path = "jiff::Timestamp::now", reason = "read time through stadium::clock::Clock" }]

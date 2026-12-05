@@ -1,0 +1,41 @@
+/* A ticket's book strip (`Strip.tsx`), drawn as the DOM's rows: bid bars growing left of the price, ask bars right of
+   it, each its size beyond its end; each under a disclosure, as the instrument's figures are. */
+.bk{display:flex;flex-direction:column;font-size:var(--fs-dense);color:var(--ink)}
+.bk[data-off]{opacity:.5}
+.bk-row{display:grid;grid-template-columns:minmax(0,1fr) 88px minmax(0,1fr);height:18px}
+.bk-px{display:flex;align-items:center;justify-content:center;white-space:nowrap}
+.bk-cell{display:flex;align-items:center;gap:var(--sp-4);min-width:0}
+.bk-cell.bid{--h:var(--dom-bid);flex-direction:row-reverse}
+.bk-cell.ask{--h:var(--dom-ask)}
+.bk-bar{flex:none;width:calc((100% - var(--dom-size-w)) * var(--f));min-width:var(--sp-6);height:var(--dom-pill-h);border-radius:var(--r-pill);
+  transition:width var(--dur-dom) var(--ease-dom)}
+.bk-cell.bid .bk-bar{background:linear-gradient(to left,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));
+  box-shadow:inset 1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
+.bk-cell.ask .bk-bar{background:linear-gradient(to right,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));
+  box-shadow:inset -1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
+.bk-size{flex:none;color:var(--ink-2)}
+/* the spread between the asks and the bids; with none served, a hairline */
+.bk-mid{display:flex;align-items:center;justify-content:center;height:16px;font-size:var(--fs-micro);color:var(--ink-2)}
+.bk-mid:empty{height:1px;margin:var(--sp-2) 0;background:var(--line)}
+/* a spread's leg: its best bid and ask on one row, the two prices side by side */
+.bk.one{display:grid;grid-template-columns:minmax(0,1fr) auto auto minmax(0,1fr);align-items:center;gap:var(--sp-8);height:18px}
+/* a 24px target at least, as a spread's stacked legs need (WCAG 2.5.8) */
+.bk-fold>summary{display:flex;align-items:center;gap:var(--sp-4);min-height:24px;width:fit-content;max-width:100%;list-style:none;cursor:pointer;
+  font-size:var(--fs-dense);color:var(--ink-2)}
+.bk-fold>summary::-webkit-details-marker{display:none}
+.bk-fold>summary:hover{color:var(--ink)}
+.bk-fold>summary>svg{flex:none}
+.bk-fold[open]>summary>svg{rotate:90deg}
+/* a leg's summary holds its name and its one-row strip across the ticket */
+.bk-fold>summary:has(.bk.one){width:auto}
+.bk-fold>summary .bk.one{flex:1;min-width:0}
+.bk-fold>.bk{margin-top:var(--sp-4)}
+.bk-figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:var(--sp-12) var(--sp-8);margin:var(--sp-8) 0 0}
+.bk-figs dl{display:grid;gap:var(--sp-8);margin:0}
+.bk-figs dt{font-size:var(--fs-micro);color:var(--ink-2)}
+.bk-figs dd{margin:0;font-size:var(--fs-dense);color:var(--ink);white-space:nowrap}
+.bk-h{margin:var(--sp-12) 0 0;font-size:var(--fs-dense);font-weight:600;color:var(--ink)}
+/* forced colours drop the bars' gradient and cap, so a bar's length, which is its size, would vanish */
+@media (forced-colors:active){
+  .bk-cell:is(.bid,.ask) .bk-bar{background:CanvasText}
+}

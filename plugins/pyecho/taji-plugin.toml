@@ -1,0 +1,19 @@
+id = "pyecho"
+name = "Python echo"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["pyecho.py"]
+python = {}
+
+[[kernel.verbs]]
+route = "pyecho/say"
+name = "pyecho_say"
+description = "Tell the pyecho plugin, a Python process, some text: it answers `{said}` (with `packaging`'s version where its lock carries it) and keeps it as its node `pyecho`."
+schema = { type = "object", properties = { text = { type = "string" } }, required = ["text"] }
+scopes = ["local", "agent", "page"]
+
+[[kernel.nodes]]
+path = "pyecho"
+description = "the last text the pyecho plugin was told"

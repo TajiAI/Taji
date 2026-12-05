@@ -1,0 +1,77 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"equity:SPY\":\"alpaca\"}",
+    "source": "{\"equity:SPY\":\"vendor\"}"
+  },
+  "pretty": "+------+---------+--------------+---------------+-------------+------------------+---------+------+-------------------------------+----------------+---------+-----------+----------+\n| id   | symbols | knowable_utc | published_utc | updated_utc | headline         | summary | body | url                           | author         | source  | image_url | provider |\n+------+---------+--------------+---------------+-------------+------------------+---------+------+-------------------------------+----------------+---------+-----------+----------+\n| 1001 | [SPY]   | 1791462600   | 1791462600    | 1791462600  | Example headline |         | ...  | https://example.com/news/1001 | Example author | example |           | alpaca   |\n+------+---------+--------------+---------------+-------------+------------------+---------+------+-------------------------------+----------------+---------+-----------+----------+",
+  "rows": 1,
+  "schema": [
+    [
+      "id",
+      "Utf8",
+      false
+    ],
+    [
+      "symbols",
+      "List(Utf8)",
+      false
+    ],
+    [
+      "knowable_utc",
+      "Int64",
+      false
+    ],
+    [
+      "published_utc",
+      "Int64",
+      false
+    ],
+    [
+      "updated_utc",
+      "Int64",
+      true
+    ],
+    [
+      "headline",
+      "Utf8",
+      false
+    ],
+    [
+      "summary",
+      "Utf8",
+      true
+    ],
+    [
+      "body",
+      "Utf8",
+      true
+    ],
+    [
+      "url",
+      "Utf8",
+      true
+    ],
+    [
+      "author",
+      "Utf8",
+      true
+    ],
+    [
+      "source",
+      "Utf8",
+      true
+    ],
+    [
+      "image_url",
+      "Utf8",
+      true
+    ],
+    [
+      "provider",
+      "Utf8",
+      true
+    ]
+  ]
+}

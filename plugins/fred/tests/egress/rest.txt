@@ -1,0 +1,16 @@
+http GET /releases/dates?api_key=fred-TEST&file_type=json&realtime_start=2026-10-12&realtime_end=2026-10-19&include_release_dates_with_no_data=true&order_by=release_date&sort_order=asc&limit=1000&offset=0
+accept: */*
+accept-encoding: gzip
+
+http GET /releases/dates?api_key=fred-TEST&file_type=json&realtime_start=2026-10-12&realtime_end=2026-10-19&include_release_dates_with_no_data=true&order_by=release_date&sort_order=asc&limit=1000&offset=1000
+accept: */*
+accept-encoding: gzip
+
+http GET /series/observations?api_key=fred-TEST&file_type=json&series_id=CPIAUCSL&output_type=2&vintage_dates=2026-10-13%2C2026-10-14&observation_start=2026-06-01
+accept: */*
+accept-encoding: gzip
+
+http GET /series?api_key=fred-TEST&file_type=json&series_id=GNPCA
+accept: */*
+accept-encoding: gzip
+

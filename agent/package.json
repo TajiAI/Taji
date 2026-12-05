@@ -1,0 +1,28 @@
+{
+  "name": "@taji/agent",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "test": "bun test",
+    "test:watch": "bun test --watch"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@taji/wire": "workspace:*",
+    "add-mcp": "2.6.1",
+    "ajv": "8.20.0",
+    "apache-arrow": "21.2.0",
+    "jsonc-parser": "3.3.1",
+    "playwright-core": "1.65.2",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/bun": "1.4.5",
+    "@types/qrcode": "1.5.6",
+    "typescript": "7.0.2"
+  }
+}

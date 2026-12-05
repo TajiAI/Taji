@@ -1,0 +1,62 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"future:ESZ26\":\"databento\"}",
+    "source": "{\"future:ESZ26\":\"vendor\"}"
+  },
+  "pretty": "+--------+---------------------+---------------------+---------------------+------------+-----------------+----------+---------------+----------+-----------+\n| symbol | ts_event            | ts_init             | ts_ref              | stat       | price           | quantity | update_action | computed | provider  |\n+--------+---------------------+---------------------+---------------------+------------+-----------------+----------+---------------+----------+-----------+\n| ESZ26  | 1791419399998750000 | 1791419400000000000 | 1791383400000000000 | settlement | 5791.2500000000 |          | new           | []       | databento |\n+--------+---------------------+---------------------+---------------------+------------+-----------------+----------+---------------+----------+-----------+",
+  "rows": 1,
+  "schema": [
+    [
+      "symbol",
+      "Utf8",
+      false
+    ],
+    [
+      "ts_event",
+      "Int64",
+      false
+    ],
+    [
+      "ts_init",
+      "Int64",
+      false
+    ],
+    [
+      "ts_ref",
+      "Int64",
+      true
+    ],
+    [
+      "stat",
+      "Utf8",
+      false
+    ],
+    [
+      "price",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "quantity",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "update_action",
+      "Utf8",
+      true
+    ],
+    [
+      "computed",
+      "List(Utf8)",
+      false
+    ],
+    [
+      "provider",
+      "Utf8",
+      true
+    ]
+  ]
+}

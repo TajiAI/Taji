@@ -1,0 +1,1305 @@
+{
+  "providers": [
+    {
+      "about": "A US broker with a free paper account: trade stocks, options and crypto through it and read its market data.",
+      "provider": "alpaca"
+    },
+    {
+      "about": "A US broker for stocks, options and futures, reached with your own TradeStation API key.",
+      "provider": "tradestation"
+    },
+    {
+      "about": "Your Robinhood account, reached through the tools Robinhood gives agents: market data and account reads (orders disabled until walked).",
+      "provider": "robinhood-agentic"
+    },
+    {
+      "about": "Your Robinhood account's market data, read as Robinhood's website reads it once you sign in in Chrome: live quotes, trades and minute bars, and no orders.",
+      "provider": "robinhood-web"
+    },
+    {
+      "about": "Interactive Brokers, reached through the Gateway or TWS you keep logged in: stocks, options, futures and more.",
+      "provider": "ibkr"
+    },
+    {
+      "about": "Your Schwab brokerage account, reached through your own Trader API app: orders and market data.",
+      "provider": "schwab"
+    },
+    {
+      "about": "A futures broker: trade futures through your own Tradovate account and API key.",
+      "provider": "tradovate"
+    },
+    {
+      "about": "Pay-as-you-go market data: bars, trades and quotes for stocks, options and futures.",
+      "provider": "databento"
+    },
+    {
+      "about": "Market data from Massive, formerly Polygon.io: bars, quotes, trades and more for stocks, options, futures, indexes and crypto.",
+      "provider": "massive"
+    },
+    {
+      "about": "The SEC's free public filings database: every US-listed company's filings to read and search, its financial statements, its insiders' trades and the funds that hold it, straight from what was filed.",
+      "provider": "edgar"
+    },
+    {
+      "about": "The St. Louis Fed's free economic database: point-in-time values and past dates of the US headline releases, such as CPI, jobs and interest rates.",
+      "provider": "fred"
+    },
+    {
+      "about": "Cboe's free daily history of its indexes, with no account: each day's close of SPX, VIX, VIX1D and VVIX since each began, and the open, high and low of VIX and VIX1D, a day's row known early the next morning.",
+      "provider": "cboe-daily"
+    },
+    {
+      "about": "State Street's free daily holdings file of its SPDR S&P 500 ETF, with no account: the members of the S&P 500 and each one's weight, as of the last business day.",
+      "provider": "ssga"
+    },
+    {
+      "about": "Free market data with no account: delayed bars, quotes, option chains, open interest, earnings, financial statements, float, short interest and analyst targets for most listed symbols, the day's gainers and losers, and the world's economic calendar.",
+      "provider": "yahoo"
+    },
+    {
+      "about": "A direct message with the user's own Discord bot, both ways.",
+      "provider": "discord"
+    },
+    {
+      "about": "Voice conversations with the desk's agent through Gemini Live.",
+      "provider": "gemini"
+    },
+    {
+      "about": "The Mac's own iMessage self-chat, both ways.",
+      "provider": "imessage"
+    },
+    {
+      "about": "Voice conversations with the desk's agent through OpenAI Realtime.",
+      "provider": "openai"
+    },
+    {
+      "about": "A direct message with the user's own Slack app over Socket Mode, both ways.",
+      "provider": "slack"
+    },
+    {
+      "about": "A POST to the user's own URL, out only.",
+      "provider": "webhook"
+    },
+    {
+      "about": "WhatsApp as a linked device of the user's own number, both ways.",
+      "provider": "whatsapp"
+    }
+  ],
+  "serves": [
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "alpaca",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "alpaca",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "corporate_actions",
+      "provider": "alpaca",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "alpaca",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "alpaca",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "crypto"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "alpaca",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "alpaca",
+      "title": "News"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "corporate_actions",
+      "provider": "alpaca",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "hotlists-screener",
+      "product": "screener",
+      "provider": "alpaca",
+      "title": "Screener"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "alpaca",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "depth",
+      "provider": "alpaca",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "option",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "alpaca",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "tradestation",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "tradestation",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future_option",
+        "crypto"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "tradestation",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option",
+        "crypto"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "tradestation",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "tradestation",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "future",
+        "option"
+      ],
+      "panel": "dom",
+      "product": "depth",
+      "provider": "tradestation",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "future"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "tradestation",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "option"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "robinhood-agentic",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "robinhood-agentic",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "earnings",
+      "provider": "robinhood-agentic",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "crypto"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "robinhood-agentic",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "crypto"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "robinhood-agentic",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "financials",
+      "product": "fundamentals",
+      "provider": "robinhood-agentic",
+      "title": "Financials"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "earnings",
+      "provider": "robinhood-agentic",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "hotlists-screener",
+      "product": "screener",
+      "provider": "robinhood-agentic",
+      "title": "Screener"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "robinhood-agentic",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "dom",
+      "product": "depth",
+      "provider": "robinhood-agentic",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "robinhood-web",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "robinhood-web",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "earnings",
+      "provider": "robinhood-web",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "robinhood-web",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "crypto"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "robinhood-web",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "crypto"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "robinhood-web",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "robinhood-web",
+      "title": "News"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "earnings",
+      "provider": "robinhood-web",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "robinhood-web",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "future",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "depth",
+      "provider": "robinhood-web",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "robinhood-web",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "ibkr",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "ibkr",
+      "title": "Chart"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "corporate_actions",
+      "provider": "ibkr",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "ibkr",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "ibkr",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option",
+        "crypto"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "ibkr",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "ibkr",
+      "title": "News"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "corporate_actions",
+      "provider": "ibkr",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "hotlists-screener",
+      "product": "screener",
+      "provider": "ibkr",
+      "title": "Screener"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "ibkr",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "future",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "depth",
+      "provider": "ibkr",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "future",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "ibkr",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "schwab",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "schwab",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "schwab",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "schwab",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "hotlists-screener",
+      "product": "screener",
+      "provider": "schwab",
+      "title": "Screener"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "schwab",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "option"
+      ],
+      "panel": "dom",
+      "product": "depth",
+      "provider": "schwab",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "future"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "tradovate",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "future"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "tradovate",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "alpaca",
+        "yahoo"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "future_option"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "databento",
+      "title": "Chart"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "databento",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "massive",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "massive",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "earnings",
+      "provider": "massive",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "corporate_actions",
+      "provider": "massive",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "massive",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "massive",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "massive",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "massive",
+      "title": "News"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "financials",
+      "product": "fundamentals",
+      "provider": "massive",
+      "title": "Financials"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "earnings",
+      "provider": "massive",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "corporate_actions",
+      "provider": "massive",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [],
+      "panel": "calendar",
+      "product": "ipos",
+      "provider": "massive",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "hotlists-screener",
+      "product": "screener",
+      "provider": "massive",
+      "title": "Screener"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "massive",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "massive",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "insider_trades",
+      "provider": "edgar",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "filings",
+      "provider": "edgar",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "filings",
+      "product": "filings",
+      "provider": "edgar",
+      "title": "Filings"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "filings",
+      "product": "filing_sections",
+      "provider": "edgar",
+      "title": "Filings"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "holdings",
+      "product": "holdings",
+      "provider": "edgar",
+      "title": "Fund holdings"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "stakes",
+      "product": "ownership_stakes",
+      "provider": "edgar",
+      "title": "Ownership stakes"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "insiders",
+      "product": "insider_trades",
+      "provider": "edgar",
+      "title": "Insider trades"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "financials",
+      "product": "fundamentals",
+      "provider": "edgar",
+      "title": "Financials"
+    },
+    {
+      "ahead": [],
+      "classes": [],
+      "panel": "calendar",
+      "product": "economic",
+      "provider": "fred",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "index"
+      ],
+      "panel": "sector-map",
+      "product": "constituents",
+      "provider": "ssga",
+      "title": "Sector map"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "option",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "yahoo",
+      "title": "Chart"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "yahoo",
+      "title": "Chart"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "earnings",
+      "provider": "yahoo",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "corporate_actions",
+      "provider": "yahoo",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "yahoo",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "crypto"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "yahoo",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "crypto"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "yahoo",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "yahoo",
+      "title": "News"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "financials",
+      "product": "fundamentals",
+      "provider": "yahoo",
+      "title": "Financials"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "earnings",
+      "provider": "yahoo",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "corporate_actions",
+      "provider": "yahoo",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [],
+      "panel": "calendar",
+      "product": "economic",
+      "provider": "yahoo",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [],
+      "panel": "calendar",
+      "product": "ipos",
+      "provider": "yahoo",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "hotlists-screener",
+      "product": "screener",
+      "provider": "yahoo",
+      "title": "Screener"
+    },
+    {
+      "ahead": [
+        "alpaca",
+        "databento"
+      ],
+      "classes": [
+        "option"
+      ],
+      "panel": "option-chain",
+      "product": "chains",
+      "provider": "yahoo",
+      "title": "Option chain"
+    },
+    {
+      "ahead": [
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index",
+        "future",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "yahoo",
+      "title": "DOM"
+    }
+  ]
+}

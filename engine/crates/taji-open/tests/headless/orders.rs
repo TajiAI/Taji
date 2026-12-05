@@ -1,0 +1,399 @@
+//! Orders on `taji_sim`: the ticket's draft, preview, a place per equity
+//! order word, cancel, cancel_all and reprice, market, close and reverse of a
+//! position, and a plan over it, read back off `orders`, `fills`, `ticket`,
+//! `account`, `trades`, `analytics`, `plans` and the book. A resting order sits far from the fake's last (101.15), so no
+//! session and no wall clock decides whether it fills.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::kernel::Kernel;
+use super::{boot, boot_in};
+
+pub const COVERS: &[(&str, fn())] = &[
+    ("trading/{account}/draft/stage", draft),
+    ("trading/{account}/draft/clear", draft),
+    ("trading/{account}/draft/place", draft),
+    ("/read/trading/taji_sim/ticket", draft),
+    ("trading/orders/{class}/preview", classes),
+    ("trading/orders/{class}/place", classes),
+    ("/read/trading/taji_sim/fills", classes),
+    ("/read/trading/taji_sim/orders", cancel),
+    ("trading/{account}/orders/{order}/cancel", cancel),
+    ("/read/events", cancel),
+    ("trading/{account}/orders/cancel_all", cancel),
+    ("trading/{account}/orders/{order}/reprice", reprice),
+    ("trading/{account}/account/market", positions),
+    ("trading/{account}/positions/{symbol}/close", positions),
+    ("trading/{account}/positions/{symbol}/reverse", positions),
+    ("trading/{account}/positions/{contract}/exercise", positions),
+    ("/read/trading/taji_sim/trades", positions),
+    ("/read/trading/taji_sim/analytics", positions),
+    ("/read/trading/book", positions),
+    ("/read/trading/book/trades", positions),
+    ("/read/trading/book/orders", positions),
+    ("/read/trading/book/fills", positions),
+    ("trading/{account}/plans/open", plans),
+    ("trading/{account}/plans/arm", plans),
+    ("trading/{account}/plans/disarm", plans),
+    ("trading/{account}/plans/discard", plans),
+    ("/read/trading/exits", plans),
+];
+
+const TICKET: &str = "/read/trading/taji_sim/ticket";
+const FILLS: &str = "/read/trading/taji_sim/fills";
+const PLANS: &str = "/read/trading/taji_sim/plans";
+
+impl Kernel {
+    pub(super) fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        self.json("POST", path, &body.to_string())
+    }
+
+    pub(super) fn read(&self, path: &str) -> Value {
+        let (code, said) = self.json("GET", path, "");
+        assert_eq!(code, 200, "{path}: {said}");
+        said
+    }
+
+    /// `read(path)` once `done` holds of it, within 30 s.
+    pub(super) fn until(&self, path: &str, done: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let said = self.read(path);
+            if done(&said) {
+                return said;
+            }
+            assert!(Instant::now() < deadline, "{path} never settled: {said}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The `orders` row (`?working=1`'s with `working`) of intent `id`, once
+    /// `done` holds of it.
+    pub(super) fn order(&self, id: &str, working: bool, done: impl Fn(&Value) -> bool) -> Value {
+        let path = format!(
+            "/read/trading/taji_sim/orders{}",
+            if working { "?working=1" } else { "" }
+        );
+        let of = |said: &Value| {
+            said["rows"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["intent_id"] == id))
+                .cloned()
+        };
+        of(&self.until(&path, |said| of(said).is_some_and(|row| done(&row)))).unwrap()
+    }
+
+    /// `qty` of `FAKE` sent at market on `taji_sim`.
+    pub(super) fn market(&self, side: &str, qty: &str) {
+        let (code, said) = self.post(
+            "/verb/trading/taji_sim/account/market",
+            &json!({"symbol": "equity:FAKE", "side": side, "qty": qty}),
+        );
+        assert_eq!(code, 202, "{said}");
+    }
+
+    /// The `account` read once `FAKE`'s net is `net` (`"0"` also when no row).
+    pub(super) fn position(&self, net: &str) -> Value {
+        let at = |said: &Value| {
+            said["positions"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["item"] == "equity:FAKE"))
+                .map_or("0".to_string(), |row| {
+                    row["net"].as_str().unwrap().to_string()
+                })
+        };
+        self.until("/read/trading/taji_sim/account", |said| at(said) == net)
+    }
+
+    /// One `FAKE` bought on `taji_sim` at `entry`, `Gtc`: its intent id, off
+    /// the newest `orders` row that sends `entry`, since the place answers none.
+    pub(super) fn buy(&self, entry: Value) -> String {
+        let kind = json!({"Order": {
+            "instrument": {"Equity": {"symbol": "FAKE"}},
+            "side": "Buy", "qty": "1", "entry": entry, "tif": "Gtc",
+        }});
+        let (code, placed) = self.post(
+            "/verb/trading/orders/equity/place",
+            &json!({"kind": kind, "account": "taji_sim"}),
+        );
+        assert_eq!(code, 202, "{kind}: {placed}");
+        let sent = |row: &Value| row["intent"]["kind"]["Order"]["entry"] == entry;
+        let said = self.until("/read/trading/taji_sim/orders", |said| {
+            said["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(sent))
+        });
+        let row = said["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| sent(row));
+        row.unwrap()["intent_id"].as_str().unwrap().to_string()
+    }
+}
+
+/// Stage a limit on the ticket, clear it, stage it again and send it.
+#[test]
+fn draft() {
+    let kernel = boot();
+    let stage = json!({
+        "symbol": "equity:FAKE", "side": "buy", "price": "50", "spot": "101.15",
+        "qty": "1", "order_type": "limit", "tif": "GTC",
+    });
+    let (code, staged) = kernel.post("/verb/trading/taji_sim/draft/stage", &stage);
+    assert_eq!(code, 200, "{staged}");
+    let face = kernel.read(TICKET);
+    assert_eq!(face["rev"], staged["rev"], "{face}");
+    assert_eq!(face["header"], "FAKE · BUY · LIMIT 50.00", "{face}");
+
+    let (code, cleared) = kernel.post("/verb/trading/taji_sim/draft/clear", &json!({}));
+    assert_eq!(code, 200, "{cleared}");
+    assert_eq!(kernel.read(TICKET), json!({"staged": false}));
+
+    let (code, staged) = kernel.post("/verb/trading/taji_sim/draft/stage", &stage);
+    assert_eq!(code, 200, "{staged}");
+    let (code, placed) = kernel.post(
+        "/verb/trading/taji_sim/draft/place",
+        &json!({"rev": staged["rev"]}),
+    );
+    assert_eq!(code, 202, "{placed}");
+    let id = placed["intent_id"].as_str().expect("an intent id");
+    let row = kernel.order(id, true, |row| row["line_state"] == "WORKING");
+    assert_eq!(row["price_now"], "50", "{row}");
+}
+
+/// Preview a market buy, then place one per equity word: the market buy fills
+/// at the fake's last; a limit, stop, stop-limit and trailing stop far from
+/// it rest.
+#[test]
+fn classes() {
+    let kernel = boot();
+    let market = json!({"Order": {
+        "instrument": {"Equity": {"symbol": "FAKE"}},
+        "side": "Buy", "qty": "1", "entry": "Market", "tif": "Day",
+    }});
+    let (code, preview) = kernel.post(
+        "/verb/trading/orders/equity/preview",
+        &json!({"kind": market, "account": "taji_sim"}),
+    );
+    assert_eq!(code, 200, "{preview}");
+    assert_eq!(preview["rows"][0]["verdict"], "chosen", "{preview}");
+
+    let id = kernel.buy(json!("Market"));
+    let fills = kernel.until(FILLS, |fills| {
+        fills.as_array().is_some_and(|rows| !rows.is_empty())
+    });
+    let fill = &fills[0];
+    assert_eq!(fill["id"], id.as_str(), "{fill}");
+    assert_eq!(fill["item"], "equity:FAKE", "{fill}");
+    // No `ref_price` named: the kernel reads it off the fake's quote, and the
+    // sim fills a market buy there.
+    assert_eq!(fill["price"], "101.15", "{fill}");
+    let row = kernel.order(&id, false, |row| !row["avg_fill_price"].is_null());
+    assert_eq!(row["avg_fill_price"], "101.15", "{row}");
+
+    for entry in [
+        json!({"Limit": "50"}),
+        json!({"Stop": "200"}),
+        json!({"StopLimit": {"stop": "200", "limit": "201"}}),
+        json!({"TrailingStop": {"Amount": "50"}}),
+    ] {
+        let id = kernel.buy(entry.clone());
+        let row = kernel.order(&id, true, |row| row["line_state"] == "WORKING");
+        assert_eq!(row["resting_qty"], "1", "{entry}: {row}");
+    }
+}
+
+/// Cancel one resting limit, then cancel_all over two more.
+#[test]
+fn cancel() {
+    let kernel = boot();
+    let id = kernel.buy(json!({"Limit": "50"}));
+    kernel.order(&id, true, |row| row["line_state"] == "WORKING");
+    let (code, said) = kernel.json(
+        "POST",
+        &format!("/verb/trading/taji_sim/orders/{id}/cancel"),
+        "",
+    );
+    assert_eq!(code, 202, "{said}");
+    let row = kernel.order(&id, false, |row| !row["ended_utc"].is_null());
+    assert_eq!(row["state"], "Canceled", "{row}");
+    let kinds = |said: &Value| -> Vec<String> {
+        said["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["order"] == id.as_str())
+            .map(|row| row["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let events = kernel.until("/read/events", |said| {
+        kinds(said).contains(&"cancelled".to_string())
+    });
+    assert_eq!(kinds(&events), ["placed", "cancelled"], "{events}");
+    let after = kernel.read(&format!("/read/events?after={}", events["seq"]));
+    assert!(kinds(&after).is_empty(), "{after}");
+
+    let ids = [
+        kernel.buy(json!({"Limit": "49"})),
+        kernel.buy(json!({"Limit": "48"})),
+    ];
+    for id in &ids {
+        kernel.order(id, true, |row| row["line_state"] == "WORKING");
+    }
+    let (code, said) = kernel.json("POST", "/verb/trading/taji_sim/orders/cancel_all", "");
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(said["answer"], "CANCELLED 2 of 2", "{said}");
+    let working = kernel.read("/read/trading/taji_sim/orders?working=1");
+    assert_eq!(working["rows"], json!([]), "{working}");
+}
+
+/// Move a resting limit's price.
+#[test]
+fn reprice() {
+    let kernel = boot();
+    let id = kernel.buy(json!({"Limit": "50"}));
+    kernel.order(&id, true, |row| row["line_state"] == "WORKING");
+    let (code, said) = kernel.post(
+        &format!("/verb/trading/taji_sim/orders/{id}/reprice"),
+        &json!({"price": "51"}),
+    );
+    assert_eq!(code, 202, "{said}");
+    let row = kernel.order(&id, true, |row| row["price_now"] == "51");
+    assert_eq!(row["answer"], "REPRICED 51.00", "{row}");
+}
+
+/// A market buy, closed and bought again then reversed, read back off the
+/// account, its trades and analytics and the book; the sim refuses exercise.
+#[test]
+fn positions() {
+    let kernel = boot();
+    kernel.market("buy", "2");
+    let held = kernel.position("2");
+    // The market buy fills at the fake's last, 101.15.
+    assert_eq!(held["positions"][0]["basis"], "101.15", "{held}");
+
+    let (code, said) = kernel.post("/verb/trading/taji_sim/positions/FAKE/close", &json!({}));
+    assert_eq!(code, 202, "{said}");
+    kernel.position("0");
+    let trades = kernel.read("/read/trading/taji_sim/trades");
+    assert_eq!(trades["rows_total"], 1, "{trades}");
+    let trip = &trades["rows"][0];
+    assert_eq!(trip["side"], "long", "{trip}");
+    assert_eq!(trip["qty"], "2", "{trip}");
+    assert_eq!(trip["entry_price"], "101.15", "{trip}");
+    assert_eq!(trip["exit_price"], "101.15", "{trip}");
+    let analytics = kernel.read("/read/trading/taji_sim/analytics");
+    assert_eq!(analytics["trades"], 1, "{analytics}");
+    assert_eq!(analytics["net"], "0", "{analytics}");
+
+    let book = kernel.read("/read/trading/book");
+    assert_eq!(book["stage"], "paper", "{book}");
+    assert_eq!(book["accounts"][0]["id"], "taji_sim", "{book}");
+    let trades = kernel.read("/read/trading/book/trades");
+    assert_eq!(trades["rows_total"], 1, "{trades}");
+    assert_eq!(trades["rows"][0]["account"], "taji_sim", "{trades}");
+    let orders = kernel.read("/read/trading/book/orders");
+    assert_eq!(orders["rows_total"], 0, "{orders}");
+    let fills = kernel.read("/read/trading/book/fills");
+    let sides: Vec<&Value> = fills
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["side"])
+        .collect();
+    assert_eq!(sides, ["Buy", "Sell"], "{fills}");
+
+    kernel.market("buy", "1");
+    kernel.position("1");
+    let (code, said) = kernel.post("/verb/trading/taji_sim/positions/FAKE/reverse", &json!({}));
+    assert_eq!(code, 202, "{said}");
+    kernel.position("-1");
+
+    let (code, said) = kernel.post(
+        "/verb/trading/taji_sim/positions/AAPL261218C00150000/exercise",
+        &json!({}),
+    );
+    assert_eq!(code, 409, "{said}");
+    assert_eq!(said["error"], "unsupported", "{said}");
+}
+
+/// A plan over held shares: opened, armed as an OCO pair at the venue, disarmed
+/// and discarded. Both legs rest at the venue, so Taji holds none.
+#[test]
+fn plans() {
+    let kernel = boot();
+    kernel.market("buy", "2");
+    kernel.position("2");
+    let symbol = json!({"symbol": "equity:FAKE"});
+    let (code, said) = kernel.post(
+        "/verb/trading/taji_sim/plans/open",
+        &json!({"symbol": "equity:FAKE", "stop": "90", "takes": ["110"], "runner": false}),
+    );
+    assert_eq!(code, 200, "{said}");
+    let plans = kernel.read(PLANS);
+    assert_eq!(plans[0]["armed"], false, "{plans}");
+    assert_eq!(
+        plans[0]["tranches"],
+        json!([{"id": "tp1", "on": null, "qty": "2", "stop": "90", "take": "110"}]),
+        "{plans}"
+    );
+
+    let arm = json!({"symbol": "equity:FAKE", "plan_rev": plans[0]["rev"]});
+    let (code, said) = kernel.post("/verb/trading/taji_sim/plans/arm", &arm);
+    assert_eq!(code, 202, "{said}");
+    kernel.until(PLANS, |plans| plans[0]["armed"] == true);
+    let working = kernel.until("/read/trading/taji_sim/orders?working=1", |said| {
+        said["rows_total"] == 1
+    });
+    let exits = &working["rows"][0]["intent"]["kind"]["Order"]["exits"];
+    assert_eq!(
+        exits,
+        &json!([{"qty": "2", "stop": {"price": "90"}, "take": "110"}])
+    );
+    assert_eq!(kernel.read("/read/trading/exits")["rows"], json!([]));
+
+    let (code, said) = kernel.post("/verb/trading/taji_sim/plans/disarm", &symbol);
+    assert_eq!(code, 202, "{said}");
+    kernel.until(PLANS, |plans| plans[0]["armed"] == false);
+    kernel.until("/read/trading/taji_sim/orders?working=1", |said| {
+        said["rows_total"] == 0
+    });
+
+    let (code, said) = kernel.post("/verb/trading/taji_sim/plans/discard", &symbol);
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(kernel.read(PLANS), json!([]));
+}
+
+/// A place repeated under its `intent_id` after the kernel was killed and
+/// launched again over the same state answers 200 with that id, and places
+/// nothing more.
+#[test]
+fn a_repeat_after_a_relaunch_places_nothing() {
+    let mut kernel = boot();
+    let id = uuid::Uuid::now_v7().to_string();
+    let kind = json!({"Order": {
+        "instrument": {"Equity": {"symbol": "FAKE"}},
+        "side": "Buy", "qty": "1", "entry": {"Limit": "50"}, "tif": "Gtc",
+    }});
+    let place = json!({"kind": kind, "account": "taji_sim", "intent_id": id});
+    let (code, placed) = kernel.post("/verb/trading/orders/equity/place", &place);
+    assert_eq!((code, &placed["intent_id"]), (202, &json!(id)), "{placed}");
+    kernel.order(&id, true, |row| row["line_state"] == "WORKING");
+
+    let root = std::mem::replace(&mut kernel.root, tempfile::tempdir().unwrap());
+    drop(kernel);
+    let kernel = boot_in(root);
+    let (code, again) = kernel.post("/verb/trading/orders/equity/place", &place);
+    assert_eq!(
+        (code, again),
+        (
+            200,
+            json!({"node": format!("trading/taji_sim/orders/{id}"), "intent_id": id})
+        )
+    );
+    let orders = kernel.read("/read/trading/taji_sim/orders");
+    assert_eq!(orders["rows_total"], 1, "{orders}");
+}

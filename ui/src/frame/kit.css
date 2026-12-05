@@ -1,0 +1,7 @@
+/* The kit's sheets a framed plugin's document loads first (`GET /app/frame/kit.css`): `sheets.ts`'s kit four, then the
+   frame's own, its fonts inlined (`vite.config.ts`). */
+@import "@taji/kit/fonts.css";
+@import "@taji/kit/tokens.css";
+@import "@taji/kit/base.css";
+@import "@taji/kit/warm.css";
+@import "@taji/kit/frame.css";

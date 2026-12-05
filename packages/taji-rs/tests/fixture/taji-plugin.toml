@@ -1,0 +1,38 @@
+id = "fixture"
+name = "Fixture"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["fixture-plugin"]
+
+[[products]]
+name = "all_types"
+description = "Every column type, nullable columns, lists, and all word kinds."
+words = [
+  { name = "dte", type = "int", default = 45, min = 1, max = 730 },
+  { name = "alpha", type = "float", default = 0.5, min = 0.0, max = 1.0 },
+  { name = "net", type = "bool", default = true },
+  { name = "lens", type = "string", default = "gamma", values = ["gamma", "delta", "vanna"] },
+  { name = "tag", type = "string", default = "base" },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "score", type = "float" },
+  { name = "price", type = "decimal" },
+  { name = "label", type = "string" },
+  { name = "active", type = "bool" },
+  { name = "expiry", type = "date" },
+  { name = "weights", type = "list<float>" },
+  { name = "levels", type = "list<decimal>" },
+  { name = "counts", type = "list<int>" },
+  { name = "note", type = "string", nullable = true },
+]
+
+[[products]]
+name = "bare_tick"
+description = "A product with no words."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "decimal" },
+]

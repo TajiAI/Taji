@@ -1,0 +1,5 @@
+http GET /v3/brokerage/accounts
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+

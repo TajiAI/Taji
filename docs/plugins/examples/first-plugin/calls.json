@@ -1,0 +1,5 @@
+[
+  {"name": "say", "method": "POST", "route": "/verb/myplugin/say", "body": {"text": "hello"}},
+  {"name": "node", "method": "GET", "route": "/read/myplugin"},
+  {"name": "bind", "method": "POST", "route": "/verb/desk/{desk}/chart/1/add_indicator", "body": {"pane_id": 1, "definition": "bar_range", "params": {}}, "shot": true}
+]

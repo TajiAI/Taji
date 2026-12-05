@@ -1,0 +1,39 @@
+id = "tailscale"
+name = "Tailscale"
+version = "0.1.0"
+about = "Remote Control: Taji on your phone over Tailscale Funnel, paired by a passkey."
+mark = { file = "ui/mark.svg" }
+
+[[link]]
+form = "tailscale"
+kind = "start"
+group = "Phone"
+title = "Remote Control"
+lede = "Use Taji from your phone, anywhere. Nothing to install: Taji connects through Tailscale, free and private."
+next = ""
+risk = "Your paired phone can do all Taji's window can, approving orders too, behind its Face ID. Forget a lost phone here."
+act = "Begin"
+waiting = "Waiting for you"
+after = "Your phone shows how to add Taji to its Home Screen.\nOne thing left here: Tailscale signs Taji out in 180 days unless you turn off key expiry for taji."
+after_open = { to = "https://login.tailscale.com/admin/machines", label = "Turn off key expiry" }
+pairs = true
+brief = { why = "Taji on your phone, wherever you are.", reads = "Your phone talks to the Taji running here, encrypted end to end. Tailscale carries it and cannot read it; nothing goes through Taji's servers.", never = "Nobody gets in without the passkey you make here, behind your Face ID.", need = "A free Tailscale account (sign in with Google, Apple, Microsoft or GitHub), a phone with Face ID, Touch ID or a passcode, and this device awake with Taji open. About two minutes." }
+steps = [
+  { id = "account", title = "Sign in to Tailscale", say = "Press Sign in and choose Google, Apple, Microsoft or GitHub; new to Tailscale, that makes your free account.\nWhen Tailscale asks to connect a device called taji, press Connect, then come back here: this step ticks itself.", fails = ["signed_out", "unapproved", "stopped"], yours = true },
+  { id = "public", title = "Allow your phone in", say = "Press Open, then Enable Funnel: that one press turns on everything Taji needs.\nYour phone can then reach Taji at a padlock address. The address is listed publicly; only a phone you pair gets in.", fails = ["not_allowed"], yours = true },
+  { id = "address", title = "Get your address ready", say = "Tailscale is publishing your phone's padlock address. The first time takes a minute or two.", fails = ["unanswered"], yours = false },
+]
+sources = [
+  ["tsnet", "https://tailscale.com/kb/1244/tsnet"],
+  ["Funnel", "https://tailscale.com/kb/1223/funnel"],
+  ["HTTPS", "https://tailscale.com/kb/1153/enabling-https"],
+  ["Key expiry", "https://tailscale.com/kb/1028/key-expiry"],
+  ["Pricing", "https://tailscale.com/pricing"],
+]
+
+[link.refusals]
+signed_out = "Tailscale signed Taji out. Sign in again to reach Taji from your phone."
+unapproved = "Your Tailscale admin must approve the device taji. Ask them, then check again."
+stopped = "Tailscale stopped on this device. Check again restarts it."
+not_allowed = "Your Tailscale admin must allow Funnel for taji. Ask them, then check again."
+unanswered = "Your phone's address isn't answering yet. Check again in a minute."

@@ -1,0 +1,186 @@
+/* The order ticket: floating 414 wide over the chart, or filling a `ticket` pane. */
+
+.ticket{display:flex;flex-direction:column;font-size:var(--fs-ui);color:var(--ink)}
+/* Fixed under the toolbar, left of the price axis (past a hidden dock's handle, --canvas-end: dock.css), scrolling inside the window. */
+.ticket.float{position:fixed;z-index:20;top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--sp-12));
+  right:calc(var(--frame-gap) + var(--canvas-end, 0px) + var(--axis-price) + var(--sp-12));width:414px;
+  max-height:calc(100dvh - var(--frame-gap) - var(--frame-toolbar) - var(--sp-24));box-shadow:var(--menu-drop)}
+/* In a pane: fills the pane with its own body scroll, no float chrome. */
+.ticket:not(.float){flex:1;min-width:0;min-height:0;overflow:hidden}
+.pane-body:has(>.ticket){padding:0;overflow:hidden}
+.ticket:not(.float) .tk-body{flex:1;min-height:0}
+.tk-none{flex:1;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:var(--sp-24) var(--sp-16);font-size:var(--fs-ui);color:var(--ink-2);text-align:center}
+/* Taji glass, its icon acts circles */
+.float .tk-ic{border-radius:50%}
+.ticket .tk-body{overflow:auto}
+.tk-head{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:48px;padding:0 var(--sp-12) 0 var(--sp-16)}
+.tk-sym{flex:1;min-width:0;font-size:var(--fs-ui);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tk-ic{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--r-control);color:var(--ink)}
+.tk-ic:hover{background:var(--surface-2)}
+.tk-body{display:flex;flex-direction:column;gap:var(--sp-12);padding:var(--sp-8) var(--sp-16) 0}
+/* a short window scrolls the body; its rows keep their heights */
+.tk-body>*{flex:none}
+/* the refusal and the place button pinned under the scrolling body */
+.tk-foot{flex:none;display:flex;flex-direction:column;gap:var(--sp-12);padding:var(--sp-8) var(--sp-16) var(--sp-16)}
+
+/* the bid and ask halves: the picked side lit */
+.tk-sides{position:relative;display:flex;height:52px}
+.tk-side{flex:1;display:flex;flex-direction:column;justify-content:center;gap:var(--sp-2);padding:0 var(--sp-8);
+  background:var(--surface-2);color:var(--ink)}
+.tk-side.sell{align-items:flex-start;text-align:left;border-radius:var(--r-field) 0 0 var(--r-field)}
+.tk-side.buy{align-items:flex-end;text-align:right;border-radius:0 var(--r-field) var(--r-field) 0}
+.tk-side .w{font-size:var(--fs-ui);font-weight:600;color:var(--ink-seg)}
+.tk-side .px{font-size:var(--fs-title);font-weight:400}
+.tk-side .px[data-off]{opacity:.5}
+.tk-side.buy[aria-pressed="true"]{background:var(--buy-tint)}
+.tk-side.buy[aria-pressed="true"] :is(.w,.px){color:var(--accent)}
+.tk-side.sell[aria-pressed="true"]{background:var(--sell-tint)}
+.tk-side.sell[aria-pressed="true"] :is(.w,.px){color:var(--down)}
+.tk-sides .chip.delayed{position:absolute;left:50%;bottom:var(--sp-4);transform:translateX(-50%);pointer-events:none}
+.tk-spread-chip{position:absolute;left:50%;top:var(--sp-8);transform:translateX(-50%);padding:0 var(--sp-4);
+  font-size:var(--fs-dense);font-weight:400;line-height:16px;background:var(--ground);border-radius:var(--r-chip)}
+
+/* Market / Limit / Stop: the picked one underlined in --accent */
+/* kinds beyond the first three scroll sideways past the first three, the end fading while more lies there (tokens.css) */
+.tk-tabs{display:flex;margin-top:var(--sp-4);padding-bottom:var(--sp-4);overflow-x:auto;scrollbar-width:none;box-shadow:inset 0 -2px 0 var(--surface-2);
+  mask-image:linear-gradient(to left,transparent,black var(--scroll-fade));animation:scroll-fade linear both;animation-timeline:scroll(self inline)}
+.tk-tab{position:relative;flex:1 0 auto;height:28px;padding:0 var(--sp-4);font-size:var(--fs-ui);font-weight:400;color:var(--ink);white-space:nowrap}
+.tk-tab[aria-selected="true"]::after{content:"";position:absolute;left:var(--sp-4);right:var(--sp-4);bottom:calc(-1 * var(--sp-4));height:2px;border-radius:var(--r-bar);background:var(--accent)}
+.tk-kinds+.tk-row{margin-top:var(--sp-8)}
+
+.tk-row{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-6)}
+.tk-label{font-size:var(--fs-ui);font-weight:400;color:var(--ink-2)}
+/* the input box: the 34px field, its annotation and swap inside the right edge */
+.tk-box{align-self:stretch;display:flex;align-items:center;gap:var(--sp-4);height:34px;padding:0 var(--sp-4) 0 var(--sp-12);
+  border:1px solid var(--line-control);border-radius:var(--r-field);box-sizing:border-box}
+.tk-box:focus-within{border-color:var(--ink-3)}
+.tk-box:has(input[aria-invalid="true"]){border-color:var(--down)}
+.tk-box[data-disabled]{color:var(--ink-3)}
+.tk-box input{flex:1;min-width:0;padding:0;border:0;background:none;outline:none;font:inherit;font-size:var(--fs-ui);font-weight:400;color:inherit}
+.tk-box.narrow{flex:none;width:110px}
+.tk-ann{flex:none;padding-right:var(--sp-8);font-size:var(--fs-ui);font-weight:400;color:var(--ink-2);white-space:nowrap}
+.tk-swap{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--r-control);color:var(--ink-2)}
+.tk-swap:hover{background:var(--surface-2);color:var(--ink)}
+.tk-beside{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;width:102px;height:28px;padding-right:var(--sp-8);
+  box-sizing:border-box;font-size:var(--fs-ui);color:var(--ink-2);white-space:nowrap}
+/* a one-of-N (packages/kit/ui/Select.tsx): the quantity's label, inside a field (an exit's unit, its tight padding), or field-wide */
+.tk-dd.tk-unit{padding:0 var(--sp-4) 0 var(--sp-8);gap:var(--sp-2)}
+.tk-dd.wide{align-self:stretch;max-width:380px}
+.ticket:not(.float) .tk-dd.wide{max-width:none}
+.tk-check{display:inline-flex;width:14px}
+/* the share of funds, a slider: a 2px track lit to the thumb */
+.tk-slider{align-self:stretch;display:flex;align-items:center;gap:var(--sp-12)}
+.tk-slider input{flex:1;height:14px;appearance:none;background:none;cursor:pointer}
+.tk-slider input::-webkit-slider-runnable-track{height:2px;border-radius:var(--r-mark);
+  background:linear-gradient(to right,var(--ink) var(--pct),var(--line-strong) var(--pct))}
+.tk-slider input::-webkit-slider-thumb{appearance:none;width:12px;height:12px;margin-top:-5px;border-radius:50%;background:var(--ground);border:2px solid var(--ink)}
+.tk-slider span{width:40px;text-align:right;font-size:var(--fs-ui);color:var(--ink-2)}
+
+.tk-info{display:flex;flex-direction:column;justify-content:center;padding:var(--sp-6) var(--sp-8);box-sizing:border-box;
+  background:var(--surface-2);border-radius:var(--r-field);font-size:var(--fs-ui)}
+.tk-info:empty{display:none}
+.tk-info-r{display:flex;align-items:center;justify-content:space-between;height:var(--lh-dense)}
+.tk-info-r .k{color:var(--ink-2)}
+.tk-info-r .v{color:var(--ink)}
+.tk-info-r small,.tk-beside small{font-size:var(--fs-unit)}
+
+/* Exits and Extra settings: a bold head that folds its rows */
+.tk-sec{display:flex;flex-direction:column;gap:var(--sp-12)}
+.tk-sec-h{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0;font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
+.tk-exit{display:flex;flex-direction:column;gap:var(--sp-6)}
+.tk-exit-h{display:flex;align-items:center;justify-content:space-between}
+.tk-exit-f{display:flex;gap:var(--sp-8)}
+.tk-exit-f .tk-box:first-child{flex:1;min-width:0}
+.tk-switch{position:relative;flex:none;width:38px;height:20px;padding:0;border-radius:var(--r-switch);background:var(--surface-3);transition:background-color var(--dur-1)}
+.tk-switch i{position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--ink);translate:0;transition:translate var(--dur-1) var(--ease-out)}
+.tk-switch[aria-checked="true"]{background:var(--accent)}
+.tk-switch[aria-checked="true"] i{translate:18px;background:var(--ink-white)}
+.tk-switch:disabled{opacity:.4;cursor:default}
+.tk-rr{display:flex;justify-content:space-between;font-size:var(--fs-ui);color:var(--ink-2)}
+.tk-rr span:last-child{color:var(--ink)}
+.tk-checkrow{display:flex;align-items:center;gap:var(--sp-8);font-size:var(--fs-ui);color:var(--ink)}
+.tk-checkrow input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.tk-checkrow[data-disabled]{opacity:.4;cursor:default}
+
+.tk-note{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--delayed)}
+.tk-note[data-tone="bad"]{color:var(--down)}
+/* the place button: the side's colour, the side's word over the order line */
+.tk-place{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-2);flex:none;height:56px;
+  border-radius:var(--r-place);background:var(--accent);color:var(--on-accent)}
+.tk-place.sell{background:var(--down);color:var(--ink-on-mark)}
+.tk-place:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 88%,var(--ground))}
+.tk-place.sell:hover:not(:disabled){background:color-mix(in srgb,var(--down) 84%,var(--ground))}
+.tk-place:disabled{opacity:.4;cursor:default}
+.tk-place .w{font-size:var(--fs-title);font-weight:600;line-height:20px}
+.tk-place .l{font-size:var(--fs-ui);font-weight:400;line-height:16px}
+.ticket:has(.tk-mod) .tk-place .w{font-size:var(--fs-confirm)}
+
+/* modify: the order it replaces, under the title */
+.tk-mod{display:flex;flex-direction:column;gap:var(--sp-2)}
+.tk-mod-s{font-size:var(--fs-ui);font-weight:400;color:var(--ink)}
+/* a spread: its legs, the vendor's figures, the preview's lines */
+.tk-spread{display:flex;flex-direction:column;gap:var(--sp-4);font-size:var(--fs-ui);color:var(--ink-2)}
+/* a spread leg's name, then its best bid and ask, across its disclosure's summary */
+.tk-leg{flex:none;white-space:nowrap;color:var(--ink)}
+.tk-lines{display:flex;flex-direction:column;gap:var(--sp-2)}
+.tk-facts{display:grid;grid-template-columns:max-content repeat(4,1fr);gap:var(--sp-4) var(--sp-8);font-size:var(--fs-dense);color:var(--ink-2)}
+.tk-fact{display:grid;grid-column:1/-1;grid-template-columns:subgrid;row-gap:0}
+.tk-fact>:first-child{grid-row:span 2;color:var(--ink);line-height:var(--row)}
+.tk-fact.odds>:first-child{grid-row:span 3}
+.tk-fact .cell:not(.odd)+.odd{grid-column-start:2}
+.tk-fact.net>:nth-child(2){grid-column-start:3}
+.tk-fact .cell{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-4);white-space:nowrap}
+.tk-term{display:inline-flex;align-items:center;min-width:var(--row);min-height:var(--row);padding:0;color:var(--ink-2);text-decoration:underline dotted;text-decoration-color:var(--line);text-underline-offset:3px;cursor:help}
+.tk-term:is(:hover,[data-popup-open]){color:var(--ink);text-decoration-color:currentColor}
+.tk-fact>:first-child .tk-term{color:inherit}
+.tk-tip{max-width:240px;padding:var(--sp-6) var(--sp-8);font-size:var(--fs-ui);color:var(--ink)}
+.tk-by{grid-column:1/-1;color:var(--ink-2)}
+
+@container pane (width < 280px){
+  .tk-exit-f{flex-wrap:wrap}
+  .tk-box.narrow{flex:1;min-width:96px}
+  .tk-beside{width:auto;max-width:102px}
+}
+
+/* The phone's sheet (kit/ui/Sheet.tsx; the skeleton's ticket, review and answer): every act a 44px target, a field 48px
+   tall, 16px between a commit and any other target. Review, and the review's Edit, sit last in the foot, so a second
+   tap on Review lands on Edit, never on the commit above it. */
+.ksheet .ticket{font-size:var(--fs-page-line)}
+.ksheet :is(.tk-label,.tk-tab,.tk-sec-h,.tk-info,.tk-note,.tk-rr,.tk-checkrow,.tk-mod-s){font-size:var(--fs-page-line)}
+.ksheet .tk-body{gap:var(--sp-16);padding:var(--sp-8) var(--sp-16) var(--sp-16)}
+.ksheet .tk-foot{gap:var(--sp-16);padding:var(--sp-8) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom))}
+.ksheet .tk-foot .act{width:100%;height:auto;min-height:48px;font-size:var(--fs-title);font-weight:500}
+.ksheet .tk-foot .tk-commit{min-height:56px;font-weight:600}
+/* the commit's second line: the account it sends to, its stage said */
+.ksheet .tk-foot .tk-commit{flex-direction:column;gap:1px}
+.ksheet .tk-commit small{font-size:var(--fs-page-line);font-weight:500;opacity:.8}
+.ksheet :is(.tk-tab,.tk-sec-h,.tk-swap,.tk-dd,.tk-checkrow){min-width:44px;min-height:44px}
+.ksheet .tk-tabs{gap:var(--sp-8)}
+.ksheet .tk-box{height:48px}
+.ksheet .tk-box input{align-self:stretch}
+.ksheet .tk-slider input{height:44px}
+.ksheet :is(.tk-row,.tk-exit,.tk-exit-f,.tk-box){gap:var(--sp-8)}
+/* the halves 8px apart, each its own rounded target */
+.ksheet .tk-sides{gap:var(--sp-8)}
+.ksheet .tk-side{border-radius:var(--r-field)}
+/* the switch's 38x20 track centred in a 52x44 target */
+.ksheet .tk-switch{width:52px;height:44px;background:none}
+.ksheet .tk-switch::before{content:"";position:absolute;inset:12px 7px;border-radius:var(--r-switch);background:var(--surface-3);transition:background-color var(--dur-1)}
+.ksheet .tk-switch[aria-checked="true"]::before{background:var(--accent)}
+.ksheet .tk-switch i{z-index:1;top:15px;left:10px}
+.tk-sum{display:grid;gap:var(--sp-4);justify-items:start;font-size:var(--fs-page-line);color:var(--ink-2)}
+.tk-sum b{font-size:var(--fs-lead);font-weight:600;color:var(--ink)}
+.tk-figs{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-8) var(--sp-16);margin:0;font-size:var(--fs-page-line)}
+.tk-figs:empty{display:none}
+.tk-figs dt{color:var(--ink-2)} .tk-figs dd{margin:0;text-align:right;color:var(--ink)}
+/* what an order came to once Back closed its sheet: a brief note over the pane's foot, above the bar, the orb and its chip */
+.tk-said:not(:empty){position:fixed;z-index:6;left:12px;right:12px;bottom:calc(126px + env(safe-area-inset-bottom));max-width:496px;margin:0 auto;
+  padding:10px 14px;border-radius:var(--r-glass);background:var(--menu-bg);box-shadow:var(--glass-shadow);font-size:var(--fs-page-caption);color:var(--ink);text-align:center}
+/* forced colours drop the kinds' baseline and the note's edge and force the pick's bar and the place button's fill to
+   Canvas: system colours instead, the place button ringed as base.css rings the prominent act */
+@media (forced-colors:active){
+  .tk-place:not(:focus-visible){outline:2px solid ButtonText;outline-offset:-2px}
+  .tk-tabs{border-bottom:1px solid CanvasText}
+  .tk-tab[aria-selected="true"]::after{background:Highlight}
+  .tk-said:not(:empty){outline:1px solid CanvasText;outline-offset:-1px}
+}

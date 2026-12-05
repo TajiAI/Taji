@@ -1,0 +1,19 @@
+[package]
+name = "taji-orderflow"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace, on `taji-sdk` alone, as an outside author's plugin is.
+[workspace]
+
+[dependencies]
+taji-sdk = { path = "../../packages/taji-rs" }
+
+[build-dependencies]
+taji-sdk = { path = "../../packages/taji-rs" }
+
+[dev-dependencies]
+serde_json = "1"

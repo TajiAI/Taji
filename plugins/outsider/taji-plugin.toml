@@ -1,0 +1,30 @@
+id = "outsider"
+name = "Outsider"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["outsider"]
+
+[[kernel.verbs]]
+route = "outsider/ask"
+description = "Asks the kernel `get` of `product` with `query` and answers what it was answered: `{ok: {status, content_type, body_b64}}` or `{refusal}`."
+schema = { type = "object", properties = { product = { type = "string" }, query = { type = "string" } }, required = ["product", "query"] }
+scopes = ["local"]
+
+[[sources]]
+id = "outsider"
+reads = [
+  { class = "index", product = "index_daily", span = "history" },
+  { class = "index", product = "quotes", span = "live", delay_s = 0 },
+  { class = "index", product = "outsider.levels", span = "history" },
+  { class = "index", product = "outsider.levels", span = "live", delay_s = 0 },
+  { class = "crypto", product = "outsider.levels", span = "history" },
+  { class = "crypto", product = "outsider.levels", span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "levels"
+description = "A toy ladder: three resting sizes around $TOY's last close."
+shape = "marks"
+columns = [{ name = "ts_utc", type = "int" }, { name = "price", type = "decimal" }, { name = "size", type = "float", nullable = true }]

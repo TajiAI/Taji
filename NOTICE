@@ -1,0 +1,14 @@
+Taji
+Copyright the Taji authors.
+
+Taji is under the Apache License 2.0 (LICENSE-APACHE). The name Taji and its icon are not licensed: TRADEMARK.md.
+
+The source of every Taji binary is https://github.com/TajiAI/Taji at the release's tag.
+
+In a release, beside this file: THIRD_PARTY_NOTICES, the licences of the third-party software compiled into
+its binaries; and bin/taji-whatsapp-COPYING and bin/taji-whatsapp-SOURCE, since bin/taji-whatsapp bundles
+libsignal and is a separate program under the GNU General Public License v3.0.
+
+The Python runtime in a release is python/. Its interpreter's and wheels' native libraries (OpenSSL, libffi, expat,
+mpdecimal, zstd, libiconv, libcurl and the rest) are named in python/THIRD-PARTY.md, with their licence texts and, where a
+licence asks for it, the offer of their source in python/licenses/.

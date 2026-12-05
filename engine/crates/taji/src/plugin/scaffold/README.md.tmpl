@@ -1,0 +1,11 @@
+# {{id}}
+
+Option open-interest peaks and put/call ratio from the option chains Taji records.
+
+## Use
+
+| Product | One row is |
+|---|---|
+| `{{id}}.levels` | a chain snapshot: `spot`, `call_peak`, `put_peak` and `put_call`, over contracts at or above the word `min_oi` |
+
+The layer `{{id}}.peaks` draws the two peaks as lines; the script `{{crate}}_ratio` plots `put_call`. Build and check: [AGENTS.md](AGENTS.md).

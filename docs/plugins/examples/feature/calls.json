@@ -1,0 +1,3 @@
+[
+  {"name": "levels", "method": "GET", "route": "/get/toy.levels?symbols=index:$TOY", "meta": true, "until": ".rows | length >= 1"}
+]

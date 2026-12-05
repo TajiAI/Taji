@@ -1,0 +1,60 @@
+/* The pane's Volatility and Volume modes at 1280x648: the smile plot 496 wide plus a 70px right
+   axis, the heatmap's 75x41 cells beside an 84px strike column, calls tinted --up and puts --down by volume. */
+.vx-page{flex:1;min-height:0;overflow:auto;padding:0 20px 20px}
+.vx-head{margin:0;padding:12px 0 0;font-size:var(--fs-figure);line-height:32px;font-weight:600}
+.vx-page .vx-tools{padding:12px 0 0}
+.vx-page .ox-note,.vx-page .ox-said{padding-left:0;padding-right:0}
+.vx-chart{padding:12px 0 8px}
+.vx-exp{position:relative;display:inline-flex;align-items:center;gap:var(--sp-6)}
+.vx-count{position:absolute;left:96px;top:5px;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;border-radius:var(--r-pill);
+  background:var(--surface-3);font-size:var(--fs-micro);pointer-events:none}
+.vx-exp:has(.vx-count) .ox-filter{padding-right:36px}
+.vx-exp:has(.vx-count) .glass-ui-select__icon{display:none}
+.vx-pick{width:100%;color:var(--ink);text-align:left}
+.vx-pick:disabled{opacity:.4;cursor:default}
+
+.vx-plot{position:relative}
+.vx-plot svg{display:block;overflow:visible}
+.vx-grid{stroke:var(--line-strong);stroke-dasharray:1 4}
+.vx-y,.vx-x{position:absolute;font-size:var(--fs-dense);color:var(--ink);white-space:nowrap;pointer-events:none}
+.vx-y{transform:translateY(-50%)}
+.vx-x{transform:translateX(-50%)}
+.vx-spot{stroke:var(--ink-2);stroke-dasharray:4 4}
+.vx-cross{stroke:var(--ink-3)}
+.vx-line{fill:none;stroke-width:var(--stroke);stroke-linejoin:round}
+.vx-end{fill:var(--ink-2);font-size:var(--fs-dense);pointer-events:none}
+.vx-term{stroke:var(--accent)}
+.vx-dot{fill:var(--accent);stroke:var(--agent);stroke-width:1}
+.vx-area{fill:url(#vx-fade)}
+.vx-fade-top{stop-color:var(--accent);stop-opacity:.3}
+.vx-fade-foot{stop-color:var(--accent);stop-opacity:0}
+.vx-tip-at{display:flex;flex-direction:column;align-items:center;line-height:var(--lh-body)}
+.vx-tip-at>span{color:var(--ink-2);font-size:var(--fs-dense)}
+
+/* ── Volume ── */
+.vx-volume{flex:1;min-height:0;display:flex;flex-direction:column}
+.vx-bar-row{flex:none;display:flex;align-items:center;gap:var(--sp-8);padding:12px 20px 0;overflow-x:auto;scrollbar-width:none}
+.vx-bar-row>*{flex:none}
+.vx-tabs{display:flex;gap:var(--sp-6)}
+.vx-tab{height:34px;padding:0 12px;border-radius:var(--r-field);font-size:var(--fs-title);color:var(--ink);white-space:nowrap}
+.vx-tab:hover{background:var(--surface-2)}
+.vx-tab[aria-selected="true"]{background:var(--surface-3);font-weight:600}
+.vx-heat{flex:1;min-height:0;margin-top:12px;overflow:auto}
+.vx-table{position:relative}
+.vx-hrow,.vx-row{display:flex;height:41px}
+.vx-hrow{position:sticky;z-index:2;background:var(--agent)}
+.vx-h1{top:0}
+.vx-h2{top:41px;color:var(--ink)}
+.vx-k{position:sticky;left:0;z-index:1;flex:none;box-sizing:border-box;width:84px;display:flex;align-items:center;padding-left:20px;
+  border-right:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--agent)}
+.vx-hcell,.vx-cell{flex:none;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border-right:1px solid var(--line);border-bottom:1px solid var(--line);white-space:nowrap}
+.vx-h1 .vx-hcell{border-top:1px solid var(--line)}
+.vx-cell{background:color-mix(in srgb,var(--hue) calc(var(--heat) * 100%),transparent);font-variant-numeric:tabular-nums}
+.vx-cell[data-side="calls"]{--hue:var(--up)}
+.vx-cell[data-side="puts"]{--hue:var(--down)}
+.vx-cell[data-side="sum"]{--hue:var(--accent)}
+.vx-cell.none{color:var(--ink-3)}
+.vx-cell.most{color:var(--ink-white)}
+.vx-bars{flex:1;min-height:0;margin:12px 20px 0;overflow:hidden}
+.vx-lit{fill:var(--surface-2);opacity:.5}
+.vx-base{stroke:var(--line-strong)}

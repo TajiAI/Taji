@@ -1,0 +1,87 @@
+/* The Calendar pane, on the page recipe (packages/kit/ui/page.css): the week a card, the kinds TabBar, the
+   list a flat well. */
+.calendar{flex:1;overflow:clip;display:flex;flex-direction:column;min-width:0;min-height:0;
+  color:var(--ink);font-size:var(--fs-ui);line-height:18px}
+.calendar .up{color:var(--up-list)}
+.calendar .down{color:var(--down)}
+.cal-card:focus-visible{outline-offset:-2px}
+
+.cal-week{flex:none;margin:var(--sp-8) var(--sp-12) 0;padding:var(--sp-16)}
+.cal-bar{display:flex;align-items:center;gap:var(--sp-8)}
+.cal-range{margin-left:var(--sp-8);font-size:var(--fs-dialog);font-weight:600;white-space:nowrap}
+.cal-fill{flex:1}
+
+.cal-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:var(--sp-8);margin-top:var(--sp-12)}
+.cal-card{display:flex;flex-direction:column;gap:2px;height:132px;padding:10px 10px;border:1px solid var(--hair-glass);border-radius:var(--r-glass-row);
+  background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;overflow:hidden}
+.cal-card:hover{border-color:transparent;background:var(--wash)}
+.cal-card[aria-pressed="true"]{border-color:transparent;background:var(--surface-3)}
+.cal-card-name{align-self:flex-start;margin-bottom:6px;font-size:var(--fs-title);font-weight:500;line-height:24px;white-space:nowrap}
+.cal-card[aria-pressed="true"] .cal-card-name{box-shadow:inset 0 -2px var(--ink)}
+.cal-count{display:flex;justify-content:space-between;gap:var(--sp-4);font-size:var(--fs-dense);line-height:15px;color:var(--ink-2)}
+.cal-count>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cal-count-n{color:var(--ink)}
+/* A pane under 520px: the week card tightens and a day's name wraps over its date */
+@container pane (width < 520px){
+  .cal-week{padding:var(--sp-12)}
+  .cal-bar{gap:var(--sp-4)}
+  .cal-range{margin-left:var(--sp-4);font-size:var(--fs-title)}
+  .cal-days{gap:var(--sp-4)}
+  .cal-card{padding:var(--sp-8) var(--sp-6)}
+  .cal-card-name{white-space:normal;line-height:18px}
+}
+
+.cal-tabs{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8);padding:var(--sp-16) 20px var(--sp-12)}
+.cal-countries{margin-left:auto;display:flex;align-items:center}
+
+
+/* the list: each day's head sticks; Earnings and Dividends scroll sideways */
+.cal-list{position:relative;flex:1;min-height:0;overflow:auto;scroll-padding-top:36px;margin:0 var(--sp-12) var(--sp-12)}
+.cal-sheet{min-width:100%}
+.cal-list[data-tab="earnings"] .cal-sheet{width:1260px}
+.cal-list[data-tab="dividends"] .cal-sheet{width:960px}
+.cal-list[data-tab="ipo"] .cal-sheet{width:1160px}
+.cal-day{position:sticky;top:0;z-index:1;display:grid;align-items:center;height:36px;background:var(--menu-bg)}
+.cal-day[data-today]{box-shadow:inset 3px 0 var(--ink)}
+.cal-day-name{padding-left:14px;font-weight:600;white-space:nowrap}
+.cal-head{padding:0 8px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cal-head[data-num]{text-align:right}
+.cal-row{display:grid;align-items:center;height:40px}
+.cal-list[data-tab="economic"] .cal-row{height:41px}
+.cal-row[data-link]{cursor:pointer}
+.cal-row[aria-current="true"]{background:var(--surface-3)}
+.cal-cell{display:flex;align-items:center;min-width:0;padding:0 8px;white-space:nowrap}
+.cal-cell[data-num]{justify-content:flex-end}
+.cal-name{overflow:hidden;text-overflow:ellipsis}
+.cal-time{display:inline-flex;align-items:center;gap:6px;color:var(--ink-2)}
+.cal-actual{font-weight:600}
+.cal-chip{display:inline-flex;align-items:center;height:24px;padding:0 6px;border-radius:var(--r-chip);background:var(--surface-2);font-size:var(--fs-dense);font-weight:600}
+.cal-empty{display:flex;align-items:center;justify-content:center;gap:6px;height:56px;color:var(--ink-3)}
+.cal-cap{margin-left:var(--sp-6);font-size:var(--fs-table-3);color:var(--ink-3)}
+.cal-status{display:inline-block}
+.cal-status::first-letter{text-transform:uppercase}
+.cal-soon{padding:0 6px;border-radius:var(--r-pill);background:var(--down);color:var(--ink-on-mark);line-height:20px}
+.cal-coming{font-weight:600;color:var(--down)}
+.cal-fred-logo{flex:none;height:14px;opacity:.45}
+.cal-fredbar{flex:none;display:flex;align-items:center;gap:var(--sp-8);margin:0 20px var(--sp-8);padding:var(--sp-8) var(--sp-12);border-radius:var(--r-field);background:var(--surface-2);font-size:var(--fs-table-3);color:var(--ink-2)}
+.cal-fredbar-text{flex:1;min-width:0}
+.cal-foot{margin:0;padding:var(--sp-16) 14px;font-size:var(--fs-table-3);line-height:var(--lh-dense);color:var(--ink-2)}
+.cal-foot a{color:inherit;text-decoration:underline}
+
+/* the settings menu */
+.cal-menu{width:260px}
+.cal-item-l{flex:1}
+.cal-item-v{color:var(--ink-2)}
+
+/* the date picker */
+.cal-pop{padding:var(--sp-12)}
+.cal-month-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--sp-8);font-weight:500}
+.cal-month-grid{display:grid;grid-template-columns:repeat(7,32px);grid-auto-rows:32px;gap:2px}
+.cal-month-dow{display:grid;place-items:center;font-size:var(--fs-dense);color:var(--ink-2)}
+.cal-month-day{display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-menu);background:none;color:var(--ink);font:inherit;cursor:pointer}
+.cal-month-day:hover{background:var(--surface-2)}
+.cal-month-day[data-out]{color:var(--ink-3)}
+.cal-month-day[data-week]{background:var(--ink-on);color:var(--ground)}
+.cal-month-day[data-today]{text-decoration:underline;text-underline-offset:4px}
+/* forced colours drop today's mark: a border instead */
+@media (forced-colors:active){.cal-day[data-today]{border-left:3px solid CanvasText}}

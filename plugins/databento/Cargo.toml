@@ -1,0 +1,40 @@
+[package]
+name = "taji-databento"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Databento's bars, ticks, reference reads and live gateway, served by the source this plugin registers."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+bytes = "1"
+serde_json.workspace = true
+rust_decimal.workspace = true
+chrono.workspace = true
+jiff.workspace = true
+log.workspace = true
+tokio.workspace = true
+# The vendor's own client, history and live. `dbn` is NOT a second dependency:
+# the vendor re-exports the version it was built against as `databento::dbn`.
+# `chrono` lets a range be the `chrono` time this crate already uses.
+databento = { version = "0.65.0", default-features = false, features = ["historical", "live", "chrono"] }
+# The vendor's reqwest ships no TLS with its default features off; the
+# workspace's entry gives it rustls on aws-lc-rs, the provider every other crate builds.
+reqwest.workspace = true
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+taji-live = { path = "../../substrate/taji-live" }
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+arrow = { version = "60", default-features = false }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
+wiremock.workspace = true
+# `Grant`'s values in the tests, which admit a fake key.
+zeroize = "1.9"
+
+[lints]
+workspace = true

@@ -1,0 +1,201 @@
+# Taji
+
+> The open source operating system for trading, built for you and your agent, and AI-pilled: your agent reads and acts on everything you can, over the same API. One local Rust process, the kernel, owns all state; the window and your agent (over MCP) are its two clients on one loopback wire. The kernel computes every figure with trading meaning, indicators included, and clients draw what it serves.
+
+Links are relative to the repository root. An agent driving Taji starts at the skill; one writing an indicator reads the indicator section, then the skill's indicator reference and its types.
+
+## Get started
+
+Install Taji, take a first session to a chart, and connect your agent.
+
+- [What is Taji](docs/guide/what-is-taji.md): what Taji can do today, theme by theme, who it is for, what it will not do without you, and what needs a key.
+- [Install Taji](docs/guide/app.md): download the installer or build from source, then verify, update, find your data, uninstall.
+- [Quickstart: your first session](docs/guide/first-session.md): a keyless first run to a chart, a `taji_sim` order and your agent reading it back.
+- [Fit Taji to your workflow](docs/guide/fit-your-workflow.md): a layout of your own, a chart on your own data file, a plugin's pane and your indicator, each over the wire.
+- [Use plugins](docs/guide/plugins.md): the plugins that ship with the app, where the window shows them and what each lacks, turn one off, add and remove one, and its settings.
+- [Connect your agent](docs/guide/agent.md): register it over MCP, see its tool calls as wire requests, what it may do, approvals, your phone.
+- [Taji vs TradingView and Pine Script](docs/guide/tradingview.md): your data, your AI, your accounts, your platform, without limits; what each costs, its limits, and what you can do only in Taji.
+- [Build from source](docs/guide/install.md): build, run, upgrade, stop and reset.
+- [Desks and panes](docs/guide/desks.md): make desks, arrange panes, sync charts and switch layouts in the window or over the wire.
+- [Trade](docs/guide/trading.md): accounts, paper and live, place, cancel, approvals.
+- [Read market data](docs/guide/market-data.md): one `curl` per product against a keyless Taji (bars, a quote, an option chain, earnings, a past date), each with its captured answer.
+- [Set an alert](docs/guide/alerts.md): an alert on a price and on an indicator's plot, in the window or over the wire, read back, and where a fire goes.
+
+## Plugins
+
+The deepest way to fit Taji to your workflow, and how everything beyond its core is built: add a backend, panes, chart layers or indicators of your own, and publish them from a registry you sign.
+
+- [Plugins](docs/plugins/README.md): what a plugin is, which kind you need, how one runs beside the kernel, and every plugin Taji ships.
+- [Your first plugin](docs/plugins/first-plugin.md): a Python plugin of your own with a verb, a node and an indicator drawn on a chart.
+- [Add a data source](docs/plugins/source.md): a keyless Python plugin that serves its own product, read from the wire.
+- [Write a pane](docs/plugins/pane.md): a pane a plugin ships, drawn in the window.
+- [Build a feature plugin](docs/plugins/feature.md): a product, a layer and a script, from the scaffold to a clean `check`.
+- [Draw a chart layer](docs/plugins/layer.md): a profile layer with a shader, from a Python plugin, then the stock renderers and custom builders.
+- [Write a channel](docs/plugins/channel.md): a messaging app that reaches your agent from your phone.
+- [Publish a plugin](docs/plugins/publish.md): pack a plugin into a registry you sign, install it by its consent digest, then update and remove it.
+- [Write a compiled-in provider](docs/plugins/provider.md): build a data source or brokerage into the kernel, and read what it declares before a key is linked.
+- [Manifest](docs/plugins/manifest.md): `taji-plugin.toml`: its tables, keys and rules, held to `schema/taji.json`.
+- [Protocol](docs/plugins/protocol.md): `taji-plugin/1`: the JSON lines a process plugin and the kernel exchange.
+- [Window](docs/plugins/window.md): a plugin's window half: the sandboxed frame, its port and its `@taji/plugin` exports.
+- [Alpaca](plugins/alpaca/README.md)
+- [Alpaca: how it works](plugins/alpaca/ARCHITECTURE.md)
+- [Positions and orders](plugins/book/README.md)
+- [Calendar](plugins/calendar/README.md)
+- [Cboe](plugins/cboe-daily/README.md)
+- [Cboe: how it works](plugins/cboe-daily/ARCHITECTURE.md)
+- [Chart](plugins/chart/README.md)
+- [Databento](plugins/databento/README.md)
+- [Databento: how it works](plugins/databento/ARCHITECTURE.md)
+- [Discord](plugins/discord/README.md)
+- [Discord: how it works](plugins/discord/ARCHITECTURE.md)
+- [SEC EDGAR](plugins/edgar/README.md)
+- [SEC EDGAR: how it works](plugins/edgar/ARCHITECTURE.md)
+- [FRED](plugins/fred/README.md)
+- [FRED: how it works](plugins/fred/ARCHITECTURE.md)
+- [Gemini](plugins/gemini/README.md)
+- [Gemini: how it works](plugins/gemini/ARCHITECTURE.md)
+- [Interactive Brokers](plugins/ibkr/README.md)
+- [Interactive Brokers: how it works](plugins/ibkr/ARCHITECTURE.md)
+- [iMessage](plugins/imessage/README.md)
+- [iMessage: how it works](plugins/imessage/ARCHITECTURE.md)
+- [Indicators](plugins/indicators/README.md)
+- [Ladder](plugins/ladder/README.md)
+- [Massive](plugins/massive/README.md)
+- [Massive: how it works](plugins/massive/ARCHITECTURE.md)
+- [OpenAI](plugins/openai/README.md)
+- [OpenAI: how it works](plugins/openai/ARCHITECTURE.md)
+- [Options](plugins/options/README.md)
+- [Reference](plugins/reference/README.md)
+- [Robinhood Agentic](plugins/robinhood-agentic/README.md)
+- [Robinhood Agentic: how it works](plugins/robinhood-agentic/ARCHITECTURE.md)
+- [Robinhood Web](plugins/robinhood-web/README.md)
+- [Robinhood Web: how it works](plugins/robinhood-web/ARCHITECTURE.md)
+- [Schwab](plugins/schwab/README.md)
+- [Schwab: how it works](plugins/schwab/ARCHITECTURE.md)
+- [Stock Screener](plugins/screener/README.md)
+- [Slack](plugins/slack/README.md)
+- [Slack: how it works](plugins/slack/ARCHITECTURE.md)
+- [SSGA](plugins/ssga/README.md)
+- [SSGA: how it works](plugins/ssga/ARCHITECTURE.md)
+- [Tailscale](plugins/tailscale/README.md)
+- [Tailscale: how it works](plugins/tailscale/ARCHITECTURE.md)
+- [Dark pool](plugins/taji-darkpool/README.md)
+- [GEX](plugins/taji-gex/README.md)
+- [Order flow](plugins/taji-orderflow/README.md)
+- [Sector heatmap](plugins/taji-sectors/README.md)
+- [TradeStation](plugins/tradestation/README.md)
+- [TradeStation: how it works](plugins/tradestation/ARCHITECTURE.md)
+- [Tradovate](plugins/tradovate/README.md)
+- [Tradovate: how it works](plugins/tradovate/ARCHITECTURE.md)
+- [Watchlist](plugins/watchlist/README.md)
+- [Webhook](plugins/webhook/README.md)
+- [Webhook: how it works](plugins/webhook/ARCHITECTURE.md)
+- [WhatsApp](plugins/whatsapp/README.md)
+- [WhatsApp: how it works](plugins/whatsapp/ARCHITECTURE.md)
+- [Yahoo Finance](plugins/yahoo/README.md)
+- [Yahoo Finance: how it works](plugins/yahoo/ARCHITECTURE.md)
+
+## Indicators
+
+Write an indicator in TypeScript, run it in the kernel and read it on a chart.
+
+- [Indicators](docs/indicators/README.md): what an indicator is and its life from write to chart, followed on one real indicator.
+- [Your first indicator](docs/indicators/first-indicator.md): write, check, bind, read, test and fix one on a headless kernel.
+- [The indicator SDK](docs/indicators/sdk.md): plain TypeScript plus `@taji/indicators`, the SDK every indicator imports; the module's shape, numbers and NaN, state, what is refused and why.
+- [Execution](docs/indicators/execution.md): where your script runs, what a tick and a close run, why state lives in what `setup` returns, recompute, the write check, budgets, faults and versions.
+- [Inputs](docs/indicators/inputs.md): tunable inputs, per-bar sources and anchors, declared data reads, reserved settings.
+- [Outputs](docs/indicators/outputs.md): plots as columns, colour, fills, drawings and tables, the served shape and the look.
+- [Indicator reference](agent/skills/taji/references/indicators.md): every field, kind, default, limit, refusal and fault.
+- [Types](agent/skills/taji/references/taji.d.ts): the `@taji/indicators` module your source must fit.
+- [Porting a Pine script](agent/skills/taji/references/pine.md): how a Pine script maps onto an indicator.
+- [Taji indicators and plugins vs Pine Script](docs/indicators/pine.md): an indicator at Pine's level and a plugin that goes deeper, in TypeScript, Rust and Python; what each reads, the order book and option chains included, every difference side by side, and how to bring your Pine scripts.
+
+## Cookbook
+
+Recipes: each one a short task, its full source, the picture it draws and its real output, then what to change.
+
+- [Cookbook](docs/cookbook/README.md): what a recipe is, the recipes by group, how to run one and how its output is captured.
+- [Mark where two EMAs cross](docs/cookbook/ema-cross.md): a fast and a slow EMA over the price, with a triangle at each cross.
+- [Draw the prior day's high, low and close](docs/cookbook/prior-day-levels.md): three levels over an intraday chart, from a session anchor and an indicator's state.
+- [Colour the volume bars that spike](docs/cookbook/volume-spike.md): volume as a column, coloured where it passes a multiple of its average.
+- [Backtest a 200-day reclaim on every bar the chart holds](docs/cookbook/backtest-200-day-reclaim.md): a rule tested as an indicator, its trades, wins and average return counted on the bar each becomes known.
+- [Have your agent write an indicator](docs/cookbook/agent-writes-an-indicator.md): one prompt, then the write, check, bind and read your agent makes over MCP, each with the kernel's answer.
+- [Have your agent place a `taji_sim` order](docs/cookbook/agent-sim-order.md): stage and place an order over MCP, the approval that parks it until you approve in the window, and the orders read that shows nothing placed yet.
+- [Read bars over the wire with curl](docs/cookbook/wire-read-bars.md): the port, the token and one `GET /get/bars` call to your own Taji, its Arrow answer decoded.
+- [Stream live quotes over the wire](docs/cookbook/wire-stream-quotes.md): the market socket, one quotes subscription for SPY, and the hello, status and rows frames it sends, decoded.
+- [Chart your own CSV of daily bars](docs/cookbook/python-csv-source.md): a Python data source plugin that serves a CSV file's bars, a chart pinned to it and its bars read over the wire.
+- [Chart dealer gamma exposure on SPY](docs/cookbook/gex-profile.md): the GEX plugin's levels, profile by strike and curve on a chart, and its flip, walls, magnet and max pain read over the wire.
+- [Draw an order-flow heatmap with trade bubbles and cumulative delta](docs/cookbook/orderflow-heatmap.md): the Order flow plugin's liquidity heatmap, prints, best bid and ask, book and cumulative delta, played from its recorded sample.
+
+## Build with AI
+
+Give your agent the skill that teaches it to drive Taji.
+
+- [Build with AI](docs/ai/README.md): which door your agent needs, from the docs as Markdown to the skill, MCP, the wire and an indicator.
+- [Give your agent the docs](docs/ai/docs-for-agents.md): `llms.txt`, Markdown for every page, and the page menu.
+- [Talk to your agent](docs/ai/voice.md): a realtime voice in front of your agent: choose a voice, the call bar, what to say, and what happens when the connection drops.
+- [Reach your agent from your phone](docs/ai/phone.md): message your agent from Discord, Slack, iMessage or WhatsApp, or open the whole window on your phone with Remote Control.
+- [The Taji skill](agent/skills/taji/SKILL.md): how an agent drives Taji: the desk, charts, indicators, alerts, orders.
+- [Answering a phone turn](agent/skills/taji/references/channels.md)
+- [Reading market data](agent/skills/taji/references/data.md)
+- [Positions as groups](agent/skills/taji/references/groups.md)
+- [IBKR: setting up IB Gateway](agent/skills/taji/references/ibkr.md)
+- [Hotkeys](agent/skills/taji/references/keymap.md)
+- [Sign-ins that need more than the form](agent/skills/taji/references/links.md)
+
+## API
+
+Taji's backend: one local HTTP and WebSocket API, the same one the window and your agent use, explorable route by route.
+
+- [The Taji API](docs/api/README.md): what you can call, your first call, and why it is built to be called by code.
+- [API reference](schema/wire.json): every route by area, with its words, body, answers and refusals, from the OpenAPI document the kernel serves.
+- [Wire](docs/reference/wire.md): listeners, token scopes, envelopes, refusals, feeds, the MCP tools.
+- [Compatibility](docs/reference/compatibility.md): what may change in the wire and plugin contracts, and how a client learns of it.
+
+## Understand
+
+Why Taji exists and how it is built.
+
+- [Manifesto](docs/manifesto.md): why we built Taji and where we are taking it.
+- [Architecture](docs/architecture/overview.md): each process, how it reaches the kernel, what each token is refused, and the platforms it runs on.
+- [Data](docs/architecture/data.md): how the hub routes, stores and cuts every market data read.
+- [Orders](docs/architecture/orders.md): the path an order takes to a broker: who may send it, when it waits for your approval, how it is routed, checked, journaled and reconciled.
+- [Security](docs/architecture/security.md): whom Taji trusts, what each boundary stops and what it does not.
+- [The plugin platform](docs/architecture/plugins.md): how a plugin is composed, hosted, confined and installed while Taji runs.
+
+## Reference
+
+The configuration, the vocabulary and what each provider serves, each held by the code or a test.
+
+- [Configuration](docs/reference/configuration.md): environment variables, settings, state directory, ports.
+- [Glossary](docs/reference/glossary.md): every term Taji uses, one line each, with the page that explains it.
+- [Coverage](docs/reference/coverage/README.md): what each provider serves, generated.
+- [alpaca — coverage](docs/reference/coverage/alpaca.md)
+- [cboe-daily — coverage](docs/reference/coverage/cboe-daily.md)
+- [Data coverage](docs/reference/coverage/data.md)
+- [databento — coverage](docs/reference/coverage/databento.md)
+- [edgar — coverage](docs/reference/coverage/edgar.md)
+- [fred — coverage](docs/reference/coverage/fred.md)
+- [ibkr — coverage](docs/reference/coverage/ibkr.md)
+- [massive — coverage](docs/reference/coverage/massive.md)
+- [Panels — coverage](docs/reference/coverage/panels.md)
+- [Ranks](docs/reference/coverage/ranks.md)
+- [robinhood-agentic — coverage](docs/reference/coverage/robinhood-agentic.md)
+- [robinhood-web — coverage](docs/reference/coverage/robinhood-web.md)
+- [schwab — coverage](docs/reference/coverage/schwab.md)
+- [ssga — coverage](docs/reference/coverage/ssga.md)
+- [tradestation — coverage](docs/reference/coverage/tradestation.md)
+- [tradovate — coverage](docs/reference/coverage/tradovate.md)
+- [yahoo — coverage](docs/reference/coverage/yahoo.md)
+
+## Optional
+
+Change Taji: what to read first, how to send a change, the checks, and the rules for docs and the window.
+
+- [Testing](docs/contribute/testing.md): which checks a change needs, and how to run them.
+- [Writing Taji docs](docs/contribute/docs.md): the page types, templates and rules.
+- [The window's UI](docs/contribute/ui.md): what the window may compute, scene first, tokens, parts, accessibility and copy.
+- [Shoot a README clip or still](docs/contribute/media.md): the reels and scenes behind the README's media, and how to add one.
+- [AGENTS.md](AGENTS.md): what to read before editing, the commands and the rules.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to send a change.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability.

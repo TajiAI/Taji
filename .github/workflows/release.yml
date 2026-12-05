@@ -1,0 +1,345 @@
+# A v* tag builds, signs and attests Taji-macos-arm64.dmg and Taji-windows-x64-setup.exe from its tree and leaves them
+# on a draft release; a dispatch signs and notarizes for real but drafts and attests nothing.
+# A `check` job first requires the built commit on main and, for a tag, its signature against main's .github/allowed_signers
+# and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md. platforms.yml's macOS and Windows tests
+# run beside the builds, and the draft waits for them.
+# Each platform's build job runs the toolchains, and with them every dependency's build scripts, holding no environment,
+# id-token or secret, and hands its unsigned package to a sign job, which holds them and runs no toolchain (`package.sh`).
+# The repo cannot hold what the sign jobs need: the `release` environment (deployment branches and tags `main` and `v*`),
+# with the secrets MACOS_SIGNING_P12 (the Developer ID Application .p12, base64), MACOS_SIGNING_P12_PASSWORD, ASC_KEY_ID,
+# ASC_ISSUER_ID and ASC_PRIVATE_KEY_P8 (an App Store Connect API key, for notarization), AZURE_CLIENT_ID,
+# AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID (an identity federated to this repo's `release` environment, allowed to
+# sign with Azure Trusted Signing), and the variable TAJI_SIGN_ALIAS (<account>/<profile>).
+# After the draft, tag.sh's printed steps have the maintainer verify the installers, attach the source tarball, its signature and
+# the signed SHA256SUMS, then publish the release.
+# No toolchain cache is restored or saved: a poisoned one would reach the release build.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # pipefail on every step.
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # fetch-depth 0 fetched every branch; a fetch of its own has no credentials to reach a private repo.
+      - name: The commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
+      # The signers are main's, so a tag cannot bring its own.
+      - name: The tag is signed and names its version
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          refuse() { echo "::error::$*"; exit 1; }
+          version="${TAG#v}"
+          # checkout may leave a lightweight tag where an annotated one was pushed.
+          git fetch -q --force origin "+refs/tags/$TAG:refs/tags/$TAG"
+          git show origin/main:.github/allowed_signers > "$RUNNER_TEMP/allowed_signers"
+          git -c gpg.minTrustLevel=fully -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/allowed_signers" tag -v "$TAG" ||
+            refuse "$TAG does not verify against main's .github/allowed_signers"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          [ "$cargo_version" = "$version" ] || refuse "Cargo.toml's [workspace.package] is version $cargo_version, not $version"
+          package_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head -1)"
+          [ "$package_version" = "$version" ] || refuse "package.json is version $package_version, not $version"
+          grep -q "^## $version - " CHANGELOG.md || refuse "CHANGELOG.md has no '## $version - <date>' section"
+
+  platforms:
+    needs: check
+    permissions:
+      contents: read
+    # actionlint 1.7.12 rejects the `$/` form zizmor asks for (rhysd/actionlint#711).
+    uses: ./.github/workflows/platforms.yml # zizmor: ignore[self-repository]
+
+  mac-build:
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
+      RUSTY_V8_ARCHIVE_SHA256: a4a5484444ad4b5f10dc7bed141236dd9dbeabf2006d14520f19b935d4db4227
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node, Bun, pnpm, Go and Rust at .mise.toml's lines, verified against mise.lock.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install_args: --locked
+      # A release carries its line's latest Chromium security drop; moving to the next line is a deliberate bump.
+      - name: Check the Electron pin
+        run: |
+          pin="$(node -p 'require("./window/package.json").devDependencies.electron')"
+          latest="$(npm view electron "dist-tags.${pin%%.*}-x-y")"
+          [[ $pin == "$latest" ]] || { echo "::error::window/package.json pins electron $pin; its line's latest is $latest"; exit 1; }
+      # uv, for `make setup`'s python.sh (which pins its own 0.13.10).
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      # The toolchain rust-toolchain.toml pins; rustup does not install it on first use.
+      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
+      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - run: make setup
+      # stage.sh's notices.
+      - run: cargo install --locked --features cli cargo-about@0.9.3
+      - run: bash engine/crates/taji/scripts/package.sh mac build
+        env:
+          TAJI_COMMIT: ${{ github.sha }}
+      # The artifact's zip drops the bundle's symlinks and modes; a tar keeps them.
+      - run: tar -cf target/Taji-mac-unsigned.tar -C target Taji.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-mac-unsigned.tar
+          archive: false
+          retention-days: 1
+
+  mac-sign:
+    needs: mac-build
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # package.sh, at the built commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-mac-unsigned.tar
+          path: target
+      - run: tar -xf target/Taji-mac-unsigned.tar -C target
+      - name: Configure signing keychain and notary credentials
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          P12_PATH="$RUNNER_TEMP/signing.p12"
+          P8_PATH="$RUNNER_TEMP/AuthKey.p8"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          # -x: codesign can use the private key, and nothing can export it.
+          printf '%s' "$MACOS_SIGNING_P12" | base64 --decode > "$P12_PATH"
+          security import "$P12_PATH" -P "$MACOS_SIGNING_P12_PASSWORD" -f pkcs12 -k "$KEYCHAIN_PATH" -T /usr/bin/codesign -x
+          rm -f "$P12_PATH"
+
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          # shellcheck disable=SC2046 # one keychain path per line, no spaces on the runner
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+
+          printf '%s\n' "$ASC_PRIVATE_KEY_P8" > "$P8_PATH"
+          xcrun notarytool store-credentials taji-release \
+            --key "$P8_PATH" \
+            --key-id "$ASC_KEY_ID" \
+            --issuer "$ASC_ISSUER_ID" \
+            --keychain "$KEYCHAIN_PATH"
+          rm -f "$P8_PATH"
+      - name: Read the signing identity
+        run: |
+          IDENTITY="$(security find-identity -v -p codesigning "$RUNNER_TEMP/signing.keychain-db" |
+            sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p')"
+          [[ $(grep -c . <<< "$IDENTITY") == 1 ]] ||
+            { echo "::error::the keychain holds $(grep -c . <<< "$IDENTITY") Developer ID Application identities, not one"; exit 1; }
+          echo "TAJI_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+      - run: bash engine/crates/taji/scripts/package.sh mac sign
+        env:
+          TAJI_NOTARY_PROFILE: taji-release
+      - name: Verify the app's and the image's notarization
+        run: |
+          codesign --verify --deep --strict target/Taji.app
+          xcrun stapler validate target/Taji.app
+          spctl -a -vv -t exec target/Taji.app
+          SPCTL_OUT="$(spctl -a -vv -t open --context context:primary-signature target/Taji.dmg 2>&1)"
+          echo "$SPCTL_OUT"
+          grep -q "Notarized Developer ID" <<< "$SPCTL_OUT"
+          xcrun stapler validate target/Taji.dmg
+      - run: mv target/Taji.dmg target/Taji-macos-arm64.dmg
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push'
+        with:
+          subject-path: target/Taji-macos-arm64.dmg
+      # Unzipped, the artifact is the file itself, named after it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-macos-arm64.dmg
+          archive: false
+          retention-days: 1
+      - name: Delete temporary keychain
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
+          fi
+
+  windows-build:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
+      RUSTY_V8_ARCHIVE_SHA256: 0b17ca072bae37dd4ff00e6014d2b413becb031c9342ee11cb8226a5881f62b2
+      XWIN_VERSION: "17"
+      XWIN_SDK_VERSION: "10.0.26100"
+      XWIN_CRT_VERSION: "14.44.17.14"
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install_args: --locked
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
+      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      # cargo-xwin builds for it; rust-toolchain.toml does not list it.
+      - run: rustup target add x86_64-pc-windows-msvc
+      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
+      - run: make setup
+      - run: cargo install --locked --features cli cargo-about@0.9.3
+      - run: cargo install --locked cargo-xwin@0.24.1
+      # The image's clang stops at 18 and duckdb-sys wants 21 (stage.sh); 21 is the version release builds use.
+      - name: Install LLVM 21's clang-cl and lld-link
+        env:
+          LLVM: LLVM-21.1.8-Linux-X64
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$LLVM.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM.tar.xz"
+          echo "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b  $RUNNER_TEMP/$LLVM.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$LLVM.tar.xz" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/$LLVM.tar.xz"
+          echo "$RUNNER_TEMP/$LLVM/bin" >> "$GITHUB_PATH"
+      - run: bash engine/crates/taji/scripts/package.sh windows build
+        env:
+          TAJI_COMMIT: ${{ github.sha }}
+      - run: tar -cf target/Taji-windows-unsigned.tar -C target Taji-win32-x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-windows-unsigned.tar
+          archive: false
+          retention-days: 1
+
+  windows-sign:
+    needs: windows-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # package.sh, taji.nsi and the icon, at the built commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-windows-unsigned.tar
+          path: target
+      - run: tar -xf target/Taji-windows-unsigned.tar -C target
+      # makensis 3 for the installer and osslsigncode to verify it.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis osslsigncode
+      - name: Install jsign
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jsign_7.6_all.deb" https://github.com/ebourg/jsign/releases/download/7.6/jsign_7.6_all.deb
+          echo "0fef4c11fde986d04134bd59d9bb241226170c84fd14c5285811ca27ee0c6dbc  $RUNNER_TEMP/jsign_7.6_all.deb" | sha256sum -c -
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/jsign_7.6_all.deb"
+      # package.sh fetches its Trusted Signing token from this session.
+      - uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: bash engine/crates/taji/scripts/package.sh windows sign
+        env:
+          TAJI_SIGN_ALIAS: ${{ vars.TAJI_SIGN_ALIAS }}
+      # Trusted Signing's certificates and timestamps chain to Microsoft's identity root, which Ubuntu's CA bundle lacks.
+      - name: Verify the installer's Authenticode signature
+        run: |
+          ROOT="$RUNNER_TEMP/ms-identity-root-2020"
+          curl -fsSL -o "$ROOT.crt" "https://www.microsoft.com/pkiops/certs/Microsoft%20Identity%20Verification%20Root%20Certificate%20Authority%202020.crt"
+          echo "5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270  $ROOT.crt" | sha256sum -c -
+          openssl x509 -inform DER -in "$ROOT.crt" -out "$ROOT.pem"
+          osslsigncode verify -CAfile "$ROOT.pem" -TSA-CAfile "$ROOT.pem" -in target/Taji-Setup.exe
+      - run: mv target/Taji-Setup.exe target/Taji-windows-x64-setup.exe
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push'
+        with:
+          subject-path: target/Taji-windows-x64-setup.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-windows-x64-setup.exe
+          archive: false
+          retention-days: 1
+
+  draft:
+    needs: [platforms, mac-sign, windows-sign]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-macos-arm64.dmg
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-windows-x64-setup.exe
+          path: dist
+      # A draft, never published here: the maintainer completes and publishes it.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/Taji-macos-arm64.dmg dist/Taji-windows-x64-setup.exe --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/Taji-macos-arm64.dmg dist/Taji-windows-x64-setup.exe --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "Taji ${TAG#v}"
+          fi

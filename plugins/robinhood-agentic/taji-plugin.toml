@@ -1,0 +1,30 @@
+id = "robinhood-agentic"
+name = "Robinhood Agentic"
+version = "0.1.0"
+about = "Your Robinhood account, reached through the tools Robinhood gives agents: market data and account reads (orders disabled until walked)."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "robinhood-agentic"
+
+[[link]]
+form = "robinhood-agentic"
+env = "live"
+kind = "start"
+group = "Brokerages"
+title = "Robinhood Agentic"
+lede = "Robinhood's account for agent trading: a separate account you fund; stocks, options and crypto, no margin."
+next = "Approve Taji in your browser"
+risk = "Real money: orders are disabled until the live walk passes; once enabled, every order on this account is real."
+act = "Connect"
+waiting = "Waiting for Robinhood"
+refusals = { many_agentic = "This login lists more than one Agentic account, which Taji cannot choose between.", no_agentic = "No Agentic account on this login. Open one in the Robinhood app, then try again." }
+brief = { why = "Robinhood's Agentic Trading account, the separate account you fund for agent trading: stocks, options and crypto, no margin. Orders are disabled until the live walk passes; Taji reads the account and Robinhood's market data.", reads = "Taji reads that account's balance, positions and orders, and Robinhood's price history.", never = "Taji never moves money in or out, and never asks for your password.", need = "Nothing to type: you approve Taji on Robinhood's page in your browser." }
+steps = [
+  { id = "account", yours = true, title = "Open an Agentic account", say = "Hold an individual investing account in good standing.\nOn Robinhood's page, choose Get started to continue in the Robinhood mobile app.\nIn the Robinhood mobile app, open Agents, choose Get started, and fund the account.", open = "https://robinhood.com/us/en/agentic-trading/", fails = ["no_agentic", "many_agentic"] },
+]
+sources = [
+  ["Agentic Trading", "https://robinhood.com/us/en/support/agentic-trading/"],
+  ["Agentic Trading overview", "https://robinhood.com/us/en/support/articles/agentic-trading-overview/"],
+  ["Trading with your agent", "https://robinhood.com/us/en/support/articles/trading-with-your-agent/"],
+]

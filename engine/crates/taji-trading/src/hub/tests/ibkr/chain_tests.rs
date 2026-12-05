@@ -1,0 +1,601 @@
+//! IBKR's chain read keeps every Gateway call's answer and an open replays it.
+//! `FakeTws` stands in for the Gateway; nothing dials.
+
+use std::future::Ready;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use serde_json::{Value, json};
+use taji_brokerage::{DataProduct, InstrumentClass, Subject};
+use taji_ibkr::fake::{ChainRow, FakeTws};
+use taji_ibkr::ibapi::contracts::{Contract, ContractDetails, OptionRight};
+use taji_ibkr::raw::CHAINS_FORMAT;
+use taji_ibkr::source::over;
+use taji_ibkr::{Greeks, Snapshot};
+
+use crate::error::TradingError;
+use crate::hub::Hub;
+use crate::hub::products::{self, Unit, serve_read};
+use crate::hub::raw;
+use crate::hub::store::{self, Store};
+use crate::hub::tests::{FakeStream, alpaca, store as a_store};
+
+const ACCOUNT: &str = "DU1234567";
+const AAPL_CONID: i32 = 100_001;
+
+/// The New York date `days` on from now.
+fn expiry_in(days: i64) -> jiff::civil::Date {
+    jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(24 * days))
+        .expect("a time")
+        .in_tz("America/New_York")
+        .expect("New York")
+        .date()
+}
+
+fn aapl() -> Subject {
+    "equity:AAPL".parse().expect("an item")
+}
+
+/// A quoted snapshot: bid 2.0, ask 2.2 and no model greeks.
+fn quoted() -> Snapshot {
+    Snapshot {
+        ticks: vec![1, 2, 4],
+        bid: Some(2.0),
+        ask: Some(2.2),
+        last: Some(2.1),
+        volume: Some(3.0),
+        at: time::OffsetDateTime::now_utc(),
+        ..Snapshot::default()
+    }
+}
+
+/// `root`'s calls on `expiry`, one per strike, conids from `first`.
+fn calls(
+    root: &str,
+    expiry: jiff::civil::Date,
+    strikes: &[f64],
+    first: i32,
+) -> Vec<ContractDetails> {
+    strikes
+        .iter()
+        .zip(first..)
+        .map(|(&strike, conid)| {
+            let mut contract = Contract::option(
+                root,
+                &expiry.strftime("%Y%m%d").to_string(),
+                strike,
+                OptionRight::Call,
+            );
+            contract.contract_id = conid;
+            contract.trading_class = root.into();
+            contract.local_symbol = format!(
+                "{root:<6}{}C{:08}",
+                expiry.strftime("%y%m%d"),
+                (strike * 1000.0) as u64
+            );
+            ContractDetails {
+                contract,
+                ..ContractDetails::default()
+            }
+        })
+        .collect()
+}
+
+/// AAPL's SMART chain on `expiry` listing `strikes` as calls, the stock's last
+/// 200 and every contract quoted, IB computing the greeks it was not given.
+fn aapl_fake(expiry: jiff::civil::Date, strikes: &[f64]) -> Arc<FakeTws> {
+    let fake = FakeTws::default();
+    *fake.accounts.lock().unwrap() = vec![ACCOUNT.into()];
+    let mut stock = ContractDetails {
+        contract: Contract::stock("AAPL").build(),
+        ..ContractDetails::default()
+    };
+    stock.contract.contract_id = AAPL_CONID;
+    fake.details(vec![stock]);
+    *fake.chains.lock().unwrap() = vec![ChainRow {
+        trading_class: "AAPL".into(),
+        multiplier: "100".into(),
+        exchange: "SMART".into(),
+        expirations: vec![expiry.strftime("%Y%m%d").to_string()],
+        strikes: strikes.to_vec(),
+    }];
+    fake.snapshots.lock().unwrap().push((
+        AAPL_CONID,
+        Snapshot {
+            ticks: vec![68],
+            last: Some(200.0),
+            ..Snapshot::default()
+        },
+    ));
+    *fake.snapshot.lock().unwrap() = Some(quoted());
+    *fake.computed.lock().unwrap() = Some(Greeks {
+        iv: Some(0.31),
+        delta: Some(0.5),
+        gamma: Some(0.02),
+        vega: Some(0.1),
+        theta: Some(-0.05),
+        option_price: None,
+        underlying_price: None,
+    });
+    fake.option_details.lock().unwrap().push((
+        format!("AAPL {} C", expiry.strftime("%Y%m%d")),
+        calls("AAPL", expiry, strikes, 100),
+    ));
+    Arc::new(fake)
+}
+
+fn seated(rt: &tokio::runtime::Handle, store: &Store, fake: Arc<FakeTws>) -> Arc<Hub> {
+    Hub::sourced(Vec::new(), over(fake), rt.clone(), store.clone())
+}
+
+fn chain_unit(item: &Subject, words: &[(&str, &str)]) -> Unit {
+    Unit {
+        product: DataProduct::Chains,
+        class: InstrumentClass::Option,
+        asked: Some(item.clone()),
+        from: None,
+        to: None,
+        limit: None,
+        words: words
+            .iter()
+            .map(|(w, v)| ((*w).to_string(), (*v).to_string()))
+            .collect(),
+        refresh: false,
+    }
+}
+
+/// The chain's vendor pull: its only non-local one.
+fn the_pull(store: &Store) -> store::PullRow {
+    let mut pulls: Vec<_> = store
+        .pull_rows()
+        .expect("the log")
+        .into_iter()
+        .filter(|row| row.product == "chains" && row.ask["local"] != true)
+        .collect();
+    assert_eq!(pulls.len(), 1, "{pulls:?}");
+    pulls.remove(0)
+}
+
+fn methods(pull: &store::PullRow) -> Vec<&str> {
+    pull.request
+        .as_array()
+        .expect("calls")
+        .iter()
+        .map(|call| call["method"].as_str().expect("a method"))
+        .collect()
+}
+
+fn stamped_at(body: &Value) -> i64 {
+    serde_json::from_value::<jiff::Timestamp>(body["ts"].clone())
+        .expect("a stamp")
+        .as_second()
+}
+
+/// `live` re-read from `ask`'s stored body, as a rebuild reads it.
+fn replayed(store: &Store, ask: &Unit, live: &Value) -> Value {
+    let mut replay = raw::parse(
+        taji_ibkr::provider(),
+        CHAINS_FORMAT,
+        &[Bytes::from(the_pull(store).body.expect("a body"))],
+        ask,
+        stamped_at(live),
+    )
+    .expect("the parse");
+    replay["source"] = live["source"].clone();
+    replay["fetched_at_utc"] = live["fetched_at_utc"].clone();
+    replay
+}
+
+fn policy() -> taji_brokerage::Policy {
+    taji_brokerage::Policy {
+        provider: Some(taji_ibkr::provider()),
+        ..alpaca()
+    }
+}
+
+/// The pull: `format`, a body as long as `body_len`, one `request` entry per
+/// call in order, no account anywhere; the replay of that body is the live answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_pull_keeps_every_call_and_no_account() {
+    let (_tmp, store) = a_store();
+    let fake = aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0]);
+    let hub = seated(&tokio::runtime::Handle::current(), &store, fake);
+    let ask = chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]);
+    let live = hub
+        .serve_product(taji_ibkr::provider(), &ask, &store)
+        .await
+        .expect("a chain");
+    let pull = the_pull(&store);
+    assert_eq!(pull.format.as_deref(), Some(CHAINS_FORMAT));
+    assert_eq!(pull.status, "ok");
+    let body = pull.body.as_deref().expect("a body");
+    assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
+    assert_eq!(
+        methods(&pull),
+        [
+            "reqContractDetails",
+            "reqSecDefOptParams",
+            "reqMktData",
+            "reqContractDetails",
+            "reqMktData",
+            "reqMktData",
+            "reqMktData",
+            "calculateImpliedVolatility",
+            "calculateImpliedVolatility",
+            "calculateImpliedVolatility",
+        ]
+    );
+    let (text, request) = (
+        String::from_utf8(body.to_vec()).expect("text"),
+        pull.request.to_string(),
+    );
+    for secret in [ACCOUNT, "account"] {
+        assert!(
+            !text.contains(secret) && !request.contains(secret),
+            "{secret}"
+        );
+    }
+    assert!(
+        text.rfind("{\"chain_read\"").is_some(),
+        "the trailer is last"
+    );
+    let rows = live["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 3, "{live}");
+    assert!(rows.iter().all(|row| row["bid"].is_string()), "{live}");
+    assert!(
+        rows.iter().all(|row| row["iv"].is_string()),
+        "computed: {live}"
+    );
+    assert_eq!(replayed(&store, &ask, &live), live);
+}
+
+/// A listing (`strikes=0`) keeps the underlying and the class row only, and replays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_replays() {
+    let (_tmp, store) = a_store();
+    let fake = aapl_fake(expiry_in(14), &[195.0, 200.0]);
+    let hub = seated(&tokio::runtime::Handle::current(), &store, fake);
+    let ask = chain_unit(&aapl(), &[("strikes", "0")]);
+    let live = hub
+        .serve_product(taji_ibkr::provider(), &ask, &store)
+        .await
+        .expect("a listing");
+    assert_eq!(
+        methods(&the_pull(&store)),
+        ["reqContractDetails", "reqSecDefOptParams"]
+    );
+    assert_eq!(live["expiries"].as_array().map(Vec::len), Some(1), "{live}");
+    assert_eq!(live["rows"], json!([]));
+    assert_eq!(replayed(&store, &ask, &live), live);
+}
+
+/// Of two roots one IB does not list: its warning lives in the trailer, the
+/// replay is the live answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlisted_root_is_a_warning_that_replays() {
+    let (_tmp, store) = a_store();
+    let expiry = expiry_in(14);
+    let fake = FakeTws::default();
+    let mut index = ContractDetails::default();
+    index.contract.contract_id = 100_002;
+    fake.details(vec![index]);
+    *fake.chains.lock().unwrap() = vec![ChainRow {
+        trading_class: "SPX".into(),
+        multiplier: "100".into(),
+        exchange: "SMART".into(),
+        expirations: vec![expiry.strftime("%Y%m%d").to_string()],
+        strikes: vec![5800.0],
+    }];
+    fake.snapshots.lock().unwrap().push((
+        100_002,
+        Snapshot {
+            ticks: vec![4],
+            last: Some(5800.0),
+            ..Snapshot::default()
+        },
+    ));
+    *fake.snapshot.lock().unwrap() = Some(quoted());
+    fake.option_details.lock().unwrap().push((
+        format!("SPX {} C", expiry.strftime("%Y%m%d")),
+        calls("SPX", expiry, &[5800.0], 200),
+    ));
+    let hub = seated(&tokio::runtime::Handle::current(), &store, Arc::new(fake));
+    let spx: Subject = "index:SPX".parse().expect("an item");
+    let ask = chain_unit(&spx, &[("strikes", "1"), ("right", "call")]);
+    let live = hub
+        .serve_product(taji_ibkr::provider(), &ask, &store)
+        .await
+        .expect("a chain");
+    let warnings = live["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.starts_with("ibkr SPXW: "))),
+        "{live}"
+    );
+    assert_eq!(live["rows"].as_array().map(Vec::len), Some(1), "{live}");
+    assert_eq!(replayed(&store, &ask, &live), live);
+}
+
+/// A refusal on the first snapshot ends the snapshots: one call, the rest
+/// listings, its code a warning, and the replay is the live answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_snapshot_run_replays() {
+    let (_tmp, store) = a_store();
+    let fake = aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0]);
+    *fake.snapshot.lock().unwrap() = Some(Snapshot {
+        refused: Some(354),
+        ..Snapshot::default()
+    });
+    let hub = seated(&tokio::runtime::Handle::current(), &store, fake);
+    let ask = chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]);
+    let live = hub
+        .serve_product(taji_ibkr::provider(), &ask, &store)
+        .await
+        .expect("a chain");
+    assert_eq!(
+        methods(&the_pull(&store))
+            .iter()
+            .filter(|m| **m == "reqMktData")
+            .count(),
+        2,
+        "the underlying's and the first contract's"
+    );
+    assert_eq!(live["rows"].as_array().map(Vec::len), Some(3), "{live}");
+    assert!(
+        live["warnings"]
+            .to_string()
+            .contains("refused snapshots with 354"),
+        "{live}"
+    );
+    assert_eq!(replayed(&store, &ask, &live), live);
+}
+
+/// A future option's chain is its listing and the classes IB lists on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_future_option_chain_replays() {
+    let (_tmp, store) = a_store();
+    let fake = FakeTws::default();
+    let mut contract = taji_ibkr::contract::contract_of(
+        &Subject::of_row(InstrumentClass::Future, "NQZ99").expect("a future"),
+        taji_brokerage::EquitySession::Regular,
+    )
+    .expect("a contract");
+    contract.local_symbol = "NQZ99".into();
+    contract.exchange = "CME".into();
+    contract.contract_id = 100_003;
+    fake.details(vec![ContractDetails {
+        contract,
+        contract_month: "209912".into(),
+        real_expiration_date: "20991217".into(),
+        ..ContractDetails::default()
+    }]);
+    *fake.chains.lock().unwrap() = vec![ChainRow {
+        trading_class: "NQ".into(),
+        multiplier: "20".into(),
+        exchange: "CME".into(),
+        expirations: vec!["20991218".into()],
+        strikes: vec![30750.0, 30500.0],
+    }];
+    let hub = seated(&tokio::runtime::Handle::current(), &store, Arc::new(fake));
+    let ask = Unit {
+        class: InstrumentClass::FutureOption,
+        asked: Some("future:NQZ99".parse().expect("an item")),
+        ..chain_unit(&aapl(), &[])
+    };
+    let live = hub
+        .serve_product(taji_ibkr::provider(), &ask, &store)
+        .await
+        .expect("a chain");
+    assert_eq!(
+        methods(&the_pull(&store)),
+        ["reqContractDetails", "reqSecDefOptParams"]
+    );
+    assert_eq!(live["conid"], json!(100_003), "{live}");
+    assert_eq!(
+        live["rows"][0]["strikes"],
+        json!([30500.0, 30750.0]),
+        "{live}"
+    );
+    let mut again = raw::parse(
+        taji_ibkr::provider(),
+        CHAINS_FORMAT,
+        &[Bytes::from(the_pull(&store).body.expect("a body"))],
+        &ask,
+        0,
+    )
+    .expect("the parse");
+    again["source"] = live["source"].clone();
+    again["fetched_at_utc"] = live["fetched_at_utc"].clone();
+    assert_eq!(again, live);
+}
+
+/// The 200 ms pause between snapshot batches: the stamp and every held row's
+/// `knowable_us` are past the instant before it, and a body that does not state
+/// the answer's instant is refused, never stamped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_is_not_knowable_before_it_answered() {
+    let (_tmp, store) = a_store();
+    let fake = aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0]);
+    let hub = Hub::sourced(
+        vec![(taji_ibkr::provider(), FakeStream::new())],
+        over(fake),
+        tokio::runtime::Handle::current(),
+        store.clone(),
+    );
+    let asked = jiff::Timestamp::now().as_microsecond();
+    hub.fetch_cut(
+        &products::chain_ask(&aapl(), "strikes=3&right=call"),
+        &policy(),
+    )
+    .await
+    .expect("a read");
+    store.settled().expect("landed");
+    let answered = asked + 200_000;
+    let stamp = {
+        let body = String::from_utf8(the_pull(&store).body.expect("a body")).expect("text");
+        let told: Value =
+            serde_json::from_str(&body[body.rfind("{\"chain_read\"").expect("a trailer")..])
+                .expect("json");
+        told["chain_read"]["answered_us"].as_i64().expect("a stamp")
+    };
+    assert!(stamp >= answered, "{stamp} before {answered}");
+    let day = jiff::Timestamp::from_microsecond(stamp)
+        .expect("a time")
+        .in_tz("America/New_York")
+        .expect("New York")
+        .date()
+        .to_string();
+    let held = store::read_chain(
+        &store.root,
+        &store::chain_id(&aapl(), taji_ibkr::provider()),
+        &day,
+        i64::MIN,
+        i64::MAX,
+        i64::MAX,
+    )
+    .expect("the day");
+    assert_eq!(held.len(), 3);
+    for row in &held {
+        assert!(
+            row.0 >= answered && row.1 >= answered,
+            "{} {}",
+            row.0,
+            row.1
+        );
+        assert_eq!(row.0, stamp);
+    }
+    let refused = raw::parse(
+        taji_ibkr::provider(),
+        CHAINS_FORMAT,
+        &[Bytes::from_static(b"{\"trading_class\":\"AAPL\"}")],
+        &chain_unit(&aapl(), &[]),
+        asked / 1_000_000,
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    let none = raw::parse(
+        taji_ibkr::provider(),
+        CHAINS_FORMAT,
+        &[],
+        &chain_unit(&aapl(), &[]),
+        0,
+    );
+    assert!(none.is_err(), "{none:?}");
+}
+
+fn read_held(store: &Store, day: &str) -> Vec<String> {
+    store::read_chain(
+        &store.root,
+        &store::chain_id(&aapl(), taji_ibkr::provider()),
+        day,
+        i64::MIN,
+        i64::MAX,
+        i64::MAX,
+    )
+    .expect("the day")
+    .iter()
+    .map(|row| format!("{row:?}"))
+    .collect()
+}
+
+/// What the store alone answers: the Gateway would panic.
+fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    rt.block_on(serve_read(
+        ask,
+        taji_ibkr::provider(),
+        store,
+        now,
+        |_| -> Ready<Result<Value, TradingError>> { panic!("a Gateway call: {ask:?}") },
+    ))
+    .expect("held")
+}
+
+/// The first life of the rebuild test: a whole read off the Gateway, then what
+/// the store answers and holds, to `TAJI_STORE_CRASH_READ`.
+#[test]
+#[ignore = "a rebuild test's first life"]
+fn chain_child() {
+    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let store = Store::new(root.into());
+    let hub = Hub::sourced(
+        vec![(taji_ibkr::provider(), FakeStream::new())],
+        over(aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0])),
+        rt.handle().clone(),
+        store.clone(),
+    );
+    rt.block_on(hub.fetch_cut(
+        &products::chain_ask(&aapl(), "strikes=3&right=call"),
+        &policy(),
+    ))
+    .expect("a read");
+    store.settled().expect("landed");
+    let at = the_pull(&store).done_utc.expect("landed");
+    let ask = chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]);
+    let answer = from_the_store(&ask, &store, at);
+    let day = jiff::Timestamp::from_second(stamped_at(&answer))
+        .expect("a stamp")
+        .in_tz("America/New_York")
+        .expect("New York")
+        .date()
+        .to_string();
+    let held = read_held(&store, &day);
+    std::fs::write(
+        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
+        json!({"at": at, "day": day, "answer": answer, "held": held}).to_string(),
+    )
+    .expect("written");
+}
+
+/// With `catalog.db` and `taji.duckdb` gone a Gateway that panics answers the
+/// JSON it answered byte for byte, the held rows carry the figures they carried,
+/// and every pull opens clean.
+#[test]
+fn a_rebuild_answers_the_chain_from_the_log() {
+    let tmp = tempfile::tempdir().expect("a root");
+    let root = tmp.path().join("store");
+    let read = tmp.path().join("read");
+    let first = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args([
+            "--exact",
+            "hub::tests::ibkr::chain_tests::chain_child",
+            "--ignored",
+        ])
+        .env("TAJI_STORE_CRASH_ROOT", &root)
+        .env("TAJI_STORE_CRASH_READ", &read)
+        .output()
+        .expect("the child");
+    assert!(first.status.success(), "{first:?}");
+    for file in ["catalog.db", "taji.duckdb"] {
+        for suffix in ["", "-wal", "-shm", ".wal"] {
+            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
+        }
+    }
+    let before: Value =
+        serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
+            .expect("json");
+    let store = Store::new(root);
+    let ask = chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]);
+    let again = from_the_store(&ask, &store, before["at"].as_i64().unwrap());
+    assert_eq!(before["answer"].to_string(), again.to_string());
+    assert_eq!(again["rows"].as_array().map(Vec::len), Some(3), "{again}");
+    let was: Vec<String> = serde_json::from_value(before["held"].clone()).expect("rows");
+    assert_eq!(was.len(), 3, "{before}");
+    assert_eq!(read_held(&store, before["day"].as_str().unwrap()), was);
+    store.settled().expect("open");
+    let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
+    let mut errors = c
+        .prepare("SELECT error FROM applied ORDER BY pull_id")
+        .expect("a query");
+    let errors: Vec<Option<String>> = errors
+        .query_map([], |r| r.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("errors");
+    assert_eq!(errors.len(), 2, "the Gateway's pull and the held chain's");
+    assert!(errors.iter().all(Option::is_none), "{errors:?}");
+}

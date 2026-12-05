@@ -1,0 +1,5 @@
+http GET /v3/marketdata/stream/barcharts/AAPL?interval=1&unit=Minute&barsback=10
+accept: application/vnd.tradestation.streams.v2+json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+

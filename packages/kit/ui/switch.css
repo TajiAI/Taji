@@ -1,0 +1,18 @@
+/* Switch.tsx over liquikit's glass switch: its own white knob and dark off track, green when on
+   (`--switch-on`), its focus ring base.css's. */
+.sw{display:inline-flex;align-items:center;gap:var(--sp-8);font-size:var(--fs-page-caption);color:var(--ink)}
+.sw .glass-switch__box{--glass-switch-on:var(--switch-on)}
+/* Forced colours drop the track's fill and the knob's white (liquikit's inline style, hence !important): the track rings
+   in ButtonBorder and fills with Highlight when on, the knob ButtonText, HighlightText when on. */
+@media (forced-colors:active){
+  .sw .glass-switch__track{forced-color-adjust:none;background:Canvas;outline:1px solid ButtonBorder;outline-offset:-1px}
+  .sw [data-checked] .glass-switch__track{background:Highlight}
+  .sw .glass__tint{forced-color-adjust:none;background:ButtonText!important}
+  .sw [data-checked] .glass__tint{background:HighlightText!important}
+}
+/* on touch the switch's own box is 44px tall around the 18px track */
+@media (pointer:coarse){
+  .sw .glass-ui-switch{min-height:44px;align-items:center}
+}
+/* a refused switch (`aria-disabled`, still focusable) dims as a disabled control does */
+.sw [aria-disabled="true"]{cursor:not-allowed;opacity:.4}

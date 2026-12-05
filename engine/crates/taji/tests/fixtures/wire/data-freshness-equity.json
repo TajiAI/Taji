@@ -1,0 +1,93 @@
+{
+  "rows": [
+    {
+      "class": "equity",
+      "freshest": {
+        "lag_s": 0,
+        "source": "databento"
+      },
+      "granularity": "1m",
+      "product": "bars",
+      "sources": [
+        {
+          "every_s": null,
+          "hours": "SIP's day; trades and 1m bars the 20:00–04:00 ET night too, off Blue Ocean (`overnight` 15 min late)",
+          "how": "stream",
+          "lag_s": 900,
+          "source": "alpaca",
+          "symbols_at_once": "any",
+          "why": "Basic plan; a paid plan is as it happens"
+        },
+        {
+          "every_s": null,
+          "hours": null,
+          "how": "stream",
+          "lag_s": 0,
+          "source": "databento",
+          "symbols_at_once": "any",
+          "why": null
+        }
+      ]
+    },
+    {
+      "class": "equity",
+      "freshest": {
+        "lag_s": 900,
+        "source": "alpaca"
+      },
+      "granularity": null,
+      "product": "trades",
+      "sources": [
+        {
+          "every_s": null,
+          "hours": "SIP's day; trades and 1m bars the 20:00–04:00 ET night too, off Blue Ocean (`overnight` 15 min late)",
+          "how": "stream",
+          "lag_s": 900,
+          "source": "alpaca",
+          "symbols_at_once": "any",
+          "why": "Basic plan; a paid plan is as it happens"
+        }
+      ]
+    },
+    {
+      "class": "equity",
+      "freshest": {
+        "lag_s": 900,
+        "source": "alpaca"
+      },
+      "granularity": null,
+      "product": "quotes",
+      "sources": [
+        {
+          "every_s": null,
+          "hours": "SIP's day; trades and 1m bars the 20:00–04:00 ET night too, off Blue Ocean (`overnight` 15 min late)",
+          "how": "stream",
+          "lag_s": 900,
+          "source": "alpaca",
+          "symbols_at_once": "any",
+          "why": "Basic plan; a paid plan is as it happens"
+        }
+      ]
+    },
+    {
+      "class": "equity",
+      "freshest": {
+        "lag_s": 900,
+        "source": "alpaca"
+      },
+      "granularity": null,
+      "product": "status",
+      "sources": [
+        {
+          "every_s": null,
+          "hours": "SIP's day; trades and 1m bars the 20:00–04:00 ET night too, off Blue Ocean (`overnight` 15 min late)",
+          "how": "stream",
+          "lag_s": 900,
+          "source": "alpaca",
+          "symbols_at_once": "any",
+          "why": "Basic plan; a paid plan is as it happens"
+        }
+      ]
+    }
+  ]
+}

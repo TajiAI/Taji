@@ -1,0 +1,22 @@
+{
+  "name": "taji-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.23.0",
+  "description": "Agent-native trading terminal",
+  "scripts": {
+    "build": "pnpm -r run build",
+    "type-check": "pnpm -r run type-check",
+    "test": "pnpm -r --no-sort --no-bail run test",
+    "lint": "node scripts/lint.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=22.13.0",
+    "pnpm": ">=12.0.0"
+  }
+}
