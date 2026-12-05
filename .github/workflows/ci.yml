@@ -150,7 +150,7 @@ jobs:
       - run: cargo build --locked -p taji-open
       - run: cargo test --locked --doc --workspace
       - if: needs.changes.outputs.substrate == 'true'
-        run: cargo nextest run --locked --profile ci --workspace && cargo test --locked --doc --workspace
+        run: cargo nextest run --locked --config-file ../.config/nextest.toml --profile ci --workspace && cargo test --locked --doc --workspace
         working-directory: substrate
       # Its own workspace, which no workspace run reaches.
       - if: needs.changes.outputs.substrate == 'true'
