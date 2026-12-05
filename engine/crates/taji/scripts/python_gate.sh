@@ -83,7 +83,9 @@ esac
 if [ -z "$PACKAGE" ]; then
   say "(a) taji-host's Python tests"
   (cd "$ROOT" && cargo test -p taji-host --test python -- --ignored > "$GATE/host.log" 2>&1)
-  check $? "cargo test -p taji-host --test python -- --ignored: $(grep '^test result' "$GATE/host.log")"
+  ok=$?
+  check $ok "cargo test -p taji-host --test python -- --ignored: $(grep '^test result' "$GATE/host.log")"
+  [ $ok = 0 ] || sed -n '/^failures:$/,/^test result/p' "$GATE/host.log"
   for leg in "$ROOT"/plugins/*/scripts/python_gate.sh; do . "$leg"; done
   for t in read_gate_test ws_gate_test frame_scrub_test agent_walk_test remote_walk_test contend_test; do
     [ "$t" = contend_test ] && [ "$(uname -s)" != Linux ] && continue
