@@ -12,10 +12,21 @@ mod kernel;
 use header::header_gets;
 use kernel::Kernel;
 
+/// A headless kernel with EDGAR's data off as well as Yahoo's: with a Python
+/// runtime EDGAR answers an unfiltered `/get/holdings` by downloading SEC's
+/// whole 13F sets, and a test reads no network.
 fn boot() -> Kernel {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("settings.json"),
+        r#"{"data.yahoo":false,"data.edgar":false}"#,
+    )
+    .unwrap();
     Kernel::boot(
         KERNEL.as_ref(),
-        tempfile::tempdir().unwrap(),
+        root,
         |_| {},
         |kernel| kernel.status("GET", "/held?product=bars") == Some(200),
     )
