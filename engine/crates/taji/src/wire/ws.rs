@@ -958,7 +958,7 @@ pub(super) async fn live(mut ws: Socket, tokens: Arc<Tokens>, door: Door, live: 
     if window {
         live.pages.fetch_add(1, Ordering::Relaxed);
     }
-    serve_live(&mut ws, &client, auth.since, &live, asks, &door).await;
+    serve_live(&mut ws, &client, auth.since, &live, asks, &door, BEAT_TICK).await;
     if window {
         live.pages.fetch_sub(1, Ordering::Relaxed);
     }
@@ -1051,7 +1051,8 @@ impl Frames {
 }
 
 /// A page's socket also hears `asks`, each capture's `changed ui/capture`,
-/// with no `seq`: it changes no node a `since` would reread.
+/// with no `seq`: it changes no node a `since` would reread. A silent socket
+/// hears a `beat` every `beat` ([`BEAT_TICK`]).
 async fn serve_live(
     ws: &mut Socket,
     client: &str,
@@ -1059,6 +1060,7 @@ async fn serve_live(
     live: &Live,
     mut asks: Option<broadcast::Receiver<super::capture::CaptureAsk>>,
     door: &Door,
+    beat: Duration,
 ) {
     let (mut frames, hello) = Frames::opened(live, client, since);
     if !send(ws, frame(&hello, None)).await {
@@ -1069,8 +1071,7 @@ async fn serve_live(
     let mut limits_tick = tokio::time::interval(LIMITS_TICK);
     limits_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut limits_sent = super::limits::Sent::default();
-    let mut beat_tick =
-        tokio::time::interval_at(tokio::time::Instant::now() + BEAT_TICK, BEAT_TICK);
+    let mut beat_tick = tokio::time::interval_at(tokio::time::Instant::now() + beat, beat);
     beat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut peer = Peer::new(PING);
     loop {
@@ -4934,30 +4935,31 @@ mod tests {
     #[test]
     fn an_event_sent_between_subscribe_and_hello_is_heard_exactly_once() {
         const SENT: u64 = 3000;
+        const SOCKETS: u64 = 10;
         let changes = Stamper::booted();
         let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
         let (_, boot) = begun(addr);
+        // Each batch streams while the next socket opens, and the next waits
+        // on its hello: every socket opens mid-stream, however loaded the box.
+        let (opened, hellos) = std::sync::mpsc::channel();
         let producer = std::thread::spawn({
             let changes = changes.clone();
             move || {
                 for at in 1..=SENT {
                     // Path `at` is stamped `boot + at`: nothing else sends here.
                     let _ = changes.send(changed(&format!("e/{at}")));
-                    if at % 10 == 0 {
-                        std::thread::sleep(Duration::from_micros(300));
+                    if at % (SENT / SOCKETS) == 0 {
+                        hellos.recv().unwrap();
                     }
                 }
             }
         });
         let mut sockets = Vec::new();
-        while !producer.is_finished() {
+        for _ in 0..SOCKETS {
             sockets.push(resumed(addr, boot));
+            opened.send(()).unwrap();
         }
-        assert!(
-            sockets.len() > 5,
-            "{} sockets opened mid-stream",
-            sockets.len()
-        );
+        producer.join().unwrap();
         for (mut socket, hello) in sockets {
             let from = hello["seq"].as_u64().unwrap() - boot;
             let mut heard = Vec::new();
@@ -5040,11 +5042,13 @@ mod tests {
         assert_eq!(databento[0]["limits"].as_array().unwrap().len(), 6);
     }
 
-    /// A silent `/ws/live` socket hears a `beat` with no `seq` after 10 s, and
-    /// subsequent changes keep their numbered sequence. Real time: paused time
-    /// auto-advances while the socket's I/O is pending, racing the 10 s timer.
+    /// A silent `/ws/live` socket hears a `beat` with no `seq` once its beat
+    /// interval passes, and subsequent changes keep their numbered sequence.
+    /// Real time on a short beat: paused time would auto-advance while the
+    /// socket's I/O is pending.
     #[tokio::test]
-    async fn a_live_socket_hears_a_beat_with_no_seq_after_10_s_of_silence() {
+    async fn a_live_socket_hears_a_beat_with_no_seq_after_its_interval_of_silence() {
+        const BEAT: Duration = Duration::from_millis(200);
         let changes = Stamper::booted();
         let live = Live::new(changes.clone(), Carried::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5063,8 +5067,10 @@ mod tests {
         )
         .await;
         let mut client = WebSocketStream::from_raw_socket(client_stream, Role::Client, None).await;
+        // Before the socket is served, so before its beat timer starts.
+        let opened = std::time::Instant::now();
         let task = tokio::spawn(async move {
-            serve_live(&mut server, "test", None, &live, None, &Door::Local).await;
+            serve_live(&mut server, "test", None, &live, None, &Door::Local, BEAT).await;
         });
         let read_header = |message: Option<Result<Message, tungstenite::Error>>| {
             let Message::Binary(bytes) = message.unwrap().unwrap() else {
@@ -5076,34 +5082,36 @@ mod tests {
             header
         };
 
-        let heard = client.next().await;
-        // Before the first schema check, which can take seconds under load.
-        let silent_since = std::time::Instant::now();
-        let hello = read_header(heard);
+        let hello = read_header(client.next().await);
         assert_eq!(hello["type"], "hello");
         let boot = hello["seq"].as_u64().unwrap();
 
-        // The beat lands at 10 s, never before 9 s; the wide bound only absorbs load.
         let beat = read_header(
             tokio::time::timeout(Duration::from_secs(30), client.next())
                 .await
                 .expect("a beat"),
         );
         assert!(
-            silent_since.elapsed() >= Duration::from_secs(9),
-            "no beat before 10 s: {:?}",
-            silent_since.elapsed()
+            opened.elapsed() >= BEAT,
+            "no beat before its interval: {:?}",
+            opened.elapsed()
         );
         assert_eq!(beat, json!({ "type": "beat" }));
         assert!(beat.get("seq").is_none(), "{beat}");
 
-        // A change after the beat keeps the numbered run undisturbed.
+        // A change after the beat keeps the numbered run undisturbed; on a
+        // short beat, more beats may come first.
         let _ = changes.send(changed("ui"));
-        let change = read_header(
-            tokio::time::timeout(Duration::from_secs(10), client.next())
-                .await
-                .expect("change frame"),
-        );
+        let change = loop {
+            let frame = read_header(
+                tokio::time::timeout(Duration::from_secs(10), client.next())
+                    .await
+                    .expect("change frame"),
+            );
+            if frame != json!({ "type": "beat" }) {
+                break frame;
+            }
+        };
         assert_eq!(
             change,
             json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "ui" }] })
