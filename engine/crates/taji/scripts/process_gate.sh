@@ -159,7 +159,7 @@ check $COMPUTED "get/indicators computes binding ${BINDING:-none}, no fault; its
 say "the bridge's describe finds echo/say off GET /read/routes"
 # stdin held open: the bridge aborts what is in flight when its stdin ends.
 { printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"route":"verb/echo/say"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'; sleep 10; } \
-  | (cd "$ROOT" && TAJI_WIRE=$PORT timeout 30 bun run agent/src/mcp/stdio.ts > "$GATE/mcp.log" 2> "$GATE/mcp.err")
+  | (cd "$ROOT" && TAJI_WIRE=$PORT within 30 bun run agent/src/mcp/stdio.ts > "$GATE/mcp.log" 2> "$GATE/mcp.err")
 grep -qF '\"tool\":\"commit\"' "$GATE/mcp.log"; check $? "describe names echo/say's tool commit"
 
 say "the verb, the set and its frame"

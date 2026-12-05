@@ -12,3 +12,10 @@ failure-output = "immediate-final"
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# The headless suite boots the `headless` example, which an archive holds only when named; one OS's spelling is absent.
+[profile.ci.archive]
+include = [
+    { path = "debug/examples/headless", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "debug/examples/headless.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
+]

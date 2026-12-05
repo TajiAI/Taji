@@ -116,7 +116,7 @@ curl -s -H "x-taji-token: $TOKEN" "localhost:$PORT/" > "$GATE/root.json"
 say "the bridge's describe finds hello/wave off GET /read/routes"
 # stdin held open until the answer is read: the bridge aborts what is in flight when its stdin ends.
 mkfifo "$GATE/mcp.in" "$GATE/mcp.out"
-(cd "$ROOT" && exec timeout 60 bun run agent/src/mcp/stdio.ts < "$GATE/mcp.in" > "$GATE/mcp.out" 2> "$GATE/mcp.err") &
+(cd "$ROOT" && within 60 bun run agent/src/mcp/stdio.ts < "$GATE/mcp.in" > "$GATE/mcp.out" 2> "$GATE/mcp.err") &
 exec 6> "$GATE/mcp.in" 7< "$GATE/mcp.out"
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"route":"verb/hello/wave"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' >&6
 while IFS= read -r -t 60 line <&7; do
