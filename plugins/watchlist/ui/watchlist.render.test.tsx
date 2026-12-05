@@ -2,12 +2,13 @@ import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Refused } from "@taji/plugin";
-import { fixture as kernel, install } from "@taji/plugin/test";
-import { registerDom } from "@taji/kit/test/dom";
+import { fixture as kernel } from "@taji/plugin/test";
+import { holdWire, registerDom } from "@taji/kit/test/dom";
 import Watchlist from "./Watchlist";
 
 registerDom();
-globalThis.fetch = (async () => new Response("{}")) as unknown as typeof fetch;
+// Every read but the seeded list stays in flight and the market socket opening: nothing wakes a mounted list outside `act`.
+holdWire();
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider: Provider } = await import("@tanstack/react-query");
@@ -165,7 +166,6 @@ afterEach(async () => {
 
 /** The `data-col` of every cell of the head and of each row, mounted with the grid `width` px wide (0: unmeasured). */
 async function columnsAt(width: number): Promise<{ head: string[]; rows: string[][] }> {
-  install();
   queryClient.setDefaultOptions({ queries: { staleTime: Infinity } });
   queryClient.setQueryData(["read", PATH], { ...fixture, columns: ["last", "change", "change_pct", "ext"] });
   if (width > 0) {
@@ -180,17 +180,16 @@ async function columnsAt(width: number): Promise<{ head: string[]; rows: string[
   }
   const host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => {
+  await act(async () =>
     root!.render(
       <Provider client={queryClient}>
         <Watchlist deskId="d" chart={null} />
       </Provider>,
-    );
-    // Past SymbolSearch's 150 ms pause, whose timer sets state.
-    await new Promise((wake) => setTimeout(wake, 200));
-  });
-  // The reads that pause's render opens answer on a later task.
-  await act(async () => void (await new Promise((wake) => setTimeout(wake, 50))));
+    ),
+  );
+  // Past SymbolSearch's 150 ms pause, whose timer sets state: an async act renders only once its callback returns, so the
+  // timer starts at the commit above and fires before this later one, inside the act however slow the machine.
+  await act(async () => void (await new Promise((wake) => setTimeout(wake, 200))));
   const cols = (parent: Element) => [...parent.querySelectorAll("[data-col]")].map((cell) => cell.getAttribute("data-col")!);
   return {
     head: cols(host.querySelector('[data-eid="watchlist.cols"]')!),
