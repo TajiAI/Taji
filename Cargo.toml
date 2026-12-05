@@ -153,6 +153,11 @@ debug = "line-tables-only"
 [profile.dev.package.libduckdb-sys]
 opt-level = 3
 debug = false
+# A vault's key derivation (Argon2id, 64 MiB) unoptimized takes seconds each: the vault tests run dozens.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 # Any other crate gets an opt-level only where its debug build runs over 5x slower than release.
 
 # Thin, not fat: this profile builds every workspace release binary, and fat LTO's link time buys too little.

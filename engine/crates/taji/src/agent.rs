@@ -12279,8 +12279,8 @@ esac; done"#,
     #[cfg(unix)]
     #[test]
     fn a_request_after_the_reader_ended_answers_that_the_agent_quit() {
-        // A line that is not UTF-8 ends the reader while the adapter lives on.
-        let (mut child, _group) = fake(r"printf '\377\n'; exec sleep 30");
+        // The adapter closes its stdout and lives on: the reader ends at once.
+        let (mut child, _group) = fake("exec sleep 30 >&-");
         let rpc = Arc::new(Rpc {
             stdin: Mutex::new(child.stdin.take().unwrap()),
             next: AtomicU64::new(0),

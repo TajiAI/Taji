@@ -105,11 +105,12 @@ fn stream(kernel: &Kernel, chart: &str) -> Socket {
     socket
 }
 
-/// The headers of the frames `socket` hears within `wait`.
+/// The headers of the frames `socket` hears within `wait`, up to the first
+/// `status`, which ends every load: only a load's absence takes all of `wait`.
 fn heard(socket: &mut Socket, wait: Duration) -> Vec<Value> {
     let deadline = Instant::now() + wait;
-    let mut headers = Vec::new();
-    while Instant::now() < deadline {
+    let mut headers: Vec<Value> = Vec::new();
+    while Instant::now() < deadline && !headers.iter().any(|h| h["type"] == "status") {
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
                 let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
