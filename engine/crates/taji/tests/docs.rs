@@ -1473,6 +1473,7 @@ const TEMPLATED: &[(&str, &str)] = &[
     ("docs/guide/trading.md", "how-to"),
     ("docs/guide/market-data.md", "how-to"),
     ("docs/reference/configuration.md", "reference"),
+    ("docs/contribute/ci.md", "explanation"),
     ("docs/contribute/testing.md", "reference"),
     ("docs/reference/compatibility.md", "reference"),
     ("docs/contribute/ui.md", "reference"),
