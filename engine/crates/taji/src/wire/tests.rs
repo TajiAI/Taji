@@ -559,8 +559,6 @@ fn stream_authed(addr: SocketAddr, auth: Value) -> Events {
         socket,
         queued: Default::default(),
     };
-    // Sent before the first check, which builds the validators: under load
-    // that outlasts the auth's 5 s.
     events
         .send(tungstenite::Message::text(auth.to_string()))
         .expect("the auth goes out");
@@ -5554,7 +5552,7 @@ async fn the_account_reads_its_money() {
         .set_read_timeout(Some(Duration::from_millis(300)))
         .expect("a bounded read");
     // `event` passes `rate_limits` over, as the process-wide registries it
-    // reads belong to every test.
+    // reads belong to every test, and a `beat`, which a slow test meets.
     loop {
         match events.read() {
             Err(tungstenite::Error::Io(e))
@@ -5570,7 +5568,10 @@ async fn the_account_reads_its_money() {
                 let header: Value =
                     serde_json::from_slice(&bytes[4..4 + length]).expect("a JSON header");
                 live_conforms("kernel", &header);
-                assert_eq!(header["type"], "rate_limits", "silence, not {header}");
+                assert!(
+                    matches!(header["type"].as_str(), Some("rate_limits" | "beat")),
+                    "silence, not {header}"
+                );
             }
             other => panic!("silence, not {other:?}"),
         }
@@ -27411,15 +27412,13 @@ mod ui_window {
     /// that is a socket, and environment to `<dir>/seen`, and a line to its
     /// standard error.
     fn stub(dir: &std::path::Path) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("window");
         let seen = dir.join("seen");
         let body = format!(
             "#!/bin/sh\n{{ printf 'args:%s\\n' \"$*\"; printf 'stdin:%s\\n' \"$(cat)\"; if test -S /dev/stdin; then echo socket; else echo other; fi; env; }} > '{0}.part'\nmv '{0}.part' '{0}'\necho stub-stderr >&2\n",
             seen.display()
         );
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        taji_plugin::script::write_script(&path, &body);
         path
     }
 
@@ -27519,16 +27518,13 @@ mod ui_window {
         let (state, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         // It stays up: a gone process has no responsible one to ask for.
         let window = bin.path().join("window");
-        std::fs::write(
+        taji_plugin::script::write_script(
             &window,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"pid:$$\" > '{0}.part'\nmv '{0}.part' '{0}'\nsleep 30\n",
                 bin.path().join("seen").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&window, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        );
         crate::subcommands::set_test_window(Some(&window));
         env.unset("TAJI_UI_DIR");
         let (status, _) = open(state.path(), r#"{"args": []}"#);
@@ -28064,18 +28060,15 @@ mod remote {
     #[cfg(target_os = "macos")]
     #[test]
     fn serving_holds_the_mac_awake() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (fake, said) = (dir.path().join("caffeinate"), dir.path().join("said"));
-        std::fs::write(
+        taji_plugin::script::write_script(
             &fake,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$$ $*\" > '{}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 600\n",
                 said.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let arm = arm(false, None);
         let (local, wire, _state) = armed(&arm);
         (wire.remote.as_ref().expect("an arm")).keep_awake_with(&fake);
@@ -28516,7 +28509,6 @@ mod remote {
     fn read_remote_shows_the_open_page_while_linking() {
         let arm = arm(true, None);
         let (local, wire, _state) = armed(&arm);
-        // Outside `until`'s 5 s: the first read builds `conforms`' validators.
         assert_eq!(remote_node(local)["state"], "unset");
         let linking = {
             let wire = wire.clone();

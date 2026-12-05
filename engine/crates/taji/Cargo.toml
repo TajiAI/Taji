@@ -125,6 +125,7 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+taji-plugin = { path = "../taji-plugin", features = ["vendor", "schema", "voice", "test-support"] }
 # `link::Auth::at`, the vault tests' agentic auth on a fake vendor.
 taji-robinhood = { workspace = true, features = ["test-endpoint"] }
 # `plugin.rs`'s tests compose it.

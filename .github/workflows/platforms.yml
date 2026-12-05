@@ -2,6 +2,9 @@ name: platforms
 
 # macOS and Windows tests, which ci.yml (Linux) leaves out. release.yml runs them on a v* tag and a dispatch.
 on:
+  # Nightly, so a platform break shows before a release finds it.
+  schedule:
+    - cron: "23 7 * * *"
   workflow_dispatch:
   workflow_call:
 

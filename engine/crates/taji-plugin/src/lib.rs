@@ -29,6 +29,9 @@ mod dts;
 pub mod remote;
 pub mod report;
 
+#[cfg(all(unix, feature = "test-support"))]
+pub mod script;
+
 #[cfg(feature = "vendor")]
 pub mod vendor;
 

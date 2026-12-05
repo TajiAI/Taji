@@ -9363,14 +9363,12 @@ mod tests {
     /// A stand-in for `caffeinate` that records its arguments and pid, then waits.
     #[cfg(unix)]
     fn fake_caffeinate(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let program = dir.join("caffeinate");
         let script = format!(
             "#!/bin/sh\necho \"$@\" > {0}/args\necho $$ > {0}/pid\nexec sleep 60\n",
             dir.display()
         );
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        taji_plugin::script::write_script(&program, &script);
         program
     }
 

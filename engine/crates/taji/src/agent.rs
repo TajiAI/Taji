@@ -8640,11 +8640,9 @@ exec cat >> '{log}'"#,
     #[cfg(unix)]
     #[test]
     fn an_adapter_runs_in_its_own_group_with_only_the_pinned_environment() {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().unwrap();
         let stub = bin.path().join("agy");
-        std::fs::write(&stub, "#!/bin/sh\nps -o pgid= -p $$\nenv\n").unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        taji_plugin::script::write_script(&stub, "#!/bin/sh\nps -o pgid= -p $$\nenv\n");
         let path = format!("{}:/usr/bin:/bin", bin.path().display());
         let launch = Launch {
             env: vec![("TAJI_LAUNCH_CANARY", "1".into())],
@@ -12316,14 +12314,12 @@ esac; done"#,
     #[cfg(unix)]
     impl Host {
         fn new(node: &str, cli: bool, adapter: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-
             let dir = tempfile::tempdir().expect("a temp dir");
             let tool = |name: &str, script: &str| {
-                let path = dir.path().join(name);
-                std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("a fake tool");
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                    .expect("executable");
+                taji_plugin::script::write_script(
+                    &dir.path().join(name),
+                    &format!("#!/bin/sh\n{script}\n"),
+                );
             };
             let log = |name: &str| dir.path().join(name).display().to_string();
             tool(
@@ -12351,12 +12347,7 @@ esac; done"#,
 
         /// Install a fake CLI binary in this host's `PATH`.
         fn with_cli(self, name: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-
-            let path = self.dir.path().join(name);
-            std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("a fake cli");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("executable");
+            taji_plugin::script::write_script(&self.dir.path().join(name), "#!/bin/sh\nexit 0\n");
             self
         }
 

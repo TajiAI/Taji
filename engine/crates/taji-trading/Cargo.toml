@@ -87,6 +87,7 @@ v8 = { workspace = true }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Threading"] }
 
 [dev-dependencies]
+taji-plugin = { path = "../taji-plugin", features = ["vendor", "test-support"] }
 # The plugins whose sources this crate's tests seat in the hub.
 taji-alpaca = { workspace = true, features = ["test-support"] }
 cboe-daily = { workspace = true }

@@ -2256,6 +2256,7 @@ mod tests {
     /// the send; a spread without exits has nothing to say.
     #[test]
     fn a_spread_with_exits_says_taji_holds_them() {
+        let _vendors = crate::wire::fixture::composed();
         let leg = |contract: &str, side: Side| intent::Leg {
             instrument: Instrument::of_symbol(contract).expect("an option"),
             side,

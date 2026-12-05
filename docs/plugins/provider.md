@@ -46,7 +46,6 @@ The kernel reads what your provider is from statics and never probes it (`engine
 
 ```sh
 cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored
-pnpm --filter @taji/wire gen
 ```
 
 ## 3. Implement the traits

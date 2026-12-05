@@ -3,7 +3,7 @@
 //! against them: `tests/fixtures/wire/<name>.json`, and `docs/reference/coverage/README.md` and
 //! `docs/reference/coverage/<provider>.md` off `data/coverage`, and
 //! `docs/reference/coverage/panels.md` off the hub's routing, and `schema/wire.json`
-//! off [`super::answers::document`]. A shape that moves fails
+//! off [`super::answers::document`] and `packages/wire/wire.ts` off it. A shape that moves fails
 //! [`the_wire_fixture_is_the_kernels`] here first; the writer is
 //! `cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored`.
 //! The read contract (`taji_brokerage::read`) rides beside them as
@@ -1962,15 +1962,19 @@ fn write_the_wire_fixture() {
         write(md.clone(), &table);
         println!("wrote {}", md.display());
     }
-    write(
-        wire_document(),
-        &text(&super::answers::document(&composed())),
-    );
+    let document = super::answers::document(&composed());
+    write(wire_document(), &text(&document));
     println!("wrote {}", wire_document().display());
+    write(wire_ts(), &super::typescript::render(&document));
+    println!("wrote {}", wire_ts().display());
 }
 
 fn wire_document() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../schema/wire.json")
+}
+
+fn wire_ts() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/wire/wire.ts")
 }
 
 /// `get/statistics`, `get/imbalance`, `get/status` and `get/depth` over two
@@ -2226,6 +2230,11 @@ fn the_wire_fixture_is_the_kernels() {
     assert!(
         std::fs::read_to_string(wire_document()).unwrap_or_default() == text(&document),
         "schema/wire.json is stale: the wire's API changed. Rerun cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored, read git diff schema/wire.json, and declare each change (CONTRIBUTING.md, \"API changes\")"
+    );
+    assert!(
+        std::fs::read_to_string(wire_ts()).unwrap_or_default()
+            == super::typescript::render(&document),
+        "packages/wire/wire.ts is stale: cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored"
     );
 }
 
