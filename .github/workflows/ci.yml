@@ -206,6 +206,9 @@ jobs:
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo nextest run --locked --config-file ../.config/nextest.toml --profile ci --workspace --no-run
         working-directory: substrate
+      - if: needs.changes.outputs.substrate == 'true'
+        run: cargo test --locked --no-run
+        working-directory: substrate/taji-indicators-wasm
       - *offline
       - run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
       - if: needs.changes.outputs.substrate == 'true'
@@ -248,11 +251,16 @@ jobs:
       # make setup fetches the browsers alone; WebKit needs its system libraries on Linux.
       - run: pnpm --filter @taji/ui exec playwright-core install-deps chromium-headless-shell webkit
       - *offline
+      # uv reads the Pillow `make setup` fetched, never the index.
       - if: needs.changes.outputs.ts_full == 'true'
+        env:
+          UV_OFFLINE: "1"
         run: offline make test
       # A pull request changing only .ts/.tsx files runs the test files importing them: the merge commit's first parent
       # is the base. Then `make test`'s phone scenes.
       - if: needs.changes.outputs.ts_full != 'true'
+        env:
+          UV_OFFLINE: "1"
         run: offline pnpm test --changed=HEAD^1 && offline pnpm --filter @taji/ui exec bun run mock/app/reach.ts "$PWD/target/reach-webkit" --engine webkit
       - run: make type-check
       - run: make lint

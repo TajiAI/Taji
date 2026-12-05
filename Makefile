@@ -20,6 +20,8 @@ setup:
 	cd window/node_modules/electron && node install.js
 	pnpm --filter @taji/ui exec playwright-core install chromium-headless-shell webkit
 	bash engine/crates/taji/scripts/python.sh .python
+	# The clip tests' Pillow, fetched here so they run offline.
+	uv run --with pillow python -I -c 'import PIL'
 
 ## Build the page, the window, the kernel and the shipped plugins, then open Taji's window (FRESH=1)
 dev:
