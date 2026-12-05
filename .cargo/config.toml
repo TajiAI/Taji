@@ -1,0 +1,10 @@
+# Sets the Mach-O `minos` that LaunchServices reads to gate launch on older macOS;
+# Check a build with `otool -l target/<profile>/taji | grep -A2 LC_BUILD_VERSION`.
+# Other hosts ignore the variable.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "26.0"
+
+# Xcode ld-27037.1 cannot strip proc-macro dylibs ("mis-aligned LINKEDIT string pool"); host-only, never shipped.
+# Here, not Cargo.toml, so the nested wasm builds that build scripts spawn in their own workspaces get it too.
+[profile.release.build-override]
+strip = false

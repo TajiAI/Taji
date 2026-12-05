@@ -1,0 +1,39 @@
+/* The window's one toast stack (Notices.tsx, `ui/ToastStack.tsx`): at the chart card's top centre, under the frame's
+   gap and pane head, anchored to the card; without CSS anchors, the window's top centre.
+   The approvals column (approvals.css) takes the same spot and the stack starts under it, unless the column is docked
+   in the conversation (`.cp-gates`), where it has no anchor and the stack stays at the top. */
+.fr-center{anchor-name:--chart-card}
+.notices,.apv{--apv-top:var(--sp-32);position:absolute;z-index:45;width:min(380px,calc(100vw - 4 * var(--frame-gap)));pointer-events:none;
+  top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap) + var(--pane-head));left:50%;translate:-50% 0}
+.notices{top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap) + var(--pane-head) + var(--apv-top))}
+@supports (anchor-name:--x){
+  .notices,.apv{position-anchor:--chart-card;top:calc(anchor(top) + var(--frame-gap) + var(--pane-head));left:anchor(center)}
+  .notices{top:anchor(--approvals bottom,calc(anchor(top) + var(--frame-gap) + var(--pane-head) + var(--apv-top)))}
+}
+@container win (max-width:532px){.notices,.apv{--apv-top:calc(var(--sp-48) + var(--sp-48))}}
+.nt-stack .toast-body{-webkit-user-select:text;user-select:text}
+/* Close all and Show more beside the top toast, which sits at the viewport's top (12px) */
+.nt-acts{position:absolute;top:12px;right:calc(100% + var(--sp-8));display:flex;flex-direction:column;align-items:flex-end;
+  gap:var(--sp-8);pointer-events:auto}
+
+/* An order notice: the words, a title (`Limit order placed on AAPL`, a fill's ✓ else the kind's dot), then
+   the side and qty as a chip and its price, the account and who acted, the kernel's words */
+.nt-head,.af-head{display:flex;align-items:center;gap:var(--sp-6);min-width:0}
+.nt-head .dot{background:var(--ink-3)}
+.nt-head:is([data-kind="placed"],[data-kind="modified"]) .dot{background:var(--accent)}
+.nt-head:is([data-kind="rejected"],[data-kind="failed"],[data-kind="refused"]) .dot{background:var(--danger)}
+.nt-done{flex:none;color:var(--ok)}
+/* An agent's act: its mark before its name, Undo at the end of the toast */
+.nt-mark{flex:none;width:16px;height:16px}
+.nt-do{display:flex;justify-content:flex-end;margin-top:var(--sp-4)}
+.nt-line,.nt-cap,.nt-words,.af-name,.af-said{display:block}
+.nt-chip,.af-tick{padding:0 var(--sp-4);border-radius:var(--r-chip);background:var(--wash)}
+.nt-words{overflow-wrap:anywhere}
+
+/* An alert's fire (chart/toasts.tsx): Alert on and its ticker, the name and message, Edit alert and the time */
+.af-mark{flex:none}
+.af-tick{font-weight:400}
+.af-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.af-said{white-space:pre-wrap}
+.af-foot{display:flex;align-items:center;justify-content:space-between;margin-top:var(--sp-4)}
+.af-foot button{padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}

@@ -1,0 +1,28 @@
+[package]
+name = "taji-chart"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-types = { workspace = true }
+# `ChartBinding.symbol` is a typed item.
+taji-brokerage = { workspace = true }
+taji-chart-objects = { path = "../taji-chart-objects" }
+chrono.workspace = true
+jiff.workspace = true
+# DirtyReasons bitflags; the pane and engine error enums.
+bitflags.workspace = true
+thiserror.workspace = true
+# `Rect` + `PaneBootstrapState` (taji-chart::pane) derive serde.
+serde.workspace = true
+# The params an indicator edit's undo returns to (`ChartPane::record_chart_command_from`).
+serde_json.workspace = true
+
+[dev-dependencies]
+rust_decimal.workspace = true
+
+[lints]
+workspace = true

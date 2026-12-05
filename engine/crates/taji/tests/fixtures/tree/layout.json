@@ -1,0 +1,95 @@
+{
+  "layout": {
+    "kind": "tree",
+    "value": {
+      "root": {
+        "stack": {
+          "panes": [
+            1
+          ],
+          "active": 1
+        }
+      },
+      "focused": 1
+    }
+  },
+  "popup": null,
+  "panes": [
+    {
+      "paneId": 1,
+      "kind": "chart",
+      "symbol": "equity:RKLB",
+      "timeframe": "5m",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [
+        {
+          "id": "01994f5c-8f00-7000-8000-0000000e0001",
+          "snapshot": {
+            "definition": "ema@1",
+            "params": {
+              "period": 20
+            }
+          },
+          "zIndex": 0,
+          "visible": true,
+          "locked": false
+        },
+        {
+          "id": "01994f5c-8f00-7000-8000-0000000e0002",
+          "snapshot": {
+            "definition": "ema@1",
+            "params": {
+              "period": 50
+            }
+          },
+          "zIndex": 0,
+          "visible": true,
+          "locked": false
+        }
+      ]
+    }
+  ],
+  "annotations": {
+    "equity:RKLB": [
+      {
+        "id": "01994f5c-8f00-7000-8000-0000000a0001",
+        "primitive": {
+          "kind": "horizontal",
+          "payload": {
+            "anchor": {
+              "kind": "price_only",
+              "price": 63.0
+            }
+          }
+        },
+        "label": "the 63 shelf",
+        "style": {
+          "color": 4282090230,
+          "width": 1.5,
+          "line_style": "solid",
+          "opacity": 1.0
+        },
+        "scope": {
+          "kind": "desk"
+        },
+        "visible": true,
+        "locked": false,
+        "z_index": 0,
+        "source": {
+          "owner": "user",
+          "desk_id": "01994f5c-8f00-7000-8000-00000000cafe"
+        }
+      }
+    ]
+  },
+  "agentPaneProvenance": {},
+  "chartPaneId": 1,
+  "sync": {
+    "symbol": false,
+    "interval": false,
+    "crosshair": true
+  },
+  "schemaVersion": 13
+}

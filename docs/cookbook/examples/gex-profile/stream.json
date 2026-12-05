@@ -1,0 +1,37 @@
+[
+  {
+    "header": {
+      "type": "hello",
+      "seq": 0
+    }
+  },
+  {
+    "header": {
+      "type": "rows",
+      "id": "gex",
+      "history": false,
+      "seq": 1
+    },
+    "rows": [
+      {
+        "ts_utc": 1796408644,
+        "spot": 6120,
+        "net": -63218722.651855946,
+        "calls": 39210729.391658336,
+        "puts": -102429452.04351428,
+        "same_day": 580939.8961673188,
+        "above_spot": -63389666.57895056,
+        "below_spot": 170943.92709462345,
+        "flip": 6093.9608642578,
+        "call_wall": null,
+        "put_wall": 6050,
+        "magnet": 6150,
+        "max_pain": 6050,
+        "oi_date": null,
+        "knowable_utc": 1796408645,
+        "recorded": false,
+        "version": "0.1.0"
+      }
+    ]
+  }
+]

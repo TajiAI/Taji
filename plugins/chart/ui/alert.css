@@ -1,0 +1,141 @@
+/* The Create alert dialog (AlertDialog.tsx): 480 wide, a
+   70px head over its rule, the condition's 34px fields on a 130.5px label column, the rows 30px apart, a ruled 67px
+   foot. The drilled views keep its top. */
+.float.sheet.al{width:480px;box-shadow:var(--menu-drop)}
+.al .al-head{height:71px;padding-right:21px;border-bottom:1px solid var(--line-strong)}
+.al-t.dlg-t{flex:none}
+.al-sym{display:flex;align-items:center;height:34px;margin:0 auto 0 4px;padding:0 8px;font-size:var(--fs-title);font-weight:600;color:var(--ink)}
+.al-back{margin-right:var(--sp-16)}
+.al-sub-t.dlg-t{flex:1}
+
+.al-body{padding:var(--sp-16) 25px 22px 20px}
+.al-l{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink-2)}
+.al-cond{position:relative;display:grid;grid-template-columns:130.5px 304px;row-gap:var(--sp-8);align-items:center}
+.al-cond > .al-l{grid-row:1}
+.al-cond > :not(.al-l){grid-column:2}
+/* a fixed field, no list behind it: the price, a plot whose indicator left the chart, a drawing */
+.al-fixed{display:flex;align-items:center;height:34px;padding:0 6px 0 8px;border:1px solid var(--line-control);
+  border-radius:var(--r-field);color:var(--ink);font-size:var(--fs-ui);line-height:var(--lh-body);cursor:default}
+.al-val{display:grid;grid-template-columns:148px 147px;column-gap:9px}
+/* a drawing's value row: one read-only field naming it across both columns */
+.al-val .al-drawing{grid-column:1 / -1}
+.al-num{display:flex;align-items:center;height:34px;padding:2px 0 2px .8px;border:1px solid var(--line-control);border-radius:var(--r-field)}
+.al-num:focus-within{border-color:var(--ink-3)}
+.al-num input{width:118.3px;height:28px;padding:0 6px;border:0;outline:none;background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui)}
+.al-spin{display:flex;flex-direction:column;margin-left:auto;padding-right:var(--sp-4)}
+.al-spin button{display:grid;place-items:center;width:18px;height:14px;padding:0;border:0;border-radius:var(--r-mark);background:none;color:var(--ink-2);cursor:pointer}
+.al-spin button:hover{background:var(--surface-2);color:var(--ink)}
+/* a move's row: the size field 107 wide (97 for a percent), then %, in, the bars and bar|bars */
+.al-move{display:flex;align-items:center;gap:var(--sp-8)}
+.al-move .al-num input{width:100%;min-width:0}
+.al-move .al-value{flex:none;width:107px}
+.al-move.pct .al-value{width:97px}
+.al-move .al-bars{flex:1;min-width:0}
+.al-w{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink)}
+.al-hint{color:var(--ink-2)}
+.al-cond + .al-cond{margin-top:var(--sp-8)}
+/* the second condition's remove, right of its condition field inside the column (Taji's own layout) */
+.al-and-sel{display:flex;align-items:center;gap:var(--sp-8)}
+.al-and-sel .al-sel{flex:1;min-width:0}
+.al-rm{position:relative;display:grid;place-items:center;flex:none;width:20px;height:20px;padding:0;border:0;
+  border-radius:var(--r-control);background:none;color:var(--ink-2);cursor:pointer}
+.al-rm::after{content:"";position:absolute;inset:-2px}
+.al-rm:hover{background:var(--surface-2);color:var(--ink)}
+/* Add condition: the slot the row holds, under the field column */
+.al-slot{height:18px;margin-top:var(--sp-8)}
+/* 24px tall (WCAG 2.5.8), its box ending where the 18px row's did */
+.al-add{display:flex;align-items:center;gap:var(--sp-4);height:var(--row);margin:calc(var(--sp-16) - 6px) 0 0 130.5px;padding:0;border:0;background:none;color:var(--accent);
+  font:inherit;font-size:var(--fs-ui);line-height:var(--lh-body);cursor:pointer}
+.al-rule{height:1px;margin-top:var(--sp-16);border:0;background:var(--line-strong)}
+.al-rows{display:grid;grid-template-columns:130.5px minmax(0,1fr);row-gap:var(--sp-12);margin-top:22px;align-items:center}
+/* a value's pill reaches past its words and above and below its 18px row */
+.al-v{justify-self:start;display:flex;align-items:center;gap:var(--sp-4);max-width:calc(100% + 7.5px);height:26px;margin:-4px 0 -4px -7.5px;
+  padding:0 7.5px;border:0;border-radius:var(--r-menu);background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui);
+  line-height:var(--lh-body);cursor:pointer}
+.al-v:hover,.al-v[data-popup-open]{background:var(--surface-2)}
+.al-v .tx{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.al-v svg{flex:none}
+.al-rows>.select{justify-self:start}
+
+.al-foot.sh-foot{gap:var(--sp-12)}
+.al-bin{display:grid;place-items:center;width:34px;height:34px;margin-right:auto;border:1px solid var(--down);border-radius:var(--r-field);
+  background:none;color:var(--down);cursor:pointer}
+.al-bin:hover{background:var(--down-soft)}
+.al-said{margin-right:auto;font-size:var(--fs-ui);color:var(--over)}
+.al-bin + .al-said{margin-left:calc(-1 * var(--sp-12))}
+
+/* the dialog's menus: the rows, the picked one inverted */
+.al-menu.float{padding:6px 0;box-shadow:var(--menu-drop);outline:none}
+/* the thirteen conditions and Show more's title fit unscrolled */
+.al-conds.float{display:flex;flex-direction:column;width:305px;max-height:460px}
+.al-conds.float>.glass-pane__content{overflow-y:auto}
+.al-row{display:flex;align-items:center;gap:var(--sp-8);height:32px;margin:0 6px;padding:0 8px;border-radius:var(--r-menu);
+  font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink);cursor:default;outline:none}
+.al-row[data-highlighted]{background:var(--surface-2)}
+.al-row[data-disabled]{color:var(--ink-3)}
+.al-menu .al-row[data-checked]{background:var(--ink-on);color:var(--ground)}
+.al-row svg{flex:none}
+.al-conds.al-menu.float.float .al-more{display:flex;align-items:center;justify-content:space-between;height:24px;margin:4px 6px 0;padding:0 8px;border-top:1px solid var(--line);
+  font-size:var(--fs-dense);text-transform:uppercase;color:var(--ink-2);cursor:default;outline:none}
+.al-more[data-highlighted]{color:var(--ink)}
+.al-trig.float{width:283px;padding:7px 0}
+.al-row.tall{height:auto;padding:7px 8px}
+.al-two{display:flex;flex-direction:column}
+.al-sub{font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2);white-space:nowrap}
+.al-two .al-sub{white-space:normal}
+/* a move's four: each line whole, a disabled row's reason under its own */
+.al-trig.wide.float{width:auto}
+.al-trig.wide .al-two .al-sub{white-space:nowrap}
+.al-why{font-style:italic}
+.tb-select .tb-item:has(.al-why){padding-block:7px}
+.al-menu .al-row[data-checked] .al-sub{color:var(--ink-on-2)}
+.al-exp.float{width:209px;padding:10px 6px}
+.al-exp .al-row{justify-content:space-between;margin:0 4px}
+.al-lr{white-space:nowrap}
+.al-cal.float{padding:var(--sp-12);box-shadow:var(--menu-drop)}
+.al-cal input{height:34px;padding:0 var(--sp-8);border:1px solid var(--line-control);border-radius:var(--r-field);background:none;color:var(--ink);
+  font:inherit;font-size:var(--fs-ui);color-scheme:dark}
+
+/* Edit message: the two fields */
+.al-msg{display:flex;flex-direction:column;padding:var(--sp-16) 25px 15px 20px}
+.al-msg .al-l + .al-field{margin-top:var(--sp-8)}
+.al-msg .al-field + .al-l{margin-top:var(--sp-16)}
+.al-msg .al-slot{height:28px;margin-top:var(--sp-8)}
+.al-field{display:flex;height:34px;padding:2px;border:1px solid var(--line-control);border-radius:var(--r-field)}
+.al-field:focus-within{border-color:var(--ink-3)}
+.al-field input,.al-field textarea{flex:1;min-width:0;height:28px;padding:0 5px;border:0;outline:none;background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui)}
+.al-field.al-area{height:200px}
+.al-field textarea{height:194px;padding:4px 5px;resize:none;line-height:var(--lh-body)}
+
+/* Notifications: a check and its line per way the window tells */
+.al-notes{display:flex;flex-direction:column;gap:var(--sp-24);padding:var(--sp-24) 25px var(--sp-24) 20px}
+.al-note{display:flex;flex-direction:column;gap:var(--sp-8)}
+.al-note .sh-box:disabled{opacity:.4;cursor:default}
+.al-desc{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink-2)}
+/* Play sound's two pickers, under its line (shown only while it is on) */
+.al-picks{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-8);margin-left:calc(18px + var(--sp-8))}
+.al-pick.float{min-width:160px}
+/* Notification schedule: its label and picker on one row over the muted line, ruled off the checks */
+.al-sched{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:var(--sp-12);row-gap:var(--sp-8);align-items:center;
+  padding-top:var(--sp-24);border-top:1px solid var(--line)}
+.al-sched-l{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink)}
+.al-sched .al-desc{grid-column:1 / -1}
+.al-scheds.float{width:283px}
+/* Custom schedule, 348x237: back and title, the day chips, from and to, Set schedule */
+.al-custom.float{display:flex;flex-direction:column;gap:var(--sp-12);width:348px;padding:var(--sp-12) var(--sp-16) var(--sp-16);box-shadow:var(--menu-drop)}
+.al-custom-h{display:flex;align-items:center;gap:var(--sp-8);font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
+.al-chips{display:flex;gap:var(--sp-8)}
+.al-chip{flex:1;height:30px;padding:0;border:1px solid var(--line-control);border-radius:var(--r-field);background:none;color:var(--ink-2);
+  font:inherit;font-size:var(--fs-dense);cursor:pointer}
+.al-chip[aria-pressed="true"]{border-color:var(--accent);color:var(--ink)}
+.al-hours{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--sp-12)}
+.al-hours .al-field{align-items:center;padding-right:var(--sp-8);color:var(--ink-2)}
+.al-set.sh-btn{width:100%}
+
+/* Delete this alert? */
+.float.sheet.al[data-view="delete"]{height:226px;padding:0 40px 40px}
+.al-dx{position:absolute;top:8px;right:8px}
+.al-ask-t{margin-top:38px;font-size:var(--fs-dialog);font-weight:600;line-height:28px;color:var(--ink)}
+.al-ask{margin-top:14px;font-size:var(--fs-title);line-height:24px;color:var(--ink)}
+.al-ask-foot{display:flex;justify-content:flex-end;gap:var(--sp-12);margin-top:auto}
+.sh-btn.al-del{border-color:var(--down);color:var(--down)}

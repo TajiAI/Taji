@@ -1,0 +1,17 @@
+/* A full-window page on Connections' recipe: flat on --surface-1, its sections Cards, its tabs TabBar, its acts
+   liquikit Buttons; its tables flat opaque wells. Weightless where it places, so a page's own position (a fixed article) wins. */
+.gpage{background:var(--surface-1)}
+:where(.gpage){position:relative}
+.gpage :is(.tbl,.fn-table,.scr-scroll,.cal-list){border:0;border-radius:var(--r-page-well);background:var(--surface-1);box-shadow:var(--rim-well)}
+/* a symbol page's head (PageHead.tsx) */
+.page-head{flex:none;display:flex;align-items:center;justify-content:space-between;height:56px;padding:8px 12px 0 30px}
+.page-title{display:flex;align-items:center;gap:var(--sp-8);min-width:0;white-space:nowrap}
+.page-name{margin:0;font-size:var(--fs-title);font-weight:600;line-height:inherit;overflow:hidden;text-overflow:ellipsis}
+.page-word{font-size:var(--fs-title);color:var(--ink-2)}
+.page-acts{display:flex;align-items:center;gap:var(--sp-12)}
+@container pane (width < 640px){
+  .page-head{height:auto;min-height:48px;flex-wrap:wrap;gap:var(--sp-8);padding:var(--sp-8) var(--sp-12) 0}
+  .page-acts{flex-wrap:wrap}
+}
+/* forced colours drop the wells' rims: a CanvasText edge instead */
+@media (forced-colors:active){.gpage :is(.tbl,.fn-table,.scr-scroll,.cal-list){outline:1px solid CanvasText;outline-offset:-1px}}

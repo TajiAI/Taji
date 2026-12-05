@@ -1,0 +1,29 @@
+id = "massive"
+name = "Massive"
+version = "0.1.0"
+about = "Market data from Massive, formerly Polygon.io: bars, quotes, trades and more for stocks, options, futures, indexes and crypto."
+
+[[sources]]
+id = "massive"
+
+[[link]]
+form = "massive"
+kind = "fields"
+group = "Data providers"
+title = "Massive"
+lede = "Paste the API key; Taji reads 1m bars on each asset class your plan serves."
+next = "Paste the API key"
+risk = "Your plan's own limits apply; an unsubscribed class is 5 requests a minute. Massive's terms: personal, non-commercial use only; never share your key or its data. AI agents you run on your own systems may use it."
+act = "Link"
+brief = { why = "1m bars on equities, options, futures, crypto and forex from one key; a class your plan serves streams, the rest are rate-limited.", reads = "Taji reads market data only.", never = "Massive is data, not a brokerage: this key places no orders and reads no account.", need = "Your Massive API key, from its dashboard." }
+steps = [
+  { id = "plan", yours = true, title = "Choose a plan", say = "On Pricing, pick an asset class, Payment frequency, and tier.\nCreate your Massive account to continue.", open = "https://massive.com/pricing" },
+  { id = "keys", title = "Copy your API key", say = "On the dashboard, open the Keys page.\nCreate and name an API key, then copy it.", open = "https://massive.com/dashboard/keys" },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+]
+sources = [
+  ["Pricing", "https://massive.com/pricing"],
+  ["API keys", "https://massive.com/dashboard/keys"],
+]

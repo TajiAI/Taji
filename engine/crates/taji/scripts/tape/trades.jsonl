@@ -1,0 +1,7 @@
+{"item":"index:$TOY"}
+{"knowable_utc":1796050801,"rows":[{"symbol":"$TOY","ts_event":1796050800100000000,"ts_init":1796050800200000000,"price":"100.00","size":"100","exchange":"XNAS","conditions":[],"delayed":false},{"symbol":"$TOY","ts_event":1796050800500000000,"ts_init":1796050800600000000,"price":"100.01","size":"50","exchange":"XNAS","conditions":[],"delayed":false}]}
+{"knowable_utc":1796050802,"rows":[{"symbol":"$TOY","ts_event":1796050801300000000,"ts_init":1796050801400000000,"price":"100.02","size":"25","exchange":"XNAS","conditions":[],"delayed":false}]}
+{"knowable_utc":1796050802,"rows":[{"symbol":"$TOY","ts_event":1796050801800000000,"ts_init":1796050801900000000,"price":"100.03","size":"15","exchange":"XNAS","conditions":[],"delayed":false}]}
+{"lost":2}
+{"knowable_utc":1796050804,"rows":[{"symbol":"$TOY","ts_event":1796050803100000000,"ts_init":1796050803200000000,"price":"99.98","size":"10","exchange":"XNAS","conditions":[],"delayed":false},{"symbol":"$TOY","ts_event":1796050803700000000,"ts_init":1796050803800000000,"price":"99.97","size":"5","exchange":"XNAS","conditions":[],"delayed":false}]}
+{"knowable_utc":1796050805,"rows":[{"symbol":"$TOY","ts_event":1796050804900000000,"ts_init":1796050805000000000,"price":"99.99","size":"40","exchange":"XNAS","conditions":[],"delayed":false}]}

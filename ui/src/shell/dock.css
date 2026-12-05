@@ -1,0 +1,59 @@
+/* The dock (Dock.tsx): a capsule on Taji glass in a rail at one edge of the canvas (`data-edge`: a column at the right
+   or left, a row at the bottom), centred along it; its apps are 28, 36 or 44px (`data-size`) in a capsule 12px wider.
+   With Hiding off the canvas ends 8px short of it; with Hiding on the rail lies over the canvas and the dock slides off
+   its edge (`.dock-slide`, motion/react). A dot beside an app, on the edge's side, marks a kind in the canvas, a ring the popup's. */
+.dock-rail{--dock-app:36px;--dock-gap:8px;position:relative;flex:none;display:flex;align-items:center;padding:0 var(--sp-8)}
+.dock-rail[data-size="small"]{--dock-app:28px;--dock-gap:6px}
+.dock-rail[data-size="large"]{--dock-app:44px;--dock-gap:10px}
+.dock-rail[data-edge="left"]{order:-1}
+.dock-rail[data-edge="bottom"]{justify-content:center;padding:var(--sp-8) 0}
+.stage:has(>.dock-rail[data-edge="bottom"]){flex-direction:column}
+.dock-rail[data-hide]{position:absolute;z-index:25;pointer-events:none}
+.dock-rail[data-hide][data-edge="right"]{inset:0 0 0 auto}
+.dock-rail[data-hide][data-edge="left"]{inset:0 auto 0 0}
+.dock-rail[data-hide][data-edge="bottom"]{inset:auto 0 0 0}
+.dock-rail[data-hide] .dock{pointer-events:auto}
+/* Hidden at a side, the canvas ends short of its handle's reach, so the handle never lies over a pane (a price axis, the
+   drawing tools); at the right that inset is --canvas-end, which the floating ticket keeps clear of too (trade.css). */
+:root{--dock-reach:24px}
+.frame:has(.stage>.dock-rail[data-hide][data-edge="right"]){--canvas-end:var(--dock-reach)}
+.stage:has(>.dock-rail[data-hide][data-edge="right"]){padding-right:var(--dock-reach)}
+.stage:has(>.dock-rail[data-hide][data-edge="left"]){padding-left:var(--dock-reach)}
+/* Hidden, a glass tab out of its edge, centred on where the dock lies, a chevron in it pointing the way the dock comes:
+   it reads as a drawer, not a scrollbar; it reaches further on hover and fades as the dock comes. */
+.dock-handle{position:absolute;right:0;top:50%;display:grid;place-items:center;width:18px;height:72px;margin-top:-36px;padding:0;border:0;
+  border-radius:var(--r-handle) 0 0 var(--r-handle);pointer-events:auto;cursor:default;color:var(--ink-2);
+  background:var(--panel-lit),var(--panel-glass);-webkit-backdrop-filter:var(--panel-filter);backdrop-filter:var(--panel-filter);
+  box-shadow:var(--handle-edge);transition:opacity var(--dur-2) ease-out,width var(--dur-1) ease-out,height var(--dur-1) ease-out,color var(--dur-1) ease-out}
+.dock-handle:hover{width:var(--dock-reach);color:var(--ink)}
+.dock-handle[data-shown]{opacity:0;pointer-events:none}
+@media (prefers-reduced-transparency:reduce){.dock-handle{background:var(--panel-solid)}}
+.dock-rail[data-edge="left"] .dock-handle{right:auto;left:0;border-radius:0 var(--r-handle) var(--r-handle) 0}
+.dock-rail[data-edge="left"] .dock-handle>svg{rotate:180deg}
+.dock-rail[data-edge="bottom"] .dock-handle{top:auto;right:auto;bottom:0;left:50%;width:72px;height:18px;margin:0 0 0 -36px;border-radius:var(--r-handle) var(--r-handle) 0 0}
+.dock-rail[data-edge="bottom"] .dock-handle:hover{height:24px}
+.dock-rail[data-edge="bottom"] .dock-handle>svg{rotate:90deg}
+.dock{display:flex;flex-direction:column;align-items:center;gap:var(--dock-gap);width:calc(var(--dock-app) + 12px);padding:var(--dock-gap) 0}
+.dock-rail[data-edge="bottom"] .dock{flex-direction:row;width:auto;height:calc(var(--dock-app) + 12px);padding:0 var(--dock-gap)}
+.dock-grp{display:flex;flex-direction:column;gap:var(--dock-gap)}
+.dock-rail[data-edge="bottom"] .dock-grp{flex-direction:row}
+.dock-sep{width:calc(var(--dock-app) * 2 / 3);height:1px;border:0;background:var(--line)}
+.dock-rail[data-edge="bottom"] .dock-sep{width:1px;height:calc(var(--dock-app) * 2 / 3)}
+.dock-app{position:relative;display:grid;place-items:center;width:var(--dock-app);height:var(--dock-app);padding:0;border:0;border-radius:var(--r-control);
+  background:none;color:var(--ink);cursor:default;touch-action:none}
+.dock-app>svg:first-child{width:var(--dock-app);height:var(--dock-app)}
+.dock-app[data-eid="dock.library"]>svg{width:calc(var(--dock-app) * 5 / 9);height:calc(var(--dock-app) * 5 / 9)}
+.dock-app:is(:hover,:focus-visible,[data-popup-open]){background:var(--wash)}
+/* The popup's kind: an outline, since forced colours drop a box-shadow. */
+.dock-app[data-popup]{outline:2px solid var(--ink-2);outline-offset:-2px}
+.dock-dot{position:absolute;right:-5px;top:50%;width:4px;height:4px;margin-top:-2px;border-radius:50%;background:var(--ink-2)}
+.dock-rail[data-edge="left"] .dock-dot{right:auto;left:-5px}
+.dock-rail[data-edge="bottom"] .dock-dot{right:auto;top:auto;bottom:-5px;left:50%;margin:0 0 0 -2px}
+.dock-said{position:absolute;right:calc(100% + var(--sp-8));top:50%;width:max-content;max-width:280px;transform:translateY(-50%)}
+.dock-rail[data-edge="left"] .dock-said{right:auto;left:calc(100% + var(--sp-8))}
+.dock-rail[data-edge="bottom"] .dock-said{right:auto;top:auto;bottom:calc(100% + var(--sp-8));left:50%;transform:translateX(-50%)}
+.dock-menu-head{padding:var(--sp-6) var(--sp-8) var(--sp-2);font-size:var(--fs-table-3);color:var(--ink-2)}
+@media (forced-colors:active){.dock-dot{background:CanvasText}.dock-handle{outline:1px solid CanvasText}.dock-app[data-popup]{outline-color:CanvasText}.dock-sep{background:CanvasText}}
+/* A drag's place among the pins (dragPane.ts `dragKind`): a line across the column, or down the row. */
+.pin-at{position:fixed;z-index:40;background:var(--focus);pointer-events:none}
+@media (forced-colors:active){.pin-at{forced-color-adjust:none;background:Highlight}}

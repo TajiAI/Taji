@@ -1,0 +1,62 @@
+[
+  {
+    "start_dt": "2026-12-03T20:15:00+00:00",
+    "prior_high": 143.99,
+    "prior_low": 142.7,
+    "prior_close": 143.51
+  },
+  {
+    "start_dt": "2026-12-03T20:30:00+00:00",
+    "prior_high": 143.99,
+    "prior_low": 142.7,
+    "prior_close": 143.51
+  },
+  {
+    "start_dt": "2026-12-03T20:45:00+00:00",
+    "prior_high": 143.99,
+    "prior_low": 142.7,
+    "prior_close": 143.51
+  },
+  {
+    "start_dt": "2026-12-04T14:30:00+00:00",
+    "prior_high": null,
+    "prior_low": null,
+    "prior_close": null
+  },
+  {
+    "start_dt": "2026-12-04T14:45:00+00:00",
+    "prior_high": 142.15,
+    "prior_low": 140.16,
+    "prior_close": 140.88
+  },
+  {
+    "start_dt": "2026-12-04T15:00:00+00:00",
+    "prior_high": 142.15,
+    "prior_low": 140.16,
+    "prior_close": 140.88
+  },
+  {
+    "start_dt": "2026-12-04T15:15:00+00:00",
+    "prior_high": 142.15,
+    "prior_low": 140.16,
+    "prior_close": 140.88
+  },
+  {
+    "start_dt": "2026-12-04T15:30:00+00:00",
+    "prior_high": 142.15,
+    "prior_low": 140.16,
+    "prior_close": 140.88
+  },
+  {
+    "start_dt": "2026-12-04T15:45:00+00:00",
+    "prior_high": 142.15,
+    "prior_low": 140.16,
+    "prior_close": 140.88
+  },
+  {
+    "start_dt": "2026-12-04T16:00:00+00:00",
+    "prior_high": 142.15,
+    "prior_low": 140.16,
+    "prior_close": 140.88
+  }
+]

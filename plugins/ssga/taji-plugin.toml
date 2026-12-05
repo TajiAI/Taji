@@ -1,0 +1,9 @@
+id = "ssga"
+name = "SSGA"
+version = "0.1.0"
+about = "State Street's free daily holdings file of its SPDR S&P 500 ETF, with no account: the members of the S&P 500 and each one's weight, as of the last business day."
+free = true
+terms = "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches the public file once a day for your own screen and keeps no copy outside this device. Connections turns it off."
+
+[[sources]]
+id = "ssga"

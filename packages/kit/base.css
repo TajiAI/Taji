@@ -1,0 +1,284 @@
+/* The cascade's order, first in every sheet that opens a layer since the build does not keep the files' order: Tailwind's
+   fallback initial values for its own variables (properties, where @property is missing), the reset, liquikit (vendor),
+   then Tailwind's utilities (tw); every sheet of the window's own is unlayered, so it wins over all four. */
+@layer properties, reset, vendor, tw;
+
+/* Everything a surface may use without owning it: the reset, the type roles,
+   status marks, acts and the transient glass; tables are packages/kit/table/. */
+
+/* ───────────────────────────── base ───────────────────────────── */
+/* The lowest layer: every class wins over it, liquikit's and Tailwind's included */
+@layer reset{
+  *{box-sizing:border-box;margin:0;padding:0}
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+}
+html,body,#root{height:100%}
+/* The chrome takes no text selection; what is typed, what Taji says (a sentence is a `p` or a live region) and a table's
+   cells do, so a refusal or an id can be copied into an agent or an issue. .vs-pw (user-select:all) sets its own */
+html{background:var(--surface-1);-webkit-user-select:none;user-select:none}
+:is(input,textarea,[contenteditable],p,td,.t-body,[role=status],[role=alert],[aria-live]){-webkit-user-select:text;user-select:text}
+body{
+  /* Tabular digits by feature, so columns align; a `font` shorthand resets this property, so Geist's are also on its @font-face (fonts.css) */
+  font-family:var(--sans);font-size:var(--fs-ui);line-height:normal;font-variant-numeric:tabular-nums;
+  color:var(--ink);background:var(--surface-1);
+  font-synthesis:none;-webkit-font-smoothing:antialiased;
+}
+/* A list of rows: each `li` draws the row and takes its click, its `.row-go` button the keyboard's way to that act,
+   laid out as the row lays its own children; the row's other acts sit beside it */
+:where(ul.rows){margin:0;padding:0;list-style:none}
+.row-go{display:flex;flex-direction:inherit;align-items:inherit;justify-content:inherit;gap:inherit;min-width:0;padding:0;text-align:inherit;cursor:inherit}
+/* One focus rule: pointer focus draws nothing (`html[data-input]` is main.tsx's, for the focus a click's menu close hands back);
+   a keyboard's is a soft ring on the focused control itself, offset 0 so it keeps the control's own corners, never a wrapper;
+   a field shows its focus as its border moving (--rim-focus, a well's; --ink-3, a bordered field's), no ring;
+   a menu row's keyboard focus is an inset ring (.tb-item) */
+:focus:not(:focus-visible){outline:none}
+:focus-visible{outline:3px solid var(--focus-ring);outline-offset:1px}
+:is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select,[contenteditable]):focus-visible{outline:none}
+html[data-input="pointer"] :focus-visible:not(.float){outline:none!important}
+
+/* ───────────────────── type roles ───────────────────── */
+.t-label{font-size:var(--fs-micro);font-weight:600;
+  text-transform:uppercase;letter-spacing:.05em;color:var(--ink-2);line-height:1.6}
+.t-body{font-size:var(--fs-body);line-height:var(--lh-body);font-weight:400}
+.t-title{font-size:var(--fs-title);font-weight:650;letter-spacing:-.005em}
+.t-state{font-size:var(--fs-figure);font-weight:600;letter-spacing:-.01em;line-height:1.15;text-wrap:balance}
+/* a number, or the words around one, at the dense size; .code is an identifier (a tool, an id, a host) in the mono stack */
+.num,.code{font-size:var(--fs-dense);font-weight:450}
+.code{font-family:var(--mono)}
+:is(.num,.code).micro{font-size:var(--fs-micro)}
+.up{color:var(--up)} .down{color:var(--down)}
+.ink2{color:var(--ink-2)}
+/* a caption beside a value: a table's, a page's */
+.t3{font-size:var(--fs-table-3);color:var(--ink-2)}
+/* a key or secret in the mono stack, spaced to be read back */
+.key,.key .glass-ui-input__control{font-family:var(--mono);letter-spacing:.12em}
+.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ground{background:var(--ground)}
+
+/* ───────────────────── status marks ───────────────────── */
+/* A dot and a word in the state's hue: no fill, no border, no tracking. */
+.chip{display:inline-flex;align-items:center;gap:var(--sp-6);
+  font-size:var(--fs-micro);font-weight:500;line-height:1;white-space:nowrap}
+.chip .d{font-size:var(--fs-dot);line-height:1;transform:translateY(-.5px)}
+.chip.live{color:var(--live)}
+.chip.live .d{animation:pulse var(--dur-pulse) ease-in-out infinite}
+.chip.delayed{color:var(--delayed)}
+.chip.stale{color:var(--stale)}
+.chip.reconnecting{color:var(--reconnecting)}
+.chip.reconnecting .d{animation:blink var(--dur-blink) steps(2,start) infinite}
+.chip.closed,.chip.notconn{color:var(--ink-2)}
+/* a phone commit refused while the link is down (`state/link.tsx`): the link's words over the commit */
+.ph-refusal{margin:0;font-size:var(--fs-page-caption);line-height:1.35;color:var(--ink)}
+.chip.simulated{color:var(--ink-2);font-weight:600}
+/* working: a ring turning; on a filled act, its label's colour */
+.spin{flex:none;width:12px;height:12px;border-radius:50%;border:2px solid var(--line-strong);border-top-color:var(--ink-2);animation:spin var(--dur-spin) linear infinite}
+.glass-ui-button .spin{border-color:transparent;border-top-color:currentColor}
+@keyframes spin{to{transform:rotate(1turn)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes blink{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.chip .d{animation:none!important}*{transition:none!important}}
+
+.st{display:inline-flex;align-items:center;gap:var(--sp-6);font-size:var(--fs-micro);
+  font-weight:500;line-height:1;white-space:nowrap}
+/* a state's dot beside its word, in its hue */
+.dot{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.st::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
+.st.ok{color:var(--ok)}
+.st.warn{color:var(--guard)}
+.st.bad{color:var(--over)}
+.st.pend{color:var(--pend)}
+.st.yours{color:var(--yours)}
+/* not Taji's: a ring, not a dot */
+.st.ghost{color:var(--ink-2)}
+.st.ghost::before{background:none;box-shadow:inset 0 0 0 1px currentColor}
+
+/* ───────────────────── acts, segs, kbd ───────────────────── */
+/* Every button is one family: a faint fill under a lit top line and hairline (--rim-control), a step up on hover,
+   no rim of its hue, drop or glow, so a column of them reads calm. A destructive act and Sell take --down ink; a page's
+   primary is told apart by weight. No backdrop-filter: the float or bar it lies on is the glass. One class, drawn by
+   `Act` (ui/Act.tsx), its variant a modifier, in the window's dense tier; a page's own size or height is a class of the
+   page's beside it. */
+.act{
+  --lit:var(--ink);
+  position:relative;display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-8);height:28px;padding:0 var(--sp-12);
+  border:0;border-radius:var(--r-button);font-size:var(--fs-ui);font-weight:400;white-space:nowrap;color:var(--lit);
+  background:var(--control);box-shadow:var(--rim-control);
+  transition:background-color var(--dur-fill),color var(--dur-1);
+  &:is(:hover,[aria-expanded="true"]):not(:disabled){background-color:var(--control-hover)}
+  &:disabled{opacity:.4;cursor:default}
+  & kbd{height:18px;line-height:18px;padding:0 var(--sp-6);margin-right:-7px;border:0;border-radius:var(--r-pill);
+    background:var(--control-hover);color:rgb(from var(--lit) r g b/70%);transition:inherit}
+}
+.act--safe{font-weight:500}
+.act--danger{--lit:var(--down)}
+/* the prominent act (an order confirm's Buy): the flat accent, lit along its top and ringed inside, as liquikit's prominent */
+.act--prominent{--lit:var(--on-accent);font-weight:600;background:var(--accent-fill);box-shadow:var(--accent-edge);
+  &:is(:hover,[aria-expanded="true"]):not(:disabled){background-color:var(--accent-fill)}}
+.acts{display:flex;gap:var(--sp-8);align-items:center;flex-wrap:wrap}
+kbd{font-family:var(--mono);font-size:var(--fs-micro);color:var(--ink-2);
+  border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:var(--r-chip);padding:1px 4px}
+
+/* Every dropdown's trigger (ui/Select.tsx): flat like the toolbar's, no fill at rest, a --select-fill-hover
+   box on hover and open, the value left and cut short, a centred up/down chevron (`.glass-ui-select__icon`) right, at one
+   height and type; an icon alone (`.icon`) a rounded square of it; disabled `.4`, ui.md's. */
+.select{display:inline-flex;align-items:center;gap:var(--sp-6);flex:none;height:var(--h-select);min-width:0;max-width:100%;
+  padding:0 var(--sp-4) 0 var(--sp-12);border:0;border-radius:var(--r-select);background:none;
+  color:var(--ink);font:inherit;font-weight:400;font-size:var(--fs-select);line-height:1;white-space:nowrap;text-align:left;cursor:pointer;
+  transition:background-color var(--dur-fill)}
+.select:is(:hover,[data-popup-open],:has(>[data-popup-open])):not(:disabled,[data-disabled],:has(>:disabled)){background:var(--select-fill-hover)}
+.select:is(:disabled,[data-disabled],:has(>:disabled)){opacity:.4;cursor:not-allowed}
+.select>.select-v{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.select>svg{flex:none}
+.select>.glass-ui-select__icon{flex:none;margin-left:auto}
+.select.icon{justify-content:center;width:var(--h-select);padding:0}
+.select.icon>.glass-ui-select__icon{margin:0}
+/* liquikit's ⇅ at full ink-2 and its own 16px, not its muted 13px */
+.glass-ui-select__icon{opacity:1;color:var(--ink-2)}
+.glass-ui-select__icon svg{width:16px;height:16px;stroke-width:1.5}
+/* a split one, two triggers in one box: the value's and the ⇅'s (the layouts' name and Manage layouts) */
+.select.split{gap:0;padding:0}
+.select.split>button{font:inherit;display:inline-flex;align-items:center;height:100%;min-width:0;padding:0 var(--sp-4) 0 var(--sp-12);border-radius:inherit;cursor:inherit}
+.select.split>button:last-child{flex:none;padding:0 var(--sp-4)}
+/* a value list (ui/Pop.tsx SelectPop): at least its trigger wide, scrolling inside the window */
+.tb-menu.tb-select{min-width:max(180px,var(--anchor-width));max-height:var(--available-height)}
+.tb-select>.glass-pane__content{overflow-y:auto}
+
+/* a field is a well; focus moves its rim */
+:is(.tk-in,.cell-field,.vs-pw){border:0;border-radius:var(--r-pill);background:var(--well);box-shadow:var(--rim-well);outline:none;transition:box-shadow var(--dur-1),background-color var(--dur-1)}
+:is(.tk-in,.cell-field,.vs-pw):hover{background:var(--well-hover);box-shadow:var(--rim-well-hover)}
+:is(.tk-in,.cell-field,.vs-pw):is(:focus-visible,[aria-expanded="true"],[data-popup-open]){background:var(--well-hover);box-shadow:var(--rim-focus)}
+:is(.tk-in,.cell-field,.vs-pw)[aria-invalid="true"]{box-shadow:var(--ring-bad)}
+/* liquikit's accent is ours (a selection, a caret); its controls' keyboard focus is the one ring above, drawn on the
+   control itself (its 2px offset rings are over-ridden here), and its fields' focus the field's own border moving, the
+   inset 1px a wrapper's outline draws */
+:root{--glass-accent:var(--accent)}
+:is(.glass-ui-root,.glass-ui-item,.glass-segmented__hit,.glass-ui-tabs__panel,.glass-ui-button,.glass-ui-toolbar__button,.glass-ui-radio,.glass-ui-check,.glass-ui-link,.seg-btn):focus-visible,
+.glass-ui-slider__thumb:has(:focus-visible),
+.glass-switch__input:focus-visible + .glass-switch__box .glass-switch__track{outline:3px solid var(--focus-ring);outline-offset:1px}
+:is(.glass-ui-input:has(:focus-visible) .glass-pane,.glass-ui-combo:has(:focus-visible),.glass-ui-number__group:has(:focus-visible),
+  .glass-ui-otp__slot:has(:focus) .glass-pane,.glass-ui-search:has(:focus-visible)>.glass-pane){outline:1px solid var(--field-focus);outline-offset:-1px}
+
+/* ───────────────────── glass ───────────────────── */
+/* a rim on a translucent body: the 1px ring alone, masked, over the body */
+:is(.glass-hud,.tb-note)::after{content:"";position:absolute;inset:0;z-index:2;padding:1px;border-radius:inherit;pointer-events:none;
+  background:var(--glass-rim);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+/* a destructive act that is liquikit's Button (a sheet's or a page's): liquikit's danger ink for its theme, as --down
+   there is under 4.5:1 */
+.confirm-go .glass-ui-button__label{color:var(--glass-ui-danger-ink)}
+/* liquikit's prominent label is white, ~2:1 on our gold; at the primary's 500 (the family's labels are regular) */
+.glass-ui-button[data-variant="prominent"] .glass-ui-button__label{color:var(--on-accent);font-weight:500}
+/* its body the flat accent (the pane's tint is --glass-accent), lit along its top and ringed inside, no glow or shine */
+.glass-ui-button[data-variant="prominent"]{position:relative}
+.glass-ui-button[data-variant="prominent"] .glass-pane{--glass-accent:var(--accent-fill)}
+.glass-ui-button[data-variant="prominent"]::after{content:"";position:absolute;inset:0;z-index:1;border-radius:inherit;pointer-events:none;
+  box-shadow:var(--accent-edge)}
+/* Taji glass (ui/Float.tsx), every menu, popover and dialog, and the link sheet: liquikit's smoked pane, its content clipped to the pane's
+   corner, out past the pane's own padding (`--float-clip`, set by Float, over liquikit's inline clip, which takes the
+   content for the pane), lit from the top left by a masked ring at the
+   pane's edge, fading in; solid under reduced transparency. The content takes over the surface's own
+   layout (a flex or grid root's), so the surface's rules still lay out its rows; a root's own `display` names `.float`
+   too, as liquikit's `.glass-pane` sets one; its words in the page's ink */
+.float{--glass-pane-ink:var(--ink);outline:none}
+/* liquikit's `.glass-pane` display outranks the user agent's for a closed popover, which would lay it out where it is mounted */
+.float[popover]:not(:popover-open){display:none}
+.float>.glass-pane__content{display:inherit;flex-direction:inherit;flex-wrap:inherit;align-items:inherit;justify-content:inherit;
+  gap:inherit;grid-template-columns:inherit;grid-template-rows:inherit;grid-area:1/1/-1/-1;flex:1;align-self:stretch;
+  min-width:0;min-height:0;clip-path:var(--float-clip)!important}
+/* every menu's item a 32px row of 14px ink, over the menus' own rules (hence the doubled class); not one marked `data-slim`: a section's title or an act
+   beside a row, which are items too (a menu holds nothing else) and size themselves */
+.float.float :is([role^="menuitem"],[role="option"]):not(:where([data-slim])){min-height:32px;font-size:var(--fs-ui)}
+.float.float :is([role^="menuitem"],[role="option"]):not(:where([data-slim]),[data-disabled],[data-checked]){color:var(--ink)}
+/* A pop-out's layer goes on its positioner because its transform is a stacking context of its own, and a pane's price
+   gutter sits at z-index 3 above it otherwise. */
+.presets-layer{z-index:30}
+/* every pop-out's rows (ui/Pop.tsx): 32px items, the current one inverted; a destructive row in --down; a checkbox or radio
+   row keeps its fill and shows a tick instead */
+.tb-menu{min-width:180px;padding:var(--sp-4)}
+/* its rows a column as wide as the menu, so a highlight spans it and a submenu's chevron (margin-left:auto) ends it */
+.tb-menu.float{display:flex;flex-direction:column}
+.float .tb-item:not([data-highlighted],[data-checked],[data-on="true"]){background:none}
+.float .tb-item[data-highlighted]:not([data-checked]),.float .tb-head:is(:hover,[data-highlighted]){background:var(--wash)}
+.float :is(.tb-item,.tb-head){border-radius:var(--r-glass-row)}
+.tb-item{display:flex;align-items:center;gap:var(--sp-8);min-height:32px;padding:2px var(--sp-8);border-radius:var(--r-menu);
+  background:var(--menu-bg);font-size:var(--fs-ui);color:var(--ink);cursor:default;white-space:nowrap}
+.tb-item:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
+.tb-item[data-highlighted]{background:var(--surface-2);color:var(--ink)}
+.tb-item[data-disabled]{opacity:.4}
+.tb-item[data-checked]{background:var(--ink-on);color:var(--ground)}
+.float.float .tb-item--down:not([data-disabled],[data-checked]){color:var(--down)}
+.float .tb-item--check[data-checked]{background:none;color:var(--ink)}
+.float .tb-item--check[data-checked][data-highlighted]{background:var(--wash)}
+.tb-check{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none;color:var(--accent)}
+.tb-check[data-unchecked]{visibility:hidden}
+.tb-sep{height:1px;margin:0;background:var(--line-strong)}
+.tb-cap{padding:var(--sp-6) var(--sp-8);font-size:var(--fs-micro);color:var(--ink-2)}
+:is(.float,.lsheet)::after{content:"";position:absolute;inset:0;z-index:2;padding:1px;border-radius:inherit;pointer-events:none;
+  background:var(--glass-rim);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+/* a floating panel's head drags it (ui/drag.ts); a field in it keeps the text cursor (buttons keep theirs) */
+[data-drag]{cursor:move;touch-action:none}
+[data-drag] :is(input,textarea){cursor:text}
+/* a floating card's resize corner (ui/Corner.tsx): a 24px target (WCAG 2.5.8) flush in the card's corner */
+.corner{position:absolute;right:0;bottom:0;z-index:3;width:var(--row);height:var(--row);cursor:nwse-resize}
+/* every liquikit glass solid under reduced transparency: no frost or lens behind it, its body at full opacity (over the
+   inline backdrop-filter and opacity glass.tsx sets each frame, hence !important) */
+@media (prefers-reduced-transparency:reduce){
+  :is(.glass__frost,.glass__backdrop){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+  .glass__tint{opacity:1!important}
+  :is(.float,.lsheet).glass-pane::after{opacity:1!important}
+}
+/* a dialog's scrim (Add custom interval, Save drawing template) */
+.scrim{position:fixed;inset:0;background:var(--scrim);z-index:40}
+.scrim.sr-scrim{background:var(--scrim-search);opacity:.5}
+/* a 5px scrollbar: a thumb rounded in its gutter, no track; a dialog's keeps its gutter as tb-scroll does */
+.sh-body,.ix-list,.search .list{scrollbar-gutter:stable}
+.tb-scroll::-webkit-scrollbar,.sh-body::-webkit-scrollbar,.ix-list::-webkit-scrollbar,.search .list::-webkit-scrollbar{width:5px}
+.tb-scroll::-webkit-scrollbar-track,.sh-body::-webkit-scrollbar-track,.ix-list::-webkit-scrollbar-track,.search .list::-webkit-scrollbar-track{background:none}
+.tb-scroll::-webkit-scrollbar-thumb,.sh-body::-webkit-scrollbar-thumb,.ix-list::-webkit-scrollbar-thumb,.search .list::-webkit-scrollbar-thumb{
+  border:1px solid transparent;border-radius:var(--r-scroll);background:var(--scrollbar-thumb) content-box}
+@supports not selector(::-webkit-scrollbar){
+  .tb-scroll,.sh-body,.ix-list,.search .list{scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent}
+}
+/* A dialog head: 68px, its 20px title, a flat 34px close */
+.dlg-head{display:flex;align-items:center;flex:none;height:68px;padding:0 17px 0 20px}
+.dlg-t{flex:1;min-width:0;margin:0;font-size:var(--fs-dialog);font-weight:600;line-height:28px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlg-x{display:grid;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:var(--r-menu);background:none;color:var(--ink);cursor:pointer}
+.dlg-x:hover{background:var(--surface-2)}
+
+/* ───────────────────── empty / dead states ───────────────────── */
+.center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-8);
+  text-align:center;padding:var(--sp-24);height:100%}
+.center p{max-width:44ch;color:var(--ink-2);font-size:var(--fs-body);line-height:var(--lh-body)}
+/* A panel's empty state where nothing it draws was served (`packages/plugin/ui/Unserved.tsx`). */
+.unserved{display:flex;flex-direction:column;gap:var(--sp-4);padding:var(--sp-24) var(--sp-16);text-align:center;color:var(--ink-2);font-size:var(--fs-dense);line-height:var(--lh-body)}
+.unserved-head{color:var(--ink-2);font-size:var(--fs-body)}
+.unserved .act{align-self:center;margin-top:var(--sp-8)}
+/* The one line under a surface's heads while its read is pending. */
+.pending-line{padding:var(--sp-24) var(--sp-16);text-align:center;color:var(--ink-2);font-size:var(--fs-body);line-height:var(--lh-body)}
+/* The reload dead end: no kernel, no shell, one sentence. */
+.empty{display:grid;place-content:center;height:100%;color:var(--ink-2);font-size:var(--fs-ui)}
+/* Base UI's own scrollbar rule, here because the CSP refuses the <style> it would inject. */
+.base-ui-disable-scrollbar{scrollbar-width:none}
+.base-ui-disable-scrollbar::-webkit-scrollbar{display:none}
+
+/* ───────────────────── forced colours ───────────────────── */
+/* Forced colours (Windows High Contrast) paint system colours and drop every box-shadow, so what a shadow draws is an
+   outline here, in every sheet: a keyboard's focus, a field's, the ARIA states and the kit's own parts. A sheet's own
+   edges are its own block (ui/src/patterns.test.ts). An outline, not a border, so a box keeps its size. */
+@media (forced-colors:active){
+  :root :focus-visible{outline:3px solid Highlight;outline-offset:1px}
+  /* a field shows its focus however it was reached, as its rim does: over the pointer rule's !important */
+  :root :is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select,[contenteditable]):focus-visible{outline:2px solid Highlight!important;outline-offset:-2px}
+  /* the button family: its fill and rim gone, a ButtonBorder edge; the prominent act a heavier one */
+  :is(.act,.glass-ui-button):not(:focus-visible){outline:1px solid ButtonBorder;outline-offset:-1px}
+  .act--prominent:not(:focus-visible){outline:2px solid ButtonText;outline-offset:-2px}
+  /* a picked, pressed, current or checked item: a Highlight ring inside it (a menu's tick row shows its tick); a row
+     under the pointer or the keys: dashed, so hover reads apart from selection */
+  :root :is([aria-selected="true"],[aria-pressed="true"],[aria-current]:not([aria-current="false"]),[aria-checked="true"],[data-selected],[data-checked]):not(.tb-item--check,:focus-visible){outline:2px solid Highlight;outline-offset:-2px}
+  :root [data-highlighted]:not(:focus-visible){outline:1px dashed Highlight;outline-offset:-1px}
+  :root [aria-invalid="true"]:not(:focus-visible){outline:2px dashed CanvasText;outline-offset:-2px}
+  /* a float draws no focus ring, so its edge holds while it has the focus (the pointer rule passes it over) */
+  :root .float,.glass-ui-input .glass-pane,:is(.tk-in,.cell-field,.vs-pw){outline:1px solid CanvasText;outline-offset:-1px}
+  /* a status's dot, its hue gone, in the words' CanvasText; a ghost's ring an outline */
+  .st::before{background:CanvasText}
+  .st.ghost::before{background:none;outline:1px solid CanvasText;outline-offset:-1px}
+}

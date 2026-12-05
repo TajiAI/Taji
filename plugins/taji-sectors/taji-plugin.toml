@@ -1,0 +1,13 @@
+id = "taji-sectors"
+name = "Sector heatmap"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[grants]
+reads = ["constituents"]
+
+[[ui.panes]]
+kind = "taji-sectors.map"
+label = "Sector heatmap"
+reads = ["/get/constituents"]
+icon = "ui/icon.svg"

@@ -1,0 +1,21 @@
+/* The Plugins sheet (Apps.tsx): Taji glass inset 48px over a dimmed frame, cards in a grid in its scrolling body. */
+.pl-scrim{position:fixed;inset:0;z-index:40;background:var(--scrim)}
+.apps.float{position:fixed;inset:var(--sp-48);z-index:41;display:flex;flex-direction:column;box-shadow:var(--menu-shadow)}
+.pl-top{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12);padding:var(--sp-16) var(--sp-24) var(--sp-8)}
+.pl-title{margin:0;font-size:var(--fs-dialog);font-weight:600;color:var(--ink)}
+.pl-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 var(--sp-24) var(--sp-24)}
+.pl-sec{margin-top:var(--sp-24)}
+.pl-sec-name{margin:0 0 var(--sp-8);font-size:var(--fs-ui);font-weight:500;color:var(--ink-2)}
+.pl-none{margin:0;color:var(--ink-2)}
+.pl-grid,.pl-panes{list-style:none;margin:0;padding:0}
+.pl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:var(--sp-12)}
+.pl-card{display:flex;flex-direction:column;gap:var(--sp-8);min-width:0;padding:var(--sp-16);border-radius:var(--r-well);background:var(--well-card);box-shadow:var(--rim-well)}
+.pl-head{display:flex;align-items:baseline;gap:var(--sp-8);min-width:0}
+.pl-name{font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
+.pl-by{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-table-3);color:var(--ink-3)}
+.pl-line{font-size:var(--fs-table-2);color:var(--ink-2)}
+.pl-panes{display:flex;flex-wrap:wrap;gap:var(--sp-4)}
+.pl-pane{padding:var(--sp-2) var(--sp-8);border-radius:var(--r-chip);background:var(--wash);font-size:var(--fs-table-3);color:var(--ink-2)}
+.pl-acts{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin-top:auto;padding-top:var(--sp-4)}
+/* forced colours drop the card's rim: a CanvasText edge instead */
+@media (forced-colors:active){.pl-card{outline:1px solid CanvasText;outline-offset:-1px}}

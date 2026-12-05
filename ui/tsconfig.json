@@ -1,0 +1,36 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ESNext",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "allowImportingTsExtensions": true,
+    "jsx": "react-jsx",
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": [
+      "bun",
+      "vite/client"
+    ],
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "walk/**/*.ts",
+    "walk/**/*.tsx",
+    "vite.config.ts",
+    "plugins.vite.ts",
+    "plugins.vite.test.ts",
+    "pack.ts",
+    "mock/**/*.ts",
+    "mock/**/*.tsx",
+    "vite.app.config.ts"
+  ]
+}

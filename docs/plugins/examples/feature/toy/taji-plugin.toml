@@ -1,0 +1,51 @@
+id = "toy"
+name = "toy"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+skill = ["SKILL.md"]
+
+[process]
+run = ["toy"]
+
+[grants]
+reads = ["chains"]
+
+[[sources]]
+id = "toy"
+reads = [
+  { class = "index", product = "toy.levels", span = "live", delay_s = 0 },
+  { class = "equity", product = "toy.levels", span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "levels"
+description = "Call and put open-interest peak strikes and put/call OI ratio from option chains."
+shape = "values"
+store = true
+model = "From each chain snapshot's contracts with open interest at least min_oi: call_peak and put_peak are the strikes holding the most call and put open interest; put_call is total put open interest divided by total call open interest."
+words = [
+  { name = "min_oi", type = "int", default = 0, min = 0, doc = "Minimum contract open interest to include." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "spot", type = "decimal", unit = "price" },
+  { name = "call_peak", type = "decimal", unit = "price", nullable = true, doc = "Strike holding the most call open interest." },
+  { name = "put_peak", type = "decimal", unit = "price", nullable = true, doc = "Strike holding the most put open interest." },
+  { name = "put_call", type = "float", unit = "ratio", nullable = true, doc = "Total put open interest divided by total call open interest." },
+]
+
+[[ui.layers]]
+id = "toy.peaks"
+label = "OI peaks"
+product = "toy.levels"
+renderer = "taji.levels"
+slot = "above"
+style = [
+  { name = "columns", type = "string", default = "call_peak,put_peak", doc = "Which price columns draw, comma-separated." },
+  { name = "emphasis", type = "string", default = "call_peak", doc = "The column drawn solid in the accent." },
+]
+
+[[kernel.indicators]]
+name = "toy_ratio"
+source = "indicators/toy_ratio.ts"
+test = "indicators/toy_ratio.test.ts"

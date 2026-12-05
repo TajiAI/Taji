@@ -1,0 +1,140 @@
+# Robinhood Agentic
+
+Your Robinhood account, reached through the tools Robinhood gives agents: market data and account reads (orders are disabled until the live walk passes).
+
+## Before you link
+
+Nothing to type: you approve Taji on Robinhood's page in your browser. You need Robinhood's separate Agentic account, which you fund.
+
+### Fees
+
+The standard retail schedule; the agentic-trading page discloses no agent-specific fee.
+
+| Class | Per order | Per share | Per contract | Regulatory pass-through | Source URL | As of |
+|---|---|---|---|---|---|---|
+| Equity | $0 | $0 | — | SEC $20.60 per $1,000,000 principal (sells), FINRA TAF $0.000195/share (sells, cap $9.79), CAT $0.000003/listed share | cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf | 2026-09-17 |
+| Equity option | $0 | — | $0 | TAF $0.00329/contract (sells), ORF + OCC clearing $0.04/contract combined, CAT $0.0003/contract | cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf | 2026-09-17 |
+| Index option | $0 | — | $0.50 non-Gold, $0.35 Gold | plus index-options exchange fees (separate page, not fetched) | cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf | 2026-09-17 |
+
+## Link
+
+Start `robinhood-agentic` (orders are disabled until the live walk passes; once enabled, every order on this account is real) from Connections in the window, or run `taji-link robinhood-agentic`.
+
+### Linking
+
+Fetched 2026-11-18. `yours`: needs a password, code or money.
+
+| Step | Opens | Controls | Needs |
+|---|---|---|---|
+| `account` | `https://robinhood.com/us/en/agentic-trading/` (QR / **Get started** to mobile app); `https://robinhood.com/us/en/support/articles/agentic-trading-overview/`, `https://robinhood.com/us/en/support/articles/setting-up-an-agent/`, `https://robinhood.com/us/en/support/articles/onboarding-an-external-agent/` | Needs an individual investing account in good standing; full setup (**Agents**, **Get started**) is in the **Robinhood mobile app** (web Agentic accounts have limited usability) to open and fund a separate **Agentic account** (or prompted during external agent onboarding). Exact open/fund menu and field labels: unsourced | yours: password, code, money (funding) |
+| `sign_in` | Registers public PKCE client (`scope=internal`, `token_endpoint_auth_method="none"`) at `https://agent.robinhood.com/oauth/trading/register`, opens `https://robinhood.com/oauth` (`https://robinhood.com/login` if signed out), exchanges at `https://api.robinhood.com/oauth2/token/`, checks `agentic_allowed` on `https://agent.robinhood.com/mcp/trading` (`no_agentic` if 0, `many_agentic` if >1; `plugins/robinhood-agentic/src/link.rs`) | `https://robinhood.com/login` (fetched 2026-11-18): **Email**, **Password**, **Keep me logged in for up to 30 days**, **Log In**, **Continue with Google**, **Continue with Apple**, **Log in with passkeys**, **I need help** / **Need help?**; 2FA **verification code** (SMS/authenticator) or device approval (`https://robinhood.com/us/en/support/`, same day). Consent button labels on `https://robinhood.com/oauth`: unsourced | yours: password, code (2FA) |
+
+## What you get
+
+Your Agentic account's balance, positions and orders. Orders are disabled until the live walk passes (`WALKED` in `src/mcp/mod.rs` refuses the arm at bind). What it serves, field by field: [Robinhood Agentic coverage](../../docs/reference/coverage/robinhood-agentic.md); what it could serve: [Offered, not read](ARCHITECTURE.md#offered-not-read).
+
+## Behaviour and limits
+
+Measured 2026-08-21 to 2026-11-19; each entry carries its own date.
+
+### Order handling
+
+An order names its session in `market_hours`: `regular_hours`, `extended_hours` (07:00–20:00 ET) or `all_day_hours` (the 24 Hour Market). Only a plain limit executes outside regular hours; a market or stop tagged to another session is rejected.
+
+A stop rests around the clock and executes only in regular hours, as at Alpaca (2026-09-01).
+
+`place_advanced_order`: an equity OCO over held shares, on no entry; whole shares, limit take-profit, stop-market stop-loss, `regular_hours`, legs ≥0.25% off the market and $0.10 apart (D, 2026-11-19). The place answers the group under `data.advanced_order`, `new` with its legs by id; read back it is `confirmed`, each leg its equity row, the stop-loss `type: market, trigger: stop`; cancelling it cancels both legs (2026-11-20).
+
+An option `stop` buying to open is refused: 400 `Stop market orders aren't supported when buying to open` (2026-09-28).
+
+`ref_id` (UUID): the place's idempotency key, deduped upstream (D, `tools/list`, 2026-11-02); a row states the venue's own, not the one sent, with no approval asked (2026-11-20), so a place answered without its order id is found by what was asked: symbol, side, quantity, order type, limit, stop, time in force, and opened since the place.
+
+An option order's session is `market_hours` `regular_hours` or `regular_curb_overnight_hours` (2026-11-19); it previewed 200 on an SPXW 2026-10-02 10000C buy-to-open limit 0.05, echoing `market_hours` with alert `OPTION_NO_BID_PRICE` (2026-09-28, review only).
+
+`get_option_chains underlying_symbol=SPX` answers two chains, both `underlying_instruments: []`: `SPXW` (dailies, `settle_on_open: false`) and `SPX` (monthlies, `settle_on_open: true`); `NDX` answers `NDX`/`NDXP`, `RUT` `RUT`/`RUTW` (2026-11-19); `underlying_symbol=SPXW` answers none; `get_option_instruments` filters by one `chain_symbol`. `get/chains?symbols=index:SPX` read 41 `SPXW` and 20 `SPX` rows; the 10000C preview above is priced off `$SPX.X` with no `ref_price`.
+
+### The credential
+
+Hosted MCP endpoint `https://agent.robinhood.com/mcp/trading` alone (`plugins/robinhood-web/README.md` is a separate credential). Refresh tokens are **single-use**, rotated on every grant (one holder at a time). Live only, no paper account.
+
+Access-token lifetime: a grant answered `expires_in` 502,819 s (5.8 days, 2026-08-21), and two grants five minutes apart answered values 4.1 hours apart. Robinhood states no lifetime. The 5.0 days Taji takes when a grant carries no positive `expires_in` is **assumed**, a floor under those readings; the `expires_in` of every refresh grant over weeks would measure it.
+
+### MCP has no read-only scope
+
+`scopes_supported: ["internal"]` alone: order-capable; containment is Taji's (`tests/official_schema.rs`).
+
+Lists 95 tools: 87 spelled, the 8 legend tools left out (2026-11-19). Approvals default on (`data.setting.human_must_approve_trades`, 2026-10-20). `get_equity_news` (listed 2026-09-21) answers `unknown tool`.
+
+`get_equity_quotes` silently drops symbols and omits `closes` above 20. Times advance in regular hours (2026-09-25) and overnight (SPY, QQQ, 2026-11-04 20:45 ET).
+
+SPY, 2026-10-29 22:17Z: `last_trade_price` at 19:59:59Z, `last_non_reg_trade_price` at 22:16:49Z; current price is the newer (Robinhood's guide).
+
+Closed positions stay in `data.positions` at `quantity: "0.000000"`, `type: "empty"`, no `average_buy_price` (2026-09-24). Assumed: `exercise_option`, `preview_crypto_order`.
+
+No read states region; `preview_crypto_order` judges regional halts (2026-11-19).
+
+`get_realized_pnl` (live, 2026-09-28): `span=3month` 92 points, `start_date=2026-09-01&end_date=2026-09-28` 28, one a day. `get_pnl_trade_history` repeats its JSON as text under `content[0].text`.
+
+`get_equity_tax_lots` (two symbols not held, 2026-09-29): `data.{symbol, tax_lots: []}` beside a `guide` string, no account number. `get_equity_tradability` (AAPL, 2026-09-28): rows carry no account number and no borrow word.
+
+### As a hub history provider
+
+`get_equity_historicals` for US equities; `get_index_historicals` on a `$` index and `get_option_historicals` on an OCC contract, daily measured 2026-09-24. The index pads weekends and holidays with `interpolated: true` repeats of the session before. An index call takes at most 1,500 intervals (2026-11-19): `minute` over 24 h (1,440) answered, `5minute` over 7 days (2,016) refused `granularity too small for provided interval` (2026-10-09).
+
+No today bar in `historicals` `day`; `get_equity_fundamentals` `bounds: extended` is the forming day, SPY 2026-10-30 RTH: `market_date` today, volume differing from Alpaca SIP's, no last price or trade time.
+
+Index `minute`, 2026-10-09 RTH: the forming minute is `interpolated`, a closed one revised ≥14 s after its end; `get_index_quotes` `value` is fresh to 1 s.
+
+`5minute` and `30minute` are not the `minute` fold (SPY 2026-10-30 regular, adjustment none; probed 2026-10-31): the 17:10Z `5minute` and 17:00Z `30minute` bars each equal the lone 17:14Z `minute` bar, where the fold of 17:10–17:14 differs in open, high, low and volume; the 15:00Z `30minute` volume exceeds its six `5minute` bars' sum; other buckets match (13:30Z `30minute` = its `5minute` sum). Served as given.
+
+`hour` and `4hour` (SPY 2026-10-29/30, probed 2026-11-01): `extended` starts 04:00-19:00 and 04:00, 08:00, 12:00, 16:00 ET, `24_5` clock hours and 4h from 20:00, equal the standard hours; 4h (summer-only probe) folds from 1h. `regular` drops the 09:00 bar holding 09:30-10:00: it folds, refused by the adapter. SPY `hour` 11:00 ET 10-29 reads a volume far below its neighbours', served as given.
+
+`get_option_historicals`, SPXW 2026-11-02 6800C, `5minute`, `bounds: 24_5`: serves post-market and overnight bars (measured 2026-10-31).
+
+Wire, 2026-09-28, AAPL `minute`: `extended` 609 bars 04:00–15:59 ET; `24_5` cut to the night 409, 20:00–03:59 ET. `24_5` live overnight: BE 2026-11-05 02:23Z ended 02:21Z.
+
+Basis is split **+ spin-off**, cash dividends excluded (`"split"` in `plugins/robinhood-agentic/src/mcp/calls/mod.rs`, 2026-08-21).
+
+`minute` is measured on an option contract (72 regular-session bars 2026-09-24; 59 in an hour 2026-09-25, volume 0) and on `$SPX` (119 bars, 2026-09-25). An option quote answered bid, ask and greeks (2026-09-25). No forming option minute, 2026-11-02 RTH: `SPY 261106C760` at 16:17:55Z and `SPY 261106C700` at 16:17:46Z answer their last bar at 16:16. Equity depth is the current book alone.
+
+The in-progress minute, `bounds: extended`, 1 s polls with a quote (181 ticks each): NVDA post-market 2026-09-24 and AAPL regular hours 2026-10-02 served it on every tick, present only with `end_time` at the current minute's end (absent on 3 calls without it); before its first trade it is `interpolated: true`, v=0, at the last price. Close against the quote's newest trade: p50 0 / 0.0084, max 0.0323 / 0.08. Finished minutes last changed −17.4 to +4.0 s around their end (six minutes; not a bound). 0 throttles, 0 refresh grants.
+
+### Revocation — no programmatic repair
+
+A spent refresh token has **one repair: the browser** (`link/venue/start` again, a new client).
+
+### MCP rate limit
+
+Stepped-rate probe (2026-11-06, AAPL `get_equity_quotes`, 15 s steps): 4 to 16/s all ok (16/s 240 sent, p50 161 ms); 24/s `RATE_LIMITED` at the 241st call, ~10 s in; no rate headers.
+
+2026-10-02, 1,500 reads (quotes, plus historicals mixed), all HTTP 200: 8 in flight back to back (150 calls in 3.1 s), quotes at 5/s, 6/s and 7/s, quotes 3/s plus historicals 3/s. Window, refill and recovery stay unmeasured.
+
+Idle close, 2026-10-31 (keyless GET of the MCP URL, `405`): `agent.robinhood.com` keeps a connection 180 s and drops it by 240 s.
+
+Robinhood publishes no limit, concurrency included (2026-10-31); an account-wide ceiling is a reading, not a measurement.
+
+The account budget, 5 calls a second for accounts, portfolio, positions, orders and every write, is **assumed**: no account read or write has been rate-probed. A stepped-rate probe of `get_portfolio` like the quotes one above would measure the reads; the writes stay unprobed, since each is an order.
+
+### Trades
+
+| Class | Offered | Multi-leg | Source URL | As of |
+|---|---|---|---|---|
+| Equity | yes | — | robinhood.com/us/en/agentic-trading/ | 2026-09-22 |
+| Option | yes | no | `place_option_order` refused a 2-leg spread its review accepted: "multi-leg option orders are not available through this tool yet" | 2026-11-19 |
+| Future | — | — | the vendor's `tools/list` names no futures tool | 2026-09-23 |
+| Crypto | yes | — | robinhood.com/us/en/agentic-trading/ | 2026-09-22 |
+
+Multi-leg is refused by `place_option_order`; the review accepts 2- and 4-leg previews (`OPTION_NOT_ENOUGH_SHARES_FOR_COLLATERAL` on a defined-risk spread) at any price.
+
+## Open
+
+- Futures fees and data subscriptions: unmeasured.
+- Two simultaneous refresh rotations against the real endpoint: exactly-one-grant-under-contention rests on offline lock tests.
+- Whether a listed option order's legs carry `position_effect`, which would fill `Asked.effect`: unseen; the tools list gives it as an input only.
+- Declared fills: the repo keeps no tool's `outputSchema` (`tests/fixtures/tools-list.json` holds each `inputSchema` alone), so a fill rests on its decoder's reading of the schema, and earnings (2026-09-21), income (2026-11-19) and the dated quote, bar and chain lines above are the captured ones. Whether `get_equity_tradability` rows carry `name` and `country` is unseen, so equity `details` leaves them null.
+- Live option bars arrive closed only (no forming minute); how late a closed row lands, and first-page latency, are unmeasured.
+
+## References
+
+- Tools: the vendor's `tools/list`
+- How it works and why: [ARCHITECTURE.md](ARCHITECTURE.md)

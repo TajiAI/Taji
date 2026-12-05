@@ -1,0 +1,43 @@
+[workspace]
+members = [
+    "taji-types",
+    "taji-brokerage",
+    "taji-python",
+    "taji-live",
+    "stadium",
+    "taji-indicators",
+]
+resolver = "3"
+
+# Resolver v3 (RFC 3537) is MSRV-aware: `cargo update` auto-falls-back to dep
+# versions compatible with `[workspace.package].rust-version`. Default for
+# edition 2024 packages; explicit here for consistency across the workspace.
+
+# Minimum Supported Rust Version -- pinned alongside `rust-toolchain.toml`.
+# Lift in a dedicated commit after re-running `cargo clippy -D warnings`.
+[workspace.package]
+rust-version = "1.100"
+
+# Lint policy: each crate inherits it via `[lints] workspace = true`. No
+# workspace-wide `#[allow]`; an opt-out goes at the call site with a justification
+# comment.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+wildcard_imports = "warn"
+# Every unsafe block and impl states why it is sound.
+undocumented_unsafe_blocks = "warn"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+# `float_roundtrip`: a JSON number parses to the f64 its text names, so a
+# vendor price read as `Decimal` through it is exact (the root build sets it too).
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+rust_decimal = { version = "1", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
+futures-util = "0.3"
+tempfile = "3"

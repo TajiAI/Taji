@@ -1,0 +1,67 @@
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { afterEach } from "bun:test";
+import type { ReactNode } from "react";
+import type { Root } from "react-dom/client";
+
+/** The settings write answers 200 instead of reaching a network a test has none of. */
+export function answerSettings(): void {
+  const send = globalThis.fetch;
+  globalThis.fetch = ((input, init) => (String(input).endsWith("/verb/ui/settings/set") ? Promise.resolve(Response.json({})) : send(input, init))) as typeof fetch;
+}
+
+const mounted: { root: Root; host: HTMLElement }[] = [];
+let hooked = false;
+
+async function unmountAll(): Promise<void> {
+  const { act } = await import("react");
+  for (const { root, host } of mounted.splice(0)) {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+}
+
+/** A DOM for a test that mounts a React root: call it before React is imported (`await import("react")`). Roots `mountIn` made unmount after each test. */
+export function registerDom(url?: string, settings?: NonNullable<Parameters<typeof GlobalRegistrator.register>[0]>["settings"]): void {
+  GlobalRegistrator.register(url || settings ? { url, settings } : undefined);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  // happy-dom has no `FontFaceSet`: every font reads as loaded and none loads later.
+  Object.assign(document, { fonts: Object.assign(new EventTarget(), { check: () => true }) });
+  answerSettings();
+  if (!hooked) afterEach(unmountAll);
+  hooked = true;
+}
+
+/** Inside `act`, until `client` has no read in flight and React Query has handed the last answer to its observers, which
+ * it does on a timer: the renders the answers cause are wrapped in the act. Not while a test holds a read open. */
+export async function answered(client: { isFetching(): number }): Promise<void> {
+  await until(() => client.isFetching() === 0);
+  await until(() => true);
+}
+
+/** Inside `act`, until `done()`, a timer turn at a time: for a test whose reads are not all answered. */
+export async function until(done: () => boolean): Promise<void> {
+  const { act } = await import("react");
+  await act(async () => {
+    do await new Promise((turn) => setTimeout(turn, 0));
+    while (!done());
+  });
+}
+
+/** Renders `node` into a new div on the body, inside `act`, and returns the div. */
+export async function mountIn(node: ReactNode): Promise<HTMLElement> {
+  const [{ act }, { createRoot }] = await Promise.all([import("react"), import("react-dom/client")]);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  mounted.push({ root, host });
+  await act(async () => root.render(node));
+  return host;
+}
+
+/** Clicks `target`, or with a `key` sends it that keydown, inside `act`. */
+export async function press(target: Element, key?: string, init: KeyboardEventInit = {}): Promise<void> {
+  const { act } = await import("react");
+  await act(async () => {
+    if (key === undefined) (target as HTMLElement).click();
+    else target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+  });
+}

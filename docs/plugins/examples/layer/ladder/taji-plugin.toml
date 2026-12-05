@@ -1,0 +1,35 @@
+id = "ladder"
+name = "Ladder"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["ladder.py"]
+python = {}
+
+[[sources]]
+id = "ladder"
+reads = [
+  { class = "equity", product = "ladder.strikes", span = "history" },
+  { class = "equity", product = "ladder.strikes", span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "strikes"
+description = "A toy ladder: a bar at each whole price around a centre."
+shape = "profile"
+words = [{ name = "spot", type = "float", default = 100, min = 1, doc = "The price the ladder centres on." }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price", doc = "The ladder's prices, ascending." },
+  { name = "value", type = "list<float>", doc = "The bar at each price: positive above the centre, negative below." },
+]
+
+[[ui.layers]]
+id = "ladder.strikes"
+label = "Ladder"
+product = "ladder.strikes"
+renderer = "taji.profile"
+shader = "ui/ladder.wgsl"
+slot = "dock"
+style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]

@@ -1,0 +1,160 @@
+//! The completeness gate: every route the wire serves is claimed by a flow
+//! module's `COVERS` or named in `EXCLUDED` with the reason it is not driven
+//! here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use taji::wire::routes::CORE;
+
+use crate::{FLOWS, header::header_gets};
+
+pub enum Why {
+    /// A route only the Agent panel drives.
+    Agent,
+    /// Needs a vendor key: the cell that holds it.
+    Keyed(&'static str),
+    /// Driven by this test or gate.
+    Elsewhere(&'static str),
+}
+
+pub const EXCLUDED: &[(&str, Why)] = &[
+    ("agent/start", Why::Agent),
+    ("agent/prompt", Why::Agent),
+    ("agent/unqueue", Why::Agent),
+    ("agent/cancel", Why::Agent),
+    ("agent/stop", Why::Agent),
+    ("agent/edit", Why::Agent),
+    ("agent/config", Why::Agent),
+    ("agent/answer", Why::Agent),
+    ("agent/rename", Why::Agent),
+    ("agent/delete", Why::Agent),
+    ("agent/pin", Why::Agent),
+    ("agent/move", Why::Agent),
+    ("/ws/agent", Why::Agent),
+    (
+        "/ws/voice",
+        Why::Elsewhere("taji --lib wire::voice and voice_walk.py"),
+    ),
+    ("link/venue/link", Why::Keyed("vendor_live")),
+    ("link/venue/oauth", Why::Keyed("vendor_live")),
+    ("link/venue/unlink", Why::Keyed("vendor_live")),
+    ("link/venue/redirect", Why::Keyed("vendor_live")),
+    ("link/venue/redetect", Why::Keyed("vendor_live")),
+    // Its arm signs in to the user's own Tailscale account and serves the internet.
+    ("remote/link", Why::Keyed("tailscale_account")),
+    ("remote/unlink", Why::Keyed("tailscale_account")),
+    (
+        "link/data/link",
+        Why::Elsewhere("taji-open --test signs_in"),
+    ),
+    (
+        "link/data/unlink",
+        Why::Elsewhere("taji-open --test signs_in"),
+    ),
+    (
+        "link/plugin/oauth",
+        Why::Elsewhere("taji-open --test signs_in"),
+    ),
+    (
+        "ui/window",
+        Why::Elsewhere("taji --lib ui_window_spawns_the_window_keyed_on_stdin_with_its_own_env"),
+    ),
+    ("/get/index_daily", Why::Elsewhere("cboe-daily --test hub")),
+    ("/get/constituents", Why::Elsewhere("ssga --test hub")),
+    (
+        "/get/option_flow",
+        Why::Elsewhere("taji-trading hub::tests option_flow"),
+    ),
+    ("plugins/install", Why::Elsewhere("plugin_install_gate.sh")),
+    ("plugins/enable", Why::Elsewhere("plugin_install_gate.sh")),
+    ("plugins/disable", Why::Elsewhere("plugin_install_gate.sh")),
+    (
+        "plugins/uninstall",
+        Why::Elsewhere("plugin_install_gate.sh"),
+    ),
+];
+
+/// The products a `/ws/market` `stream` frame takes beside a plugin's own
+/// (`<id>.<name>`), which the header lists by hand.
+const STREAMS: &[&str] = &[
+    "bars",
+    "quotes",
+    "depth",
+    "trades",
+    "status",
+    "imbalance",
+    "statistics",
+    "positions",
+    "indicators",
+];
+
+/// Core verbs as `CORE` spells them (no leading slash), then the header's
+/// `GET`s filled as `header_gets` fills them (a Desk is `{desk}`), then the
+/// sockets: `/ws/live`, `/ws/agent`, `/ws/voice` and `/ws/market/<product>`.
+fn universe() -> BTreeSet<String> {
+    let mut all: BTreeSet<String> = CORE.iter().map(|row| row.route.to_string()).collect();
+    all.extend(header_gets("{desk}"));
+    all.extend(["/ws/live", "/ws/agent", "/ws/voice"].map(String::from));
+    all.extend(STREAMS.iter().map(|p| format!("/ws/market/{p}")));
+    all
+}
+
+#[test]
+fn completeness() {
+    let universe = universe();
+    let mut problems = Vec::new();
+
+    let mut claims: BTreeMap<&str, usize> = BTreeMap::new();
+    for (key, _) in FLOWS.iter().flat_map(|flow| flow.iter()) {
+        *claims.entry(key).or_default() += 1;
+    }
+    for (key, why) in EXCLUDED {
+        *claims.entry(key).or_default() += 1;
+        println!(
+            "excluded {key}: {}",
+            match why {
+                Why::Agent => "agent".to_string(),
+                Why::Keyed(cell) => format!("keyed ({cell})"),
+                Why::Elsewhere(test) => format!("elsewhere ({test})"),
+            }
+        );
+    }
+    for (key, n) in &claims {
+        if *n > 1 {
+            problems.push(format!("claimed {n} times: {key}"));
+        }
+        if !universe.contains(*key) {
+            problems.push(format!("not a route: {key}"));
+        }
+    }
+
+    let uncovered: Vec<&String> = universe
+        .iter()
+        .filter(|route| !claims.contains_key(route.as_str()))
+        .collect();
+    let mut families: BTreeMap<String, usize> = BTreeMap::new();
+    for route in &uncovered {
+        let mut parts = route.trim_start_matches('/').split('/');
+        let family = [parts.next(), parts.next()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("/");
+        *families.entry(family).or_default() += 1;
+    }
+    println!("universe {}, uncovered {}", universe.len(), uncovered.len());
+    for (family, n) in &families {
+        println!("  {family}: {n}");
+    }
+    for route in &uncovered {
+        problems.push(format!("uncovered: {route}"));
+    }
+    for problem in &problems {
+        println!("{problem}");
+    }
+    assert!(
+        problems.is_empty(),
+        "{} problems (listed above)",
+        problems.len()
+    );
+}

@@ -1,0 +1,37 @@
+/* Scalar's API reference in Taji's look: its variables mapped onto packages/kit/tokens.css, as site.css maps Infima's. */
+.dark-mode,
+.scalar-app {
+  --scalar-background-1: var(--surface-1);
+  --scalar-background-2: var(--surface-card);
+  --scalar-background-3: var(--surface-2);
+  --scalar-background-accent: var(--tag);
+  --scalar-color-1: var(--ink);
+  --scalar-color-2: var(--ink-2);
+  --scalar-color-3: var(--ink-2);
+  --scalar-color-accent: var(--accent);
+  --scalar-border-color: var(--line);
+  --scalar-font: 'Geist Variable', var(--sans);
+  --scalar-font-code: 'Geist Mono Variable', var(--mono);
+  --scalar-sidebar-background-1: var(--surface-1);
+  --scalar-sidebar-color-1: var(--ink);
+  --scalar-sidebar-color-2: var(--ink-2);
+  --scalar-sidebar-color-active: var(--accent);
+  --scalar-sidebar-item-hover-background: var(--surface-2);
+  --scalar-sidebar-item-active-background: var(--surface-2);
+  --scalar-sidebar-border-color: var(--line);
+  --scalar-sidebar-search-background: var(--surface-card);
+  --scalar-sidebar-search-border-color: var(--line);
+  --scalar-sidebar-search-color: var(--ink-2);
+}
+
+/* Docusaurus's own spacing, undone inside the reference. */
+.scalar-api-reference {
+  --refs-header-height: var(--ifm-navbar-height);
+  --ifm-heading-margin-bottom: 0;
+  --ifm-list-left-padding: 0;
+  --scalar-border-width: 1px;
+}
+.scalar-api-reference h2 {
+  margin: unset;
+  font-size: unset;
+}

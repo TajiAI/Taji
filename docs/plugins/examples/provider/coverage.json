@@ -1,0 +1,332 @@
+{
+  "class": "crypto",
+  "default_session": "regular",
+  "rows": [
+    {
+      "product": "bars",
+      "granularity": "D",
+      "from": null,
+      "sources": [
+        {
+          "source": "yahoo",
+          "from": null,
+          "adjustment": "split",
+          "total_return": false,
+          "sessions": [
+            "regular"
+          ],
+          "history": "range",
+          "rolling_days": null
+        }
+      ],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": "2021-01-01",
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "tradestation",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "robinhood-web",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "massive",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        }
+      ]
+    },
+    {
+      "product": "bars",
+      "granularity": "1m",
+      "from": null,
+      "sources": [
+        {
+          "source": "yahoo",
+          "from": null,
+          "adjustment": "split",
+          "total_return": false,
+          "sessions": [
+            "regular"
+          ],
+          "history": "range",
+          "rolling_days": null
+        }
+      ],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": "2021-01-01",
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "tradestation",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "robinhood-web",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "massive",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        }
+      ]
+    },
+    {
+      "product": "trades",
+      "granularity": null,
+      "from": null,
+      "sources": [],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "massive",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        }
+      ]
+    },
+    {
+      "product": "quotes",
+      "granularity": null,
+      "from": null,
+      "sources": [],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        }
+      ]
+    },
+    {
+      "product": "screener",
+      "granularity": null,
+      "from": null,
+      "sources": [],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "massive",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        }
+      ]
+    },
+    {
+      "product": "search",
+      "granularity": null,
+      "from": null,
+      "sources": [
+        {
+          "source": "yahoo",
+          "from": null,
+          "adjustment": null,
+          "total_return": false,
+          "sessions": [],
+          "history": "today",
+          "rolling_days": null
+        }
+      ],
+      "extend": [
+        {
+          "link": "tradestation",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "robinhood-agentic",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "robinhood-web",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "massive",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        }
+      ]
+    },
+    {
+      "product": "instrument",
+      "granularity": null,
+      "from": null,
+      "sources": [
+        {
+          "source": "yahoo",
+          "from": null,
+          "adjustment": null,
+          "total_return": false,
+          "sessions": [
+            "regular"
+          ],
+          "history": "today",
+          "rolling_days": null
+        }
+      ],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "tradestation",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "robinhood-agentic",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "robinhood-web",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "massive",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        }
+      ]
+    },
+    {
+      "product": "details",
+      "granularity": null,
+      "from": null,
+      "sources": [
+        {
+          "source": "yahoo",
+          "from": null,
+          "adjustment": null,
+          "total_return": false,
+          "sessions": [
+            "regular"
+          ],
+          "history": "today",
+          "rolling_days": null
+        }
+      ],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "tradestation",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "robinhood-agentic",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "robinhood-web",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "massive",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        },
+        {
+          "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "today"
+        }
+      ]
+    }
+  ]
+}

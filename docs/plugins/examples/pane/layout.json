@@ -1,0 +1,121 @@
+{
+  "layout": {
+    "kind": "tree",
+    "value": {
+      "root": {
+        "split": {
+          "id": 3,
+          "dir": "row",
+          "at": 19,
+          "a": {
+            "split": {
+              "id": 7,
+              "dir": "col",
+              "at": 16,
+              "a": {
+                "stack": {
+                  "panes": [
+                    1
+                  ],
+                  "active": 1
+                }
+              },
+              "b": {
+                "stack": {
+                  "panes": [
+                    6
+                  ],
+                  "active": 6
+                }
+              }
+            }
+          },
+          "b": {
+            "stack": {
+              "panes": [
+                2,
+                4,
+                5
+              ],
+              "active": 2
+            }
+          }
+        }
+      },
+      "focused": 1
+    }
+  },
+  "popup": null,
+  "popup_rect": null,
+  "chart_pane_id": 1,
+  "sync": {
+    "symbol": false,
+    "interval": false,
+    "crosshair": true,
+    "time": false,
+    "date_range": false
+  },
+  "panes": [
+    {
+      "paneId": 1,
+      "kind": "chart",
+      "symbol": "equity:SPY",
+      "timeframe": "D",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [
+        {
+          "id": "01a242ad-1dfd-749d-b808-5766b9fb46ab",
+          "snapshot": {
+            "definition": "volume@1",
+            "params": {
+              "ma_length": 20,
+              "prev_close": false
+            }
+          },
+          "zIndex": 0,
+          "visible": true,
+          "locked": false
+        }
+      ],
+      "reads": []
+    },
+    {
+      "paneId": 2,
+      "kind": "watchlist",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": []
+    },
+    {
+      "paneId": 4,
+      "kind": "alerts",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": []
+    },
+    {
+      "paneId": 5,
+      "kind": "notes",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": []
+    },
+    {
+      "paneId": 6,
+      "kind": "book",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": []
+    }
+  ]
+}

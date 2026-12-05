@@ -1,0 +1,57 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"future:ESZ26\":\"databento\"}",
+    "source": "{\"future:ESZ26\":\"vendor\"}"
+  },
+  "pretty": "+--------+---------------------+---------------------+--------+--------+---------------+------------+------------+---------------------+\n| symbol | ts_event            | ts_init             | action | reason | trading_event | is_trading | is_quoting | is_short_restricted |\n+--------+---------------------+---------------------+--------+--------+---------------+------------+------------+---------------------+\n| ESZ26  | 1791467999998750000 | 1791468000000000000 | 7      | 0      | 0             | true       | true       |                     |\n+--------+---------------------+---------------------+--------+--------+---------------+------------+------------+---------------------+",
+  "rows": 1,
+  "schema": [
+    [
+      "symbol",
+      "Utf8",
+      false
+    ],
+    [
+      "ts_event",
+      "Int64",
+      false
+    ],
+    [
+      "ts_init",
+      "Int64",
+      false
+    ],
+    [
+      "action",
+      "Utf8",
+      true
+    ],
+    [
+      "reason",
+      "Utf8",
+      true
+    ],
+    [
+      "trading_event",
+      "Utf8",
+      true
+    ],
+    [
+      "is_trading",
+      "Boolean",
+      true
+    ],
+    [
+      "is_quoting",
+      "Boolean",
+      true
+    ],
+    [
+      "is_short_restricted",
+      "Boolean",
+      true
+    ]
+  ]
+}

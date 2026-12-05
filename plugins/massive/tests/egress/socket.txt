@@ -1,0 +1,7 @@
+handshake /stocks
+connection: Upgrade
+sec-websocket-version: 13
+upgrade: websocket
+
+frame {"action":"auth","params":"k-TEST"}
+

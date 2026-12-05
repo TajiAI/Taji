@@ -1,0 +1,21 @@
+http POST /v3/orderexecution/orders
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+content-length: 201
+content-type: application/json
+body {"AccountID":"SIM-TEST","LimitPrice":"100.00","OrderConfirmID":"ocid-TEST","OrderType":"Limit","Quantity":"1","Route":"Intelligent","Symbol":"AAPL","TimeInForce":{"Duration":"DAY"},"TradeAction":"BUY"}
+
+http PUT /v3/orderexecution/orders/1
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+content-length: 23
+content-type: application/json
+body {"LimitPrice":"101.00"}
+
+http DELETE /v3/orderexecution/orders/1
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+

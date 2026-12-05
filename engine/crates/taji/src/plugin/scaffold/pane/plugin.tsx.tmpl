@@ -1,0 +1,28 @@
+// `{{id}}.map`: the screener's most active equities as a treemap, sized by volume and coloured by the day's change.
+import { useMemo } from "react";
+import { definePlugin, useRows } from "@taji/plugin";
+import { Chart, treemap, type Units } from "@taji/plugin/chart";
+import { columnsOf } from "@taji/plugin/layer";
+
+type Row = { symbol: string; volume: number; change_pct: number };
+const UNITS: Units<Row> = { volume: "shares", change_pct: { unit: "percent", signed: true } };
+
+function Map() {
+  const { data, error } = useRows("screener", "class=equity&list=share_volume_leaders");
+  const rows = useMemo(() => columnsOf(data?.rows ?? [], ["volume", "change_pct"], [], ["symbol"]), [data]);
+  if (error) return <p data-eid="{{id}}.map.error">{error.message}</p>;
+  return (
+    <Chart
+      label="Most active equities"
+      rows={rows}
+      shapes={(size, tokens) => treemap(rows, { size: "volume", colour: "change_pct", labels: ["symbol", "change_pct"] }, size, tokens)}
+      tip={["symbol", "volume", "change_pct"]}
+      units={UNITS}
+    />
+  );
+}
+
+export default definePlugin({
+  id: "{{id}}",
+  panes: [{ kind: "{{id}}.map", label: "Map", Icon: () => <i />, Body: Map }],
+});

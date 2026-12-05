@@ -1,0 +1,57 @@
+[package]
+name = "taji-tradestation"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "TradeStation WebAPI v3: OAuth refresh, bars, chunked bar and quote streams, account reads, and equity, option and futures orders; every bar is re-stamped to open-stamp convention before it leaves the crate."
+
+[features]
+# The source's seeded read clients (`source::TradeStation::{on, at}`), for the hub's tests.
+test-support = ["taji-plugin/egress-harness"]
+# `TokenStore::with_signin_base`: a dependent's dev-dependency only, so no shipped
+# binary can mint elsewhere.
+test-endpoint = []
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+log.workspace = true
+futures-util.workspace = true
+# Order timestamps (`orders_since`), ET expiry dates (`source`) and money fields.
+jiff.workspace = true
+rust_decimal.workspace = true
+# `get_bytes`: a bars answer kept as sent.
+bytes = "1"
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+taji-tradestation = { path = ".", features = ["test-endpoint"] }   # `tests/egress.rs`
+# The hub the source's tests seat it in: `Hub::sourced`, `fake::{settle, FakeStream}`.
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+taji-brokerage = { path = "../../substrate/taji-brokerage", features = ["egress-harness"] }
+taji-types = { path = "../../substrate/taji-types" }
+taji-live = { path = "../../substrate/taji-live" }
+# `net`, `io-util`: the gated double of `tests/egress.rs`'s write racing a mint.
+tokio ={ workspace = true, features = ["rt", "macros", "test-util", "net", "io-util"] }
+wiremock.workspace = true
+# OrderIntent fixtures in the futures_broker/orders test modules.
+uuid.workspace = true
+# A send error other than a refusal or the wire, in `http`'s unit test.
+tokio-tungstenite = { workspace = true }
+# A live test's and an example's login (`tests/common`).
+zeroize = "1.9"
+
+# Its host and account guards are unit tests `cargo test -p taji-tradestation` runs.
+[[example]]
+name = "ts_parity_probe"
+test = true
+
+[lints]
+workspace = true

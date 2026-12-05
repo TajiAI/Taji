@@ -1,0 +1,18 @@
+/* Self-hosted: the kernel serves this page into a window that may be offline. Latin subset; fonts-ext.css adds Latin Extended for the page. */
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  /* Lining tabular digits on the face: a `font:` shorthand resets font-variant-numeric, never this */
+  font-feature-settings: "tnum";
+  src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2-variations");
+}

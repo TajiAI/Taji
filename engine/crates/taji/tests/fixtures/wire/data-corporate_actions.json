@@ -1,0 +1,102 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"equity:SPY\":\"massive\"}",
+    "source": "{\"equity:SPY\":\"vendor\"}"
+  },
+  "pretty": "+-------+--------+------------+--------------+------+---------------+------------+-------------+------------+----------------+--------------+----------+------------+----------+------------+----------+------+---------+\n| id    | symbol | item       | knowable_utc | caev | announce_date | ex_date    | record_date | pay_date   | effective_date | amount       | currency | ratio_from | ratio_to | new_symbol | provider | name | primary |\n+-------+--------+------------+--------------+------+---------------+------------+-------------+------------+----------------+--------------+----------+------------+----------+------------+----------+------+---------+\n| DIV-1 | SPY    | equity:SPY | 1781928000   | DVCA | 2026-06-19    | 2026-06-20 | 2026-06-20  | 2026-07-31 |                | 1.5000000000 | USD      |            |          |            | massive  |      |         |\n| DIV-2 | SPY    | equity:SPY | 1789790400   | DVCA | 2026-09-18    | 2026-09-19 | 2026-09-19  | 2026-10-30 |                | 1.7500000000 | USD      |            |          |            | massive  |      |         |\n+-------+--------+------------+--------------+------+---------------+------------+-------------+------------+----------------+--------------+----------+------------+----------+------------+----------+------+---------+",
+  "rows": 2,
+  "schema": [
+    [
+      "id",
+      "Utf8",
+      false
+    ],
+    [
+      "symbol",
+      "Utf8",
+      false
+    ],
+    [
+      "item",
+      "Utf8",
+      false
+    ],
+    [
+      "knowable_utc",
+      "Int64",
+      false
+    ],
+    [
+      "caev",
+      "Utf8",
+      false
+    ],
+    [
+      "announce_date",
+      "Date32",
+      true
+    ],
+    [
+      "ex_date",
+      "Date32",
+      true
+    ],
+    [
+      "record_date",
+      "Date32",
+      true
+    ],
+    [
+      "pay_date",
+      "Date32",
+      true
+    ],
+    [
+      "effective_date",
+      "Date32",
+      true
+    ],
+    [
+      "amount",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "currency",
+      "Utf8",
+      true
+    ],
+    [
+      "ratio_from",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "ratio_to",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "new_symbol",
+      "Utf8",
+      true
+    ],
+    [
+      "provider",
+      "Utf8",
+      true
+    ],
+    [
+      "name",
+      "Utf8",
+      true
+    ],
+    [
+      "primary",
+      "Boolean",
+      true
+    ]
+  ]
+}

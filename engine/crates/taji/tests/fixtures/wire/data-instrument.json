@@ -1,0 +1,162 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"equity:SPY\":\"alpaca\"}",
+    "source": "{\"equity:SPY\":\"vendor\"}"
+  },
+  "pretty": "+--------+------------+--------------+--------+------+----------+----------+--------------+---------------+------------+---------------+--------------+----------+-----------+----------------+--------------+------------+--------+-------------+---------------+-------------+------------+--------+-------+-------------------+----------------+------------+-------+------------+-------+\n| symbol | item       | knowable_utc | class  | kind | exchange | currency | tick_size    | tick_schedule | multiplier | quantity_step | min_quantity | tradable | shortable | easy_to_borrow | fractionable | marginable | halted | listed_date | delisted_date | expiry_date | underlying | strike | right | first_notice_date | last_trade_utc | settlement | style | trades_as  | until |\n+--------+------------+--------------+--------+------+----------+----------+--------------+---------------+------------+---------------+--------------+----------+-----------+----------------+--------------+------------+--------+-------------+---------------+-------------+------------+--------+-------+-------------------+----------------+------------+-------+------------+-------+\n| SPY    | equity:SPY | 1791469800   | equity |      | ARCA     |          | 0.0100000000 | []            |            | 0.0000000010  |              | true     | true      |                | true         | true       |        |             |               |             |            |        |       |                   |                |            |       | equity:SPY |       |\n+--------+------------+--------------+--------+------+----------+----------+--------------+---------------+------------+---------------+--------------+----------+-----------+----------------+--------------+------------+--------+-------------+---------------+-------------+------------+--------+-------+-------------------+----------------+------------+-------+------------+-------+",
+  "rows": 1,
+  "schema": [
+    [
+      "symbol",
+      "Utf8",
+      false
+    ],
+    [
+      "item",
+      "Utf8",
+      false
+    ],
+    [
+      "knowable_utc",
+      "Int64",
+      false
+    ],
+    [
+      "class",
+      "Utf8",
+      true
+    ],
+    [
+      "kind",
+      "Utf8",
+      true
+    ],
+    [
+      "exchange",
+      "Utf8",
+      true
+    ],
+    [
+      "currency",
+      "Utf8",
+      true
+    ],
+    [
+      "tick_size",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "tick_schedule",
+      "List(Struct(\"from\": Decimal128(38, 10), \"increment\": Decimal128(38, 10)))",
+      false
+    ],
+    [
+      "multiplier",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "quantity_step",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "min_quantity",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "tradable",
+      "Boolean",
+      true
+    ],
+    [
+      "shortable",
+      "Boolean",
+      true
+    ],
+    [
+      "easy_to_borrow",
+      "Boolean",
+      true
+    ],
+    [
+      "fractionable",
+      "Boolean",
+      true
+    ],
+    [
+      "marginable",
+      "Boolean",
+      true
+    ],
+    [
+      "halted",
+      "Boolean",
+      true
+    ],
+    [
+      "listed_date",
+      "Date32",
+      true
+    ],
+    [
+      "delisted_date",
+      "Date32",
+      true
+    ],
+    [
+      "expiry_date",
+      "Date32",
+      true
+    ],
+    [
+      "underlying",
+      "Utf8",
+      true
+    ],
+    [
+      "strike",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "right",
+      "Utf8",
+      true
+    ],
+    [
+      "first_notice_date",
+      "Date32",
+      true
+    ],
+    [
+      "last_trade_utc",
+      "Int64",
+      true
+    ],
+    [
+      "settlement",
+      "Utf8",
+      true
+    ],
+    [
+      "style",
+      "Utf8",
+      true
+    ],
+    [
+      "trades_as",
+      "Utf8",
+      true
+    ],
+    [
+      "until",
+      "Date32",
+      true
+    ]
+  ]
+}

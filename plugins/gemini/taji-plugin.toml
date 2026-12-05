@@ -1,0 +1,29 @@
+id = "gemini"
+name = "Gemini"
+version = "0.1.0"
+about = "Voice conversations with the desk's agent through Gemini Live."
+free = false
+
+[[link]]
+form = "gemini"
+kind = "fields"
+group = "Voice"
+title = "Gemini"
+lede = "Paste your Gemini API key; Taji verifies it with one models read and seals it in your vault."
+next = "Paste the API key"
+risk = "Voice sessions are billed to your Gemini key."
+act = "Link"
+brief = { why = "Talk to your desk's agent and hear it answer.", reads = "While voice is on, everything the microphone hears goes to Gemini, billed to your key.", never = "The voice never places or approves an order and reads no account.", need = "A Gemini API key with billing." }
+steps = [
+  { id = "key", title = "Copy your API key", say = "In Google AI Studio, create an API key and copy it.", open = "https://aistudio.google.com/apikey" },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+]
+sources = [
+  ["API keys", "https://aistudio.google.com/apikey"],
+]
+
+[link.refusals]
+invalid_key = "Google did not accept that API key. Check or create a key in Google AI Studio, then link again."
+no_credit = "Google's prepay credit balance is depleted. Add credit to your Google AI Studio billing, then try again."

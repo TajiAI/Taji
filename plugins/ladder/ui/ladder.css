@@ -1,0 +1,129 @@
+/* The DOM: the head, Buy Mkt | qty | Sell Mkt, the book (bid bars growing
+   left of the price column, ask bars right of it), the foot with − / + zoom at its right. */
+.dom{flex:1;height:100%;min-height:0;display:flex;flex-direction:column;background:var(--surface-1);container:ladder/size}
+/* The book fits its rows to the height, so its host never scrolls; the clip holds in its glass buttons' 24px lens room. */
+.pane-body:has(>.dom){overflow:hidden}
+.dm-head{flex:none;display:flex;flex-direction:column;gap:var(--sp-6);padding:var(--sp-8) var(--sp-8) var(--sp-6)}
+.dm-quote{display:flex;align-items:center;gap:var(--sp-8);min-width:0}
+.dm-symbol{display:inline-flex;align-items:center;gap:var(--sp-6);height:28px;padding:0 var(--sp-8);border-radius:var(--r-control);
+  font-size:var(--fs-title);font-weight:600;color:var(--ink);white-space:nowrap}
+.dm-symbol svg{color:var(--ink-2)}
+.dm-symbol:hover{background:var(--surface-2)}
+.dm-lastpx{font-size:var(--fs-title);color:var(--ink)}
+.dm-lastpx[data-off]{opacity:.5}
+.dm-change{font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
+.dm-change.up,.dm-pnl dd.up{color:var(--up-list)}
+.dm-change.down,.dm-pnl dd.down{color:var(--down-detail)}
+.dm-status{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--sp-6) var(--sp-8);padding:0 var(--sp-8)}
+.dm-pnl{display:flex;gap:var(--sp-16);margin:0;white-space:nowrap}
+.dm-pnl dt{font-size:var(--fs-micro);color:var(--ink-2)}
+.dm-pnl dd{display:flex;align-items:center;gap:var(--sp-4);margin:0;font-size:var(--fs-body);color:var(--ink)}
+.dm-held{display:flex;align-items:center;gap:var(--sp-8);margin-left:auto;font-size:var(--fs-dense);color:var(--ink);white-space:nowrap}
+.dm-count{color:var(--ink-2)}
+.dm-exits{display:flex;justify-content:flex-end;gap:var(--sp-8);padding:0 var(--sp-8)}
+.dm-exits .act{height:24px;font-size:var(--fs-dense)}
+.dm-exits .acct-to{margin-right:auto;font-size:var(--fs-dense)}
+.dm-acts{flex:none;display:flex;align-items:center;gap:var(--sp-8);padding:0 var(--sp-8) var(--sp-8)}
+.dm-mkt{flex:1;height:30px;white-space:nowrap;border-radius:var(--r-field);font-size:var(--fs-ui);font-weight:600}
+.dm-mkt.buy{background:var(--accent);color:var(--on-accent)}
+.dm-mkt.sell{background:var(--down);color:var(--ink-on-mark)}
+.dm-mkt.buy:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 84%,var(--ground))}
+.dm-mkt.sell:hover:not(:disabled){background:color-mix(in srgb,var(--down) 84%,var(--ground))}
+.dm-mkt:disabled{opacity:.4;cursor:default}
+.dm-stepper{display:flex;align-items:center;gap:var(--sp-2)}
+.dm-qty{width:48px;height:26px;box-sizing:border-box;padding:0 var(--sp-4);border:0;border-radius:var(--r-chip);
+  background:var(--well);box-shadow:var(--rim-well);color:var(--ink);font:inherit;font-size:var(--fs-body);text-align:center;outline:none}
+.dm-qty:focus-visible{box-shadow:var(--rim-focus)}
+/* Short or narrow, the head gives the rows room. Under 400px tall the P&L and held line fold: the positions pane says
+   them and the rows tint the held price. Under 280px wide the day's change goes and the account takes its own line over
+   Flatten and Reverse, and the order count goes (the rows' chips show the orders); under 250px the quantity takes its own line under Buy and Sell. */
+@container ladder (height < 400px){.dm-status{display:none}}
+@container ladder (width < 280px){
+  .dm-change,.dm-count{display:none}
+  .dm-status,.dm-exits{padding:0}
+  .dm-exits{flex-wrap:wrap}
+  .dm-exits .acct-to{flex-basis:100%;margin-right:0}
+  .dm-exits .act{flex:1 1 0;min-width:0}
+}
+@container ladder (width < 250px){
+  .dm-acts{flex-wrap:wrap}
+  .dm-mkt{flex-basis:calc(50% - var(--sp-4))}
+  .dm-stepper{order:1;flex-basis:100%;justify-content:center}
+}
+.dm-said{flex:none;margin:0 var(--sp-12) var(--sp-4);font-size:var(--fs-dense);color:var(--over)}
+.dm-rows{position:relative;flex:1;min-height:0;overflow:hidden}
+.dm-row{display:grid;grid-template-columns:minmax(0,1fr) 96px minmax(0,1fr);height:24px}
+.dm-px{display:flex;align-items:center;justify-content:center;gap:var(--sp-4);font-size:var(--fs-dense);color:var(--ink-2);cursor:grab}
+.dm-px[data-aimed]{color:var(--ink)}
+.dm-kind{font-weight:400;font-size:var(--fs-micro);color:var(--ink-2)}
+.dm-last{padding:0 var(--sp-6);line-height:16px;border-radius:var(--r-chip);background:var(--ink-on);color:var(--ground)}
+.dm-row[data-pos="long"] .dm-px{background:var(--dom-long)}
+.dm-row[data-pos="short"] .dm-px{background:var(--dom-short)}
+.dm-row[data-drop] .dm-px{outline:1px dashed var(--ink);outline-offset:-1px}
+.dm-side{position:relative;min-width:0}
+/* a bar from the price column outward, its size beyond its end */
+.dm-cell{display:flex;contain:layout style;align-items:center;gap:var(--sp-4);width:100%;height:100%;padding:1px var(--sp-4);box-sizing:border-box;font-size:var(--fs-dense);color:var(--ink)}
+.dm-cell.bid{--h:var(--dom-bid);flex-direction:row-reverse;padding-right:0}
+.dm-cell.ask{--h:var(--dom-ask);padding-left:0}
+/* a row's orders take its side's outer end, so its size moves inward rather than under them */
+.dm-side[data-chips].bid .dm-cell{padding-left:var(--dom-chip-room)}
+.dm-side[data-chips].ask .dm-cell{padding-right:var(--dom-chip-room)}
+.dm-cell:disabled{cursor:default}
+.dm-cell[data-hover].bid{outline:1px dashed var(--dom-bid);outline-offset:-1px}
+.dm-cell[data-hover].ask{outline:1px dashed var(--dom-ask);outline-offset:-1px}
+.dm-cell:focus-visible{outline-offset:-2px}
+/* a slim pill, --f the row's size against the largest shown: faint at the price column, its hue at its outer end under
+   a brighter 1px cap */
+.dm-bar{flex:none;width:calc((100% - var(--dom-size-w)) * var(--f));min-width:var(--sp-6);height:var(--dom-pill-h);border-radius:var(--r-pill);
+  transition:width var(--dur-dom) var(--ease-dom)}
+.dm-cell.bid .dm-bar{background:linear-gradient(to left,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));
+  box-shadow:inset 1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
+.dm-cell.ask .dm-bar{background:linear-gradient(to right,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));
+  box-shadow:inset -1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
+.dm-size{flex:none}
+/* the working orders in a row, at their side's outer end: ✕, then the quantity dragged to reprice; a second stacks 2px
+   wide until the side is hovered */
+.dm-chips{position:absolute;top:0;z-index:1;display:flex;gap:var(--sp-2)}
+.dm-side.bid .dm-chips{left:var(--sp-4)}
+.dm-side.ask .dm-chips{right:var(--sp-4);flex-direction:row-reverse}
+.dm-chip{--k:var(--dom-limit);--kx:var(--dom-limit-x);display:flex;height:24px;background:var(--k);border-radius:var(--r-mark)}
+.dm-side.ask .dm-chip{flex-direction:row-reverse}
+.dm-chip[data-collapsed]{width:2px}
+.dm-chip[data-collapsed]>*{visibility:hidden}
+.dm-side:is(:hover,:focus-within) .dm-chip{width:auto}
+.dm-side:is(:hover,:focus-within) .dm-chip>*{visibility:visible}
+.dm-chip.stop{--k:var(--dom-stop);--kx:color-mix(in srgb,var(--dom-stop) 85%,var(--ink-white))}
+.dm-chip.stoplimit{--k:var(--dom-stop-limit);--kx:color-mix(in srgb,var(--dom-stop-limit) 85%,var(--ink-white))}
+.dm-x{display:grid;place-items:center;width:24px;height:24px;padding:0;border-radius:var(--r-mark);background:var(--kx);color:var(--ink-white)}
+.dm-q{min-width:28px;padding:0 var(--sp-4);line-height:24px;text-align:center;color:var(--ink-white);font-size:var(--fs-micro);cursor:ns-resize;touch-action:none}
+.dm-q:hover{background:color-mix(in srgb,var(--ink-white) 10%,transparent)}
+.dm-q[data-fixed]{cursor:default}
+/* an order past the rows: a 24px square button holding a 12×7 arrow at that edge of its side */
+.dm-off{position:absolute;width:var(--row);height:var(--row);padding:0;z-index:2}
+.dm-off::before{content:"";position:absolute;left:0;right:0;width:12px;height:7px;margin:0 auto;background:var(--dom-limit)}
+.dm-off.stop::before{background:var(--dom-stop)}
+.dm-off.stoplimit::before{background:var(--dom-stop-limit)}
+.dm-off.up{top:0}
+.dm-off.up::before{top:0;clip-path:polygon(50% 0,100% 100%,0 100%)}
+.dm-off.down{bottom:0}
+.dm-off.down::before{bottom:0;clip-path:polygon(0 0,100% 0,50% 100%)}
+.dm-off.buy{left:var(--sp-2)}
+.dm-off.sell{right:var(--sp-2)}
+.dm-foot{flex:none;display:flex;align-items:center;gap:var(--sp-4);padding:var(--sp-6) var(--sp-8)}
+.dm-zoom{display:flex;align-items:center;gap:var(--sp-2);margin-left:auto;font-size:var(--fs-dense);color:var(--ink-2)}
+.dm-zoom>.num{min-width:40px;text-align:center}
+/* On the phone (`data-touch`): every target 44px, 8px from the next; a row 52px (`TOUCH_ROW`), its halves 44px. */
+.dom[data-touch] :is(.dm-quote,.dm-held,.dm-exits,.dm-acts,.dm-stepper,.dm-foot,.dm-zoom){gap:8px}
+.dom[data-touch] :is(.dm-symbol,.dm-exits .act,.dm-mkt,.dm-qty,.dm-foot .select){height:44px}
+.dom[data-touch] .dm-qty{width:56px}
+.dom[data-touch] .glass-ui-button[data-size] .glass-ui-button__label{height:44px}
+.dom[data-touch] .dm-head{gap:8px;padding-bottom:8px}
+/* the zoom's liquid glass reaches 24px past its button: inside the screen */
+.dom[data-touch] .dm-foot{padding-right:24px}
+.dom[data-touch] .dm-row{box-sizing:border-box;height:52px;padding:4px 0}
+/* forced colours drop the bars' gradient and cap, so a bar's length, which is its size, would vanish: solid CanvasText;
+   the quantity well's rim an edge */
+@media (forced-colors:active){
+  .dm-cell:is(.bid,.ask) .dm-bar{background:CanvasText}
+  .dm-qty{outline:1px solid CanvasText;outline-offset:-1px}
+}

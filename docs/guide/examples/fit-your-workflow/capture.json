@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-04",
+  "commit": "e20ba8a57a8b6f3affd13d4ba4a45b06db5b361a",
+  "ran": "Darwin 27.0.0 arm64",
+  "sources": {
+    "calls.json": "f5b16a8df4b71a4a1512297014c7ce72b28e8b9c3f447dc2131e3ab9e6c3266b",
+    "plugins": "726aea849ec6210658178a5141aaf32da2629677198e01d70ab8fc203b898365",
+    "setup.sh": "3087f2855a956fe864dbad3d4d80115aaec3362a8130e21c10e9477eaeaafa5d",
+    "typical.ts": "b0a0e57d2be6bbd23fa8e695a05aec7476443509719e30180e92d3ed7d4c5323"
+  },
+  "outputs": {
+    "bars.json": "1a64d880c63f4279265cd236514b696a795d4743f602dee152efe89719acea05",
+    "bind.json": "f27e221279658a5eefe84a26deceffe077803059496457c60a5f6ee21c15c02e",
+    "chart.json": "4560166333273b47beb41a7a8e3a255969d1932469f5ca05e355187d44078316",
+    "keep.json": "f2eb8d3b78dea0e6372d122fc1f288da223ee9f1ebac45a75bd6cf0b300474d3",
+    "layouts.json": "34bb1cee4155f812457b80fb0c945e28062a139bb0caf9443b7735b69cbc09ca",
+    "memo.json": "ad7bd6b181e13bfbcc7b20136346b3e8579b98d7cd6d0673e827518363c46897",
+    "pane.json": "286aaa52695a84d53cc22dbf8d5739ae4c321b1115fcfff66bc6753f2fa4e2a1",
+    "pin.json": "502cad7a704c2ae1e50cecea22e945a71f9a5e7b88af439c1b11c16441b62afa",
+    "shot.png": "3c84dbb72c27c0bc7596e7459d2d164943fc8dc2310e9655314e54c91022dde4",
+    "write.json": "1998031268075786f1d5039af31617245d0ee40d51f31df3d819cd506cbb96d5"
+  }
+}

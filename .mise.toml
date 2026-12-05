@@ -1,0 +1,10 @@
+# Toolchain pinning for the Taji monorepo.
+# Run `mise install` in the repo root to install all tools at these versions.
+# Override locally via `mise.local.toml` (gitignored).
+
+[tools]
+bun = "1.4.5"
+node = "26.13.1"    # LTS
+rust = "1.100.0"    # Pinned to match rust-toolchain.toml
+go = "1.27.4"       # The Tailscale sidecar; matches plugins/tailscale/sidecar/go.mod
+pnpm = "12.23.0"

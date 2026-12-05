@@ -1,0 +1,12 @@
+/* The palette of the gate and the welcome, a blue accent included (the app's own warm set is tokens.css); its buttons
+   follow the family (base.css) in its ink. A token defined from another is redefined, since it resolved at :root. */
+.warm{
+  --ground:#14120f;--ink:#ece6da;--ink-2:#c4bdb0;--ink-3:#a39b8e;--art:rgb(236 226 208 / 50%);
+  --line:rgb(236 226 208 / 8%);--line-strong:rgb(236 226 208 / 16%);
+  --accent:var(--accent-sky);--focus:var(--accent);--yours:#4ebe96;
+  --accent-soft:color-mix(in oklch, var(--accent) 14%, transparent);
+  --rim-focus:inset 0 0 0 1px var(--line-strong);
+  --control:rgb(236 226 208 / 6%);--control-hover:rgb(236 226 208 / 10%);
+  --rim-control:inset 0 1px 0 rgb(236 226 208 / 10%), inset 0 0 0 1px rgb(236 226 208 / 5%)}
+/* More contrast, as tokens.css raises the app's: these pages redeclare the quiet inks and the hairline (tokens.test.ts) */
+@media (prefers-contrast: more){ .warm{ --ink-2: #ddd6c9; --ink-3: #c4bdb0; --line: var(--line-strong); } }

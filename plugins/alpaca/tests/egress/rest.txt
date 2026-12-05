@@ -1,0 +1,21 @@
+http GET /v2/account
+accept: */*
+accept-encoding: gzip
+apca-api-key-id: PK-TEST
+apca-api-secret-key: SK-TEST
+
+http POST /v2/orders
+accept: */*
+accept-encoding: gzip
+apca-api-key-id: PK-TEST
+apca-api-secret-key: SK-TEST
+content-length: 130
+content-type: application/json
+body {"symbol":"AAPL","qty":"1","side":"buy","type":"limit","time_in_force":"day","client_order_id":"coid-TEST","limit_price":"100.00"}
+
+http DELETE /v2/orders/order-TEST
+accept: */*
+accept-encoding: gzip
+apca-api-key-id: PK-TEST
+apca-api-secret-key: SK-TEST
+

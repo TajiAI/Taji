@@ -1,0 +1,5 @@
+/* A non-live mark's chip: the legend status pill's (`chart.css` `.st-chip`), inline beside its figure */
+.mk-chip{display:inline-grid;place-items:center;width:14px;height:14px;margin-left:var(--sp-4);border-radius:var(--r-mark);
+  vertical-align:middle;font-size:var(--fs-micro);font-weight:600;line-height:1;color:var(--c);background:var(--t)}
+.mk-chip[data-chip="delay"]{--c:var(--st-delay);--t:var(--st-delay-bg)}
+.mk-chip[data-chip="problem"]{--c:var(--st-problem);--t:var(--st-problem-bg)}

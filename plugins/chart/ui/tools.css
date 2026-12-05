@@ -1,0 +1,55 @@
+/* The tool strip: a dock of 44×38 buttons, as tall as they are and 6px more at each end, on the frame's glass
+   (frame.css); hover and the active tool paint a box 2px down and 5px in (::before). Squeezed by a short pane, it
+   scrolls under the wheel with no bar. Icons stay as crisp as the candles. */
+.tl-dock{display:flex;flex-direction:column;flex:0 1 auto;width:44px;min-height:0;margin-top:var(--sp-8);padding-block:var(--sp-6);
+  box-sizing:border-box;overflow:hidden auto;scrollbar-width:none;isolation:isolate;pointer-events:auto;cursor:default}
+.tl-main{position:relative;display:grid;place-items:center;flex:none;width:44px;height:38px;padding:0;border:0;background:none;
+  color:var(--ink);cursor:default;transition:background-color var(--dur-fast),opacity var(--dur-fast),color var(--dur-fast)}
+.tl-main::before{content:"";position:absolute;inset:2px 5px;border-radius:var(--r-control);z-index:-1}
+.tl-main:hover::before{background:var(--surface-2)}
+.tl-main:is([aria-pressed="true"],[data-popup-open])::before{background:var(--surface-3)}
+
+/* A strip menu: Taji glass to the strip's right, 32px rows of a 28px glyph, the name and the hotkey, titled sections. */
+.tb-menu.tb-list.tl-menu{width:300px;height:auto;max-height:min(calc(100dvh - var(--frame-gap)),var(--available-height))}
+.tl-head{display:flex;align-items:center;height:24px;padding:0 var(--sp-8);font-size:var(--fs-micro);color:var(--ink-2);text-transform:uppercase}
+.tl-item{display:flex;align-items:center;gap:var(--sp-6);padding:2px 4px;box-sizing:border-box;border-radius:var(--r-glass-row);
+  white-space:nowrap;cursor:default;outline:none}
+.tl-item::after{content:"";flex:none;width:28px}
+.tl-item[data-highlighted]{background:var(--wash)}
+.tl-item[data-checked]{background:var(--ink-on);color:var(--ground)}
+.tl-item[data-checked] .tl-key{color:inherit}
+.tl-item[data-disabled]{color:var(--ink-3)}
+.tl-name{flex:1}
+.tl-key{margin-right:var(--sp-4);font-size:var(--fs-dense);line-height:16px;color:var(--ink-2)}
+.tl-rule{margin:var(--sp-4) 0;border-top:1px solid var(--line-strong)}
+/* A setting row: its words then a 38×20 switch, the light track on. */
+.tl-toggle{padding:0 var(--sp-8)}
+.tl-toggle::after{display:none}
+/* The Icons picker: category tabs, a scrolling body of titled 38px-cell grids, the set tabs at its foot;
+   a tab is underlined in the accent while picked. */
+.tb-menu.tl-picker{display:flex;flex-direction:column;width:354px;height:min(var(--available-height),679px);padding:0}
+.tl-cats{display:flex;flex:none;padding:0 var(--sp-6);border-bottom:1px solid var(--line-strong)}
+.tl-catlist{display:flex;flex:1}
+.tl-cat{position:relative;display:grid;place-items:center;flex:1;height:48px;padding:0;border:0;background:none;color:var(--ink-2);
+  font-size:var(--fs-body);cursor:pointer}
+.tl-cat:hover{color:var(--ink)}
+.tl-cat[aria-selected="true"]{color:var(--accent)}
+.tl-cat[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 0;height:2px;border-radius:var(--r-bar);background:var(--accent)}
+.tl-cats .tl-cat[aria-selected="true"]{color:var(--ink)}
+.tl-body{flex:1;min-height:0;overflow-y:auto;padding:var(--sp-6) 0}
+.tl-grid{display:grid;grid-template-columns:repeat(9,1fr);padding:0 var(--sp-6) var(--sp-6)}
+.tl-cell{display:grid;place-items:center;height:38px;padding:0;border:0;border-radius:var(--r-chip);background:none;
+  color:var(--ink);cursor:pointer}
+.tl-cell:hover{background:var(--surface-2)}
+.tl-cell.emoji{font-size:var(--fs-figure);line-height:1}
+.tl-cell.sticker svg{box-sizing:content-box;padding:5px;border-radius:50%;background:var(--accent);color:var(--ground)}
+.tl-tabs{display:flex;flex:none;justify-content:center;gap:var(--sp-16);padding:0 var(--sp-16);border-top:1px solid var(--line-strong)}
+.tl-setlist{display:flex;gap:inherit}
+.tl-tabs .tl-cat{flex:none;height:46px;font-size:var(--fs-title);color:var(--ink)}
+.tl-tabs .tl-cat[aria-selected="true"]{color:var(--accent)}
+/* A tool row's favourite star: in the row's end slot, hollow while the row is lit, filled once starred. */
+.tl-item:has(.tl-star)::after{display:none}
+.tl-star{display:grid;place-items:center;flex:none;width:28px;height:28px;padding:0;border:0;background:none;color:inherit;opacity:0;cursor:pointer}
+.tl-item[data-highlighted] .tl-star,.tl-star[aria-pressed="true"]{opacity:1}
+/* The favourite drawing tools' floating bar (`FavoriteDrawings.tsx`): over the chart, where it was dropped. */
+.fd-bar{position:fixed;z-index:20}

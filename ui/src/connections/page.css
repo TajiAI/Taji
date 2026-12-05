@@ -1,0 +1,274 @@
+/* The Connections page, scoped; its tables wear table.css. The layout
+   breakpoint (900) is the page's own width (`connections-w`, the last block),
+   since the page shares the window with the frame's bars. */
+.connections{
+  container:connections-w/inline-size;position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-width:0;min-height:0;overflow:hidden;
+  background:var(--surface-1);color:var(--ink);font:400 var(--fs-page-body)/var(--lh-page) var(--sans)}
+.connections :is(.num,.code){font-size:inherit;font-weight:inherit}
+.connections .code{font-family:var(--mono)}
+
+/* The page scrolls down, never sideways: a matrix keeps its words whole and grows the page instead. */
+.connections-main{flex:1;min-height:0;overflow:auto;container:connections/size;padding:clamp(var(--sp-16),calc(12.3vh - 63px),var(--sp-48)) clamp(var(--sp-16),2.5vw,var(--sp-32));}
+/* a control's lens bleeds past its card: clipped 16px out so the page never scrolls sideways */
+.connections-page{max-width:1320px;margin:0 auto;overflow:clip;overflow-clip-margin:var(--sp-16)}
+.connections-main{position:relative}
+/* a card holds the ground and the rim, so the table inside has neither */
+.connections .card{padding:var(--sp-24)}
+.connections .classes-card{min-width:0}
+.connections .card .tbl{border:0;border-radius:0}
+.connections h1{margin:0;font-size:var(--fs-page-title);font-weight:500;letter-spacing:-0.02em;line-height:1.25}
+.connections .purpose{margin:clamp(var(--sp-4),1.2cqh,10px) 0 0;max-width:62ch;color:var(--ink-2)}
+.connections .grid{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--sp-16);margin-top:clamp(var(--sp-16),4.5cqh,44px);background:none;align-items:start}
+
+.connections .classes{display:flex;flex-direction:column;min-width:0}
+.connections .prov-id{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+.connections .prov-name{display:inline-flex;align-items:center;gap:var(--sp-6);font-size:var(--fs-table);font-weight:500}
+/* one box for every mark, so the names start at one x; the widest mark is 22px at its height */
+.connections .prov-logo{width:22px;flex:none;object-fit:contain}
+.connections .prov :is(.prov-logo,.prov-mark){width:36px;justify-content:center}
+/* a row is the logo, then the name over its caption (the plan, "Data off", or why it is not running), set under the name */
+.connections .prov .prov-name{gap:var(--sp-12)}
+.connections .prov :is(.tier,.prov-sub){display:block;padding-left:calc(36px + var(--sp-12));font:var(--fs-table-3) var(--sans);color:var(--ink-2)}
+.connections .prov .prov-sub{width:0;min-width:100%;white-space:normal}
+/* the left column is as wide as its widest card's content (auto layout); a row's name takes the slack, so its control sits at the right edge */
+.connections :is(#prov,[data-eid="vault.list"],[data-eid="remote.list"],.arms) .tbl table{table-layout:auto}
+/* the list never scrolls, so nothing clips the switch's lens when pressed (it overhangs its box) */
+.connections :is(#prov,.arms,[data-eid="remote.list"]) .tbl{overflow:visible;mask-image:none;animation:none}
+.connections :is(#prov,.arms,[data-eid="remote.list"]) td{overflow:visible}
+/* a channel's caption (an arm's error among them) wraps under its name, never widening the column */
+.connections .arms .prov-cap{width:0;min-width:100%;padding-left:calc(36px + var(--sp-12))}
+/* "Vault locked" is wider than a switch: the trailing cell keeps every control at the right edge */
+.connections .arms td:last-child{text-align:right}
+/* The Vault and providers cards: a 24 px pane with 24 px of padding, no head and no
+   row boxes, content left and the control a --sp-16 gap on, sections split by a hairline, secondary text --ink-2. */
+/* the Vault card's rows (the Vault, Remote Control) draw no box: table.css's hover and picked fills are a full-bleed table's */
+.connections :is([data-eid="vault.list"],[data-eid="remote.list"]) .tbl tbody tr:is(:hover,[aria-current="true"]){background:none}
+.connections :is(#prov,[data-eid="vault.list"],[data-eid="remote.list"],.arms) thead{display:none}
+.connections :is(#prov,[data-eid="vault.list"],[data-eid="remote.list"],.arms) :is(th,td){padding:0 0 0 var(--sp-16);border-bottom:0}
+.connections :is(#prov,[data-eid="vault.list"],[data-eid="remote.list"],.arms) td{height:56px}
+.connections :is(#prov,[data-eid="vault.list"],[data-eid="remote.list"],.arms) td:first-child{width:100%;padding-left:0}
+.connections :is(#prov,[data-eid="vault.list"],[data-eid="remote.list"],.arms) th[scope="colgroup"]{padding:var(--sp-24) 0 var(--sp-8);border-top:1px solid var(--hair-glass);color:var(--ink-2)}
+.connections :is(#prov,.arms) tr:first-child th[scope="colgroup"]{padding-top:0;border-top:0}
+/* a class's row groups (Access, History, Live) name the rows under them: a label's ink, not table.css's hint */
+.connections .classes th[scope="colgroup"]{color:var(--ink-2)}
+/* a list's hover (a row with an act) and pick are a rounded box, as the frame's rows, not table.css's full-bleed fill: the
+   cells paint it (a row draws no corners), the words --sp-8 in from its edge and the group labels in line with them */
+.connections :is(#prov,.arms) table{border-collapse:separate;border-spacing:0}
+.connections :is(#prov,.arms) tbody tr:is(:hover,[aria-current="true"]){background:none}
+.connections :is(#prov,.arms) tr.pick:hover>td{background:var(--surface-2)}
+.connections :is(#prov,.arms) tr[aria-current="true"]>td{background:var(--surface-3)}
+.connections :is(#prov,.arms) td:first-child{padding-left:var(--sp-8);border-start-start-radius:var(--r-glass-row);border-end-start-radius:var(--r-glass-row)}
+.connections :is(#prov,.arms) td:last-child{padding-right:var(--sp-8);border-start-end-radius:var(--r-glass-row);border-end-end-radius:var(--r-glass-row)}
+.connections :is(#prov,.arms) th[scope="colgroup"]{padding-left:var(--sp-8)}
+.connections .prov-sw,.connections .prov-sw-anchor{display:inline-flex}
+/* Remote Control, the Vault card's second section under a hairline: ••• before its switch; a phone in its menu is its
+   name over its caption, Forget at the row's end */
+.connections [data-eid="remote.list"]{border-top:1px solid var(--hair-glass)}
+.connections .rc-acts{align-items:center;gap:var(--sp-8)}
+/* Voice's settings under its providers, past a hairline: a provider row's name and caption, the control right; never widening the card */
+.connections .vc-set{width:0;min-width:100%;margin-top:var(--sp-8);padding-top:var(--sp-8);border-top:1px solid var(--hair-glass)}
+.connections .vc-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-16);min-height:56px;padding:var(--sp-8)}
+.connections .vc-row .prov-id{flex:0 1 auto;min-width:min-content}
+.connections .vc-ctl{display:inline-flex;flex:none;align-items:center;gap:var(--sp-8)}
+/* the volume's track gives way first, down to 48px, before the row's name */
+.connections .vc-ctl.sh-vol{flex:1 1 0;min-width:0;justify-content:flex-end}
+.connections .vc-ctl .sh-range{flex:0 1 150px;width:auto;min-width:48px}
+.connections .vc-ctl svg{flex:none}
+.connections .vc-value{font-size:var(--fs-table-2);color:var(--ink-2)}
+.connections .vc-pct{min-width:4ch;font-size:var(--fs-table-2);font-variant-numeric:tabular-nums;color:var(--ink-2);text-align:right}
+.rc-phone{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-16);padding:var(--sp-4) 0 var(--sp-4) var(--sp-8)}
+.rc-why{display:block;max-width:280px;padding:var(--sp-4) var(--sp-8) var(--sp-8)}
+/* a phone's sessions sit under it */
+.rc-phone.rc-session{padding-left:var(--sp-24)}
+.connections .prov-head{display:inline-flex;align-items:center;justify-content:center}
+/* a destructive act's confirm (ProviderSwitch.tsx): words, the act on glass (`.confirm-go`, base.css), and Keep */
+.tb-menu.confirm-pop{max-width:32ch;padding:var(--sp-12) var(--sp-16)}
+.confirm-title{font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
+.confirm-words{margin-top:var(--sp-4);font-size:var(--fs-table-2);color:var(--ink-2)}
+.confirm-acts{display:flex;gap:var(--sp-8);margin-top:var(--sp-4)}
+.tb-menu.prov-tip{display:flex;flex-direction:column;min-width:0;max-width:32ch;gap:var(--sp-4);padding:var(--sp-12) var(--sp-16);font-size:var(--fs-table-2);color:var(--ink-2)}
+.prov-tip-title{font-size:var(--fs-table);font-weight:600;color:var(--ink)}
+/* Pick.tsx: its word and cue a quiet trigger; the menu's options carry their captions */
+.connections .pick-word{display:inline-flex;align-items:center;gap:var(--sp-4);font:inherit;color:inherit}
+.connections .pick-word svg{color:var(--ink-2)}
+.connections .pick-word:hover:not(:disabled) svg{color:var(--ink)}
+.pick-item{padding-block:var(--sp-6)}
+.pick-text{display:flex;flex-direction:column;gap:var(--sp-2)}
+.pick-cap{font-size:var(--fs-table-3);font-weight:400;color:var(--ink-2)}
+/* under reduced transparency liquikit's popups are solid: the tint layer at full over the frost */
+.connections .prov-mark{display:flex}
+.connections .tier{font:var(--fs-table-3) var(--sans);color:var(--ink-2)}
+.connections .prov-link{font-size:var(--fs-table-2)}
+.connections .linked{display:inline-flex;align-items:center;gap:var(--sp-6);font-size:var(--fs-table-2);color:var(--yours)}
+.connections .linked.off{color:var(--ink-2)}
+/* a linked provider whose data is off: dimmed, still a row to open and switch back on */
+.connections .prov[data-off="true"] .prov-id{opacity:.5}
+.connections .dot{background:var(--yours)}
+.connections .linked.connecting{color:var(--ink-2)}
+.connections .connecting .dot{background:var(--ink-2)}
+.connections .mark.failed svg{color:var(--over)}
+.connections .hint{margin-top:var(--sp-12);font-size:var(--fs-page-caption);color:var(--ink-2)}
+/* The title and the sum on one line. */
+.connections-head{display:flex;align-items:baseline;gap:var(--sp-12) var(--sp-24)}
+.connections-head h1{flex:none}
+.connections-head .sum{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-page-caption);color:var(--ink-2)}
+
+/* the class bar, and Orders | Data beside it on the right */
+.connections .class-none{margin:0 0 var(--sp-32);color:var(--ink-2)}
+/* a class panel before what its providers offer has landed: the card holds the matrix's room, empty */
+.connections .class-frame{min-height:320px}
+/* A column narrower than the class tabs scrolls them sideways, as the ticket's kinds (.tk-tabs); only then (`data-over`,
+   set by the page), so where they fit the strip clips nothing and the glass's drag rubber-bands past its ends. Its 16 px
+   pad, given back by the margin, is the room the lens grows into (it overhangs the 36 px bar by about 10 px); a flex box
+   counts the pad at the scroll's end, and the scroll padding keeps a tab scrolled to inside the column. */
+.connections .class-bar[data-over]{display:flex;overflow-x:auto;scrollbar-width:none;margin:-16px;padding:16px;scroll-padding-inline:16px}
+/* the panel's change as particles (packages/kit/ui/morph.ts): the box eases to the new height, the DOM fades in under the dissolving cloud */
+.connections .morph{position:relative;transition:height var(--dur-morph-height) var(--ease-out)}
+.connections .morph-content{display:flex;flex-direction:column;transition:opacity var(--dur-morph-fade)}
+.connections .morph-gl{position:absolute;left:0;width:100%;pointer-events:none;z-index:1}
+.connections .panel:not(.on){display:none}
+
+.connections .glyph{display:inline-block;width:8px;height:8px;border-radius:50%;vertical-align:middle}
+.connections .glyph.dot{background:var(--yours)}
+.connections .glyph.ring{border:1px solid var(--ink-3)}
+.connections .glyph.unmeasured{border:1px dotted var(--ink-3)}
+
+/* A status, not an act: the class bar's picked pill at its options' height, not liquikit's 30px small */
+.connections .filter-chip{align-self:flex-start;margin-bottom:var(--sp-16)}
+.connections .filter-chip .glass-ui-button__label{height:28px;padding:0 var(--sp-12);font:500 var(--fs-table-2)/1 var(--sans);color:var(--ink)}
+.connections .features{margin:calc(-1 * var(--sp-8)) 0 var(--sp-16);font-size:var(--fs-table-2);color:var(--ink-2)}
+.connections .class-orders{display:flex;flex-direction:column;gap:var(--sp-12);margin-bottom:var(--sp-32)}
+.connections .tabs{margin-bottom:var(--sp-16)}
+.connections .sec-head{display:flex;align-items:center;gap:var(--sp-12);margin:var(--sp-8) 0 var(--sp-12)}
+.connections .flip-title{margin:0;font-size:var(--fs-figure);font-weight:500;letter-spacing:-0.03em;line-height:1.2;color:var(--ink)}
+.connections .node{font:var(--fs-table-3) var(--sans);color:var(--ink-2)}
+.connections .node:hover{color:var(--ink-2);text-decoration:underline}
+/* a provider's column head is its mark alone */
+.connections th.c{height:auto;padding-block:var(--sp-8);text-align:center}
+.connections th.c .prov-logo{display:block;margin-inline:auto}
+.connections th.c .prov-mark{justify-content:center}
+/* columns hidden past a matrix's right edge: the table's own mask fades it, and the chip above the heads scrolls to them */
+.connections .wide{display:flex;flex-direction:column;min-width:0}
+.connections .wide .more{align-self:flex-end;margin-bottom:var(--sp-8);font-size:var(--fs-table-3)}
+/* a source no class owns, under every class's sheet */
+.connections .every{display:flex;align-items:center;gap:var(--sp-12);margin:0 0 var(--sp-32);padding:var(--sp-12) var(--sp-16);
+  border:1px solid var(--line);border-radius:var(--r-card);font-size:var(--fs-table-2)}
+.connections .every-k{font-size:var(--fs-table-3);color:var(--ink-2)}
+.connections .every-what{color:var(--ink)}
+.connections .every .prov-name{margin-right:auto}
+/* one provider alone reads as its spec sheet: the value sits beside its facet */
+.connections .tbl.one{max-width:520px}
+/* the data sheet's cells are words: linked in ink, not yet yours in the caption ink */
+.connections .sheet td.c .v{font-size:var(--fs-table-2);white-space:nowrap;color:var(--ink-2)}
+.connections .sheet td.c[data-state="covered"] .v{color:var(--ink)}
+.connections .cell-link{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--r-chip)}
+.connections .cell-link:hover .glyph.ring{border-color:var(--ink)}
+
+/* the agent lens: the nodes the page draws, as the agent reads them; a drawer over the page, so the page never reflows */
+.connections .agent-lens{position:absolute;z-index:5;top:0;right:0;bottom:0;width:400px;box-shadow:var(--surface-shadow);border-left:1px solid var(--line);background:var(--surface-1);display:flex;flex-direction:column;min-height:0;font-size:var(--fs-dense);line-height:var(--lh-dense)}
+.connections .agent-lens .ah{padding:var(--sp-12) var(--sp-16);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:var(--sp-8)}
+.connections .agent-lens .ah b{font-size:var(--fs-ui);font-weight:600}
+.connections .agent-lens .ah span{color:var(--ink-2)}
+.connections .agent-lens .close{margin-left:auto;color:var(--ink-2)}
+.connections .agent-lens .close:hover{color:var(--ink)}
+.connections .agent-lens .body{padding:var(--sp-12) var(--sp-16);display:flex;flex-direction:column;gap:var(--sp-12);overflow:auto}
+.connections .agent-lens .call{display:flex;flex-direction:column;gap:var(--sp-4)}
+.connections .agent-lens .cl{font-family:var(--mono);color:var(--accent);word-break:break-all}
+.connections .agent-lens .cl::before{content:"› ";color:var(--ink-2)}
+.connections .agent-lens pre{font-family:var(--mono);font-size:var(--fs-dense);line-height:1.5;color:var(--ink-2);background:var(--well);border:1px solid var(--line);
+  border-radius:var(--r-control);padding:var(--sp-8) var(--sp-12);overflow:auto;white-space:pre;max-height:380px;margin:0}
+
+/* The left column: Vault and providers, one width (its widest content's; on a phone the column's, to 560px), a --sp-16 gap; its notes never widen it. */
+.connections .providers{display:flex;flex-direction:column;gap:var(--sp-16);width:fit-content;max-width:100%}
+.connections .providers :is(.hint,.none-linked){margin:0;width:0;min-width:100%}
+.connections .prov-cap{font-size:var(--fs-table-3);font-weight:400;color:var(--ink-2);white-space:normal}
+.connections .none-linked{margin:0 0 var(--sp-12);font-size:var(--fs-page-caption);color:var(--ink-2)}
+
+/* A provider's page and the vault's: a back line, the title, then flat sections. */
+.connections .ppage{display:flex;flex-direction:column;gap:var(--sp-24);max-width:800px}
+.connections .vpage{max-width:560px}
+.connections .ppage-acts{display:flex;flex-direction:column;gap:var(--sp-24);min-width:0;margin:0;padding:0;border:0}
+.connections .ppage-head{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-4)}
+.connections .pback{display:inline-flex;align-items:center;gap:var(--sp-6);margin-bottom:var(--sp-8);font-size:var(--fs-table-2);color:var(--ink-2)}
+.connections .pback:hover{color:var(--ink)}
+.connections .ppage-title{display:flex;align-items:baseline;gap:var(--sp-12)}
+.connections .ppage-title h2{display:inline-flex;align-items:center;gap:var(--sp-8);margin:0;font-size:var(--fs-figure);font-weight:500;letter-spacing:-0.03em;line-height:1.2}
+.connections .ppage-about{margin:0;max-width:62ch;color:var(--ink-2)}
+.connections .ppage-cap{font-size:var(--fs-page-caption);color:var(--ink-2)}
+.connections .ppage-use{display:flex;flex-direction:column;align-items:flex-start;margin-top:var(--sp-12)}
+.connections .ppage-use .ppage-cap:not(:empty){margin-top:var(--sp-6)}
+.connections .psec{display:flex;flex-direction:column;gap:var(--sp-8)}
+.connections .psec-label{margin:0;font-size:var(--fs-table-3);font-weight:500;color:var(--ink-2)}
+.connections .psec-cap{margin:0;font-size:var(--fs-table-3);color:var(--ink-2)}
+.connections .psec-act{align-self:flex-start}
+/* flat rows on the page tier: the sheet's `vr` rows, a label then the value, a said line, the act */
+.connections .vrows{border-top:1px solid var(--line)}
+.connections .vrows .vault-rows{margin:0;border:0}
+.connections .vr .ls-label{min-width:120px;font-size:var(--fs-table);font-weight:500;color:var(--ink)}
+.connections .vr-val{font-size:var(--fs-table-2);color:var(--ink-2)}
+.connections .vr-after{margin-left:var(--sp-8);font-size:var(--fs-table-3);color:var(--ink-2)}
+.connections .vr-said{font-size:var(--fs-table-2)}
+.connections .vr .pick-word{font-size:var(--fs-table-2);color:var(--ink)}
+.connections .t3.stale,.connections .vr-val.stale{color:var(--stale)}
+/* a cell of a value over its caption */
+.connections .two{display:flex;flex-direction:column;align-items:flex-start;min-width:0;padding-block:var(--sp-6);line-height:1.3}
+.connections .two > *{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.connections .two > .t3{white-space:normal}
+.connections .handle{font:var(--fs-table-3) var(--mono);color:var(--ink-2)}
+.connections .mark{display:inline-flex;align-items:center;gap:var(--sp-6)}
+.connections .mark svg{flex:none}
+/* "Vault locked" and its lock run 4px into the cell's padding rather than widen the column */
+.connections .two > .mark{overflow:visible}
+.connections .two > .vr-act{margin-top:var(--sp-4)}
+.connections .cell-edit{padding:0;font:inherit;color:inherit;text-align:left;border-bottom:1px dotted var(--line-strong)}
+.connections .cell-edit:hover{border-bottom-color:var(--ink-2)}
+.connections .cell-field{width:100%;height:28px;padding:0 var(--sp-12);font:inherit;color:var(--ink)}
+/* the accounts table keeps readable columns and scrolls inside its card when the right column is narrower than its seven columns */
+.connections [data-eid="prov.page.accounts"] .tbl table{min-width:780px}
+/* the destructive act last, under a rule, in two steps */
+.connections .punlink{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-8);padding-top:var(--sp-16);border-top:1px solid var(--line)}
+.connections .punlink .vr-said{text-align:left}
+/* while a link is in flight every act on the page waits */
+.connections .ppage-acts:disabled :is(.pick-word,.cell-edit),.connections .cell-edit:disabled{opacity:.4;cursor:default}
+
+/* With nothing linked: the first link's pick, a glass tile per provider this window links, its one Link at its end. */
+.connections .none-linked .code,.connections .first-link .code{color:var(--ink-2)}
+.connections .first-link{margin-top:clamp(var(--sp-16),4.5cqh,44px);max-width:960px}
+.connections .fl-vault{max-width:420px;margin-bottom:var(--sp-32)}
+.connections .fl-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-16)}
+.connections .fl-title{margin:0;font-size:var(--fs-page-body);font-weight:500;color:var(--ink)}
+.connections .fl-sub{margin:var(--sp-4) 0 0;color:var(--ink-2);font-size:var(--fs-page-caption)}
+.connections .fl-group{margin:var(--sp-24) 0 var(--sp-8);font-size:var(--fs-page-caption);font-weight:500;color:var(--ink)}
+.connections .fl-group-say{margin-left:var(--sp-8);font-weight:400;color:var(--ink-2)}
+.connections .fl-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:var(--sp-12)}
+/* a row's tiles one height: the li stretches, the card fills it */
+.connections .fl-grid>li{display:flex}
+/* the first row at the small Button's 30px, so a keyless card with no Link stands as tall as the rest */
+.connections .fl-card{flex:1;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(30px,auto);column-gap:var(--sp-12);row-gap:var(--sp-8);align-items:center;padding:var(--sp-16)}
+.connections .fl-card .prov-name{grid-area:1/1}
+.connections .fl-acts{grid-area:1/2;display:flex;gap:var(--sp-6)}
+/* A running hand-off's words are longer than Link, so they take the row under the name. */
+.connections .fl-hand{grid-area:2/1/3/3;justify-self:start}
+.connections .first-link .hint{margin-top:var(--sp-24)}
+.connections .fl-compare{margin-top:var(--sp-12)}
+/* liquikit's label font falls back to inherit: the board's buttons at the Vault's Settings size, not the page's body */
+.connections .first-link .glass-ui-button__label{font-size:var(--fs-table-2)}
+/* A live-only card wears the Live stage's heat, as the stage switch does */
+.connections .fl-only{margin-left:var(--sp-6);font-size:var(--fs-table-3);font-weight:400;color:var(--money)}
+.connections .fl-chan{display:flex;flex-direction:column;gap:var(--sp-16);max-width:420px;margin-top:var(--sp-24)}
+.connections .fl-chan .hint{margin:0}
+
+/* The page's width, at the end so these beat the rules above as the attribute's did. A container is not styled by its own
+   query: the type variables and size go on its children. Two columns: the classes span both rows, so the 1fr row takes
+   their extra height. */
+@container connections-w (width <= 900px){
+  .connections>*{--fs-page-title:24px;--fs-page-body:15px;font-size:var(--fs-page-body)}
+  .connections .connections-main{padding:var(--sp-24) var(--sp-16)}
+  .connections .grid{grid-template-columns:minmax(0,1fr)}
+  .connections .tabs{margin-bottom:var(--sp-24)}
+  .connections .providers{width:100%;max-width:560px}
+}
+@container connections-w (width > 900px){
+  .connections .grid{grid-template-rows:auto 1fr}
+  .connections .classes{grid-row:span 2}
+}

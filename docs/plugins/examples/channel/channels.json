@@ -1,0 +1,74 @@
+[
+  {
+    "id": "discord",
+    "name": "Discord",
+    "fields": [
+      "token"
+    ],
+    "inbound": true,
+    "state": "unlinked",
+    "error": null,
+    "qr": null,
+    "code": null,
+    "pair": null,
+    "owner": null,
+    "last_sent_utc": null
+  },
+  {
+    "id": "slack",
+    "name": "Slack",
+    "fields": [
+      "app_token",
+      "bot_token"
+    ],
+    "inbound": true,
+    "state": "unlinked",
+    "error": null,
+    "qr": null,
+    "code": null,
+    "pair": null,
+    "owner": null,
+    "last_sent_utc": null
+  },
+  {
+    "id": "whatsapp",
+    "name": "WhatsApp",
+    "fields": [],
+    "inbound": true,
+    "state": "unlinked",
+    "error": null,
+    "qr": null,
+    "code": null,
+    "pair": null,
+    "owner": null,
+    "last_sent_utc": null
+  },
+  {
+    "id": "webhook",
+    "name": "Webhook",
+    "fields": [
+      "url"
+    ],
+    "inbound": false,
+    "state": "unlinked",
+    "error": null,
+    "qr": null,
+    "code": null,
+    "pair": null,
+    "owner": null,
+    "last_sent_utc": null
+  },
+  {
+    "id": "imessage",
+    "name": "iMessage",
+    "fields": [],
+    "inbound": true,
+    "state": "unlinked",
+    "error": null,
+    "qr": null,
+    "code": null,
+    "pair": null,
+    "owner": null,
+    "last_sent_utc": null
+  }
+]

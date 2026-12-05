@@ -1,0 +1,134 @@
+[package]
+name = "taji-trading"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+# The composition root for taji's order path, and the ONLY taji crate permitted
+# to hold `Arc<dyn ExecutionOps>` (`tests/dependency_audit.rs` enforces it).
+
+[dependencies]
+# The execution core.
+stadium = { workspace = true }
+# `egress`: the one table a data key is admitted into, and every send through it.
+taji-brokerage = { workspace = true, features = ["egress"] }
+# `vendor`: the source contract and the vocabulary it names, which the hub implements.
+taji-plugin = { path = "../taji-plugin", features = ["vendor"] }
+# A key read off the vault, handed to the egress table without a plain copy.
+zeroize = "1.9"
+taji-python = { workspace = true }
+# `Venue` — the arm, the credential and the broker-map key are one value.
+taji-types = { workspace = true }
+# The credential seam: read at arm construction, so nothing above the root sees
+# a credential.
+taji-secrets = { path = "../taji-secrets" }
+# `write_atomic`: the durable write every state file goes through.
+taji-persist = { path = "../taji-persist" }
+# The store root's canonical key without Windows' `\\?\` prefix, which DuckDB is handed.
+dunce = "1.0.5"
+# `Hub::get`'s rows, the major `taji-brokerage` and DuckDB build on.
+arrow = { version = "60", default-features = false }
+# The store's pull log, `<root>/pulls.db`.
+rusqlite = { workspace = true, features = ["cache"] }
+# The store, `<root>/taji.duckdb`. `parquet` reads FinanceDatabase's files and
+# writes and loads `listings` (`hub::listings`); no `json` extension.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "appender-arrow", "parquet"] }
+# A store row's dataset id (`hub::store::layout::dataset_id`), the same hash `ui/walk/seed.py` takes.
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+# `HistoricalData::fetch_trades` takes a `DateTime<Utc>`; nothing else here
+# names chrono, and the store's month split is jiff's.
+chrono = { workspace = true }
+jiff = { workspace = true }
+log = { workspace = true }
+# A gateway venue's token store takes the caller's own client (its refresh is a
+# POST to the venue's auth host), so this arm names one. `blocking`: the
+# bake's dev test (`hub::listings::tests::write_the_listings`) downloads.
+reqwest = { workspace = true, features = ["blocking"] }
+rust_decimal = { workspace = true }
+serde = { workspace = true }
+# `Upstream`, the row `data/hub` lists, published as a schema.
+schemars = { workspace = true, features = ["uuid1"] }
+serde_json = { workspace = true }
+# A pull's raw answer: its pages in memory, zstd in `pulls.db`.
+bytes = "1"
+zstd = "0.14"
+# A pull's body is stored once, under its SHA-256.
+sha2 = "0.11"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+# A keyed source's `status` merges its two channels.
+futures-util = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+# `test-support`: `hub::fake`'s stores, and the tests', in temp dirs.
+tempfile = { workspace = true, optional = true }
+# The fake vendors the sources' and arms' tests read through, on 127.0.0.1, never
+# the vendor's.
+wiremock = { workspace = true, optional = true }
+# `test-support`: Taji's order, the unnamed `hub::ties::build` of a test.
+taji-open-ties = { path = "../taji-open/ties", optional = true }
+
+[features]
+# `TradingModel::seed_break`, for the wire's tests over a dev-dep edge; it
+# also points an unset `TAJI_STORE_DIR` at a temp dir, never the user's store,
+# and runs each store's DuckDB on one thread; `hub::fake` and the root's
+# `boot_scripted`, `seed` and `seed_listing`, which dependents' tests build on;
+# Taji's order where no composer named one (`hub::ties::build`);
+test-support = ["dep:tempfile", "dep:wiremock", "dep:taji-open-ties"]
+
+[target.'cfg(windows)'.dependencies]
+# The store root's default on Windows is `%LOCALAPPDATA%\Taji\store`.
+dirs = { workspace = true }
+# DuckDB compiles against V8's libc++ on Windows (libcxx.sh), so whatever links DuckDB links V8 too.
+v8 = { workspace = true }
+# `Exits`' system-required power request while an exit is held.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Threading"] }
+
+[dev-dependencies]
+# The plugins whose sources this crate's tests seat in the hub.
+taji-alpaca = { workspace = true, features = ["test-support"] }
+cboe-daily = { workspace = true }
+taji-massive = { workspace = true }
+taji-fred = { workspace = true }
+taji-databento = { workspace = true }
+# A web-session source's `at` and `on`, and its default source on a closed loopback port.
+taji-robinhood-web = { workspace = true, features = ["test-endpoint"] }
+taji-yahoo = { workspace = true, features = ["test-support"] }
+taji-edgar = { workspace = true }
+# `fake`, and an OAuth source's `at` and `over`.
+taji-schwab = { workspace = true, features = ["test-support"] }
+taji-tradovate = { workspace = true, features = ["test-support"] }
+# A token-store venue's `on` and `at`, and `TokenStore::with_signin_base`.
+taji-tradestation = { workspace = true, features = ["test-support", "test-endpoint"] }
+# The progress handler that counts a find's SQLite VM steps.
+rusqlite = { workspace = true, features = ["hooks"] }
+# `Worker::direct`: the live tests, on the repo's Python.
+taji-python = { workspace = true, features = ["direct"] }
+# `Hub::quiet`, the live source the integration tests' sim needs.
+taji-trading = { path = ".", features = ["test-support"] }
+# `fixed`, the egress login a test's keyed-source client sends through.
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+# Paused time for the pacing tests.
+tokio = { workspace = true, features = ["test-util"] }
+# A keyed source's socket on 127.0.0.1 for `hub::tests`, never the vendor's.
+tokio-tungstenite = { workspace = true }
+# A session-source dialling a mock MCP server on 127.0.0.1, never the vendor's.
+taji-robinhood = { workspace = true, features = ["test-endpoint"] }
+# A session source's frames, decoders and row mappers, which `hub`'s tests decode.
+taji-robinhood-reads = { workspace = true }
+# A gateway source's plugin for the kernel's tests: its rows, its fake gateway and the source's test values.
+taji-ibkr = { workspace = true, features = ["fake"] }
+# `hub::read`'s answer checked against the read contract's schema fixture.
+jsonschema = { version = "0.64", default-features = false }
+
+# The instants a gateway source's test ticks and snapshots carry.
+time = "0.3"
+# `hub::tests::field_sent`: a one-shot loopback TLS listener for an egress host.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+
+[lints]
+workspace = true

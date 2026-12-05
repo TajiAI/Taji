@@ -1,0 +1,7 @@
+# LF everywhere, on every checkout: the wire fixtures are byte-compared
+# (`the_wire_fixture_is_the_kernels`) and the scripts run under sh.
+* text=auto eol=lf
+packages/wire/wire.ts linguist-generated
+schema/wire.json linguist-generated
+docs/reference/coverage/** linguist-generated
+engine/crates/taji/tests/fixtures/wire/** linguist-generated

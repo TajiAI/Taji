@@ -1,0 +1,172 @@
+id = "taji-gex"
+name = "GEX"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+skill = ["SKILL.md"]
+
+[process]
+run = ["taji-gex"]
+
+[grants]
+reads = ["chains"]
+
+[[sources]]
+id = "taji-gex"
+reads = [
+  { class = "index", product = "taji-gex.levels", span = "history" },
+  { class = "index", product = "taji-gex.levels", span = "live", delay_s = 0 },
+  { class = "equity", product = "taji-gex.levels", span = "history" },
+  { class = "equity", product = "taji-gex.levels", span = "live", delay_s = 0 },
+  { class = "index", product = "taji-gex.strikes", span = "history" },
+  { class = "index", product = "taji-gex.strikes", span = "live", delay_s = 0 },
+  { class = "equity", product = "taji-gex.strikes", span = "history" },
+  { class = "equity", product = "taji-gex.strikes", span = "live", delay_s = 0 },
+  { class = "index", product = "taji-gex.curve", span = "history" },
+  { class = "index", product = "taji-gex.curve", span = "live", delay_s = 0 },
+  { class = "equity", product = "taji-gex.curve", span = "history" },
+  { class = "equity", product = "taji-gex.curve", span = "live", delay_s = 0 },
+  { class = "index", product = "taji-gex.expiries", span = "history" },
+  { class = "index", product = "taji-gex.expiries", span = "live", delay_s = 0 },
+  { class = "equity", product = "taji-gex.expiries", span = "history" },
+  { class = "equity", product = "taji-gex.expiries", span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "levels"
+description = "Dealer exposure at spot: net, calls, puts, flip, walls, magnet and max pain."
+needs = [{ product = "chains", span = "history", class = "option", fields = ["iv", "open_interest"] }]
+shape = "values"
+store = true
+model = "Each contract priced by Black-Scholes (Black-76 on futures) from its iv at the snapshot's spot, to its last trade time, at rate_pct. gamma x OI x multiplier x spot^2 x 0.01 (USD per 1% move); delta x OI x multiplier x spot; vanna and charm (per calendar day) x OI x multiplier x spot; vega x OI x multiplier; iv x OI; OI. Dealers assumed long calls, short puts (delta keeps its sign). Flip: the root of exposure over hypothetical spot nearest spot, stepping 0.25% out to 50% each side, bisected. Walls: the strike at or above spot with the largest positive net, and at or below it with the most negative."
+words = [
+  { name = "lens", type = "string", values = ["gamma", "delta", "vanna", "charm", "vega", "iv_oi", "oi"], default = "gamma", doc = "Which exposure." },
+  { name = "expiries", type = "string", values = ["all", "0dte", "week", "month", "front", "to_friday", "to_next_friday", "to_opex", "to_next_opex", "to_q_opex"], default = "all", doc = "Which expiries count." },
+  { name = "units", type = "string", values = ["usd", "underlying"], default = "usd", doc = "Dollars, or the underlying's own units." },
+  { name = "rate_pct", type = "float", default = 4, min = 0, max = 20, doc = "Risk-free rate, percent a year." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "spot", type = "decimal", unit = "price" },
+  { name = "net", type = "float", estimated = true, doc = "Net dealer exposure, in the lens's units." },
+  { name = "calls", type = "float", estimated = true },
+  { name = "puts", type = "float", estimated = true },
+  { name = "same_day", type = "float", estimated = true, doc = "Net of the expiries ending today." },
+  { name = "above_spot", type = "float", estimated = true },
+  { name = "below_spot", type = "float", estimated = true },
+  { name = "flip", type = "decimal", unit = "price", estimated = true, nullable = true },
+  { name = "call_wall", type = "decimal", unit = "price", estimated = true, nullable = true },
+  { name = "put_wall", type = "decimal", unit = "price", estimated = true, nullable = true },
+  { name = "magnet", type = "decimal", unit = "price", estimated = true, nullable = true, doc = "The strike of the largest absolute net." },
+  { name = "max_pain", type = "decimal", unit = "price", nullable = true, doc = "The front expiry's strike of least payout to holders." },
+  { name = "oi_date", type = "date", nullable = true },
+]
+
+[[products]]
+name = "strikes"
+description = "Dealer exposure by strike, and by days to expiry, inside a window of spot."
+needs = [{ product = "chains", span = "history", class = "option", fields = ["iv", "open_interest"] }]
+shape = "profile"
+store = true
+model = "Each contract's exposure is priced as for levels and summed by strike: net, calls and puts, and net by calendar days to expiry (0, 1-7, 8-30, 31-60, 61-120, 121 and over); the strikes inside window_pct of spot, at most 1,024, the nearest to spot kept."
+words = [
+  { name = "lens", type = "string", values = ["gamma", "delta", "vanna", "charm", "vega", "iv_oi", "oi"], default = "gamma", doc = "Which exposure." },
+  { name = "expiries", type = "string", values = ["all", "0dte", "week", "month", "front", "to_friday", "to_next_friday", "to_opex", "to_next_opex", "to_q_opex"], default = "all", doc = "Which expiries count." },
+  { name = "units", type = "string", values = ["usd", "underlying"], default = "usd", doc = "Dollars, or the underlying's own units." },
+  { name = "rate_pct", type = "float", default = 4, min = 0, max = 20, doc = "Risk-free rate, percent a year." },
+  { name = "window_pct", type = "float", default = 15, min = 1, max = 50, doc = "Half-width of the price window around spot, percent." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price", doc = "The strikes, ascending." },
+  { name = "value", type = "list<float>", estimated = true, doc = "Net exposure at each strike, in the lens's units." },
+  { name = "calls", type = "list<float>", estimated = true },
+  { name = "puts", type = "list<float>", estimated = true },
+  { name = "d0", type = "list<float>", estimated = true, doc = "Net of the expiries ending today." },
+  { name = "d1_7", type = "list<float>", estimated = true, doc = "Net of the expiries 1 to 7 days out." },
+  { name = "d8_30", type = "list<float>", estimated = true },
+  { name = "d31_60", type = "list<float>", estimated = true },
+  { name = "d61_120", type = "list<float>", estimated = true },
+  { name = "d121", type = "list<float>", estimated = true, doc = "Net of the expiries 121 or more days out." },
+]
+
+[[products]]
+name = "curve"
+description = "Net dealer exposure at hypothetical spots around spot."
+needs = [{ product = "chains", span = "history", class = "option", fields = ["iv", "open_interest"] }]
+shape = "profile"
+store = true
+model = "Net exposure as for levels, with every contract repriced at hypothetical spots from window_pct below to window_pct above spot, in 0.25% steps."
+words = [
+  { name = "lens", type = "string", values = ["gamma", "delta", "vanna", "charm", "vega", "iv_oi", "oi"], default = "gamma", doc = "Which exposure." },
+  { name = "expiries", type = "string", values = ["all", "0dte", "week", "month", "front", "to_friday", "to_next_friday", "to_opex", "to_next_opex", "to_q_opex"], default = "all", doc = "Which expiries count." },
+  { name = "units", type = "string", values = ["usd", "underlying"], default = "usd", doc = "Dollars, or the underlying's own units." },
+  { name = "rate_pct", type = "float", default = 4, min = 0, max = 20, doc = "Risk-free rate, percent a year." },
+  { name = "window_pct", type = "float", default = 15, min = 1, max = 50, doc = "Half-width of the price window around spot, percent." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price", doc = "The hypothetical spots, ascending." },
+  { name = "value", type = "list<float>", estimated = true, doc = "Net exposure at each spot, in the lens's units." },
+]
+
+[[products]]
+name = "expiries"
+description = "Dealer exposure by expiry."
+needs = [{ product = "chains", span = "history", class = "option", fields = ["iv", "open_interest"] }]
+model = "Each contract's exposure is priced as for levels and summed by its expiry instant (its last trade time): net, calls and puts."
+words = [
+  { name = "lens", type = "string", values = ["gamma", "delta", "vanna", "charm", "vega", "iv_oi", "oi"], default = "gamma", doc = "Which exposure." },
+  { name = "expiries", type = "string", values = ["all", "0dte", "week", "month", "front", "to_friday", "to_next_friday", "to_opex", "to_next_opex", "to_q_opex"], default = "all", doc = "Which expiries count." },
+  { name = "units", type = "string", values = ["usd", "underlying"], default = "usd", doc = "Dollars, or the underlying's own units." },
+  { name = "rate_pct", type = "float", default = 4, min = 0, max = 20, doc = "Risk-free rate, percent a year." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "expiry", type = "list<int>", doc = "Expiry instants, epoch seconds, ascending." },
+  { name = "net", type = "list<float>", estimated = true, doc = "Net exposure of each expiry, in the lens's units." },
+  { name = "calls", type = "list<float>", estimated = true },
+  { name = "puts", type = "list<float>", estimated = true },
+]
+
+[[ui.layers]]
+id = "taji-gex.walls"
+label = "GEX levels"
+product = "taji-gex.levels"
+renderer = "taji.levels"
+slot = "above"
+style = [
+  { name = "columns", type = "string", default = "flip,call_wall,put_wall,magnet,max_pain", doc = "Which price columns draw, comma-separated." },
+  { name = "emphasis", type = "string", default = "flip", doc = "The column drawn solid in the accent." },
+]
+
+[[ui.layers]]
+id = "taji-gex.profile"
+label = "GEX profile"
+product = "taji-gex.strikes"
+renderer = "taji.profile"
+shader = "ui/profile.wgsl"
+slot = "dock"
+style = [
+  { name = "buckets", type = "bool", default = false, doc = "Stack each strike by days to expiry." },
+  { name = "opacity", type = "float", default = 0.8, min = 0, max = 1 },
+]
+
+[[ui.layers]]
+id = "taji-gex.curve"
+label = "GEX curve"
+product = "taji-gex.curve"
+renderer = "taji.profile"
+slot = "dock"
+style = [{ name = "opacity", type = "float", default = 0.6, min = 0, max = 1 }]
+
+[[kernel.indicators]]
+name = "gex_net"
+source = "indicators/gex_net.ts"
+test = "indicators/gex_net.test.ts"
+needs = [{ product = "taji-gex.levels", span = "history" }]
+
+[[kernel.indicators]]
+name = "gex_expiries"
+source = "indicators/gex_expiries.ts"
+test = "indicators/gex_expiries.test.ts"
+needs = [{ product = "taji-gex.expiries", span = "history" }]

@@ -1,0 +1,6 @@
+[
+  { "name": "first", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1", "meta": true },
+  { "name": "again", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1", "meta": true },
+  { "name": "held", "method": "GET", "route": "/held?product=bars&symbols=equity:SPY" },
+  { "name": "past", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&from=2026-11-25&at=2026-11-27T17:00:00Z", "meta": true }
+]

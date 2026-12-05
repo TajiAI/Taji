@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-04",
+  "commit": "41dda8ef31103d6deb59f641bdd2f6b7c41a5943",
+  "ran": "Darwin 27.0.0 arm64",
+  "sources": {
+    "ema_ribbon.ts": "bdf481cca703954120f3a08672cfbf0ef1d7de6a4fbfc353ad7e5d44224f6d8c"
+  },
+  "outputs": {
+    "ema_ribbon.json": "5bc4b526b90eb13c6bdc5a3dfb30cff65c650484121840538fca4f0ef48c511e",
+    "shot.png": "1a0db69480e85a0a3f2f5365f262f45594be86906338d03975cb4cf34358e515"
+  }
+}

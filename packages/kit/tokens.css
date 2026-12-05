@@ -1,0 +1,317 @@
+/* Taji is dark: `:root` holds the Mac look (neutral grey grounds, floats of legible glass, the picked accent,
+   mint/pink performance); the accent and preference rules below repoint it. */
+:root{
+  color-scheme: dark;
+
+  /* ground and surfaces */
+  --ground:    #0f0f0f;  /* the plot: the kernel's default (settings.rs), so the legend's halo is the plot's */
+  --table-view: #000000;  /* the Table view's ground */
+  --field: radial-gradient(70% 80% at 0 0, rgb(255 255 255 / 4%), transparent), var(--gutter);
+  --surface-1: #121213;  /* panes and pages: the canvas card and a chart pane's bottom bar */
+  --surface-2: #1e1e1f;  /* hover */
+  --surface-3: #272728;  /* active, toggled or open, the symbol pill */
+  --surface-card: #1a1a1b;  /* a page's card and the conversation's tile */
+  --gutter:    #09090a;  /* the page under the frame's cards, showing --frame-gap between them */
+  --menu-bg:   #212122;  /* menus and dialogs, opaque */
+  /* a float's body (ui/Float.tsx, the link sheet's SHEET_GLASS): the material's rgb(44 44 48 / 31%) with the backdrop
+     dimmed to .7 folded in, .31·T + .69·.7·B being one body over B */
+  --float-body: rgb(26 26 29 / 51.7%);
+  --glass-tint: #151516;  /* --float-body over --ground, solid: its stand-in under reduced transparency and where a float's words need a solid ground */
+  --composer:  #1a1a1b;  /* the composer's box (thread.aui.tsx): solid, a step lighter than each ground it lies on (the field, a pane, Taji glass, a panel) */
+  --panel-lit: none;
+  --panel-glass: rgb(44 44 48 / 31%);  /* a frame panel's body over the field */
+  --panel-filter: blur(30px) saturate(1.1);
+  --bar-edge: 0 0 0 1px rgb(0 0 0 / 55%), inset 0 1px 0 rgb(255 255 255 / 10%);  /* a frame bar's: a dark hairline outside, a lit top line inside */
+  --panel-solid: var(--menu-bg);  /* the same, solid under reduced transparency */
+  --panel-dim: color-mix(in srgb, var(--glass-tint) 84%, transparent);  /* under the wash where frame glass can lie over a pane's marks: holds --ink-2 at 4.5:1 over --up, --down, --accent */
+  --agent:   #000000;  /* the options chain's and the advanced watchlist's black ground */
+  --line:        #2a2b2e;
+  --line-strong: #414141;  /* dividers */
+  --line-control: #4f4f4f;  /* a dialog's field and select rim */
+  --scrollbar-thumb: #6b6b6b;  /* 3:1 on the panels, Taji glass and menus (tokens.test.ts) */
+
+  /* 4.5:1 on what they rest on (tokens.test.ts) */
+  --ink:   #e5e6e8;
+  --ink-2: #9f9fa3;  /* labels, column heads: 4.5:1 on the hover and pressed fills too */
+  --ink-3: #66676b;  /* hints, disabled; never the only carrier of a fact */
+  --ink-on:    #f2f2f2;  /* a menu's current row, inverted, its words --ground */
+  --ink-on-2:  #5c5c5c;  /* that row's secondary words: ~6:1 on --ink-on */
+  --ink-day:   #000000;  /* a picked calendar day's number on --ink-on */
+  --ink-hover: #c9c9c9;  /* a context menu's hovered row */
+  --ink-hint:  #707070;  /* a logo disc's letter, an off switch's track: 3:1 on the menus and panels (tokens.test.ts) */
+  --ink-act:   #8a8a8a;  /* a panel row's Hide and Remove, a list's heading: 4.5:1 */
+  --ink-white: #ffffff;  /* every axis tag's text, a segmented switch's picked label */
+  --ink-bright: #ffffff;  /* the brightest words on a theme surface: a menu's Scale button, a future's +N pill, a picked range's days */
+  --ink-on-light: #000000;  /* an axis tag's words on a light fill */
+  --ink-on-mark: #05100e;  /* a last-price tag's words on --up / --down */
+  --checker: #000000;  --checker-2: #131313;  /* a translucent colour chip's checker */
+  --axis-ink:  var(--ink-2);  /* the axes' labels */
+  --ink-seg:   var(--ink-2);  /* a segmented switch's unpicked label */
+  --ink-fav:   #b8b8b8;  /* the Favorite indicators popover's rows and unpicked tab */
+  --ink-off:   #575757;  /* a disabled act's ink (Go to's days and times) */
+  --help-disc: #707070;  /* a settings row's ? disc: 3:1 on the menu and its glyph on the disc */
+
+  /* the accent: focus, selection, the picked label, links, Buy. Never status, bar --st-post, which takes it on purpose. One of four the user picks (look.ts stamps
+     data-accent; the rules after :root repoint --accent), none in a hue --up, --down, --money or
+     --delayed holds; gold is the default, and --money is its family at full heat, the Live stage only */
+  --accent-gold: #d8b46a;  --accent-sky: #8ec5e8;  --accent-iris: #8f8cff;  --accent-graphite: #b9bccb;
+  --accent:      var(--accent-gold);
+  --on-accent: #141414;  /* a label on an accent fill (liquikit's prominent button): ~7.8:1 on the gold, white is ~2.4:1 */
+  /* liquikit's prominent button (base.css) and the conversation's send: the flat accent, lit along its top and ringed inside */
+  --accent-fill: var(--accent);
+  --accent-edge: inset 0 1px 0 rgb(255 255 255 / 35%), inset 0 0 0 1px rgb(255 255 255 / 12%);
+  --switch-on: var(--accent);  /* a switch that is on */
+  --hair-glass: rgb(255 255 255 / 6%);  /* a divider inside a card */
+  --accent-soft: color-mix(in oklch, var(--accent) 14%, transparent);
+  --accent-grip: color-mix(in srgb, var(--accent) 20%, transparent);  /* a pane separator's grip under the pointer */
+  --focus:       var(--accent);
+  --gold:        #C9A961;  /* the landing's lockup gold, the first run's wordmark: not the app accent */
+
+  /* money: real money at stake (the Live stage, its edge, the ticket's notice); an order's send is its side's colour */
+  --money:      #f2a20d;
+
+  /* chart marks (hex: render.ts consumes them) */
+  --up:   #34e8c6;
+  --down: #ff6a9c;
+  --down-ink: #ff98bb;  /* --down as an act's words on a float (alert.css): --down there is under 4.5:1 */
+  --up-list: #4cebcd;  /* a rising figure in words (the Watchlist, a page's tables and cards); --up is its marks */
+  /* the Watchlist's seven flags; --flag-none its header's unflagged marker */
+  --flag-red: #ff5252;  --flag-blue: #2979ff;  --flag-green: #81c784;  --flag-orange: #fbc02d;
+  --flag-purple: #ba68c8;  --flag-cyan: #00e5ff;  --flag-pink: #f48fb1;  --flag-none: #575757;
+  --buy-tint:  color-mix(in srgb, var(--accent) 24%, var(--ground));  /* the ticket's picked Buy half: the accent's tint */
+  --sell-tint: color-mix(in srgb, var(--down) 24%, var(--ground));  /* the ticket's picked Sell half */
+  --ox-buy: var(--accent);  --ox-sell: var(--down);  /* the option chain's Ask and Bid and its ticket's buy and sell: Taji's gold and red, not green and orange */
+  --down-detail: #ff7ea9;  /* the symbol details' falling change */
+  /* the DOM (`plugins/ladder/ui/`): its bid and ask bars, Taji's up and down, not orange; the entry's
+     row tint; a working order's chip by kind */
+  --dom-bid: var(--up);  --dom-ask: var(--down);
+  --dom-long: color-mix(in srgb, var(--accent) 24%, var(--ground));  --dom-short: #49283b;
+  --dom-limit: #40b295;  --dom-limit-x: #48cfad;  --dom-stop: #da4353;  --dom-stop-limit: #e1b143;
+  --dom-size-w: 44px;  --dom-chip-room: 52px;  /* a bar's size label, and a row's order chips, beside it */
+  --dom-pill-h: 13px;  --dom-pill-tint: 12%;  --dom-cap-lift: 45%;  /* a bar: its height, its tint at the price column, its outer cap's lift */
+  --order-sl: #ff9800;  /* an order line's SL chip */
+  --up-soft:   color-mix(in oklch, var(--up) 13%, transparent);
+  --down-soft: color-mix(in oklch, var(--down) 13%, transparent);
+  --volume-alpha: 50%;
+  --series-1: #6494f2;  /* blue */
+  --series-2: #d667a3;  /* rose */
+  --series-3: #b48cff;  /* lavender */
+  --series-4: #aa9200;  /* olive */
+  --series-5: #c27ad8;  /* violet */
+  --series-6: #c0c8d2;  /* grey */
+  --hline:     #dbdbdb;
+  /* the Financials' series (accent, cyan, orange, purple, blue, grey estimate), the gold first; a charted row's tint is the accent's */
+  --fin-0: var(--accent);  --fin-1: #3cc4d1;  --fin-2: #ff9800;  --fin-3: #b48cff;  --fin-4: #6494f2;  --fin-5: #5c5c5c;
+  --fin-row: color-mix(in srgb, var(--accent) 12%, var(--surface-1));
+  /* The fib level colours (palette.ts maps ratios): red and teal are --down and --up; the blue levels
+     (0.786, 1.618) take the nearest non-blue level colour, teal */
+  --fib-grey:   var(--ink-2);
+  --fib-orange: #ff9800;
+  --fib-green:  #4caf50;
+  --fib-purple: #9c27b0;
+  --fib-pink:   #e91e63;
+  --alert:     #dbdbdb;  /* an active alert's dashed line */
+  --alert-off: #636363;  /* a stopped alert's line */
+  --alert-triggered: #ff9800;  /* a triggered alert's status in the Alerts panel */
+  --alert-unread: color-mix(in srgb, var(--accent) 20%, var(--ground));  /* a fire not yet read: the accent at 20% */
+  --tooltip: #3d3d3d;  /* the tooltip's box */
+  --tip-key: #636363;  /* the tooltip's key chip and the rule before it */
+  --ink-search: #a8a8a8;  /* the Alerts panel's search words */
+  --tag-cross: #3d3d3d;  /* the crosshair's price and time tags, neutral */
+  --hilo: #142e61;  --hilo-line: #808080;  /* the window's High and Low tags and lines */
+  /* the price axis's extended-session tags and lines: pre is --st-pre, post is gold here */
+  --ext-post: var(--accent);  --ext-overnight: #8e24aa;
+  /* the previous day's close, bid and ask tags and lines */
+  --prev-close: #555555;  --bid: #2962ff;  --ask: #f7525f;
+  /* the event badges and their cards */
+  --event-beat: #34e8c6;  --event-miss: #ff6a9c;  --event-upcoming: #d500f9;  --event-dividend: #2962ff;  --event-split: #ff9800;  --event-news: #ab47bc;
+  --event-neutral: #8c8c8c;  /* an earnings no served figure calls a beat or a miss */
+  --crosshair: #8c8c8c;
+  --grid:      #212121;  /* dotted, 1 on 3 off */
+  --base-line: #636363;  /* the percent and indexed scales' 0% / 100 line, solid */
+  /* the session bands, apart from the axis tags: each at 10% of the band colour over its
+     ground */
+  --session-pre:       color-mix(in srgb, #ca7e07 10%, transparent);
+  --session-post:      color-mix(in srgb, #2056cf 10%, transparent);
+  --session-overnight: color-mix(in srgb, #ac06cf 10%, transparent);
+  --session-break: #4985e7;
+  --stroke:    1.5px;  /* a series, or an annotation the kernel gave no width */
+
+  /* liveness */
+  --live:         var(--up);
+  --yours:        var(--live);  /* what the user holds: a linked provider, a lit drawing */
+  --delayed:      #fc7840;
+  --stale:        #f0bf00;
+  --reconnecting: var(--down);
+  /* the market and data statuses (plugins/chart/ui/Status.tsx), each a mark then its 20% ground; post is gold here */
+  --st-open:    #42bda8;  --st-open-bg:    rgb(34 171 148 / 20%);
+  --st-pre:     #ff9100;  --st-pre-bg:     rgb(255 152 0 / 20%);
+  --st-post:    var(--accent);  --st-post-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+  --st-night:   #ba68c8;  --st-night-bg:   rgb(234 128 252 / 20%);
+  --st-closed:  #b8b8b8;  --st-closed-bg:  rgb(184 184 184 / 20%);
+  --st-delay:   #ffb74d;  --st-delay-bg:   rgb(255 152 0 / 20%);
+  --st-problem: #ff3333;  --st-problem-bg: rgb(242 54 69 / 20%);
+
+  /* gate and act status: the liveness hues under their own names */
+  --ok:    var(--up);
+  --guard: var(--delayed);
+  --over:  var(--down);
+  --pend:  var(--stale);
+  --danger: var(--down);
+
+  /* tinted glass: the HUD and the toolbar's notes, a float's body under its blur; never a white wash */
+  --glass: var(--float-body);
+  --glass-filter: blur(30px) saturate(1.8);
+  /* A rim on a translucent body is a masked 1px ring (base.css) or an inset box-shadow, never a border-box background
+     layer, which would paint under the body too and haze it */
+  --glass-rim: rgb(255 255 255 / 9%);
+  /* a float's edge: a dark hairline outside, a lit top line inside, a soft drop */
+  --glass-shadow: 0 0 0 1px rgb(0 0 0 / 55%), inset 0 1px 0 rgb(255 255 255 / 12%), 0 16px 48px rgb(0 0 0 / 45%);
+  --menu-shadow: var(--glass-shadow);
+  --handle-edge: inset 0 0 0 1px var(--hair-glass), 0 2px 8px rgb(15 15 15 / 50%);  /* the hidden dock's tab */
+  /* The agent's orb (shell/Orb.tsx): the still likeness's hues and body, black at the top clearing toward the foot (solid
+     under reduced transparency), and the composer's orb's glow at the foot. LiveOrb paints the same on its canvas. */
+  --orb-blue: #3c8cff;  --orb-amber: #ff7828;  --orb-violet: #aa6eff;  --orb-gold: var(--accent-gold);
+  --orb-body: linear-gradient(rgb(0 0 0 / 97%), rgb(1 1 3 / 93%) 40%, rgb(4 5 9 / 58%) 62%, rgb(8 10 16 / 10%) 84%, transparent);
+  --orb-solid: linear-gradient(#000, #010103 40%, #040509 62%, #080a10);
+  --orb-glow: 0 0 18px 2px rgb(54 209 255 / 30%), 0 4px 14px rgb(15 15 15 / 60%);
+  --alert-edge: 0 0 0 1px rgb(0 0 0 / 55%), inset 0 0 0 1px rgb(255 255 255 / 9%), inset 0 1px 0 rgb(255 255 255 / 14%), 0 24px 60px rgb(0 0 0 / 45%);  /* a plain Alert, macOS's */
+  --menu-drop: 0 2px 4px rgb(0 0 0 / 40%);  /* the toolbar's interval list */
+  --scrim: rgb(0 0 0 / 12%);
+  /* The symbol search */
+  --search-lift: #1a1a1a;  /* the symbol search's idle tab, placeholder logo and opened future's group */
+  --search-lit: color-mix(in srgb, #fff 5%, #0000);  --search-pill: color-mix(in srgb, #fff 10%, #0000);  /* a lit row's layer; a closed future's pill */
+  --search-badge: color-mix(in srgb, var(--ink) 20%, #0000);  /* a row's type badge */
+  --scrim-search: #000000;  /* the symbol search backdrop, at half opacity */
+  /* a well (fields, dropdowns, tracks): a faint white fill, lit on its top line inside a hairline */
+  --well:   rgb(255 255 255 / 4%);
+  --well-hover: rgb(255 255 255 / 6%);
+  --well-card: rgb(0 0 0 / 22%);  /* a card or table set into a slab */
+  --rim-well:       inset 0 1px 0 rgb(255 255 255 / 10%), inset 0 0 0 1px rgb(255 255 255 / 5%);
+  --rim-well-hover: inset 0 1px 0 rgb(255 255 255 / 14%), inset 0 0 0 1px rgb(255 255 255 / 8%);
+  --field-focus: var(--line-strong);  /* a focused field's rim colour (base.css's liquikit fields, --rim-focus) */
+  --rim-focus: inset 0 0 0 1px var(--field-focus);  /* a focused well: its rim moves, no ring */
+  --focus-ring: color-mix(in oklch, var(--accent) 70%, transparent);  /* a keyboard focus: 3px at offset 1px on a control, a 1.5px inset ring in a table, toast or row */
+  --ring-bad:   inset 0 0 0 1px color-mix(in oklch, var(--down) 80%, transparent);
+  --rule-well:  rgb(255 255 255 / 5%);  /* a divider inside a well */
+  --wash: rgb(255 255 255 / 9%);  /* a hovered item on glass: a menu's, a panel table's row */
+  /* a dropdown's hover box (.select, flat at rest); a conversation's approval option at rest */
+  --select-fill: rgb(255 255 255 / 4%);  --select-fill-hover: rgb(255 255 255 / 7%);
+  --row-lit: inset 0 1px 0 rgb(255 255 255 / 14%);  --row-drop: 0 1px 3px rgb(0 0 0 / 30%);
+  --tag: rgb(255 255 255 / 7%);
+  --ground-80: rgb(15 15 15 / 80%);  /* the legend's fold on the default ground */
+  --tag-live: color-mix(in oklch, var(--money) 14%, transparent);
+  /* a button (base.css): a faint fill, a step up on hover, under the well's rim */
+  --control: rgb(255 255 255 / 6%);  --control-hover: rgb(255 255 255 / 10%);  --rim-control: var(--rim-well);
+  --card-edge: 0 0.5px 1px 1px rgb(0 0 0 / 30%);  /* an opaque card's lift off the gutter: a pane of a grid */
+  --glass-drop: 0 1px 2px rgb(0 0 0 / 55%), 0 8px 24px -8px rgb(0 0 0 / 65%);
+  --badge-ring: 0 0 0 2px var(--surface-1);  /* a status dot set on a logo's corner (the watchlist's) */
+  --halo: 0 0 2px var(--ground), 0 0 4px var(--ground);  /* the legend's words over bars, with no card under them */
+  --surface-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 40%), 0 16px 40px -24px rgb(0 0 0 / 70%);
+  /* a hovered or dragged chart mark's lift, in the mark's own colour: currentColor, since a var() here resolves at :root */
+  --mark-lit: 0 0 8px color-mix(in oklch, currentColor 45%, transparent);
+  --glow-up: 0 0 18px -2px var(--up);
+  --glow-down: 0 0 18px -2px var(--down);
+  --glow-order: 0 0 16px -3px currentColor;
+  --marks-right: var(--sp-12);  /* order pills from the plot's right edge */
+
+  /* illustrations: line only */
+  --art: rgb(255 255 255 / 50%);
+
+  /* type */
+  /* Geist and Geist Mono, self-hosted (fonts.css) */
+  --sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans: var(--sans);  /* liquikit's type rules name it; unset, their `font` shorthands are void */
+  --serif: "EB Garamond", Georgia, serif;  /* the first run's wordmark, italic (first.css); the landing's */
+  /* 11px is the floor: a 10px condensed uppercase label renders 1px stems */
+  --fs-micro: 11px;  --fs-dense: 12px;  --fs-body: 13px;  --fs-ui: 14px;
+  --fs-title: 16px;  --fs-figure: 22px;
+  --fs-dialog: 20px;  /* a dialog's title */
+  --fs-event: 18px;  /* an event card's title */
+  --fs-section: 11px;  /* a watchlist section's label, a menu's group title, the Alerts log's day, a count badge */
+  --fs-fav: 10px;  /* the Watchlist's favourite disc's letter: below the floor by design */
+  --fs-quote: 28px;  --fs-quote-2: 20px;  /* the symbol details' last price and its post-market price */
+  --fs-caption: 11.5px;  /* a panel table's head, a field's error */
+  --fs-axis: 12px;  /* axis ticks and the tags on them */
+  --fs-dot: 7px;  /* the status dot glyph, below the floor by design */
+  --fs-unit: 9px;  /* the ticket's USD after a figure: below the floor by design */
+  --fs-confirm: 18px;  /* the ticket's Confirm */
+  --fs-weekday: 10px;  /* the market card's weekday (chart.css .st-row): below the floor by design */
+  --fs-emoji: 24px;  /* the Chart syncing menu's group emoji */
+  --fs-search-type: 8px;  /* the symbol search's type badge: below the floor by design */
+  --fs-script-tiny: 8px;  --fs-script-small: 10px;  --fs-script-normal: 14px;  --fs-script-large: 20px;  --fs-script-huge: 36px;  /* a script table's and box's text at size.*: the first two below the floor by design */
+  --lh-dense: 16px;  --lh-body: 18px;
+  /* the page tier: a full-window page read at arm's length (welcome, Connections) */
+  --fs-page-title: 32px;  --fs-page-body: 17px;  --fs-page-name: 16px;
+  --fs-page-line: 15px;   --fs-page-caption: 14px;  --lh-page: 1.45;
+  --fs-heading: 28px;  --fs-lead: 18px;  /* the watchlist Advanced view's section heads */
+  --fs-article-title: 44px;  --lh-article-title: 56px;  --fs-article: 18px;  --lh-article: 28px;  /* the news article */
+  /* a page's tables: body rows, secondary cells, the tags on a lane */
+  --fs-table: 14px;  --fs-table-2: 13px;  --fs-table-3: 12px;
+
+  /* space, size, radius */
+  --sp-2: 2px; --sp-4: 4px; --sp-6: 6px; --sp-8: 8px; --sp-12: 12px;
+  --sp-16: 16px; --sp-24: 24px; --sp-32: 32px; --sp-48: 48px;
+  --row: 24px;
+  --h-head: 44px;  --h-row: 40px;  /* a page table's header and body rows (one-line cells) */
+  --h-select: 28px;  --fs-select: 14px;  /* every dropdown's trigger (base.css .select): a flat toolbar box, 28px at 14px */
+  /* The frame: the left bar, toolbar, the bottom bar; Taji's gutter */
+  --frame-gap: 6px;
+  --frame-side: 240px;  --frame-toolbar: 38px;
+  --frame-bottom: 38px;
+  --pane-head: 28px;
+  --axis-price: 60px;  --axis-time: 28px;
+  --r-chrome: 12px;  /* a frame card's four corners (frame.css) */
+  --r-menu: 8px; --r-well: 6px; --r-card: 4px; --r-control: 8px; --r-select: var(--r-control); --r-pill: 999px; --r-chip: 4px; --r-mark: 2px; --r-bar: 1px; --r-switch: 20px; --r-scroll: 3px; --r-toast: 8px;
+  --r-place: 12px;  /* the ticket's place button */  --r-seg: 5px;  /* the Order | DOM switch's segment */
+  --r-field: 8px;  /* a dialog's field and button */  --r-tab: var(--r-pill);  /* the search's tab, the toolbar's symbol, the left bar's search */
+  --r-dialog: 12px;  /* a dialog: a calendar card, the Agent kit's xl */  --r-box: 3px;  /* a settings checkbox and colour chip */  --r-slider: 5px;  /* the colour picker's opacity track */
+  --r-glass: 14px;  /* a float (ui/Float.tsx): menus, popovers, toasts */
+  --r-glass-dialog: 20px;  /* a float: dialogs, the ticket, the conversation, the link sheet */
+  --r-glass-row: 8px;  /* a row's box inside a float's menu, inset 6px */
+  --r-glass-field: 8px;  /* liquikit's Input (field.tsx), which a CSS-drawn Select well matches */
+  --r-button: 11px;  /* the base.css button family, liquikit's Button, a toolbar button's box, a left-bar tab, .select */
+  --r-alert: 26px;  /* an Alert, plain or confirm */
+  --r-plate: 22px;  /* the composer's plate */
+  --r-page-card: 14px;  /* a full-window page's card */
+  --r-page-well: var(--r-chrome);  /* a table's flat well on a glass page (ui/page.css), beside its cards */
+  --r-badge: 8px;  /* a red count (the left bar's) */
+  --r-capsule: 20px;  /* the dock's ends */
+  --r-handle: 8px;  /* the hidden dock's tab, its inner corners */
+  --r-composer: 12px;  /* the composer's box */
+
+  /* motion */
+  --dur-1: 90ms;   /* hover, press */
+  --dur-2: 160ms;  /* a flash; Taji's own pages. Menus, dialogs and panels open and close in one frame */
+  --dur-fast: 60ms;  --dur-slow: 350ms;  --dur-switch: 250ms;  /* a toolbar button's colour, a menu trigger's fill, a switch's thumb */
+  --dur-tip: 150ms;  /* the tooltip's fade in from nothing shown and out on leave, linear */
+  --dur-fill: 180ms;  /* a button's hover fill; its label turns in --dur-1, ahead of the fill, so it never crosses it */
+  --dur-morph-fade: 250ms;  --dur-morph-height: 750ms;  /* packages/kit/ui/morph.ts: the DOM shown without a flight, the box easing to the new height */
+  --dur-pulse: 2s;  --dur-blink: 1s;  --dur-spin: 900ms;  /* live dot, reconnecting dot, spinner */
+  --dur-connecting: 1400ms;  --dur-typing: 1200ms;  /* a row's connecting dot (ui/src/connections/RowState.tsx), the agent's typing dots (ui/src/agent/Agent.tsx): their own tempos, not --dur-pulse */
+  --dur-tick: 1s;  /* a countdown's step: a ring draining in time with its seconds (plugins/chart/ui/Limits.tsx) */
+  --dur-heard: 700ms;  /* the user's line on the call bar fading, after as long held (`HELD`, ui/src/agent/VoiceBar.tsx) */
+  --ease-out:    cubic-bezier(0.22, 0.61, 0.36, 1);
+  --dur-sheet: 220ms;  /* the phone's sheet sliding in and out and between its heights (kit/ui/Sheet.tsx) */
+  --dur-drawer: 420ms;  /* a hidden surface (the dock, the composer) sliding in and out on `drawer` (shell/motion.ts) */
+  --dur-dom: 500ms;  --ease-dom: cubic-bezier(0.33, 1, 0.68, 1);  /* the DOM's bars easing to a new length */
+}
+/* The picked accent (gold is :root's) */
+:root:where([data-accent="sky"]){ --accent: var(--accent-sky); }
+:root:where([data-accent="iris"]){ --accent: var(--accent-iris); }
+:root:where([data-accent="graphite"]){ --accent: var(--accent-graphite); }
+/* The dots and chips stop on their own rules (base.css, chart.css); the spinner
+   slows rather than stops, so "working" still reads. */
+@media (prefers-reduced-motion: reduce){ :root{ --dur-1:0.01ms; --dur-2:0.01ms; --dur-drawer:0.01ms; --dur-dom:0.01ms; --dur-spin:3s; } }
+@media (prefers-reduced-transparency: reduce){ :root{ --field: var(--ground); --glass: var(--surface-2); --glass-filter: none; --panel-filter: none; --glass-tint: var(--menu-bg); --float-body: var(--glass-tint); } }
+/* More contrast: the hint ink at 4.5:1 on every fill it rests on, the hairlines and the well's rim a step up, the thumb
+   with them, a focused field's rim 2px in --ink-2 (tokens.test.ts) */
+@media (prefers-contrast: more){
+  :root{ --ink-3: #8c8c8c; --scrollbar-thumb: #8c8c8c; --line: var(--line-strong); --field-focus: var(--ink-2); --rim-focus: inset 0 0 0 2px var(--field-focus); --rim-well: inset 0 0 0 1px rgb(255 255 255 / 16%), inset 0 -1px 0 rgb(255 255 255 / 28%); }
+}
+/* A registered property reaches every element of its document, so it is registered here, where every realm that loads
+   the tokens (the window, a framed plugin's kit.css) has it: a sideways scroll's end fade, run off the scroll itself
+   (a table's, table/table.css; the ticket's order kinds, trade.css). */
+@property --scroll-fade{syntax:"<length>";inherits:false;initial-value:0px}
+@keyframes scroll-fade{from,85%{--scroll-fade:48px}to{--scroll-fade:0px}}

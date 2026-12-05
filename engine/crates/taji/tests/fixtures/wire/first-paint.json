@@ -1,0 +1,1302 @@
+[
+  {
+    "door": [],
+    "file": "ui/src/shell/Shell.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "No desk yet",
+      "No desk",
+      "No paper account",
+      "No live account · link one",
+      "No panes",
+      "—"
+    ],
+    "frame_selectors": [
+      ".frame",
+      "[data-eid=\"toolbar\"]",
+      "[data-eid=\"side\"]"
+    ],
+    "hop2_paths": [
+      "^desks$",
+      "^link$"
+    ],
+    "hover": null,
+    "id": "shell",
+    "pending_selectors": [
+      ".fr-chart[data-eid=\"frame.pending\"]"
+    ],
+    "press": [],
+    "refuse": [],
+    "refused": [
+      "[data-eid=\"state.desks.refused\"]",
+      "[data-eid=\"toolbar.book.refused\"]"
+    ],
+    "refused_by": [],
+    "root": ".win",
+    "root_eid": null,
+    "scene": "watchlist",
+    "settings": {},
+    "shot": "shell-undecided",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$"
+    ],
+    "file": "ui/src/shell/Canvas.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "No panes",
+      "—"
+    ],
+    "frame_selectors": [
+      ".pane"
+    ],
+    "hop2_paths": [
+      "^desk/[^/]+/layout$"
+    ],
+    "hover": null,
+    "id": "grid",
+    "pending_selectors": [
+      ".grid[data-eid=\"grid\"][data-pending=\"true\"] > .pane"
+    ],
+    "press": [],
+    "refuse": [],
+    "refused": [
+      "[data-eid=\"grid.refused\"]"
+    ],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "grid",
+    "scene": "watchlist",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$"
+    ],
+    "file": "ui/src/shell/Frame.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "No desk yet",
+      "No desk",
+      "—"
+    ],
+    "frame_selectors": [
+      ".fr-center",
+      "[data-eid=\"toolbar\"]"
+    ],
+    "hop2_paths": [
+      "desk/[^/]+/layouts?$"
+    ],
+    "hover": null,
+    "id": "frame",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": ".frame",
+    "root_eid": null,
+    "scene": "watchlist",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "ui/src/shell/Toolbar.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "No paper account",
+      "No live account · link one",
+      "—"
+    ],
+    "frame_selectors": [
+      ".tb-pill",
+      "[data-eid=\"toolbar.layouts\"]"
+    ],
+    "hop2_paths": [
+      "desk/[^/]+/chart"
+    ],
+    "hover": null,
+    "id": "toolbar",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [
+      "^link$"
+    ],
+    "refused": [
+      "[data-eid=\"toolbar.book.refused\"]"
+    ],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "toolbar",
+    "scene": "watchlist",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "plugins/chart/ui/BottomBar.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "desk/[^/]+/chart"
+    ],
+    "hover": null,
+    "id": "bottombar",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [
+      "[data-eid=\"pane\"][data-active=\"true\"] [data-eid=\"state.pane.dead\"]",
+      "[data-eid=\"grid\"] > [data-eid=\"grid.refused\"]"
+    ],
+    "root": null,
+    "root_eid": "bottom",
+    "scene": "watchlist",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "plugins/book/ui/Trading.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"trading.head\"]",
+      "[data-eid=\"trading.acts\"]"
+    ],
+    "hop2_paths": [
+      "trading/"
+    ],
+    "hover": null,
+    "id": "trading",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "trading",
+    "scene": "trading-positions",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "plugins/chart/ui/alerts/AlertsPanel.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"alertspanel.tab.alerts\"]",
+      "[data-eid=\"alertspanel.tab.log\"]"
+    ],
+    "hop2_paths": [],
+    "hover": null,
+    "id": "alerts",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "alertspanel",
+    "scene": "pane-alerts",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "plugins/watchlist/ui/Notes.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "No notes yet",
+      "No desk",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"notes\"]"
+    ],
+    "hop2_paths": [
+      "^desk/[^/]+/notes$"
+    ],
+    "hover": null,
+    "id": "notes",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "notes",
+    "scene": "pane-notes",
+    "settings": {},
+    "shot": "notes-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "ui$"
+    ],
+    "file": "ui/src/accounts/Page.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "account yet",
+      "$0.00",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"accounts.head\"]",
+      "[data-eid=\"page.title\"]"
+    ],
+    "hop2_paths": [
+      "^trading/book"
+    ],
+    "hover": null,
+    "id": "accounts",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [
+      "^trading/book"
+    ],
+    "refused": [
+      "[data-eid=\"accounts.refused\"]"
+    ],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "accounts",
+    "scene": "accounts",
+    "settings": {},
+    "shot": "accounts-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$"
+    ],
+    "file": "ui/src/connections/Page.tsx",
+    "filled": [
+      "[data-eid=\"page.title\"]"
+    ],
+    "forbidden_texts": [
+      "0 linked",
+      "Nothing linked yet",
+      "no provider here offers data",
+      "no provider here takes orders",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"connections.head\"]",
+      "[data-eid=\"page.title\"]",
+      "[data-eid=\"vault.list\"]",
+      "[data-eid=\"prov.list\"]",
+      "[data-eid=\"tabs\"]",
+      "[data-eid=\"view.flip\"]",
+      ".morph-content"
+    ],
+    "hop2_paths": [
+      "data/coverage/"
+    ],
+    "hover": null,
+    "id": "connections",
+    "pending_selectors": [
+      "[data-eid=\"cap.equity.frame\"]"
+    ],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "connections",
+    "scene": "connections",
+    "settings": {},
+    "shot": "connections-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$"
+    ],
+    "file": "ui/src/first/First.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"first.welcome\"]",
+      "[data-eid=\"first.title\"]"
+    ],
+    "hop2_paths": [
+      "data/coverage"
+    ],
+    "hover": null,
+    "id": "first",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "first",
+    "scene": "first",
+    "settings": {},
+    "shot": null,
+    "whole": true
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "ui/src/shell/Canvas.tsx",
+    "filled": [
+      ".chart"
+    ],
+    "forbidden_texts": [
+      "No chart",
+      "—"
+    ],
+    "frame_selectors": [
+      ".chart"
+    ],
+    "hop2_paths": [
+      "desk/[^/]+/chart(/\\d+)?/(bars|objects|drawings)"
+    ],
+    "hover": null,
+    "id": "chart",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [
+      "[data-eid=\"state.pane.dead\"]"
+    ],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "pane",
+    "scene": "watchlist",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$"
+    ],
+    "file": "ui/src/shell/Canvas.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      ".chart"
+    ],
+    "hop2_paths": [
+      "get/(earnings|corporate_actions|news)"
+    ],
+    "hover": null,
+    "id": "chart-events",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "pane",
+    "scene": "watchlist",
+    "settings": {},
+    "shot": null,
+    "whole": true
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$"
+    ],
+    "file": "packages/plugin/ui/SymbolSearch.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      "input"
+    ],
+    "hop2_paths": [
+      "get/search"
+    ],
+    "hover": null,
+    "id": "symbol-search",
+    "pending_selectors": [],
+    "press": [
+      "Change symbol"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "search",
+    "scene": "chart-search-empty",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$"
+    ],
+    "file": "plugins/chart/ui/SymbolInfo.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "get/(details|instrument|fundamentals)"
+    ],
+    "hover": "[data-eid=\"pane.legend.identity\"]",
+    "id": "symbol-info",
+    "pending_selectors": [],
+    "press": [
+      "More for SPY",
+      "Symbol info…"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "symbol-info",
+    "scene": "symbol-info",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$",
+      "get/news"
+    ],
+    "file": "plugins/reference/ui/news/NewsPage.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [],
+    "hover": null,
+    "id": "news",
+    "pending_selectors": [],
+    "press": [
+      "More events"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "news.page",
+    "scene": "news-page",
+    "settings": {},
+    "shot": null,
+    "whole": true
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/filings/FilingsPage.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "is not served by your linked providers",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"filings.view\"]",
+      ".fl-filters",
+      ".fl-body table thead"
+    ],
+    "hop2_paths": [
+      "get/filings"
+    ],
+    "hover": null,
+    "id": "filings",
+    "pending_selectors": [],
+    "press": [
+      "Metrics",
+      "Documents",
+      "Events"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "filings.page",
+    "scene": "filings-page-table",
+    "settings": {},
+    "shot": "filings-table-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/filings/Holdings.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "get/holdings"
+    ],
+    "hover": null,
+    "id": "holdings",
+    "pending_selectors": [],
+    "press": [
+      "Metrics",
+      "Fund holdings"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "holdings.page",
+    "scene": "holdings-page",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/filings/Stakes.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "get/ownership_stakes"
+    ],
+    "hover": null,
+    "id": "stakes",
+    "pending_selectors": [],
+    "press": [
+      "Metrics",
+      "Ownership stakes"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "stakes.page",
+    "scene": "stakes-page",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/filings/Stakes.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "is not served by your linked providers",
+      "—"
+    ],
+    "frame_selectors": [
+      ".fl-purpose",
+      ".fl-body table thead"
+    ],
+    "hop2_paths": [
+      "get/ownership_stakes"
+    ],
+    "hover": null,
+    "id": "stakes-feed",
+    "pending_selectors": [],
+    "press": [
+      "Metrics",
+      "Ownership stakes",
+      "All companies"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "stakes.feed.page",
+    "scene": "stakes-feed",
+    "settings": {},
+    "shot": "stakes-feed-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/filings/Insiders.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "is not served by your linked providers",
+      "—"
+    ],
+    "frame_selectors": [
+      ".fl-filters",
+      ".fl-body table thead"
+    ],
+    "hop2_paths": [
+      "get/insider_trades"
+    ],
+    "hover": null,
+    "id": "insiders",
+    "pending_selectors": [],
+    "press": [
+      "Metrics",
+      "Insider trades"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "insiders.page",
+    "scene": "insiders-page",
+    "settings": {},
+    "shot": "insiders-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/Financials.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "is not served by your linked providers",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"financials.tabs\"]"
+    ],
+    "hop2_paths": [
+      "get/(fundamentals|statistics)"
+    ],
+    "hover": null,
+    "id": "financials",
+    "pending_selectors": [
+      "[data-eid=\"financials.performance\"][data-pending]",
+      "[data-eid=\"financials.conversion\"][data-pending]"
+    ],
+    "press": [
+      "Financials"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "financials.page",
+    "scene": "financials-overview-served",
+    "settings": {},
+    "shot": "financials-overview-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/Financials.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "is not served by your linked providers",
+      "Currency:",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"financials.tabs\"]"
+    ],
+    "hop2_paths": [
+      "get/fundamentals"
+    ],
+    "hover": null,
+    "id": "financials-statistics",
+    "pending_selectors": [
+      "[data-eid=\"financials.table.statistics\"][data-pending]"
+    ],
+    "press": [
+      "Financials",
+      "Statistics"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "financials.page",
+    "scene": "financials-statistics-served",
+    "settings": {},
+    "shot": "financials-statistics-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/reference/ui/Financials.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "Executives is not served by your linked providers",
+      "—"
+    ],
+    "frame_selectors": [
+      ".fn-body table thead"
+    ],
+    "hop2_paths": [
+      "get/executive_comp"
+    ],
+    "hover": null,
+    "id": "financials-executives",
+    "pending_selectors": [
+      ".fn-body tr.none"
+    ],
+    "press": [
+      "Financials",
+      "Executives"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "financials.page",
+    "scene": "executives-tab",
+    "settings": {},
+    "shot": "executives-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/watchlist/ui/Volume.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "get/bars"
+    ],
+    "hover": null,
+    "id": "financials-volume",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [
+      "get/details"
+    ],
+    "refused": [],
+    "refused_by": [
+      "[data-eid=\"details\"] [data-eid=\"details.row.refused\"]"
+    ],
+    "root": null,
+    "root_eid": "details.volume",
+    "scene": "details-volume",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/details",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/calendar/ui/Calendar.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "get/(economic|earnings)"
+    ],
+    "hover": null,
+    "id": "calendar",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "calendar",
+    "scene": "calendar-economic",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/watchlist$",
+      "get/quotes",
+      "ui$"
+    ],
+    "file": "plugins/watchlist/ui/advanced/Advanced.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"advanced.symbols\"]",
+      "[data-eid=\"advanced.row\"]"
+    ],
+    "hop2_paths": [
+      "get/details"
+    ],
+    "hover": null,
+    "id": "advanced",
+    "pending_selectors": [],
+    "press": [
+      "Advanced view"
+    ],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "advanced",
+    "scene": "advanced-overview",
+    "settings": {},
+    "shot": "advanced-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$"
+    ],
+    "file": "plugins/watchlist/ui/Details.tsx",
+    "filled": [
+      "[data-eid=\"details.head\"]"
+    ],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"details.head\"]",
+      "[data-eid=\"details.now\"]"
+    ],
+    "hop2_paths": [
+      "get/details"
+    ],
+    "hover": null,
+    "id": "details",
+    "pending_selectors": [
+      "[data-eid=\"details.stats\"]"
+    ],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "details",
+    "scene": "pane-details",
+    "settings": {},
+    "shot": "watchlist-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "plugins/watchlist/ui/Watchlist.tsx",
+    "filled": [
+      ".wl"
+    ],
+    "forbidden_texts": [
+      "No desk",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"watchlist.head\"]",
+      "[data-eid=\"watchlist.lists\"]",
+      "[data-eid=\"watchlist.add\"]",
+      "[data-eid=\"watchlist.more\"]",
+      "[data-eid=\"watchlist.cols\"]",
+      "[data-eid=\"watchlist.list\"]"
+    ],
+    "hop2_paths": [
+      "get/details",
+      "get/quotes"
+    ],
+    "hover": null,
+    "id": "watchlist",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [
+      "[data-eid=\"watchlist.refused\"]"
+    ],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "watchlist",
+    "scene": "watchlist",
+    "settings": {},
+    "shot": "watchlist-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$"
+    ],
+    "file": "plugins/screener/ui/Screener.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "get/screener"
+    ],
+    "hover": null,
+    "id": "hotlists-screener",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "screener",
+    "scene": "screener",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$"
+    ],
+    "file": "plugins/options/ui/ChainMode.tsx",
+    "filled": [
+      "[data-eid=\"options.expiry\"]"
+    ],
+    "forbidden_texts": [
+      "No desk",
+      "No chart",
+      "—"
+    ],
+    "frame_selectors": [
+      ".ox-filters",
+      ".ox-head"
+    ],
+    "hop2_paths": [
+      "expiry="
+    ],
+    "hover": null,
+    "id": "option-chain",
+    "pending_selectors": [
+      "[data-eid=\"options.listing.loading\"]"
+    ],
+    "press": [],
+    "refuse": [],
+    "refused": [
+      ".ox-said"
+    ],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "options.chain",
+    "scene": "o-legend-default",
+    "settings": {},
+    "shot": "o-legend-loading",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "plugins/ladder/ui/Ladder.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "No chart",
+      "—"
+    ],
+    "frame_selectors": [
+      ".dm-head"
+    ],
+    "hop2_paths": [
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "trading/"
+    ],
+    "hover": null,
+    "id": "dom",
+    "pending_selectors": [
+      "[data-eid=\"ladder.rows\"]"
+    ],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "ladder",
+    "scene": "dom-l1",
+    "settings": {},
+    "shot": "dom-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$",
+      "desk/[^/]+/chart(/\\d+)?/view$",
+      "desk/[^/]+/chart(/\\d+)?/bars$",
+      "trading/[^/]+/(ticket|draft)$",
+      "ui$"
+    ],
+    "file": "ui/src/trade/Ticket.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "Paper or Live is still loading",
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"tk.head\"]"
+    ],
+    "hop2_paths": [
+      "get/quotes"
+    ],
+    "hover": null,
+    "id": "ticket",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "tk",
+    "scene": "ticket-limit",
+    "settings": {},
+    "shot": null,
+    "whole": true
+  },
+  {
+    "door": [
+      "desks$",
+      "link$"
+    ],
+    "file": "ui/src/agent/Agent.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [],
+    "hop2_paths": [
+      "agent/"
+    ],
+    "hover": null,
+    "id": "agent",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "agent",
+    "scene": "agent-picker",
+    "settings": {
+      "taji.agent": "open"
+    },
+    "shot": null,
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$",
+      "desk/[^/]+/layouts?$"
+    ],
+    "file": "plugins/taji-sectors/ui/plugin.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "No members stated",
+      "—"
+    ],
+    "frame_selectors": [
+      ".sectors-plot",
+      ".sectors-foot"
+    ],
+    "hop2_paths": [
+      "get/constituents"
+    ],
+    "hover": null,
+    "id": "sector-map",
+    "pending_selectors": [
+      "[data-eid=\"taji-sectors.map.pending\"]"
+    ],
+    "press": [],
+    "refuse": [],
+    "refused": [
+      "[data-eid=\"taji-sectors.map.error\"]"
+    ],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "taji-sectors.map",
+    "scene": "pane-sectors",
+    "settings": {},
+    "shot": null,
+    "whole": false
+  }
+]

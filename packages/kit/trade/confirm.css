@@ -1,0 +1,13 @@
+/* the confirm (Confirm.tsx, and the window's Quit.tsx): `ui/Alert.tsx` inline at 300px, its acts at their own width on
+   the right; its lines in --ink */
+.confirm:focus-visible{outline:none}
+.confirm.tb-alert{width:min(300px,calc(100vw - 32px))}
+.confirm .tb-alert__actions{flex-direction:row;justify-content:flex-end;align-items:center;gap:var(--sp-8)}
+.cf-lines{display:flex;flex-direction:column;gap:var(--sp-4);margin-bottom:var(--sp-8);font-size:var(--fs-body);color:var(--ink)}
+.confirm .tk-in{width:100%;margin-top:var(--sp-8)}
+/* on the phone, the sheet's review: the lines over the act, Keep last, 16px between them (the act is a commit) */
+.cf-sheet{display:flex;flex-direction:column;gap:var(--sp-16);padding:var(--sp-8) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom));font-size:var(--fs-page-line)}
+.cf-sheet .cf-lines{margin:0;font-size:var(--fs-page-line)}
+.cf-foot{display:grid;gap:var(--sp-16)}
+.cf-foot .act{height:auto;min-height:48px;font-size:var(--fs-title);font-weight:500}
+.cf-foot [data-commit]{min-height:56px;font-weight:600}

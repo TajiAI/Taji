@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": false,
+    "types": [],
+    "paths": { "@taji/indicators": ["../agent/skills/taji/references/taji.d.ts"] }
+  },
+  "include": ["../docs/**/examples/**/*.ts"],
+  "exclude": ["../docs/**/target/**"]
+}

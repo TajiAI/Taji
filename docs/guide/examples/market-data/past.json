@@ -1,0 +1,41 @@
+{
+  "metadata": {
+    "adjustment": "raw",
+    "dataset_id": "bars:csv-source:SPY:D:raw",
+    "provider": "{\"equity:SPY\":\"csv-source\"}",
+    "source": "{\"equity:SPY\":\"store\"}",
+    "timeframe": "D"
+  },
+  "rows": [
+    {
+      "symbol": "SPY",
+      "provider": "csv-source",
+      "start_dt": "2026-11-24T00:00:00+00:00",
+      "knowable": "2026-11-24T21:00:00+00:00",
+      "open": 137.68,
+      "high": 138.22,
+      "low": 136.76,
+      "close": 137.32,
+      "volume": 5500000,
+      "vwap": null,
+      "trade_count": null,
+      "up_volume": null,
+      "down_volume": null
+    },
+    {
+      "symbol": "SPY",
+      "provider": "csv-source",
+      "start_dt": "2026-11-25T00:00:00+00:00",
+      "knowable": "2026-11-25T21:00:00+00:00",
+      "open": 137.31,
+      "high": 140.3,
+      "low": 136.39,
+      "close": 139.53,
+      "volume": 2000000,
+      "vwap": null,
+      "trade_count": null,
+      "up_volume": null,
+      "down_volume": null
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+id = "taji-darkpool"
+name = "Dark pool"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+skill = ["SKILL.md"]
+
+[process]
+run = ["taji-darkpool"]
+
+[grants]
+reads = ["trades"]
+
+[[sources]]
+id = "taji-darkpool"
+reads = [
+  { class = "equity", product = ["taji-darkpool.prints", "taji-darkpool.levels", "taji-darkpool.share"], span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "prints"
+description = "Off-exchange prints of at least min_usd."
+needs = [{ product = "trades", span = "live", fields = ["off_exchange", "size"] }]
+shape = "marks"
+store = true
+words = [
+  { name = "min_usd", type = "int", default = 1000000, min = 0, doc = "Minimum notional, price times size, in dollars." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "price", type = "decimal", unit = "price" },
+  { name = "size", type = "float", unit = "shares" },
+  { name = "notional", type = "float", unit = "usd", doc = "Price times size." },
+  { name = "side", type = "int", doc = "1 where the print states a buy aggressor, -1 a sell, 0 where it states none." },
+]
+
+[[products]]
+name = "levels"
+description = "Notional of the off-exchange prints of at least min_usd, by price, per New York session."
+needs = [{ product = "trades", span = "live", fields = ["off_exchange", "size"] }]
+shape = "profile"
+store = true
+model = "Each row is the sum of price times size per print price over the prints seen since the stream opened in the current New York calendar day whose off_exchange is true and whose notional is at least min_usd; a new session starts at midnight in New York."
+words = [
+  { name = "min_usd", type = "int", default = 1000000, min = 0, doc = "Minimum notional, price times size, in dollars." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", unit = "usd", doc = "Notional at the price." },
+]
+
+[[products]]
+name = "share"
+description = "Off-exchange share of traded volume, one row a minute."
+needs = [{ product = "trades", span = "live", fields = ["off_exchange", "size"] }]
+shape = "values"
+store = true
+model = "Per minute, off-exchange volume over the volume of the prints that state off_exchange; a print that states none counts on neither side, and a minute with no stated print has no row."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "share", type = "float", unit = "ratio", doc = "Off-exchange volume over stated volume." },
+  { name = "volume", type = "float", unit = "shares", doc = "Volume of the prints that state off_exchange." },
+]
+
+[[ui.layers]]
+id = "taji-darkpool.prints"
+label = "Off-exchange prints"
+product = "taji-darkpool.prints"
+renderer = "taji.bubbles"
+slot = "above"
+style = [
+  { name = "min_size", type = "float", default = 0, min = 0, doc = "Hide groups of prints under this many shares." },
+  { name = "size_ref", type = "float", default = 0, min = 0, doc = "Shares drawn at the largest bubble; 0 is the view's largest." },
+]
+
+[[ui.layers]]
+id = "taji-darkpool.levels"
+label = "Off-exchange levels"
+product = "taji-darkpool.levels"
+renderer = "taji.profile"
+slot = "dock"
+style = [
+  { name = "anchor", type = "string", default = "edge", values = ["center", "edge"], doc = "Where the bars start: the dock's edge at the price axis, or its middle." },
+]

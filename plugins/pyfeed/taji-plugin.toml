@@ -1,0 +1,21 @@
+id = "pyfeed"
+name = "Pyfeed"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["pyfeed.py"]
+python = {}
+
+[[sources]]
+id = "pyfeed"
+reads = [
+  { class = "crypto", product = "bars", span = "history" },
+  { class = "crypto", product = "bars", span = "live", delay_s = 0 },
+  { class = "crypto", product = "quotes", span = "now" },
+  { class = "crypto", product = "depth", span = "now" },
+  { class = "crypto", product = "depth", span = "live", delay_s = 0 },
+  { class = "option", product = "chains", span = "history" },
+  { class = "equity", product = "earnings", span = "history" },
+]
+bars = { timeframes = ["1m", "D"] }

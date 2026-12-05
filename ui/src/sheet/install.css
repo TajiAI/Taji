@@ -1,0 +1,29 @@
+/* The sheet's plugins (`Install.tsx`): rows as Connections' provider rows, a line per grant, and a text a line holds in a
+   well of its own that scrolls. */
+.in-sec{margin-top:var(--sp-24)}
+.in-none{margin-top:var(--sp-8);color:var(--ink-2)}
+.in-rows{list-style:none;margin:var(--sp-8) 0 0;padding:0}
+.in-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8) var(--sp-12);padding:var(--sp-12) 0;border-top:1px solid var(--hair-glass)}
+.in-row:first-child{border-top:0}
+.in-who{flex:1 1 0;min-width:0}
+.in-name{font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
+.in-cap{margin-top:var(--sp-2);font-size:var(--fs-ui);color:var(--ink-2)}
+.in-ready{margin-top:var(--sp-2);font-size:var(--fs-ui);color:var(--ink-2)}
+/* What an offer needs, a class to a line: its name, ready or what's missing, then Link */
+.in-needs{list-style:none;margin:var(--sp-8) 0 var(--sp-24);padding:0;font-size:var(--fs-ui)}
+.in-needs li{display:flex;align-items:center;gap:var(--sp-12);padding:var(--sp-8) 0;border-top:1px solid var(--hair-glass)}
+.in-needs li:first-child{border-top:0}
+.in-needs-text{display:flex;flex-direction:column;gap:var(--sp-2);flex:1;min-width:0}
+.in-needs-cls{color:var(--ink)}
+.in-needs-what{color:var(--ink-2)}
+.in-acts{display:flex;flex-wrap:wrap;gap:var(--sp-8);flex-basis:100%}
+.in-row>.in-said{flex-basis:100%;margin-top:0}
+.in-lines{margin:var(--sp-8) 0 0;padding:0 0 0 var(--sp-16);font-size:var(--fs-ui);color:var(--ink)}
+.in-lines li+li{margin-top:var(--sp-8)}
+.in-text{margin:var(--sp-8) 0 0;max-height:180px;overflow:auto;padding:var(--sp-8) var(--sp-12);background:var(--well);box-shadow:var(--rim-well);
+  border-radius:var(--r-well);font-family:var(--mono);font-size:var(--fs-dense);line-height:1.5;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.in-said{margin-top:var(--sp-16)}
+.in-said-title{font-size:var(--fs-ui);font-weight:500;color:var(--danger)}
+.in-said .t-body{margin-top:var(--sp-2);color:var(--ink-2);overflow-wrap:anywhere}
+/* forced colours drop the well's rim: a CanvasText edge instead */
+@media (forced-colors:active){.in-text{outline:1px solid CanvasText;outline-offset:-1px}}

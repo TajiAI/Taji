@@ -1,0 +1,80 @@
+/* EB Garamond Italic from Google Fonts, subset to the glyphs of "Taji": the wordmark's face */
+@font-face { font-family: "EB Garamond"; font-style: italic; font-weight: 400; src: url("./eb-garamond-italic.woff2") format("woff2"); }
+/* The first run:
+   one strip over two stages, cross-faded. */
+.first{
+  position:fixed;inset:0;display:flex;flex-direction:column;
+  background:var(--ground);color:var(--ink);font:400 var(--fs-table)/var(--lh-page) var(--sans);
+  transition:background-color var(--dur-2),color var(--dur-2)}
+/* the top bar: its gold lockup, Quit on the right, over the hero's column
+   with its glass; over the board, bare and on the board's column */
+.first-top{flex:none;display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 max(var(--sp-32),calc((100% - 1320px) / 2))}
+.first.warm .first-top{padding:0 max(var(--sp-32),calc((100% - 1056px) / 2));background:var(--glass-hud-fill);-webkit-backdrop-filter:blur(var(--glass-hud-blur)) saturate(var(--glass-saturate));backdrop-filter:blur(var(--glass-hud-blur)) saturate(var(--glass-saturate));border-bottom:1px solid var(--line)}
+@media (prefers-reduced-transparency:reduce){
+  .first.warm .first-top{background:linear-gradient(var(--glass-hud-fill) 0 0) var(--ground);-webkit-backdrop-filter:none;backdrop-filter:none}
+}
+.first .wordmark{display:inline-flex;align-items:center;gap:10px;font:italic 400 var(--fs-figure)/1 var(--serif);letter-spacing:0.095em;color:var(--gold)}
+.first .mark{width:28px;height:28px;flex:none}
+.first .text-btn{color:var(--ink-2);border-radius:var(--r-control)}
+.first .text-btn:hover{color:var(--ink)}
+.first .text-btn:disabled{color:var(--ink-3);cursor:default}
+.first-stages{position:relative;flex:1;min-height:0;container:stages/size}
+.first-stage{position:absolute;inset:0;transition:opacity var(--dur-2),visibility var(--dur-2)}
+.first[data-stage="welcome"] .first-board,.first[data-stage="board"] .welcome{opacity:0;visibility:hidden;pointer-events:none}
+.first-board{display:flex;flex-direction:column}
+/* where the welcome's view stood, once it did not stay up: one line and Retry, centred */
+.first-retry{height:100%;display:grid;place-content:center;justify-items:center;gap:var(--sp-16);font-size:var(--fs-page-body);color:var(--ink-2)}
+.first-retry p{margin:0}
+.first-board>.connections{flex:1}
+.first-next{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:var(--sp-16);padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-24)}
+.first-status{font-size:var(--fs-table);line-height:36px;color:var(--ink-2)}
+/* the Agent docked on the board: left of the link sheet's pane, or at the right edge once it closes */
+.first-agent{position:fixed;z-index:20;top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap));right:var(--frame-gap);bottom:var(--frame-gap);width:var(--first-agent-w);display:flex}
+.first-agent[data-sheet="true"]{right:calc(420px + 2 * var(--frame-gap))}
+.first-agent>.agent{flex:1;border-radius:var(--r-glass-dialog)}
+.first[data-agent] .first-next{margin-right:calc(var(--first-agent-w) + var(--frame-gap))}
+
+/* The hero: title and purpose left, the entry right, the exchange full width
+   beneath, given what height is left; its own tokens on the warm palette. Fits 960×640 unscrolled: the title scales off the stage (cqh). */
+.first.warm{
+  --surface-1:#1a1815;--surface-2:#22201c;--r-control:8px;
+  --glass-hud-fill:rgb(24 21 18 / 46%);--glass-hud-blur:20px;--glass-saturate:150%}
+.welcome{
+  --fs-display:clamp(40px,8.5cqh,56px);
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,400px);grid-template-rows:auto minmax(120px,1fr);gap:clamp(var(--sp-24),5cqh,40px) 48px;
+  align-items:start;overflow:auto;font-size:var(--fs-page-body);
+  padding:clamp(var(--sp-24),6cqh,var(--sp-48)) max(var(--sp-32),calc((100% - 1056px) / 2)) var(--sp-24)}
+.welcome h1{margin:0;font-size:var(--fs-display);font-weight:500;letter-spacing:-0.02em;line-height:1.08;max-width:14ch;text-wrap:balance}
+.welcome .hero-line{margin:var(--sp-16) 0 0;color:var(--ink-2)}
+.welcome .hero-line span{color:var(--ink)}
+/* the entry's top on the title's first line, past the h1's half-leading */
+.welcome .entry{margin-top:2px;font-size:var(--fs-page-caption)}
+.welcome .field{margin-bottom:var(--sp-12)}
+.welcome .field:empty{display:none}
+/* the backup password: liquikit's Field and Input, its label and words the welcome's type; never an opacity on the
+   field, which would blank its glass */
+.welcome .pw .glass-ui-field__label{font:400 var(--fs-page-caption)/var(--lh-page) var(--sans);color:var(--ink-2)}
+.welcome .pw .glass-ui-input__row{padding:0 var(--sp-16)}
+.welcome .pw .glass-ui-input__control{font:var(--fs-page-line) var(--sans);color:var(--ink)}
+.welcome .pw .glass-ui-input__control:disabled{opacity:.4}
+/* the glass in the welcome's warm grey, not liquikit's cool one */
+.welcome .glass-pane[data-theme="dark"]{--glass-pane-tint:var(--surface-2)}
+.welcome .seg-note{font-size:var(--fs-page-caption);color:var(--ink-2)}
+/* the acts stacked full width, as the landing's sign-ins: liquikit glass Buttons, their words left at the welcome's 44px */
+.welcome .foot{display:grid;gap:var(--sp-8)}
+.welcome .auth .glass-ui-button__label{justify-content:flex-start;gap:var(--sp-12);height:44px;padding:0 var(--sp-16);font:500 var(--fs-page-line)/1 var(--sans);color:var(--ink)}
+.welcome .auth .glass-ui-button__label svg{flex:none;width:20px;height:20px;stroke-width:1.5}
+.welcome .refused{font-size:var(--fs-page-caption);color:var(--danger)}
+.welcome .done{display:inline-flex;align-items:center;gap:var(--sp-8);height:36px;color:var(--yours)}
+.welcome .dot{background:var(--yours)}
+.welcome .wipe-arm{margin-top:var(--sp-12);font-size:var(--fs-page-caption)}
+.welcome .hero-art{grid-column:1 / -1;width:100%;aspect-ratio:2.6 / 1;max-height:100%}
+/* the exchange fills the hero's slot */
+.welcome .hero-art .exchange{width:100%;height:100%;margin:0}
+.first-top .quit{font-size:var(--fs-table-2);font-weight:500}
+@media (max-width:900px){
+  .first .first-top,.first.warm .first-top{padding:0 var(--sp-16)}
+  .welcome{--fs-display:40px;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(160px,1fr);padding:var(--sp-32) var(--sp-16) var(--sp-24)}
+  .welcome .hero-art{aspect-ratio:1.6 / 1}
+}
+.welcome .vault-saved{margin-top:var(--sp-8)}

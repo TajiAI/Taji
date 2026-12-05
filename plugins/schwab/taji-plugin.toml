@@ -1,0 +1,35 @@
+id = "schwab"
+name = "Schwab"
+version = "0.1.0"
+about = "Your Schwab brokerage account, reached through your own Trader API app: orders and market data."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "schwab"
+
+[[link]]
+form = "schwab"
+env = "live"
+kind = "oauth"
+group = "Brokerages"
+title = "Schwab"
+lede = "Your app's client ID, client secret and callback URL. Taji seals them in the vault, then you sign in in your browser. Your browser may warn about Taji's own certificate for 127.0.0.1: on a Mac, approve the system dialog on this device once if asked; then go on past any browser warning."
+next = "Paste your app's client ID, client secret and callback"
+risk = "Real money: Schwab has no paper account; the order path has not been run against Schwab."
+act = "Sign in"
+paste = true
+relink = "Your Schwab sign-in lasts 7 days and is due"
+brief = { why = "Your Schwab accounts and their price history: the window shows them; your agent reads them.", reads = "Taji reads your balances, positions and orders, and Schwab's price history.", never = "Taji never moves money in or out, and never sees your Schwab password: you sign in on Schwab's own page.", need = "Your own Trader API – Individual app (its client ID and client secret) with both products approved, then a sign-in in your browser every 7 days." }
+steps = [
+  { id = "developer", yours = true, title = "Register as a developer", say = "Hold a Schwab brokerage account before registering.\nOn the Schwab Developer Portal, create a developer account and sign in.", open = "https://developer.schwab.com" },
+  { id = "app", title = "Create your app", say = "Choose the Individual Developer role.\nIn API Products, Request Access on Trader API - Individual, then open Dashboard, Apps.\nPress Create App and pick Accounts and Trading Production and Market Data Production.\nSet Order Limit to 120 and Callback URL to https://127.0.0.1:8182 exactly, then submit.", open = "https://developer.schwab.com" },
+  { id = "review", title = "Wait for Schwab's review", say = "Schwab marks your app Ready For Use on the Apps dashboard when review finishes.\nNothing to do until then.", wait_s = 172800 },
+]
+fields = [
+  { name = "key", label = "Client ID", kind = "secret" },
+  { name = "secret", label = "Client secret", kind = "secret" },
+  { name = "callback", label = "Callback URL", kind = "url", default = "https://127.0.0.1:8182" },
+]
+sources = [
+  ["Schwab Developer Portal", "https://developer.schwab.com"],
+]

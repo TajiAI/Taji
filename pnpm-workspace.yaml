@@ -1,0 +1,32 @@
+packages:
+  - 'agent'
+  - 'packages/*'
+  - 'plugins'
+  - 'plugins/whatsapp/sidecar'
+  - 'ui'
+  - 'window'
+# pnpm's own default, stated: Forge refuses an isolated pnpm layout unless a hoist pattern is set (window/).
+hoistPattern:
+  - '*'
+# One @types/node, Electron 45's Node line (24): two in ui's program (bun-types and electron's) break ChildProcess in ui/walk/window.ts.
+overrides:
+  '@types/node': 24.19.4
+# Baileys' required sharp peer serves only a thumbnail path the sidecar skips (jpegThumbnail: ""); autoInstallPeers would pull its libvips natives.
+  'baileys>sharp': '-'
+# Rebuild needs node-gyp (and its tar) only to compile a native module in window's dependencies, and window has none: haptic.node is built by window/native/build.sh.
+  '@electron/rebuild>node-gyp': '-'
+# Baileys' preinstall checks the Node version and protobufjs' postinstall warns when the range for protobufjs does not start with `~`: neither builds anything.
+# @tanstack/react-table ships agent skills for its own API: Taji's agent does not write table code.
+permissions:
+  baileys:
+    build: false
+  protobufjs:
+    build: false
+  '@tanstack/react-table':
+    skills: false
+# No release-age cooldown on a bump: take the latest release.
+minimumReleaseAge: 0
+# pino@9.14.0 trips no-downgrade today.
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  - pino@9.14.0

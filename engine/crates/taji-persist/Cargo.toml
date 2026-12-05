@@ -1,0 +1,19 @@
+[package]
+name = "taji-persist"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+# The state directory and `TAJI_STATELESS`, read by every crate that keeps a file.
+
+[dependencies]
+# Platform-native per-user data root for the default state directory.
+dirs = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

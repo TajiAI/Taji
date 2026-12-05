@@ -1,0 +1,13 @@
+id = "solo"
+name = "Solo"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[[ui.panes]]
+kind = "solo.hello"
+label = "Hello"
+icon = "ui/hello.svg"
+
+[[ui.panes]]
+kind = "solo.chart"
+label = "Map"

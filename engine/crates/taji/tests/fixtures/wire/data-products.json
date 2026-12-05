@@ -1,0 +1,516 @@
+[
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "crypto",
+      "future_option",
+      "forex"
+    ],
+    "product": "bars",
+    "requires": [
+      "symbols",
+      "timeframe"
+    ],
+    "takes": [
+      "symbols",
+      "timeframe",
+      "from",
+      "to",
+      "limit",
+      "session",
+      "adjustment",
+      "at",
+      "store_only"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "crypto",
+      "future_option"
+    ],
+    "product": "trades",
+    "requires": [
+      "symbols",
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "session",
+      "at",
+      "quotes",
+      "hold"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "crypto",
+      "future_option",
+      "forex"
+    ],
+    "product": "quotes",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "fields",
+      "indicative",
+      "at",
+      "hold",
+      "session"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "future",
+      "option",
+      "crypto",
+      "future_option"
+    ],
+    "product": "depth",
+    "requires": [
+      "symbols",
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at",
+      "ticks",
+      "levels",
+      "hold"
+    ]
+  },
+  {
+    "classes": [
+      "option",
+      "future_option"
+    ],
+    "product": "chains",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "expiry",
+      "expiry_from",
+      "expiry_to",
+      "dte",
+      "dte_from",
+      "dte_to",
+      "period",
+      "root",
+      "strikes",
+      "strike_min",
+      "strike_max",
+      "strike_pct",
+      "strike_sd",
+      "spread_pct",
+      "right",
+      "from",
+      "at",
+      "store_only",
+      "hold"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "corporate_actions",
+    "requires": [
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "news",
+    "requires": [
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "crypto",
+      "forex"
+    ],
+    "product": "screener",
+    "requires": [
+      "class",
+      [
+        "list",
+        "scan"
+      ]
+    ],
+    "takes": [
+      "from",
+      "to",
+      "limit",
+      "scan",
+      "filter",
+      "sort",
+      "frequency",
+      "list",
+      "market",
+      "at",
+      "where",
+      "sort_by"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "fundamentals",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "kind",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "earnings",
+    "requires": [
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "filings",
+    "requires": [
+      [
+        "symbols",
+        "text"
+      ]
+    ],
+    "takes": [
+      "symbols",
+      "forms",
+      "items",
+      "period",
+      "text",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "filing_sections",
+    "requires": [
+      "accession"
+    ],
+    "takes": [
+      "accession",
+      "section",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "insider_trades",
+    "requires": [],
+    "takes": [
+      "symbols",
+      "insider",
+      "kinds",
+      "roles",
+      "min_value",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "holdings",
+    "requires": [],
+    "takes": [
+      "symbols",
+      "filer",
+      "quarter",
+      "quarters",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "ownership_stakes",
+    "requires": [],
+    "takes": [
+      "symbols",
+      "forms",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "executive_comp",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "crypto",
+      "future_option",
+      "forex"
+    ],
+    "product": "search",
+    "requires": [
+      [
+        "search",
+        "symbols",
+        "exchanges",
+        "contracts",
+        "members",
+        "lists"
+      ]
+    ],
+    "takes": [
+      "search",
+      "exact",
+      "first",
+      "criteria",
+      "projection",
+      "at",
+      "symbols",
+      "exchanges",
+      "contracts",
+      "members",
+      "lists",
+      "limit",
+      "from",
+      "to"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "future_option"
+    ],
+    "product": "statistics",
+    "requires": [
+      "symbols",
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "kind",
+      "period",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "imbalance",
+    "requires": [
+      "symbols",
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at",
+      "hold"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "future_option"
+    ],
+    "product": "status",
+    "requires": [
+      "symbols",
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at",
+      "hold"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "crypto",
+      "future_option",
+      "forex"
+    ],
+    "product": "instrument",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "cusip",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity",
+      "index",
+      "future",
+      "option",
+      "crypto",
+      "future_option",
+      "forex"
+    ],
+    "product": "details",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "index"
+    ],
+    "product": "index_daily",
+    "requires": [
+      "symbols",
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "index"
+    ],
+    "product": "constituents",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols"
+    ]
+  },
+  {
+    "classes": [
+      "option"
+    ],
+    "product": "option_flow",
+    "requires": [
+      "symbols",
+      "from"
+    ],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  }
+]

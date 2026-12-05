@@ -1,0 +1,34 @@
+/* The agent's acts awaiting approval (Approvals.tsx): a column of Taji glass cards with two places. At the canvas's top
+   centre with the toast stack (notices.css), the head's words haloed over the plot, under the legend's row (the top
+   padding); or docked in the drawn conversation's `.cp-gates` (agent.css) under its head, at its width, static and
+   scrolling past half its height, with no anchor so the toast stack stays at top centre. Each card the parked act, its
+   account, what it does, time left, Decline and Approve; an arrival's words are said off screen. In the phone's sheet
+   (the deep link) the same card unglassed, its foot Approve over Decline, 16px apart, or its end's line and Done; an
+   act's label wraps rather than clips */
+.apv{display:flex;flex-direction:column;gap:var(--sp-8);padding-top:var(--apv-top,var(--sp-32));anchor-name:--approvals}
+.cp-gates>.apv{position:static;width:auto;translate:none;padding-top:0;anchor-name:none;pointer-events:auto;min-height:0;overflow-y:auto}
+.cp-gates>.apv>*{flex:none}
+.cp-gates .apv-foot{flex-wrap:wrap;justify-content:flex-end}
+.cp-gates .apv-left{white-space:nowrap}
+.apv-head{padding:0 var(--sp-4);font-size:var(--fs-dense);color:var(--ink-2);text-shadow:var(--halo)}
+@container win (max-width:532px){.apv>.apv-head{text-align:center}.cp-gates>.apv>.apv-head{text-align:start}}
+.apv-card{display:flex;flex-direction:column;gap:var(--sp-6);padding:var(--sp-12) var(--sp-12) var(--sp-12) var(--sp-16);
+  pointer-events:auto;font-size:var(--fs-body);color:var(--ink-2)}
+.apv-sum{font-size:var(--fs-ui);font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.apv-acct{display:flex;align-items:center;gap:var(--sp-8);color:var(--ink)}
+.apv-lines{display:flex;flex-direction:column}
+.apv-fields{display:flex;flex-direction:column;gap:var(--sp-2);margin:0}
+.apv-fields div{display:flex;gap:var(--sp-8)}
+.apv-fields dt{flex:none;color:var(--ink-2)}
+.apv-fields dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.apv-why{margin:0}
+.apv-said{color:var(--down);overflow-wrap:anywhere}
+.apv-arrived{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.apv-foot{display:flex;align-items:center;gap:var(--sp-8);margin-top:var(--sp-4)}
+.apv-left{margin-right:auto;font-size:var(--fs-dense);color:var(--ink-2)}
+.apv-sheet{display:flex;flex-direction:column;gap:var(--sp-8);padding:var(--sp-4) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom));
+  font-size:var(--fs-page-line);color:var(--ink-2)}
+.apv-sheet .apv-sum{font-size:var(--fs-lead)}
+.apv-acts{display:grid;gap:var(--sp-16);margin-top:var(--sp-8)}
+.apv-acts .glass-ui-button__label{height:auto;min-height:50px;padding-block:var(--sp-8);white-space:normal;text-align:center;line-height:1.25}
+.apv-ended{margin:0;font-size:var(--fs-page-body);font-weight:600;color:var(--ink)}

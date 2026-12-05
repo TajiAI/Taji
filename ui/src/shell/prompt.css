@@ -1,0 +1,33 @@
+/* The window's composer (Prompt.tsx): the kit's composer (thread.aui.tsx: the box, the row under it), min(720px, 60%)
+   of the canvas, centred. With Hiding off it is the canvas's last row, bare on the frame's ground, so the card above it
+   ends short of it. With Hiding on it lies over the canvas and slides below its foot, clipped there, --frame-gap above
+   the foot: its box and row share a Taji glass plate (solid under reduced transparency, as every float's), its corner
+   --r-plate around the box's --r-composer, under the floating ticket and the conversation's floats (z-index 20); while
+   it is hidden the agent's orb is in its place, in a row of its own under the canvas, so the orb never lies over a pane.
+   The kit's rules for the conversation's composer (preflight, the row) reach `.prompt` too (agent/kit.css, agent/agent.css). */
+/* The composer's resting height, a one-line box (52px), the gap and the row (--h-select), read by the conversation's
+   first float (Agent.tsx `Card`), which lies where the composer is not drawn to be measured; the orb's row its 40px and
+   a gap each side. */
+:root{--prompt-h:90px;--prompt-orb-row:calc(40px + 2 * var(--frame-gap))}
+.prompt{flex:none;display:flex;justify-content:center;min-width:0}
+.fr-center:has(>.prompt[data-hide]){padding-bottom:var(--prompt-orb-row)}
+.prompt[data-hide]{position:absolute;z-index:19;inset:auto 0 0;padding-top:var(--sp-24);overflow:clip;pointer-events:none}
+.prompt-slide{width:min(720px,60%);min-width:0}
+.prompt[data-hide] .prompt-slide{padding-bottom:var(--frame-gap)}
+.prompt:not([data-hide]) .prompt-slide{margin-top:var(--frame-gap)}
+/* Hiding off, the row stays while the conversation is shown, so the canvas never resizes on its show and hide. */
+.prompt:not([data-hide]){min-height:calc(var(--prompt-h) + var(--frame-gap))}
+/* Hidden, the agent's orb (Orb.tsx `LiveOrb`, 40px) stands in, in its row's middle in a soft cyan glow, or at its right
+   quarter beside a hidden dock's handle: at 55% until the pointer or focus is on it; it fades as the composer comes. */
+.prompt-orb{position:absolute;bottom:var(--frame-gap);left:50%;translate:-50% 0;display:grid;padding:0;border:0;border-radius:50%;background:none;
+  pointer-events:auto;cursor:pointer;opacity:.55;transition:opacity var(--dur-drawer) ease-out;
+  box-shadow:var(--orb-glow);--orb-ground:var(--composer)}
+.prompt-orb[data-aside]{left:75%}
+.prompt-orb:is(:hover,:focus-visible){opacity:1}
+.prompt-orb[data-shown]{opacity:0;pointer-events:none}
+@media (prefers-reduced-transparency:reduce){.prompt-orb:not([data-shown]){opacity:1}}
+@media (forced-colors:active){.prompt-orb{outline:1px solid CanvasText}}
+.prompt-plate{display:block;width:100%;pointer-events:auto;color:var(--ink);font-size:var(--fs-ui)}
+.prompt-plate.float{padding:var(--sp-6)}
+.prompt :is(.prompt-agent,.prompt-thread){max-width:160px}
+.prompt-thread{color:var(--ink-2)}

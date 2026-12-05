@@ -1,0 +1,12 @@
+
+[[products]]
+name = "tape"
+description = "Each second's summed trade size and the prints its gaps name."
+shape = "values"
+store = true
+model = "Per second a trades batch is knowable at: volume sums its batches' sizes; lost counts the rows the gaps before them name."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "volume", type = "decimal" },
+  { name = "lost", type = "int" },
+]

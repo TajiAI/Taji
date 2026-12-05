@@ -1,0 +1,354 @@
+id = "indicators"
+name = "Indicators"
+version = "0.1.0"
+claims = []
+
+[[kernel.indicators]]
+name = "accdist"
+
+[[kernel.indicators]]
+name = "adr"
+
+[[kernel.indicators]]
+name = "adx"
+
+[[kernel.indicators]]
+name = "adx_dmi"
+
+[[kernel.indicators]]
+name = "alligator"
+
+[[kernel.indicators]]
+name = "alma"
+
+[[kernel.indicators]]
+name = "aroon"
+
+[[kernel.indicators]]
+name = "aroon_osc"
+
+[[kernel.indicators]]
+name = "atr"
+
+[[kernel.indicators]]
+name = "awesome"
+
+[[kernel.indicators]]
+name = "bb_percent_b"
+
+[[kernel.indicators]]
+name = "bbtrend"
+
+[[kernel.indicators]]
+name = "bbw"
+
+[[kernel.indicators]]
+name = "bollinger"
+
+[[kernel.indicators]]
+name = "bop"
+
+[[kernel.indicators]]
+name = "bull_bear_power"
+
+[[kernel.indicators]]
+name = "cci"
+
+[[kernel.indicators]]
+name = "chaikin_osc"
+
+[[kernel.indicators]]
+name = "chande_kroll_stop"
+
+[[kernel.indicators]]
+name = "chandelier_exit"
+
+[[kernel.indicators]]
+name = "chop"
+
+[[kernel.indicators]]
+name = "cmf"
+
+[[kernel.indicators]]
+name = "cmo"
+
+[[kernel.indicators]]
+name = "cog"
+
+[[kernel.indicators]]
+name = "connors_rsi"
+
+[[kernel.indicators]]
+name = "coppock"
+
+[[kernel.indicators]]
+name = "dema"
+
+[[kernel.indicators]]
+name = "demarker"
+
+[[kernel.indicators]]
+name = "donchian"
+
+[[kernel.indicators]]
+name = "dpo"
+
+[[kernel.indicators]]
+name = "efi"
+
+[[kernel.indicators]]
+name = "ema"
+
+[[kernel.indicators]]
+name = "envelope"
+
+[[kernel.indicators]]
+name = "eom"
+
+[[kernel.indicators]]
+name = "fisher"
+
+[[kernel.indicators]]
+name = "highest"
+
+[[kernel.indicators]]
+name = "hma"
+
+[[kernel.indicators]]
+name = "hv"
+
+[[kernel.indicators]]
+name = "ichimoku"
+
+[[kernel.indicators]]
+name = "kama"
+
+[[kernel.indicators]]
+name = "kcw"
+
+[[kernel.indicators]]
+name = "keltner"
+
+[[kernel.indicators]]
+name = "klinger"
+
+[[kernel.indicators]]
+name = "kst"
+
+[[kernel.indicators]]
+name = "lowest"
+
+[[kernel.indicators]]
+name = "lsma"
+
+[[kernel.indicators]]
+name = "ma_cross"
+
+[[kernel.indicators]]
+name = "ma_ribbon"
+
+[[kernel.indicators]]
+name = "macd"
+
+[[kernel.indicators]]
+name = "mass_index"
+
+[[kernel.indicators]]
+name = "mcginley"
+
+[[kernel.indicators]]
+name = "median"
+
+[[kernel.indicators]]
+name = "mfi"
+
+[[kernel.indicators]]
+name = "momentum"
+
+[[kernel.indicators]]
+name = "nvi"
+
+[[kernel.indicators]]
+name = "obv"
+
+[[kernel.indicators]]
+name = "opening_range"
+
+[[kernel.indicators]]
+name = "parabolic_sar"
+
+[[kernel.indicators]]
+name = "pivot_point_levels"
+
+[[kernel.indicators]]
+name = "pmo"
+
+[[kernel.indicators]]
+name = "ppo"
+
+[[kernel.indicators]]
+name = "premarket_range"
+
+[[kernel.indicators]]
+name = "prior_day_levels"
+
+[[kernel.indicators]]
+name = "pullback_ma"
+
+[[kernel.indicators]]
+name = "pvi"
+
+[[kernel.indicators]]
+name = "pvo"
+
+[[kernel.indicators]]
+name = "pvt"
+
+[[kernel.indicators]]
+name = "pzo"
+
+[[kernel.indicators]]
+name = "rci"
+
+[[kernel.indicators]]
+name = "rci_ribbon"
+
+[[kernel.indicators]]
+name = "relative_volume"
+
+[[kernel.indicators]]
+name = "rma"
+
+[[kernel.indicators]]
+name = "roc"
+
+[[kernel.indicators]]
+name = "rsi"
+
+[[kernel.indicators]]
+name = "rvgi"
+
+[[kernel.indicators]]
+name = "rvi"
+
+[[kernel.indicators]]
+name = "rwi"
+
+[[kernel.indicators]]
+name = "sma"
+
+[[kernel.indicators]]
+name = "smi"
+
+[[kernel.indicators]]
+name = "smi_ergodic"
+
+[[kernel.indicators]]
+name = "smi_ergodic_osc"
+
+[[kernel.indicators]]
+name = "special_k"
+
+[[kernel.indicators]]
+name = "stc"
+
+[[kernel.indicators]]
+name = "stdev"
+
+[[kernel.indicators]]
+name = "stoch_rsi"
+
+[[kernel.indicators]]
+name = "stochastic"
+
+[[kernel.indicators]]
+name = "supertrend"
+
+[[kernel.indicators]]
+name = "swma"
+
+[[kernel.indicators]]
+name = "szo"
+
+[[kernel.indicators]]
+name = "tema"
+
+[[kernel.indicators]]
+name = "trend_strength"
+
+[[kernel.indicators]]
+name = "trix"
+
+[[kernel.indicators]]
+name = "tsi"
+
+[[kernel.indicators]]
+name = "twap"
+
+[[kernel.indicators]]
+name = "ulcer_index"
+
+[[kernel.indicators]]
+name = "ultimate"
+
+[[kernel.indicators]]
+name = "vhf"
+
+[[kernel.indicators]]
+name = "volatility_stop"
+
+[[kernel.indicators]]
+name = "volume"
+
+[[kernel.indicators]]
+name = "vortex"
+
+[[kernel.indicators]]
+name = "vwap"
+
+[[kernel.indicators]]
+name = "vwma"
+
+[[kernel.indicators]]
+name = "vzo"
+
+[[kernel.indicators]]
+name = "williams_r"
+
+[[kernel.indicators]]
+name = "wma"
+
+[[kernel.indicators]]
+name = "woodies_cci"
+
+[[kernel.indicators]]
+name = "iv"
+source = "indicators/iv.ts"
+test = "indicators/iv.test.ts"
+category = "Volatility"
+description = "The underlying's implied volatility off its options, in percent, with its historical volatility beside it."
+needs = [{ product = "statistics", span = "history", fields = ["iv"] }]
+
+[[kernel.indicators]]
+name = "iv_rank"
+source = "indicators/iv_rank.ts"
+test = "indicators/iv_rank.test.ts"
+category = "Volatility"
+description = "Where implied volatility sits between its 52-week low and high, 0 to 100."
+needs = [{ product = "statistics", span = "history", fields = ["iv_rank"] }]
+
+[[kernel.indicators]]
+name = "iv_percentile"
+source = "indicators/iv_percentile.ts"
+test = "indicators/iv_percentile.test.ts"
+category = "Volatility"
+description = "The share of the past 252 sessions whose implied volatility closed below the day's, in percent."
+needs = [{ product = "statistics", span = "history", fields = ["iv_percentile"] }]
+
+[[kernel.indicators]]
+name = "put_call"
+source = "indicators/put_call.ts"
+test = "indicators/put_call.test.ts"
+category = "Volume"
+description = "Put volume over call volume on the underlying's options, or put over call open interest."
+needs = [{ product = "statistics", span = "history", fields = ["put_call_volume"] }]

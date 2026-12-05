@@ -1,0 +1,87 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"equity:SPY\":\"massive\"}",
+    "source": "{\"equity:SPY\":\"vendor\"}"
+  },
+  "pretty": "+--------+------------+--------------+--------+-----------+-----------------+-------------+----------------+------------------------------+--------------------+------+----------------+-----------+----------+----------+\n| symbol | item       | knowable_utc | kind   | period    | period_end_date | fiscal_year | fiscal_quarter | line                         | value              | unit | growth_pct     | accession | restated | provider |\n+--------+------------+--------------+--------+-----------+-----------------+-------------+----------------+------------------------------+--------------------+------+----------------+-----------+----------+----------+\n| SPY    | equity:SPY | 1746072000   | income | quarterly | 2025-03-31      | 2025        | 1              | revenue                      | 800000.0000000000  | usd  |                |           |          | massive  |\n| SPY    | equity:SPY | 1746072000   | income | quarterly | 2025-03-31      | 2025        | 1              | cost_of_revenue              | -500000.0000000000 | usd  |                |           |          | massive  |\n| SPY    | equity:SPY | 1777608000   | income | quarterly | 2026-03-31      | 2026        | 1              | revenue                      | 1000000.0000000000 | usd  | 25.0000000000  |           |          | massive  |\n| SPY    | equity:SPY | 1777608000   | income | quarterly | 2026-03-31      | 2026        | 1              | cost_of_revenue              | -600000.0000000000 | usd  | -20.0000000000 |           |          | massive  |\n| SPY    | equity:SPY | 1777608000   | income | quarterly | 2026-03-31      | 2026        | 1              | consolidated_net_income_loss | 250000.0000000000  | usd  |                |           |          | massive  |\n+--------+------------+--------------+--------+-----------+-----------------+-------------+----------------+------------------------------+--------------------+------+----------------+-----------+----------+----------+",
+  "rows": 8,
+  "schema": [
+    [
+      "symbol",
+      "Utf8",
+      false
+    ],
+    [
+      "item",
+      "Utf8",
+      false
+    ],
+    [
+      "knowable_utc",
+      "Int64",
+      false
+    ],
+    [
+      "kind",
+      "Utf8",
+      false
+    ],
+    [
+      "period",
+      "Utf8",
+      false
+    ],
+    [
+      "period_end_date",
+      "Date32",
+      true
+    ],
+    [
+      "fiscal_year",
+      "Int64",
+      true
+    ],
+    [
+      "fiscal_quarter",
+      "Int64",
+      true
+    ],
+    [
+      "line",
+      "Utf8",
+      false
+    ],
+    [
+      "value",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "unit",
+      "Utf8",
+      false
+    ],
+    [
+      "growth_pct",
+      "Decimal128(38, 10)",
+      true
+    ],
+    [
+      "accession",
+      "Utf8",
+      true
+    ],
+    [
+      "restated",
+      "Boolean",
+      true
+    ],
+    [
+      "provider",
+      "Utf8",
+      true
+    ]
+  ]
+}

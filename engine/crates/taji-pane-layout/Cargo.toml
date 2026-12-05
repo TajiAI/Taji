@@ -1,0 +1,38 @@
+[package]
+name = "taji-pane-layout"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-types = { workspace = true, features = ["schema"] }
+# `Watch`'s instant trigger: the alert rule and its calendar.
+taji-brokerage = { workspace = true }
+log.workspace = true
+# `Pane`, `ChartPane` and the pane vocabulary.
+taji-chart = { path = "../taji-chart" }
+# `Desk.annotations` names
+# `taji_chart_objects::AnnotationSet` directly. The substrate is a LEAF (deps
+# only `taji-types`; never deps back into `taji-pane-layout` or `taji-chart`),
+# so this edge is acyclic even though `taji-chart` (already a dep above) reaches
+# it transitively — Rust can't name a transitive dep, hence the direct edge.
+taji-chart-objects = { path = "../taji-chart-objects" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+# `Note`, `SymbolNote` and the watchlist's words are answers on the wire.
+schemars.workspace = true
+
+[dev-dependencies]
+taji-alpaca = { workspace = true }
+tempfile = "3"
+# `tests/tree.rs`: the verbs' fuzz.
+proptest = "1"
+
+[lints]
+workspace = true

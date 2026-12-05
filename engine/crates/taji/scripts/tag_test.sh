@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# tag.sh in a --no-hardlinks clone of a local bare upstream, signing with a throwaway key set as `~/...`:
+# it exits 0 and prints release.yml's draft flow with all six assets; an unreadable key, or a Cargo.toml or package.json at another version, is refused before any tag exists.
+#   bash engine/crates/taji/scripts/tag_test.sh
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$HOME"
+fail() { echo "tag_test.sh: $*" >&2; exit 1; }
+
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+git config --global gpg.format ssh
+# shellcheck disable=SC2088 # git expands the `~` itself
+git config --global user.signingkey '~/release_key'
+ssh-keygen -q -t ed25519 -N '' -f "$HOME/release_key"
+
+seed="$tmp/seed"
+mkdir -p "$seed/.github"
+git -C "$seed" init -q
+echo "taji-release namespaces=\"git,file\" $(cut -d' ' -f1,2 "$HOME/release_key.pub")" > "$seed/.github/allowed_signers"
+printf '# Changelog\n\n## 0.1.0 - 2026-01-02\n\nFirst.\n' > "$seed/CHANGELOG.md"
+printf '[workspace.package]\nversion = "0.1.0"\n' > "$seed/Cargo.toml"
+printf '{\n  "version": "0.1.0",\n}\n' > "$seed/package.json"
+git -C "$seed" add -A
+git -C "$seed" commit -q -m seed
+git clone -q --bare "$seed" "$tmp/upstream.git"
+
+git clone -q --no-hardlinks "$tmp/upstream.git" "$tmp/ok"
+steps="$(cd "$tmp/ok" && bash "$here/tag.sh" 0.1.0 "$tmp/out")" || fail "exited non-zero with signingkey ~/release_key"
+for want in taji-0.1.0.tar.gz taji-0.1.0.tar.gz.sig Taji-macos-arm64.dmg Taji-windows-x64-setup.exe SHA256SUMS SHA256SUMS.sig \
+  immutable-releases 'gh attestation verify' --signer-workflow --source-ref 'gh release verify'; do
+  grep -q -F -e "$want" <<< "$steps" || fail "the printed steps do not name $want"
+done
+grep -q -i discord <<< "$steps" || fail "the printed steps have no Discord post"
+grep -q -F 'gh release create' <<< "$steps" && fail "the printed steps create a second draft"
+grep -q -F 'gpg.minTrustLevel=fully' "$tmp/out/notes.md" || fail "notes.md's tag check lacks minTrustLevel"
+
+git clone -q --no-hardlinks "$tmp/upstream.git" "$tmp/bad"
+# shellcheck disable=SC2088
+git -C "$tmp/bad" config user.signingkey '~/no_such_key'
+(cd "$tmp/bad" && bash "$here/tag.sh" 0.1.0 "$tmp/out2") >/dev/null 2>&1 && fail "an unreadable signing key was accepted"
+git -C "$tmp/bad" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after the key was refused"
+# The one version source is the workspace's; package.json must agree with it.
+for drift in Cargo.toml package.json; do
+  git clone -q --bare "$tmp/upstream.git" "$tmp/drift-upstream.git"
+  git clone -q --no-hardlinks "$tmp/drift-upstream.git" "$tmp/drift"
+  sed 's/0\.1\.0/0.2.0/' "$tmp/drift/$drift" > "$tmp/drifted" && mv "$tmp/drifted" "$tmp/drift/$drift"
+  git -C "$tmp/drift" commit -q -am "drift $drift"
+  git -C "$tmp/drift" push -q origin HEAD:main
+  (cd "$tmp/drift" && bash "$here/tag.sh" 0.1.0 "$tmp/out-$drift") >/dev/null 2>&1 && fail "a $drift at another version was accepted"
+  git -C "$tmp/drift" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after $drift was refused"
+  rm -rf "$tmp/drift" "$tmp/drift-upstream.git"
+done
+echo "tag_test.sh: ok"

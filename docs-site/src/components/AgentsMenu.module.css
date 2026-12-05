@@ -1,0 +1,152 @@
+/* The header's "For agents" menu: navigation, not a command menu. Links and copy buttons stay in the Tab order;
+   it looks like the page menu (site.css, #page-menu). */
+/* Docusaurus pins the search trigger to the header's end under 997 px: leave its room. */
+@media (max-width: 996px) {
+  .box {
+    margin-inline-end: 2.75rem;
+  }
+}
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background-color var(--dur-1), color var(--dur-1);
+}
+.trigger:hover,
+.trigger[aria-expanded='true'] {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+@media (max-width: 576px) {
+  .label {
+    display: none;
+  }
+}
+
+.menu {
+  inline-size: 360px;
+  max-inline-size: calc(100dvw - 1rem);
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-well);
+  background: var(--surface-card);
+  color: var(--ink);
+  box-shadow: var(--glass-drop);
+}
+/* Right-aligned under the trigger, which sits at the header's end; browsers without anchor positioning get the header's corner. */
+.menu {
+  inset: var(--ifm-navbar-height) 0.5rem auto auto;
+  margin: 0;
+}
+@supports (position-area: block-end) {
+  .menu {
+    inset: auto;
+    margin: 4px 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+}
+.menu ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.menu li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: calc(var(--r-well) - 2px);
+}
+.menu li:hover,
+.menu li:has(:focus-visible) {
+  background: var(--surface-2);
+}
+.menu a {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-block-size: 44px;
+  padding: 4px 10px;
+  border-radius: calc(var(--r-well) - 2px);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  text-decoration: none;
+}
+.menu a:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.menu :is(a, button):focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.menu small {
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 16px;
+}
+.menu li > button {
+  flex: none;
+  min-block-size: 28px;
+  min-inline-size: 76px;
+  margin-inline-end: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-well);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.menu li > button:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.status {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .menu {
+    opacity: 0;
+    translate: 0 -4px;
+    transition: opacity, translate, display, overlay;
+    transition-duration: 0.12s;
+    transition-behavior: allow-discrete;
+  }
+  .menu:popover-open {
+    opacity: 1;
+    translate: 0 0;
+    transition-duration: 0.09s;
+    @starting-style {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+}
+@media (forced-colors: active) {
+  .menu {
+    border-color: CanvasText;
+  }
+}

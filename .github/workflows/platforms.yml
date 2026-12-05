@@ -1,0 +1,162 @@
+name: platforms
+
+# macOS and Windows tests, which ci.yml (Linux) leaves out. release.yml runs them on a v* tag and a dispatch.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  # Full debuginfo overflowed a hosted runner's disk (ld SIGBUS, ENOSPC).
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  test-macos:
+    # The macOS floor is 26 (README, .cargo/config.toml).
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
+      RUSTY_V8_ARCHIVE_SHA256: a4a5484444ad4b5f10dc7bed141236dd9dbeabf2006d14520f19b935d4db4227
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node, Bun, pnpm and Rust at .mise.toml's lines.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+      # uv, for `make setup`'s python.sh (which pins its own 0.13.10).
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      # The toolchain rust-toolchain.toml pins; rustup does not install it on first use.
+      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
+      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - run: make setup
+      - run: pnpm --filter @taji/ui build
+      - run: cargo build --locked -p taji-open
+      # The lint job is Linux's: this lints the macOS-only code.
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: substrate
+      - run: cargo test --locked --no-fail-fast --workspace
+      - run: cargo test --locked --no-fail-fast --workspace
+        working-directory: substrate
+      - run: make test
+      - run: make type-check
+      # Offline: GATE_ONLINE=1 would dial PyPI. The gate's (a) is the Python confinement suite `cargo test` ignores.
+      - run: bash engine/crates/taji/scripts/python_gate.sh
+      - run: bash engine/crates/taji/scripts/desk_gate.sh
+      - run: bash engine/crates/taji/scripts/register_gate.sh
+      # Here for the window server and Chrome the window gates drive; plugin_gate.sh runs process_gate.sh.
+      - run: bash engine/crates/taji/scripts/plugin_gate.sh
+      - run: bash engine/crates/taji/scripts/outsider_gate.sh
+      - run: bash engine/crates/taji/scripts/plugin_install_gate.sh
+      - run: bash engine/crates/taji/scripts/frame_gate.sh
+      - run: bash engine/crates/taji/scripts/ui_gate.sh
+
+  test-windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      # C: has little room; D: is the runner's 14 GB SSD.
+      CARGO_TARGET_DIR: 'D:\t'
+      # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
+      RUSTY_V8_ARCHIVE_SHA256: 0b17ca072bae37dd4ff00e6014d2b413becb031c9342ee11cb8226a5881f62b2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node, Bun, pnpm and Go at .mise.toml's lines; Rust is rust-toolchain.toml's, whose clippy and rustfmt a mise-installed toolchain lacks.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          install_args: node pnpm bun go
+      # uv, for `make setup`'s python.sh (which pins its own 0.13.10).
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
+      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      # GNU make is absent from the image.
+      - run: choco install make -y
+      # libcxx.sh needs clang-cl 21 or later, and the image's LLVM cannot be assumed to be.
+      - name: Install LLVM 21's clang-cl
+        env:
+          LLVM: LLVM-21.1.8-win64.exe
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o "$LLVM" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM"
+          echo "7a5386c26497db1691f320121e5b113364dd0274b98e55f15f4dbc00c0450113  $LLVM" | sha256sum -c -
+          MSYS_NO_PATHCONV=1 "./$LLVM" /S '/D=C:\llvm'
+          rm "$LLVM"
+          printf '%s\n' 'C:\llvm\bin' >> "$GITHUB_PATH"
+      - run: make setup
+      # A sourced export does not reach later steps, so every cargo step gets libcxx.sh's values from here.
+      - name: Compile duckdb-sys against V8's libc++
+        run: |
+          clang-cl --version
+          source engine/crates/taji/scripts/libcxx.sh
+          echo "CXX_x86_64_pc_windows_msvc=$CXX_x86_64_pc_windows_msvc" >> "$GITHUB_ENV"
+          echo "CXXFLAGS_x86_64_pc_windows_msvc=$CXXFLAGS_x86_64_pc_windows_msvc" >> "$GITHUB_ENV"
+      - run: pnpm --filter @taji/ui build
+      - run: cargo build --locked -p taji-open
+      # A failing step must not hide the later ones: one run reports every failure.
+      # The lint job is Linux's: this lints the Windows-only code.
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: substrate
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --workspace --exclude taji-host
+      # The sandbox and python suites confine for real and Windows Server lacks the process security environment; the sandbox suite runs on arm64 (sandbox-windows).
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p taji-host --lib --test process --test proxy --test relay
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --workspace
+        working-directory: substrate
+      - if: ${{ !cancelled() }}
+        run: make test
+      - if: ${{ !cancelled() }}
+        run: make type-check
+      - if: ${{ !cancelled() }}
+        run: git diff --exit-code
+
+  sandbox-windows:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # ProcessContainer is absent without the process security environment; the suite must fail here, never skip.
+      - name: Require the process security environment
+        shell: pwsh
+        run: |
+          Add-Type -Namespace Taji -Name Kernel32 -MemberDefinition @'
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+          public static extern IntPtr LoadLibraryExW(string name, IntPtr file, uint flags);
+          [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+          public static extern IntPtr GetProcAddress(IntPtr module, string name);
+          '@
+          $loadLibrarySearchSystem32 = 0x800
+          $module = [Taji.Kernel32]::LoadLibraryExW("processmodel.dll", [IntPtr]::Zero, $loadLibrarySearchSystem32)
+          if ($module -eq [IntPtr]::Zero) {
+              throw "processmodel.dll could not be loaded on Windows build $([System.Environment]::OSVersion.Version): this image lacks the process security environment ProcessContainer needs"
+          }
+          if ([Taji.Kernel32]::GetProcAddress($module, "CreateProcessSecurityEnvironment") -eq [IntPtr]::Zero) {
+              throw "Windows build $([System.Environment]::OSVersion.Version) does not export CreateProcessSecurityEnvironment: KB5120998's process isolation has not reached this image"
+          }
+      - run: rustup toolchain install
+      - run: cargo test --locked --no-fail-fast -p taji-host --test sandbox

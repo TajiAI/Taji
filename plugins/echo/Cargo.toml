@@ -1,0 +1,15 @@
+[package]
+name = "echo"
+description = "The first process plugin: one verb, one node, spawned confined and spoken to over taji-plugin/1"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-sdk = { path = "../../packages/taji-rs" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

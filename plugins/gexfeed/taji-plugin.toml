@@ -1,0 +1,18 @@
+id = "gexfeed"
+name = "Gexfeed"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["gexfeed.py"]
+python = {}
+
+[[sources]]
+id = "gexfeed"
+reads = [
+  { class = "index", product = "bars", span = "history" },
+  { class = "index", product = "bars", span = "live", delay_s = 0 },
+  { class = "index", product = "quotes", span = "live", delay_s = 0 },
+  { class = "option", product = "chains", span = "history" },
+]
+bars = { timeframes = ["1m"] }

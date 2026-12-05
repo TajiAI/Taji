@@ -1,0 +1,51 @@
+[package]
+name = "taji-secrets"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+# Device-local, at-rest-encrypted, cross-provider secrets vault. Bump crypto
+# crates only in a dedicated change, after re-running the security tests.
+
+[dependencies]
+# Primary AEAD: XChaCha20-Poly1305 (24-byte random nonce → no nonce state).
+# Records + DEK-wrap. Default features (`alloc`, `getrandom`) are exactly what
+# we need (Vec-returning encrypt/decrypt + `Generate`-based randomness).
+chacha20poly1305 = "0.11.0"
+# Zeroize-on-drop for keys and secret buffers. `alloc` enables `Vec<u8>:
+# Zeroize` (needed by `Zeroizing<Vec<u8>>` in `SecretBytes`).
+zeroize = { version = "1.9", features = ["alloc"] }
+# Constant-time secret comparison (round-trip equality without a content oracle).
+subtle = "2.6.1"
+# The vault's one KDF: Argon2id V0x13. We drive `hash_password_into_with_
+# memory` with a block buffer WE allocate (in a `Zeroizing<Vec<Block>>`), so we
+# neither need argon2's `alloc` feature nor pull `password-hash`/`rand` — and,
+# critically, we control zeroization of the m_cost-sized working memory (argon2's
+# own `zeroize` feature wipes only small scratch, NOT that buffer, which is
+# cryptographically equivalent to the derived key). `zeroize` here
+# provides `Block: Zeroize` for that wipe.
+argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
+# OS CSPRNG for DEK/nonce/salt generation (`getrandom::fill`).
+getrandom = "0.4.3"
+# Device keyslot: HKDF-SHA256 from the device's secret to the wrap key; and
+# the key `UnlockedVault::mac` derives from the DEK.
+hkdf = "0.13.0"
+# `UnlockedVault::mac`: HMAC-SHA256.
+hmac = "0.13.0"
+sha2 = "0.11"
+thiserror = { workspace = true }
+# The pair record is a JSON object.
+serde_json = { workspace = true }
+# The `.env` fallback logs the path it read.
+log = { workspace = true }
+
+[dev-dependencies]
+# Compile-time assertions that secret/key types are `ZeroizeOnDrop`.
+static_assertions = { workspace = true }
+# Hermetic per-test vault directories.
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

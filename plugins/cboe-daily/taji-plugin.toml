@@ -1,0 +1,8 @@
+id = "cboe-daily"
+name = "Cboe"
+version = "0.1.0"
+about = "Cboe's free daily history of its indexes, with no account: each day's close of SPX, VIX, VIX1D and VVIX since each began, and the open, high and low of VIX and VIX1D, a day's row known early the next morning."
+free = true
+
+[[sources]]
+id = "cboe-daily"

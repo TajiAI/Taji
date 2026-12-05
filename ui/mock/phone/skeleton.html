@@ -1,0 +1,1246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#09090a">
+<title>Taji phone skeleton</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../../../packages/kit/tokens.css">
+<style>
+/* packages/kit/fonts.css names these files by a package path only a bundler resolves; served as plain files they are here */
+@font-face{font-family:"Geist";font-weight:100 900;font-display:swap;src:url("../../../packages/kit/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2-variations")}
+@font-face{font-family:"Geist Mono";font-weight:100 900;font-display:swap;src:url("../../../packages/kit/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2-variations")}
+
+/* The sheet's two heights, of what the keyboard leaves (--kb: visualViewport's, or ?kb=1's block) */
+:root{--kb:0px;--avail:calc(100dvh - var(--kb));--half:max(calc(var(--avail) * .5),min(420px,calc(var(--avail) * .62)));--full:calc(var(--avail) - env(safe-area-inset-top) - 10px)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--gutter);color:var(--ink)}
+body{overflow:hidden;font:400 16px/1.3 var(--sans);-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+button,input,select,textarea{margin:0;font:inherit;color:inherit}
+button{padding:0;border:0;border-radius:var(--r-button);background:none;text-align:inherit;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+button:active:not(:disabled){background-color:var(--wash)}
+button:disabled{opacity:.4;cursor:default}
+:focus:not(:focus-visible){outline:none}
+:focus-visible{outline:3px solid var(--focus-ring);outline-offset:1px}
+/* gold is the commit's alone: the safe act's ring is the text's colour */
+.act:not(.commit):focus-visible{outline-color:var(--ink)}
+:is(input,textarea,select):focus-visible{outline:none;box-shadow:var(--rim-focus)}
+[hidden]{display:none!important}
+p,h1,h2{margin:0}
+b{font-weight:600}
+svg{flex:none;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.up{color:var(--up-list)} .dn{color:var(--down-detail)} .dim{color:var(--ink-2)}
+/* An aged figure: dimmed, its hue gone, its time beside the header's price; the plot and its legend dim with it */
+html:not([data-link="on"]) :is(.fig,.fig *){color:var(--ink-2)!important}
+html:not([data-link="on"]) :is(#plot,.ohlc){opacity:.45}
+.tag{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:var(--r-pill);background:var(--tag);color:var(--ink-2);font:500 12px/1 var(--sans)}
+.tag.live{background:var(--tag-live);color:var(--money)}
+.tag.live::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+
+/* ── the frame: header, strip, one pane, the bar with the agent's orb raised at its centre ── */
+#app{position:fixed;top:0;left:0;right:0;height:100dvh;display:flex;flex-direction:column;background:var(--field);
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+html[data-locked] #app{display:none}
+.hd{display:flex;align-items:center;gap:8px;padding:4px 8px 8px}
+.hd-sym{flex:none;display:grid;gap:1px;min-width:44px;height:44px;align-content:center;margin-right:auto;padding:0 8px}
+.hd-sym .l1{display:flex;align-items:center;gap:6px;font-size:18px;letter-spacing:-.01em}
+.hd-sym .l1 svg{width:15px;height:15px;color:var(--ink-2)}
+.hd-sym .l2{display:flex;gap:8px;font-size:13px;white-space:nowrap}
+#hage{font-family:var(--sans)}
+.hd h1{margin-right:auto;padding:0 8px;font-size:18px;font-weight:600;line-height:44px}
+.hd-pick{min-width:44px;display:flex;align-items:center;gap:4px;height:44px;padding:0 8px;font-size:15px;color:var(--ink-2)}
+.hd-pick span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.hd-pick svg{width:16px;height:16px}
+.strip{position:relative;flex:none;display:flex;gap:8px;height:44px;padding:0 4px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain;box-shadow:inset 0 -1px 0 var(--hair-glass)}
+.strip button{flex:none;min-width:44px;height:44px;padding:0 8px;font-size:15px;font-weight:450;color:var(--ink-2);white-space:nowrap}
+.strip button[aria-current="true"]{color:var(--ink)}
+/* the pick's bar slides under the pane named, on the compositor */
+#pick{position:absolute;left:0;bottom:0;width:1px;height:2px;background:var(--accent);transform-origin:0 0;transition:translate var(--dur-2) var(--ease-out),scale var(--dur-2) var(--ease-out)}
+.stage{position:relative;flex:1;min-height:0;background:var(--surface-1)}
+/* 8px clear of the strip: a row scrolled to the pane's edge is still no neighbour of a strip target */
+.pane{position:absolute;inset:8px 0 0;display:flex;flex-direction:column}
+/* a list stops 8px short of the bar, so its last row in view is not a tab's neighbour */
+.pane.list{bottom:8px}
+.list{overflow:hidden auto;overscroll-behavior:contain}
+
+/* ── the chart ── */
+.chiprow{flex:none;display:flex;align-items:center;gap:8px;padding-right:4px}
+.chips{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:44px;padding:0 10px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scroll-padding:0 10px}
+.chip{flex:none;display:grid;place-items:center;min-width:44px;height:44px;border-radius:0;scroll-snap-align:start}
+.chip:active:not(:disabled){background:none}
+.chip span{display:flex;align-items:center;gap:4px;height:30px;padding:0 10px;border-radius:var(--r-button);background:var(--control);box-shadow:var(--rim-control);font-size:14px;white-space:nowrap}
+.chip:active span{background:var(--control-hover)}
+.chip svg{width:14px;height:14px;color:var(--ink-2)}
+.chip.rng span{padding:0 6px;background:none;box-shadow:none;color:var(--ink-2)}
+.chip.rng[aria-pressed="true"] span{background:var(--surface-3);color:var(--ink)}
+.chips .div{flex:none;width:1px;height:18px;background:var(--line-strong)}
+.plotbox{position:relative;flex:1;min-height:0;background:var(--ground)}
+/* the plot alone takes the touch: the page never scrolls or zooms under a pan or a pinch */
+#plot{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#plot:focus-visible{outline-offset:-3px}
+.legend{position:absolute;left:10px;top:6px;right:64px;display:grid;justify-items:start;gap:6px;pointer-events:none}
+.ohlc,.inds{font-size:12px;line-height:16px;color:var(--ink-2);text-shadow:var(--halo)}
+.inds{display:flex;flex-wrap:wrap;gap:0 10px}
+.bs{display:flex;gap:8px;pointer-events:auto}
+.bs button{height:44px;min-width:108px;padding:0 12px;background:var(--ground);box-shadow:var(--rim-control);font-size:15px;font-weight:600;text-align:center}
+.bs button:active{background-color:var(--surface-3)}
+.bs .buy{color:var(--accent)} .bs .sell{color:var(--down)}
+html:not([data-link="on"]) .bs button{color:var(--ink-2)}
+.bsaid{max-width:300px;font-size:13px;line-height:1.35;text-shadow:var(--halo)}
+/* a gold fill is a commit and nothing else */
+.prominent{background:var(--accent-fill);box-shadow:var(--accent-edge);color:var(--on-accent)}
+.prominent:active:not(:disabled){background-color:color-mix(in srgb,var(--accent) 86%,#000)}
+/* a sheet over the chart leaves it its compact head: no chip row, no Sell and Buy, so the plot is seen answering above a half sheet */
+html[data-sheet] :is(.chiprow,.bs,.bsaid){display:none}
+/* Theatre: the pane alone inside the safe areas. The chart's symbol and Exit float on the plot; a list keeps them a row of its own */
+.th{position:absolute;inset:8px 8px auto 10px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;height:44px;pointer-events:none}
+.th>*{pointer-events:auto}
+.thsym{display:flex;align-items:baseline;gap:8px;font-size:13px;text-shadow:var(--halo)} .thsym b{font:600 17px/1 var(--sans);color:var(--ink)}
+.glass{background:var(--menu-bg);box-shadow:var(--rim-control);color:var(--ink)}
+html[data-theatre] :is(.hd,.strip,.chiprow,.bs,.bsaid,.tabs,.phead,[data-act="theatre"]){display:none}
+html[data-theatre] #app{padding-bottom:env(safe-area-inset-bottom)}
+html[data-theatre] .pane{inset:0} html[data-theatre] .pane.list{inset:60px 0 0}
+html[data-theatre] .legend{top:54px}
+html[data-theatre] .chead{grid-template:"exp exp" "draft review" "legs legs" "h h"/1fr auto}
+/* into and out of theatre the chrome slides, by a view transition named only for that change */
+html.thv .hd{view-transition-name:hd} html.thv .strip{view-transition-name:strip} html.thv .dock{view-transition-name:dock}
+@keyframes away-up{to{translate:0 -100%;opacity:0}} @keyframes away-down{to{translate:0 100%;opacity:0}}
+::view-transition-old(hd):only-child,::view-transition-old(strip):only-child{animation:200ms var(--ease-out) both away-up}
+::view-transition-new(hd):only-child,::view-transition-new(strip):only-child{animation:200ms var(--ease-out) both reverse away-up}
+::view-transition-old(dock):only-child{animation:200ms var(--ease-out) both away-down}
+::view-transition-new(dock):only-child{animation:200ms var(--ease-out) both reverse away-down}
+
+/* ── lists, the book's tables, the dense chain ── */
+.sec{padding:16px 16px 6px;font-size:13px;color:var(--ink-2)}
+.quiet{padding:6px 16px;font-size:14px;color:var(--ink-2)}
+/* a row's target is 48 high on a 56 pitch: two rows' targets lie 8px apart, the hairline between them */
+.row{position:relative;display:flex;align-items:center;gap:8px;width:100%;min-height:48px;margin:4px 0;padding:0 4px 0 16px;border-radius:0;font-size:16px}
+.row::after{content:"";position:absolute;left:16px;right:0;bottom:-4px;height:1px;background:var(--hair-glass)}
+.row>svg{margin-right:12px;color:var(--ink-2)}
+.main{flex:1;min-width:0;display:grid;gap:2px;min-height:48px;align-content:center;margin-left:-16px;padding:0 0 0 16px;border-radius:0}
+.l1,.l2{display:flex;align-items:baseline;gap:12px}
+.main :is(.l1,.l2){flex-wrap:wrap;justify-content:space-between}
+.main .l2,.row small{font-size:13px;color:var(--ink-2)}
+.grow{flex:1;min-width:0;display:grid;gap:2px}
+.dots{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;color:var(--ink-2)}
+.mark{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+/* a pane's head row: what it shows, and Expand */
+.phead{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;margin-bottom:8px;padding:0 4px 0 16px;font-size:13px;color:var(--ink-2)}
+.bookchip{display:grid;gap:3px;width:100%;min-height:64px;align-content:center;padding:8px 16px;border-radius:0;box-shadow:inset 0 -1px 0 var(--hair-glass)}
+.bookchip .l1{align-items:center;gap:8px;font-size:16px}
+.bookchip .l1 svg{width:16px;height:16px;color:var(--ink-2)}
+.bookchip .l2{gap:8px;font-size:14px;color:var(--ink-2)}
+table{min-width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+th{height:32px;padding:0 10px;font-size:13px;font-weight:400;color:var(--ink-2);text-align:right}
+td{height:48px;padding:0 10px;text-align:right;box-shadow:inset 0 1px 0 var(--hair-glass)}
+/* The chain: calls left, puts right, the strike between. A bid or an ask is a 44px target 8px from the next; each side's in-the-money cells are shaded */
+.chain,.chead{--cols:1fr 1fr 60px 1fr 1fr}
+.chain{display:grid;gap:8px;padding:8px 8px 96px}
+.cr{display:grid;grid-template-columns:var(--cols);gap:8px;align-items:center;font-size:14px;text-align:center}
+.cr .x{display:none;font-size:13px;color:var(--ink-2)}
+.cr .itm{background:var(--surface-2)}
+.cr>span{height:44px;border-radius:var(--r-chip);line-height:44px}
+.cell{display:grid;place-content:center;justify-items:center;gap:2px;height:44px;border-radius:var(--r-chip);box-shadow:var(--rim-well);text-align:center}
+.cell small{font:500 11px/1 var(--sans)}
+.cell[data-leg="Buy"]{background:var(--buy-tint);color:var(--accent)} .cell[data-leg="Sell"]{background:var(--sell-tint);color:var(--down-ink)}
+.cr .k{font-weight:600}
+.spot{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2)} .spot::before,.spot::after{content:"";flex:1;height:1px;background:var(--line-strong)}
+/* the chain's head stays: the expiry, the draft with its Review (up here, clear of where the review's commit lands), the columns */
+.chead{position:sticky;top:0;z-index:1;display:grid;grid-template:"exp x" "draft review" "legs legs" "h h"/1fr auto;align-items:center;gap:8px;padding:0 4px 8px 8px;background:var(--surface-1);box-shadow:inset 0 -1px 0 var(--hair-glass);font-size:14px}
+.chead .chip{grid-area:exp;justify-self:start} .chead>.ic{grid-area:x;justify-self:end}
+.draft-open{grid-area:draft;min-width:0;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 8px} .draft-open svg{width:14px;height:14px;color:var(--ink-2)}
+.draft-open span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.chead .act{grid-area:review;margin-right:4px}
+.draftlegs{grid-area:legs;display:grid;gap:3px;padding:0 8px;font-size:13px;color:var(--ink-2)}
+.chead .cr{font-size:12px;color:var(--ink-2)} .chead .cr>*{height:auto;line-height:16px}
+.lad{display:grid;grid-template-columns:1fr 88px 1fr;align-items:center;height:32px;font-size:13px;text-align:center}
+.lad span{height:100%;padding:0 12px;line-height:32px}
+.lad .b{text-align:right;background:linear-gradient(to left,color-mix(in srgb,var(--dom-bid) 14%,transparent) var(--f),transparent 0)}
+.lad .a{text-align:left;background:linear-gradient(to right,color-mix(in srgb,var(--dom-ask) 14%,transparent) var(--f),transparent 0)}
+.lad.last b{background:var(--surface-3);border-radius:var(--r-chip);line-height:24px}
+.news{display:grid;gap:4px;padding:12px 16px;box-shadow:inset 0 -1px 0 var(--hair-glass)}
+.news small{font-size:13px;color:var(--ink-2)}
+.set{justify-content:space-between;padding-right:16px} .set .pick{flex:none;max-width:60%}
+.pick{position:relative;display:block}
+.pick select{appearance:none;padding-right:38px}
+.pick svg{position:absolute;right:12px;top:50%;width:16px;height:16px;translate:0 -50%;color:var(--ink-2);pointer-events:none}
+
+/* ── the bar: the tabs, and the agent's orb raised at its centre. What the agent has to say floats over the pane as one chip ── */
+.dock{position:relative;flex:none;background:var(--gutter);box-shadow:inset 0 1px 0 var(--line)}
+.tabs{display:grid;grid-template-columns:1fr 1fr 72px 1fr 1fr;gap:8px;padding:0 8px env(safe-area-inset-bottom)}
+html[data-bar="3"] .tabs{grid-template-columns:1fr 72px 1fr}
+.tabs button:not(.orbb){display:grid;justify-items:center;align-content:center;gap:2px;height:52px;font-size:12px;font-weight:500;color:var(--ink-2)}
+.orbb{position:relative;justify-self:center;width:56px;height:56px;margin-top:-14px;border-radius:50%;box-shadow:0 2.5px 6px rgb(0 0 0 / .5)}
+.orbb:active:not(:disabled){background:none}
+/* the glass: the copy and the sphere's light, bent by the lens filter, cut to the sphere */
+#orbl{position:absolute;left:50%;top:50%;translate:-50% -50%;pointer-events:none;filter:url(#orbglass);clip-path:circle(28px)}
+.badge{position:absolute;top:-3px;right:-5px;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--ground);box-shadow:0 0 0 1px var(--accent);color:var(--accent);font-size:12px;font-weight:600;line-height:20px;text-align:center}
+/* 8px over the orb's top, which stands 14px over the bar's */
+.float{position:absolute;left:12px;right:12px;bottom:calc(100% + 22px);display:grid;justify-items:center;gap:8px;pointer-events:none}
+html[data-theatre] .float{bottom:calc(100% + 32px)}
+html[data-theatre] .dock{background:none;box-shadow:none}
+.chipline{display:flex;align-items:center;gap:8px;max-width:100%;height:44px;padding:0 16px;border-radius:22px;background:var(--composer);box-shadow:var(--rim-control),var(--glass-shadow);font-size:15px;font-weight:500;pointer-events:auto}
+.chipline span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+html:not([data-agent="needs"]) .chipline .mark{display:none}
+@media (prefers-reduced-motion:no-preference){.strip{scroll-behavior:smooth}}
+/* what an order came to, where the user is: a brief note over the pane's foot, never a dialog */
+.said{max-width:100%;padding:10px 14px;border-radius:var(--r-glass);background:var(--menu-bg);box-shadow:var(--glass-shadow);font-size:14px;text-align:center}
+.tabs button[aria-current="page"]{color:var(--ink)}
+
+/* ── the one sheet: a modal dialog at two heights, its body opaque ── */
+dialog{color:var(--ink)}
+dialog:modal{overscroll-behavior:contain}
+dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:var(--scrim)}
+.sheet{position:fixed;inset:auto 0 var(--kb);width:100%;max-width:520px;height:min(var(--full),max(var(--half),300px));max-height:none;margin:0 auto;padding:0;border:0;overflow:hidden;
+  border-radius:var(--r-glass-dialog) var(--r-glass-dialog) 0 0;background:var(--menu-bg);box-shadow:var(--glass-shadow);view-transition-name:sheet;
+  translate:0 100%;transition:translate 220ms var(--ease-out),height 220ms var(--ease-out),display 220ms,overlay 220ms;transition-behavior:allow-discrete}
+.sheet[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;translate:0 0}
+@starting-style{.sheet[open]{translate:0 100%}}
+/* an outcome or a confirm hugs what it says */
+.sheet[data-h="hug"]{height:auto;max-height:var(--full)} .sheet[data-h="hug"] .grab{display:none}
+.sheet:is([data-h="full"],[data-typing]){height:var(--full)}
+.sheet.still{transition:none}
+.sh-head{position:relative;display:flex;align-items:center;gap:8px;height:56px;padding:4px 6px 8px 20px;touch-action:none;-webkit-user-select:none;user-select:none}
+.sh-head h2{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:600;white-space:nowrap}
+.sh-head h2>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.grab{position:absolute;top:0;left:50%;width:88px;height:44px;translate:-50% 0;border-radius:0 0 var(--r-button) var(--r-button)}
+.grab:active:not(:disabled){background:none}
+.grab::before{content:"";position:absolute;top:7px;left:26px;width:36px;height:5px;border-radius:3px;background:var(--line-control)}
+.close{display:grid;place-items:center;width:44px;height:44px;border-radius:50%}
+.close:active:not(:disabled){background:none}
+.close span{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--control);box-shadow:var(--rim-control)}
+.close svg{width:16px;height:16px}
+/* the conversation's head: the grabber's row, then the chat's title (its desk's chats), New chat and Close, 8px under it */
+.sheet[data-kind="agent"] .sh-head{height:100px;align-items:flex-end;padding:4px 6px 4px 12px}
+.titleb{display:flex;align-items:center;gap:4px;min-width:0;height:44px;padding:0 8px;font:inherit} .titleb svg{width:16px;height:16px;color:var(--ink-2)}
+.titleb span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.start{justify-content:flex-start;text-align:left}
+/* what scrolls under the foot fades over its last 16px: no label is cut mid-glyph */
+.sh-body{overflow:hidden auto;overscroll-behavior:contain;padding:8px 16px 16px;display:flex;flex-direction:column;gap:10px;-webkit-mask-image:linear-gradient(#000 calc(100% - 16px),transparent);mask-image:linear-gradient(#000 calc(100% - 16px),transparent)}
+.sh-body.menu{padding:8px 8px 16px;gap:8px}
+#sres,#ires{display:flex;flex-direction:column;gap:8px}
+.irow{flex:none;display:flex;align-items:center;min-height:44px;padding-left:12px}
+/* 16px around a commit or a cancel; 8px between any other two targets */
+.sh-foot{display:grid;gap:16px;padding:10px 16px max(12px,env(safe-area-inset-bottom))}
+.sh-foot:empty{display:none}
+.item{flex:none;display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:4px 12px;border-radius:var(--r-glass-row);font-size:16px}
+.item svg{color:var(--accent)} .item svg:first-child{color:var(--ink-2)}
+.needs{flex:none;display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2)}
+.item small{display:block;font-size:13px;color:var(--ink-2)}
+.item.danger,.act.danger{color:var(--down-ink)}
+.sep{flex:none;height:1px;margin:0 12px;background:var(--hair-glass)}
+.sh-body .sec{padding:8px 12px 0}
+.act{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:6px 16px;background:var(--control);box-shadow:var(--rim-control);font-size:16px;font-weight:500;text-align:center}
+.act:active:not(:disabled){background-color:var(--control-hover)}
+.act.prominent{background:var(--accent-fill);box-shadow:var(--accent-edge);font-weight:600}
+.act.sell{color:var(--down-ink)}
+.commit{flex-direction:column;gap:1px;min-height:56px}
+.commit small{font-size:13px;font-weight:500;opacity:.8}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px} .two.far{gap:16px}
+/* an answer already given, in the commit's place: words, not an act and not shaped like one */
+.answered{font-size:17px;font-weight:600}
+.field{display:grid;gap:4px} .field label{font-size:13px;color:var(--ink-2)}
+.well{width:100%;height:48px;padding:0 14px;border:0;border-radius:var(--r-field);background:var(--well);box-shadow:var(--rim-well);font-size:17px}
+select.well{height:44px;font-size:16px}
+.seg{flex:none;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;height:44px;border-radius:var(--r-button);background:var(--well);box-shadow:var(--rim-well)}
+.seg button{border-radius:inherit;font-size:15px;color:var(--ink-seg);text-align:center}
+.seg button[aria-pressed="true"]{background:var(--wash);box-shadow:var(--row-lit);color:var(--ink-white)}
+.seg button[data-s="Buy"][aria-pressed="true"]{background:var(--buy-tint);color:var(--accent)}
+.seg button[data-s="Sell"][aria-pressed="true"]{background:var(--sell-tint);color:var(--down-ink)}
+.sum{display:grid;gap:3px;justify-items:start}
+.sum b{font-size:20px;letter-spacing:-.01em;view-transition-name:act}
+.sum span{font-size:15px;color:var(--ink-2)}
+.sum .vp{view-transition-name:how}
+#tq{view-transition-name:act} #tp{view-transition-name:how}
+dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:0;padding:4px 0;font-size:15px;line-height:20px}
+dt{color:var(--ink-2)} dd{margin:0;text-align:right}
+.meta{font-size:13px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.costs{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px}
+.status{font-size:14px;line-height:1.35}
+.card{flex:none;display:grid;gap:8px;padding:12px 14px;border-radius:var(--r-page-card);background:var(--surface-card);box-shadow:inset 0 0 0 1px rgb(255 255 255 / 8%),inset 0 1px 0 rgb(255 255 255 / 7%)}
+.card .act{margin-top:4px}
+/* while typing, what waits is one line pinned over the thread */
+.pin{position:sticky;top:0;z-index:1;flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border-radius:var(--r-glass-row);background:var(--surface-card);box-shadow:var(--rim-control);font-size:15px;font-weight:500}
+.pin span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.opt{display:grid;gap:1px;min-height:52px;align-content:center;padding:6px 12px;background:var(--select-fill)}
+.opt small{font-size:13px;color:var(--ink-2)}
+.fire{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink-2)} .fire svg{width:16px;height:16px}
+.msg{max-width:92%;font-size:16px;line-height:1.4;-webkit-user-select:text;user-select:text}
+.msg.you{align-self:flex-end;padding:8px 12px;border-radius:16px;background:var(--wash)}
+.msg small{display:block;font-size:13px;color:var(--ink-2)}
+.msg table{min-width:0;margin-top:8px;border-radius:var(--r-well);background:var(--well-card);box-shadow:var(--rim-well)}
+.msg :is(th,td){height:30px;padding:0 12px} .msg :is(th,td):first-child{text-align:left}
+.composer{display:flex;align-items:flex-end;gap:8px;padding:2px 4px 2px 16px;border-radius:var(--r-plate);background:var(--composer);box-shadow:var(--rim-control)}
+.composer textarea{flex:1;min-width:0;min-height:44px;max-height:132px;padding:11px 0;border:0;background:none;resize:none;line-height:22px;box-shadow:none!important;field-sizing:content}
+.ic{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;color:var(--ink-2)}
+.ic[aria-pressed="true"]{color:var(--accent)} #cstop{color:var(--ink)}
+.composer:has(textarea:not(:placeholder-shown)) .send{color:var(--ink)}
+.clip{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.newc{padding:0 16px 4px} .newc .act{width:100%} .row.chat{padding-right:16px} .row.chat .l1{justify-content:space-between}
+.gc{grid-column:1/3} .gp{grid-column:4/6} .hdr{grid-area:h;display:grid;gap:2px;margin-right:4px} .hdr b{font-weight:600;color:var(--ink)}
+
+/* iOS's own passkey sheet, mocked in its system look, not Taji's: it rises over the review, which stays readable above it */
+.pk{position:fixed;inset:auto 8px calc(8px + env(safe-area-inset-bottom));width:calc(100% - 16px);max-width:420px;margin:0 auto;padding:16px 20px 20px;border:0;border-radius:36px;
+  background:#1c1c1e;color:#fff;font:400 15px/1.35 -apple-system,system-ui,sans-serif;text-align:center;
+  translate:0 110%;transition:translate 220ms var(--ease-out),display 220ms,overlay 220ms;transition-behavior:allow-discrete}
+.pk[open]{display:grid;justify-items:center;gap:10px;translate:0 0}
+@starting-style{.pk[open]{translate:0 110%}}
+.pk::backdrop{background:rgb(0 0 0 / 30%)}
+.pk :focus-visible,#shtitle:focus-visible{outline:none}
+.pk form{justify-self:end;margin:-4px -8px -24px 0}
+.pk .close span{background:#3a3a3c;box-shadow:none}
+.pk>svg{width:44px;height:44px;stroke-width:1.25;color:#0a84ff}
+.pk h2{font-size:22px;font-weight:700}
+.pk p{color:#ebebf599}
+.pk .go{width:100%;height:50px;margin-top:6px;border-radius:14px;background:#0a84ff;font-size:17px;font-weight:600;text-align:center}
+.pk .go:active:not(:disabled){background:#0a84ff;opacity:.8}
+
+#gate{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;padding:24px;background:var(--field);text-align:center}
+#gate h1{font-size:28px;font-weight:600;letter-spacing:-.02em}
+#gate p{max-width:280px;font-size:15px;color:var(--ink-2)}
+#gate .act{min-width:220px;margin-top:8px}
+#kb{position:fixed;inset:auto 0 0;display:none;place-items:center;height:336px;background:var(--surface-3);color:var(--ink-2);font-size:13px}
+html[data-kbsim] #kb{display:grid}
+#ids{position:fixed;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:none;overflow:hidden;pointer-events:none}
+#ids i{position:absolute;padding:1px 3px;border-radius:3px;background:rgb(0 0 0 / 85%);box-shadow:0 0 0 1px var(--accent);color:#fff;font:9px/1.2 var(--mono);white-space:nowrap}
+#probe{position:fixed;visibility:hidden;pointer-events:none}
+
+/* Landscape on a phone: the chart draws its plot alone; every other pane keeps the frame */
+@media (orientation:landscape) and (max-height:500px){
+  :root{--half:var(--full)}
+  /* one height here, so no grabber, and the conversation's head is one row */
+  .grab{display:none} .sheet[data-kind="agent"] .sh-head{height:56px;align-items:center;padding:4px 6px 8px 12px}
+  html[data-pane="Chart"] :is(.hd,.strip,.chiprow,.tabs,.bs,.bsaid){display:none}
+  html[data-pane="Chart"] .pane{inset:0}
+  html[data-pane="Chart"] .float{bottom:calc(100% + 32px)}
+  html[data-pane="Chart"] .dock{background:none;box-shadow:none}
+  .chain,.chead{--cols:repeat(3,minmax(0,.7fr)) 1fr 1fr 60px 1fr 1fr repeat(3,minmax(0,.7fr))} .cr .x{display:block} .gc{grid-column:1/6} .gp{grid-column:7/12}
+  .chead{grid-template:"exp draft review x" "legs legs legs legs" "h h h h"/auto 1fr auto auto}
+}
+@media (prefers-reduced-motion:reduce){
+  .sheet,.pk{translate:none;transition:none}
+  ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}
+}
+::view-transition-group(*){animation-duration:200ms}
+</style>
+</head>
+<body>
+<div id="app" data-eid="ph">
+  <header class="hd" data-eid="ph.header">
+    <button class="ic" id="hmore" data-act="tab:more" data-eid="ph.header.more" aria-label="More" hidden><i data-ico="more"></i></button>
+    <button class="hd-sym" id="hsymb" data-act="search" data-eid="ph.header.symbol" aria-label="Symbol search">
+      <span class="l1"><b id="hsym"></b><i data-ico="search"></i></span>
+      <span class="l2 num fig"><span id="hpx"></span><span id="hchg"></span><span id="hage" hidden></span></span>
+    </button>
+    <h1 id="htitle" hidden></h1>
+    <button class="hd-pick" id="hpickb" data-act="picker" data-eid="ph.header.picker" aria-label="Desk and layout"><span id="hpick"></span><i data-ico="updown"></i></button>
+  </header>
+  <nav class="strip" id="strip" data-eid="ph.strip" aria-label="Panes"><i id="pick"></i></nav>
+  <main class="stage">
+    <section class="pane" id="chart" data-eid="ph.pane.chart">
+      <div class="chiprow"><div class="chips" data-eid="ph.chart.chips">
+        <button class="chip" data-act="menu:interval" data-eid="ph.chart.interval" aria-label="Interval"><span><b id="civ"></b><i data-ico="updown"></i></span></button>
+        <button class="chip" data-act="menu:style" data-eid="ph.chart.style" aria-label="Chart style"><span id="cstyle"></span></button>
+        <button class="chip" data-act="indicators" data-eid="ph.chart.indicators"><span>Indicators</span></button>
+        <button class="chip" data-act="alert" data-eid="ph.chart.alert"><span><i data-ico="bell"></i>Alert</span></button>
+        <button class="chip" data-act="menu:plot" data-eid="ph.chart.more" aria-label="More chart acts"><span><i data-ico="dots"></i></span></button>
+        <i class="div"></i>
+        <span id="ranges" style="display:contents" data-eid="ph.chart.ranges"></span>
+      </div><button class="ic" data-act="theatre" data-eid="ph.chart.expand" aria-label="Expand the chart"><i data-ico="expand"></i></button></div>
+      <div class="plotbox">
+        <canvas id="plot" data-eid="ph.chart.plot" tabindex="0" role="img"></canvas>
+        <div class="legend" id="legend" data-eid="ph.chart.legend">
+          <span class="ohlc num fig" id="ohlc"></span>
+          <span class="inds" id="inds" data-eid="ph.chart.indicators.on"></span>
+          <div class="bs"><button class="sell" id="bsell" data-act="trade:Sell" data-eid="ph.chart.sell"></button><button class="buy" id="bbuy" data-act="trade:Buy" data-eid="ph.chart.buy"></button></div>
+          <p class="bsaid" id="bsaid" role="status" data-eid="ph.chart.refusal" hidden></p>
+        </div>
+      </div>
+    </section>
+    <section class="pane list" id="pane" hidden></section>
+    <div class="th" id="th" data-eid="ph.theatre" hidden>
+      <span class="thsym num fig" data-eid="ph.theatre.symbol"><b id="thsym"></b><span id="thpx"></span></span>
+      <button class="ic glass" data-act="exit" data-eid="ph.theatre.exit" aria-label="Exit full view"><i data-ico="shrink"></i></button>
+    </div>
+  </main>
+  <div class="dock">
+    <div class="float">
+      <p class="said" id="said" role="status" data-eid="ph.note" hidden></p>
+      <button class="chipline" id="chip" data-act="chip" data-eid="ph.chip" hidden><i class="mark"></i><span id="chipt"></span></button>
+    </div>
+    <nav class="tabs" id="tabs" data-eid="ph.tabs" aria-label="Taji">
+      <button data-act="tab:desk" data-eid="ph.tab.desk"><i data-ico="desk"></i>Desk</button>
+      <button data-act="tab:positions" data-eid="ph.tab.positions"><i data-ico="book"></i>Positions</button>
+      <button class="orbb" id="orb" data-act="ask" data-eid="ph.orb"><canvas id="orbl" aria-hidden="true"></canvas><b class="badge num" id="orbn" aria-hidden="true" hidden></b></button><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="orbdefs"></defs></svg>
+      <button data-act="tab:chats" data-eid="ph.tab.chats"><i data-ico="chats"></i>Chats</button>
+      <button data-act="tab:more" data-eid="ph.tab.more"><i data-ico="more"></i>More</button>
+    </nav>
+  </div>
+</div>
+<div id="gate" data-eid="ph.locked" hidden>
+  <h1>Taji</h1>
+  <p>Your session ended after a day. Nothing is shown until you unlock.</p>
+  <button class="act" data-act="unlock" data-eid="ph.locked.unlock"><i data-ico="face"></i>Unlock Taji</button>
+  <p id="gatemsg" role="status"></p>
+</div>
+<div id="kb" data-eid="ph.keyboard" aria-hidden="true">keyboard (simulated, 336px)</div>
+
+<dialog class="sheet" id="sheet" closedby="any" aria-labelledby="shtitle" data-eid="ph.sheet">
+  <header class="sh-head" id="shhead">
+    <button class="grab" id="grab" data-act="grab" data-eid="ph.sheet.grabber"></button>
+    <h2 id="shtitle" tabindex="-1"></h2>
+    <button class="ic" id="shnew" data-act="newchat" data-eid="ph.agent.new" aria-label="New chat" hidden><i data-ico="newchat"></i></button>
+    <form method="dialog"><button class="close" aria-label="Close" data-eid="ph.sheet.close"><span><i data-ico="x"></i></span></button></form>
+  </header>
+  <div class="sh-body" id="shbody"></div>
+  <div class="sh-foot" id="shfoot"></div>
+</dialog>
+<dialog class="pk" id="passkey" aria-labelledby="pktitle" data-eid="ph.stepup">
+  <form method="dialog"><button class="close" value="cancel" aria-label="Cancel" data-eid="ph.stepup.cancel"><span><i data-ico="x"></i></span></button></form>
+  <i data-ico="face"></i>
+  <h2 id="pktitle">Sign In</h2>
+  <p>Use Face ID to sign in to “your-mac.ts.net” with your saved passkey?</p>
+  <button class="go" id="pkgo" data-act="face" data-eid="ph.stepup.continue">Continue</button>
+</dialog>
+<div id="ids" popover="manual" aria-hidden="true"></div>
+<i id="probe"></i>
+
+<script>
+const $ = s => document.querySelector(s), root = document.documentElement, q = new URLSearchParams(location.search);
+// ?lag=<ms> slows every fake answer, as Funnel would
+const LAG = +q.get('lag') || 0, wait = (fn, base = 0) => LAG + base ? setTimeout(fn, LAG + base) : fn();
+const I = {
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>', updown: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>', right: '<path d="m9 18 6-6-6-6"/>',
+  dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>', x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>', check: '<path d="M20 6 9 17l-5-5"/>',
+  send: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>', mic: '<path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  desk: '<path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/>',
+  book: '<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>', more: '<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>', down: '<path d="m6 9 6 6 6-6"/>',
+  expand: '<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>', shrink: '<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>',
+  chats: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  newchat: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
+  face: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
+};
+const ico = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+document.querySelectorAll('[data-ico]').forEach(el => el.outerHTML = ico(el.dataset.ico));
+
+// ── fake data ──
+const SYMS = {
+  AAPL: {name: 'Apple Inc.', px: 185.22, chg: .84, dp: 2, tick: .01, vol: .0016, lot: 10, k: 2.5},
+  NVDA: {name: 'NVIDIA Corporation', px: 942.8, chg: -1.12, dp: 2, tick: .01, vol: .0024, lot: 10, k: 10},
+  ES: {name: 'E-mini S&P 500, Dec 2026', px: 5903.25, chg: .31, dp: 2, tick: .25, vol: .0009, lot: 1, k: 25},
+  'BTC/USD': {name: 'Bitcoin / U.S. dollar', px: 97412.5, chg: 2.05, dp: 1, tick: .5, vol: .002, lot: .1, k: 1000},
+};
+const ACCTS = [{id: 'alpaca', name: 'Alpaca', stage: 'Paper', tail: '0000', equity: 100412.3, day: 412.3, bp: 81950.1}, {id: 'schwab', name: 'Schwab', stage: 'Live', tail: '0000', equity: 48210.55, day: -86.4, bp: 24310}];
+const DESKS = ['Morning', 'Earnings week: semis and megacaps', 'Options income', 'Futures overnight', 'Crypto', 'Swing book', 'Macro calendar', 'Pairs', 'Dividend ladder', 'Small caps', 'Scratch', 'Weekend review'];
+const LAYOUTS = [{name: 'Layout 1', panes: ['Chart', 'Watchlist', 'Ladder', 'Option chain', 'News', 'Positions', 'Alerts', 'Notes']}, {name: 'Options', panes: ['Option chain', 'Chart', 'Positions']}];
+const POS = [{acct: 'alpaca', sym: 'AAPL', qty: 100, avg: 181.1}, {acct: 'alpaca', sym: 'BTC/USD', qty: .5, avg: 95880}, {acct: 'schwab', sym: 'NVDA', qty: 20, avg: 921.4}, {acct: 'schwab', sym: 'ES', qty: -1, avg: 5894.5}];
+const ORD = [{acct: 'alpaca', sym: 'AAPL', side: 'Buy', qty: 10, type: 'Limit', px: 184.2}, {acct: 'schwab', sym: 'NVDA', side: 'Sell', qty: 20, type: 'Stop', px: 915}];
+// the chain's quotes hold to the price at load (ref), so a draft's net does not move under a screenshot; the fake kernel's figures
+for (const s of Object.values(SYMS)) s.ref = s.px;
+const CONDOR = [['Sell', 180, 'Put'], ['Buy', 185, 'Put'], ['Buy', 190, 'Call'], ['Sell', 195, 'Call']];
+const DRAFTS = {AAPL: CONDOR.map(l => [...l])}, legsOf = () => DRAFTS[S.sym] ||= [], legText = l => `${l[0]} 1 ${S.sym} Dec 18 ’26 ${l[1]} ${l[2]}`;
+const optQ = (K, call) => { const s = SYMS[S.sym], tv = s.k * 1.6 * Math.exp(-(((K - s.ref) / (s.k * 3.2)) ** 2)), mid = Math.max(call ? s.ref - K : K - s.ref, 0) + tv, d = 1 / (1 + Math.exp((K - s.ref) / (s.k * 1.6)));
+  return {bid: mid * .99, ask: mid * 1.01, iv: 24 + Math.abs(K - s.ref) / s.k * .9, d: call ? d : d - 1, oi: Math.round(900 * tv / s.k + 40)}; };
+const net = L => L.reduce((t, [side, K, type]) => t + (side === 'Buy' ? optQ(K, type === 'Call').ask : -optQ(K, type === 'Call').bid), 0);
+const draftName = L => JSON.stringify(L) === JSON.stringify(CONDOR) ? 'Iron condor' : L.length === 1 ? `${L[0][1]} ${L[0][2]}` : 'Custom';
+const ALERTS = [{sym: 'AAPL', px: 190}, {sym: 'NVDA', px: 960}];
+// what waits on the user, across desks: decisions only (an alert fire is not one)
+const D = [
+  {id: 'a1', kind: 'approval', desk: 0, chat: 'c1', order: {side: 'Buy', qty: 10, sym: 'AAPL', type: 'Limit', px: 185, acct: 'schwab'}},
+  {id: 'q1', kind: 'question', desk: 1, chat: 'c3', text: 'NVDA is 1.8% from your alert at 960.00. Keep it or move it to 975.00?', opts: [['Keep 960.00', 'Fires if NVDA crosses 960.00'], ['Move to 975.00', 'Re-arms above today’s high']]},
+];
+// each desk's chats, newest first; S.chat null is a new chat, which has no row until its first message
+const CHATS = [
+  {id: 'c1', desk: 0, title: 'AAPL into the close', when: '2:38 PM', fire: 'Alert · AAPL crossed 185.00 · 2:38 PM', msgs: [
+    {you: 'Watch AAPL into the close and ask me before you trade.'},
+    {agent: 'Watching AAPL on 5m. Its last three sessions:', table: [['Day', 'Close', 'Volume'], ['Thu', '183.90', '0.8× avg'], ['Fri', '184.61', '1.1× avg'], ['Mon', '185.22', '1.3× avg']]}]},
+  {id: 'c2', desk: 0, title: 'Morning plan', when: '9:12 AM', msgs: [{you: 'What is on today?'}, {agent: 'CPI came in line at 8:30. AAPL and NVDA are the two names on your alerts.'}]},
+  {id: 'c3', desk: 1, title: 'NVDA alert at 960', when: '1:55 PM', msgs: [{you: 'Tell me when NVDA nears 960.'}, {agent: 'NVDA is 1.8% from 960.00. I will ask before I move the alert.'}]},
+  {id: 'c4', desk: 2, title: 'Covered calls for December', when: 'Fri', msgs: [{you: 'Which of my positions can carry a covered call?'}, {agent: 'AAPL, 100 shares. Nothing else is a round lot.'}]},
+];
+const chat = () => CHATS.find(c => c.id === S.chat) || {title: 'New chat', msgs: []}, lastLine = c => (m => m ? esc(m.you ?? m.agent) : 'No messages yet')(c.msgs.at(-1));
+// the questions a new chat offers on the chart's symbol
+const starters = () => { const s = SYMS[S.sym]; return [`How is ${S.sym} trading today?`, `What’s moving ${S.sym}?`, `Set an alert at ${Math.ceil(s.px / (s.k * 2)) * s.k * 2}`]; };
+const IND = {'Moving averages': [['SMA 20', 'Simple moving average (SMA)'], ['EMA 20', 'Exponential moving average (EMA)']], Momentum: [['RSI 14', 'Relative strength index (RSI)'], ['MACD 12 26 9', 'MACD']],
+  Volatility: [['BB 20 2', 'Bollinger Bands'], ['ATR 14', 'Average true range (ATR)']], Volume: [['Volume', 'Volume'], ['VWAP', 'Volume-weighted average price (VWAP)'], ['OBV', 'On-balance volume (OBV)']]};
+// a study drawn under the price, in the volume's band, and each study's hue
+const LOWER = ['Volume', 'RSI 14', 'MACD 12 26 9', 'ATR 14', 'OBV'], HUE = {'SMA 20': 2, 'EMA 20': 3, VWAP: 4, 'BB 20 2': 5, 'RSI 14': 6, 'MACD 12 26 9': 2, 'ATR 14': 5, OBV: 3};
+const S = {tab: 'desk', desk: 0, layout: 0, pane: 'Chart', sym: 'AAPL', acct: 'alpaca', all: false, legsOpen: false, bar: q.get('bar') === '3' ? '3' : '5', chat: 'c1', inds: ['Volume', 'VWAP'], theatre: false, typing: false, refused: false, link: 'on', iv: '5m', style: 'Candles', range: '',
+  needs: false, working: '', locked: false, next: '', face: 'works', faceAge: '', send: null, pk: null, ans: null, loading: false, reread: false};
+let O = null;  // the order in the sheet
+
+const NF = {}, nf = d => NF[d] ||= new Intl.NumberFormat('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
+const fmt = (p, k = S.sym) => nf(SYMS[k]?.dp ?? 2).format(p), money = x => nf(2).format(x);
+const signed = x => (x < 0 ? '−' : '+') + money(Math.abs(x)), pct = x => (x < 0 ? '−' : '+') + Math.abs(x).toFixed(2) + '%';
+const esc = s => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-'), clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const acct = (id = S.acct) => ACCTS.find(a => a.id === id), an = a => `${a.name} ${a.stage} ••${a.tail}`;
+// across accounts a figure is given per stage: Paper and Live never add into one
+const byStage = (k, f) => ['Live', 'Paper'].map(st => `${st} ${f(ACCTS.filter(a => a.stage === st).reduce((t, a) => t + a[k], 0))}`).join(' · ');
+const posWord = n => n ? `${n < 0 ? 'Short' : 'Long'} ${Math.abs(n)}` : 'flat', busy = () => !!S.working && !down();
+const tag = a => `<span class="tag${a.stage === 'Live' ? ' live' : ''}">${a.stage}</span>`;
+const actOf = o => o.legs ? `${o.side} ${o.legs.length}-leg · ${o.qty}` : `${o.side} ${o.qty} ${o.sym}`;
+const how = o => o.type === 'Market' ? 'Market' : `${o.type} ${fmt(o.px, o.sym)}${o.legs ? o.side === 'Sell' ? ' credit' : ' debit' : ''}`;
+const costWord = o => o.side === 'Sell' ? 'Estimated proceeds' : 'Estimated cost', reduced = matchMedia('(prefers-reduced-motion:reduce)');
+const openD = () => S.needs ? D.filter(d => !d.state) : [];
+
+// ── the link's truth: words only when not connected, said once on the agent's chip; the header keeps the figures' time ──
+const WHEN = '2:41 PM', LINK = {connecting: 'Connecting…', retry: 'Reconnecting…', off: 'Can’t reach your device', nonet: 'You’re offline'};
+const REF = {connecting: 'Connecting to your device.', retry: 'Reconnecting to your device.', off: 'Can’t reach your device.', nonet: 'You’re offline.'};
+const RUNS = 'Orders at your broker keep working. Alerts and your agent need your device.';
+const down = () => S.link !== 'on';
+const linkWords = () => S.link === 'off' ? `${LINK.off} · last heard ${WHEN}` : `${LINK[S.link]} · figures as of ${WHEN}`;
+const refuse = what => down() ? `<p class="status" role="status" data-eid="ph.refusal">${linkWords()}. ${S.link === 'off' ? RUNS + ' ' : ''}${what} are refused, not queued.</p>` : '';
+
+// ── the frame ──
+function frame(){
+  const desk = S.tab === 'desk', L = LAYOUTS[S.layout], pane = desk ? S.pane : {positions: 'Positions', chats: 'Chats', more: 'More'}[S.tab];
+  Object.assign(root.dataset, {tab: S.tab, pane, link: S.link, bar: S.bar}); if (!down()) S.refused = false;
+  root.toggleAttribute('data-locked', S.locked); $('#gate').hidden = !S.locked;
+  root.toggleAttribute('data-theatre', S.theatre); $('#th').hidden = !S.theatre; $('#thsym').textContent = S.sym;
+  $('#hsymb').hidden = $('#hpickb').hidden = $('#strip').hidden = !desk; $('#htitle').hidden = desk; $('#htitle').textContent = pane;
+  $('#hsym').textContent = S.sym; $('#hpick').textContent = `${DESKS[S.desk]} · ${L.name}`;
+  $('#civ').textContent = S.iv; $('#cstyle').textContent = S.style;
+  $('#ranges').innerHTML = Object.keys(RANGES).map(r => `<button class="chip rng" data-act="range:${r}" aria-pressed="${S.range === r}"><span>${r}</span></button>`).join('');
+  // the bar: five with Chats and More, or three with More at the header's left
+  const tb = $('#tabs'), three = S.bar === '3', tab = k => tb.querySelector(`[data-eid="ph.${k}"]`);
+  if (tb.dataset.of !== S.bar){ tb.dataset.of = S.bar; tb.append(...(three ? ['tab.desk', 'orb', 'tab.positions'] : ['tab.desk', 'tab.positions', 'orb', 'tab.chats', 'tab.more']).map(tab)); tab('tab.chats').hidden = tab('tab.more').hidden = three; }
+  $('#hmore').hidden = !three; $('#hmore').setAttribute('aria-current', S.tab === 'more' ? 'page' : 'false');
+  for (const b of tb.querySelectorAll('[data-act^="tab:"]')) b.setAttribute('aria-current', b.dataset.act === `tab:${S.tab}` ? 'page' : 'false');
+  const st = $('#strip'), pick = $('#pick');
+  if (st.dataset.of !== L.name){
+    st.dataset.of = L.name; st.querySelectorAll('button').forEach(b => b.remove()); pick.style.transition = 'none';
+    pick.insertAdjacentHTML('beforebegin', L.panes.map(p => `<button data-act="pane:${p}" data-eid="ph.strip.${slug(p)}">${p}</button>`).join(''));
+  }
+  for (const b of st.querySelectorAll('button')) b.setAttribute('aria-current', b.dataset.act === `pane:${S.pane}`);
+  const cur = st.querySelector('[aria-current="true"]');
+  if (desk && cur && !S.theatre){ cur.scrollIntoView({block: 'nearest', inline: 'nearest'}); pick.style.translate = `${cur.offsetLeft}px`; pick.style.scale = `${cur.offsetWidth} 1`; pick.offsetWidth; pick.style.transition = ''; }
+  const pe = $('#pane'), drawn = pane === 'Chart' || S.loading ? '' : pane, at = pe.dataset.drawn === drawn ? pe.scrollTop : null;
+  $('#chart').hidden = pane !== 'Chart'; pe.hidden = pane === 'Chart'; pe.dataset.eid = `ph.pane.${slug(pane)}`; pe.dataset.drawn = drawn;
+  // a pane whose read has not answered is blank, never a guess; one drawn again keeps its place, and the chain opens on the spot price
+  if (!pe.hidden){ pe.innerHTML = S.loading ? '' : PANES[pane](); if (at !== null) pe.scrollTop = at; else if (pane === 'Option chain' && drawn){ const sp = $('#spot'); pe.scrollTop = sp.offsetTop - pe.clientHeight / 2; } else pe.scrollTop = 0; }
+  quote(); acc(); redraw();
+}
+function quote(){
+  const s = SYMS[S.sym], off = down();
+  $('#hpx').textContent = fmt(s.px); $('#hchg').textContent = pct(s.chg); $('#hchg').className = s.chg < 0 ? 'dn' : 'up'; $('#hchg').hidden = off;
+  $('#hage').hidden = !off; $('#hage').textContent = `as of ${WHEN}`;
+  $('#thpx').textContent = `${fmt(s.px)} ${off ? `as of ${WHEN}` : pct(s.chg)}`; const sp = $('#spotpx'); if (sp) sp.textContent = fmt(s.px);
+  for (const [el, side, p] of [[$('#bsell'), 'Sell', s.px - s.tick], [$('#bbuy'), 'Buy', s.px + s.tick]]){ el.textContent = off ? side : `${side} ${fmt(p)}`; el.setAttribute('aria-disabled', off); }
+  // with the link down a tap on Buy or Sell is answered here, in words; no ticket opens
+  $('#bsaid').hidden = !(off && S.refused); $('#bsaid').textContent = off ? `${REF[S.link]} Orders are refused, not queued.` : '';
+}
+// What the agent has to say, on the orb and on its chip: the link's state, then what needs you, then the agent working; at rest, nothing
+function acc(){
+  const n = openD().length, kind = down() ? 'link' : n ? 'needs' : S.working ? 'working' : 'rest';
+  const words = {link: LINK[S.link], needs: `Needs you · ${n}`, working: `Working: ${S.working}`, rest: ''}[kind];
+  const cs = $('#cstop'); if (cs){ cs.hidden = !busy(); $('#csend').hidden = busy(); }
+  root.dataset.agent = kind; $('#chip').hidden = !words; $('#chipt').textContent = words;
+  $('#orb').setAttribute('aria-label', words || 'Ask your agent'); $('#orbn').hidden = kind !== 'needs'; $('#orbn').textContent = n;
+  orbKick();
+}
+let saidT = 0;
+function note(t){ const el = $('#said'); el.textContent = t; el.hidden = false; clearTimeout(saidT); saidT = setTimeout(() => el.hidden = true, 4000); }
+
+// ── the panes other than the chart ──
+// a desk pane's head row: what it shows, and Expand into theatre
+const phead = cap => S.tab === 'desk' ? `<div class="phead" data-eid="ph.pane.head"><span>${cap}</span><button class="ic" data-act="theatre" data-eid="ph.pane.expand" aria-label="Expand ${S.pane}">${ico('expand')}</button></div>` : '';
+const dots = (act, what) => `<button class="dots" data-act="${act}" aria-label="More for ${what}" data-eid="ph.row.more">${ico('dots')}</button>`;
+function book(){
+  const a = acct(), mine = x => S.all || x.acct === a.id, pos = POS.filter(mine), ord = ORD.filter(mine);
+  const who = x => S.all ? `<span>${an(acct(x.acct))}</span>` : '';
+  return `${phead('Your book')}<button class="bookchip" data-act="menu:accounts" data-eid="ph.book.chip"><span class="l1">${S.all ? '<b>All accounts</b>' : `${tag(a)}<b>${a.name} ••${a.tail}</b>`}${ico('updown')}</span>
+      ${S.all ? `<span class="l2 num fig"><span>${byStage('equity', money)}</span></span><span class="l2 num fig"><span>Day ${byStage('day', signed)}</span></span>`
+        : `<span class="l2 num fig"><span>Equity ${money(a.equity)}</span><span>·</span><span class="${a.day < 0 ? 'dn' : 'up'}">Day ${signed(a.day)}</span></span>`}</button>
+    ${S.reread ? '<p class="quiet" role="status">Read again at 2:43 PM</p>' : ''}
+    <div class="sec">Positions ${pos.length}</div>
+    <div data-eid="ph.book.positions">${pos.map(p => { const m = SYMS[p.sym].px, pl = (m - p.avg) * p.qty;
+      return `<div class="row"><span class="main"><span class="l1"><span><b>${p.sym}</b> ${p.qty < 0 ? 'Short' : 'Long'} <span class="num">${Math.abs(p.qty)}</span></span><span class="num fig ${pl < 0 ? 'dn' : 'up'}">${signed(pl)}</span></span>
+        <span class="l2"><span class="num">${fmt(p.avg, p.sym)} → <span class="fig">${fmt(m, p.sym)}</span></span>${who(p)}</span></span>${dots(`menu:pos:${POS.indexOf(p)}`, p.sym)}</div>`; }).join('')}</div>
+    <div class="sec">Orders ${ord.length}</div>
+    <div data-eid="ph.book.orders">${ord.map(o => `<div class="row"><span class="main"><span class="l1"><span>${o.side} <span class="num">${o.qty}</span> <b>${o.sym}</b></span><span class="num">${fmt(o.px, o.sym)}</span></span>
+        <span class="l2"><span>${o.type} · Working</span>${who(o)}</span></span>${dots(`menu:ord:${ORD.indexOf(o)}`, `${o.side} ${o.sym}`)}</div>`).join('')}</div>`;
+}
+const PANES = {
+  Positions: book,
+  Watchlist: () => phead(`${Object.keys(SYMS).length} symbols`) + Object.entries(SYMS).map(([k, s]) => `<div class="row" data-eid="ph.watch.${slug(k)}">
+    <button class="main" data-act="sym:${k}"><span class="l1"><b>${k}</b><span class="num fig">${fmt(s.px, k)}</span></span><span class="l2"><span>${s.name}</span><span class="num fig ${s.chg < 0 ? 'dn' : 'up'}">${pct(s.chg)}</span></span></button>
+    ${dots(`menu:watch:${k}`, k)}</div>`).join(''),
+  Ladder: () => { const s = SYMS[S.sym], r = rng(hash(S.sym)), n = S.theatre ? 12 : 7; let h = phead(`${S.sym} · ${s.tick} tick`);
+    for (let i = n; i >= -n; i--) h += `<div class="lad${i ? '' : ' last'}"><span class="num b" style="--f:${i < 0 ? 20 + r() * 80 : 0}%">${i < 0 ? Math.round(50 + r() * 900) : ''}</span><b class="num fig">${fmt(s.px + i * s.tick)}</b><span class="num a" style="--f:${i > 0 ? 20 + r() * 80 : 0}%">${i > 0 ? Math.round(50 + r() * 900) : ''}</span></div>`;
+    return h; },
+  // calls left, puts right, the strike between; a bid sells, an ask buys, and the leg is tagged on its cell
+  'Option chain': () => { const s = SYMS[S.sym], atm = Math.round(s.ref / s.k) * s.k, L = legsOf(), n = L.length, v = net(L), f = x => x.toFixed(2);
+    const itm = (K, type) => (type === 'Call' ? K < s.px : K > s.px) ? ' itm' : '';
+    const cell = (K, type, col, o) => { const side = col === 'bid' ? 'Sell' : 'Buy', on = L.some(l => l[0] === side && l[1] === K && l[2] === type);
+      return `<button class="cell num fig${itm(K, type)}" data-act="leg:${type}:${K}:${col}" data-eid="ph.chain.${type.toLowerCase()}.${slug(String(K))}.${col}"${on ? ` data-leg="${side}"` : ''} aria-pressed="${on}" aria-label="${type} ${K} ${col} ${f(o[col])}: ${side.toLowerCase()} leg">${f(o[col])}${on ? `<small>${side}</small>` : ''}</button>`; };
+    const more = (K, type, o, rev) => (c => rev ? c.reverse() : c)([o.iv.toFixed(1), f(o.d), o.oi].map(t => `<span class="x num${itm(K, type)}">${t}</span>`)).join('');
+    const row = K => { const c = optQ(K, true), p = optQ(K, false);
+      return `<div class="cr">${more(K, 'Call', c, true)}${cell(K, 'Call', 'bid', c)}${cell(K, 'Call', 'ask', c)}<b class="k num">${K}</b>${cell(K, 'Put', 'bid', p)}${cell(K, 'Put', 'ask', p)}${more(K, 'Put', p)}</div>`; };
+    const Ks = Array.from({length: 13}, (_, i) => atm + (i - 6) * s.k), up = Ks.filter(K => K <= s.px), x3 = (...t) => t.map(c => `<span class="x">${c}</span>`).join('');
+    return `<div class="chead" data-eid="ph.chain.head"><button class="chip" data-act="stub:Expirations" data-eid="ph.chain.expiry"><span>Dec 18 ’26 · 25d${ico('updown')}</span></button>
+        <button class="ic" data-act="theatre" data-eid="ph.pane.expand" aria-label="Expand Option chain">${ico('expand')}</button>
+        <button class="draft-open" data-act="draftlegs" aria-expanded="${S.legsOpen && !!n}" data-eid="ph.chain.draft.open"${n ? '' : ' disabled'}><span>${n ? `<b>${draftName(L)}</b> · ${n} leg${n > 1 ? 's' : ''} · ${f(Math.abs(v))} ${v < 0 ? 'credit' : 'debit'}` : 'No legs: a bid sells, an ask buys'}</span>${ico('updown')}</button>
+        <button class="act" data-act="legs" data-eid="ph.chain.draft.review"${n ? '' : ' disabled'}>Review</button>
+        ${S.legsOpen && n ? `<div class="draftlegs" data-eid="ph.chain.draft.legs">${L.map(l => `<span>${legText(l)}</span>`).join('')}</div>` : ''}
+        <div class="hdr"><div class="cr"><b class="gc">Calls</b><b class="gp">Puts</b></div>
+          <div class="cr">${x3('OI', 'Δ', 'IV')}<span>Bid</span><span>Ask</span><span>Strike</span><span>Bid</span><span>Ask</span>${x3('IV', 'Δ', 'OI')}</div></div></div>
+      <div class="chain" data-eid="ph.chain.table">${up.map(row).join('')}<div class="spot" id="spot" data-eid="ph.chain.spot"><span class="fig">${S.sym} <span class="num" id="spotpx">${fmt(s.px)}</span></span></div>${Ks.slice(up.length).map(row).join('')}</div>`; },
+  News: () => phead('Your watchlist’s news') + [['Example headline, long enough to wrap to a second line on the phone, with a clause after it', 'Example Wire · 2:12 PM'], ['Example headline', 'Example Wire · 1:40 PM'], ['Example headline', 'Example Wire · 1:05 PM'], ['Example headline', 'Example Wire · 12:31 PM']]
+    .map(([t, m]) => `<div class="news"><span>${t}</span><small>${m}</small></div>`).join(''),
+  Alerts: () => phead(`${ALERTS.length} alert${ALERTS.length === 1 ? '' : 's'}`) + (ALERTS.map((a, i) => `<div class="row"><span class="grow"><span><b>${a.sym}</b> crossing <span class="num">${fmt(a.px, a.sym)}</span></span><small>Active · once</small></span>${dots(`menu:alertrow:${i}`, `${a.sym} alert`)}</div>`).join('') || '<p class="quiet">No alerts</p>'),
+  Notes: () => phead(DESKS[S.desk]) + '<p class="quiet">AAPL: hold above 184 into the close; trim a third at 190. No adds before earnings.</p>',
+  Chats: () => `<div class="newc"><button class="act" data-act="newchat" data-eid="ph.chats.new">${ico('plus')}New chat</button></div>` + DESKS.map((d, i) => { const cs = CHATS.filter(c => c.desk === i);
+    return cs.length ? `<div class="sec">${d}</div>` + cs.map(c => `<button class="row chat" data-act="chat:${c.id}" data-eid="ph.chats.${c.id}"><span class="grow"><span class="l1"><b class="clip">${esc(c.title)}</b><small>${c.when}</small></span><small class="clip">${lastLine(c)}</small></span>${openD().some(x => x.chat === c.id) ? '<i class="mark"></i>' : ''}</button>`).join('') : ''; }).join(''),
+  More: () => ['Accounts', 'Connections', 'Plugins', 'Settings', 'Remote Control'].map(p => `<button class="row" data-act="stub:${p}" data-eid="ph.more.${slug(p)}"><span class="grow">${p}</span>${ico('right')}</button>`).join('')
+    + '<div class="sec">Skeleton only: what the phone cannot choose</div>' + [
+      ['bar', 'Bar', [['5', 'Five: Chats and More'], ['3', 'Three: More in the header']]],
+      ['link', 'Link', [['on', 'Connected'], ['connecting', 'Connecting…'], ['retry', 'Reconnecting…'], ['off', 'Can’t reach your device'], ['nonet', 'You’re offline']]],
+      ['locked', 'Session', [['', 'Unlocked'], ['1', 'Locked: the day ended']]],
+      ['agent', 'Agent', [['rest', 'At rest'], ['working', 'Working'], ['needs', 'Needs you · 2']]],
+      ['next', 'Next order’s answer', [['', 'Working or filled'], ['partial', 'Partly filled'], ['rejected', 'Rejected'], ['unknown', 'Lost']]],
+      ['faceAge', 'Last Face ID', [['', 'Under 5 min ago'], ['old', 'Over 5 min ago']]],
+      ['face', 'Face ID', [['works', 'Works'], ['fails', 'Fails']]],
+    ].map(([k, name, opts]) => `<label class="row set" data-eid="ph.more.skeleton.${k}"><span>${name}</span><span class="pick"><select class="well" data-set="${k}">${opts.map(([v, t]) =>
+      `<option value="${v}"${String(k === 'agent' ? root.dataset.agent : k === 'locked' ? '' : S[k]) === v ? ' selected' : ''}>${t}</option>`).join('')}</select>${ico('updown')}</span></label>`).join(''),
+};
+
+// ── the sheet's states ──
+// A decision's card draws only what the wire serves for it: an approval has no parked time, so no age, and its reason is the wire's own
+const card = d => { const o = d.order, a = o && acct(o.acct);
+  return d.kind === 'approval'
+    ? `<section class="card" data-eid="ph.decision.${d.id}"><span class="meta">Claude Code · ${DESKS[d.desk]} · Expires 3:41 PM</span><b>${actOf(o)} · ${how(o)}</b><span>${tag(a)} ${a.name} ••${a.tail}</span><button class="act" data-act="open:${d.id}">Review</button></section>`
+    : `<section class="card" data-eid="ph.decision.${d.id}"><span class="meta">Claude Code · ${DESKS[d.desk]}</span><span>${d.text}</span>${d.opts.map(([t, c], i) => `<button class="opt" data-act="answer:${d.id}:${i}"${down() ? ' disabled' : ''}><b>${t}</b><small>${c}</small></button>`).join('')}</section>`; };
+const items = list => list.map(it => !it ? '<div class="sep"></div>' : it.sec ? `<div class="sec">${it.sec}</div>` :
+  `<button class="item${it.danger ? ' danger' : ''}" data-act="${it.a}" data-eid="ph.menu.${slug(it.t)}">${it.ic ? ico(it.ic) : ''}<span class="grow">${it.t}${it.sub ? `<small${it.one ? ' class="clip"' : ''}>${it.sub}</small>` : ''}</span>${it.on ? ico('check') : ''}${it.needs ? `<span class="needs"><i class="mark"></i>Needs you · ${it.needs}</span>` : ''}</button>`).join('');
+const MENU = {
+  interval: () => ({title: 'Interval', items: Object.keys(IV).map(k => ({t: k, a: `iv:${k}`, on: S.iv === k}))}),
+  style: () => ({title: 'Chart style', items: ['Candles', 'Line'].map(k => ({t: k, a: `style:${k}`, on: S.style === k}))}),
+  ind: n => ({title: n, items: [{t: 'Settings…', a: `stub:${n} settings`}, {t: 'Remove', a: `rmind:${n}`, danger: true}]}),
+  // the chart's context menu, the window's right click: at the price pressed, or at the last price from the chips' ⋯
+  plot: a => { const v = +a || SYMS[S.sym].px, p = fmt(v); return {title: `${S.sym} at ${p}`, items: [{t: `Buy limit at ${p}`, a: `trade:Buy:${v}`}, {t: `Sell limit at ${p}`, a: `trade:Sell:${v}`}, {t: `Add alert at ${p}`, a: `alert:${v}`},
+    {t: 'Draw horizontal line', a: `hline:${v}`}, {t: 'Reset chart', a: 'reset'}, null, {t: `Copy price ${p}`, a: `copy:${v}`}, {t: V.cross ? 'Hide crosshair' : 'Show crosshair', a: 'cross'}, {t: 'Settings…', a: 'stub:Chart settings'}]}; },
+  accounts: () => ({title: 'Accounts', items: [{t: 'All accounts', sub: byStage('equity', money), a: 'acct:all', on: S.all},
+    ...['Paper', 'Live'].flatMap(st => [{sec: st}, ...ACCTS.filter(a => a.stage === st).map(a => ({t: `${a.name} ••${a.tail}`, sub: `Equity ${money(a.equity)} · Day ${signed(a.day)}`, a: `acct:${a.id}`, on: !S.all && S.acct === a.id}))])]}),
+  pos: i => { const p = POS[i]; return {title: `${p.sym} · ${posWord(p.qty)}`, items: [{t: 'Close position', a: `closepos:${i}`}, {t: 'Reverse position', a: `reverse:${i}`}, null, {t: 'Create new order…', a: `neworder:${p.sym}`}, {t: 'Trading settings…', a: 'stub:Trading settings'}]}; },
+  ord: i => { const o = ORD[i]; return {title: `${actOf(o)} ${how(o)}`, items: [{t: 'Modify order…', a: `modify:${i}`}, {t: 'Cancel order', a: `cancel:${i}`, danger: true}, null, {t: 'Create new order…', a: `neworder:${o.sym}`}, {t: 'Trading settings…', a: 'stub:Trading settings'}]}; },
+  watch: k => ({title: k, items: [{t: `Add ${k} to watchlist…`, a: 'stub:Watchlists'}, {t: 'Add symbol…', a: 'search'}]}),
+  alertrow: i => ({title: `${ALERTS[i].sym} alert`, items: [{t: 'Edit alert…', a: 'alert'}, {t: 'Remove', a: `rmalert:${i}`, danger: true}]}),
+};
+const symRows = list => list.map(([k, s]) => `<button class="item" data-act="sym:${k}" data-eid="ph.search.${slug(k)}"><span class="grow">${k}<small>${s.name}</small></span><span class="num fig">${fmt(s.px, k)}</span></button>`).join('');
+function indfound(){
+  const v = $('#iq').value.trim().toLowerCase();
+  $('#ires').innerHTML = Object.entries(IND).map(([g, list]) => { const hit = list.filter(([n, d]) => `${n} ${d}`.toLowerCase().includes(v));
+    return hit.length ? `<div class="sec">${g}</div>` + hit.map(([n, d]) => `<button class="item" data-act="addind:${n}" data-eid="ph.ind.pick.${slug(n)}"><span class="grow">${d}<small>${n}</small></span>${S.inds.includes(n) ? ico('check') : ''}</button>`).join('') : ''; }).join('')
+    || `<p class="quiet">No indicator matches “${esc(v)}”</p>`;
+}
+function found(){
+  const v = $('#sq').value.trim().toLowerCase(), hit = Object.entries(SYMS).filter(([k, s]) => (k + ' ' + s.name).toLowerCase().includes(v));
+  $('#sres').innerHTML = !v ? `<div class="sec">Watchlist</div>${symRows(hit)}` : hit.length ? symRows(hit) : `<p class="quiet">No symbol matches “${esc(v)}”</p>`;
+}
+const commitBtn = (label, a, eid, off) => `<button class="act commit ${O.side === 'Sell' ? 'sell' : 'prominent'}" data-act="commit" data-eid="${eid}"${off || S.send ? ' disabled' : ''}>
+  <span>${S.send === 'sending' ? 'Sending…' : S.pk === 'fail' ? 'Try again' : label}</span><small>${S.send === 'sending' || S.pk === 'fail' ? label + ' · ' : ''}${an(a)}</small></button>`;
+const faceSaid = () => S.pk ? `<p class="status" role="status" data-eid="ph.stepup.said">${S.pk === 'fail' ? 'Face ID didn’t work.' : 'Face ID cancelled.'} Nothing was sent.</p>` : '';
+const left = () => +(O.qty - O.filled).toFixed(4);
+// in the sheet: the status, then the order in full, then the account; said() is the same as one line, for the note
+const status = k => ({working: 'Working', filled: `Filled · ${O.qty} at ${fmt(O.fill, O.sym)}`, partial: `Partly filled · ${O.filled} of ${O.qty} at ${fmt(O.fill, O.sym)} · ${left()} working`,
+  rejected: `Rejected by ${acct(O.acct).name}: insufficient buying power`, unknown: 'Status unknown'}[k]);
+const said = k => ({working: `Working · ${actOf(O)} ${how(O)}`, filled: `Filled · ${O.qty} ${O.sym} at ${fmt(O.fill, O.sym)}`, partial: `Partly filled · ${O.filled} of ${O.qty} at ${fmt(O.fill, O.sym)} · ${left()} working`}[k] || status(k));
+const SHEETS = {
+  agent(){ const c = chat(), mine = openD().filter(d => d.chat === S.chat), d = mine[0];
+    return {title: `<button class="titleb" data-act="chats" data-eid="ph.agent.switch" aria-label="Chat: ${esc(c.title)}. ${DESKS[S.desk]}’s chats"><span>${esc(c.title)}</span>${ico('down')}</button>`,
+      body: `${down() ? `<p class="card status" role="status">${linkWords()}. ${S.link === 'off' ? RUNS : ''} A message waits here until your device answers.</p>` : ''}
+      ${S.typing && d ? `<button class="pin" data-act="${mine.length === 1 && d.order ? `open:${d.id}` : 'ask'}" data-eid="ph.agent.pin"><i class="mark"></i><span>Needs you · ${mine.length} · ${d.order ? actOf(d.order) : d.text}</span></button>` : mine.map(card).join('')}
+      <p class="meta" data-eid="ph.agent.who">Claude Code · ${DESKS[S.desk]}</p>
+      ${c.fire ? `<p class="fire" data-eid="ph.agent.fire">${ico('bell')}<span>${c.fire}</span></p>` : ''}
+      ${c.msgs.length ? '' : starters().map((t, i) => `<button class="act start" data-act="starter:${i}" data-eid="ph.agent.starter">${t}</button>`).join('')}
+      ${c.msgs.map(m => m.you ? `<p class="msg you">${esc(m.you)}${m.queued ? '<small>Queued · sends when your device answers</small>' : ''}</p>` :
+        `<div class="msg">${m.agent}${m.table ? `<table>${m.table.map((r, i) => `<tr>${r.map(c => i ? `<td class="num">${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</table>` : ''}</div>`).join('')}
+      ${S.working && !down() ? `<p class="meta" role="status">Working: ${S.working}</p>` : ''}`,
+      foot: `<form class="composer" id="talk" data-eid="ph.agent.composer"><label class="vh" for="say">Message your agent</label><textarea id="say" rows="1" placeholder="Ask your agent…" enterkeyhint="send"></textarea>
+        <button type="button" class="ic" data-act="mic" aria-label="Speak" aria-pressed="false" data-eid="ph.agent.mic">${ico('mic')}</button><button class="ic send" id="csend" aria-label="Send" data-eid="ph.agent.send"${busy() ? ' hidden' : ''}>${ico('send')}</button>
+        <button type="button" class="ic" id="cstop" data-act="stop" aria-label="Stop" data-eid="ph.agent.stop"${busy() ? '' : ' hidden'}>${ico('stop')}</button></form>`}; },
+  chats: () => ({title: `${DESKS[S.desk]} · chats`, menu: true, body: items([{t: 'New chat', a: 'newchat', ic: 'plus'}, null,
+    ...CHATS.filter(c => c.desk === S.desk).map(c => ({t: esc(c.title), sub: `${c.when} · ${lastLine(c)}`, one: true, a: `chat:${c.id}`, on: c.id === S.chat, needs: openD().filter(d => d.chat === c.id).length}))])}),
+  indicators: () => ({title: 'Indicators', menu: true, body: S.inds.map(n => `<div class="irow" data-eid="ph.ind.${slug(n)}"><span class="grow">${n}</span>${dots(`menu:ind:${n}`, n)}</div>`).join('') || '<p class="quiet">No indicators on this chart</p>',
+    foot: `<button class="act" data-act="indadd" data-eid="ph.ind.add">${ico('plus')}Add indicator</button>`}),
+  indadd: () => ({title: 'Add indicator', menu: true, body: `<div class="field" style="padding:0 8px 4px"><label class="vh" for="iq">Search indicators</label><input id="iq" class="well" type="search" placeholder="Search indicators" autocomplete="off" enterkeyhint="go" data-eid="ph.ind.search"></div><div id="ires"></div>`}),
+  needs(){ const all = openD();
+    return {title: all.length ? `Needs you · ${all.length}` : 'Nothing needs you', body: all.map(card).join(''), foot: `<button class="act" data-act="talk" data-eid="ph.needs.talk">Open ${DESKS[S.desk]}’s conversation</button>`}; },
+  approve(id){ const d = D.find(x => x.id === id), a = acct(O.acct), s = SYMS[O.sym];
+    return {h: 'hug', title: `<span>Approve order</span>${tag(a)}`, body: `<div class="sum" data-eid="ph.approve.summary"><b>${actOf(O)}</b><span>${how(O)} · Day</span><span>${an(a)}</span></div>
+      <p class="meta" data-eid="ph.approve.from">Claude Code · ${DESKS[d.desk]}${d.state ? '' : ' · Expires 3:41 PM'}</p>
+      <dl data-eid="ph.approve.figures"><dt>Proposed</dt><dd class="num">${how(O)}</dd><dt>${O.sym} now</dt><dd class="num fig">${fmt(s.px - s.tick, O.sym)} × ${fmt(s.px + s.tick, O.sym)}</dd>
+        <dt>${costWord(O)} when asked</dt><dd class="num">$${money(O.qty * O.px)}</dd><dt>Why</dt><dd>Approvals are on for this live account.</dd></dl>`,
+      foot: d.state ? `<p class="answered" role="status" data-eid="ph.approve.answered">${d.state}</p><button class="act" data-act="shut" data-eid="ph.approve.done" autofocus>Done</button>`
+        : `${refuse('Approvals') + faceSaid()}${commitBtn(`Approve · ${actOf(O)} · ${how(O)}`, a, 'ph.approve.commit', down())}<button class="act" data-act="decline:${d.id}" data-eid="ph.approve.decline"${S.send ? ' disabled' : ' autofocus'}>Decline</button>`}; },
+  ticket(){ const a = acct(O.acct), lim = O.type !== 'Market';
+    return {title: `<span>${O.ref ? 'Modify' : O.side} ${O.sym}</span>${tag(a)}`, body: `<div class="seg" data-eid="ph.ticket.side">${['Buy', 'Sell'].map(s => `<button data-act="side:${s}" data-s="${s}" aria-pressed="${O.side === s}">${s}</button>`).join('')}</div>
+      <div class="two"><div class="field"><label for="tq">Quantity</label><input id="tq" class="well num" inputmode="decimal" autocomplete="off" value="${O.qty}" data-eid="ph.ticket.qty"></div>
+        <div class="field"><label for="tp">${O.type === 'Stop' ? 'Stop' : 'Limit'} price</label><input id="tp" class="well num" inputmode="decimal" autocomplete="off" value="${lim ? O.px.toFixed(SYMS[O.sym].dp) : ''}" placeholder="Market"${lim ? '' : ' disabled'} data-eid="ph.ticket.price"></div></div>
+      <div class="seg" data-eid="ph.ticket.type">${['Market', 'Limit', 'Stop'].map(t => `<button data-act="type:${t}" aria-pressed="${O.type === t}">${t}</button>`).join('')}</div>
+      <span class="pick"><label class="vh" for="ta">Account</label><select id="ta" class="well" data-set="oacct" data-eid="ph.ticket.account">${ACCTS.map(x => `<option value="${x.id}"${x.id === O.acct ? ' selected' : ''}>${an(x)}</option>`).join('')}</select>${ico('updown')}</span>`,
+      foot: `${refuse('Orders')}<p class="meta fig costs"><span id="tcost"></span><span data-eid="ph.ticket.bp">Buying power ${money(a.bp)}</span></p><button class="act" data-act="review" data-eid="ph.ticket.review"${down() ? ' disabled' : ''}>Review</button>`}; },
+  review(){ const a = acct(O.acct), s = SYMS[O.sym];
+    return {h: O.legs ? 'full' : 'half', title: `<span>${O.title || 'Review order'}</span>${tag(a)}`, body: `<div class="sum" data-eid="ph.review.summary"><b>${O.legs ? `${O.side} ${O.qty} ${O.sym} ${O.name}` : actOf(O)}</b>
+        ${O.result ? `<span data-eid="ph.review.result">${O.result}</span>` : ''}${(O.legs || []).map(l => `<span>${l}</span>`).join('')}<span class="vp">${how(O)} · Day</span><span>${an(a)}</span></div>
+      <dl data-eid="ph.review.figures"><dt>${costWord(O)}</dt><dd class="num fig">$${money(O.qty * O.px * (O.legs ? 100 : 1))}</dd><dt>${O.sym} now</dt><dd class="num fig">${fmt(s.px - s.tick, O.sym)} × ${fmt(s.px + s.tick, O.sym)}</dd></dl>`,
+      foot: `${refuse('Orders') + faceSaid()}${commitBtn(O.legs ? actOf(O) : `${O.verb ? `${O.verb} · ` : ''}${actOf(O)} · ${how(O)}`, a, 'ph.review.commit', down())}
+        <button class="act" data-act="edit" data-eid="ph.review.edit"${S.send === 'sending' ? ' style="visibility:hidden"' : ''} autofocus>Edit</button>`}; },
+  // what the order came to: its status, the order in full, the account, and its acts
+  answer(){ const a = acct(O.acct), k = S.ans, acts = {working: [['Cancel order', 'cancelo'], ['Done', 'done']], filled: [['Done', 'done']], partial: [['Cancel rest', 'cancelo'], ['Done', 'done']], rejected: [['Edit order', 'edit']], unknown: [['View positions', 'positions']]}[k];
+    return {h: 'hug', title: `<span>Order</span>${tag(a)}`,
+      body: `<div class="sum" data-eid="ph.answer.line"><b>${status(k)}</b><span>${actOf(O)} · ${how(O)}</span><span>${an(a)}</span>${k === 'unknown' ? '<span>Your device did not answer after the order left. It may be working or filled. Taji will not send it again; Positions reads the book again.</span>' : ''}</div>`,
+      foot: (b => acts.length > 1 ? `<div class="two far">${b}</div>` : b)(acts.map(([t, act], i) => `<button class="act${t.startsWith('Cancel') ? ' danger' : ''}" data-act="${act}" data-eid="ph.answer.${slug(t)}"${i === acts.length - 1 ? ' autofocus' : ''}>${t}</button>`).join(''))}; },
+  // a cancel reduces risk: one named confirm, never the review, never a step-up
+  cancel(o){ const a = acct(o.acct);
+    return {h: 'hug', title: `<span>Cancel order</span>${tag(a)}`, body: `<div class="sum" data-eid="ph.cancel.line"><b>Cancel ${actOf(o)} ${how(o)}?</b><span>${an(a)}</span></div>`,
+      foot: `${refuse('Cancels')}<div class="two far"><button class="act" data-act="shut" data-eid="ph.cancel.keep" autofocus>Keep</button><button class="act danger" data-act="docancel" data-eid="ph.cancel.commit"${down() || S.send ? ' disabled' : ''}>${S.send ? 'Cancelling…' : 'Cancel order'}</button></div>`}; },
+  search: () => ({title: 'Symbol', menu: true, body: `<div class="field" style="padding:0 8px 4px"><label class="vh" for="sq">Symbol or name</label><input id="sq" class="well" type="search" placeholder="Symbol or name" autocomplete="off" autocapitalize="characters" enterkeyhint="go" data-eid="ph.search.field"></div><div id="sres"></div>`}),
+  picker: () => ({title: 'Layouts and desks', menu: true, body: items([{sec: `Layouts in ${DESKS[S.desk]}`}, ...LAYOUTS.map((l, i) => ({t: l.name, sub: l.panes.join(', '), a: `layout:${i}`, on: S.layout === i})),
+    {sec: 'Desks'}, ...DESKS.map((t, i) => ({t, a: `desk:${i}`, on: S.desk === i, needs: openD().filter(d => d.desk === i).length}))])}),
+  menu(arg){ const [n, ...r] = arg.split(':'), m = MENU[n](r.join(':')); return {title: m.title, menu: true, body: items(m.items)}; },
+  alert: a => ({title: `Alert on ${S.sym}`, body: `<div class="field"><label for="ap">Crossing</label><input id="ap" class="well num" inputmode="decimal" autocomplete="off" value="${a || SYMS[S.sym].px}" data-eid="ph.alert.price"></div>`,
+    foot: `${refuse('Alerts')}<button class="act" data-act="mkalert" data-eid="ph.alert.create"${down() ? ' disabled' : ''}>Create alert</button>`}),
+  stub: t => ({h: 'hug', title: t, body: `<p class="quiet" style="padding:6px 0">The window’s ${t}, drawn through this sheet in task 3.</p>`}),
+};
+
+const sheet = $('#sheet'), passkey = $('#passkey');
+let K = null, PK = null;
+function setH(h){ sheet.dataset.h = root.dataset.sheet = h; $('#grab').setAttribute('aria-label', h === 'full' ? 'Make the sheet shorter' : 'Make the sheet taller'); }
+function fill(bodyOnly){
+  // a field about to be redrawn gives its focus up first and takes it back after, so the keyboard follows what is on screen
+  const ae = document.activeElement, field = typing(ae) && (bodyOnly ? $('#shbody') : sheet).contains(ae) && ae.id; if (field) ae.blur();
+  const v = SHEETS[K.kind](K.arg), was = sheet.contains(document.activeElement) && document.activeElement.dataset.act;
+  sheet.dataset.kind = K.kind; $('#shtitle').innerHTML = v.title.startsWith('<') ? v.title : `<span>${v.title}</span>`;
+  $('#shbody').innerHTML = v.body; $('#shbody').classList.toggle('menu', !!v.menu);
+  if (!bodyOnly) $('#shfoot').innerHTML = v.foot || '';
+  $('#shnew').hidden = K.kind !== 'agent';
+  if (K.kind === 'search') found();
+  if (K.kind === 'indadd') indfound();
+  if (K.kind === 'ticket') cost();
+  if (K.kind === 'agent') $('#shbody').scrollTop = !S.typing && openD().some(d => d.chat === S.chat) ? 0 : 1e6;
+  if (was) sheet.querySelector(`[data-act="${CSS.escape(was)}"]`)?.focus();
+  if (field) $('#' + field)?.focus();
+  return v;
+}
+// One sheet: a new state swaps in place (the typed size and price travel into the review); only the first opens it
+function show(kind, arg){
+  const go = () => { K = {kind, arg}; S.typing = stick = false; tall(); setH(fill().h || 'half'); };
+  const focus = () => (sheet.querySelector('[autofocus]') || $('#shtitle')).focus({preventScroll: true});
+  if (!sheet.open){ go(); sheet.showModal(); history.pushState({depth: 1, theatre: S.theatre}, ''); return focus(); }
+  if (!document.startViewTransition || reduced.matches){ go(); return focus(); }
+  sheet.classList.add('still');
+  document.startViewTransition(go).finished.finally(() => { sheet.classList.remove('still'); focus(); });
+}
+const shut = () => sheet.open && sheet.close();
+const cost = () => $('#tcost').textContent = `${costWord(O)} $${money(O.qty * (O.type === 'Market' ? SYMS[O.sym].px : O.px))}`;
+const draft = o => O = {side: 'Buy', qty: SYMS[S.sym].lot, sym: S.sym, type: 'Limit', px: SYMS[S.sym].px, acct: S.acct, ...o};
+
+// Back closes what is open: each dialog is a history entry
+for (const [d, depth] of [[sheet, 1], [passkey, 2]]) d.addEventListener('close', () => { if ((history.state?.depth || 0) >= depth) history.back(); });
+addEventListener('popstate', () => { const k = history.state?.depth || 0; if (k < 2 && passkey.open) passkey.close('cancel'); if (k < 1) shut(); if (S.theatre && !history.state?.theatre) theatre(false); });
+// Theatre: the pane alone; its chrome slides away and back. Back leaves it, as Exit does
+function theatre(on){
+  const go = () => { S.theatre = on; frame(); };
+  if (!document.startViewTransition || reduced.matches) return go();
+  root.classList.add('thv'); document.startViewTransition(go).finished.finally(() => root.classList.remove('thv'));
+}
+sheet.addEventListener('close', () => { K = null; S.pk = null; S.typing = stick = false; tall(); delete root.dataset.sheet; if (S.send === 'asking') S.send = null; sheet.style.height = ''; });
+passkey.addEventListener('close', () => {
+  const v = passkey.returnValue; passkey.returnValue = ''; $('#pkgo').disabled = false; $('#pkgo').textContent = 'Continue';
+  v === 'ok' ? PK.ok() : PK.no(v === 'fail' ? 'fail' : 'cancel');
+});
+function stepup(ok, no){ PK = {ok, no}; passkey.showModal(); history.pushState({depth: 2, theatre: S.theatre}, ''); }
+// closedby="any" is not in Safari: a press and release outside the sheet closes it
+if (!('closedBy' in HTMLDialogElement.prototype)){
+  const outside = e => { const r = sheet.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+  let pressed = false;
+  sheet.addEventListener('pointerdown', e => pressed = outside(e));
+  sheet.addEventListener('pointerup', e => { if (pressed && outside(e)) shut(); });
+}
+
+// The commit: off on first touch, the step-up on a live account, "Sending…", never sent twice
+function send(){
+  S.send = 'sending'; S.pk = null; fill();
+  wait(() => { S.send = null; settle(S.next || (O.type === 'Market' ? 'filled' : 'working')); if (O.decision) O.decision.state = 'Approved here'; sheet.open ? show('answer') : note(said(S.ans)); frame(); }, 300);
+}
+function settle(k){
+  S.ans = k; if (k === 'unknown') S.reread = true;
+  O.fill = +(O.px - 2 * SYMS[O.sym].tick).toFixed(4); O.filled = k === 'filled' ? O.qty : k === 'partial' ? +(O.qty * .4).toFixed(4) : 0;
+  if (O.legs || k === 'rejected' || k === 'unknown') return;
+  if (O.ref) ORD.splice(ORD.indexOf(O.ref), 1);
+  if (O.filled){
+    const n = O.side === 'Buy' ? O.filled : -O.filled, p = POS.find(p => p.acct === O.acct && p.sym === O.sym);
+    if (!p) POS.push({acct: O.acct, sym: O.sym, qty: n, avg: O.fill}); else if (!(p.qty = +(p.qty + n).toFixed(4))) POS.splice(POS.indexOf(p), 1);
+  }
+  if (O.filled < O.qty) ORD.push(O.booked = {acct: O.acct, sym: O.sym, side: O.side, qty: +(O.qty - O.filled).toFixed(4), type: O.type, px: O.px});
+}
+let replyT = 0;
+function talk(said){
+  const el = $('#say'), t = (said ?? el.value).trim(); if (!t) return;
+  // a new chat's first message names it and gives it its row
+  const born = !S.chat; if (born){ S.chat = `n${CHATS.length}`; CHATS.unshift({id: S.chat, desk: S.desk, title: t.length > 30 ? `${t.slice(0, 29)}…` : t, when: 'Now', msgs: []}); }
+  const c = chat();
+  // sent: the keyboard drops and the sheet returns to half, so the chart is seen answering
+  el.value = ''; el.blur(); S.typing = false; tall(); setH('half'); c.msgs.push({you: t, queued: down()});
+  if (!down()){
+    S.working = `reading ${S.sym}’s last 20 bars…`;
+    clearTimeout(replyT); replyT = wait(() => { S.working = ''; c.msgs.push({agent: `${S.sym} is holding above its 20-bar average. Nothing has crossed your alerts.`}); acc(); if (K?.kind === 'agent') thread(); }, 1500);
+  }
+  acc(); if (born) fill(); thread();
+}
+const paneTo = fn => { fn(); S.loading = !!LAG; frame(); if (LAG) wait(() => { S.loading = false; frame(); }); };
+
+const ACT = {
+  tab: t => paneTo(() => S.tab = t), pane: p => paneTo(() => S.pane = p),
+  // the orb opens the conversation at half height, no keyboard; the chip opens what it says: what needs you across desks, else the conversation
+  ask(){ show('agent'); }, talk(){ show('agent'); },
+  chip(){ show(root.dataset.agent === 'needs' ? 'needs' : 'agent'); },
+  chats(){ show('chats'); }, newchat(){ S.chat = null; show('agent'); }, starter(i){ talk(starters()[i]); },
+  chat(id){ S.chat = id; S.desk = chat().desk; frame(); show('agent'); },
+  stop(){ clearTimeout(replyT); S.working = ''; chat().msgs.push({agent: 'Stopped.'}); acc(); thread(); },
+  mic(_, el){ const on = el.getAttribute('aria-pressed') !== 'true'; el.setAttribute('aria-pressed', on); $('#say').placeholder = on ? 'Listening…' : 'Ask your agent…'; },
+  search(){ show('search'); }, picker(){ show('picker'); }, menu: a => show('menu', a), stub: t => show('stub', t), alert(a){ show('alert', a); },
+  theatre(){ history.pushState({theatre: true}, ''); theatre(true); }, exit(){ history.state?.theatre ? history.back() : theatre(false); },
+  shut, grab(){ if (S.typing){ S.typing = false; tall(); if (K.kind === 'agent') fill(true); return setH('half'); } setH(sheet.dataset.h === 'full' ? 'half' : 'full'); },
+  desk(i){ S.desk = +i; S.chat = CHATS.find(c => c.desk === S.desk)?.id ?? null; frame(); fill(); }, layout(i){ S.layout = +i; S.pane = LAYOUTS[i].panes[0]; shut(); frame(); },
+  sym(k){ S.sym = k; S.tab = 'desk'; if (LAYOUTS[S.layout].panes.includes('Chart')) S.pane = 'Chart'; shut(); frame(); wait(regen); },
+  acct(id){ S.all = id === 'all'; if (!S.all) S.acct = id; shut(); frame(); },
+  draftlegs(){ S.legsOpen = !S.legsOpen; frame(); },
+  // a bid sells and an ask buys; the same cell again takes its leg off
+  leg(a){ const [type, k, col] = a.split(':'), K = +k, side = col === 'bid' ? 'Sell' : 'Buy', L = legsOf(), i = L.findIndex(l => l[1] === K && l[2] === type);
+    if (i < 0) L.push([side, K, type]); else if (L[i][0] === side) L.splice(i, 1); else L[i][0] = side; frame(); },
+  iv(k){ S.iv = k; S.range = ''; shut(); frame(); wait(regen); }, style(k){ S.style = k; shut(); frame(); },
+  indicators(){ show('indicators'); }, indadd(){ show('indadd'); },
+  addind(n){ if (!S.inds.includes(n)) S.inds.push(n); shut(); redraw(); }, rmind(n){ S.inds = S.inds.filter(x => x !== n); show('indicators'); redraw(); },
+  hline(v){ V.hl.push({sym: S.sym, px: +v}); shut(); redraw(); },
+  range(r){ S.range = r; S.iv = RANGES[r][0]; frame(); wait(() => { regen(); V.w = clamp(V.pw / RANGES[r][1], 2, 48); V.off = 0; redraw(); }); },
+  reset(){ V.w = 9; V.off = 0; V.yr = null; S.range = ''; shut(); frame(); }, copy(v){ navigator.clipboard?.writeText(v).catch(() => {}); shut(); },
+  // the crosshair's tap path, for whoever cannot long-press
+  cross(){ V.cross = V.cross ? null : {x: V.pw - 3 * V.w, y: V.ph / 2}; shut(); redraw(); },
+  mkalert(){ ALERTS.push({sym: S.sym, px: +$('#ap').value || SYMS[S.sym].px}); shut(); frame(); }, rmalert(i){ ALERTS.splice(i, 1); shut(); frame(); },
+  trade(a){ const [side, px] = a.split(':'); if (down()){ S.refused = true; shut(); quote(); return redraw(); } draft(px ? {side, px: +px} : {side}); show('ticket'); }, neworder(k){ S.sym = k; draft(); frame(); regen(); show('ticket'); },
+  side(s){ O.side = s; fill(); }, type(t){ O.type = t; fill(); },
+  review(){ O.title = O.ref ? 'Modify order' : ''; O.verb = O.result = ''; show('review'); }, edit(){ O.legs ? show('stub', 'Option chain ticket') : show('ticket'); },
+  legs(){ legs(); show('review'); },
+  closepos(i){ const p = POS[i]; draft({side: p.qty < 0 ? 'Buy' : 'Sell', qty: Math.abs(p.qty), sym: p.sym, type: 'Market', px: SYMS[p.sym].px, acct: p.acct, title: 'Close position', verb: 'Close', result: `${posWord(p.qty)} → flat`}); show('review'); },
+  reverse(i){ const p = POS[i]; draft({side: p.qty < 0 ? 'Buy' : 'Sell', qty: Math.abs(p.qty) * 2, sym: p.sym, type: 'Market', px: SYMS[p.sym].px, acct: p.acct, title: 'Reverse position', verb: 'Reverse', result: `${posWord(p.qty)} → ${posWord(-p.qty)}`}); show('review'); },
+  modify(i){ O = {...ORD[i], ref: ORD[i]}; show('ticket'); },
+  cancel(i){ show('cancel', ORD[i]); }, cancelo(){ show('cancel', O.booked); },
+  docancel(){ const o = K.arg; S.send = 'cancel'; fill(); wait(() => { S.send = null; ORD.splice(ORD.indexOf(o), 1); shut(); frame(); note(`Cancelled · ${actOf(o)} ${how(o)}`); }, 300); },
+  commit(){
+    if (down() || S.send) return;
+    // a live send inside the five minutes a Face ID stands for (the kernel's BY_HAND_SECS) goes on this tap; past them it asks first
+    if (acct(O.acct).stage !== 'Live' || S.faceAge !== 'old') return send();
+    S.send = 'asking'; S.pk = null; fill();
+    stepup(send, why => { S.send = null; S.pk = why; if (K) fill(); });
+  },
+  face(){ const b = $('#pkgo'); b.disabled = true; b.textContent = 'Face ID…'; wait(() => passkey.close(S.face === 'fails' ? 'fail' : 'ok')); },
+  unlock(){ stepup(() => { S.locked = false; $('#gatemsg').textContent = ''; frame(); }, why => $('#gatemsg').textContent = why === 'fail' ? 'Face ID didn’t work. Try again.' : ''); },
+  open(id){ const d = D.find(x => x.id === id); O = {...d.order, decision: d}; show('approve', id); },
+  decline(id){ D.find(x => x.id === id).state = 'Declined here'; acc(); fill(); sheet.querySelector('[autofocus]').focus(); },
+  answer(arg){ const [id, i] = arg.split(':'), d = D.find(x => x.id === id); d.state = `You answered: ${d.opts[i][0]}`; acc(); fill(); },
+  // a working order leaves its line on the chart, not a note
+  done(){ shut(); if (S.ans !== 'working') note(said(S.ans)); }, positions(){ S.tab = 'positions'; shut(); frame(); },
+};
+const SET = {
+  bar: v => S.bar = v, link: v => S.link = v, locked: v => S.locked = !!v, next: v => S.next = v, face: v => S.face = v, faceAge: v => S.faceAge = v, oacct: v => { O.acct = v; fill(); },
+  agent(v){ S.needs = v === 'needs'; D.forEach(d => delete d.state); S.working = v === 'working' ? `reading ${S.sym}’s last 20 bars…` : ''; },
+};
+function legs(){ const L = legsOf(), v = net(L); draft({side: v < 0 ? 'Sell' : 'Buy', qty: 1, px: +Math.abs(v).toFixed(2), title: 'Review order', name: draftName(L).toLowerCase(), legs: L.map(legText)}); }
+
+// held: a long press opened a menu under the finger still down; that finger's release neither picks from it nor dismisses it
+let held = false;
+const hold = on => { held = on; sheet.setAttribute('closedby', on ? 'closerequest' : 'any'); };
+for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => held && hold(false), true);
+document.addEventListener('click', e => { if (held) return hold(false); const el = e.target.closest('[data-act]'); if (!el || el.disabled || e.timeStamp - dropped < 60) return; const [n, ...a] = el.dataset.act.split(':'); ACT[n](a.join(':'), el); });
+document.addEventListener('change', e => { const k = e.target.dataset.set; if (k){ SET[k](e.target.value); if (k !== 'oacct') frame(); } });
+document.addEventListener('input', e => {
+  if (e.target.id === 'sq') found();
+  if (e.target.id === 'iq') indfound();
+  if (e.target.id === 'tq'){ O.qty = +e.target.value || 0; cost(); }
+  if (e.target.id === 'tp'){ O.px = +e.target.value || 0; cost(); }
+});
+document.addEventListener('submit', e => { if (e.target.id === 'talk'){ e.preventDefault(); talk(); } });
+// Enter sends or picks, never while an IME is composing (keyCode 229: Safari reports isComposing late)
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.shiftKey || !['say', 'sq', 'iq'].includes(e.target.id)) return;
+  e.preventDefault(); if (e.isComposing || e.keyCode === 229) return;
+  e.target.id === 'say' ? talk() : $(`#${e.target.id === 'sq' ? 'sres' : 'ires'} .item`)?.click();
+});
+// iOS paints :active only where a touch listener exists
+document.addEventListener('touchstart', () => {}, {passive: true});
+
+// ── the sheet's drag: the head follows the finger and snaps to full, to half, or shut; a flick goes its own way. The body scrolls itself ──
+const head = $('#shhead'), probe = h => { $('#probe').style.height = `var(--${h})`; return $('#probe').offsetHeight; };
+let drag = null, dropped = 0;
+head.addEventListener('pointerdown', e => { if (!e.button && !e.target.closest('.close')) drag = {id: e.pointerId, y: e.clientY, h: sheet.offsetHeight, ly: e.clientY, lt: e.timeStamp, vy: 0, on: false}; });
+// followed on the document, not by capture: a tap on the grabber stays its click, and a mouse may leave the head
+document.addEventListener('pointermove', e => {
+  if (drag?.id !== e.pointerId) return;
+  const dy = e.clientY - drag.y;
+  if (!drag.on){ if (Math.abs(dy) < 6) return; drag.on = true; sheet.classList.add('still'); }
+  drag.vy = (e.clientY - drag.ly) / Math.max(1, e.timeStamp - drag.lt); drag.ly = e.clientY; drag.lt = e.timeStamp;
+  sheet.style.height = `${clamp(drag.h - dy, 80, probe('full'))}px`;
+});
+const drop = e => {
+  if (drag?.id !== e.pointerId) return;
+  const d = drag; drag = null; if (!d.on) return;
+  dropped = e.timeStamp;
+  const h = sheet.offsetHeight, half = probe('half'), full = probe('full'), flick = e.type === 'pointerup' ? d.vy : 0;
+  sheet.classList.remove('still'); sheet.style.height = '';
+  if (sheet.dataset.h === 'hug') return void ((e.clientY - d.y > 80 || flick > .5) && shut());
+  if (flick > .5 ? h < half || (sheet.dataset.h === 'half' && !S.typing) : h < half * .7) return shut();
+  const to = flick < -.5 || (flick <= .5 && h > (half + full) / 2) ? 'full' : 'half';
+  if (S.typing && to === 'half'){ S.typing = false; tall(); if (K.kind === 'agent') fill(true); }
+  setH(to);
+};
+document.addEventListener('pointerup', drop); document.addEventListener('pointercancel', drop);
+
+// ── the keyboard: visualViewport where the page is not resized for it; ?kb=1 draws a 336px block for screenshots ──
+const typing = el => el?.matches?.('input,textarea');
+// a sheet with a field in focus stands at full height until it sends, its grabber is tapped, or it changes or closes
+function tall(){ sheet.toggleAttribute('data-typing', S.typing); }
+function keys(px){ root.style.setProperty('--kb', `${px}px`); }
+if (q.has('kb')){
+  // the drawn keyboard leaves as iOS's does: after the tap that took the focus has landed, and not at all if a field has it again
+  let leave = 0;
+  document.addEventListener('focusin', e => { if (typing(e.target)){ clearTimeout(leave); root.dataset.kbsim = ''; keys(336); } });
+  document.addEventListener('focusout', e => { if (typing(e.target)) leave = setTimeout(() => { delete root.dataset.kbsim; keys(0); }, 250); });
+} else visualViewport?.addEventListener('resize', () => keys(Math.max(0, Math.round(innerHeight - visualViewport.height - visualViewport.offsetTop))));
+
+document.addEventListener('focusin', e => { if (!typing(e.target) || !sheet.contains(e.target) || S.typing) return; S.typing = true; tall(); if (K.kind === 'agent') fill(true); });
+// the thread ends on its last line while the composer is in use and after a send, whatever the keyboard and the sheet's height do, until it is scrolled by hand
+let stick = false;
+function thread(){ fill(true); stick = true; $('#shbody').scrollTop = 1e6; }
+new ResizeObserver(() => { if (K?.kind === 'agent' && (S.typing || stick)) $('#shbody').scrollTop = 1e6; }).observe($('#shbody'));
+for (const t of ['pointerdown', 'wheel']) $('#shbody').addEventListener(t, () => stick = false, {passive: true});
+
+// ── the chart: fake candles on a canvas. A drag pans time, two fingers pinch it about their centre, a drag on the price axis scales price
+//    (a double tap there is auto again), and a still long press is the window's right click ──
+const IV = {'1m': 1, '5m': 5, '15m': 15, '1h': 60, D: 1440}, RANGES = {'1D': ['5m', 78], '5D': ['15m', 130], '1M': ['1h', 150], '3M': ['D', 63], '1Y': ['D', 252]};
+const NOW = new Date(2026, 10, 23, 14, 43), AX = 58, AT = 24;
+const hash = s => [...s].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0;
+const rng = a => () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const plot = $('#plot'), V = {bars: [], s: {}, hl: [], w: 9, off: 0, yr: null, cross: null, pw: 0, ph: 0, right: 0, lo: 0, hi: 1};
+const css = n => getComputedStyle(root).getPropertyValue(n).trim();
+const C = Object.fromEntries(['up', 'down', 'accent', 'grid', 'ink-2', 'crosshair', 'tag-cross', 'ink-white', 'ink-on-mark', 'series-1', 'series-2', 'series-3', 'series-4', 'series-5', 'series-6', 'alert', 'mono'].map(n => [n, css('--' + n)]));
+const tick = rng(7);
+function regen(){
+  const s = SYMS[S.sym], r = rng(hash(S.sym + S.iv)), k = s.vol * Math.sqrt(IV[S.iv] / 5), raw = [];
+  let c = 1;
+  for (let i = 0; i < 320; i++){ const o = c; c = o * (1 + (r() - .49) * k * 2); raw.push({o, c, h: Math.max(o, c) * (1 + r() * k * .7), l: Math.min(o, c) * (1 - r() * k * .7), v: .25 + r()}); }
+  const f = s.px / c, t = x => Math.round(x * f / s.tick) * s.tick;
+  V.bars = raw.map(b => ({o: t(b.o), h: t(b.h), l: t(b.l), c: t(b.c), v: b.v}));
+  study(); V.cross = V.yr = null; redraw();
+}
+// every study's series, as the fake kernel would serve them
+function study(){
+  const B = V.bars, c = B.map(b => b.c), ema = n => { let e = c[0]; return c.map(x => e += (x - e) * 2 / (n + 1)); };
+  const mean = a => a.reduce((t, x) => t + x, 0) / a.length, roll = f => c.map((_, i) => f(c.slice(Math.max(0, i - 19), i + 1)));
+  const sma = roll(mean), dev = roll(a => { const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); }), e12 = ema(12), e26 = ema(26);
+  let pv = 0, vv = 0, obv = 0, up = 0, dn = 0, atr = 0;
+  // VWAP starts again each session: one series a session, so its line breaks there
+  const vwap = []; B.forEach((b, i) => { if (!i || (B.length - 1 - i) % 78 === 77){ pv = vv = 0; vwap.push([]); } pv += (b.h + b.l + b.c) / 3 * b.v; vv += b.v; vwap.at(-1)[i] = pv / vv; });
+  V.s = {'SMA 20': [sma], 'EMA 20': [ema(20)], 'BB 20 2': [sma.map((m, i) => m + 2 * dev[i]), sma.map((m, i) => m - 2 * dev[i])],
+    VWAP: vwap,
+    'RSI 14': [c.map((x, i) => { const d = i ? x - c[i - 1] : 0; up += (Math.max(d, 0) - up) / 14; dn += (Math.max(-d, 0) - dn) / 14; return 100 - 100 / (1 + up / (dn || 1e-9)); })],
+    'MACD 12 26 9': [e12.map((x, i) => x - e26[i])], OBV: [B.map((b, i) => obv += i ? Math.sign(b.c - c[i - 1]) * b.v : 0)],
+    'ATR 14': [B.map((b, i) => atr += ((i ? Math.max(b.h - b.l, Math.abs(b.h - c[i - 1]), Math.abs(b.l - c[i - 1])) : b.h - b.l) - atr) / 14)]};
+}
+const timeOf = i => { const d = new Date(NOW - (V.bars.length - 1 - i) * IV[S.iv] * 6e4); return S.iv === 'D' ? d.toLocaleDateString('en-US', {month: 'short', day: 'numeric'}) : d.toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'}).replace(/\s[AP]M/, ''); };
+const nice = x => { const p = 10 ** Math.floor(Math.log10(x)), m = x / p; return (m > 5 ? 10 : m > 2 ? 5 : m > 1 ? 2 : 1) * p; };
+let raf = 0;
+const redraw = () => raf ||= requestAnimationFrame(draw);
+function draw(){
+  raf = 0;
+  const W = plot.clientWidth, H = plot.clientHeight, dpr = devicePixelRatio || 1, B = V.bars, n = B.length, sym = SYMS[S.sym];
+  if (!W || !H || !n) return;
+  const il = $('#inds'), key = S.inds.join();
+  if (il.dataset.k !== key){ il.dataset.k = key; il.innerHTML = S.inds.map(k => `<span${HUE[k] ? ` style="color:${C[`series-${HUE[k]}`]}"` : ''}>${k}</span>`).join(''); }
+  if (plot.width !== Math.round(W * dpr) || plot.height !== Math.round(H * dpr)){ plot.width = Math.round(W * dpr); plot.height = Math.round(H * dpr); }
+  const g = plot.getContext('2d'), pw = V.pw = W - AX, ph = V.ph = H - AT;
+  V.off = clamp(V.off, 8 - pw / V.w, n - 8);
+  const right = V.right = n - 1 - V.off + 2.5, X = i => pw - (right - i) * V.w;  // the bar index at the plot's right edge
+  const i0 = Math.max(0, Math.floor(right - pw / V.w)), i1 = Math.min(n - 1, Math.ceil(right));
+  let lo = Infinity, hi = -Infinity;
+  for (let i = i0; i <= i1; i++){ lo = Math.min(lo, B[i].l); hi = Math.max(hi, B[i].h); }
+  // the price range is the bars' in view, until the axis is dragged
+  if (V.yr) ({lo, hi} = V.yr);
+  const top = $('#legend').offsetHeight + 18, bot = S.inds.some(k => LOWER.includes(k)) ? ph * .16 : 12, span = hi - lo || 1, Y = p => top + (hi - p) / span * (ph - top - bot);
+  Object.assign(V, {lo, hi, Y, at: y => +(Math.round((hi - (y - top) / (ph - top - bot) * span) / sym.tick) * sym.tick).toFixed(sym.dp)});
+  const line = (x0, y0, x1, y1) => { g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+  const axisTag = (y, t, bg, fg) => { g.fillStyle = bg; g.fillRect(pw, Math.round(y) - 9, AX, 18); g.fillStyle = fg; g.fillText(t, pw + 5, Math.round(y) + 1); };
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  g.font = `12px ${C.mono}`; g.textBaseline = 'middle'; g.lineWidth = 1;
+  g.setLineDash([1, 3]); g.strokeStyle = C.grid; g.fillStyle = C['ink-2'];
+  const step = nice(span / 5);
+  for (let p = Math.ceil(lo / step) * step; p <= hi; p += step){ const y = Math.round(Y(p)) + .5; line(0, y, pw, y); g.fillText(fmt(p), pw + 5, y); }
+  const every = Math.max(1, nice(84 / V.w));
+  g.textAlign = 'center';
+  for (let i = i0; i <= i1; i++) if ((n - 1 - i) % every === 0 && X(i) < pw - 16 && X(i) > 16){ const x = Math.round(X(i)) + .5; line(x, 0, x, ph); g.fillText(timeOf(i), x, ph + AT / 2); }
+  g.textAlign = 'left'; g.setLineDash([]);
+  g.save(); g.beginPath(); g.rect(0, 0, pw, ph); g.clip();
+  const bw = Math.max(1, Math.floor(V.w * .7));
+  if (S.inds.includes('Volume')){ g.globalAlpha = .5; for (let i = i0; i <= i1; i++){ const b = B[i], h = b.v / 1.25 * ph * .13; g.fillStyle = b.c >= b.o ? C.up : C.down; g.fillRect(Math.round(X(i)) - (bw >> 1), ph - h, bw, h); } g.globalAlpha = 1; }
+  if (S.style === 'Line'){ g.strokeStyle = C['series-1']; g.lineWidth = 1.5; g.beginPath(); for (let i = i0; i <= i1; i++) g.lineTo(X(i), Y(B[i].c)); g.stroke(); }
+  else for (let i = i0; i <= i1; i++){ const b = B[i], x = Math.round(X(i)); g.fillStyle = b.c >= b.o ? C.up : C.down; g.fillRect(x, Y(b.h), 1, Math.max(1, Y(b.l) - Y(b.h))); g.fillRect(x - (bw >> 1), Math.min(Y(b.o), Y(b.c)), bw, Math.max(1, Math.abs(Y(b.o) - Y(b.c)))); }
+  // a study over the price draws on its scale; one under it, in the volume's band on its own
+  for (const k of S.inds) for (const a of V.s[k] || []){
+    let mn = Infinity, mx = -Infinity; for (let i = i0; i <= i1; i++){ mn = Math.min(mn, a[i]); mx = Math.max(mx, a[i]); }
+    const y = LOWER.includes(k) ? v => ph - 3 - (v - mn) / (mx - mn || 1) * (ph * .13 - 3) : Y;
+    g.strokeStyle = C[`series-${HUE[k]}`]; g.lineWidth = 1.5; g.beginPath(); for (let i = i0; i <= i1; i++) if (i in a) g.lineTo(X(i), y(a[i])); g.stroke();
+  }
+  g.lineWidth = 1; g.restore();
+  for (const h of V.hl) if (h.sym === S.sym && h.px > lo && h.px < hi){ g.strokeStyle = C['ink-2']; const y = Math.round(Y(h.px)) + .5; line(0, y, pw, y); axisTag(y, fmt(h.px), C['tag-cross'], C['ink-white']); }
+  const last = B[n - 1], hue = down() ? C['tag-cross'] : last.c >= last.o ? C.up : C.down;
+  for (const a of ALERTS) if (a.sym === S.sym && a.px > lo && a.px < hi){ g.setLineDash([5, 4]); g.strokeStyle = C.alert; const y = Math.round(Y(a.px)) + .5; line(0, y, pw, y); axisTag(y, fmt(a.px), C['tag-cross'], C['ink-white']); }
+  let lines = 0;
+  for (const o of ORD) if (o.sym === S.sym && (S.all || o.acct === S.acct) && o.px > lo && o.px < hi){
+    lines++;
+    const y = Math.round(Y(o.px)) + .5, hue = o.side === 'Buy' ? C.accent : C.down, t = `${o.side} ${o.qty} · ${o.type}`, tw = g.measureText(t).width + 12;
+    g.setLineDash([]); g.strokeStyle = hue; line(0, y, pw, y); g.fillStyle = C['tag-cross']; g.fillRect(8, y - 9.5, tw, 18); g.fillStyle = hue; g.fillText(t, 14, y + .5); axisTag(y, fmt(o.px), C['tag-cross'], hue);
+  }
+  if (last.c >= lo && last.c <= hi){ g.setLineDash([1, 3]); g.strokeStyle = hue; const y = Math.round(Y(last.c)) + .5; line(0, y, pw, y); axisTag(y, fmt(last.c), hue, down() ? C['ink-white'] : C['ink-on-mark']); }
+  let shown = last, at = '';
+  if (V.cross){
+    const i = clamp(Math.round(right - (pw - V.cross.x) / V.w), i0, i1), x = Math.round(X(i)) + .5, y = clamp(Math.round(V.cross.y), 0, ph) + .5;
+    g.setLineDash([4, 4]); g.strokeStyle = C.crosshair; line(x, 0, x, ph); line(0, y, pw, y);
+    axisTag(y, fmt(hi - (y - top) / (ph - top - bot) * span), C['tag-cross'], C['ink-white']);
+    const t = timeOf(i), tw = g.measureText(t).width + 12; g.fillStyle = C['tag-cross']; g.fillRect(clamp(x - tw / 2, 0, pw - tw), ph + 3, tw, 18);
+    g.fillStyle = C['ink-white']; g.textAlign = 'center'; g.fillText(t, clamp(x, tw / 2, pw - tw / 2), ph + 13); g.textAlign = 'left';
+    shown = B[i]; at = ` · ${t}`;
+  }
+  g.setLineDash([]);
+  const land = matchMedia('(orientation:landscape) and (max-height:500px)').matches;
+  $('#ohlc').textContent = `${land && !S.theatre ? `${S.sym} · ${S.iv} · ` : ''}O ${fmt(shown.o)} H ${fmt(shown.h)} L ${fmt(shown.l)} C ${fmt(shown.c)}${at}`;
+  Object.assign(plot.dataset, {cross: V.cross ? 'on' : 'off', scale: V.yr ? 'manual' : 'auto', span: span.toFixed(4)});
+  plot.setAttribute('aria-label', `${S.sym} ${S.iv} ${S.style.toLowerCase()}, ${i1 - i0 + 1} bars to ${timeOf(i1)}${lines ? `, ${lines} working order line${lines > 1 ? 's' : ''}` : ''}`);
+}
+new ResizeObserver(redraw).observe(plot);
+// zoom about a point: the bar under it stays under it
+function zoomAt(x, w){ const bar = V.right - (V.pw - x) / V.w; V.w = clamp(w, 2, 48); V.off = V.bars.length + 1.5 - (V.pw - x) / V.w - bar; redraw(); }
+const P = new Map(), spot = e => { const r = plot.getBoundingClientRect(); return {x: e.clientX - r.left, y: e.clientY - r.top}; };
+const pair = () => { const [a, b] = [...P.values()]; return {d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2}; };
+let G = null, holdT = 0, axisTap = 0;
+// The long press, and a mouse's right click: the menu at that price, or the order's own where its line is pressed
+function press(p){
+  const o = ORD.findIndex(o => o.sym === S.sym && (S.all || o.acct === S.acct) && Math.abs(V.Y(o.px) - p.y) < 14);
+  for (const id of P.keys()) if (plot.hasPointerCapture(id)) plot.releasePointerCapture(id);
+  P.clear(); G = null; hold(true);
+  show('menu', o < 0 || p.x > V.pw ? `plot:${V.at(p.y)}` : `ord:${o}`);
+}
+plot.addEventListener('pointerdown', e => {
+  if (e.button) return;
+  plot.setPointerCapture(e.pointerId); P.set(e.pointerId, spot(e)); clearTimeout(holdT);
+  const p = P.get(e.pointerId);
+  if (P.size === 2){ const m = pair(); G = {kind: 'pinch', d: m.d, w: V.w, bar: V.right - (V.pw - m.x) / V.w, moved: true}; }
+  else if (P.size === 1 && p.x > V.pw && p.y < V.ph) G = {kind: 'axis', y: p.y, lo: V.lo, hi: V.hi, moved: false};
+  else if (P.size === 1){
+    G = {kind: V.cross ? 'cross' : 'pan', x: p.x, y: p.y, off: V.off, moved: false};
+    holdT = setTimeout(() => { if (G && !G.moved && P.size === 1) press(p); }, 500);
+  }
+});
+plot.addEventListener('pointermove', e => {
+  if (!G || !P.has(e.pointerId)) return;
+  const p = spot(e); P.set(e.pointerId, p);
+  if (G.kind === 'pinch'){ if (P.size === 2){ const m = pair(); V.w = clamp(G.w * m.d / G.d, 2, 48); V.off = V.bars.length + 1.5 - (V.pw - m.x) / V.w - G.bar; } }
+  // up stretches the price scale and down compresses it, about its middle
+  else if (G.kind === 'axis'){ if (Math.abs(p.y - G.y) > 4) G.moved = true; if (G.moved) scaleY(G, Math.exp((p.y - G.y) * .006)); }
+  else if (Math.hypot(p.x - G.x, p.y - G.y) > 6 || G.moved){
+    if (!G.moved){ G.moved = true; clearTimeout(holdT); }
+    if (G.kind === 'pan') V.off = G.off + (p.x - G.x) / V.w; else if (G.kind === 'cross') V.cross = p;
+  }
+  redraw();
+});
+function scaleY(from, f){ const mid = (from.lo + from.hi) / 2, half = (from.hi - from.lo) / 2 * f; V.yr = {lo: mid - half, hi: mid + half}; }
+const lift = e => {
+  if (!P.delete(e.pointerId)) return;
+  clearTimeout(holdT);
+  if (P.size === 1){ const p = [...P.values()][0]; G = {kind: 'pan', x: p.x, y: p.y, off: V.off, moved: true}; }  // a pinch's finger left behind pans on
+  else if (!P.size){
+    if (G && !G.moved && e.type === 'pointerup'){
+      if (G.kind === 'axis'){ if (e.timeStamp - axisTap < 350) V.yr = null; axisTap = e.timeStamp; }  // a double tap on the axis: auto-scale again
+      else if (V.cross) V.cross = null;
+    }
+    G = null;
+  }
+  redraw();
+};
+plot.addEventListener('pointerup', lift); plot.addEventListener('pointercancel', lift);
+plot.addEventListener('contextmenu', e => { e.preventDefault(); if (!P.size && !held && !sheet.open) press(spot(e)); });
+plot.addEventListener('wheel', e => { e.preventDefault(); if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) zoomAt(e.offsetX, V.w * Math.exp(-e.deltaY * .002)); else { V.off -= e.deltaX / V.w; redraw(); } }, {passive: false});
+plot.addEventListener('keydown', e => {
+  const k = {ArrowLeft: () => V.off += 5, ArrowRight: () => V.off -= 5, ArrowUp: () => scaleY(V, .8), ArrowDown: () => scaleY(V, 1.25), 0: () => V.yr = null, '+': () => zoomAt(V.pw, V.w * 1.25), '=': () => zoomAt(V.pw, V.w * 1.25), '-': () => zoomAt(V.pw, V.w / 1.25), Escape: () => V.cross = null}[e.key];
+  if (k){ e.preventDefault(); k(); redraw(); }
+});
+// the last price ticks while the link is up; with it down the figures stay as last heard
+setInterval(() => {
+  if (down() || S.locked || document.hidden) return;
+  const s = SYMS[S.sym], b = V.bars.at(-1); b.c = +(b.c + Math.round((tick() - .5) * 8) * s.tick).toFixed(4); b.h = Math.max(b.h, b.c); b.l = Math.min(b.l, b.c); s.px = b.c;
+  quote(); redraw();
+}, 1000);
+
+// ── the orb: a glass sphere black at the top and clear at the bottom, ribbons of light flowing across its
+//    middle. The glass is liquikit's (packages/kit/liquikit/glass: optics.ts generateLensMap and
+//    glass.tsx's filter chain), ported for one circle: a ray from straight above refracts at the curved top by Snell's law and
+//    lands on what lies beneath, the offset baked into a map an SVG feDisplacementMap bends by (three passes at slightly
+//    different strengths split the rim's colour), its Fresnel rim light and two Blinn glints laid over by hard-light. iPhone
+//    Safari cannot bend the live page behind an element, so the orb carries a copy of what is behind it (the bar, its top
+//    line, the chart's foot), as liquikit's scopes do. 30 frames a second at most, still while the page is hidden, under
+//    reduced motion and (grey) while the device cannot be reached. The window's Orb.tsx takes this look ──
+const LENS = {ior: 1.52, dispersion: .3, thickness: 12, base: 0, bevel: 14, bevelProfile: 2, maxSlope: 6, magnification: 1.18,
+  environment: 1.2, rimLight: .55, rimShadow: .12, roughness: .28, specularStrength: 1.1, backLight: .45, lightAngle: 115, lightElevation: 30, shadingStrength: 1.1};
+function lensMap(R, density, L){
+  const N = 512, eta = 1 / L.ior, f0 = ((L.ior - 1) / (L.ior + 1)) ** 2, bevel = Math.min(Math.max(L.bevel, .5), R);
+  const mag = new Float32Array(N), tan = new Float32Array(N), up = new Float32Array(N), fres = new Float32Array(N);
+  for (let i = 0; i < N; i++){
+    const out = 1 - i / (N - 1), sh = L.bevelProfile, raised = 1 - out ** sh, height = L.base + L.thickness * raised ** (1 / sh);
+    const rise = raised > 1e-6 ? L.thickness * out ** (sh - 1) * raised ** (1 / sh - 1) : L.thickness * 1e6, slope = out > 0 ? Math.min(rise / bevel, L.maxSlope) : 0;
+    const len = Math.hypot(slope, 1), nz = 1 / len, nxy = slope / len, k = 1 - eta * eta * (1 - nz * nz);
+    let reach = 0; if (k >= 0){ const bend = eta * nz - Math.sqrt(k), down = -eta + bend * nz; if (down < 0) reach = bend * nxy * height / -down; }
+    mag[i] = reach; tan[i] = nxy; up[i] = nz; fres[i] = (1 - f0) * (1 - nz) ** 5;
+  }
+  const half = (az, el) => { const x = Math.cos(az) * Math.cos(el), y = -Math.sin(az) * Math.cos(el), z = Math.sin(el), l = Math.hypot(x, y, z + 1) || 1; return [x / l, y / l, (z + 1) / l]; };
+  const az = L.lightAngle * Math.PI / 180, el = L.lightElevation * Math.PI / 180, key = half(az, el), echo = half(az + Math.PI, el);
+  const shin = 2 / Math.max(1e-4, L.roughness ** 4) - 2, floor = (1 / 512) ** (1 / shin), pull = 1 - 1 / L.magnification, handover = bevel * .5;
+  const W = Math.max(4, Math.round(2 * R * density)), step = 2 * R / W, hs = step / 2, n = W * W;
+  const bx = new Float32Array(n), by = new Float32Array(n), shade = new Float32Array(n), cov = new Float32Array(n);
+  let peak = 0;
+  for (let row = 0; row < W; row++) for (let col = 0; col < W; col++){
+    const i = row * W + col, x = (col + .5) * step - R, y = (row + .5) * step - R, r = Math.hypot(x, y), dist = r - R;
+    if (dist >= hs) continue;
+    const cv = Math.min(1, Math.max(0, .5 - dist / (hs * 2))), depth = Math.max(0, -dist), tt = Math.min(1, depth / handover), fade = tt * tt * (3 - 2 * tt) * cv;
+    let dx = -pull * x * fade, dy = -pull * y * fade;
+    cov[i] = cv;
+    if (depth < bevel){
+      const gx = x / (r || 1e-6), gy = y / (r || 1e-6), at = depth * (N - 1) / bevel, lo = at | 0, hi = Math.min(N - 1, lo + 1), bl = at - lo;
+      const lerp = a => a[lo] + (a[hi] - a[lo]) * bl, lat = lerp(tan), vert = lerp(up), nx = lat * gx, ny = lat * gy, facing = -ny * L.environment;
+      let s = lerp(fres) * (L.rimLight + (facing > 0 ? facing : facing * L.rimShadow));
+      const lobe = nx * key[0] + ny * key[1] + vert * key[2]; if (lobe > floor) s += lobe ** shin * L.specularStrength;
+      const back = nx * echo[0] + ny * echo[1] + vert * echo[2]; if (back > floor) s += back ** shin * L.specularStrength * L.backLight;
+      dx += lerp(mag) * gx * cv; dy += lerp(mag) * gy * cv; shade[i] = Math.max(-1, Math.min(1, s)) * cv;
+    }
+    bx[i] = dx; by[i] = dy; peak = Math.max(peak, Math.abs(dx), Math.abs(dy));
+  }
+  const byte = v => Math.max(0, Math.min(255, Math.round(v))), k = peak > 1e-6 ? 127.5 / peak : 0, cv = document.createElement('canvas'); cv.width = cv.height = W;
+  const x2 = cv.getContext('2d'), map = x2.createImageData(W, W), lit = x2.createImageData(W, W);
+  for (let i = 0; i < n; i++){
+    const o = i * 4, c = cov[i], ground = 128 * (1 - c), l = (byte(127.5 + 127.5 * shade[i]) * c + ground) / 255;
+    map.data[o] = Math.round(byte(127.5 + bx[i] * k) * c + ground); map.data[o + 1] = Math.round(byte(127.5 + by[i] * k) * c + ground); map.data[o + 2] = Math.round(c * 255); map.data[o + 3] = 255;
+    lit.data[o] = lit.data[o + 1] = lit.data[o + 2] = byte(255 * (.5 + L.shadingStrength * (l - .5))); lit.data[o + 3] = 255;
+  }
+  x2.putImageData(map, 0, 0); const mapUrl = cv.toDataURL(); x2.putImageData(lit, 0, 0);
+  return {map: mapUrl, light: cv.toDataURL(), displacement: 2 * peak, peak};
+}
+const orbl = $('#orbl'), OR = 28;
+const lens = lensMap(OR, Math.max(2, devicePixelRatio || 1), LENS), OP = Math.ceil(lens.peak) + 2, LS = 2 * (OR + OP);
+{ // the filter: liquikit's LensPrimitives with split, dished and shaded, in the copy's own pixels
+  const h = LENS.dispersion / 2, pass = (ch, sc, m) => `<feDisplacementMap in="SourceGraphic" in2="map" scale="${(lens.displacement * sc).toFixed(3)}" xChannelSelector="R" yChannelSelector="G" result="b${ch}"/><feColorMatrix in="b${ch}" type="matrix" values="${m}" result="o${ch}"/>`;
+  $('#orbdefs').innerHTML = `<filter id="orbglass" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB" x="0" y="0" width="${LS}" height="${LS}">
+    <feFlood flood-color="rgb(128,128,0)" result="mg"/><feImage href="${lens.map}" x="${OP}" y="${OP}" width="${2 * OR}" height="${2 * OR}" preserveAspectRatio="none" result="m0"/>
+    <feMerge result="map"><feMergeNode in="mg"/><feMergeNode in="m0"/></feMerge>
+    ${pass('R', 1 - h, '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 1')}${pass('G', 1, '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 0 1')}${pass('B', 1 + h, '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 0 1')}
+    <feComposite in="oR" in2="oG" operator="arithmetic" k2="1" k3="1" result="rg"/><feComposite in="rg" in2="oB" operator="arithmetic" k2="1" k3="1" result="rgb"/>
+    <feComposite in="rgb" in2="bG" operator="in" result="bent"/>
+    <feConvolveMatrix in="bent" order="3" kernelMatrix="1 2 1 2 4 2 1 2 1" divisor="16" edgeMode="duplicate" result="refracted"/>
+    <feFlood flood-color="rgb(128,128,128)" result="lg"/><feImage href="${lens.light}" x="${OP}" y="${OP}" width="${2 * OR}" height="${2 * OR}" preserveAspectRatio="none" result="l0"/>
+    <feMerge result="light"><feMergeNode in="lg"/><feMergeNode in="l0"/></feMerge>
+    <feComposite in="light" in2="refracted" operator="in" result="lightOn"/><feBlend mode="hard-light" in="lightOn" in2="refracted"/></filter>`;
+  Object.assign(orbl.style, {width: LS + 'px', height: LS + 'px'});
+}
+let orbRaf = 0, orbAt = 0, orbT = 1.2;
+const orbKick = () => { if (!orbRaf && !document.hidden && !S.locked) orbRaf = requestAnimationFrame(orbFrame); };
+function orbFrame(now){
+  orbRaf = 0;
+  const kind = root.dataset.agent, work = kind === 'working', still = kind === 'link' || reduced.matches;
+  if (still) return orbPaint(kind);
+  orbKick();
+  if (now - orbAt < 33) return;
+  const dt = Math.min(.1, (now - orbAt) / 1000); orbAt = now; orbT += dt * (work ? 2.4 : 1);
+  orbPaint(kind);
+}
+function orbPaint(kind){
+  const dpr = devicePixelRatio || 1, R = OR, t = orbT, grey = kind === 'link', work = kind === 'working', lum = (work ? 1 : .86) + .12 * Math.sin(t * 1.3 + 1);
+  const col = (r, g, b, a = 1) => { if (grey) r = g = b = Math.round((r * .3 + g * .59 + b * .11) * .55); return `rgb(${r} ${g} ${b} / ${a})`; };
+  const disc = (g, c, r, fill) => { g.fillStyle = fill; g.beginPath(); g.arc(c, c, r, 0, 7); g.fill(); };
+  const fit = (cv, size) => { const px = Math.round(size * dpr); if (cv.width !== px) cv.width = cv.height = px; const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); return g; };
+  // what the glass bends: a copy of what lies behind the orb, then the sphere's own dark top and its light
+  const l = fit(orbl, LS), lc = LS / 2, ob = $('#orb').getBoundingClientRect(), ox = ob.left + ob.width / 2 - lc, oy = ob.top + ob.height / 2 - lc;
+  const dock = $('.dock'), dr = dock.getBoundingClientRect(), plot = $('#plot'), pr = plot.getBoundingClientRect(), barTop = dr.top - oy;
+  l.fillStyle = getComputedStyle(dock).backgroundColor; l.fillRect(0, 0, LS, LS);
+  if (pr.width && pr.bottom > oy){ const k = plot.width / pr.width; l.drawImage(plot, (ox - pr.left) * k, (oy - pr.top) * k, LS * k, barTop * k, 0, 0, LS, barTop); }
+  l.fillStyle = getComputedStyle(root).getPropertyValue('--line'); l.fillRect(0, barTop, LS, 1);
+  const body = l.createLinearGradient(0, lc - R, 0, lc + R);
+  for (const [o, v] of [[0, 'rgb(0 0 0 / .97)'], [.4, 'rgb(1 1 3 / .93)'], [.62, 'rgb(4 5 9 / .58)'], [.84, 'rgb(8 10 16 / .1)'], [1, 'rgb(8 10 16 / 0)']]) body.addColorStop(o, v);
+  disc(l, lc, R, body);
+  l.save(); l.beginPath(); l.arc(lc, lc, R, 0, 7); l.clip(); l.globalCompositeOperation = 'lighter';
+  // four ribbons of light across the lower middle (blue from the left, amber from the right, Taji's soft gold through the middle,
+  // violet beneath), white where they cross; each a band tapering to nothing at the rim, a wide faint glow under a narrow bright core
+  const yc = lc + R * .12, sway = work ? 1.35 : 1;
+  const ribbon = (ph, sp, fq, amp, stops) => {
+    const lin = l.createLinearGradient(lc - R, 0, lc + R, 0); for (const [o, [r, gg, b, a]] of stops) lin.addColorStop(o, col(r, gg, b, a * lum));
+    l.fillStyle = lin;
+    for (const [th, a] of [[R * .2, .2], [R * .085, .5], [R * .026, 1]]){
+      const pts = []; for (let i = 0; i <= 36; i++){ const u = i / 18 - 1, env = Math.cos(u * Math.PI / 2) ** 1.4;
+        pts.push([lc + u * R, yc + env * R * amp * sway * Math.sin(fq * u * Math.PI + ph + t * sp), env * th * (.8 + .2 * Math.sin(t * sp * .7 + ph + u * 3))]); }
+      l.globalAlpha = a; l.beginPath(); pts.forEach(([x, y, h], i) => i ? l.lineTo(x, y - h) : l.moveTo(x, y - h));
+      for (let i = pts.length - 1; i >= 0; i--) l.lineTo(pts[i][0], pts[i][1] + pts[i][2]); l.fill();
+    }
+    l.globalAlpha = 1;
+  };
+  ribbon(0, 1.15, 1, .2, [[0, [40, 110, 255, 0]], [.14, [60, 140, 255, 1]], [.5, [190, 220, 255, 1]], [.78, [255, 255, 255, .7]], [1, [255, 255, 255, 0]]]);
+  ribbon(2.1, -.95, 1.2, .17, [[0, [255, 255, 255, 0]], [.25, [255, 250, 240, .7]], [.55, [255, 214, 160, 1]], [.86, [255, 120, 40, 1]], [1, [255, 80, 30, 0]]]);
+  ribbon(1.1, .85, 1.4, .14, [[0, [216, 180, 106, 0]], [.25, [216, 180, 106, .9]], [.5, [226, 192, 120, 1]], [.75, [216, 180, 106, .9]], [1, [216, 180, 106, 0]]]);
+  ribbon(4.2, .7, .8, .24, [[0, [150, 90, 255, 0]], [.3, [170, 110, 255, .55]], [.7, [255, 110, 190, .5]], [1, [255, 110, 190, 0]]]);
+  l.restore();
+}
+document.addEventListener('visibilitychange', orbKick); reduced.addEventListener('change', orbKick);
+
+// ── ?eids=1: every region's id, drawn over it ──
+if (q.has('eids')) setInterval(() => {
+  const ids = $('#ids'), top = passkey.open ? passkey : sheet.open ? sheet : null, tr = top?.getBoundingClientRect();
+  ids.innerHTML = [...document.querySelectorAll('[data-eid]')].map(el => {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !el.checkVisibility() || (top && !top.contains(el) && r.top >= tr.top)) return '';
+    const w = el.dataset.eid.length * 5.5 + 8, x = el.querySelector('[data-eid]') ? r.right - w : r.left;
+    return `<i style="left:${clamp(x, 0, innerWidth - w)}px;top:${clamp(r.top, 0, innerHeight - 12)}px">${el.dataset.eid}</i>`;
+  }).join('');
+  ids.hidePopover(); ids.showPopover();  // again, to stay over a dialog opened since
+}, 400);
+
+// ── ?state=<name> opens straight into a state; a state that waits on an answer holds there ──
+const live = () => { S.acct = 'schwab'; draft({px: 185}); };
+const old = () => { S.faceAge = 'old'; live(); }, mine = () => { POS[0].acct = S.acct = 'schwab'; };
+const came = k => { live(); settle(k); show('answer'); }, stage = () => { S.theatre = true; history.pushState({theatre: true}, ''); };
+const approval = fn => { S.needs = true; fn?.(D[0]); ACT.open('a1'); };
+const STATE = {
+  rest(){}, needs(){ S.needs = true; }, 'agent-working'(){ S.working = `reading ${S.sym}’s last 20 bars…`; }, unreachable(){ S.link = 'off'; },
+  drawer(){ show('agent'); }, 'drawer-full'(){ show('agent'); setH('full'); }, chats(){ S.tab = 'chats'; }, 'chat-switch'(){ show('chats'); }, 'new-chat'(){ S.chat = null; show('agent'); },
+  indicators(){ show('indicators'); }, 'indicators-add'(){ show('indadd'); }, 'indicator-added'(){ S.inds.push('EMA 20'); },
+  theatre(){ stage(); }, 'theatre-ladder'(){ S.pane = 'Ladder'; stage(); },
+  asking(){ S.needs = true; show('agent'); }, typing(){ S.needs = true; show('agent'); $('#say').focus(); },
+  search(){ show('search'); }, picker(){ S.needs = true; show('picker'); }, menu(){ show('menu', 'plot'); },
+  chain(){ S.pane = 'Option chain'; }, positions(){ S.tab = 'positions'; }, more(){ S.tab = 'more'; },
+  ticket(){ live(); show('ticket'); }, 'ticket-kb'(){ live(); show('ticket'); $('#tq').focus(); }, review(){ live(); show('review'); }, 'review-legs'(){ S.acct = 'schwab'; legs(); show('review'); },
+  stepup(){ old(); show('review'); ACT.commit(); }, 'stepup-fail'(){ old(); S.pk = 'fail'; show('review'); }, 'stepup-cancel'(){ old(); S.pk = 'cancel'; show('review'); },
+  close(){ mine(); ACT.closepos(0); }, reverse(){ mine(); ACT.reverse(0); },
+  sending(){ live(); S.send = 'sending'; show('review'); },
+  working(){ came('working'); }, filled(){ came('filled'); }, partial(){ came('partial'); }, rejected(){ came('rejected'); }, unknown(){ came('unknown'); },
+  approve(){ approval(); }, 'approve-done'(){ approval(d => d.state = 'Approved on your device'); },
+  locked(){ S.locked = true; }, connecting(){ S.link = 'connecting'; }, 'phone-offline'(){ S.link = 'nonet'; }, offline(){ live(); S.link = 'off'; show('review'); },
+};
+regen();
+if (q.get('face') === 'old') S.faceAge = 'old';
+new Map(Object.entries(STATE)).get(q.has('approve') ? 'approve' : q.get('state'))?.();
+frame(); document.fonts.ready.then(frame);
+</script>
+</body>
+</html>

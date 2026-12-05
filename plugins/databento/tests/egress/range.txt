@@ -1,0 +1,9 @@
+http POST /v0/timeseries.get_range
+accept: application/octet-stream
+accept-encoding: gzip
+authorization: Basic dGVzdC1kYXRhYmVudG8ta2V5LXRlc3QtMDAwMDAwMDA6
+content-length: 170
+content-type: application/x-www-form-urlencoded
+user-agent: taji-databento/0.1.0
+body dataset=GLBX.MDP3&schema=ohlcv-1m&encoding=dbn&compression=zstd&stype_in=raw_symbol&stype_out=instrument_id&symbols=ESZ6&start=1704205800000000000&end=1704205860000000000
+

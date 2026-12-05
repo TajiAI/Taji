@@ -1,0 +1,330 @@
+/* The Notes feed. */
+.sblock{border:1px solid var(--line-strong);background:var(--surface-1);border-radius:var(--r-card);
+  padding:var(--sp-8) var(--sp-12);margin-bottom:var(--sp-8)}
+
+/* `minmax(0, …)` on the two flexible columns: without it a long author or an
+   unbroken word widens the row and the panel scrolls sideways. */
+.note{display:grid;grid-template-columns:44px minmax(0,auto) minmax(0,1fr);gap:var(--sp-8);
+  align-items:baseline;padding:var(--sp-6) 0;border-bottom:1px solid var(--line)}
+.note .tm{font-size:var(--fs-micro);color:var(--ink-3)}
+.note .au{font-size:var(--fs-micro);color:var(--ink-2);
+  border:1px solid var(--line-strong);border-radius:var(--r-chip);padding:2px 5px;white-space:nowrap;
+  max-width:16ch;overflow:hidden;text-overflow:ellipsis}
+/* An agent's note keeps the lines it wrote; nothing renders it as markdown. */
+.note .tx{font-size:var(--fs-dense);line-height:var(--lh-dense);white-space:pre-wrap;
+  overflow-wrap:anywhere;min-width:0}
+.notes-day{margin:10px 0 4px}
+.notes-frame{height:100%}
+
+/* The watches ride above the days, in their own block: what is
+   still waiting, and what tripped. The dot carries the state as colour AND
+   shape, so ink-3 is never the only thing saying it. */
+.watches{display:flex;flex-direction:column;gap:var(--sp-4)}
+.watches .t-label{margin-bottom:var(--sp-4)}
+.watch{display:grid;grid-template-columns:8px auto auto 1fr;align-items:center;gap:var(--sp-8);
+  font-size:var(--fs-micro);line-height:var(--lh-dense);color:var(--ink-2)}
+.watch b{font-weight:500;color:var(--ink)}
+.watch .d{width:6px;height:6px;border-radius:50%;background:var(--pend)}
+.watch .at{color:var(--ink-3);justify-self:end}
+.watch[data-state="fired"]{color:var(--ink-3)}
+.watch[data-state="fired"] b{color:var(--ink-2)}
+.watch[data-state="fired"] .d{background:transparent;border:1px solid var(--ink-3)}
+
+/* The list: a 48px head of the list's switcher, + and ⋯; 27px column heads (12px in, 8px clear of the edge, each column
+   on the flex rule, `COLUMNS` in Watchlist.tsx, the set `fitting` leaves Symbol room for: a head or cell too wide for its column shows its start,
+   clipped, as it does); then 31px rows on a 30px pitch, 16px in, and 37px section rows on a 36px pitch (the list's grid rows). */
+.wl{display:flex;flex-direction:column;min-height:0;height:100%}
+/* Built edge to edge (its own row lead, head inset and end clearance), so the pane's 12px padding is not its own */
+.pane-body:has(>.wl){padding:0;overflow:hidden}
+.wl-head{display:flex;align-items:center;flex:none;height:48px;padding:5px 8px;box-sizing:border-box}
+[data-eid="watchlist.add"],.wl-head:not(:has([data-eid="watchlist.add"]))>[data-eid="watchlist.more"]{margin-left:auto}
+/* The title ends in an ellipsis at 143px; a hotlist's carries a lock. */
+.wl-title{max-width:143px;overflow:hidden;text-overflow:ellipsis}
+.wl-lock{flex:none;color:var(--ink-2)}
+.wl-name-field{width:180px;height:34px;padding:0 8px;box-sizing:border-box;border:0;border-radius:var(--r-control);
+  background:var(--well);box-shadow:var(--rim-focus);color:var(--ink);font:inherit;font-size:var(--fs-ui);outline:none}
+.wl-btn{flex:none;display:grid;place-items:center;width:38px;height:38px;padding:0;border:0;border-radius:var(--r-control);background:none;color:var(--ink);cursor:pointer}
+.wl-btn:is(:hover,[data-popup-open]){background:var(--surface-2)}
+/* Before the list answers its acts are held, their reason the title; the column heads stand, still. */
+.wl-head :is(.select,.wl-btn):disabled{opacity:.4;background:none;cursor:default}
+.wl-colname:disabled{color:var(--ink-2);cursor:default}
+.wl-cols{position:relative;display:flex;flex:none;height:28px;padding-left:12px;box-sizing:border-box;
+  border-bottom:1px solid var(--line)}
+/* A flag: the 15x29 tab at the row's left edge; the header's grey one over the column. */
+.wl-flag{position:absolute;left:0;top:0}
+.wl-cols .wl-flag{top:-1px}
+/* A flagged row's tab unflags it on a click, no menu; an unflagged row's grey one shows while the row is hovered. */
+.wl-unflag{width:15px;height:29px;padding:0;border:0;background:none;cursor:pointer}
+.wl-unflag svg{display:block}
+.wl-ghost{opacity:0}
+.wl-row:hover .wl-ghost,.wl-ghost:focus-visible{opacity:1}
+.wl-col{display:flex;align-items:center;justify-content:safe flex-end;min-width:0;overflow:hidden;height:27px;padding:0 8px 0 0;box-sizing:border-box;background:var(--surface-1);
+  line-height:18px;white-space:nowrap}
+/* The last head stands 8px clear of the panel's edge */
+.wl-col:last-of-type{margin-right:8px}
+/* The symbol's basis is the 80 plus the room its narrower figures give up (Watchlist.tsx `COLUMNS`); `fitting`
+   leaves it at least `SYMBOL_MIN`, so a ticker at the narrowest pane still shows. */
+.wl-col[data-col="symbol"]{flex:1 1 90px;justify-content:flex-start;padding-left:4px}
+.wl-colname{display:flex;align-items:center;justify-content:inherit;gap:2px;min-width:var(--row);height:var(--row);padding:0;border:0;background:none;font:inherit;font-size:var(--fs-ui);line-height:18px;
+  color:var(--ink-2);white-space:nowrap;cursor:pointer}
+.wl-colname:hover{color:var(--ink)}
+.wl-col[aria-sort] .wl-colname{color:var(--accent)}
+/* Sorted but held out of its true order (`useHeld`): the arrow dims, the words stay. */
+.wl-colname[data-held] svg{color:var(--ink-2)}
+/* Sorted, a 24x24 ↺ at the head's end returns the kept order; the last head's words clear it. */
+.wl-unsort-cell{position:absolute;right:0;top:2px}
+.wl-unsort{display:grid;place-items:center;width:var(--row);height:var(--row);padding:0;border:0;background:none;color:var(--ink-2);cursor:pointer}
+.wl-unsort:hover{color:var(--ink)}
+.wl-cols:has(.wl-unsort) .wl-col:last-of-type{padding-right:16px}
+.wl-grid{display:flex;flex-direction:column;flex:1;min-height:0}
+.wl-grid:focus-visible{outline-offset:-2px}
+.wl-list{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;padding:6px 0 1px}
+.wl-sec,.wl-row{position:relative;align-self:start;box-sizing:border-box;background:var(--surface-1)}
+.wl-row:is(:hover,[aria-selected="true"]){z-index:1}
+.wl-sec{display:flex;align-items:center;height:37px;padding:6px 0 0}
+.wl-sec-label{margin-left:42px;font-size:var(--fs-section);line-height:16px;text-transform:uppercase;color:var(--ink-2)}
+/* The rules between rows; a row's hover and pick an inset rounded box inside them */
+.wl-row{display:flex;align-items:center;height:31px;isolation:isolate;
+  border-block:1px solid var(--line);cursor:default}
+.wl-row::after{content:"";position:absolute;inset:0 var(--sp-4);z-index:-1;border-radius:var(--r-control)}
+.wl-row:hover::after{background:var(--wash)}
+.wl-row[aria-selected="true"]::after{background:var(--surface-3)}
+.wl-row::before{content:"";flex:none;width:16px}
+.wl-c{display:flex;align-items:center;justify-content:safe flex-end;min-width:0;overflow:hidden;height:27px;padding:3px 8px 3px 0;box-sizing:border-box}
+/* A figure never clips (a cut digit reads as another price): too wide, it takes its room from the symbol, whose ticker ends
+   in an ellipsis; right-aligned, the columns' edges still line up. */
+.wl-c:not([data-col="symbol"]){min-width:min-content}
+.wl-c[data-col="symbol"]{position:relative;flex:1 1 90px;justify-content:flex-start;gap:6px;padding-right:4px}
+.wl-tk{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-ui);line-height:14px;color:var(--ink)}
+.wl-live{flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.wl-c .chip{flex:none}
+/* Beside a logo the quote's mark is a badge on its lower right, ringed in the panel's ground, taking no room from the ticker. */
+.wl-c .logo~:is(.chip,.wl-live){position:absolute;left:13px;top:16px;width:7px;height:7px;box-sizing:border-box;border-radius:50%;box-shadow:var(--badge-ring)}
+.wl-c .logo~.chip{background:currentColor}
+.wl-c .logo~.chip .d{display:none}
+.wl-row[data-off] [data-col="last"] .wl-v{color:var(--ink-2)}
+.wl-v{font-size:var(--fs-ui);color:var(--ink);white-space:nowrap}
+.wl-v.up{color:var(--up-list)}
+.wl-v.down{color:var(--down)}
+.wl-x{position:absolute;right:var(--sp-4);top:50%;transform:translateY(-50%);display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;
+  border-radius:var(--r-chip);background:var(--surface-2);color:var(--ink-2);opacity:0;cursor:pointer}
+:is(.wl-row,.wl-sec):hover .wl-x,.wl-x:focus-visible{opacity:1}
+.wl-x:hover{color:var(--ink)}
+/* The ⋯ and list menus: 32px rows 6px in, a box or radio in the 36px icon cell, 24px uppercase group titles. */
+.wl-menu{min-width:222px}
+.wl-menu.wl-lists{width:max-content;min-width:210px}
+.wl-rowmenu{min-width:252px}
+.wl-menu .wl-mi{margin:0 6px;border-radius:var(--r-menu)}
+.wl-menu .wl-mi .wl-ml{flex:1;margin:0;padding:0;font-size:var(--fs-ui);line-height:18px;color:var(--ink)}
+.wl-mt{display:flex;align-items:center;height:24px;margin:0 6px;padding:0 8px;box-sizing:border-box;font-size:var(--fs-section);text-transform:uppercase;
+  color:var(--ink-2)}
+.wl-sep{height:13px;margin:0 6px;padding:6px 0;box-sizing:border-box}
+.wl-menu .wl-mi .kb,.wl-rowmenu .kb{margin-right:var(--sp-12)}
+.wl-mi .lo-sw{margin-right:var(--sp-12)}
+.wl-mi .wl-sub{flex:none;margin-right:var(--sp-8);color:var(--ink-2)}
+.wl-menu .wl-recent .wl-ml{padding-left:var(--sp-8)}
+.wl-menu .wl-recent[data-on="true"]{background:var(--ink-on)}
+.wl-menu .wl-recent[data-on="true"] .wl-ml{color:var(--ground)}
+/* The row menu's seven swatches: 28px boxes edge to edge from the icon cell's end, each a 16px dot 6px in (not
+   the menu rows' 32px floor); the current one a 2px ring, a 2px gap, then an 8px dot. */
+.wl-sws{display:flex;align-items:center;height:32px;padding-left:36px}
+.wl-sw{display:grid;place-items:center;width:28px;height:28px;border-radius:var(--r-menu);cursor:pointer;outline:none}
+.float.float .wl-sws .wl-sw{min-height:0}
+.wl-sw[data-highlighted]{background:var(--surface-2)}
+.wl-sw i{display:block;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:currentColor}
+.wl-sw[data-on="true"] i{padding:2px;border:2px solid currentColor;background:currentColor content-box}
+.wl-said{margin:var(--sp-4) var(--sp-8);font-size:var(--fs-dense);color:var(--ink-2)}
+.wl-empty{padding:var(--sp-24) var(--sp-16);font-size:var(--fs-body);line-height:18px;color:var(--ink-2);text-align:center}
+.wl-sep i{display:block;height:1px;background:var(--line-strong)}
+.wl-box,.wl-radio{display:block;width:18px;height:18px;box-sizing:border-box;border:1px solid var(--line-control);border-radius:var(--r-box)}
+.wl-radio{border-radius:50%}
+:is(.wl-box,.wl-radio)[data-on="true"]{border-color:var(--ink-on);background:var(--ink-on)}
+.wl-box[data-on="true"]::after{content:"";display:block;width:5px;height:9px;margin:2px auto 0;border:solid var(--ground);border-width:0 2px 2px 0;rotate:45deg}
+.wl-radio[data-on="true"]::after{content:"";display:block;width:6px;height:6px;margin:5px auto;border-radius:50%;background:var(--ground)}
+/* The details: a 48px head of the logo and ticker, 16px in, then who it is, the price, the post-market line and Key stats. */
+.dt{min-height:0;overflow-y:auto;background:var(--surface-1)}
+.dt-head{display:flex;align-items:center;gap:8px;height:48px;padding:0 8px 0 16px}
+/* Three 38px buttons flush to 8px from the edge, in their DOM order: Metrics, Add note, Settings; a
+   34px plate under the pointer. */
+.dt-head .ds-acts{display:contents}
+.dt-head .ds-btn{position:relative;isolation:isolate;flex:none;width:38px;height:38px;background:none}
+.dt-head .ds-btn::before{content:"";position:absolute;inset:2px;z-index:-1;border-radius:var(--r-menu)}
+.dt-head .ds-btn:is(:hover,[data-popup-open]){background:none}
+.dt-head .ds-btn:is(:hover,[data-popup-open])::before{background:var(--surface-2)}
+.dt-head .dt-sym{margin-right:auto}
+.dt-head .dt-note{margin-left:-8px}
+.dt-head [data-eid="details.more"]{margin-left:-8px}
+.dt-sym{font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
+.dt-body{padding:0 16px 16px}
+.dt-name,.dt-cat{font-size:var(--fs-dense)}
+/* A 3px dot whose 2px foot stands on the text's baseline */
+.dt-dot{display:inline-block;width:3px;height:3px;margin:0 6px 2px;border-radius:50%;background:var(--ink-2)}
+.dt-name{line-height:22px;color:var(--ink)}
+.dt-cat{padding:2px 0;color:var(--ink-2)}
+.dt-now{margin-top:12px}
+.dt-ext{margin-top:4px}
+.dt-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px}
+.dt-price{font-size:var(--fs-quote);font-weight:600;line-height:36px;color:var(--ink)}
+.dt-ext-price{font-size:var(--fs-quote-2);font-weight:600;line-height:24px;color:var(--ink)}
+.dt-cur{margin-left:2px;font-size:var(--fs-dense);font-weight:400;line-height:16px;color:var(--ink)}
+.dt-chg{font-size:var(--fs-title);font-weight:600;line-height:24px;color:var(--ink)}
+.dt-chg.up{color:var(--up-list)}
+.dt-chg.down{color:var(--down-detail)}
+.dt-time{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;font-size:var(--fs-body);line-height:18px;color:var(--ink-3)}
+.dt-session{display:flex;align-items:center;gap:4px;font-size:var(--fs-body);line-height:18px;color:var(--accent)}
+.dt-sec{margin-top:24px}
+/* The frame before the list answers holds the price and receipt lines' heights, blank. */
+.dt[data-pending] .dt-line{min-height:36px}
+.dt[data-pending] .dt-time{min-height:18px}
+.dt-sec-title{margin-bottom:8px;font-size:var(--fs-body);font-weight:600;line-height:17px;color:var(--ink)}
+/* The Watchlists dialog on the Layouts dialog's shell: 840x636, the 200px
+   nav and the 580px lists 20px apart; 24px uppercase heads, 32px rows 34px in, the count's column ending 100px from
+   the right, the current row inverted; a row's acts under the pointer. */
+.sheet.wls{width:840px;height:636px;padding:0 20px;box-sizing:border-box;box-shadow:var(--menu-drop)}
+.lm-search.wls-search{border-color:var(--ink-hint)}
+.wls-body{display:grid;grid-template-columns:200px 580px;gap:20px;flex:1;min-height:0;margin-top:20px}
+.wls-nav{display:flex;flex-direction:column}
+.wls-tab{display:flex;align-items:center;gap:12px;height:40px;padding:0 12px;border:0;border-radius:var(--r-field);background:none;color:var(--ink);
+  font:inherit;font-size:var(--fs-ui);text-align:start;cursor:pointer}
+.wls-tab[aria-current="page"]{background:var(--surface-3);color:var(--ink-white);font-weight:600}
+.wls-tab:disabled{opacity:.4;cursor:default}
+.wls-lists{min-height:0;overflow-y:auto;padding:9px 0 20px}
+.wls-head{display:flex;justify-content:space-between;height:24px;margin-bottom:6px;padding:0 100px 0 34px;align-items:center;font-size:var(--fs-section);
+  letter-spacing:.4px;text-transform:uppercase;color:var(--ink-2)}
+.rows+.wls-head{margin-top:12px}
+.wls-row{position:relative;display:flex;align-items:center;height:32px;padding:0 100px 0 34px;box-sizing:border-box;border-radius:var(--r-menu);
+  font-size:var(--fs-ui);color:var(--ink);cursor:default;outline:none}
+.wls-row:has(>.row-go:focus-visible):not(:has(>[aria-current])){background:var(--surface-2)}
+.wls-row:has(>[aria-current]){background:var(--surface-3)}
+.wls-chip{flex:none;margin-right:4px}
+.wls-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wls-n{margin-left:auto}
+.wls-acts{position:absolute;right:11px;display:flex;gap:2px}
+.wls-act{display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-act);
+  opacity:0;cursor:pointer}
+.wls-rename{flex:none;margin-left:var(--sp-4)}
+.wls-row:is(:hover,:focus-within) .wls-act{opacity:1}
+.wls-row:is(:hover,:focus-within) .wls-act:disabled{opacity:.4;cursor:default}
+.wls-act:not(:disabled):hover{color:var(--ink)}
+/* Hotlists: 28px round pills 4px apart, the picked one inverted, the
+   country's picker at the row's end, then the list rows flush with the pills' left edge. */
+.wls-hotlists{padding-top:6px}
+.wls-pills{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;padding:0 12px}
+.wls-pillset{display:flex;gap:4px}
+.wls-pill{height:28px;padding:0 11px;border:0;border-radius:var(--r-tab);background:var(--surface-2);color:var(--ink);font:inherit;
+  font-size:var(--fs-ui);cursor:pointer}
+.wls-pill[aria-checked="true"]{background:var(--surface-3)}
+.wls-head.wls-hot-head{padding:0 12px}
+.wls-row.wls-hot{padding:0 12px}
+/* Sources: the search ruled across the dialog, then each region's countries down two columns 8px
+   apart, 46px rows, a 24px flag beside the country over its exchanges; the current country inverted. */
+.wls-src-head{gap:12px}
+.wls-src-head .wls-src-back{margin-left:-8px}
+.wls-src-search{display:flex;flex:none;align-items:center;gap:8px;height:41px;margin:20px -20px 0;padding:0 20px;border-block:1px solid var(--line);
+  color:var(--ink-2)}
+.wls-src-search input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui);outline:none}
+.wls-src-search input::placeholder{color:var(--ink-2)}
+.wls-src{flex:1;min-height:0;overflow-y:auto;margin:0 -20px;padding:0 12px 12px}
+.wls-src-region{height:34px;padding:13px 8px 0;box-sizing:border-box;font-size:var(--fs-section);line-height:14px;text-transform:uppercase;color:var(--ink-2)}
+.wls-src-grid{display:grid;grid-template-columns:1fr 1fr;grid-auto-flow:column;gap:4px 8px;margin-bottom:4px}
+.wls-src-item{display:grid;grid-template-columns:24px minmax(0,1fr);grid-template-rows:18px 14px;align-content:center;column-gap:8px;height:46px;
+  padding:0 8px;border:0;border-radius:var(--r-menu);background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.wls-src-item .flag{grid-row:1/3;align-self:center}
+.wls-src-item:hover{background:var(--surface-2)}
+.wls-src-item[aria-current]{background:var(--surface-3);color:var(--ink)}
+.wls-src-name{font-size:var(--fs-ui);line-height:18px}
+.wls-src-codes{overflow:hidden;font-size:var(--fs-section);line-height:14px;text-overflow:ellipsis;text-transform:uppercase;white-space:nowrap;color:var(--ink-2)}
+/* Symbol notes in the details' place (SymbolNotes.tsx): a 48px
+   head, the notes scrolling over a composer of a 82px field and Cancel and Add, 94x28 each; once a note is held, the
+   composer shut to one 34px line, the camera at its right. */
+.sn{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--surface-1)}
+.sn-head{display:flex;flex:none;align-items:center;gap:var(--sp-8);height:48px;padding:0 var(--sp-8)}
+.sn-title{flex:1;min-width:0;overflow:hidden;font-size:var(--fs-ui);font-weight:600;color:var(--ink);text-overflow:ellipsis;white-space:nowrap}
+.sn-empty{display:grid;flex:1;place-items:center;padding:0 var(--sp-16);font-size:var(--fs-title);line-height:24px;color:var(--ink);text-align:center}
+.sn-list{flex:1;min-height:0;overflow-y:auto}
+/* A note card: the pane's width, 64 tall, 12px 16px in, no rule; hover shows its pencil and trash, focus fills it. */
+.sn-card{padding:var(--sp-12) var(--sp-16)}
+.sn-card:focus-within{background:var(--surface-2)}
+.sn-card[data-editing]{opacity:.4}
+.sn-text{margin:0;font-size:var(--fs-ui);line-height:18px;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.sn-foot{display:flex;align-items:center;gap:var(--sp-8);margin-top:var(--sp-4)}
+.sn-when{flex:1;font-size:var(--fs-dense);line-height:18px;color:var(--ink-2)}
+.sn-act{position:relative;display:grid;place-items:center;width:18px;height:18px;padding:0;border:0;background:none;color:var(--ink-2);opacity:0;cursor:pointer}
+.sn-card:is(:hover,:focus-within) .sn-act{opacity:1}
+.sn-act::after{content:"";position:absolute;inset:-3px}
+.sn-act:hover{color:var(--ink)}
+.sn-group{display:block;width:100%;padding:var(--sp-12) var(--sp-16);border:0;border-bottom:1px solid var(--line);background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.sn-group:hover .sn-group-name{text-decoration:underline}
+.sn-group-head{display:flex;align-items:center;gap:var(--sp-8)}
+.sn-group-name{flex:1;min-width:0;overflow:hidden;font-size:var(--fs-ui);font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.sn-count{font-size:var(--fs-dense);color:var(--ink-2)}
+.sn-peek{display:block;margin-top:var(--sp-4);overflow:hidden;font-size:var(--fs-body);line-height:18px;color:var(--ink-2);text-overflow:ellipsis;white-space:nowrap}
+.sn-compose{flex:none;padding:var(--sp-12) var(--sp-16) var(--sp-16);border-top:1px solid var(--line)}
+.sn-well{position:relative}
+.sn-field{display:block;width:100%;height:82px;box-sizing:border-box;padding:var(--sp-8) var(--sp-12) 32px;border:0;border-radius:var(--r-field);
+  background:var(--well);box-shadow:var(--rim-well);color:var(--ink);font:inherit;font-size:var(--fs-ui);line-height:20px;resize:none;outline:0}
+.sn-field:focus{box-shadow:var(--rim-focus)}
+.sn-field::placeholder{color:var(--ink-3)}
+.sn-snap{position:absolute;right:var(--sp-4);bottom:var(--sp-4)}
+.sn-compose[data-shut]{padding:0 var(--sp-16) var(--sp-12)}
+.sn-compose[data-shut] .sn-field{height:34px;padding:7px 40px 7px var(--sp-12);overflow:hidden}
+.sn-compose[data-shut] .sn-snap{bottom:3px}
+.sn-said{margin:var(--sp-8) 0 0}
+.sn-btns{display:flex;gap:var(--sp-12);margin-top:var(--sp-12)}
+.sn-btns .act{flex:1}
+/* The favourites strip: 32px under the title, 12px in, the heads 36px lower; a 28x32 button per starred list, its initial at 10px in a
+   22px disc, the current list's lit #f2f2f2 with black words; a list not shown is a line disc. */
+.wl-favs{display:flex;flex:none;height:32px;margin-bottom:4px;padding:0 12px;box-sizing:border-box}
+.wl-fav{display:grid;place-items:center;width:28px;height:32px;padding:0 3px;box-sizing:border-box;border:0;background:none;cursor:pointer}
+.wl-fav i{display:grid;place-items:center;width:22px;height:22px;box-sizing:border-box;border:1px solid var(--line-strong);border-radius:50%;
+  font-size:var(--fs-fav);font-style:normal;line-height:1;color:var(--ink)}
+.wl-fav:hover i{box-shadow:0 0 0 3px var(--surface-2)}
+.wl-fav[aria-current="true"] i{border-color:var(--ink-on);background:var(--ink-on);color:var(--ink-day)}
+/* The dialog's star, 10px into the row; a starred list's shows filled at rest; a row's acts on the current row are --ground. */
+.wls-star{position:absolute;left:8px}
+.wls-star[aria-pressed="true"]{opacity:1}
+/* Under a finger every head act is a 44px target 8px from the next and from the pane's head above; every menu item 44px tall. */
+@media (pointer:coarse){
+  .wl-head{height:auto;gap:var(--sp-8);padding:var(--sp-8) var(--sp-4) var(--sp-8) var(--sp-8)}
+  .wl-head .select{height:44px}
+  .wl-btn{width:44px;height:44px}
+  .wl-fav{width:44px;height:44px}
+  .float.float:is(.wl-menu,.wl-rowmenu) .wl-mi{min-height:44px}
+}
+/* The phone's rows (`compact`): a 48px target on a 56px pitch, the hairline between; the symbol and
+   its last over its name and change %, the 44px ⋯ at the right. Its sheet's acts are 48px rows, the seven flag colours 44px, four a row (seven do not fit 375px). */
+.wl-line{position:relative;display:flex;align-items:center;gap:var(--sp-8);min-height:48px;margin:var(--sp-4) 0;padding:0 var(--sp-4) 0 var(--sp-16);
+  background:var(--surface-1);font-size:var(--fs-title);color:var(--ink)}
+.wl-line::after{content:"";position:absolute;left:var(--sp-16);right:0;bottom:calc(-1 * var(--sp-4));height:1px;background:var(--hair-glass)}
+.wl-line[aria-selected="true"]{background:var(--surface-3)}
+.wl-line .wl-flag{top:50%;translate:0 -50%}
+.wl-main{flex:1;min-width:0;display:grid;gap:var(--sp-2)}
+.wl-l1,.wl-l2{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);min-width:0}
+.wl-l1 .wl-tk{display:flex;align-items:center;gap:var(--sp-6);font-size:inherit;line-height:normal}
+.wl-l1 .wl-tk b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.wl-l1 .wl-v{font-size:inherit}
+.wl-l2{font-size:var(--fs-body);color:var(--ink-2)}
+.wl-l2 .wl-v{font-size:inherit}
+.wl-nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wl-dots{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:none;color:var(--ink-2)}
+.wl-sheet{padding:0 0 calc(var(--sp-8) + env(safe-area-inset-bottom))}
+.wl-sheet-group{display:grid;gap:var(--sp-8);padding:var(--sp-4) 0}
+.wl-sheet-group+.wl-sheet-group{border-top:1px solid var(--hair-glass)}
+.wl-sheet-item{display:flex;align-items:center;gap:var(--sp-8);width:100%;min-height:48px;padding:0 20px 0 var(--sp-8);border:0;border-radius:0;background:none;
+  color:var(--ink);font:inherit;font-size:var(--fs-title);text-align:start}
+.wl-sheet-item .ic{display:grid;place-items:center;width:28px;color:var(--ink-2)}
+.wl-sheet-item .wl-sub{margin-left:auto;color:var(--ink-2)}
+.wl-sheet-item:disabled{opacity:.4}
+.wl-sheet-item.wl-danger{color:var(--danger)}
+/* a section's ×, hidden until hovered in the window, stands on the phone; the rows have none */
+.wl[data-compact] .wl-sec{height:auto;min-height:60px;padding:var(--sp-8) var(--sp-4) var(--sp-4) 0}
+.wl[data-compact] .wl-sec .wl-sec-label{flex:1;margin-left:var(--sp-16)}
+.wl[data-compact] .wl-sec .wl-x{position:static;width:44px;height:44px;transform:none;border-radius:50%;background:none;opacity:1}
+.wl-sheet-sws{display:grid;grid-template-columns:repeat(4,44px);gap:var(--sp-8);padding:0 20px 0 44px}
+.wl-sheet-sws .wl-sw{width:44px;height:44px;padding:0;border:0;background:none}
+/* forced colours drop the fields' rims, the badge's ring and a favourite's hover halo: outlines instead */
+@media (forced-colors:active){
+  :is(.wl-name-field,.sn-field){outline:1px solid CanvasText;outline-offset:-1px}
+  .wl-c .logo~:is(.chip,.wl-live){outline:2px solid Canvas}
+  .wl-fav:hover i{outline:1px dashed Highlight;outline-offset:2px}
+}

@@ -1,0 +1,264 @@
+// The agent's acts the kernel parked for the user's approval (`read/approvals`), one Taji glass card each, always on
+// screen while one is pending, in one column with two places: while the main window draws the conversation, docked in
+// its `.cp-gates` under the head (`place.ts`; each card names its chat, so nothing covers the transcript or the float);
+// else at the canvas's top centre, over the toast stack (notices.css). One mount, so the tile moves between them with
+// its said-once set and `tileOf` as they were. Approve sends the held act and answers its answer; a refusal, or an
+// answer lost past its budget (said as unknown, never retried), stays on the card until the next read drops it; a
+// success is the order's own notice.
+// An arrival is said, never focused: it must not take the keys from what the user is typing. Each card wears the chat
+// that parked it and the kernel's line on why it is the user's; a hand's Review lands on its chat's card (`tileOf`).
+// On the phone (`compact.ts`) the column over the canvas waits for the orb's chip (`askApprovals`), as the skeleton's; a
+// page opened at `?approve=<id>` (the approval's deep link) shows that one card in the sheet, its foot the act's or its end;
+// on the phone every Approve is refused, over the link's line, while the link is down or stale.
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { AccountFace, StageTag } from "@taji/kit/book/AccountFace";
+import { Button } from "@taji/kit/liquikit/button";
+import { said } from "@taji/kit/trade/refusal";
+import type { Preview } from "@taji/kit/trade/ticket";
+import Float from "@taji/kit/ui/Float";
+import PhoneSheet from "@taji/kit/ui/Sheet";
+import Said, { useSaid } from "@taji/kit/ui/Said";
+import { useNode, type AccountRow, type LinkNode } from "@taji/plugin";
+import { approvalPost } from "@taji/plugin/window";
+import { previewLines } from "../trade/words";
+import { Quiet } from "../agent/HandStrip";
+import { useGates } from "../agent/place";
+import { useCompact } from "@taji/kit/shell/compact";
+import { useRefused } from "@taji/kit/state/link";
+import "./approvals.css";
+
+type Approval = {
+  id: string;
+  route: string;
+  body: unknown;
+  account: string | null;
+  summary: string;
+  preview: Preview | null;
+  state: "pending" | "approved" | "done" | "declined" | "expired";
+  parked_at: number;
+  expires_at: number;
+  /** The chat that parked it, `null` from the user's own agent app. */
+  agent: { session: string; agent: string; name: string } | null;
+  /** The kernel's sentence on why the act is the user's, off the gate that held it. */
+  why: string;
+};
+
+/** The pending card a chat parked, for its hand's Review to focus. */
+export const tileOf = (session: string) => document.querySelector<HTMLElement>(`[data-eid="approvals.card"][data-session="${CSS.escape(session)}"]`);
+
+const seconds = () => Date.now() / 1000;
+
+const ago = (secs: number) => (secs < 60 ? "just now" : secs < 3600 ? `${Math.floor(secs / 60)} min ago` : `${Math.floor(secs / 3600)} h ago`);
+
+/** The deep link's id, read as the module loads, before `boot()` drops the query: a reload does not open it again. */
+const LINKED = new URLSearchParams(location.search).get("approve");
+
+let asked = false;
+const askers = new Set<() => void>();
+/** The phone's orb chip: the column shown over the pane, or hidden again. */
+export const askApprovals = (on: boolean) => {
+  asked = on;
+  askers.forEach((told) => told());
+};
+const onAsked = (told: () => void) => (askers.add(told), () => void askers.delete(told));
+const useAsked = () =>
+  useSyncExternalStore(
+    onAsked,
+    () => asked,
+  );
+
+/** `answerMs` is each answer's budget, past which its outcome is said as unknown. */
+export default function Approvals({ answerMs }: { answerMs?: number }) {
+  const [now, setNow] = useState(seconds);
+  // The minute's tick keeps the ages and minutes left; a second one fires at the nearest expiry, so an expired card never stays pressable.
+  useEffect(() => {
+    const beat = setInterval(() => setNow(seconds()), 60_000);
+    return () => clearInterval(beat);
+  }, []);
+  // The store rereads it on each `changed approvals` frame. The kernel settles an expiry only on its next read, which
+  // sends no frame, so a row past `expires_at` is already gone.
+  const rows = useNode<Approval[]>("approvals").data;
+  const pending = (rows ?? []).filter((one) => waiting(one, now));
+  const nearest = Math.min(...pending.map((one) => one.expires_at));
+  useEffect(() => {
+    if (nearest === Infinity) return;
+    const wake = setTimeout(() => setNow(seconds()), Math.max(0, nearest * 1000 - Date.now()) + 50);
+    return () => clearTimeout(wake);
+  }, [nearest]);
+  const accounts = useNode<LinkNode>("link").data?.accounts ?? [];
+  const [arrived, say] = useSaid();
+  const dock = useGates();
+  const form = useCompact();
+  const compact = form !== null;
+  const [shut, setShut] = useState(false);
+  const close = () => setShut(true);
+  const one = rows?.find((row) => row.id === LINKED);
+  const shown = useAsked();
+  const waits = compact && !shown;
+  useEffect(() => {
+    if (pending.length === 0) askApprovals(false);
+  }, [pending.length]);
+  const seen = useRef(new Set<string>());
+  useEffect(() => {
+    const fresh = pending.filter((one) => !seen.current.has(one.id));
+    for (const one of fresh) seen.current.add(one.id);
+    if (fresh.length === 1) say(`Awaiting approval: ${fresh[0]!.summary}`);
+    else if (fresh.length > 1) say(`${fresh.length} requests awaiting approval`);
+  });
+  const column = (
+    <div className="apv" data-eid="approvals">
+      <div className="apv-head">Agent · {pending.length === 1 ? "1 request" : `${pending.length} requests`} awaiting approval</div>
+      {pending.map((one) => (
+        <Card key={one.id} approval={one} row={accounts.find((row) => row.id === one.account)} now={now} answerMs={answerMs} />
+      ))}
+    </div>
+  );
+  return (
+    <>
+      <Said className="apv-arrived" data-eid="approvals.said" said={arrived} />
+      {pending.length > 0 && (dock ? createPortal(column, dock) : !waits && column)}
+      {LINKED !== null && form === "compact" && rows && (
+        <PhoneSheet open={!shut} height="hug" onHeight={() => {}} onClose={close} title="Approval">
+          {one ? (
+            <Card approval={one} row={accounts.find((row) => row.id === one.account)} now={now} answerMs={answerMs} onDone={close} />
+          ) : (
+            <div className="apv-sheet" data-eid="approvals.sheet">
+              <Ended line="This approval is no longer waiting." onDone={close} />
+            </div>
+          )}
+        </PhoneSheet>
+      )}
+    </>
+  );
+}
+
+const waiting = (one: Approval, now: number) => one.state === "pending" && one.expires_at > now;
+
+/** An ended approval's line in the sheet; a pending row past its life is expired, as the kernel's next read settles it. */
+const ENDED: Record<Approval["state"], string> = {
+  pending: "Expired",
+  approved: "Approved on your device",
+  done: "Approved on your device",
+  declined: "Declined",
+  expired: "Expired",
+};
+
+/** The summary's act: the summary less its ` on <account>` (the wire's `summary` doc). */
+const actOf = ({ summary, account }: Approval) => (account !== null && summary.endsWith(` on ${account}`) ? summary.slice(0, -` on ${account}`.length) : summary);
+
+function Ended({ line, onDone }: { line: string; onDone: () => void }) {
+  return (
+    <div className="apv-acts">
+      <p className="apv-ended" role="status" data-eid="approvals.ended">
+        {line}
+      </p>
+      <Button size="large" block data-eid="approvals.done" onClick={onDone}>
+        Done
+      </Button>
+    </div>
+  );
+}
+
+/** One approval's card: a glass tile in the column, or the sheet's body when `onDone` closes the sheet. */
+function Card({ approval, row, now, answerMs, onDone }: { approval: Approval; row: AccountRow | undefined; now: number; answerMs: number | undefined; onDone?: () => void }) {
+  const [busy, setBusy] = useState(false);
+  // Two clicks inside one render both read `busy` false.
+  const out = useRef(false);
+  const [refused, say] = useSaid();
+  const name = useId();
+  const down = useRefused("Approvals");
+  const post = async (act: "approve" | "decline") => {
+    if (out.current || (act === "approve" && down.refused)) return;
+    out.current = true;
+    setBusy(true);
+    say(null);
+    try {
+      const answer = await approvalPost(approval.id, act, answerMs);
+      if (answer.status === 0 || answer.status >= 400) say(said(answer.body));
+    } finally {
+      out.current = false;
+      setBusy(false);
+    }
+  };
+  const fields = typeof approval.body === "object" && approval.body !== null ? Object.entries(approval.body) : [];
+  const face = (
+    <>
+      <div className="apv-who">
+        <Quiet agent={approval.agent?.agent ?? null} name={approval.agent?.name ?? "Your agent"} />
+      </div>
+      {/* the account face below names the account, so the summary drops its ` on <account id>` */}
+      <div className="apv-sum" id={name}>
+        {row ? actOf(approval) : approval.summary}
+      </div>
+      {approval.account !== null && (
+        <div className="apv-acct">
+          {row ? <AccountFace row={row} /> : approval.account}
+          {row?.live && <StageTag live />}
+        </div>
+      )}
+      {approval.preview ? (
+        <div className="apv-lines num">
+          <span>Estimated {ago(now - approval.parked_at)}</span>
+          {previewLines(approval.preview).map((line, i) => (
+            <span key={i}>{line}</span>
+          ))}
+        </div>
+      ) : (
+        <dl className="apv-fields num">
+          {[["route", approval.route] as const, ...fields].map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <p className="apv-why">{approval.why}</p>
+      <Said as="p" className="apv-said" data-eid="approvals.refused" said={refused} />
+    </>
+  );
+  if (onDone)
+    return (
+      <div className="apv-sheet" data-eid="approvals.sheet" data-id={approval.id}>
+        {face}
+        {waiting(approval, now) ? (
+          <div className="apv-acts">
+            {down.line}
+            <Button size="large" block variant="prominent" data-commit="" data-eid="approvals.approve" disabled={busy || down.refused} {...down.describe} onClick={() => void post("approve")}>
+              Approve · {actOf(approval)}
+            </Button>
+            <Button size="large" block data-eid="approvals.decline" disabled={busy} onClick={() => void post("decline")}>
+              Decline
+            </Button>
+          </div>
+        ) : (
+          <Ended line={ENDED[approval.state]} onDone={onDone} />
+        )}
+      </div>
+    );
+  return (
+    <Float
+      className="apv-card"
+      corner="--r-glass-dialog"
+      role="region"
+      aria-labelledby={name}
+      tabIndex={-1}
+      data-eid="approvals.card"
+      data-id={approval.id}
+      data-session={approval.agent?.session}
+    >
+      {face}
+      {down.line}
+      <div className="apv-foot">
+        <span className="apv-left num">{Math.max(0, Math.ceil((approval.expires_at - now) / 60))} min left</span>
+        <Button size="small" data-eid="approvals.decline" disabled={busy} onClick={() => void post("decline")}>
+          Decline
+        </Button>
+        <Button size="small" variant="prominent" data-eid="approvals.approve" disabled={busy || down.refused} {...down.describe} onClick={() => void post("approve")}>
+          Approve
+        </Button>
+      </div>
+    </Float>
+  );
+}

@@ -1,0 +1,24 @@
+[package]
+name = "taji-live"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-brokerage = { path = "../taji-brokerage", features = ["egress"] }
+tokio = { workspace = true, features = ["time", "rt"] }
+tempfile.workspace = true
+jiff.workspace = true
+rust_decimal.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+zeroize = "1.9"
+
+[dev-dependencies]
+# The drop guard blocks in place, which a multi-thread runtime alone allows.
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

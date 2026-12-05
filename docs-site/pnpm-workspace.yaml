@@ -1,0 +1,11 @@
+packages:
+  - '.'
+minimumReleaseAge: 0
+trustPolicy: no-downgrade
+permissions:
+  core-js:
+    build: false
+  '@swc/core':
+    build: false
+  vue-demi:
+    build: false

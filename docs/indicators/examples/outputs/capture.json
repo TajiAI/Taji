@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-04",
+  "commit": "41dda8ef31103d6deb59f641bdd2f6b7c41a5943",
+  "ran": "Darwin 27.0.0 arm64",
+  "sources": {
+    "trend_band.ts": "5541832bfcb3a02cc2083ef4d8429d029db0de11da9cb38893f8032c501c6762"
+  },
+  "outputs": {
+    "shot.png": "d62af8684ceb4bedd885b3553314746687749ca6f7ec20c6ab0931a6866be618",
+    "trend_band.json": "e4a6888fff2351df2a99e0aa670eefef3b02750f614a94a0395a0dc64203442a"
+  }
+}

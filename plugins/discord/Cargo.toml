@@ -1,0 +1,24 @@
+[package]
+name = "taji-discord"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "A direct message with the user's own Discord bot, both ways."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin" }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+# `multipart`: a picture is a file upload.
+reqwest = { workspace = true, features = ["multipart"] }
+serde_json.workspace = true
+# `Stream` and `Sink` for the Gateway socket.
+futures-util.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+
+[lints]
+workspace = true

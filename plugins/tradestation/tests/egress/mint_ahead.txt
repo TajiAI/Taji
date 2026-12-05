@@ -1,0 +1,15 @@
+http POST /oauth/token
+accept: */*
+accept-encoding: gzip
+content-length: 87
+content-type: application/x-www-form-urlencoded
+body grant_type=refresh_token&client_id=CID-TEST&client_secret=CS-TEST&refresh_token=RT-TEST
+
+http POST /v3/orderexecution/orders
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+content-length: 201
+content-type: application/json
+body {"AccountID":"SIM-TEST","LimitPrice":"100.00","OrderConfirmID":"ocid-TEST","OrderType":"Limit","Quantity":"1","Route":"Intelligent","Symbol":"AAPL","TimeInForce":{"Duration":"DAY"},"TradeAction":"BUY"}
+

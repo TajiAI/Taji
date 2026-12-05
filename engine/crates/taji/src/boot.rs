@@ -1,0 +1,91 @@
+//! Boot-time decisions, extracted from `main()` so they are unit-testable
+//! without a tokio runtime or a window. Mirrors `taji::agent_dispatch`: pure
+//! decision logic lives here; `main()` calls it.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use taji_types::DeskId;
+
+/// Whether boot issues the initial pipeline subscription. `snapshot` mirrors
+/// `std::env::var_os("TAJI_SNAPSHOT")`; `restored` is whether a restored desk
+/// names a chart pane to pre-load.
+///
+/// Only a restored pane is waiting for those bars. A snapshot boot carries its
+/// own, and a fresh boot has no desk: asking for the default symbol there
+/// answers a keyless user with "No data for RKLB" for a symbol they never chose.
+#[must_use]
+pub fn subscribes_at_boot(snapshot: Option<&OsStr>, restored: bool) -> bool {
+    snapshot.is_none() && restored
+}
+
+/// Whether boot opens the hub store and reads the Desks and the kept globals.
+/// `snapshot` mirrors `std::env::var_os("TAJI_SNAPSHOT")`.
+///
+/// A snapshot boot reads a recording off disk and writes nothing: no store,
+/// no Desk directory, nothing kept in the settings.
+#[must_use]
+pub fn opens_store_at_boot(snapshot: Option<&OsStr>) -> bool {
+    snapshot.is_none()
+}
+
+/// The Desk directories a boot that seats none still sums capital over. A
+/// snapshot boot seats no Desk, yet `link`'s `allocated_usd` summed the seats
+/// signed under `desks` (`desks_dir::desks_dir`) when it read that
+/// directory per read: they are read once here instead. Every other boot
+/// seats its Desks and finds them in `desk_dirs`.
+#[must_use]
+pub fn unseated_desks(snapshot: Option<&OsStr>, desks: Option<&Path>) -> Vec<(DeskId, PathBuf)> {
+    match desks {
+        Some(dir) if snapshot.is_some() => crate::desks_dir::load(dir)
+            .into_iter()
+            .map(|(path, meta, _, _)| (meta.id, path))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The chart viewport a headless process (`TAJI_HEADLESS=1`) works against: a
+/// pane is state, and it is sized whether or not anything draws it. The numbers
+/// are a plain 720p chart area — visible range, bar spacing, the object
+/// hit-boxes a client reads and each pane's rect are all
+/// derived from them, so they need to be ordinary rather than exact.
+pub const HEADLESS_CHART_W: f64 = 1280.0;
+pub const HEADLESS_CHART_H: f64 = 720.0;
+
+/// The same viewport as a rect, for the bounds every Desk's layout is sized
+/// by ([`Desks::on_window_resized`]). There is no frame to feed it from, so
+/// without this a layout keeps `window_bounds() == None`: no pane is sized and
+/// no point hits a pane.
+///
+/// [`Desks::on_window_resized`]: taji_pane_layout::Desks::on_window_resized
+#[must_use]
+pub fn headless_viewport() -> taji_chart::Rect {
+    taji_chart::Rect::new(0.0, 0.0, HEADLESS_CHART_W as f32, HEADLESS_CHART_H as f32)
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+
+    #[test]
+    fn a_snapshot_boot_subscribes_to_nothing() {
+        assert!(!subscribes_at_boot(
+            Some(OsStr::new("/tmp/snap-rklb")),
+            true
+        ));
+        assert!(subscribes_at_boot(None, true));
+    }
+
+    #[test]
+    fn a_fresh_boot_subscribes_to_nothing() {
+        assert!(!subscribes_at_boot(None, false));
+    }
+
+    #[test]
+    fn a_snapshot_boot_opens_no_store() {
+        assert!(!opens_store_at_boot(Some(OsStr::new("/tmp/snap-rklb"))));
+        assert!(opens_store_at_boot(None));
+    }
+}

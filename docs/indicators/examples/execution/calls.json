@@ -1,0 +1,4 @@
+[
+  {"name": "leaky", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "leaky_change.ts"}}},
+  {"name": "pulse", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "../first-indicator/pulse.ts"}}}
+]

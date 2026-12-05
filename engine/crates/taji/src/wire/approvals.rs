@@ -1,0 +1,668 @@
+//! The agent's acts a row's gate holds, parked until a person approves or
+//! declines them. In memory, one per kernel: a restart drops every one, and
+//! nothing it held is sent.
+
+use crate::wire::Code;
+use std::sync::Mutex;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::{Value, json};
+use taji_plugin::Scope;
+use taji_trading::ModelEvent;
+use uuid::Uuid;
+
+use super::Reply;
+use super::routes::Gate;
+use super::ws::Stamper;
+use crate::agent::ChatRef;
+
+/// How long a parked act waits for a person, in seconds.
+pub const APPROVAL_LIFE: i64 = 60 * 60;
+
+/// The most acts one account holds pending; the next is 429 `approvals_full`.
+const PENDING_MAX: usize = 5;
+
+/// Where an approval stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(rename = "ApprovalState")]
+pub enum State {
+    /// Waiting for a person.
+    Pending,
+    /// Approved and being sent.
+    Approved,
+    /// Sent; `result` holds its answer.
+    Done,
+    /// Refused by a person, or withdrawn by the agent.
+    Declined,
+    /// Still pending at `expires_at`.
+    Expired,
+}
+
+/// An act the agent's token asked for that a row's gate holds for a person.
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct Approval {
+    /// The approval's id, a UUID.
+    #[schemars(with = "String")]
+    id: Uuid,
+    /// The held verb's target.
+    route: String,
+    /// What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class` and `value`, `link/account/alias`'s its `id` and `alias`, every other field being sent on approval but never read back.
+    body: Value,
+    #[serde(skip)]
+    sent: Value,
+    /// The scope that parked it, the one its approval sends it under.
+    #[serde(skip)]
+    scope: Scope,
+    /// The account handle it acts on, `null` for none.
+    account: Option<String>,
+    /// The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare`.
+    summary: String,
+    /// An `orders/<class>/place`'s `preview` answer, any verb's answer; `null` for any other verb.
+    preview: Value,
+    state: State,
+    /// The Unix second it parked.
+    parked_at: i64,
+    /// The Unix second an hour after it parked.
+    expires_at: i64,
+    /// The scope that approved or declined it.
+    by: Option<Scope>,
+    /// The sent verb's answer.
+    result: Option<ApprovalResult>,
+    /// The chat that parked it, else `null`.
+    agent: Option<ChatRef>,
+    /// Why the act is the user's: [`why`].
+    why: String,
+    /// When it went final: listed for an hour after, then forgotten.
+    #[serde(skip)]
+    ended_at: Option<i64>,
+}
+
+/// What an approved verb answered.
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct ApprovalResult {
+    /// The verb's HTTP status.
+    pub status: u16,
+    /// The verb's answer, any verb's: its JSON, else its text.
+    pub body: Value,
+}
+
+/// Every approval pending and each that went final in the last hour, in the order they parked.
+#[derive(Serialize, JsonSchema)]
+pub struct ApprovalList<'a>(pub &'a [Approval]);
+
+/// What a parked act holds: its route, the body it is sent with, the account
+/// it acts on and what the card shows of it.
+pub struct Parked {
+    pub route: String,
+    pub body: Value,
+    pub account: Option<String>,
+    pub summary: String,
+    pub preview: Value,
+    /// The chat that parked it ([`crate::agent::Agent::tagged`]), else `None`.
+    pub agent: Option<ChatRef>,
+    pub why: String,
+    /// The scope of the request that parked it.
+    pub scope: Scope,
+}
+
+/// Why an act `gate` held on `target` is the user's, in one sentence: `live`
+/// whether the account it acts on is live, `None` where it names none.
+#[must_use]
+pub fn why(gate: Gate, target: &str, live: Option<bool>) -> &'static str {
+    match (gate, live) {
+        (Gate::Policy | Gate::Protective, Some(true)) => "Approvals are on for this live account.",
+        (Gate::Policy | Gate::Protective, Some(false)) => "Approvals are on for this account.",
+        (Gate::Policy | Gate::Protective, None) => {
+            "An order that names no account waits for your approval."
+        }
+        (Gate::Hand, _) => "Letting the router pick a live account is yours to approve.",
+        (Gate::Always, _) if target.starts_with("trading/") => {
+            "Acting on an order Taji did not place is yours to approve."
+        }
+        _ if target.starts_with("link/vault/") => "The vault's settings are yours to change.",
+        _ if target.starts_with("link/") => "Links and their settings are yours to approve.",
+        _ if target.starts_with("agent/") => "Connecting an agent is yours to approve.",
+        _ if target == "ui/settings/set" => "This setting is yours to change.",
+        _ => "This act is yours to approve.",
+    }
+}
+
+/// What a parked verb answers, 202.
+#[derive(Serialize, JsonSchema)]
+pub struct Awaiting {
+    /// Its id at `read/approvals/<id>`.
+    pub approval: Uuid,
+    /// The Unix second an hour after it parked.
+    pub expires_at: i64,
+    /// Whether a page holds `/ws/live` open to approve it in.
+    pub window: bool,
+    /// What the card shows of it, the approval's `summary`.
+    pub summary: String,
+}
+
+/// A parkable verb's 202, as a schema: the verb's own answer when sent, else
+/// [`Awaiting`]. Each half is serialized by its own builder.
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(rename = "{T}OrAwaiting")]
+pub enum SentOrAwaiting<T> {
+    Sent(T),
+    Awaiting(Awaiting),
+}
+
+pub struct Approvals {
+    held: Mutex<Vec<Approval>>,
+    changes: Stamper,
+}
+
+impl Approvals {
+    #[must_use]
+    pub fn new(changes: Stamper) -> Self {
+        Self {
+            held: Mutex::new(Vec::new()),
+            changes,
+        }
+    }
+
+    /// Framed `changed approvals`, and `changed agent`: a chat waiting on a
+    /// parked act reads `asking` ([`Approvals::parked_by`]).
+    fn changed(&self) {
+        for path in ["approvals", "agent"] {
+            self.changes.send(ModelEvent::Changed { path: path.into() });
+        }
+    }
+
+    /// The summary of the oldest act the chat `session` parked that is still
+    /// pending at `now`, `None` with none.
+    pub fn parked_by(&self, session: &str, now: i64) -> Option<String> {
+        (self.lock(now).iter())
+            .find(|a| {
+                a.state == State::Pending && a.agent.as_ref().is_some_and(|c| c.session == session)
+            })
+            .map(|a| a.summary.clone())
+    }
+
+    /// Under the lock, at `now`: each pending act past its life expired and
+    /// each final an hour ago forgotten. Whether any expired.
+    fn settle(held: &mut Vec<Approval>, now: i64) -> bool {
+        let mut expired = false;
+        for approval in held.iter_mut() {
+            if approval.state == State::Pending && now >= approval.expires_at {
+                approval.state = State::Expired;
+                approval.ended_at = Some(approval.expires_at);
+                expired = true;
+            }
+        }
+        held.retain(|a| a.ended_at.is_none_or(|ended| now - ended < APPROVAL_LIFE));
+        expired
+    }
+
+    /// `held` settled at `now`, framed when that expired any.
+    fn lock(&self, now: i64) -> std::sync::MutexGuard<'_, Vec<Approval>> {
+        let mut held = self.held.lock().expect("never poisoned");
+        if Self::settle(&mut held, now) {
+            self.changed();
+        }
+        held
+    }
+
+    /// 202 [`Awaiting`], or 429 `approvals_full` while its
+    /// account holds [`PENDING_MAX`] pending.
+    pub fn park(&self, parked: Parked, window: bool, now: i64) -> Reply {
+        let mut held = self.lock(now);
+        let pending = (held.iter())
+            .filter(|a| a.state == State::Pending && a.account == parked.account)
+            .count();
+        if pending >= PENDING_MAX {
+            return Reply::refusal(
+                Code::ApprovalsFull,
+                format_args!("{PENDING_MAX} of the agent's acts already wait for approval here"),
+            );
+        }
+        let approval = Approval {
+            id: Uuid::now_v7(),
+            body: shown(&parked.route, &parked.body),
+            route: parked.route,
+            sent: parked.body,
+            scope: parked.scope,
+            account: parked.account,
+            summary: parked.summary,
+            preview: parked.preview,
+            state: State::Pending,
+            parked_at: now,
+            expires_at: now + APPROVAL_LIFE,
+            by: None,
+            result: None,
+            agent: parked.agent,
+            why: parked.why,
+            ended_at: None,
+        };
+        let answer = Awaiting {
+            approval: approval.id,
+            expires_at: approval.expires_at,
+            window,
+            summary: approval.summary.clone(),
+        };
+        held.push(approval);
+        drop(held);
+        self.changed();
+        Reply::of(202, &answer)
+    }
+
+    /// `pending` to `approved` once, then the act sent by `send(route,
+    /// body, scope)` under the scope that parked it, and its answer, which is this one's, kept as `result`.
+    pub fn approve(
+        &self,
+        id: &str,
+        by: Scope,
+        now: i64,
+        send: impl FnOnce(&str, &Value, Scope) -> Reply,
+    ) -> Reply {
+        let (route, body, scope) = {
+            let mut held = self.lock(now);
+            let approval = match pending(&mut held, id) {
+                Ok(approval) => approval,
+                Err(refused) => return refused,
+            };
+            approval.state = State::Approved;
+            approval.by = Some(by);
+            (
+                approval.route.clone(),
+                approval.sent.clone(),
+                approval.scope,
+            )
+        };
+        self.changed();
+        let reply = send(&route, &body, scope);
+        let result = ApprovalResult {
+            status: reply.status,
+            body: serde_json::from_slice::<Value>(&reply.body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&reply.body).into()),
+        };
+        if let Some(approval) =
+            (self.held.lock().expect("never poisoned").iter_mut()).find(|a| a.id.to_string() == id)
+        {
+            approval.state = State::Done;
+            approval.result = Some(result);
+            approval.ended_at = Some(now);
+        }
+        self.changed();
+        reply
+    }
+
+    /// `pending` to `declined` by `by`: the person's no, or the agent's
+    /// withdrawal. 200 the approval.
+    pub fn decline(&self, id: &str, by: Scope, now: i64) -> Reply {
+        let mut held = self.lock(now);
+        let approval = match pending(&mut held, id) {
+            Ok(approval) => approval,
+            Err(refused) => return refused,
+        };
+        approval.state = State::Declined;
+        approval.by = Some(by);
+        approval.ended_at = Some(now);
+        let answer = Reply::of(200, &*approval);
+        drop(held);
+        self.changed();
+        answer
+    }
+
+    /// Every pending act and each final in the last hour, or the one `id`
+    /// names (404 `no_approval`).
+    pub fn read(&self, id: Option<&str>, now: i64) -> Reply {
+        let held = self.lock(now);
+        match id {
+            None => Reply::of(200, &ApprovalList(&held)),
+            Some(id) => (held.iter())
+                .find(|a| a.id.to_string() == id)
+                .map_or_else(|| unknown(id), |approval| Reply::of(200, approval)),
+        }
+    }
+
+    /// `GET /read/approvals[/<id>]` and `POST /verb/approvals/<id>/{approve,
+    /// decline}`, `send` the approved act's dispatch; `None` for any other
+    /// request.
+    pub fn route(
+        &self,
+        request: &super::Request,
+        now: i64,
+        send: impl FnOnce(&str, &Value, Scope) -> Reply,
+    ) -> Option<Reply> {
+        // A verb's path is the target `admits` bound, query and all.
+        let get = request.path.split('?').next().unwrap_or_default();
+        match request.method.as_str() {
+            "GET" if get == "/read/approvals" => Some(self.read(None, now)),
+            "GET" => Some(self.read(Some(get.strip_prefix("/read/approvals/")?), now)),
+            "POST" => {
+                let target = request.path.strip_prefix("/verb/approvals/")?;
+                let (id, verb) = target.split_once('/')?;
+                if !matches!(verb, "approve" | "decline") {
+                    return None;
+                }
+                if let Err(refused) = super::answers::ask::<super::answers::Nothing>(&request.body)
+                {
+                    return Some(refused);
+                }
+                Some(match verb {
+                    "approve" => self.approve(id, request.scope, now, send),
+                    _ => self.decline(id, request.scope, now),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The fields of a `link/**` act's body that hold no secret: the venue or
+/// provider word, the env, a gateway's `live`, the vault's `hours` and a
+/// row's `approved`.
+const SHOWN: &[&str] = &["venue", "provider", "env", "live", "hours", "approved"];
+
+/// What a link act's body shows beyond [`SHOWN`]: a keyed link's credential
+/// fields are a plugin's to name, so these two acts' fields are named per route.
+fn shown_fields(route: &str) -> &'static [&'static str] {
+    match route {
+        "link/prefer" => &["kind", "class", "value"],
+        "link/account/alias" => &["id", "alias"],
+        _ => SHOWN,
+    }
+}
+
+/// What the approvals read serves of a parked `body` on `route`, which the
+/// page token reads: a `link/**` act's [`shown_fields`] alone, any other
+/// act's whole body.
+fn shown(route: &str, body: &Value) -> Value {
+    if !route.starts_with("link/") {
+        return body.clone();
+    }
+    let fields = (body.as_object().into_iter().flatten())
+        .filter(|(field, _)| shown_fields(route).contains(&field.as_str()))
+        .map(|(field, value)| (field.clone(), value.clone()));
+    Value::Object(fields.collect())
+}
+
+/// The pending approval `id` names: 404 `no_approval`, or 409 `state`
+/// naming the state it is in.
+fn pending<'a>(held: &'a mut [Approval], id: &str) -> Result<&'a mut Approval, Reply> {
+    let Some(approval) = held.iter_mut().find(|a| a.id.to_string() == id) else {
+        return Err(unknown(id));
+    };
+    if approval.state != State::Pending {
+        let state = approval.state;
+        return Err(Reply::refusal_with(
+            Code::State,
+            format_args!(
+                "approval {id} is {}",
+                json!(state).as_str().unwrap_or_default()
+            ),
+            json!({ "state": state }),
+        ));
+    }
+    Ok(approval)
+}
+
+fn unknown(id: &str) -> Reply {
+    Reply::refusal(Code::NoApproval, format_args!("no approval {id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each gate's sentence: the account's approvals (a live row's said so, an
+    /// order naming none), the router's live pick, and the agent's acts that
+    /// are always the user's by what they touch.
+    #[test]
+    fn each_gate_says_why_its_act_is_the_users() {
+        use super::super::routes::Gate;
+        let cases = [
+            (
+                Gate::Policy,
+                "trading/orders/equity/place",
+                Some(true),
+                "Approvals are on for this live account.",
+            ),
+            (
+                Gate::Policy,
+                "trading/p1/plans/arm",
+                Some(false),
+                "Approvals are on for this account.",
+            ),
+            (
+                Gate::Policy,
+                "trading/orders/equity/place",
+                None,
+                "An order that names no account waits for your approval.",
+            ),
+            (
+                Gate::Hand,
+                "link/accounts/l1/approve",
+                Some(true),
+                "Letting the router pick a live account is yours to approve.",
+            ),
+            (
+                Gate::Always,
+                "link/vault/ttl",
+                None,
+                "The vault's settings are yours to change.",
+            ),
+            (
+                Gate::Always,
+                "link/venue/link",
+                None,
+                "Links and their settings are yours to approve.",
+            ),
+            (
+                Gate::Always,
+                "trading/p1/orders/cancel_all",
+                None,
+                "Acting on an order Taji did not place is yours to approve.",
+            ),
+            (
+                Gate::Always,
+                "agent/connect",
+                None,
+                "Connecting an agent is yours to approve.",
+            ),
+            (
+                Gate::None,
+                "ui/settings/set",
+                None,
+                "This setting is yours to change.",
+            ),
+        ];
+        for (gate, target, live, said) in cases {
+            assert_eq!(why(gate, target, live), said, "{gate:?} {target}");
+        }
+    }
+
+    #[test]
+    fn a_parked_act_is_read_with_its_why() {
+        let approvals = Approvals::new(Stamper::booted());
+        assert_eq!(approvals.park(parked(), true, 0).status, 202);
+        assert_eq!(
+            body(&approvals.read(None, 0))[0]["why"],
+            "Approvals are on for this account."
+        );
+    }
+
+    fn parked() -> Parked {
+        Parked {
+            route: "trading/taji_sim/draft/place".into(),
+            body: json!({ "rev": 1 }),
+            account: Some("taji_sim".into()),
+            summary: "draft/place on taji_sim".into(),
+            preview: Value::Null,
+            agent: None,
+            why: "Approvals are on for this account.".into(),
+            scope: Scope::Agent,
+        }
+    }
+
+    fn body(reply: &Reply) -> Value {
+        serde_json::from_slice(&reply.body).expect("json")
+    }
+
+    /// A parked link act is read without its secrets, and its approval sends
+    /// the body it parked with, unchanged.
+    #[test]
+    fn a_parked_link_is_read_without_its_secrets() {
+        let approvals = Approvals::new(Stamper::booted());
+        let asked =
+            json!({ "venue": "acme", "env": "paper", "key": "PK-SECRET", "secret": "SK-SECRET" });
+        let parked = Parked {
+            route: "link/venue/link".into(),
+            body: asked.clone(),
+            account: None,
+            summary: "link acme paper".into(),
+            preview: Value::Null,
+            agent: None,
+            why: "Links and their settings are yours to approve.".into(),
+            scope: Scope::Agent,
+        };
+        let t0 = 1_800_000_000;
+        let id = body(&approvals.park(parked, false, t0))["approval"]
+            .as_str()
+            .expect("an id")
+            .to_string();
+        for read in [approvals.read(None, t0), approvals.read(Some(&id), t0)] {
+            let text = String::from_utf8(read.body).expect("utf-8");
+            assert!(!text.contains("SECRET"), "{text}");
+        }
+        assert_eq!(
+            body(&approvals.read(Some(&id), t0))["body"],
+            json!({ "venue": "acme", "env": "paper" })
+        );
+        let mut sent = Value::Null;
+        approvals.approve(&id, Scope::Page, t0, |route, held, _| {
+            assert_eq!(route, "link/venue/link");
+            sent = held.clone();
+            Reply::json(200, &json!({}))
+        });
+        assert_eq!(sent, asked);
+    }
+
+    /// Each of the five link acts the agent parks is read by its route and
+    /// the fields that name what it does: a preference's kind, class and
+    /// value, an alias's account and new name; the others carry none.
+    #[test]
+    fn a_parked_prefer_alias_lock_cancel_and_redetect_show_what_they_do() {
+        let approvals = Approvals::new(Stamper::booted());
+        let t0 = 1_800_000_000;
+        let cases = [
+            (
+                "link/prefer",
+                json!({ "kind": "orders", "class": "equity", "value": "acme_paper_1234" }),
+                json!({ "kind": "orders", "class": "equity", "value": "acme_paper_1234" }),
+            ),
+            (
+                "link/account/alias",
+                json!({ "id": "acme_paper_1234", "alias": "Swing", "key": "SECRET" }),
+                json!({ "id": "acme_paper_1234", "alias": "Swing" }),
+            ),
+            ("link/vault/lock", json!({}), json!({})),
+            ("link/venue/cancel", json!({}), json!({})),
+            ("link/venue/redetect", json!({}), json!({})),
+        ];
+        for (route, asked, expected) in cases {
+            let parked = Parked {
+                route: route.into(),
+                body: asked,
+                account: None,
+                summary: route.into(),
+                preview: Value::Null,
+                agent: None,
+                why: "Approvals are on for this account.".into(),
+                scope: Scope::Agent,
+            };
+            let id = body(&approvals.park(parked, false, t0))["approval"]
+                .as_str()
+                .expect("an id")
+                .to_string();
+            let read = body(&approvals.read(Some(&id), t0));
+            assert_eq!((&read["route"], &read["body"]), (&json!(route), &expected));
+        }
+    }
+
+    /// At its life's end a pending act is expired: approving it is 409
+    /// `state` naming `expired` and sends nothing, a read shows it expired,
+    /// and an hour on it is forgotten.
+    #[test]
+    fn an_expired_approval_sends_nothing() {
+        let approvals = Approvals::new(Stamper::booted());
+        let t0 = 1_800_000_000;
+        let parked = approvals.park(parked(), false, t0);
+        assert_eq!(parked.status, 202);
+        let id = body(&parked)["approval"]
+            .as_str()
+            .expect("an id")
+            .to_string();
+        assert_eq!(body(&parked)["expires_at"], t0 + APPROVAL_LIFE);
+        assert_eq!(body(&approvals.read(None, t0))[0]["parked_at"], t0);
+        let end = t0 + APPROVAL_LIFE;
+        let refused = approvals.approve(&id, Scope::Page, end, |_, _, _| {
+            panic!("an expired approval sends nothing")
+        });
+        assert_eq!(
+            (
+                refused.status,
+                body(&refused)["error"].clone(),
+                body(&refused)["state"].clone()
+            ),
+            (409, json!("state"), json!("expired"))
+        );
+        assert_eq!(
+            body(&approvals.read(Some(&id), end))["state"],
+            json!("expired")
+        );
+        assert_eq!(body(&approvals.read(None, end + APPROVAL_LIFE)), json!([]));
+    }
+
+    /// A parked act names the chat that parked it, `null` with none, and
+    /// that chat is waiting on it only while it is pending.
+    #[test]
+    fn a_parked_act_names_its_chat_which_waits_on_it_while_pending() {
+        let approvals = Approvals::new(Stamper::booted());
+        let t0 = 1_800_000_000;
+        let chat = ChatRef {
+            session: "s1".into(),
+            agent: "claude".into(),
+            name: "Claude Code".into(),
+        };
+        let first = Parked {
+            agent: Some(chat.clone()),
+            ..parked()
+        };
+        let id = body(&approvals.park(first, false, t0))["approval"]
+            .as_str()
+            .expect("an id")
+            .to_string();
+        approvals.park(parked(), false, t0);
+        let rows = body(&approvals.read(None, t0));
+        assert_eq!(
+            (&rows[0]["agent"], &rows[1]["agent"]),
+            (&json!(chat), &Value::Null)
+        );
+        assert_eq!(
+            approvals.parked_by("s1", t0).as_deref(),
+            Some("draft/place on taji_sim")
+        );
+        assert_eq!(approvals.parked_by("s2", t0), None);
+        approvals.decline(&id, Scope::Page, t0);
+        assert_eq!(approvals.parked_by("s1", t0), None, "declined");
+
+        let again = Parked {
+            agent: Some(chat),
+            ..parked()
+        };
+        approvals.park(again, false, t0);
+        assert!(approvals.parked_by("s1", t0).is_some());
+        assert_eq!(
+            approvals.parked_by("s1", t0 + APPROVAL_LIFE),
+            None,
+            "expired"
+        );
+    }
+}

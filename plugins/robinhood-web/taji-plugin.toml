@@ -1,0 +1,26 @@
+id = "robinhood-web"
+name = "Robinhood Web"
+version = "0.1.0"
+about = "Your Robinhood account's market data, read as Robinhood's website reads it once you sign in in Chrome: live quotes, trades and minute bars, and no orders."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "robinhood-web"
+
+[[link]]
+form = "robinhood-web"
+kind = "start"
+group = "Data providers"
+title = "Robinhood Web"
+lede = "Sign in on Robinhood's page in Chrome; your Agentic link is untouched."
+next = "Sign in to Robinhood in Chrome"
+risk = "Uses Robinhood's web API; not officially supported by Robinhood. It can stop without notice."
+act = "Sign in"
+waiting = "Waiting for Chrome sign-in"
+brief = { why = "Live quotes, prints and bars pushed as Robinhood's own web app reads them, ahead of Agentic's poll.", reads = "Taji reads market data only.", never = "Taji never places, cancels or reads an order, and never reads your account; your password and MFA stay in Chrome.", need = "Google Chrome: you sign in on Robinhood's page, and Taji keeps the session token." }
+steps = [
+  { id = "chrome", title = "Have Chrome ready", say = "Install Google Chrome on this device.\nMake sure Chrome opens a normal browser window." },
+]
+sources = [
+  ["Robinhood web app", "https://robinhood.com/"],
+]

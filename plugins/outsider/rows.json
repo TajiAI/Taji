@@ -1,0 +1,23 @@
+[
+  {"symbol": "$TOY", "ts_utc": 1704153600, "open": "20.0", "high": "21.5", "low": "18.75", "close": "20.5", "knowable_utc": 1704254400},
+  {"symbol": "$TOY", "ts_utc": 1704240000, "open": "20.25", "high": "21.75", "low": "19.0", "close": "20.75", "knowable_utc": 1704340800},
+  {"symbol": "$TOY", "ts_utc": 1704326400, "open": "20.5", "high": "22.0", "low": "19.25", "close": "21.0", "knowable_utc": 1704427200},
+  {"symbol": "$TOY", "ts_utc": 1704412800, "open": "20.75", "high": "22.25", "low": "19.5", "close": "21.25", "knowable_utc": 1704513600},
+  {"symbol": "$TOY", "ts_utc": 1704672000, "open": "21.0", "high": "22.5", "low": "19.75", "close": "21.5", "knowable_utc": 1704772800},
+  {"symbol": "$TOY", "ts_utc": 1704758400, "open": "21.25", "high": "22.75", "low": "20.0", "close": "21.75", "knowable_utc": 1704859200},
+  {"symbol": "$TOY", "ts_utc": 1704844800, "open": "21.5", "high": "23.0", "low": "20.25", "close": "22.0", "knowable_utc": 1704945600},
+  {"symbol": "$TOY", "ts_utc": 1704931200, "open": "21.75", "high": "23.25", "low": "20.5", "close": "22.25", "knowable_utc": 1705032000},
+  {"symbol": "$TOY", "ts_utc": 1705017600, "open": "22.0", "high": "23.5", "low": "20.75", "close": "22.5", "knowable_utc": 1705118400},
+  {"symbol": "$TOY", "ts_utc": 1705363200, "open": "22.25", "high": "23.75", "low": "21.0", "close": "22.75", "knowable_utc": 1705464000},
+  {"symbol": "$TOY", "ts_utc": 1705449600, "open": "22.5", "high": "24.0", "low": "21.25", "close": "23.0", "knowable_utc": 1705550400},
+  {"symbol": "$TOY", "ts_utc": 1705536000, "open": "22.75", "high": "24.25", "low": "21.5", "close": "23.25", "knowable_utc": 1705636800},
+  {"symbol": "$TOY", "ts_utc": 1705622400, "open": "23.0", "high": "24.5", "low": "21.75", "close": "23.5", "knowable_utc": 1705723200},
+  {"symbol": "$TOY", "ts_utc": 1705881600, "open": "23.25", "high": "24.75", "low": "22.0", "close": "23.75", "knowable_utc": 1705982400},
+  {"symbol": "$TOY", "ts_utc": 1705968000, "open": "23.5", "high": "25.0", "low": "22.25", "close": "24.0", "knowable_utc": 1706068800},
+  {"symbol": "$TOY", "ts_utc": 1706054400, "open": "23.75", "high": "25.25", "low": "22.5", "close": "24.25", "knowable_utc": 1706155200},
+  {"symbol": "$TOY", "ts_utc": 1706140800, "open": "24.0", "high": "25.5", "low": "22.75", "close": "24.5", "knowable_utc": 1706241600},
+  {"symbol": "$TOY", "ts_utc": 1706227200, "open": "24.25", "high": "25.75", "low": "23.0", "close": "24.75", "knowable_utc": 1706328000},
+  {"symbol": "$TOY", "ts_utc": 1706486400, "open": "24.5", "high": "26.0", "low": "23.25", "close": "25.0", "knowable_utc": 1706587200},
+  {"symbol": "$TOY", "ts_utc": 1706572800, "open": "24.75", "high": "26.25", "low": "23.5", "close": "25.25", "knowable_utc": 1706673600},
+  {"symbol": "$TOY", "ts_utc": 1706659200, "open": "25.0", "high": "26.5", "low": "23.75", "close": "25.5", "knowable_utc": 1706760000}
+]

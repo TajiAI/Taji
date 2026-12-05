@@ -1,0 +1,29 @@
+[
+  {
+    "symbol": "SPY",
+    "ts": "2026-12-04T18:58:29.984664+00:00",
+    "ts_init": 1796410709984664000,
+    "provider": "samplefeed",
+    "delayed": false,
+    "halted": null,
+    "session": null,
+    "bid": 142.3,
+    "ask": 142.32,
+    "last": 142.31,
+    "bid_size": null,
+    "ask_size": null,
+    "book_ts": null,
+    "last_ts": null,
+    "last_exchange": null,
+    "last_conditions": [],
+    "prev_close": 142.62,
+    "change": -0.31,
+    "change_pct": -0.2174,
+    "session_close": null,
+    "session_change": null,
+    "session_change_pct": null,
+    "market_session": "regular",
+    "next_session": "post",
+    "next_at": "2026-12-04T21:00:00+00:00"
+  }
+]

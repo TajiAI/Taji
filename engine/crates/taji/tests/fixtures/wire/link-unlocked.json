@@ -1,0 +1,55 @@
+{
+  "accounts": [],
+  "data": {
+    "databento": null,
+    "fred": null,
+    "massive": null,
+    "robinhood-web": null
+  },
+  "data_budget": null,
+  "last": {
+    "accounts": null,
+    "at_utc": null,
+    "err": null,
+    "ok": null,
+    "reason": null,
+    "record": null,
+    "verb": null
+  },
+  "linking": {
+    "record": null,
+    "since_utc": null,
+    "url": null,
+    "verb": null
+  },
+  "metered": [
+    "databento"
+  ],
+  "prefer": {
+    "data": {
+      "equity": [],
+      "future": [],
+      "index": [],
+      "option": []
+    },
+    "orders": {
+      "crypto": "intelligent",
+      "equity": "intelligent",
+      "future": "intelligent",
+      "future_option": "intelligent",
+      "option": "intelligent"
+    },
+    "routing": "auto"
+  },
+  "vault": {
+    "device": {
+      "bound": false,
+      "enrolled": true,
+      "kind": null
+    },
+    "locks_at": 1788469200,
+    "state": "unlocked",
+    "ttl_hours": 12
+  },
+  "venues": {}
+}

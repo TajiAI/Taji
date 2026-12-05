@@ -1,0 +1,2 @@
+[test]
+preload = ["../kit/test/quiet.ts"]

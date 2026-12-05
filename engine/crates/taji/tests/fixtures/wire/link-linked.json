@@ -1,0 +1,114 @@
+{
+  "accounts": [
+    {
+      "alias": "sim",
+      "allocated_usd": "0",
+      "approvals": false,
+      "approved": true,
+      "arm": "sim",
+      "bound": true,
+      "brokerage": "sim",
+      "classes": [
+        "equity",
+        "option",
+        "future",
+        "crypto"
+      ],
+      "id": "taji_sim",
+      "kind": "",
+      "linked_at": "2026-09-15T00:00:00Z",
+      "live": false,
+      "reason": null,
+      "record": "",
+      "settling": false,
+      "state": "bound",
+      "tail": ""
+    },
+    {
+      "alias": "Alpaca paper ····0000",
+      "allocated_usd": "0",
+      "approvals": false,
+      "approved": true,
+      "arm": "paper",
+      "bound": false,
+      "brokerage": "alpaca",
+      "classes": [],
+      "id": "alpaca_paper_0000",
+      "kind": "",
+      "linked_at": "2026-09-16T00:00:00Z",
+      "live": false,
+      "reason": null,
+      "record": "alpaca",
+      "settling": false,
+      "state": "unbound",
+      "tail": "0000"
+    }
+  ],
+  "data": {
+    "databento": {
+      "enabled": true,
+      "expired": false,
+      "tier": "plan"
+    },
+    "fred": null,
+    "massive": null,
+    "robinhood-web": null
+  },
+  "data_budget": null,
+  "last": {
+    "accounts": null,
+    "at_utc": null,
+    "err": null,
+    "ok": null,
+    "reason": null,
+    "record": null,
+    "verb": null
+  },
+  "linking": {
+    "record": null,
+    "since_utc": null,
+    "url": null,
+    "verb": null
+  },
+  "metered": [
+    "databento"
+  ],
+  "prefer": {
+    "data": {
+      "equity": [],
+      "future": [],
+      "index": [],
+      "option": []
+    },
+    "orders": {
+      "crypto": "intelligent",
+      "equity": "intelligent",
+      "future": "intelligent",
+      "future_option": "intelligent",
+      "option": "intelligent"
+    },
+    "routing": "auto"
+  },
+  "vault": {
+    "device": {
+      "bound": false,
+      "enrolled": true,
+      "kind": null
+    },
+    "locks_at": 1788469200,
+    "state": "unlocked",
+    "ttl_hours": 12
+  },
+  "venues": {
+    "alpaca": {
+      "method": "key",
+      "provider": "alpaca",
+      "sealed": {
+        "live": false,
+        "paper": true
+      },
+      "source": "env",
+      "tier": "basic"
+    }
+  }
+}

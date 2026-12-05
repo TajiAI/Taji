@@ -1,0 +1,13 @@
+http GET /v3/brokerage/accounts
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+
+http POST /v3/marketdata/options/riskreward
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+content-length: 90
+content-type: application/json
+body {"Legs":[{"Quantity":1,"Symbol":"MSFT 260116C400","TradeAction":"BUY"}],"SpreadPrice":1.0}
+

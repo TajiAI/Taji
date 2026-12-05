@@ -1,0 +1,22 @@
+http POST /v1/auth/accesstokenrequest
+accept: */*
+accept-encoding: gzip
+content-length: 141
+content-type: application/json
+body {"appId":"Taji","appVersion":"0.1.0","cid":"cid-test","deviceId":"device-test","name":"name-test","password":"pw-test-sync","sec":"sec-test"}
+
+handshake /v1/websocket
+connection: Upgrade
+sec-websocket-version: 13
+upgrade: websocket
+
+frame authorize
+0
+
+at-test-one
+
+frame user/syncrequest
+1
+
+{"accounts":[1234567],"entityTypes":["order","orderVersion","fill","position","executionReport","command","orderStrategy","orderStrategyLink","cashBalance","accountRiskStatus"]}
+

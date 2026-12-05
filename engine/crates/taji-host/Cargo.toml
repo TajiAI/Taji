@@ -1,0 +1,79 @@
+[package]
+name = "taji-host"
+description = "Tier 2: a plugin started as a confined process speaking taji-plugin/1"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-plugin = { path = "../taji-plugin", features = ["vendor"] }
+serde_json.workspace = true
+# A pushed row's `$def`, typed strictly (`source::events`).
+serde.workspace = true
+rust_decimal.workspace = true
+# A chain row's `ts` (`source::chain`).
+jiff.workspace = true
+# A `[[products]]` row's columns (`source::facts`) and `get` with `rows: true` (`rows`).
+arrow = { version = "60", default-features = false, features = ["ipc"] }
+# A `get` ask's answer carries the reply's body as `body_b64`.
+base64 = "0.23"
+tokio = { workspace = true, features = ["sync", "time", "rt", "net", "io-util"] }
+log.workspace = true
+# Confinement: seatbelt, bubblewrap, ProcessContainer (`sandbox`).
+mxc-sdk = "1.1.0"
+# The relay (`relay`): its requests, its websockets both ways.
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# A pid's start time and its kill (`reap`).
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# native-tls via mxc-sdk on Linux; static so the .deb needs no libssl.
+openssl = { version = "0.10", features = ["vendored"] }
+
+[target.'cfg(windows)'.dependencies]
+# A pid's start time and its kill (`reap`); the canary's inherited handles.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Wdk_System_Threading"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# `tests/sandbox.rs`: `IsWow64Process2` and `IMAGE_FILE_MACHINE_ARM64`.
+windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+# `tests/process.rs` runs `taji_sdk::serve` as a child.
+taji-sdk = { path = "../../../packages/taji-rs" }
+jsonschema = { version = "0.64", default-features = false }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+# `tests/relay.rs`: a `Login` admitted in the test, the vendor a loopback upstream.
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+wiremock.workspace = true
+
+# The test binary is also the child it spawns (`child <mode>`), so the
+# protocol owns its stdout from the first byte: libtest prints first.
+[[test]]
+name = "process"
+harness = false
+
+# As `process`: the test binary is the canary and the child it spawns.
+[[test]]
+name = "sandbox"
+harness = false
+
+# As `process`: the test binary is the process behind the proxy.
+[[test]]
+name = "proxy"
+harness = false
+
+# As `process`: the test binary is the process behind the relay.
+[[test]]
+name = "relay"
+harness = false
+
+[lints]
+workspace = true

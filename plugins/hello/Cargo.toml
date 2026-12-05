@@ -1,0 +1,15 @@
+[package]
+name = "hello"
+description = "The seam's proof: one verb, one node, one field, one event, one skill line, one script indicator"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+id = "echo"
+name = "Echo"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["echo"]
+
+[[kernel.verbs]]
+route = "echo/say"
+name = "echo_say"
+description = "Tell the echo plugin, a process, some text: it answers `{said}` and keeps it as its node `echo`."
+schema = { type = "object", properties = { text = { type = "string" } }, required = ["text"] }
+scopes = ["local", "agent", "page"]
+
+[[kernel.nodes]]
+path = "echo"
+description = "the last text the echo plugin was told"

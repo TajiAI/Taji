@@ -1,0 +1,279 @@
+// Each symbol's quote as the kernel streams it on `/ws/market` (`product: "quotes"`): Arrow rows on `get/quotes`'
+// columns, one stream per item (`equity:AAPL`), however many surfaces read it. Every figure is the kernel's decimal text
+// (change, session change, the next session), never computed here. A new stream is seeded by a `get` on the socket,
+// whose answer is shown as a row.
+// A row is read twice: its day (`DayQuote`) and its book and last print (`Quote`), each stating `delayed` where the
+// row's `delayed` column or the stream's `status` liveness does; the book also `stale` on that liveness and its own time. A frame writes its stream at once and wakes only that
+// item's readers, in the next animation frame (`frame.ts`'s quote lane), so a reader of another symbol never renders for it.
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { tableFromIPC, type Table } from "apache-arrow";
+import { decimalString, num } from "@taji/kit/state/arrow";
+import { keyedReaders, useKeyed } from "./keyed";
+import { symbolsWord } from "@taji/kit/state/item";
+import { market } from "./market";
+import type { MarketEvent } from "./socket";
+import type { DayQuote } from "@taji/kit/state/quote";
+
+/** The bid, ask, their sizes and the last trade, null each the row does not state; `bookAt` the book's own time (UTC
+ *  seconds) where the vendor dated it; `delayed` or `stale` only where the kernel says the feed is, and `refused`,
+ *  `refused_code` or `lapsed` (`DayQuote`'s words) where the stream is not live. */
+export type Quote = { bid: number | null; ask: number | null; bidSize: number | null; askSize: number | null; trade: { price: number; at: number } | null; bookAt?: number; delayed?: true; stale?: true; refused?: string; refused_code?: string; lapsed?: string };
+
+export const NO_QUOTE: Quote = { bid: null, ask: null, bidSize: null, askSize: null, trade: null };
+const positive = (n: number | null) => (n === null || !(n > 0) ? null : n);
+
+/** The first row of a `quotes` table (a one-symbol read's only) as the book and last print; `NO_QUOTE` for none. */
+export function quoteFromArrow(table: Table): Quote {
+  if (table.numRows === 0) return NO_QUOTE;
+  const cell = (name: string) => table.getChild(name)?.get(0) ?? null;
+  const price = (name: string) => (cell(name) === null ? null : num(cell(name)));
+  const at = cell("last_ts") === null ? null : Number(cell("last_ts")) / 1000;
+  const last = positive(price("last"));
+  return {
+    bid: positive(price("bid")),
+    ask: positive(price("ask")),
+    bidSize: positive(price("bid_size")),
+    askSize: positive(price("ask_size")),
+    trade: last !== null && at !== null ? { price: last, at: Math.floor(at) } : null,
+    ...(cell("book_ts") === null ? {} : { bookAt: Math.floor(Number(cell("book_ts")) / 1000) }),
+    ...(cell("delayed") === true ? { delayed: true as const } : {}),
+  };
+}
+
+/** Why a stream is not live, in the kernel's words: refused, or its upstream lapsed. */
+type Off = { refused: string; refused_code?: string } | { lapsed: string } | null;
+
+/** The classes whose quote the watchlist and the legend stream. */
+export const QUOTED: ReadonlySet<string> = new Set(["equity", "index", "future", "crypto", "option"]);
+
+type Stream = {
+  id: string;
+  item: string;
+  readers: number;
+  /** The newest row's day and book as decoded, and whether the stream's `status` says its feed is delayed or stale. */
+  day: DayQuote | undefined;
+  book: Quote | undefined;
+  late: boolean;
+  stale: boolean;
+  off: Off;
+  shown: DayQuote | undefined;
+  quote: Quote | undefined;
+  /** How many rows frames the stream has framed. */
+  streamed: number;
+  /** A reader asked for a seed: every open states the quote by a `get` until the stream has a row. */
+  seeded: boolean;
+  /** `streamed` when the open reread was sent: its answer is shown only if no streamed row came after it. */
+  rereadAt: number | null;
+  /** Stamped from one counter at each change, so a stream unsubscribed and asked again never repeats a version. */
+  version: number;
+};
+
+const streams = new Map<string, Stream>();
+/** Each stream by its own id and by its rereads' (`<id>.get`). */
+const byId = new Map<string, Stream>();
+/** Each item's readers, whatever stream serves it now. */
+const wakes = keyedReaders("quote");
+let stamps = 0;
+let ids = 0;
+let send: ((msg: object) => void) | null = null;
+
+// Every session's quotes: the day's pre, regular and post figures ride them.
+const ask = (one: Stream) => send?.({ type: "stream", id: one.id, product: "quotes", symbols: [one.item], session: "24h" });
+const reread = (one: Stream) => send?.({ type: "get", id: `${one.id}.get`, product: "quotes", query: symbolsWord(one.item) });
+
+const SESSIONS = new Set(["pre", "regular", "post", "overnight", "closed"]);
+
+/** A one-item stream's (or reread's) newest row as `item`'s day: `market_session` the session, `next_session` at
+ *  `next_at` the next; undefined for no row. The row's own `symbol` is the kernel's `Display` form of the item asked,
+ *  so it is not matched. */
+export function dayFromArrow(table: Table, item: string): DayQuote | undefined {
+  const i = table.numRows - 1;
+  if (i < 0) return undefined;
+  const cell = (name: string) => table.getChild(name)?.get(i) ?? null;
+  const text = (name: string) => (cell(name) === null ? null : decimalString(cell(name) as Uint32Array));
+  const word = (name: string) => (cell(name) === null ? null : String(cell(name)));
+  const seconds = (name: string) => (cell(name) === null ? null : Math.floor(Number(cell(name)) / 1000));
+  const session = word("market_session");
+  const next = word("next_session");
+  const at = seconds("next_at");
+  return {
+    symbol: item,
+    last: text("last"),
+    as_of: seconds("last_ts") ?? seconds("ts"),
+    prev_close: text("prev_close"),
+    change: text("change"),
+    change_pct: text("change_pct"),
+    session_close: text("session_close"),
+    session: session !== null && SESSIONS.has(session) ? (session as DayQuote["session"]) : null,
+    session_change: text("session_change"),
+    session_change_pct: text("session_change_pct"),
+    next: next !== null && at !== null ? { session: next, at } : null,
+    ...(cell("delayed") === true ? { delayed: true as const } : {}),
+  };
+}
+
+const EMPTY = { last: null, as_of: null, prev_close: null, change: null, change_pct: null, session_close: null, session: null, session_change: null, session_change_pct: null, next: null };
+
+/** A refusal frame as `Off`: its `reason`, else its `error`, else its status, and its tag. */
+function refusalOf(header: Extract<MarketEvent, { type: "error" }>): Off {
+  const body = header.error as { error?: string; reason?: string } | string | null;
+  const refused = typeof body === "string" ? body : (body?.reason ?? body?.error ?? `status ${String(header.status)}`);
+  const code = typeof body === "object" && typeof body?.error === "string" ? body.error : null;
+  return code ? { refused, refused_code: code } : { refused };
+}
+
+/** The row as shown: delayed where the row or the stream's status says so, stale where the status does (the book only), and why it is not live where it is not, a
+ *  day or none. */
+function compose(one: Stream): void {
+  const delayed = one.late ? { delayed: true as const } : {};
+  const stale = one.stale ? { stale: true as const } : {};
+  const off = one.off ?? {};
+  one.shown = one.day ? { ...one.day, ...delayed, ...off } : one.off ? { symbol: one.item, ...EMPTY, ...off } : undefined;
+  const book = one.book && { ...one.book, ...delayed, ...stale, ...off };
+  // A frame that changes no figure keeps the object, so a reader of the quote does not render for it.
+  if (book && one.quote && JSON.stringify(book) === JSON.stringify(one.quote)) return;
+  one.quote = book;
+}
+
+function frame(header: MarketEvent, arrow: Uint8Array | null): void {
+  const one = byId.get(header.id);
+  if (!one) return;
+  const rereading = header.id !== one.id;
+  // A refused stream shows nothing rather than an old streamed day, but a day that only the seed stated stays, and a seed
+  // still out is still answered, in either order. A refused reread is no longer waited for and leaves the stream's.
+  if (header.type === "error") {
+    if (rereading) {
+      one.rereadAt = null;
+      return;
+    }
+    one.off = refusalOf(header);
+    if (one.streamed > 0) one.day = one.book = undefined;
+  } else if (header.type === "status") {
+    // A feed that is down or failed states no live book: what was shown is gone until a row comes again.
+    if (rereading) return;
+    const late = header.liveness === "delayed";
+    const stale = header.liveness === "stale";
+    const failed = header.provider === "failed";
+    const dead = header.liveness === "disconnected" || failed;
+    const said = typeof header.error === "string" ? header.error : null;
+    const code = typeof header.code === "string" ? { refused_code: header.code } : {};
+    const off: Off = failed ? { refused: said ?? "failed", ...code } : dead ? { lapsed: said ?? "disconnected" } : null;
+    if (late === one.late && stale === one.stale && JSON.stringify(off) === JSON.stringify(one.off) && !(dead && one.day)) return;
+    one.late = late;
+    one.stale = stale;
+    one.off = off;
+    if (dead) one.day = one.book = undefined;
+  } else if (header.type === "rows" && arrow) {
+    // The socket answers a reread later, while the stream keeps framing: a row streamed since it was sent is newer.
+    if (rereading) {
+      const current = one.rereadAt === one.streamed;
+      one.rereadAt = null;
+      if (!current) return;
+    } else {
+      one.streamed++;
+      one.off = null;
+    }
+    const table = tableFromIPC(arrow);
+    const day = dayFromArrow(table, one.item);
+    if (!day) return;
+    one.day = day;
+    one.book = quoteFromArrow(table);
+  } else return;
+  compose(one);
+  changed(one);
+}
+
+/** `one` moved: its readers wake once in the next frame. */
+function changed(one: Stream): void {
+  one.version = ++stamps;
+  wakes.moved(one.item);
+}
+
+/** A closed socket's streams are not live: each shows nothing but its lapse, a quiet one's too, until its reopened
+ *  stream frames. A refusal it already shows stands. */
+function down(): void {
+  for (const one of streams.values()) {
+    if (!one.day && one.off) continue;
+    one.day = one.book = undefined;
+    one.off ??= { lapsed: "disconnected" };
+    compose(one);
+    changed(one);
+  }
+}
+
+function opened(): void {
+  for (const one of streams.values()) {
+    ask(one);
+    if (one.rereadAt === null && one.seeded && one.day === undefined) one.rereadAt = one.streamed;
+    if (one.rereadAt !== null) reread(one);
+  }
+}
+
+/** Streams `item`'s day until the returned stop is called. `seed`: until the stream has framed, a
+ *  `get` on the socket states the quote (a quiet symbol frames nothing till its next tick). */
+export function watchQuote(item: string, seed = false): () => void {
+  const key = item;
+  let one = streams.get(key);
+  if (!one) {
+    one = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, late: false, stale: false, off: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, version: ++stamps };
+    streams.set(key, one);
+    byId.set(one.id, one);
+    byId.set(`${one.id}.get`, one);
+    send ??= market({ frame, opened, down });
+    ask(one);
+  }
+  one.readers++;
+  if (seed) one.seeded = true;
+  if (seed && one.day === undefined && one.rereadAt === null) {
+    one.rereadAt = one.streamed;
+    reread(one);
+  }
+  const held = one;
+  return () => {
+    held.readers--;
+    // A reader that moves to another set of symbols keeps the ones in both: its new set is watched before this runs.
+    queueMicrotask(() => {
+      if (held.readers > 0 || streams.get(key) !== held) return;
+      streams.delete(key);
+      byId.delete(held.id);
+      byId.delete(`${held.id}.get`);
+      send?.({ type: "unsubscribe", id: held.id });
+    });
+  };
+}
+
+/** What the kernel has pushed for `item`, undefined until its first row. */
+export const quoteOf = (item: string): DayQuote | undefined => streams.get(item)?.shown;
+
+const versionOf = (item: string): number | undefined => streams.get(item)?.version;
+
+/** Watches each ask, seeded (the watchlist shows a quiet symbol's last close), until the returned stop is called. */
+export function watchQuotes(items: string[]): () => void {
+  const stops = items.map((item) => watchQuote(item, true));
+  return () => stops.forEach((stop) => stop());
+}
+
+/** Each asked item's day, in the order asked, each undefined until the kernel's first row for it: one array until one
+ *  of them moves. */
+export function useQuotes(items: string[]): (DayQuote | undefined)[] {
+  const key = items.join("\n");
+  useEffect(() => watchQuotes(key === "" ? [] : key.split("\n")), [key]);
+  return useKeyed(wakes, key, versionOf, quoteOf);
+}
+
+/** `item`'s day as the watchlist shows it (`watchQuotes`'s seeded stream), undefined until its first row or for null:
+ *  one row's read, woken by its own symbol alone. */
+export function useDayQuote(item: string | null): DayQuote | undefined {
+  useEffect(() => (item === null ? undefined : watchQuote(item, true)), [item]);
+  const listen = useCallback((wake: () => void) => wakes.subscribe(item === null ? [] : [item], wake), [item]);
+  const snapshot = () => (item === null ? undefined : quoteOf(item));
+  return useSyncExternalStore(listen, snapshot, snapshot);
+}
+
+/** What the kernel has streamed of `item`'s book and last print, undefined until its first row (or with `on` false). */
+export function useStreamedQuote(item: string, on: boolean): Quote | undefined {
+  useEffect(() => (on ? watchQuote(item, true) : undefined), [item, on]);
+  const listen = useCallback((wake: () => void) => wakes.subscribe(on ? [item] : [], wake), [item, on]);
+  const snapshot = () => (on ? streams.get(item)?.quote : undefined);
+  return useSyncExternalStore(listen, snapshot, snapshot);
+}

@@ -1,0 +1,58 @@
+version: 2
+# One grouped pull request per ecosystem a week; security updates come separately, as soon as an advisory lands.
+# The agent adapters (`engine/crates/taji/src/adapters/`) are left out: `agent.rs` pins their versions too, and a new one is walked first.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directories:
+      - /
+      - /substrate
+      - /substrate/taji-indicators-wasm
+      - /packages/taji-rs
+      - /plugins/keyed
+      - /plugins/outsider
+      - /plugins/taji-darkpool
+      - /plugins/taji-gex
+      - /plugins/taji-orderflow
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /docs-site
+    schedule:
+      interval: weekly
+    # Each package's @types/node follows the Node it runs on (the window's, Electron's), not the newest major.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /plugins/tailscale/sidecar
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /packages/taji-py
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /docs-site
+    schedule:
+      interval: weekly

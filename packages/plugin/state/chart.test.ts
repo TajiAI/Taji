@@ -1,0 +1,159 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Bool, Decimal, makeData, makeVector, Table, TimestampMicrosecond, Utf8, tableToIPC, vectorFromArray } from "apache-arrow";
+
+import { install, live, sent } from "./market.fake";
+const { joinPair, settled, watchView } = await import("./chart");
+const tick = () => new Promise((wake) => setTimeout(wake, 0));
+
+const leaves: (() => void)[] = [];
+beforeEach(install);
+afterEach(() => {
+  for (const leave of leaves.splice(0)) leave();
+  sent.length = 0;
+});
+
+/** `n` Decimal128(38, 10) cells of 1. */
+function ones(n: number) {
+  const words = new Uint32Array(n * 4);
+  const bits = 10_000_000_000n;
+  for (let i = 0; i < n; i++) for (let w = 0; w < 4; w++) words[i * 4 + w] = Number((bits >> BigInt(32 * w)) & 0xffff_ffffn);
+  return makeVector(makeData({ type: new Decimal(10, 38, 128), length: n, data: words }));
+}
+
+/** A closed bars batch as the kernel encodes it, its rows stamped `times` (seconds). */
+function batch(times: number[]): Uint8Array {
+  const n = times.length;
+  return tableToIPC(
+    new Table({
+      symbol: vectorFromArray(times.map(() => "SPY"), new Utf8()),
+      start_dt: makeVector(makeData({ type: new TimestampMicrosecond("UTC"), length: n, data: BigInt64Array.from(times.map((t) => BigInt(t) * 1_000_000n)) })),
+      open: ones(n),
+      high: ones(n),
+      low: ones(n),
+      close: ones(n),
+      volume: ones(n),
+      closed: vectorFromArray(times.map(() => true), new Bool()),
+    }),
+    "stream",
+  );
+}
+
+/** One row at `t` as the kernel encodes a forming (`closed` false) or closed bar. */
+function batchOf(t: number, closed: boolean): Uint8Array {
+  return tableToIPC(
+    new Table({
+      symbol: vectorFromArray(["SPY"], new Utf8()),
+      start_dt: makeVector(makeData({ type: new TimestampMicrosecond("UTC"), length: 1, data: BigInt64Array.from([BigInt(t) * 1_000_000n]) })),
+      open: ones(1),
+      high: ones(1),
+      low: ones(1),
+      close: ones(1),
+      volume: ones(1),
+      closed: vectorFromArray([closed], new Bool()),
+    }),
+    "stream",
+  );
+}
+
+const fives = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + 300 * i);
+
+/**
+ * A history past 4,096 rows reaches a joiner as frames oldest first (`wire/ws.rs` `drain`), each next one newer:
+ * the pane holds them all, not the last frame alone; a history frame inside the held span merges by bucket.
+ */
+test("a history's frames accumulate, and a frame inside the held span merges in place", async () => {
+  const pair = joinPair("SPY", "5m", undefined, "extended", undefined, () => {});
+  leaves.push(pair.leave);
+  await tick();
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  const first = fives(1_791_878_400, 4_096);
+  const second = fives(first.at(-1)! + 300, 10);
+  live().frame({ type: "rows", id, history: true, load: true }, batch(first));
+  live().frame({ type: "rows", id, history: true }, batch(second));
+  expect(pair.node()!.rows!.length).toBe(4_106);
+  live().frame({ type: "rows", id, history: true }, batch([first[100]!, first[101]!]));
+  expect(pair.node()!.rows!.map((row) => row.t)).toEqual([...first, ...second]);
+});
+
+/** The status frame's `older` reaches the pane's node; a load short of its ask is settled only once older history ends. */
+test("publish maps older, and settled holds a load until it reaches its start or older history ends", async () => {
+  const pair = joinPair("SPY", "5m", undefined, "extended", undefined, () => {});
+  leaves.push(pair.leave);
+  await tick();
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  const rows = fives(1_791_878_400, 10);
+  live().frame({ type: "rows", id, history: true, load: true }, batch(rows));
+  const status = { type: "status", id, provider: "alpaca", liveness: "live", delay_s: null, last_tick_utc: null, session: "extended", adjusted: true, error: null, code: null };
+  live().frame(status);
+  expect(pair.node()!.older).toBeNull();
+  expect(settled({ from: rows[0]! }, pair.node())).toBe(true);
+  expect(settled({ from: rows[0]! - 300 }, pair.node())).toBe(false);
+  expect(settled({ from: rows[0]! }, undefined)).toBe(false);
+  live().frame({ ...status, older: "none" });
+  expect(pair.node()!.older).toBe("none");
+  expect(settled({ from: rows[0]! - 300 }, pair.node())).toBe(true);
+  live().frame({ ...status, older: "refused", older_error: "Alpaca refused" });
+  expect(pair.node()!.older).toBe("refused");
+  expect(pair.node()!.older_error).toBe("Alpaca refused");
+  expect(settled({ from: rows[0]! - 300 }, pair.node())).toBe(true);
+});
+
+/** A surface reading a pane's bars renders a load once, not once a frame: the pair holds each frame at once, the wake waits for the next frame. */
+test("a view's watcher wakes once for a load's history frames, after the pair holds them all", async () => {
+  let woke = 0;
+  leaves.push(watchView({ symbol: "SPY", timeframe: "5m", session: "extended" }, () => woke++));
+  const pair = joinPair("SPY", "5m", undefined, "extended", undefined, () => {});
+  leaves.push(pair.leave);
+  await tick();
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  const first = fives(1_791_878_400, 4_096);
+  live().frame({ type: "rows", id, history: true, load: true }, batch(first));
+  live().frame({ type: "rows", id, history: true }, batch(fives(first.at(-1)! + 300, 10)));
+  expect([woke, pair.node()!.rows!.length]).toEqual([0, 4_106]);
+  await tick();
+  expect(woke).toBe(1);
+});
+
+/** A cold load's live rows reach the socket before its history (`wire/ws.rs` `drain`): a pane draws nothing of them until the history or status frame, so it never frames a lone forming bar as the series. */
+test("a live frame before the first history or status frame wakes no reader and leaves no node", async () => {
+  let woke = 0;
+  const pair = joinPair("SPY", "D", undefined, undefined, undefined, () => woke++);
+  leaves.push(pair.leave);
+  await tick();
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  const [a, b] = fives(1_791_878_400, 2);
+  live().frame({ type: "rows", id, history: false }, batchOf(b!, false));
+  expect([woke, pair.node()]).toEqual([0, undefined]);
+  live().frame({ type: "rows", id, history: true, load: true }, batch([a!, b!]));
+  expect([woke, pair.node()!.rows!.map((row) => row.t)]).toEqual([1, [a, b]]);
+});
+
+/** A live tick rewrites the last row in place: no reader wakes and the node stays; a new bar or a bar's close rebuilds it, and only a history frame moves the epoch. */
+test("a live tick wakes no reader; a new bar or a bar's close wakes every one; a history frame moves the epoch", async () => {
+  let woke = 0;
+  const pair = joinPair("SPY", "5m", undefined, "extended", undefined, () => woke++);
+  leaves.push(pair.leave);
+  await tick();
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  const [a, b] = fives(1_791_878_400, 2);
+  live().frame({ type: "rows", id, history: true, load: true }, batch([a!]));
+  live().frame({ type: "rows", id, history: true }, batchOf(b!, false));
+  const held = pair.node();
+  expect([woke, held!.epoch]).toEqual([2, 2]);
+
+  const forming = (t: number, closed: boolean) => live().frame({ type: "rows", id, history: false }, batchOf(t, closed));
+  forming(b!, false);
+  forming(b!, false);
+  expect(woke).toBe(2);
+  expect(pair.node()).toBe(held);
+
+  forming(b!, true);
+  expect(woke).toBe(3);
+  forming(b! + 300, false);
+  expect(woke).toBe(4);
+  expect(pair.node()!.extent!.last_utc).toBe(b! + 300);
+  expect(pair.node()!.epoch).toBe(2);
+
+  live().frame({ type: "rows", id, history: true }, batch([b! + 600]));
+  expect(pair.node()!.epoch).toBe(3);
+});

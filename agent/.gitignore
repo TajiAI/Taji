@@ -1,0 +1,8 @@
+# Local dev data (sessions, tasks, skills)
+data/
+
+# Compiled binary
+dist/
+
+# Environment
+.env

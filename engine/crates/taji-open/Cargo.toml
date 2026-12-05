@@ -1,0 +1,105 @@
+[package]
+name = "taji-open"
+description = "Taji, the binary: the kernel with its plugins added"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "taji"
+path = "src/main.rs"
+
+[[example]]
+name = "taji-trade"
+test = true
+
+[features]
+# Builds the drills that place real orders on a paper account.
+paper-drills = []
+
+[dependencies]
+taji = { path = "../taji" }
+taji-open-ties = { path = "ties" }
+taji-alpaca = { workspace = true }
+cboe-daily = { workspace = true }
+ssga = { workspace = true }
+taji-massive = { workspace = true }
+taji-fred = { workspace = true }
+taji-databento = { workspace = true }
+taji-robinhood = { workspace = true }
+taji-robinhood-web = { workspace = true }
+taji-schwab = { workspace = true }
+taji-yahoo = { workspace = true }
+taji-edgar = { workspace = true }
+taji-ibkr = { workspace = true }
+taji-tradovate = { workspace = true }
+taji-tradestation = { workspace = true }
+indicators = { workspace = true }
+taji-discord = { workspace = true }
+taji-slack = { workspace = true }
+taji-whatsapp = { workspace = true }
+taji-tailscale = { workspace = true }
+taji-webhook = { workspace = true }
+taji-openai = { workspace = true }
+taji-gemini = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+taji-imessage = { workspace = true }
+
+[dev-dependencies]
+# `examples/hello.rs` composes it.
+hello = { path = "../../../plugins/hello" }
+arrow = { version = "60", default-features = false, features = ["ipc"] }
+jiff.workspace = true
+rust_decimal.workspace = true
+serde_json.workspace = true
+# `egress-harness`: the fixed sign-in.
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+taji-indicators = { path = "../../../substrate/taji-indicators" }
+taji-plugin = { path = "../taji-plugin", features = ["vendor"] }
+# `McpSession::at_endpoint`: the test kernel stays off the vendor.
+taji-robinhood = { workspace = true, features = ["test-endpoint"] }
+# `WebClient::at`: the test kernel stays off the vendor.
+taji-robinhood-web = { workspace = true, features = ["test-endpoint"] }
+taji-secrets = { path = "../taji-secrets" }
+taji-trading = { path = "../taji-trading", features = ["test-support"] }
+taji-types = { workspace = true }
+# `vendor_live`: its keys per name, its cells, the session clock.
+taji-live = { path = "../../../substrate/taji-live" }
+tempfile = "3"
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+# `tier_native_live`: each vendor's own client, the Yahoo one on the repo's Python.
+reqwest.workspace = true
+taji-python = { workspace = true, features = ["direct"] }
+zeroize = "1.9"
+# The drills and `taji-trade`: the execution core, their orders' ids and the
+# serde the session probe's state file takes.
+stadium.workspace = true
+serde.workspace = true
+uuid.workspace = true
+# The drills' log bridge: the sink `RUST_LOG` selects.
+env_logger.workspace = true
+
+# The test binary is its plugin's process too.
+[[test]]
+name = "signs_in"
+harness = false
+
+# These three place real orders on a paper account.
+[[test]]
+name = "bracket_pair_probe"
+required-features = ["paper-drills"]
+
+[[test]]
+name = "reprice_fallback_drill"
+required-features = ["paper-drills"]
+
+[[test]]
+name = "lifecycle_drill"
+required-features = ["paper-drills"]
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+id = "databento"
+name = "Databento"
+version = "0.1.0"
+about = "Pay-as-you-go market data: bars, trades and quotes for stocks, options and futures."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "databento"
+
+[[link]]
+form = "databento"
+kind = "fields"
+group = "Data providers"
+title = "Databento"
+lede = "Paste the API key; one key serves either plan."
+next = "Paste the API key"
+risk = "Real spending per request; the budget you set here is the cap."
+act = "Link"
+brief = { why = "Exchange-grade market data: real-time bars on a plan, history on any key.", reads = "Taji reads market data only.", never = "Databento is data, not a brokerage: this key places no orders and reads no account.", need = "Your API key, and the one dollar cap every fetch is held to." }
+steps = [
+  { id = "plan", yours = true, title = "Choose a plan", say = "Sign up at Databento; historical access is usage-based with $125 in free credits.\nOpen Plans and live data and press Activate live data for a live plan.\nComplete the license step, then press Update payment in Billing.", open = "https://databento.com/signup" },
+  { id = "keys", title = "Copy your API key", say = "On API keys in the portal, press Create a new key.\nEnter a unique name, press Create, and use the copy icon.", open = "https://databento.com/portal/keys" },
+  { id = "cap", yours = true, title = "Set a spend limit", say = "In Billing, press Manage under usage-based access; usage-based defaults to Unlimited.\nTurn on Enable pay as you go and Set a monthly limit, then enter your limit amount.", open = "https://databento.com/portal/billing" },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+]
+sources = [
+  ["Pricing", "https://databento.com/pricing"],
+  ["US Equities Mini", "https://databento.com/blog/databento-us-equities-mini-now-available"],
+]

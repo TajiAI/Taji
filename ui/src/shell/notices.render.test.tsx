@@ -1,0 +1,161 @@
+// The toast stack in a DOM over a fake kernel whose `read/events` answers a baseline, then the rows a `changed events`
+// frame brings: an agent's act toasts its mark, name and words with Undo while no later undo frame is heard.
+import { registerDom } from "@taji/kit/test/dom";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+
+registerDom("http://localhost/app/");
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { QueryClientProvider } = await import("@tanstack/react-query");
+const { queryClient } = await import("@taji/plugin/window");
+const { heard } = await import("@taji/plugin/test");
+const { default: Notices } = await import("./Notices");
+
+const CLAUDE = { session: "s1", agent: "claude", name: "Claude Code" };
+const acted = (seq: number, title: string, agent: unknown, undo: unknown) => ({
+  seq,
+  at_utc: 1_800_000_000,
+  kind: "acted",
+  title,
+  words: null,
+  account: null,
+  side: null,
+  qty: null,
+  price: null,
+  stop: null,
+  was: null,
+  instrument: null,
+  source: null,
+  who: "agent",
+  approval: null,
+  agent,
+  node: null,
+  undo,
+});
+
+let rows: unknown[] = [];
+let baselineDown = false;
+let baselineRows: unknown[] = [];
+let remote: unknown = null;
+let posts: string[] = [];
+let root: ReturnType<typeof createRoot> | null = null;
+beforeEach(() => {
+  posts = [];
+  baselineDown = false;
+  baselineRows = [];
+  queryClient.clear();
+  document.body.innerHTML = "";
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/read/events" && baselineDown) return new Response("down", { status: 503 });
+    if (path === "/read/events") return Response.json({ seq: 1 + rows.length, rows: baselineRows });
+    if (path.startsWith("/read/events?after=")) return Response.json({ seq: 1 + rows.length, rows });
+    if (path === "/read/remote") return Response.json(remote);
+    if (path.startsWith("/read/")) return Response.json(null);
+    posts.push(path);
+    return Response.json({ node: "desk/d1/chart", act: "add annotation" });
+  }) as typeof fetch;
+});
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+});
+
+const settle = () => act(async () => new Promise((done) => setTimeout(done, 20)));
+
+/** The stack mounted past its baseline read, then `frame` heard (a `changed events` by default) with `rows` to read. */
+async function toasted(fresh: unknown[], frame: () => void = () => heard("changed", { type: "changed", paths: [{ path: "events" }] })) {
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<QueryClientProvider client={queryClient}><Notices>{null}</Notices></QueryClientProvider>));
+  await settle();
+  rows = fresh;
+  baselineRows = fresh;
+  baselineDown = false;
+  await act(async () => frame());
+  await settle();
+  return [...document.querySelectorAll(".toast")];
+}
+
+const undoOf = (toast: Element) => [...toast.querySelectorAll("button")].find((one) => one.textContent === "Undo");
+
+test("an agent's act toasts its mark, its name and the act, and Undo posts the desk's chart undo", async () => {
+  const [toast, ...more] = await toasted([acted(2, "add annotation", CLAUDE, { desk: "d1", seq: 20 })]);
+  expect(more).toHaveLength(0);
+  expect(toast!.querySelector(".nt-head")!.textContent).toBe("Claude Code");
+  expect(toast!.querySelector("img.nt-mark")).not.toBeNull();
+  expect(toast!.querySelector(".nt-line")!.textContent).toBe("Add annotation");
+  await act(async () => undoOf(toast!)!.click());
+  await settle();
+  expect(posts).toEqual(["/verb/desk/d1/chart/undo"]);
+});
+
+test("Undo stands through the act's own undo frame and leaves at a later one on its desk", async () => {
+  const [toast] = await toasted([acted(2, "add annotation", CLAUDE, { desk: "d1", seq: 20 })]);
+  await act(async () => heard("changed", { type: "changed", seq: 20, paths: [{ path: "desk/d1/undo" }] }));
+  await act(async () => heard("changed", { type: "changed", seq: 30, paths: [{ path: "desk/d2/undo" }] }));
+  expect(undoOf(toast!)).toBeDefined();
+  await act(async () => heard("changed", { type: "changed", seq: 21, paths: [{ path: "desk/d1/undo" }] }));
+  expect(undoOf(toast!)).toBeUndefined();
+});
+
+test("the same act again folds into its toast as ×N; a door with no chat reads Your agent and offers no Undo", async () => {
+  const toasts = await toasted([acted(2, "add alert", null, null), acted(3, "add alert", null, null), acted(4, "add alert", null, null)]);
+  expect(toasts).toHaveLength(1);
+  expect(toasts[0]!.querySelector(".nt-head")!.textContent).toBe("Your agent");
+  expect(toasts[0]!.querySelector("img.nt-mark")).toBeNull();
+  expect(toasts[0]!.querySelector(".nt-line")!.textContent).toBe("Add alert ×3");
+  expect(undoOf(toasts[0]!)).toBeUndefined();
+});
+
+const SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
+const signedIn = (seq: number, session: string) => ({
+  ...acted(seq, "Work phone signed in to Remote Control", null, null),
+  kind: "signed_in",
+  who: null,
+  words: "From 203.0.113.24",
+  session,
+});
+const phoneSession = (id: string) => ({ id, signed_in_utc: 1_800_000_000, seen_utc: 1_800_000_000, ip: "203.0.113.24", via: "internet", app: false, agent: SAFARI, current: false });
+
+test("a phone's sign-in toasts when, its browser and where from, and Sign out signs that session out", async () => {
+  remote = { state: "on", devices: [{ id: "dev_2", name: "Work phone", sessions: [phoneSession("s_new")] }] };
+  const [toast, ...more] = await toasted([signedIn(2, "s_new")]);
+  expect(more).toHaveLength(0);
+  expect(toast!.querySelector(".nt-head")!.textContent).toBe("Work phone signed in to Remote Control");
+  expect(toast!.querySelector(".nt-cap")!.textContent).toContain("Safari on iPhone");
+  expect(toast!.querySelector(".nt-words")!.textContent).toBe("From 203.0.113.24");
+  await act(async () => [...toast!.querySelectorAll("button")].find((one) => one.textContent === "Sign out")!.click());
+  await settle();
+  expect(posts).toEqual(["/verb/remote/sign_out"]);
+});
+
+test("a phone's repeated sign-ins fold into its one toast as ×N", async () => {
+  remote = { state: "on", devices: [{ id: "dev_2", name: "Work phone", sessions: [phoneSession("s_1"), phoneSession("s_2")] }] };
+  const toasts = await toasted([signedIn(2, "s_1"), signedIn(3, "s_2")]);
+  expect(toasts).toHaveLength(1);
+  expect(toasts[0]!.querySelector(".nt-head")!.textContent).toBe("Work phone signed in to Remote Control ×2");
+});
+
+const rejected = (seq: number) => ({ ...acted(seq, "Order rejected", null, null), kind: "rejected", who: null, words: "Insufficient buying power" });
+
+test("a row read after a failed baseline read still toasts: the baseline is the page's own start", async () => {
+  baselineDown = true;
+  const toasts = await toasted([{ ...rejected(2), at_utc: 1 }, rejected(3)]);
+  expect(toasts).toHaveLength(1);
+  expect(toasts[0]!.querySelector(".nt-words")!.textContent).toBe("Insufficient buying power");
+});
+
+test("a lagged frame rereads the events past the cursor", async () => {
+  const toasts = await toasted([rejected(2)], () => heard("lagged", {}));
+  expect(toasts).toHaveLength(1);
+});
+
+test("a rejection is announced urgently", async () => {
+  const [bad] = await toasted([rejected(2)]);
+  expect(bad!.getAttribute("role")).toBe("alertdialog");
+});
+
+test("a fill is announced politely", async () => {
+  const [fill] = await toasted([{ ...rejected(2), kind: "filled", title: "Filled" }]);
+  expect(fill!.getAttribute("role")).toBe("dialog");
+});

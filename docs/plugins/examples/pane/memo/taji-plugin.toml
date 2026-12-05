@@ -1,0 +1,24 @@
+id = "memo"
+name = "Memo"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["memo.py"]
+python = {}
+
+[[kernel.verbs]]
+route = "memo/write"
+name = "memo_write"
+description = "Write the memo the Memo pane shows."
+schema = { type = "object", properties = { text = { type = "string" } }, required = ["text"] }
+scopes = ["local", "agent", "page"]
+
+[[kernel.nodes]]
+path = "memo"
+description = "the memo the Memo pane shows"
+
+[[ui.panes]]
+kind = "memo.view"
+label = "Memo"
+reads = ["/read/memo"]

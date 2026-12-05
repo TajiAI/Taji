@@ -1,0 +1,46 @@
+/* The phone's own pages (Pair, Unlock) on Connections' recipe, one column inside the safe area, the card in the upper
+   third and its primary at the card's foot; the Home Screen card over the app's foot; and the step-up over the desk. */
+.phone{
+  display:flex;flex-direction:column;min-height:100dvh;overflow:clip;
+  padding:max(var(--sp-16),env(safe-area-inset-top)) max(var(--sp-16),env(safe-area-inset-right)) max(var(--sp-16),env(safe-area-inset-bottom)) max(var(--sp-16),env(safe-area-inset-left));
+  background:var(--surface-1);color:var(--ink);font:400 var(--fs-page-line)/var(--lh-page) var(--sans)}
+.ph-host{display:flex;align-items:center;justify-content:center;gap:var(--sp-6);color:var(--ink-2);font-size:var(--fs-page-caption)}
+.ph-card{width:100%;max-width:440px;margin:clamp(var(--sp-24),12dvh,120px) auto 0;padding:var(--sp-24)}
+.ph-form{display:flex;flex-direction:column;gap:var(--sp-16)}
+.ph-form h1{font-size:var(--fs-figure);font-weight:600;letter-spacing:-0.01em;line-height:1.25;text-wrap:balance}
+.ph-line{color:var(--ink-2);text-wrap:pretty}
+/* the note spans the field: it sits over the input, as wide as it */
+.ph-form .ph-note{align-self:stretch;font-size:var(--fs-page-caption);color:var(--ink-2)}
+.ph-field.glass-ui-field{align-items:stretch}
+.ph-code .glass-ui-input__control{font-family:var(--mono);letter-spacing:.2em}
+.phone .glass-ui-input:has([data-invalid]) .glass-pane{outline:none;box-shadow:var(--ring-bad)}
+.ph-err{font-size:var(--fs-page-caption);color:var(--danger)}
+.ph-go{margin-top:var(--sp-8)}
+.ph-alt{align-self:center;display:inline-flex;align-items:center;min-height:44px;padding-inline:var(--sp-12);font-size:var(--fs-page-caption);color:var(--ink-2)}
+.ph-update{display:flex;flex-direction:column;gap:var(--sp-4)}
+.ph-say{font-weight:600}
+
+.home-hint{
+  position:fixed;z-index:60;display:flex;align-items:center;gap:var(--sp-12);max-width:440px;margin-inline:auto;padding:var(--sp-16);
+  inset:auto max(var(--sp-16),env(safe-area-inset-right)) max(var(--sp-16),env(safe-area-inset-bottom)) max(var(--sp-16),env(safe-area-inset-left))}
+.hh-body{flex:1;min-width:0}
+.hh-title{font-size:var(--fs-title);font-weight:600;color:var(--ink)}
+.hh-line{margin-top:var(--sp-2);font-size:var(--fs-ui);color:var(--ink-2)}
+.hh-acts{display:flex;gap:var(--sp-8);flex:none}
+
+/* the phone's card centred, Cancel then Continue at its foot's right */
+.step-up:modal{
+  width:calc(100% - 2 * var(--sp-16));max-width:440px;margin:auto;padding:0;border:0;background:none;color:var(--ink);
+  font:400 var(--fs-page-line)/var(--lh-page) var(--sans);overflow:visible;overscroll-behavior:contain}
+.step-up::backdrop{background:var(--scrim);overflow:hidden;overscroll-behavior:contain}
+.step-up .ph-card{margin:0}
+.su-acts{display:flex;justify-content:flex-end;gap:var(--sp-8);margin-top:var(--sp-8)}
+/* over an open sheet (an order's review) it docks to the foot, over the sheet's own acts, and dims nothing: what it asks for stays readable above it */
+html[data-sheet] .step-up:modal{margin:auto auto max(var(--sp-8),env(safe-area-inset-bottom))}
+html[data-sheet] .step-up::backdrop{background:none}
+
+/* on a finger the pages' buttons are 44px tall, the kit's label height being the button's */
+@media (pointer:coarse){
+  :is(.phone,.home-hint,.step-up) .glass-ui-button[data-size] .glass-ui-button__label{height:44px}}
+/* forced colours drop the invalid field's red ring: a dashed edge, as base.css marks `aria-invalid` */
+@media (forced-colors:active){.phone .glass-ui-input:has([data-invalid]) .glass-pane{outline:2px dashed CanvasText;outline-offset:-2px}}

@@ -1,0 +1,47 @@
+[package]
+name = "taji-schwab"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[features]
+# `Schwab::at` and `over`, and `fake`, for taji-trading's tests.
+test-support = ["dep:wiremock", "dep:zeroize"]
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+bytes = "1"
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+log.workspace = true
+jiff.workspace = true
+rust_decimal.workspace = true
+chrono.workspace = true
+# The token endpoint's `Authorization: Basic base64(key:secret)`.
+base64 = "0.23"
+# The streamer's one socket.
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+# `fake`: a loopback vendor and a test sign-in.
+wiremock = { workspace = true, optional = true }
+zeroize = { version = "1.9", optional = true }
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+# `hub::fake::round_trips`, which the source's chain-row test reads.
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+# The source's tests read its typed rows' columns.
+arrow = { version = "60", default-features = false }
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+tokio = { workspace = true, features = ["rt", "macros", "test-util", "net"] }
+wiremock.workspace = true
+uuid.workspace = true
+# `fake`'s test sign-in, which the unit tests build.
+zeroize = "1.9"
+
+[lints]
+workspace = true

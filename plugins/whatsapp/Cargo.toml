@@ -1,0 +1,25 @@
+[package]
+name = "taji-whatsapp"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "WhatsApp as a linked device of the user's own number, both ways."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin" }
+# `process` and `io-util`: the Baileys sidecar, spoken to in JSON lines.
+tokio = { workspace = true, features = ["process", "io-util"] }
+serde.workspace = true
+serde_json.workspace = true
+# A picture rides to the sidecar as base64.
+base64.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# `test-util`: an unlink's exit wait is crossed on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

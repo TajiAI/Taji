@@ -1,0 +1,40 @@
+{
+  "name": "@taji/docs-site",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": "26.13.1"
+  },
+  "scripts": {
+    "start": "docusaurus start",
+    "build": "docusaurus build && pagefind --site build --root-selector .theme-doc-markdown && node serve.ts --compress",
+    "serve": "docusaurus serve",
+    "test": "node --test test/",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.examples.json",
+    "llms": "node lib/ai-files.ts --root"
+  },
+  "dependencies": {
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/faster": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@docusaurus/theme-mermaid": "3.10.2",
+    "@fontsource-variable/geist": "5.3.0",
+    "@fontsource-variable/geist-mono": "5.3.0",
+    "@mermaid-js/layout-elk": "1.0.2",
+    "@scalar/api-reference": "1.86.2",
+    "docusaurus-remark-plugin-tab-blocks": "4.0.0",
+    "pagefind": "1.6.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remark-github-admonitions-to-directives": "2.1.0"
+  },
+  "devDependencies": {
+    "@docusaurus/module-type-aliases": "3.10.2",
+    "@docusaurus/types": "3.10.2",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "github-slugger": "2.0.0",
+    "playwright-core": "1.65.2",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,478 @@
+//! The reads and refusals left over on a booted kernel: the sim account's
+//! reads, the order door's route and its kind's schema, the draft's edit, the link node's halves and its in-flight verbs,
+//! the root, the Desk summary and the catalogs, the plugin list, the
+//! Agent panel's adapters and its search, the link forms as flows, the unlinked channels and the unset remote.
+
+use serde_json::{Value, json};
+use taji_plugin::voice::Voice;
+
+use super::boot;
+use super::kernel::Kernel;
+
+pub const COVERS: &[(&str, fn())] = &[
+    ("/read/trading/taji_sim/capability", sim_reads),
+    ("/read/trading/taji_sim/breaks", sim_reads),
+    ("trading/{account}/breaks/{break_id}/adopt", sim_reads),
+    ("/describe/trading/book", sim_reads),
+    ("trading/orders/{class}/route", route),
+    ("/describe/trading/orders/equity", route),
+    ("trading/{account}/draft/edit", draft_edit),
+    ("/read/link/accounts", link_halves),
+    ("/read/link/data", link_halves),
+    ("/read/link/forms", link_halves),
+    ("/read/link/last", link_halves),
+    ("/read/link/linking", link_halves),
+    ("/read/link/vault", link_halves),
+    ("/read/link/venues", link_halves),
+    ("link/venue/start", link_halves),
+    ("link/venue/cancel", link_halves),
+    ("/", desk_reads),
+    ("/read/desk/{desk}", desk_reads),
+    ("/read/desk/{desk}/meta", desk_reads),
+    ("/read/desk/{desk}/catalog", desk_reads),
+    ("/read/catalog", desk_reads),
+    ("/read/plugins", plugins),
+    ("/describe/plugins", plugins),
+    ("/read/agent/adapters", plugins),
+    ("/read/agent/search", plugins),
+    ("/read/channels", channels),
+    ("channels/link", channels),
+    ("channels/unlink", channels),
+    ("channels/send", channels),
+    ("/read/voice", voice),
+    ("voice/link", voice),
+    ("voice/unlink", voice),
+    ("/read/remote", remote),
+    ("remote/stop", remote),
+    ("remote/forget", remote),
+    ("remote/sign_out", remote),
+    ("/read/flows", flows),
+    ("flow/open", flows),
+    ("flow/mark", flows),
+    ("flow/secret", flows),
+    ("flow/hand", flows),
+    ("flow/need", flows),
+    ("flow/pass", flows),
+    ("flow/take", flows),
+];
+
+const LIMIT_BUY: &str = r#"{"Order":{"instrument":{"Equity":{"symbol":"FAKE"}},"side":"Buy","qty":"1","entry":{"Limit":"50"},"tif":"Gtc"}}"#;
+
+fn get(kernel: &Kernel, path: &str) -> Value {
+    let (code, said) = kernel.json("GET", path, "");
+    assert_eq!(code, 200, "{path}: {said}");
+    said
+}
+
+/// `path` posted `body`, answered `code` with the refusal word `error`.
+fn refused(kernel: &Kernel, path: &str, body: Value, (code, error): (u16, &str)) {
+    let (got, said) = kernel.post(path, &body);
+    assert_eq!((got, said["error"].as_str()), (code, Some(error)), "{said}");
+}
+
+/// The sim declares its capability, holds no break, and refuses what only a
+/// venue's own credential serves.
+#[test]
+fn sim_reads() {
+    let kernel = boot();
+    let capability = get(&kernel, "/read/trading/taji_sim/capability");
+    assert_eq!(capability["capabilities"]["trade"], true, "{capability}");
+    let kinds = capability["capabilities"]["orders"]["kinds"].as_array();
+    assert!(kinds.is_some_and(|k| k.contains(&json!("limit"))));
+
+    assert_eq!(get(&kernel, "/read/trading/taji_sim/breaks"), json!([]));
+    refused(
+        &kernel,
+        "/verb/trading/taji_sim/breaks/nope/adopt",
+        json!({"reason": "x"}),
+        (409, "not_open"),
+    );
+
+    let line = get(&kernel, "/describe/trading/book");
+    assert_eq!(
+        line["line"],
+        "paper book · 1 accounts · equity unstated · 0 positions"
+    );
+}
+
+/// The door names the row an order would land on and sends nothing: a named
+/// account is the `named` rule, none the `auto` one, another class's kind is
+/// refused. Its `kind` is described as a JSON Schema whose `Exec` rides in `$defs`.
+#[test]
+fn route() {
+    let kernel = boot();
+    let kind: Value = serde_json::from_str(LIMIT_BUY).unwrap();
+    let (code, named) = kernel.post(
+        "/verb/trading/orders/equity/route",
+        &json!({"kind": kind, "account": "taji_sim"}),
+    );
+    assert_eq!(code, 200, "{named}");
+    assert_eq!(
+        (&named["account"], &named["rule"]),
+        (&json!("taji_sim"), &json!("named"))
+    );
+    assert_eq!(named["rows"][0]["verdict"], "chosen", "{named}");
+
+    let (code, auto) = kernel.post("/verb/trading/orders/equity/route", &json!({"kind": kind}));
+    assert_eq!(code, 200, "{auto}");
+    assert_eq!(
+        (&auto["account"], &auto["rule"]),
+        (&json!("taji_sim"), &json!("auto"))
+    );
+
+    refused(
+        &kernel,
+        "/verb/trading/orders/future/route",
+        json!({"kind": kind}),
+        (400, "wrong_class"),
+    );
+    let orders = get(&kernel, "/read/trading/taji_sim/orders");
+    assert_eq!(orders["rows"], json!([]), "route placed an order");
+    let schema = get(&kernel, "/describe/trading/orders/equity");
+    assert!(schema["$defs"]["Exec"].is_object(), "{schema}");
+}
+
+/// An edit with nothing staged is refused; on a staged limit, each naming the
+/// rev the last answer gave, it moves the quantity, then the price and side,
+/// each read back off the ticket.
+#[test]
+fn draft_edit() {
+    let kernel = boot();
+    refused(
+        &kernel,
+        "/verb/trading/taji_sim/draft/edit",
+        json!({"qty": "3", "rev": "00000000-0000-0000-0000-000000000000"}),
+        (409, "nothing_staged"),
+    );
+
+    let (code, staged) = kernel.post(
+        "/verb/trading/taji_sim/draft/stage",
+        &json!({
+            "symbol": "equity:FAKE", "side": "buy", "price": "50", "spot": "101.15",
+            "qty": "1", "order_type": "limit", "tif": "GTC",
+        }),
+    );
+    assert_eq!(code, 200, "{staged}");
+
+    let (code, edited) = kernel.post(
+        "/verb/trading/taji_sim/draft/edit",
+        &json!({"qty": "3", "rev": staged["rev"]}),
+    );
+    assert_eq!(code, 200, "{edited}");
+    let ticket = get(&kernel, "/read/trading/taji_sim/ticket");
+    assert_eq!(ticket["rev"], edited["rev"], "{ticket}");
+    assert_eq!(ticket["header"], "FAKE · BUY · LIMIT 50.00", "{ticket}");
+    assert_eq!(ticket["stats"][0]["value"], "3", "{ticket}");
+
+    let (code, edited) = kernel.post(
+        "/verb/trading/taji_sim/draft/edit",
+        &json!({"price": "55", "side": "sell", "rev": edited["rev"]}),
+    );
+    assert_eq!(code, 200, "{edited}");
+    let ticket = get(&kernel, "/read/trading/taji_sim/ticket");
+    assert_eq!(ticket["rev"], edited["rev"], "{ticket}");
+    assert_eq!(ticket["header"], "FAKE · SELL · LIMIT 55.00", "{ticket}");
+    assert_eq!(ticket["stats"][0]["value"], "3", "{ticket}");
+}
+
+/// Each `/read/link/<half>` is that field of `/read/link`; nothing is in
+/// flight, so `venue/cancel` is `idle` and `venue/start` takes no such venue.
+#[test]
+fn link_halves() {
+    let kernel = boot();
+    let whole = get(&kernel, "/read/link");
+    for half in ["accounts", "data", "last", "linking", "vault", "venues"] {
+        assert_eq!(
+            get(&kernel, &format!("/read/link/{half}")),
+            whole[half],
+            "{half}"
+        );
+    }
+    assert_eq!(whole["accounts"][0]["id"], "taji_sim");
+    assert_eq!(whole["vault"]["state"], "unsealed");
+    assert_eq!(whole["venues"], json!({}));
+    assert!(whole["last"]["verb"].is_null() && whole["linking"]["record"].is_null());
+
+    let forms = get(&kernel, "/read/link/forms");
+    let forms = forms["forms"].as_array().unwrap();
+    assert!(forms.iter().any(|form| form["form"] == "alpaca-paper"));
+
+    refused(&kernel, "/verb/link/venue/cancel", json!({}), (409, "idle"));
+    refused(
+        &kernel,
+        "/verb/link/venue/start",
+        json!({"venue": "nope"}),
+        (400, "bad_ask"),
+    );
+    assert!(get(&kernel, "/read/link/last")["verb"].is_null());
+}
+
+/// The root, the Desk's summary and meta, and the catalogs, on the one Desk
+/// that opens on `FAKE`.
+#[test]
+fn desk_reads() {
+    let kernel = Kernel::boot(
+        &super::example(),
+        tempfile::tempdir().unwrap(),
+        |command| {
+            command
+                .env("TAJI_SYMBOL", "equity:FAKE")
+                .env("TAJI_TIMEFRAME", "1m");
+        },
+        |kernel| {
+            kernel
+                .ask("GET", "/read/desks", "")
+                .is_some_and(|(code, body)| code == 200 && body.starts_with(b"[{"))
+                && kernel
+                    .ask("GET", "/read/link", "")
+                    .is_some_and(|(code, body)| {
+                        code == 200 && String::from_utf8_lossy(&body).contains(r#""bound":true"#)
+                    })
+        },
+    );
+    let root = get(&kernel, "/");
+    let desk = root["active"].as_str().unwrap().to_string();
+    assert_eq!(root["desks"].as_array().map(Vec::len), Some(1), "{root}");
+    assert_eq!(root["desks"][0]["id"], desk.as_str());
+    assert!(root["trading"]["taji_sim"].is_object());
+    assert_eq!(root["plugins"], get(&kernel, "/read/plugins"));
+
+    let summary = get(&kernel, &format!("/read/desk/{desk}"));
+    assert_eq!(summary["id"], desk.as_str(), "{summary}");
+    assert_eq!(summary["active"], true);
+    assert_eq!(summary["layout"]["symbols"], json!(["equity:FAKE"]));
+    let meta = get(&kernel, &format!("/read/desk/{desk}/meta"));
+    assert_eq!(meta["id"], desk.as_str(), "{meta}");
+    assert_eq!(meta["created_at"], summary["created_at"]);
+
+    // No custom indicator: the Desk's catalog is the built-in one.
+    let catalog = get(&kernel, "/read/catalog");
+    assert!(catalog.as_array().is_some_and(|rows| !rows.is_empty()));
+    assert_eq!(get(&kernel, &format!("/read/desk/{desk}/catalog")), catalog);
+}
+
+/// The plugin list holds the compiled-in `fake` beside the vendors, its
+/// describe line counts them, and the Agent panel offers its four adapters.
+#[test]
+fn plugins() {
+    let kernel = boot();
+    let rows = get(&kernel, "/read/plugins");
+    let rows = rows.as_array().unwrap();
+    let fake = rows
+        .iter()
+        .find(|row| row["id"] == "fake")
+        .expect("fake is listed");
+    assert_eq!(
+        (&fake["source"], &fake["enabled"]),
+        (&json!("build"), &json!(true))
+    );
+
+    let line = get(&kernel, "/describe/plugins");
+    let enabled = rows.iter().filter(|row| row["enabled"] == true).count();
+    let want = format!("{} plugins, {enabled} enabled", rows.len());
+    assert!(line["line"].as_str().unwrap().starts_with(&want), "{line}");
+
+    let agents = get(&kernel, "/read/agent/adapters");
+    let ids: Vec<&str> = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["claude", "codex", "antigravity", "grok", "cursor", "muse"]
+    );
+    assert_eq!(get(&kernel, "/read/agent/search?q=spy"), json!([]));
+}
+
+/// Every link form is a flow; over the unsealed vault one that seals stands on
+/// `vault`, and a mark never passes it; one flow reads by `?flow=` with its
+/// `prompt`; `flow/open`, `flow/secret` and `flow/hand` refuse what they cannot
+/// act on; `flow/need`, `flow/pass` and `flow/take` find no hand-off to move.
+#[test]
+fn flows() {
+    let kernel = boot();
+    let flows = get(&kernel, "/read/flows");
+    let forms = get(&kernel, "/read/link/forms");
+    for form in forms["forms"].as_array().unwrap() {
+        let id = form["form"].as_str().unwrap();
+        assert_eq!(flows[id]["form"], id, "{id}");
+    }
+    let alpaca = &flows["alpaca-paper"];
+    assert_eq!(alpaca["steps"][0]["id"], "vault");
+    assert_eq!(alpaca["at"]["step"], "vault");
+    assert_eq!(alpaca["done"], false);
+    let one = get(&kernel, "/read/flows?flow=alpaca-paper");
+    assert!(one["alpaca-paper"]["prompt"].is_string(), "{one}");
+
+    let ask = |path: &str, body: Value, want| refused(&kernel, path, body, want);
+    ask(
+        "/verb/flow/open",
+        json!({"flow": "alpaca-paper"}),
+        (400, "bad_ask"),
+    );
+    ask(
+        "/verb/flow/open",
+        json!({"flow": "alpaca-paper", "step": "vault"}),
+        (404, "step"),
+    );
+    ask(
+        "/verb/flow/open",
+        json!({"flow": "nope", "step": "vault"}),
+        (404, "step"),
+    );
+    let (code, said) = kernel.post("/verb/flow/mark", &json!({"flow": "schwab", "step": "app"}));
+    assert_eq!((code, &said), (200, &json!({"marked": "app"})));
+    assert_eq!(
+        get(&kernel, "/read/flows?flow=schwab")["schwab"]["at"]["step"],
+        "vault"
+    );
+    ask(
+        "/verb/flow/mark",
+        json!({"flow": "schwab", "step": "nope"}),
+        (404, "step"),
+    );
+    ask(
+        "/verb/flow/secret",
+        json!({"flow": "nope", "field": "x", "value": "y"}),
+        (404, "step"),
+    );
+    ask("/verb/flow/hand", json!({"flow": "nope"}), (404, "flow"));
+    ask("/verb/flow/hand", json!({}), (400, "bad_ask"));
+
+    let (code, said) = kernel.post("/verb/flow/need", &json!({"flow": "first", "need": true}));
+    assert_eq!((code, &said), (200, &json!({"needs": false})));
+    ask(
+        "/verb/flow/need",
+        json!({"flow": "nope", "need": true}),
+        (404, "flow"),
+    );
+    let (code, said) = kernel.post(
+        "/verb/flow/pass",
+        &json!({"flow": "first", "to": "alpaca-paper"}),
+    );
+    assert_eq!((code, &said), (200, &json!({"passed": false})));
+    ask(
+        "/verb/flow/pass",
+        json!({"flow": "first", "to": "nope"}),
+        (404, "flow"),
+    );
+    ask(
+        "/verb/flow/pass",
+        json!({"flow": "first"}),
+        (400, "bad_ask"),
+    );
+    let (code, said) = kernel.post("/verb/flow/take", &json!({"flow": "first"}));
+    assert_eq!((code, &said), (200, &json!({"taken": false})));
+    ask("/verb/flow/take", json!({"flow": "nope"}), (404, "flow"));
+    ask(
+        "/verb/flow/take",
+        json!({"flow": "first", "x": 1}),
+        (400, "bad_ask"),
+    );
+}
+
+/// Every compiled-in channel reads `unlinked`; a link or unlink names no such
+/// channel, and a send finds none linked.
+#[test]
+fn channels() {
+    let kernel = boot();
+    let rows = get(&kernel, "/read/channels");
+    let rows = rows.as_array().unwrap();
+    let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+    let mut want = vec!["discord", "slack", "whatsapp", "webhook"];
+    if cfg!(target_os = "macos") {
+        want.push("imessage");
+    }
+    assert_eq!(ids, want);
+    assert!(
+        rows.iter().all(|row| row["state"] == "unlinked"),
+        "{rows:?}"
+    );
+
+    let none = (404, "no_channel");
+    refused(
+        &kernel,
+        "/verb/channels/link",
+        json!({"channel": "nope"}),
+        none,
+    );
+    refused(
+        &kernel,
+        "/verb/channels/unlink",
+        json!({"channel": "nope"}),
+        none,
+    );
+    refused(&kernel, "/verb/channels/send", json!({"text": "hi"}), none);
+}
+
+/// This build's voice providers, all unlinked, each with its arm's voices; a provider it does not hold is refused.
+#[test]
+fn voice() {
+    let kernel = boot();
+    let mut rows = get(&kernel, "/read/voice");
+    let arms: [&dyn Voice; 2] = [
+        &taji_openai::OpenAi::default(),
+        &taji_gemini::Gemini::default(),
+    ];
+    for (row, arm) in rows.as_array_mut().unwrap().iter_mut().zip(arms) {
+        let ids: Vec<_> = row["voices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| one["id"].clone())
+            .collect();
+        assert_eq!(
+            ids,
+            arm.voices()
+                .iter()
+                .map(|one| json!(one.id))
+                .collect::<Vec<_>>()
+        );
+        row.as_object_mut().unwrap().remove("voices");
+    }
+    assert_eq!(
+        rows,
+        json!([
+            {"id": "openai", "name": "OpenAI", "fields": ["key"], "state": "unlinked", "error": null},
+            {"id": "gemini", "name": "Gemini", "fields": ["key"], "state": "unlinked", "error": null},
+        ])
+    );
+    let none = (404, "provider");
+    refused(
+        &kernel,
+        "/verb/voice/link",
+        json!({"provider": "nope"}),
+        none,
+    );
+    refused(
+        &kernel,
+        "/verb/voice/unlink",
+        json!({"provider": "nope"}),
+        none,
+    );
+}
+
+/// The remote-access arm reads `unset` until a link, with no phone; a
+/// stop there changes nothing, and no phone is there to forget or sign out.
+#[test]
+fn remote() {
+    let kernel = boot();
+    let node = get(&kernel, "/read/remote");
+    assert_eq!(
+        (&node["state"], &node["via"], &node["devices"]),
+        (&json!("unset"), &json!("Tailscale"), &json!([])),
+        "{node}"
+    );
+    let (code, stopped) = kernel.json("POST", "/verb/remote/stop", "{}");
+    assert_eq!((code, &stopped), (200, &node), "{stopped}");
+    let (code, forgot) = kernel.json("POST", "/verb/remote/forget", r#"{"device":"nope"}"#);
+    assert_eq!(
+        (code, &forgot["error"]),
+        (404, &json!("device")),
+        "{forgot}"
+    );
+    let (code, out) = kernel.json("POST", "/verb/remote/sign_out", r#"{"session":"nope"}"#);
+    assert_eq!((code, &out["error"]), (404, &json!("unknown")), "{out}");
+}

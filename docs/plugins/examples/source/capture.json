@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-04",
+  "commit": "a82cb0bdfe919a3f7befd8a458a3ef4c9aae8c97",
+  "ran": "Darwin 27.0.0 arm64",
+  "sources": {
+    "calls.json": "f0b4b3119b8bab6ce391b09ba321b70b6ee289a21626ca59e31becf602e495ae",
+    "plugins": "26ed205c71ba339a1033c27c5d120c52df8344941adca28a53fd0fcf84874d10",
+    "toyfeed/taji-plugin.toml": "d30d6da73e4d84f4fb0fefced70d35b0f2cb1c549d811e8c9fb9a3ef95c67c20",
+    "toyfeed/toyfeed.py": "4e101739d7bad107378c2e6abc67602c40d9bce2846eb996c51ef1aef9cbdf44"
+  },
+  "outputs": {
+    "levels.json": "6f0963a308bf40d50cbe02944c522ba13e9100e60e5c0ed1fdcc1a96fa54b989"
+  }
+}

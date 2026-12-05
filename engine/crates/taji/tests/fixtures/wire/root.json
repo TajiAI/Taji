@@ -1,0 +1,867 @@
+{
+  "active": "01994f5c-8f00-7000-8000-00000000cafe",
+  "agent": {
+    "bridge": "/opt/taji/resources/bin/taji-mcp",
+    "first_at": "2026-09-23T13:30:00Z",
+    "platforms": [
+      {
+        "command": "/opt/taji/resources/bin/taji-mcp",
+        "config": "~/.claude.json",
+        "current": true,
+        "id": "claude-code",
+        "name": "Claude Code",
+        "registered": true
+      },
+      {
+        "command": "/home/user/.taji/bin/taji-mcp",
+        "config": "~/.cursor/mcp.json",
+        "current": false,
+        "id": "cursor",
+        "name": "Cursor",
+        "registered": true
+      },
+      {
+        "command": null,
+        "config": "~/.codex/config.toml",
+        "current": false,
+        "id": "codex",
+        "name": "Codex",
+        "registered": false
+      }
+    ]
+  },
+  "busy": {
+    "held": [],
+    "running": []
+  },
+  "data": {
+    "cache": "/cache/datasets",
+    "hub": [],
+    "reads": [
+      "bars",
+      "trades",
+      "quotes",
+      "depth",
+      "chains",
+      "corporate_actions",
+      "news",
+      "screener",
+      "fundamentals",
+      "earnings",
+      "filings",
+      "filing_sections",
+      "insider_trades",
+      "holdings",
+      "ownership_stakes",
+      "executive_comp",
+      "search",
+      "statistics",
+      "imbalance",
+      "status",
+      "instrument",
+      "details",
+      "index_daily",
+      "constituents",
+      "option_flow",
+      "datasets",
+      "coverage",
+      "hub",
+      "liveness",
+      "freshness",
+      "cache",
+      "panels"
+    ],
+    "timeframes": [
+      "1m",
+      "5m",
+      "15m",
+      "30m",
+      "1h",
+      "4h",
+      "D",
+      "W",
+      "M",
+      "Y"
+    ],
+    "vendor": "alpaca"
+  },
+  "desk": {
+    "charts": {},
+    "desk": "01994f5c-8f00-7000-8000-00000000cafe",
+    "layout": {
+      "chart_pane_id": null,
+      "layout": {
+        "kind": "empty"
+      },
+      "panes": [],
+      "popup": null,
+      "popup_rect": null,
+      "sync": {
+        "crosshair": true,
+        "date_range": false,
+        "interval": false,
+        "symbol": false,
+        "time": false
+      }
+    },
+    "meta": {
+      "capital_allocation": "0",
+      "created_at": 1788465300,
+      "id": "01994f5c-8f00-7000-8000-00000000cafe",
+      "last_active": 1788465300,
+      "name": "open drive"
+    },
+    "notes": [],
+    "values": {}
+  },
+  "desks": [
+    {
+      "active": true,
+      "created_at": 1788465300,
+      "id": "01994f5c-8f00-7000-8000-00000000cafe",
+      "last_active": 1788465300,
+      "name": "open drive",
+      "notes": 0
+    }
+  ],
+  "link": {
+    "accounts": [
+      {
+        "alias": "sim",
+        "allocated_usd": "0",
+        "approvals": false,
+        "approved": true,
+        "arm": "sim",
+        "bound": true,
+        "brokerage": "sim",
+        "classes": [
+          "equity",
+          "option",
+          "future",
+          "crypto"
+        ],
+        "id": "taji_sim",
+        "kind": "",
+        "linked_at": "2026-09-15T00:00:00Z",
+        "live": false,
+        "reason": null,
+        "record": "",
+        "settling": false,
+        "state": "bound",
+        "tail": ""
+      },
+      {
+        "alias": "Alpaca paper ····0000",
+        "allocated_usd": "0",
+        "approvals": false,
+        "approved": true,
+        "arm": "paper",
+        "bound": false,
+        "brokerage": "alpaca",
+        "classes": [],
+        "id": "alpaca_paper_0000",
+        "kind": "",
+        "linked_at": "2026-09-16T00:00:00Z",
+        "live": false,
+        "reason": null,
+        "record": "alpaca",
+        "settling": false,
+        "state": "unbound",
+        "tail": "0000"
+      }
+    ],
+    "data": {
+      "databento": {
+        "enabled": true,
+        "expired": false,
+        "tier": "plan"
+      },
+      "fred": null,
+      "massive": null,
+      "robinhood-web": null
+    },
+    "data_budget": null,
+    "last": {
+      "accounts": null,
+      "at_utc": null,
+      "err": null,
+      "ok": null,
+      "reason": null,
+      "record": null,
+      "verb": null
+    },
+    "linking": {
+      "record": null,
+      "since_utc": null,
+      "url": null,
+      "verb": null
+    },
+    "metered": [
+      "databento"
+    ],
+    "prefer": {
+      "data": {
+        "equity": [],
+        "future": [],
+        "index": [],
+        "option": []
+      },
+      "orders": {
+        "crypto": "intelligent",
+        "equity": "intelligent",
+        "future": "intelligent",
+        "future_option": "intelligent",
+        "option": "intelligent"
+      },
+      "routing": "auto"
+    },
+    "vault": {
+      "device": {
+        "bound": false,
+        "enrolled": true,
+        "kind": null
+      },
+      "locks_at": 1788469200,
+      "state": "unlocked",
+      "ttl_hours": 12
+    },
+    "venues": {
+      "alpaca": {
+        "method": "key",
+        "provider": "alpaca",
+        "sealed": {
+          "live": false,
+          "paper": true
+        },
+        "source": "env",
+        "tier": "basic"
+      }
+    }
+  },
+  "plugins": [
+    {
+      "claims": [
+        "alpaca"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "alpaca",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/alpaca/mark"
+      },
+      "name": "Alpaca",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "tradestation"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "tradestation",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/tradestation/mark"
+      },
+      "name": "TradeStation",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "robinhood-agentic"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "robinhood-agentic",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/robinhood-agentic/mark"
+      },
+      "name": "Robinhood Agentic",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "robinhood-web"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "robinhood-web",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/robinhood-web/mark"
+      },
+      "name": "Robinhood Web",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "ibkr"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "ibkr",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/ibkr/mark"
+      },
+      "name": "Interactive Brokers",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "schwab"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "schwab",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/schwab/mark"
+      },
+      "name": "Schwab",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "tradovate"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "tradovate",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/tradovate/mark"
+      },
+      "name": "Tradovate",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "databento"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "databento",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/databento/mark"
+      },
+      "name": "Databento",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "massive"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "massive",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "Massive",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "edgar"
+      ],
+      "enabled": true,
+      "free": true,
+      "id": "edgar",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "SEC EDGAR",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "fred"
+      ],
+      "enabled": true,
+      "free": true,
+      "id": "fred",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/fred/mark"
+      },
+      "name": "FRED",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "cboe-daily"
+      ],
+      "enabled": true,
+      "free": true,
+      "id": "cboe-daily",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "Cboe",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "ssga"
+      ],
+      "enabled": true,
+      "free": true,
+      "id": "ssga",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "SSGA",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches the public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "yahoo"
+      ],
+      "enabled": true,
+      "free": true,
+      "id": "yahoo",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/yahoo/mark"
+      },
+      "name": "Yahoo Finance",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "terms": "Yahoo's terms do not permit automated access, which is how Taji reads Yahoo Finance; Connections turns it off.",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "discord"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "discord",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/discord/mark"
+      },
+      "name": "Discord",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [],
+      "enabled": false,
+      "free": false,
+      "id": "echo",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "echo",
+      "nodes": [],
+      "products": [],
+      "publisher": "Gate",
+      "reason": "disabled",
+      "skill": [],
+      "source": "installed",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "gemini"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "gemini",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "Gemini",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "imessage"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "imessage",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/imessage/mark"
+      },
+      "name": "iMessage",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [],
+      "enabled": true,
+      "free": false,
+      "id": "indicators",
+      "indicators": [
+        "accdist",
+        "adr",
+        "adx",
+        "adx_dmi",
+        "alligator",
+        "alma",
+        "aroon",
+        "aroon_osc",
+        "atr",
+        "awesome",
+        "bb_percent_b",
+        "bbtrend",
+        "bbw",
+        "bollinger",
+        "bop",
+        "bull_bear_power",
+        "cci",
+        "chaikin_osc",
+        "chande_kroll_stop",
+        "chandelier_exit",
+        "chop",
+        "cmf",
+        "cmo",
+        "cog",
+        "connors_rsi",
+        "coppock",
+        "dema",
+        "demarker",
+        "donchian",
+        "dpo",
+        "efi",
+        "ema",
+        "envelope",
+        "eom",
+        "fisher",
+        "highest",
+        "hma",
+        "hv",
+        "ichimoku",
+        "kama",
+        "kcw",
+        "keltner",
+        "klinger",
+        "kst",
+        "lowest",
+        "lsma",
+        "ma_cross",
+        "ma_ribbon",
+        "macd",
+        "mass_index",
+        "mcginley",
+        "median",
+        "mfi",
+        "momentum",
+        "nvi",
+        "obv",
+        "opening_range",
+        "parabolic_sar",
+        "pivot_point_levels",
+        "pmo",
+        "ppo",
+        "premarket_range",
+        "prior_day_levels",
+        "pullback_ma",
+        "pvi",
+        "pvo",
+        "pvt",
+        "pzo",
+        "rci",
+        "rci_ribbon",
+        "relative_volume",
+        "rma",
+        "roc",
+        "rsi",
+        "rvgi",
+        "rvi",
+        "rwi",
+        "sma",
+        "smi",
+        "smi_ergodic",
+        "smi_ergodic_osc",
+        "special_k",
+        "stc",
+        "stdev",
+        "stoch_rsi",
+        "stochastic",
+        "supertrend",
+        "swma",
+        "szo",
+        "tema",
+        "trend_strength",
+        "trix",
+        "tsi",
+        "twap",
+        "ulcer_index",
+        "ultimate",
+        "vhf",
+        "volatility_stop",
+        "volume",
+        "vortex",
+        "vwap",
+        "vwma",
+        "vzo",
+        "williams_r",
+        "wma",
+        "woodies_cci",
+        "iv",
+        "iv_rank",
+        "iv_percentile",
+        "put_call"
+      ],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "Indicators",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "openai"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "openai",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": null,
+      "name": "OpenAI",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "slack"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "slack",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/slack/mark"
+      },
+      "name": "Slack",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "webhook"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "webhook",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/webhook/mark"
+      },
+      "name": "Webhook",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    },
+    {
+      "claims": [
+        "whatsapp"
+      ],
+      "enabled": true,
+      "free": false,
+      "id": "whatsapp",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "mark": {
+        "optical": null,
+        "src": "/plugin/whatsapp/mark"
+      },
+      "name": "WhatsApp",
+      "nodes": [],
+      "products": [],
+      "reason": null,
+      "skill": [],
+      "source": "build",
+      "verbs": [],
+      "version": "0.1.0"
+    }
+  ],
+  "trading": null,
+  "ui": {
+    "display_tz": "America/New_York",
+    "stage": "paper"
+  },
+  "update": {
+    "version": "0.2.0"
+  },
+  "version": "0.1.0"
+}

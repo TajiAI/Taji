@@ -1,0 +1,445 @@
+/* The AI Agent's own chrome around assistant-ui's kit (`kit.css`): a 50px head, the picker, and the note; the kit's
+   thread keeps the chat to a readable measure. Glass everywhere but its pane: in its own window and on the board the
+   frame's (frame.css), floating Taji glass under it (Agent.tsx `Card`); the kit's backgrounds go clear so the glass
+   shows, and the composer's box is solid (--composer). */
+.agent{display:flex;flex-direction:column;min-width:0;min-height:0;
+  --agent:transparent;color:var(--ink);font-size:var(--fs-ui);line-height:18px}
+/* base.css lets only paragraphs and cells be selected; an answer's lists, headings and code are what it says too */
+.agent :is([data-slot="aui_assistant-message-content"],[data-slot="aui_user-message-root"]){-webkit-user-select:text;user-select:text}
+/* The composer's footer stays over the chat as it scrolls, made solid so what scrolls under it is hidden, not read
+   beside the box's row: on the frame's glass the panels' solid body, floating Taji glass's body, and over its pane the pane's ground */
+.agent:not(.float) [data-slot="aui_thread-viewport-footer"]{background:var(--panel-solid)}
+/* floating, a band to the float's sides and foot (the footer's shadow, moved down by its spread so it starts at the footer's
+   top, to the viewport's end), so it reads as the float's own ground, not a patch */
+.agent.float:not([data-place]) [data-slot="aui_thread-viewport-footer"]{background:var(--glass-tint);box-shadow:0 100vmax 0 100vmax var(--glass-tint)}
+.agent[data-place] [data-slot="aui_thread-viewport-footer"]{background:var(--ground)}
+/* Nothing widens the panel or scrolls it sideways: each row fits its width, and this guard clips whatever would not */
+.agent{overflow-x:clip}
+/* The main window's: floating over the charts and under menus and tips, as the floating ticket, on its glass, which
+   comes first; its head's acts circles. Over its pane's body, over the canvas's panes and under its popup and the drop
+   preview, or over the popup it is placed in */
+.agent.float,.agent-glass{position:fixed;z-index:20}
+.agent.float:not([data-place]){overflow:clip;border-radius:var(--r-glass-dialog)}
+.agent-glass{box-shadow:var(--menu-drop)}
+.agent.float .cp-btn{border-radius:50%}
+.agent.float[data-place="pane"]{z-index:2}
+.agent.float[data-place="popup"]{z-index:21}
+/* The `agent` pane's body (plugin.tsx): the slot the conversation lies over, or where it is instead */
+.agent-slot{height:100%}
+.agent-elsewhere{flex-direction:column;gap:var(--sp-12)}
+.agent-elsewhere>p{margin:0}
+/* Its own window (Window.tsx): alone on the frame's field, the window's whole height */
+.cp-window{height:100%;display:flex;padding:var(--frame-gap)}
+.cp-window>.agent{flex:1}
+.cp-head{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:50px;padding:16px 20px 0}
+/* the phone's card while its link is down (Agent.tsx): the link's words and that a message waits */
+.cp-down{flex:none;margin:var(--sp-8) var(--sp-16);padding:var(--sp-12) var(--sp-16);border-radius:var(--r-card);background:var(--surface-2)}
+.cp-gates{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;max-height:50%}
+.cp-gates:not(:empty){padding:0 var(--sp-12) var(--sp-8)}
+.cp-gates:not(:empty)~.cp-body{min-height:var(--cp-need,0)}
+/* In the phone's sheet the request's own Approve and Decline come first: the column keeps its height and the sheet's body scrolls, not a 50% cap that hid them at half */
+.ks-body .cp-gates{flex-shrink:0;max-height:none}
+.ks-body .cp-gates>.apv{overflow-y:visible}
+.cp-name{flex:1;margin:0;font-size:var(--fs-ui);font-weight:400;line-height:18px}
+/* The chat switcher: after the name in the conversation's head, after the title in its pane's; its list the history's */
+.cp-name:has(+.cp-switch){flex:none}
+.select.cp-switch{flex:0 1 auto;min-width:0;max-width:240px;margin-right:auto}
+.cp-chats.float{width:320px;max-height:min(480px,var(--available-height));padding:var(--sp-8)}
+.cp-chats.float>.glass-pane__content{display:block;overflow-y:auto}
+.cp-name .hand-quiet{color:inherit}
+.cp-btn{flex:none;display:grid;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:var(--r-field);background:none;
+  color:var(--ink);cursor:pointer}
+.cp-btn:hover:not([aria-disabled="true"]),.cp-btn[aria-pressed="true"]{background:var(--surface-2)}
+.cp-btn[aria-disabled="true"]{opacity:.4;cursor:default}
+.cp-btn:focus-visible,.cp-chip:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+
+.cp-body{flex:1;min-height:0;display:flex;flex-direction:column}
+.cp-welcome{margin-top:auto;display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-8);padding:19px 20px 24px}
+.cp-welcome-t{display:flex;align-items:center;margin:0 0 var(--sp-4);font-size:var(--fs-title);font-weight:600;line-height:24px}
+.cp-chip{display:inline-flex;align-items:center;gap:var(--sp-6);height:34px;padding:0 12px 0 8px;border:0;border-radius:var(--r-field);
+  background:var(--surface-2);color:var(--ink-white);font:inherit;font-size:var(--fs-title);cursor:pointer}
+.cp-chip:hover:not(:disabled){background:var(--surface-3)}
+@media (pointer:coarse){.cp-chip{height:44px}}
+.cp-chip:disabled{opacity:.4;cursor:default}
+.cp-why{margin:0;color:var(--ink-2)}
+.cp-dots{display:inline-flex;gap:3px;margin-left:var(--sp-6)}
+.cp-dots i{width:4px;height:4px;border-radius:50%;background:var(--ink-2)}
+
+.cp-acts{margin:0 0 var(--sp-4);color:var(--ink-2)}
+.cp-acts b{font-weight:600;color:var(--ink)}
+.cp-acts .cp-live{color:var(--money)}
+.cp-order{display:flex;flex-direction:column;gap:var(--sp-2)}
+.cp-order p{margin:0;display:flex;align-items:center;gap:var(--sp-4);flex-wrap:wrap}
+.cp-order-what{color:var(--ink);font-weight:600}
+.cp-order-leg,.cp-order-said{color:var(--ink)}
+.cp-details{margin-top:var(--sp-4)}
+
+/* The row under the composer's box (thread.aui.tsx), the conversation's and the window's: its controls plain words
+   with no chevron, a faint box on hover and open, their words' ends on the box's inner text edges */
+[data-slot="aui_composer-row"] .select:not(.icon){padding:0 var(--sp-8)}
+[data-slot="aui_composer-row"] .glass-ui-select__icon{display:none}
+/* `+`'s menu: an icon, then the act */
+.tb-menu.cp-add{min-width:280px}
+.cp-add .tb-item>svg{flex:none;color:var(--ink-2)}
+/* The model and mode pickers give way first, the mode (down to its first letters) before the model; Plan in the
+   accent's ink, the model's effort in the second, a box of its own so the space before it (the trigger's name reads
+   it) takes no width */
+.select.cp-mode{flex:0 1000 auto;min-width:52px;max-width:120px}
+.select.cp-plan>.select-v{color:var(--accent)}
+.select.cp-model{flex:0 1 auto;max-width:176px}
+.cp-model-effort{display:inline-block;margin-left:var(--sp-8);color:var(--ink-2)}
+/* Below the width that holds the mode, the model with its effort and Send, the trigger names the model alone */
+@container (max-width:420px){.cp-model-effort{display:none}}
+/* The model popover, held inside the panel: solid, as under reduced transparency, so its words read over a chart; the
+   models, the effort and each switch a section, ruled apart, each led by its quiet label */
+.cp-models.float{display:flex;flex-direction:column;box-sizing:border-box;width:min(360px,var(--available-width));
+  max-height:min(560px,var(--available-height));padding:6px;box-shadow:var(--menu-drop);font-size:var(--fs-ui);line-height:18px}
+.cp-models.float>.glass-pane__glass .glass__tint{opacity:1!important}
+.cp-models.float>.glass-pane__content{overflow-y:auto}
+.cp-models-sec{flex:none;display:flex;flex-direction:column;gap:var(--sp-4);padding-bottom:var(--sp-6)}
+.cp-models-sec>.cp-models-k{padding:var(--sp-8) 12px 0}
+.cp-models-list{display:flex;flex-direction:column;gap:2px}
+.cp-models-item{display:flex;align-items:center;gap:var(--sp-8);width:100%;padding:var(--sp-8) 12px;border:0;border-radius:var(--r-glass-row);
+  background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.cp-models-item:hover{background:var(--wash)}
+.cp-models-item[aria-checked="true"]{background:var(--surface-2)}
+.cp-models-item[aria-checked="true"]:hover{background:var(--surface-3)}
+.cp-models-item>svg{flex:none;color:var(--ink)}
+.cp-models-item>span,.cp-models-switch>span:first-child{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.cp-models-item b,.cp-models-switch b{color:var(--ink);font-weight:500}
+.cp-models-item span span,.cp-models-switch span span{color:var(--ink-2);font-size:var(--fs-dense);line-height:16px}
+.cp-models-row{flex:none;display:flex;flex-direction:column;gap:var(--sp-6);padding:var(--sp-12) 12px;border-top:1px solid var(--hair-glass)}
+/* Claude's six efforts in the popover's width */
+.cp-models .seg{gap:var(--sp-8);max-width:100%}
+.cp-models .seg-btn{padding:0 var(--sp-4);font-size:var(--fs-dense)}
+.cp-models-k{color:var(--ink-2);font-size:var(--fs-dense);line-height:16px}
+.cp-models-switch{flex-direction:row;align-items:center;gap:var(--sp-12)}
+.cp-models-switch>:last-child{flex:none}
+/* A plan card, its own prompt in the message: the question, the plan in a flat well as a command's output, the choices;
+   answered, one quiet line */
+.cp-plan-card{display:flex;flex-direction:column;gap:var(--sp-8);margin:var(--sp-8) 0}
+.cp-plan-q{margin:0;font-weight:600}
+.cp-plan-text{max-height:360px;overflow:auto;padding:var(--sp-8) 12px;border-radius:var(--r-well);background:var(--well);box-shadow:var(--rim-well)}
+.cp-plan-acts{display:flex;flex-wrap:wrap;gap:var(--sp-8)}
+.cp-plan-error{margin:0;color:var(--down);font-size:var(--fs-dense)}
+.cp-plan-done{margin:var(--sp-8) 0;color:var(--ink-2)}
+/* A pane a tool call placed or changed, under its row: the kind's glyph and label, the symbol, Show */
+.cp-pane-card{display:flex;align-items:center;gap:var(--sp-8);margin:var(--sp-4) 0 var(--sp-8);padding:var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-8);border-radius:var(--r-well);background:var(--well);box-shadow:var(--rim-well)}
+/* The registry's glyph is half its box (`lucide.tsx`): a 32px box draws it at 16px, its stroke 1.5px on screen */
+.cp-pane-card>svg{flex:none;width:32px;height:32px;margin:-8px;stroke-width:2.25;color:var(--ink-2)}
+.cp-pane-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-pane-sym,.cp-pane-gone{color:var(--ink-2)}
+.cp-pane-gone{flex:none;font-size:var(--fs-dense)}
+.cp-pane-said{flex:none;color:var(--down);font-size:var(--fs-dense)}
+/* A mode's row: its name over the agent's description */
+.tb-menu:has(.cp-mode-item){max-width:320px}
+.tb-item.cp-mode-item{padding-block:var(--sp-6);white-space:normal}
+.cp-mode-text{display:flex;flex-direction:column;gap:2px;line-height:18px}
+.cp-mode-text span+span{color:var(--ink-2);font-size:var(--fs-dense);line-height:16px}
+/* Zed's context ring: a 16px glyph, a 2px stroke, muted until the context is nearly full */
+.cp-ring{flex:none;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r-field);background:none;cursor:default}
+.cp-ring:hover,.cp-ring[data-popup-open]{background:var(--surface-2)}
+.cp-ring:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.cp-ring circle{fill:none;stroke-width:2}
+.cp-ring-track{stroke:var(--line-strong)}
+.cp-ring-fill{stroke:var(--ink-2)}
+.cp-ring[data-near="true"] .cp-ring-fill{stroke:var(--over)}
+.cp-usage.float{display:flex;flex-direction:column;gap:var(--sp-4);min-width:160px;padding:var(--sp-8) var(--sp-12);
+  box-shadow:var(--menu-drop);font-size:var(--fs-ui);line-height:18px}
+.cp-usage p{margin:0}
+.cp-usage-k{color:var(--ink-2)}
+.cp-usage-sep{color:var(--ink-2)}
+
+/* `@`'s popup over the composer, and a mention's chip in the composer and on a sent question */
+/* A popover in the top layer (composer.tsx), whatever clips its ancestors; the rest resets the user agent's popover box.
+   Over the composer's width and --sp-4 above it; without CSS anchors, the viewport's bottom edge */
+.cp-mentions.float{position:fixed;inset:auto var(--sp-8) var(--sp-8);
+  margin:0;width:auto;height:auto;border:0;background:none;color:inherit;overflow:visible;
+  display:flex;flex-direction:column;max-height:240px;padding:var(--sp-4);box-shadow:var(--menu-drop)}
+@supports (anchor-name:--x){
+  .cp-mentions.float{position-anchor:--composer;inset:auto;bottom:calc(anchor(top) + var(--sp-4));left:anchor(left);right:anchor(right)}
+}
+.cp-refusal{margin:0;padding:0 var(--sp-16);color:var(--ink-2);font-size:var(--fs-dense);overflow-wrap:anywhere}
+.cp-mentions.float>.glass-pane__content{overflow:auto}
+.cp-mentions .cp-why{padding:var(--sp-6) var(--sp-8)}
+.cp-mention{display:flex;align-items:baseline;gap:var(--sp-8);width:100%;min-height:32px;padding:var(--sp-6) var(--sp-8);border:0;border-radius:var(--r-field);
+  background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.cp-mention:hover,.cp-mention[data-highlighted]{background:var(--surface-2)}
+.cp-mention i,.cp-mention-chip i{flex:none;color:var(--ink-2);font-style:normal}
+.cp-mention i{width:52px}
+.cp-mention b{font-weight:600}
+.cp-mention span{min-width:0;overflow:hidden;color:var(--ink-2);text-overflow:ellipsis;white-space:nowrap}
+.cp-mention-chips{display:flex;flex-wrap:wrap;gap:var(--sp-4)}
+.cp-mention-chips--sent{justify-content:flex-end;margin-bottom:var(--sp-4)}
+.cp-mention-chip{display:inline-flex;align-items:center;gap:var(--sp-4);height:24px;padding:0 var(--sp-8);border-radius:var(--r-pill);
+  background:var(--surface-2);color:var(--ink-white)}
+.cp-mention-chip button{display:grid;place-items:center;width:16px;height:16px;padding:0;border:0;background:none;color:var(--ink-2);cursor:pointer}
+.cp-mention-chip button:hover{color:var(--ink)}
+
+/* What a tool returned: a command's output and a file's diff are flat wells on the glass, never glass under text; added
+   and removed lines the performance pair at low alpha (kit.css) */
+.agent .cp-out{margin-top:var(--sp-4)}
+.agent [data-slot="terminal-block"],.agent [data-slot="code-diff"]{max-width:none;border:0;border-radius:var(--r-well);
+  background:var(--well);box-shadow:var(--rim-well);font-family:var(--mono);font-size:var(--fs-dense);line-height:var(--lh-dense)}
+.agent [data-slot="terminal-block"]>div:last-child{min-height:0}
+.agent [data-slot="code-diff"] [class*="tw:animate-in"]{animation:none}
+.cp-more{margin-top:var(--sp-4);padding:var(--sp-2) var(--sp-6);border:0;border-radius:var(--r-control);background:none;color:var(--ink-2);
+  font-size:var(--fs-dense);cursor:pointer}
+.cp-more:hover{background:var(--surface-2);color:var(--ink)}
+/* A notice is quiet: --ink-2, its severity the mark's colour alone */
+.agent [data-slot="guardrail-notice"]{max-width:none;gap:var(--sp-4);margin:var(--sp-8) 0;padding:0;border:0;background:none;color:var(--ink-2)}
+.agent [data-slot="guardrail-notice"]>div:first-child>span:first-child{background:none;color:var(--ink-2)}
+.agent [data-slot="guardrail-notice"][data-severity="warning"]>div:first-child>span:first-child{color:var(--guard)}
+.agent [data-slot="guardrail-notice"][data-severity="error"]>div:first-child>span:first-child{color:var(--down)}
+.agent [data-slot="guardrail-notice"] *{font-size:var(--fs-ui)}
+.agent [data-slot="guardrail-notice"]>div:first-child>span:nth-child(2){white-space:normal}
+.agent [data-slot="guardrail-notice"] p:empty,.agent [data-slot="guardrail-notice"]>div:first-child>span:last-child:empty{display:none}
+/* The kit's Result <pre> sets no face of its own. Code wraps in the column: a reply's code block and a diff's lines
+   run on below, never sideways */
+.agent pre{font-family:var(--mono)}
+.agent pre,.agent pre code,.agent [data-slot="code-diff"]>div:last-child>div>div{white-space:pre-wrap;overflow-wrap:anywhere}
+.agent [data-slot="code-diff"]>div:last-child>div{width:auto}
+.agent [data-slot="code-diff"]>div:last-child>div>div>span:last-child{min-width:0}
+.cp-image{display:block;max-width:100%;margin:var(--sp-8) 0;border-radius:var(--r-well)}
+/* The plan sits flat on the glass: in progress --ink, pending --ink-2, completed struck through in --ink-2 */
+.agent [data-slot="todo-list"]{max-width:none;margin:var(--sp-8) 0;gap:var(--sp-6);color:var(--ink)}
+.agent [data-slot="todo-list"] *{font-size:var(--fs-ui)}
+.agent [data-slot="todo-list"] li[data-status="active"] span{color:var(--ink)}
+.agent [data-slot="todo-list"] li[data-status="pending"] span{color:var(--ink-2)}
+.agent [data-slot="todo-list"] li[data-status="done"] span{color:var(--ink-2)}
+
+/* `/`'s rows on one grid: the command and its input hint sized to the widest (capped, the hint truncating), then every
+   description from one x */
+.cp-commands{display:grid;grid-template-columns:fit-content(min(200px,45%)) minmax(0,1fr);column-gap:var(--sp-16)}
+.cp-command{display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.cp-command .cp-command-name{display:flex;align-items:baseline;gap:var(--sp-6);color:var(--ink)}
+.cp-command b{flex:none;font-weight:600}
+.cp-command i{flex:0 1 auto;width:auto;min-width:0;overflow:hidden;color:var(--ink-2);text-overflow:ellipsis;white-space:nowrap}
+/* The empty chat's welcome sits under the composer's popups: hidden while one is open, not seen through its glass */
+.agent:has(.cp-mentions) .cp-welcome-t{visibility:hidden}
+/* An image's chip in the composer's mentions row: a 40px thumbnail, its name, its X */
+.cp-attach-chip{display:inline-flex;align-items:center;gap:var(--sp-6);max-width:220px;height:48px;padding:var(--sp-4) var(--sp-6) var(--sp-4) var(--sp-4);
+  border-radius:var(--r-field);background:var(--surface-2);color:var(--ink-white)}
+.cp-attach-chip img{flex:none;width:40px;height:40px;border-radius:var(--r-control);object-fit:cover}
+.cp-attach-chip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-attach-chip button{flex:none;display:grid;place-items:center;width:16px;height:16px;padding:0;border:0;background:none;color:var(--ink-2);cursor:pointer}
+.cp-attach-chip button:hover{color:var(--ink)}
+/* A sent question's images over its bubble; one click opens it larger */
+.cp-attach-row--sent{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--sp-4);margin-bottom:var(--sp-4)}
+.cp-attach-row--sent:empty{display:none}
+.cp-attach-thumb{display:block;padding:0;border:0;border-radius:var(--r-field);background:none;cursor:zoom-in}
+.cp-attach-thumb img{display:block;width:72px;height:72px;border-radius:var(--r-field);object-fit:cover}
+.float.cp-preview{position:fixed;inset:0;z-index:41;display:flex;flex-direction:column;gap:var(--sp-8);width:fit-content;height:fit-content;
+  max-width:min(960px,90vw);max-height:90vh;margin:auto;padding:var(--sp-8) var(--sp-12) var(--sp-12);box-shadow:var(--menu-drop)}
+.cp-preview-t{margin:0;padding-right:36px;overflow:hidden;font-size:var(--fs-ui);font-weight:400;line-height:28px;text-overflow:ellipsis;white-space:nowrap}
+.cp-preview-x{position:absolute;top:var(--sp-8);right:var(--sp-8)}
+.cp-preview img{display:block;width:min(720px,80vw);max-height:calc(90vh - 60px);border-radius:var(--r-well);object-fit:contain}
+/* A question sent into the running turn */
+.cp-steer{margin:0 0 var(--sp-4);color:var(--ink-2);font-size:var(--fs-dense);text-align:right}
+.cp-steered{display:flex;flex-direction:column;align-items:flex-end;margin:var(--sp-8) 0 var(--sp-8) 72px}
+.cp-steered-q{margin:0;padding:var(--sp-8) var(--sp-16);border-radius:var(--composer-radius);background:var(--surface-2);color:var(--ink);overflow-wrap:anywhere}
+/* A turn's subagents, a line over the kit's task cards; a card's "always" and what it grants */
+.cp-agents{display:flex;flex-direction:column;gap:var(--sp-4);margin:var(--sp-8) 0}
+.cp-agents-head{margin:0;color:var(--ink-2);font-size:var(--fs-dense)}
+.agent [data-slot="task-card"]{max-width:none}
+.cp-task-result{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.cp-grants{margin:0 0 var(--sp-8) var(--sp-24)}
+/* A shell call's command line on its card, in the terminal block's well */
+.cp-cmd{display:flex;flex-direction:column;gap:var(--sp-4)}
+.cp-cmd-why{margin:0;color:var(--ink-2);font-size:var(--fs-dense)}
+.cp-cmd-line{margin:0;padding:var(--sp-8) var(--sp-12);border-radius:var(--r-well);background:var(--well);box-shadow:var(--rim-well);color:var(--ink);
+  font-family:var(--mono);font-size:var(--fs-dense);line-height:var(--lh-dense);white-space:pre-wrap;overflow-wrap:anywhere}
+/* The chat in Connections' recipe: the agent's words in the page's inks, links in the accent, a table
+   a well set into the glass; your bubble a lit wash; a tool call or the reasoning a quiet row; and what waits on you a
+   card tile (Card, as Connections' first-link tiles): a quiet header over the question, its options rows (a name
+   over its caption on a faint box, lit on hover, the pick a box with a gold check), the text a well, liquikit's acts at the right end */
+.agent .tw\:aui-md-strong{color:var(--ink);font-weight:600}
+.agent .tw\:aui-md-a{color:var(--accent);text-decoration-color:color-mix(in oklab,var(--accent) 40%,transparent);text-underline-offset:3px}
+.agent .tw\:aui-md-a:hover{text-decoration-color:var(--accent)}
+.agent .tw\:aui-md-inline-code{padding:1px 5px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink);font-family:var(--mono);font-size:var(--fs-dense)}
+.agent :is(.tw\:aui-md-ul,.tw\:aui-md-ol)>li::marker{color:var(--ink-2)}
+.agent .tw\:aui-md-blockquote{border-left:2px solid var(--line-strong);color:var(--ink-2)}
+.agent .tw\:aui-md-hr{border:0;height:1px;background:var(--hair-glass)}
+.agent .tw\:aui-md-table{border-collapse:separate;border-spacing:0;border-radius:var(--r-well);background:var(--well-card);box-shadow:var(--rim-well);overflow:hidden}
+.agent .tw\:aui-md-table :is(th,td){border:0;border-top:1px solid var(--rule-well);border-radius:0}
+.agent .tw\:aui-md-table tr:first-child>:is(th,td){border-top:0}
+.agent .tw\:aui-md-th{background:none;color:var(--ink-2);font-weight:400}
+.agent .tw\:aui-md-td{font-variant-numeric:tabular-nums}
+.agent .tw\:aui-user-message-content{background:var(--wash);box-shadow:var(--row-lit)}
+.agent .tw\:bg-primary{background:var(--accent-fill);color:var(--on-accent);box-shadow:var(--accent-edge)}
+.agent .cp-ask{margin-top:var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-16);padding:var(--sp-16)}
+.agent [data-slot="tool-fallback-approval-question"]{gap:var(--sp-8)}
+.agent [data-slot="tool-fallback-approval-question-header"]{color:var(--ink-2);font-size:var(--fs-table-3)}
+.agent .tw\:aui-tool-fallback-approval-question-prompt{font-weight:500;line-height:var(--lh-page)}
+.agent [data-slot="tool-fallback-approval-options"]{display:flex;flex-direction:column;gap:var(--sp-4)}
+.agent [data-slot="tool-fallback-approval-option"]{display:grid;grid-template-columns:minmax(0,1fr) 16px;gap:var(--sp-2) var(--sp-12);align-items:center;
+  width:100%;padding:10px var(--sp-12);border:0;border-radius:var(--r-glass-row);background:var(--select-fill);color:var(--ink);font:inherit;text-align:start;cursor:pointer}
+.agent [data-slot="tool-fallback-approval-option"]:hover:not(:disabled){background:var(--wash)}
+.agent [data-slot="tool-fallback-approval-option"][aria-pressed="true"]{background:var(--surface-3)}
+.agent [data-slot="tool-fallback-approval-option"]:disabled{opacity:.4;cursor:default}
+.agent [data-slot="tool-fallback-approval-option-label"]{grid-column:1;font-weight:500}
+.agent [data-slot="tool-fallback-approval-option-caption"]{grid-column:1;color:var(--ink-2);font-size:var(--fs-table-3);line-height:var(--lh-dense)}
+.agent [data-slot="tool-fallback-approval-option-check"]{grid-area:1/2/span 2;width:16px;height:16px;color:var(--accent);visibility:hidden}
+.agent [aria-pressed="true"]>[data-slot="tool-fallback-approval-option-check"]{visibility:visible}
+.agent .cp-ask [data-slot="textarea"]{min-height:44px;padding:var(--sp-12) 14px;border:0;border-radius:var(--r-glass-field);background:var(--well);
+  box-shadow:var(--rim-well);font-size:var(--fs-ui);resize:none}
+.agent .cp-ask [data-slot="textarea"]:focus-visible{box-shadow:var(--rim-well),var(--rim-focus)}
+.agent [data-slot="tool-fallback-approval-acts"]{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--sp-8)}
+.agent .cp-ask .glass-ui-button__label{font-size:var(--fs-table-2)}
+/* a tool call: its name in ink, an MCP tool's server after it in the second ink, its icon gold while it waits on you
+   and red when it failed */
+.agent [data-slot="tool-fallback-trigger"] b{color:var(--ink);font-weight:500}
+.agent [data-slot="tool-fallback-trigger-server"]{margin-left:var(--sp-6);color:var(--ink-2);font-size:var(--fs-dense)}
+.agent [data-slot="tool-fallback-trigger"][data-status="requires-action"] [data-slot="tool-fallback-trigger-icon"]{color:var(--accent)}
+.agent [data-slot="tool-fallback-trigger"][data-status="incomplete"] [data-slot="tool-fallback-trigger-icon"]{color:var(--down)}
+.agent .cp-bare{display:flex;flex-direction:column;gap:var(--sp-8);margin-top:var(--sp-4)}
+.agent .cp-bare [data-slot="tool-fallback-approval-acts"]{justify-content:flex-start}
+/* Floating "Reply" toolbar over selected message text, and the quote preview above the composer's input */
+.cp-reply-bar.float{display:inline-flex;align-items:center;padding:var(--sp-4);box-shadow:var(--menu-drop)}
+.cp-reply{display:inline-flex;align-items:center;gap:var(--sp-6);min-height:32px;padding:0 var(--sp-12);border:0;border-radius:var(--r-glass-row);
+  background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui);line-height:18px;white-space:nowrap;cursor:pointer}
+@media (hover:hover){.cp-reply:hover{background:var(--wash)}}
+.cp-quote{display:flex;align-items:center;gap:var(--sp-6);min-width:0;height:28px;padding:0 var(--sp-8);border-radius:var(--r-field);
+  background:var(--surface-2);color:var(--ink);font-size:var(--fs-dense);line-height:var(--lh-dense)}
+.cp-quote>svg{flex:none;color:var(--ink-2)}
+.cp-quote-body{display:flex;flex:1;min-width:0;white-space:nowrap}
+.cp-quote-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-quote-dismiss{position:relative;flex:none;display:grid;place-items:center;width:16px;height:16px;padding:0;border:0;border-radius:var(--r-control);
+  background:none;color:var(--ink-2);cursor:pointer}
+.cp-quote-dismiss::after{content:"";position:absolute;inset:-4px}
+.cp-quote-dismiss:hover{color:var(--ink)}
+.cp-quote-sent{display:flex;align-items:center;gap:var(--sp-6);min-width:0;margin-bottom:var(--sp-4);font-size:var(--fs-dense);color:var(--ink-2)}
+.cp-quote-sent>svg{flex:none}
+/* Voice (VoiceLayer.tsx): the toggle's six bars follow `--in` (the microphone) and `--out` (the voice), which the layer writes on every chunk;
+   colour tells listening, hearing and speaking, so reduced motion keeps them. No halo, glow or extra element. */
+.vc-said{display:flex;align-items:center;gap:var(--sp-8);padding-bottom:var(--sp-8);border-bottom:1px solid var(--hair-glass);cursor:default;
+  font-size:var(--fs-ui);line-height:var(--lh-body)}
+.vc-said>svg{flex:none;color:var(--ink-2)}
+.vc-said>p{flex:1;min-width:0;margin:0;color:var(--ink)}
+/* The after-call card (VoiceCard.tsx) in the composer's box: a Card tile, its text left and its acts at the right end;
+   the dialog is a float centred as the voice picker is. */
+.vtc{display:flex;align-items:flex-start;gap:var(--sp-12);margin-bottom:var(--sp-8);padding:var(--sp-12) var(--sp-16);cursor:default;font-size:var(--fs-ui);line-height:var(--lh-body)}
+.vtc-text{flex:1;min-width:0}
+.vtc-text>p{margin:0}
+.vtc-title{color:var(--ink);font-weight:500}
+.vtc-meta{color:var(--ink-2);font-size:var(--fs-dense);font-variant-numeric:tabular-nums}
+.vtc-first{margin-top:var(--sp-4)!important;color:var(--ink-2);overflow-wrap:anywhere}
+.vtc-acts{display:flex;flex:none;gap:var(--sp-8)}
+.float.vtx{position:fixed;inset:0;z-index:41;display:flex;flex-direction:column;gap:var(--sp-12);width:520px;max-width:calc(100vw - 2 * var(--sp-16));height:fit-content;max-height:calc(100vh - 2 * var(--sp-32));margin:auto;padding:var(--sp-16) var(--sp-24) var(--sp-24);box-shadow:var(--menu-drop)}
+.vtx-top{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}
+.vtx-title{margin:0;font-size:var(--fs-dialog);font-weight:600;color:var(--ink)}
+.vtx-lines{flex:1;min-height:0;margin:0;padding:var(--sp-12) var(--sp-16);overflow-y:auto;list-style:none;border-radius:var(--r-well);background:var(--well);box-shadow:var(--rim-well);
+  color:var(--ink);font-size:var(--fs-ui);line-height:var(--lh-body)}
+.vtx-lines>li{overflow-wrap:anywhere}
+.vtx-lines>li+li{margin-top:var(--sp-8)}
+.vtx-copy{align-self:flex-end}
+.vc-toggle{--ripple:1.2s;--stagger:120ms}
+.vc-toggle[data-at]{background:var(--surface-3)}
+.vc-toggle[data-at] svg{color:var(--ink-2)}
+.vc-toggle[data-at="on"][data-hearing] svg{color:var(--ink)}
+.vc-toggle[data-at="on"][data-speaking] svg{color:var(--accent)}
+.vc-toggle svg path:nth-child(1){--w:.6;--i:0}
+.vc-toggle svg path:nth-child(2){--w:.9;--i:1}
+.vc-toggle svg path:nth-child(3){--w:1;--i:2}
+.vc-toggle svg path:nth-child(4){--w:.8;--i:3}
+.vc-toggle svg path:nth-child(5){--w:.95;--i:4}
+.vc-toggle svg path:nth-child(6){--w:.55;--i:5}
+@media (prefers-reduced-motion:no-preference){
+  .vc-toggle[data-at] svg path{transform-box:fill-box;transform-origin:center;scale:1 calc(.3 + .7 * max(var(--in, 0), var(--out, 0)) * var(--w));transition:scale var(--dur-1) linear}
+  .vc-toggle[data-at="opening"] svg path{animation:vc-ripple var(--ripple) ease-in-out calc(var(--i) * var(--stagger)) infinite}
+}
+@keyframes vc-ripple{0%,100%{scale:1 .3}50%{scale:1 1}}
+/* The call bar (VoiceBar.tsx) over the composer's box, solid as the box is: the chip, the status or timer, the acts, and
+   the reply area. Narrow, it sheds End's word, then the timer, the divider and the chip's word. */
+.vb{container:vbar/inline-size}
+.vb-card{display:flex;flex-direction:column;gap:var(--sp-8);padding:var(--sp-8) var(--sp-8) var(--sp-8) var(--sp-12);
+  border:1px solid var(--hair-glass);border-radius:var(--r-composer);background:var(--composer);cursor:default}
+.vb-head{display:flex;align-items:center;gap:var(--sp-8);min-width:0;height:32px}
+.vb-chip{display:inline-flex;flex:none;align-items:center;gap:var(--sp-6);height:24px;padding:0 var(--sp-8);border-radius:var(--r-pill);
+  background:var(--wash);color:var(--ink);font-size:var(--fs-dense)}
+.vb-chip>svg{color:var(--ink-2)}
+.vb-meter{display:inline-flex;align-items:center;gap:2px;height:14px}
+.vb-meter i{width:3px;height:14px;border-radius:var(--r-mark);background:var(--accent);scale:1 calc(.25 + .75 * var(--out, 0) * var(--w))}
+.vb-meter i:nth-child(1){--w:.7}
+.vb-meter i:nth-child(2){--w:1}
+.vb-meter i:nth-child(3){--w:.55}
+.vb-status,.vb-timer{display:inline-flex;align-items:center;gap:var(--sp-8);min-width:0;color:var(--ink-2);font-size:var(--fs-ui);white-space:nowrap}
+.vb-status>span{overflow:hidden;text-overflow:ellipsis}
+.vb-acts{display:flex;align-items:center;gap:var(--sp-4);margin-left:auto}
+.vb-acts .glass-ui-button__label{border-radius:var(--r-button)}
+.vb-mic[aria-pressed="true"] .glass-ui-button__label{background:var(--down-soft);color:var(--down)}
+.vb-sound[aria-pressed="true"] .glass-ui-button__label{background:var(--ink);color:var(--composer)}
+.select.vb-speed{padding:0 var(--sp-8)}
+.vb-div{flex:none;width:1px;height:16px;margin:0 var(--sp-4);background:var(--line-strong)}
+.vb-end{display:inline-flex;align-items:center;gap:var(--sp-6)}
+@container vbar (width < 420px){.vb-end-word{display:none}}
+@container vbar (width < 380px){.vb-timer{display:none}}
+@container vbar (width < 340px){.vb-div{display:none}}
+@container vbar (width < 300px){.vb-chip-word{display:none}}
+/* A status line needs the room a timer does not: the chip's word and the divider give it up */
+@container vbar (width < 420px){.vb-head:has(.vb-status) :is(.vb-chip-word,.vb-div){display:none}}
+.vb-reply{position:relative;height:168px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink-2)}
+.vb-reply p{margin:0}
+.vb-reply [data-lit]{color:var(--ink)}
+.vb-lead{margin-bottom:var(--sp-4);font-size:var(--fs-lead);line-height:1.35;font-weight:500}
+.vb-body+.vb-lead,.vb-body+.vb-body{margin-top:var(--sp-8)}
+.vb-heard{color:var(--ink);font-size:var(--fs-lead);line-height:1.35}
+.vb-heard[data-fading]{opacity:0}
+.vb-quiet{display:flex;align-items:center}
+.vb-speeds.float{width:240px;padding:var(--sp-12) var(--sp-16) var(--sp-12)}
+.vb-speeds-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:var(--sp-8);font-size:var(--fs-ui)}
+.vb-speeds-title{margin:0;font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
+.vb-speeds-head output{color:var(--ink-2)}
+.vb-range{display:block;width:100%;height:20px;margin:0;appearance:none;background:none;cursor:pointer}
+.vb-range::-webkit-slider-runnable-track{height:2px;border-radius:var(--r-mark);background:linear-gradient(to right,var(--ink) var(--pct),var(--line-strong) var(--pct))}
+.vb-range::-webkit-slider-thumb{appearance:none;width:14px;height:14px;margin-top:-6px;border-radius:50%;background:var(--ground);border:2px solid var(--ink)}
+.vb-range::-moz-range-track{height:2px;border-radius:var(--r-mark);background:var(--line-strong)}
+.vb-range::-moz-range-progress{height:2px;border-radius:var(--r-mark);background:var(--ink)}
+.vb-range::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:var(--ground);border:2px solid var(--ink)}
+.vb-stops{display:flex;justify-content:space-between;margin-top:var(--sp-4);color:var(--ink-2);font-size:var(--fs-table-3)}
+.vb-stops [data-on]{color:var(--ink)}
+/* The dock: Taji glass fixed 16px from the window's bottom right, dragged by `translate` */
+.vb-dock.float{position:fixed;right:16px;bottom:16px;z-index:22;display:flex;align-items:center;gap:var(--sp-4);padding:var(--sp-4) var(--sp-6);touch-action:none}
+/* A phone's dock clears its bar (52px) and the orb raised 14px above it */
+html:has(.frame[data-compact]) .vb-dock.float{bottom:calc(82px + env(safe-area-inset-bottom))}
+.vb-dock .vb-end-word{display:none}
+.vb-orb{display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
+@media (prefers-reduced-motion:no-preference){
+  .vb-meter i{transition:scale var(--dur-1) linear}
+  .vb-heard{transition:opacity var(--dur-heard) linear}
+}
+/* A phone's targets: 44px, 8px apart */
+@media (pointer:coarse){
+  .vb-acts,.vb-dock.float{gap:var(--sp-8)}
+  .vb-head{height:44px}
+  :is(.vb,.vb-dock) .glass-ui-button__label,.vb-orb{width:44px;height:44px}
+  .select.vb-speed,.vb-end{min-width:44px;height:44px}
+  .vb-range{height:44px}
+  /* 44px targets need the room: the divider and the chip's word go with End's */
+  @container vbar (width < 420px){.vb-div,.vb-chip-word{display:none}}
+}
+
+/* In the phone's sheet (kit/ui/Sheet.tsx; ui/mock/phone/skeleton.html): the chat's title is the head's, and every
+   control of the conversation is a 44px target 8px from the next */
+/* the sheet is its one surface: no panel glass or rim of its own */
+.ksheet>.ks-body>.agent{flex:1;border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+.ksheet>.ks-body>.agent::after{content:none}
+.ksheet .select.cp-switch{height:44px;max-width:none;font-size:var(--fs-lead);font-weight:600}
+.ksheet .agent :is([data-slot="reasoning-trigger"],[data-slot="tool-group-trigger"]){min-height:44px}
+.ksheet .agent [data-slot="tooltip-trigger"]{width:44px;height:44px}
+.ksheet .agent .tw\:aui-thread-scroll-to-bottom{top:-52px}
+.ksheet .agent :has(>[data-slot="tooltip-trigger"]){gap:8px}
+.ksheet .agent :is([data-slot="tool-fallback-approval-acts"],.cp-plan-acts) button{min-height:44px}
+.ksheet [data-slot="aui_composer-shell"]{padding-block:0}
+.ksheet [data-slot="aui_composer-shell"] textarea{min-height:44px;padding-block:10px}
+.ksheet [data-slot="aui_composer-shell"] button{min-width:44px;min-height:44px}
+.ksheet .vc-toggle .glass-ui-button__label{height:44px}
+.ksheet [data-slot="aui_composer-row"] .select{min-width:44px;height:44px}
+.ksheet .cp-chats :is([data-slot="aui_thread-list-root"],[data-slot="aui_thread-list-items"]){gap:8px}
+.ksheet .cp-chats :is([data-slot="aui_thread-list-item"],button,input){height:44px}
+/* forced colours drop the wells' rims, your bubble's wash and the send's accent: a system-colour edge instead */
+@media (forced-colors:active){
+  :is(.cp-plan-text,.cp-pane-card,.vtx-lines,.cp-cmd-line,.agent .tw\:aui-md-table,.agent .tw\:aui-user-message-content,.agent .cp-ask [data-slot="textarea"]),
+  .agent :is([data-slot="terminal-block"],[data-slot="code-diff"]){outline:1px solid CanvasText;outline-offset:-1px}
+  .agent .tw\:bg-primary{outline:2px solid ButtonText;outline-offset:-2px}
+}

@@ -1,0 +1,12 @@
+id = "{{id}}"
+name = "{{id}}"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[grants]
+reads = ["screener"]
+
+[[ui.panes]]
+kind = "{{id}}.map"
+label = "Map"
+reads = ["/get/screener"]

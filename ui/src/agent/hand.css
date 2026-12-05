@@ -1,0 +1,23 @@
+/* A chat's standing (`HandStrip.tsx`): the agent's mark, a spin while it works, else a dot, gold only where it waits on the user. */
+.hand{display:inline-flex;align-items:center;gap:var(--sp-6);min-width:0}
+.hand-mark{flex:none;width:16px;height:16px}
+.hand-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink-2)}
+.hand:is([data-state="needs_you"],[data-state="asking"]) .hand-dot{background:var(--accent)}
+.hand-label,.hand-quiet{color:var(--ink-2)}
+.hand-strip{display:flex;flex-wrap:wrap;gap:var(--sp-8) var(--sp-12);margin-top:var(--sp-12);font-size:var(--fs-ui);color:var(--ink)}
+.hand-say{display:inline-flex;align-items:center;gap:var(--sp-6);min-width:0;margin:0}
+.hand-name{font-weight:500}
+.hand-last{flex:1 1 6em;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--fs-dense);color:var(--ink-2)}
+.hand-why{flex-basis:100%;margin:0;color:var(--ink-2)}
+.hand-acts{display:flex;gap:var(--sp-8);margin-left:auto}
+@media (prefers-reduced-motion:reduce){.hand .spin{animation:none}}
+/* The toolbar chip (`AgentChip.tsx`) and its popover: a strip per hand under a head with Open chat. */
+.hand-trigger{max-width:280px;font-size:var(--fs-ui)}
+.hand-trigger .hand-chip{overflow:hidden;white-space:nowrap}
+/* In the Trade group it gives way with the book chip (chip.css), down to its mark and chevron */
+.fr-toolbar .trade>.hand-trigger{flex-shrink:1;min-width:56px}
+@container bar (width < 760px){.fr-toolbar .trade>.hand-trigger{max-width:56px}}
+.hand-pop{width:440px;max-width:calc(100vw - 16px);padding:var(--sp-8) var(--sp-12) var(--sp-12)}
+.hand-pop-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-8)}
+.hand-pop-title{margin:0;font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
+.hand-pop .hand-strip+.hand-strip{padding-top:var(--sp-12);border-top:1px solid var(--line)}

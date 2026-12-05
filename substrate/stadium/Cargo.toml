@@ -1,0 +1,32 @@
+[package]
+name = "stadium"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+description = "Event-sourced execution core (journal, state machine, risk gate, reconciler)."
+
+[dependencies]
+taji-brokerage = { path = "../taji-brokerage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+jiff = { version = "1", features = ["serde"] }
+rust_decimal = { version = "1", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
+# `future::join_all` for `Command::Batch`'s concurrent wire phase.
+futures-util = { workspace = true }
+# `log`: with no tracing subscriber installed, events reach the `log` logger the host sets up.
+tracing = { version = "0.1", features = ["log"] }
+sha2 = "0.11"
+
+[dev-dependencies]
+chrono = "0.4"
+proptest = "1"
+tokio = { version = "1", features = ["test-util", "macros", "rt-multi-thread"] }
+toml = "1.1"
+
+[lints]
+workspace = true

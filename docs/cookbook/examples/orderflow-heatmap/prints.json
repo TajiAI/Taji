@@ -1,0 +1,12 @@
+[
+  {
+    "ts_utc": 1796330880,
+    "ts_ms": 1796330880485,
+    "price": 5000,
+    "size": 12.0,
+    "side": -1,
+    "knowable_utc": 1796330880,
+    "recorded": true,
+    "version": "0.1.0"
+  }
+]

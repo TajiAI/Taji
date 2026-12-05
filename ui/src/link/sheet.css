@@ -1,0 +1,113 @@
+/* The link sheet: one position for every form, Taji glass's body (`SHEET_GLASS`) docked right under the toolbar;
+   no dim, so the page behind turning green is the feedback. Under 720px it docks to the foot, full width.
+   A form the sheet's realm draws (`ui/src/sheet/`) sits in a view over the page's empty pane (`[data-slot]`), its
+   whole box the pane's padding box; drawn outside the view (a tab of its own, a walk, a scene, or a phone's page, which
+   draws the forms itself) it takes the pane's place and body, solid. */
+.sheet-scrim{position:fixed;inset:calc(var(--frame-gap) + var(--frame-toolbar)) 0 0 0;z-index:40}
+.glass-pane.lsheet{position:fixed;z-index:41;top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap));right:var(--frame-gap);bottom:var(--frame-gap);
+  width:420px;max-width:calc(100vw - 2 * var(--frame-gap));display:flex;flex-direction:column;--glass-accent:var(--accent)}
+.lsheet:focus-visible{outline:none}
+.lsheet>.glass-pane__content{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+html.sheet-view,html.sheet-view body{background:transparent}
+.lsheet{--glass-pane-ink:var(--ink)}
+.glass-pane.lsheet,html:not(.sheet-view) .lsheet:not(.glass-pane){box-shadow:var(--glass-shadow)}
+html.sheet-view .lsheet,html:not(.sheet-view) .lsheet:not(.glass-pane){position:fixed;display:flex;flex-direction:column;--glass-accent:var(--accent);color:var(--ink)}
+/* Its own fill, Taji glass's body solid: the page paints nothing behind a form it cannot see into. */
+html.sheet-view .lsheet{inset:0;border-radius:var(--r-glass-dialog);background:var(--glass-tint)}
+html:not(.sheet-view) .lsheet:not(.glass-pane){z-index:41;top:var(--frame-gap);right:var(--frame-gap);bottom:var(--frame-gap);width:420px;max-width:calc(100vw - 2 * var(--frame-gap));
+  border-radius:var(--r-glass-dialog);background:var(--glass-tint)}
+.lsheet .ls-pad{flex:1 1 auto;min-height:0;overflow:auto;padding:var(--sp-24)}
+@media (max-width:719px){
+  .glass-pane.lsheet,html:not(.sheet-view) .lsheet:not(.glass-pane){top:auto;left:max(var(--frame-gap),env(safe-area-inset-left));right:max(var(--frame-gap),env(safe-area-inset-right));bottom:max(var(--frame-gap),env(safe-area-inset-bottom));width:auto;max-height:85dvh}
+  /* An empty pane has no height of its own to grow to. */
+  .glass-pane.lsheet[data-slot]{height:85dvh}
+  html:not(.sheet-view) .lsheet :is(.ls-go,.ls-act){display:flex;width:100%}
+  html:not(.sheet-view) .lsheet :is(.ls-go,.ls-act)>.glass-pane{display:block;width:100%}
+  html:not(.sheet-view) .lsheet :is(.ls-go,.ls-act) .glass-ui-button__label{display:flex;width:100%}
+}
+/* The view's width is the pane's, never the window's: the pane is 420 px wide exactly when the window is not narrow. */
+@media (max-width:419.5px),(min-width:420.5px){
+  html.sheet-view .lsheet :is(.ls-go,.ls-act){display:flex;width:100%}
+  html.sheet-view .lsheet :is(.ls-go,.ls-act)>.glass-pane{display:block;width:100%}
+  html.sheet-view .lsheet :is(.ls-go,.ls-act) .glass-ui-button__label{display:flex;width:100%}
+}
+.ls-head{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-12)}
+.ls-head .t-title{font-size:var(--fs-dialog);font-weight:600}
+.lsheet .t-body{font-size:var(--fs-ui);line-height:var(--lh-page)}
+.ls-title{display:flex;align-items:center;gap:var(--sp-8)}
+.ls-logo{width:auto;flex:none}
+.ls-label{font-size:var(--fs-ui);font-weight:500;color:var(--ink-2)}
+.ls-lede{color:var(--ink-2);margin-top:var(--sp-4)}
+.ls-tabs{margin-top:var(--sp-12)}
+.ls-done{margin-top:var(--sp-16);color:var(--ink)}
+/* The last screen: the check and what is linked, then what it serves. */
+.ls-linked{display:flex;align-items:center;gap:var(--sp-8);margin-top:var(--sp-16);font-size:var(--fs-title);font-weight:600;color:var(--ink)}
+.ls-linked>svg{flex:none;color:var(--yours)}
+.ls-code{margin-top:var(--sp-8);color:var(--ink-2)}
+.ls-can{margin-top:var(--sp-8);color:var(--ink-2)}
+/* A step's kept failure, and its wait's clock. */
+.ls-well{display:flex;align-items:flex-start;gap:var(--sp-8)}
+.ls-well>svg{flex:none;margin-top:var(--sp-2);color:var(--danger)}
+.ls-detail{display:block;margin-top:var(--sp-4);color:var(--ink-2)}
+.ls-clock{color:var(--ink-2)}
+/* White plate, black modules: a phone's scanner needs dark on light. */
+.ls-qr{display:block;margin-top:var(--sp-16);width:240px;height:240px;border-radius:var(--r-card)}
+.ls-pair{margin-top:var(--sp-16);font:500 var(--fs-page-title)/1.2 var(--mono);color:var(--ink)}
+.ls-src{margin-top:var(--sp-8);font-size:var(--fs-dense);color:var(--ink-2)}
+.ls-src a{color:var(--accent);text-decoration:none}
+.ls-src a:hover{text-decoration:underline}
+.lsheet .ls-field{display:flex;flex-direction:column;align-items:stretch;gap:var(--sp-6);margin-top:var(--sp-16)}
+.lsheet .ls-field+.ls-field{margin-top:var(--sp-12)}
+/* A `paste` form's: the address paste beside its button, and the sealed-key sign-in on its own line. */
+.ls-row{display:flex;align-items:center;gap:var(--sp-8)}
+.ls-row>.glass-ui-input{flex:1}
+.ls-row>.glass-ui-button{flex:none}
+/* A field an agent filled: who filled it, where its input was, beside Discard. */
+.ls-carried>.t-body{flex:1;color:var(--ink)}
+.ls-alt{margin-top:var(--sp-16)}
+.ls-lab{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12)}
+.ls-err{font-size:var(--fs-ui);color:var(--danger)}
+.lsheet .glass-ui-input__control:disabled{opacity:.4;cursor:not-allowed}
+/* a Select's well, drawn in CSS to the glass Input's resting look beside it (no pane: one per field would spend the
+   pane budget on a look CSS matches at rest) */
+.ls-pick{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-8);width:100%;height:44px;padding:0 14px;
+  border-radius:var(--r-glass-field);background:rgb(from var(--glass-pane-tint) r g b/50%);box-shadow:inset 0 0 0 1px var(--hair-glass);
+  font:400 var(--fs-page-name)/1 var(--sans);color:inherit;text-align:left}
+.ls-pick-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Acts wrap rather than squeeze, at any width: the pane's or the window's. */
+.ls-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--sp-12);margin-top:var(--sp-24)}
+.ls-foot>.t-body{flex-basis:100%}
+.ls-foot .t-body,.ls-foot .ls-err{margin-right:auto}
+.ls-foot .t-body{color:var(--ink-2)}
+.ls-quiet{height:24px;padding:0;font-size:var(--fs-dense);color:var(--ink-2)}
+.ls-quiet:hover{color:var(--ink)}
+/* guidance, not a state: --pend is for what waits */
+.lsheet .ls-note{font-size:var(--fs-ui);color:var(--ink-2)}
+.ls-one{margin-top:var(--sp-16)}
+.ls-go{flex:none}
+/* a pasted secret that is no password (a sign-in's address): its characters hidden without a password field */
+.ls-masked .glass-ui-input__control{-webkit-text-security:disc}
+.ls-card{margin-top:var(--sp-16);padding:var(--sp-12);border:1px solid var(--line);border-radius:var(--r-card)}
+.ls-card .t-body{margin-top:var(--sp-4);color:var(--ink)}
+.ls-lines{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-4) var(--sp-16);margin-top:var(--sp-16);font-size:var(--fs-ui)}
+.ls-lines dt{color:var(--ink-2)}
+.ls-lines dd{color:var(--ink)}
+.ls-money{margin-top:var(--sp-16);color:var(--danger)}
+.ls-brief{display:flex;flex-direction:column;margin:var(--sp-16) 0 0}
+.ls-brief dt{margin-top:var(--sp-12)}
+.ls-brief dt:first-child{margin-top:0}
+.ls-brief dd{margin:var(--sp-4) 0 0;font-size:var(--fs-ui);color:var(--ink)}
+.ls-brief dd .ls-tabs{margin-top:0}
+.ls-brief-risk{display:block}
+.ls-tabs+.ls-brief-risk{margin-top:var(--sp-8)}
+/* The flow handed to the Agent (the Ask row, then `HandStrip`): under the head on every step, so it stays put when the rail moves. */
+.ls-hand{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--sp-8) var(--sp-12);margin-top:var(--sp-12)}
+.ls-hand>.t-body{flex:1 1 12em;color:var(--ink-2)}
+.ls-hand>.ls-hand-row{flex:none}
+.ls-hand-mark{flex:none;width:16px;height:16px}
+.ls-hand-row{display:flex;align-items:center;gap:var(--sp-8);max-width:100%}
+.ls-hand-agent{display:inline-flex;align-items:center;gap:var(--sp-6);min-width:0}
+.ls-hand-one{display:inline-flex;align-items:center;min-width:0;padding:0 var(--sp-4);color:var(--ink)}
+.ls-hand+.ls-steps-box,.hand-strip+.ls-steps-box{margin-top:var(--sp-16)}
+/* forced colours drop the sheet's edge and the pick's rim: a CanvasText edge instead */
+@media (forced-colors:active){.lsheet,.ls-pick{outline:1px solid CanvasText;outline-offset:-1px}}

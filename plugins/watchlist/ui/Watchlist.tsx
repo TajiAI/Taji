@@ -1,0 +1,1800 @@
+// The desk's watchlist: the kernel's `desk/<id>/watchlist` under a
+// head of the list's switcher, + and ⋯. Rows are symbols and `###` sections; a
+// column head sorts the view alone, ascending then descending, and the ↺ at the
+// head's end returns the kept order. A flagged row's tab unflags it; a row hovered shows a grey one that flags it. A row click (or ↓/Space, ↑/⇧Space with the list focused, wrapping at the ends)
+// picks it and charts it on the focused pane; ⇧↓/⇧↑ and ⌘A widen the selection,
+// Esc clears it, and Delete, ⌥↵ (flag) and the row menu's acts take the whole
+// selection. ⇧W opens the Watchlists dialog, whose star puts a list in the
+// favourites strip under the title. Upload list… reads the `.txt` into a new list
+// (`listfile.ts`), Download list writes one; the head's table button opens the
+// Advanced view. A hotlist picked in the dialog shows read-only in the list's
+// place, in its provider's rank, under a locked title whose menu's Make a copy…
+// turns its rows into a Desk list and whose recent lists return to one; it never
+// writes the Desk itself. A pick is the desk's (`picked.ts`), which the Details pane reads; in the right bar the list
+// sits over the picked symbol's details, or Symbol notes, split by a draggable rule. On the phone (`useCompact`) a row is
+// two lines, the symbol and its last over its name and change %, with no column heads; its ⋯ opens the row menu in the
+// sheet, ending in the row's Remove, and a section's × stands as a 44px button.
+import { Menu } from "@base-ui/react/menu";
+import { useQuery } from "@tanstack/react-query";
+import { AlarmClockPlus, ArrowDown, ArrowUp, Brush, ChartColumn, ChevronLeft, ChevronRight, CirclePlus, Copy, Download, Ellipsis, FolderOpen, ListPlus, Lock, Pencil, Plus, RotateCcw, Rows2, SquarePen, Table2, Upload, X } from "lucide-react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import { flushSync } from "react-dom";
+import { DASH, percent } from "@taji/kit/book/rows";
+import { setSymbol, setView, type DockProps, type LinkNode, act as actOn, getProduct, getRows, keep, onSettings, QUOTED, Refused, setting, useDayQuote, useNode, useProductEach, useQuotes, verb, type DayQuote, type DetailsRow } from "@taji/plugin";
+import { SymbolSearch, send } from "@taji/plugin/window";
+import {
+  fmtPrice,
+  occOption,
+  precision,
+  specOf,
+  type WireSpec,
+} from "@taji/kit/chart/instrument";
+import { acted, drawn } from "@taji/kit/chart/perf";
+import { useCompact } from "@taji/kit/shell/compact";
+import { enter } from "@taji/kit/shell/keys";
+import { keysOf, keyText, useKeymap } from "@taji/kit/shell/keymap";
+import type { ShortcutId } from "@taji/kit/shell/shortcuts";
+import { useHeld } from "@taji/kit/table/held";
+import { decimalNumber } from "@taji/kit/state/arrow";
+import { symbolsWord, textOf } from "@taji/kit/state/item";
+import { refusalLine } from "@taji/kit/trade/refusal";
+import DelayedChip, { OffChip } from "@taji/kit/ui/DelayedChip";
+import { feedLines } from "@taji/kit/chart/feed";
+import Logo from "@taji/kit/ui/Logo";
+import Tick from "@taji/kit/ui/Tick";
+import { arrived, pick as pickOne, usePicked } from "./picked";
+import { openNotes } from "./SymbolNotes";
+import Advanced from "./advanced/Advanced";
+import { FLAGS, FlagTab, type Flag } from "@taji/kit/desk/flags";
+import { download, fileName, formatList, listName, parseList, uploadLine, type Listing } from "@taji/kit/desk/listfile";
+import { hotRows, queryOf, unservedLine } from "./hotlists";
+import Watchlists, { type Hot } from "./Watchlists";
+import "./desk.css";
+import Float from "@taji/kit/ui/Float";
+import PhoneSheet from "@taji/kit/ui/Sheet";
+import Said, { useSaid } from "@taji/kit/ui/Said";
+import { sortLine } from "@taji/kit/ui/sortLine";
+import { Updown } from "@taji/kit/ui/Select";
+import { Unserved } from "@taji/plugin";
+import { compact } from "@taji/kit/desk/figures";
+import type { WatchRow } from "@taji/kit/desk/rows";
+
+/** The kernel's listings whose symbol is exactly `ticker`, every class: what an uploaded row is. */
+const listedAs = (ticker: string) =>
+  getProduct<{ rows?: Listing[] }>("search", `search=${encodeURIComponent(ticker)}&exact=1`).then((answer) => answer.rows ?? []);
+
+export type Column = "last" | "change" | "change_pct" | "volume" | "ext";
+
+export type SectionRow = { symbol: string; section: string };
+export type Row = WatchRow | SectionRow;
+/** The figures the kernel sends as exact decimal strings. */
+type Figure = "last" | "prev_close" | "change" | "change_pct" | "volume" | "session_close" | "ext_change" | "ext_change_pct";
+type WireRow =
+  | (Omit<WatchRow, "instrument" | Figure> & { instrument: WireSpec } & Record<Figure, string | null>)
+  | SectionRow;
+export type WatchNode = {
+  name: string;
+  /** Every list, the active first; `symbols` its symbol rows. */
+  lists: { name: string; symbols: number }[];
+  /** The Desk's flag per symbol, across every list. */
+  flags: Record<string, Flag>;
+  columns: Column[];
+  logo: boolean;
+  show: "symbol" | "name";
+  rows: Row[];
+};
+export type Sort = { col: "symbol" | Column; dir: 1 | -1 } | null;
+
+export const isSection = (row: Row): row is SectionRow => "section" in row;
+
+/** The row under the kernel's day (`stream quotes`): the stream's last and its figures where it states a last, else
+ *  the node's own, and why the stream is not live where it is not. Chg is the regular session's, Ext the extended move
+ *  beside it, as the kernel states each. A day stating no change (its previous daily bar not served yet) leaves the
+ *  node's change. */
+export function withDay(row: WatchRow, day: DayQuote | undefined): WatchRow {
+  const off = {
+    ...(day?.refused !== undefined ? { refused: day.refused, ...(day.refused_code ? { refused_code: day.refused_code } : {}) } : {}),
+    ...(day?.lapsed !== undefined ? { lapsed: day.lapsed } : {}),
+  };
+  if (!day || day.last === null) return { ...row, ...off };
+  const changed = day.change !== null;
+  return {
+    ...row,
+    ...off,
+    last: decimalNumber(day.last),
+    prev_close: changed ? decimalNumber(day.prev_close) : row.prev_close,
+    change: changed ? decimalNumber(day.change) : row.change,
+    change_pct: changed ? decimalNumber(day.change_pct) : row.change_pct,
+    session_close: changed ? decimalNumber(day.session_close) : row.session_close,
+    ext_change: decimalNumber(day.session_change),
+    ext_change_pct: decimalNumber(day.session_change_pct),
+    session: day.session,
+    ...(day.delayed ? { delayed: true as const } : {}),
+  };
+}
+
+/** Why the row is not live, in the user's words: its refusal (each provider by name; where nothing linked serves it,
+ *  where to link one), else its lapse. */
+export const offWords = (row: WatchRow): string =>
+  row.refused ? feedLines(row.refused, row.refused_code, textOf(row.symbol), "live prices").join(" ") : (row.lapsed ?? "");
+
+/** The quoted rows' streams, one per item: `equity:ES` and `future:ES` are two instruments. */
+export function quoteAsks(rows: Row[]): string[] {
+  return [...new Set(rows.flatMap((row) => (!isSection(row) && QUOTED.has(row.class) ? [row.symbol] : [])))];
+}
+
+/** The list read: the node, `null` while it loads or where it was refused, and the refusal beside it. */
+export type WatchRead = { list: WatchNode | null; error: Error | null };
+
+/** The node with each row's instrument read; `list` `null` while it loads or where `error` refused it. */
+function useWatchNode(deskId: string | null): WatchRead {
+  const { data: node, error } = useNode<Omit<WatchNode, "rows"> & { rows: WireRow[] }>(
+    deskId ? `desk/${deskId}/watchlist` : null,
+  );
+  const decoded = useMemo(
+    () =>
+      node
+        ? {
+            ...node,
+            rows: node.rows.map((row) =>
+              "section" in row
+                ? row
+                : {
+                    ...row,
+                    instrument: specOf(row.instrument),
+                    last: decimalNumber(row.last),
+                    prev_close: decimalNumber(row.prev_close),
+                    change: decimalNumber(row.change),
+                    change_pct: decimalNumber(row.change_pct),
+                    volume: decimalNumber(row.volume),
+                    session_close: decimalNumber(row.session_close),
+                    ext_change: decimalNumber(row.ext_change),
+                    ext_change_pct: decimalNumber(row.ext_change_pct),
+                  },
+            ),
+          }
+        : null,
+    [node],
+  );
+  return { list: decoded, error };
+}
+
+/** `list` under the kernel's day, a new node on every tick of its symbols; `quoted` false reads no day and is `list`. */
+function useDays(list: WatchNode | null, quoted: boolean): WatchNode | null {
+  const asks = quoteAsks(list?.rows ?? []);
+  const days = useQuotes(quoted ? asks : []);
+  return useMemo(() => {
+    if (!list || !quoted) return list;
+    // `days` is a new array whenever a day or the symbols move, so `asks` is read with it.
+    const dayOf = new Map(asks.map((ask, i) => [ask, days[i]]));
+    return { ...list, rows: list.rows.map((row) => (isSection(row) ? row : withDay(row, dayOf.get(row.symbol)))) };
+  }, [list, days, quoted]);
+}
+
+/** The node with each row's instrument read and the kernel's day over it; `list` `null` while it loads or is refused. */
+export function useWatchlist(deskId: string | null): WatchRead {
+  const { list, error } = useWatchNode(deskId);
+  return { list: useDays(list, true), error };
+}
+
+const MINUS = "−";
+/** A rise carries no sign, its colour says it. */
+const sign = (n: number) => (n < 0 ? MINUS : "");
+export const hue = (n: number | null) =>
+  n === null || n === 0 ? undefined : n < 0 ? "down" : "up";
+
+/** Every figure of a row prints at one precision: its tick's where the kernel states one, else cents
+ *  for a price of a dollar and over (BTC's `50,000.10`, not the quote's `50,000.0955`) and its own decimals under. */
+export function digits(row: WatchRow): number {
+  const prices = [row.last, row.prev_close].filter(
+    (n): n is number => n !== null,
+  );
+  if (row.instrument.tick === null && prices.every((n) => n >= 1)) return 2;
+  return precision(
+    prices.map((n) => ({ o: n, h: n, l: n, c: n })),
+    row.instrument,
+  );
+}
+
+export const signed = (row: WatchRow, n: number | null) =>
+  n === null
+    ? DASH
+    : sign(n) + fmtPrice(Math.abs(n), row.instrument, digits(row));
+
+/** The row ↓ (`step` 1) or ↑ (-1) lands on from `at` of `count`, wrapping at the ends as it does; from none (-1), the first or the last. */
+export const stepTo = (at: number, step: 1 | -1, count: number) =>
+  at === -1 ? (step === 1 ? 0 : count - 1) : (at + step + count) % count;
+
+/** An option reads by its short name, an index without its `$` (`SPX`); every other symbol as it is spelled. */
+function label(row: WatchRow): string {
+  const text = textOf(row.symbol);
+  const option = row.class === "option" ? occOption(text) : null;
+  return option ? option.short : row.class === "index" ? text.replace(/^\$/, "") : text;
+}
+
+/** The columns in its order: the head's word, the menu's, the cell, and its flex basis; a `held` one never
+ *  shrinks. The kept set is the list's: `fitting` draws those that leave Symbol `SYMBOL_MIN` at the pane's
+ *  width, the rest leave in `LEAVES` order. Head and row share one flex rule: each grows alike from its basis
+ *  and, too narrow, the rest shrink by their bases less padding. The bases are the 75, 70, 60 trimmed to
+ *  what `50,000.10`, `556.25` and `0.70%` need, the rest to Symbol's 90 (desk.css). */
+const COLUMNS: {
+  id: Column;
+  head: string;
+  item: string;
+  cell: (row: WatchRow) => { text: string; hue?: string };
+  basis: number;
+  held?: true;
+}[] = [
+  {
+    id: "last",
+    head: "Last",
+    item: "Last",
+    cell: (row) => ({
+      text:
+        row.last === null
+          ? DASH
+          : fmtPrice(row.last, row.instrument, digits(row)),
+    }),
+    basis: 77,
+  },
+  {
+    id: "change",
+    head: "Chg",
+    item: "Change",
+    cell: (row) => ({ text: signed(row, row.change), hue: hue(row.change) }),
+    basis: 56,
+  },
+  {
+    id: "change_pct",
+    head: "Chg%",
+    item: "Change %",
+    cell: (row) => ({
+      text: percent(row.change_pct),
+      hue: hue(row.change_pct),
+    }),
+    basis: 52,
+    held: true,
+  },
+  {
+    id: "volume",
+    head: "Vol",
+    item: "Volume",
+    cell: (row) => ({ text: compact(row.volume) ?? DASH }),
+    basis: 60,
+    held: true,
+  },
+  {
+    id: "ext",
+    head: "Ext",
+    item: "Extended hours",
+    cell: (row) => ({
+      text: percent(row.ext_change_pct),
+      hue: hue(row.ext_change_pct),
+    }),
+    basis: 50,
+  },
+];
+
+/** The room Symbol keeps: the logo (18), its gap (6), the cell's padding (4) and about three characters. */
+const SYMBOL_MIN = 52;
+/** The order columns leave a narrow pane in; Last never does. */
+const LEAVES: Column[] = ["ext", "change", "volume", "change_pct"];
+
+/** `on` less the columns a pane `width` wide cannot hold beside `SYMBOL_MIN` (the row's 16px lead and 8px end included), in `LEAVES` order; an unmeasured width (0) keeps all. */
+export function fitting(on: Column[], width: number): Column[] {
+  if (width <= 0) return on;
+  const basis = (id: Column) => COLUMNS.find((col) => col.id === id)!.basis;
+  const need = (set: Column[]) => 16 + SYMBOL_MIN + 8 + set.reduce((sum, id) => sum + basis(id), 0);
+  let shown = on;
+  for (const id of LEAVES) {
+    if (need(shown) <= width) break;
+    shown = shown.filter((one) => one !== id);
+  }
+  return shown;
+}
+
+const flex = (col: (typeof COLUMNS)[number]): CSSProperties => ({ flex: `1 ${col.held ? 0 : 1} ${col.basis}px` });
+
+/** The columns of `on` that fit the width of the element `measured` is the ref of, measured as it mounts and on every
+ *  resize. The width is a ref and the set is state kept while it holds the same columns: the list renders again only when
+ *  the pane crosses a threshold, not on each pixel of a split drag, and a row, which holds its columns as a prop, only
+ *  when the set changes. The set is read from the true width whenever `on` changes. */
+function useShown(on: Column[]): [Column[], (el: HTMLElement | null) => (() => void) | undefined] {
+  const width = useRef(0);
+  const latest = useRef(on);
+  latest.current = on;
+  const [shown, setShown] = useState(on);
+  const show = useCallback((set: Column[]) => setShown((was) => (was.length === set.length && was.every((one, i) => one === set[i]) ? was : set)), []);
+  const measured = useCallback(
+    (el: HTMLElement | null) => {
+      if (!el) return;
+      const measure = (next: number) => {
+        width.current = next;
+        show(fitting(latest.current, next));
+      };
+      measure(el.getBoundingClientRect().width);
+      const watch = new ResizeObserver(([entry]) => measure(entry!.contentRect.width));
+      watch.observe(el);
+      return () => watch.disconnect();
+    },
+    [show],
+  );
+  useLayoutEffect(() => show(fitting(on, width.current)), [show, on]);
+  return [shown, measured];
+}
+
+const key = (row: WatchRow, col: "symbol" | Column): string | number | null =>
+  col === "symbol" ? textOf(row.symbol) : col === "ext" ? row.ext_change_pct : row[col];
+
+/** `rows` as shown: each section's symbols sorted by `sort` under it (nulls last), the kept order where `sort` is null. */
+export function arranged(rows: Row[], sort: Sort): Row[] {
+  if (!sort) return rows;
+  const blocks: Row[][] = [[]];
+  for (const row of rows)
+    isSection(row) ? blocks.push([row]) : blocks.at(-1)!.push(row);
+  const order = (a: WatchRow, b: WatchRow) => {
+    const [p, q] = [key(a, sort.col), key(b, sort.col)];
+    if (p === null || q === null) return p === q ? 0 : p === null ? 1 : -1;
+    return (p < q ? -1 : p > q ? 1 : 0) * sort.dir;
+  };
+  return blocks.flatMap((block) => {
+    const [head, ...rest] =
+      block[0] && isSection(block[0])
+        ? [block[0], ...block.slice(1)]
+        : [null, ...block];
+    const sorted = (rest as WatchRow[]).sort(order);
+    return head ? [head, ...sorted] : sorted;
+  });
+}
+
+const headName = (id: "symbol" | Column) => (id === "symbol" ? "Symbol" : COLUMNS.find((col) => col.id === id)!.head);
+
+/** A head's next sort: ascending, then descending and back; only ↺ returns the kept order. */
+export const nextSort = (sort: Sort, col: "symbol" | Column): Sort =>
+  sort?.col === col && sort.dir === 1 ? { col, dir: -1 } : { col, dir: 1 };
+
+/** Flags `symbol` in the list `node` (null unflags), shown before the kernel answers and taken back if it refuses. */
+export function flagRow(node: string, symbol: string, flag: Flag | null) {
+  return actOn(`${node}/flag`, { symbol, flag }, [
+    {
+      key: node,
+      field: ["flags", symbol],
+      apply: (prior) => {
+        const flags = (prior as { flags?: Record<string, Flag> } | undefined)?.flags;
+        if (!flags) return prior;
+        const next = { ...flags };
+        if (flag) next[symbol] = flag;
+        else delete next[symbol];
+        return { ...(prior as object), flags: next };
+      },
+    },
+  ]);
+}
+
+const same = (a: unknown, b: unknown) =>
+  a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((one, i) => one === b[i])) || JSON.stringify(a) === JSON.stringify(b);
+
+/** Writes `field` of the list `node`'s read as `next(was)`; the node itself where unread or already so. */
+const listPatch = <K extends keyof WatchNode>(node: string, field: K, next: (node: WatchNode) => WatchNode[K]) => ({
+  key: node,
+  field: [field],
+  apply: (prior: unknown) => {
+    const was = prior as WatchNode | undefined;
+    if (!was || !Array.isArray(was.rows)) return prior;
+    const now = next(was);
+    return same(now, was[field]) ? prior : { ...was, [field]: now };
+  },
+});
+
+/** Removes `symbol`'s row from the list `node` before the kernel answers; a refusal puts the rows back. */
+export const removeRow = (node: string, symbol: string) =>
+  actOn(`${node}/remove`, { symbol }, [listPatch(node, "rows", (was) => was.rows.filter((row) => row.symbol !== symbol))]);
+
+/** Clears every flag of the Desk before the kernel answers. */
+export const unflagAll = (node: string) => actOn(`${node}/unflag_all`, {}, [listPatch(node, "flags", () => ({}))]);
+
+/** Empties the list `node` before the kernel answers. */
+export const clearRows = (node: string) => actOn(`${node}/clear`, {}, [listPatch(node, "rows", () => [])]);
+
+/** Renames the list `target` (else the active one) before the kernel answers. */
+export const renameList = (node: string, name: string, target?: string) => {
+  const mine = (was: WatchNode) => target === undefined || target === was.name;
+  return actOn(`${node}/rename`, { name, list: target }, [
+    // `lists` first: it finds the active list by the `name` the next patch changes.
+    listPatch(node, "lists", (was) => was.lists.map((one) => (one.name === (target ?? was.name) ? { ...one, name } : one))),
+    listPatch(node, "name", (was) => (mine(was) ? name : was.name)),
+  ]);
+};
+
+/** The Flag/Unflag (⌥↵): unflags a selection all flagged, else flags it `last`, the colour last picked. */
+export const toggled = (flags: (Flag | null)[], last: Flag): Flag | null =>
+  flags.length > 0 && flags.every(Boolean) ? null : last;
+
+/** The swatch last picked in this window (the Desk keeps none), red until one is: the colour Flag/Unflag sets. */
+let lastFlag: Flag = "red";
+
+type Naming = {
+  /** `hotcopy` is the hotlist menu's Make a copy…, of the hotlist's rows. */
+  kind: "rename" | "create" | "section" | "copy" | "hotcopy";
+  at?: number;
+  /** The list a rename or copy names; the active one where absent. */
+  list?: string;
+};
+const NAMING: Record<Naming["kind"], string> = {
+  rename: "List name",
+  create: "New list name",
+  section: "Section name",
+  copy: "Copy's name",
+  hotcopy: "Copy's name",
+};
+const NO_ALERTS = "Alerts on a whole list aren't built yet";
+const NO_FINANCIALS = "Financials aren't opened from the watchlist yet";
+const READ_ONLY = "A hotlist is its provider's ranking: make a copy to edit it";
+const NOTHING_TO_COPY = "This hotlist holds no rows to copy";
+/** A hotlist is asked again this often; the kernel answers off its cache inside the scan's window. */
+const HOT_MS = 60_000;
+/** The menu lists five. */
+const RECENTS = 5;
+const RECENT = "taji.watchlists.recent";
+
+/** The list names each desk showed, the latest first. */
+function used(deskId: string): string[] {
+  return setting<Record<string, string[]>>(RECENT, {})[deskId] ?? [];
+}
+
+function use(deskId: string, name: string): void {
+  const all = setting<Record<string, string[]>>(RECENT, {});
+  if (all[deskId]?.[0] === name) return;
+  keep(RECENT, { ...all, [deskId]: [name, ...(all[deskId] ?? []).filter((one) => one !== name)] });
+}
+
+const FAVORITES = "taji.watchlist.favorites";
+const NO_FAVORITES: Record<string, string[]> = {};
+/** The stars once the list `name` is removed: its star goes with it. */
+export const unstarred = (starred: string[], name: string): string[] => starred.filter((one) => one !== name);
+
+/** The stars once `from` is renamed `to`: its star moves to the new name, held once. A star already on `to` is stale (a
+ *  list removed elsewhere, by the agent), and never passes to the renamed list. */
+export function restarred(starred: string[], from: string, to: string): string[] {
+  return starred.includes(from) ? [...new Set(starred.map((one) => (one === from ? to : one)))] : unstarred(starred, to);
+}
+
+/** Each desk's lists starred in the Watchlists dialog, in the order starred: the widget's favourites strip. */
+const favoritesNow = () => setting(FAVORITES, NO_FAVORITES);
+const useFavorites = () => useSyncExternalStore(onSettings, favoritesNow, favoritesNow);
+
+/** A row's 15px gutter: its flag's ribbon, in a hotlist too; unflagged, the grey one its click flags wherever the
+ *  active list holds the symbol (a hotlist's symbol listed nowhere the kernel's flag refuses). */
+export const gutterOf = (flag: Flag | null, hot: boolean, held: boolean): "flag" | "ghost" | null =>
+  flag ? "flag" : !hot || held ? "ghost" : null;
+
+/** The active list (`names[0]`), then the latest shown, then the kernel's order. */
+export function recentLists(names: string[], order: string[]): string[] {
+  const rank = (name: string) =>
+    name === names[0]
+      ? -1
+      : order.includes(name)
+        ? order.indexOf(name)
+        : order.length + names.indexOf(name);
+  return names.toSorted((a, b) => rank(a) - rank(b)).slice(0, RECENTS);
+}
+
+export default function Watchlist({
+  deskId,
+  chart,
+}: DockProps) {
+  const node = deskId ? `desk/${deskId}/watchlist` : null;
+  const [sort, setSort] = useState<Sort>(null);
+  const [advanced, setAdvanced] = useState(false);
+  const { list: plain, error } = useWatchNode(deskId);
+  // Each row reads its own day (`SymbolRow`); only a sort on a figure and the Advanced view read every row's per tick.
+  const list = useDays(plain, advanced || (sort !== null && sort.col !== "symbol"));
+  const view = useNode<{ symbol: string | null; compare?: string[] }>(
+    chart ? `${chart}/view` : null,
+  ).data;
+  const shown = view?.symbol ?? null;
+  const [adding, setAdding] = useState(false);
+  const [naming, setNaming] = useState<Naming | null>(null);
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    symbol: string;
+  } | null>(null);
+  const compact = useCompact() === "compact";
+  /** The row whose ⋯ sheet is up, kept while it closes so its items stay put; `drill` the submenu's word shown in it. */
+  const [sheet, setSheet] = useState<{ symbol: string; open: boolean; drill: string | null } | null>(null);
+  // A widened selection (⇧↓/⇧↑, ⌘A; Esc empties it); `null` is the picked row alone.
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  const [edge, setEdge] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [said, setSaid] = useSaid();
+  const [sortSaid, setSortSaid] = useSaid();
+  const [hot, setHot] = useState<Hot | null>(null);
+  const hotQuery = hot ? queryOf(hot.list, hot.pill) : null;
+  const hotRead = useQuery({
+    queryKey: ["screener", hotQuery],
+    queryFn: ({ signal }) => getRows("screener", hotQuery!, signal),
+    enabled: hotQuery !== null,
+    refetchInterval: HOT_MS,
+  });
+  // A failed refetch shows none.
+  const hotList = useMemo(() => (hot && !hotRead.error ? hotRows(hotRead.data, hot.list) : null), [hot, hotRead.data, hotRead.error]);
+  const file = useRef<HTMLInputElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const [fit, measured] = useShown(list?.columns ?? NO_COLUMNS);
+  const holdGrid = useCallback(
+    (el: HTMLDivElement | null) => {
+      grid.current = el;
+      const stop = measured(el);
+      return () => {
+        grid.current = null;
+        stop?.();
+      };
+    },
+    [measured],
+  );
+  const gridId = useId();
+  const allFavorites = useFavorites();
+  const link = useNode<LinkNode>("link").data;
+  useEffect(() => {
+    if (deskId && list) use(deskId, list.name);
+  }, [deskId, list?.name]);
+  const names = useProductEach<DetailsRow | null>(
+    list && (compact || list.show === "name")
+      ? list.rows
+          .filter((row): row is WatchRow => !isSection(row))
+          .map((row) => ({ product: "details", query: symbolsWord(row.symbol) }))
+      : [],
+  );
+
+  const order = useMemo(
+    () => (hot ? arranged(hotList ?? [], sort) : list ? arranged(list.rows, sort) : []),
+    [hot, hotList, list, sort],
+  );
+  // The order is taken when a head is clicked and held until the next click (`useHeld`). The key names the list too, so
+  // another list (the picker's, or the agent's `pick`) starts fresh.
+  const { rows, stale, click } = useHeld(
+    order,
+    sort ? `${hot?.list ?? list?.name}/${sort.col}/${sort.dir}` : null,
+    (row) => row.symbol,
+    isSection,
+  );
+  const symbols = rows.filter((row): row is WatchRow => !isSection(row));
+  const listed = (symbol: string | null) =>
+    symbol !== null && symbols.some((row) => row.symbol === symbol);
+  const pickedNow = usePicked(deskId, chart);
+  // A row is selected once picked, never for being charted.
+  const selected = listed(pickedNow) ? pickedNow : null;
+  const selection = (chosen ?? (selected ? [selected] : [])).filter(listed);
+  // The grid keeps the keyboard and names its picked row as the one assistive tech reads, in view while the grid has the focus.
+  const activeAt = rows.findIndex((row) => !isSection(row) && row.symbol === selected);
+  const active = activeAt < 0 ? undefined : `${gridId}-${activeAt}`;
+  useEffect(() => {
+    if (active && document.activeElement === grid.current) document.getElementById(active)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  /** The flag a `flag` act asked a row for, until the list read that shows it (perf.ts). */
+  const flagging = useRef<{ symbol: string; flag: Flag | null } | null>(null);
+  useEffect(() => {
+    const asked = flagging.current;
+    if (!asked || (list?.flags[asked.symbol] ?? null) !== asked.flag) return;
+    flagging.current = null;
+    requestAnimationFrame(() => drawn("flag"));
+  }, [list]);
+  /** The rows' acts as this render has them: a `SymbolRow` holds `rowActs`, one object, and so never a stale closure. */
+  const acts = useRef<RowActs>(null!);
+  const rowActs = useMemo<RowActs>(
+    () => ({
+      pick: (symbol) => acts.current.pick(symbol),
+      menu: (event, symbol) => acts.current.menu(event, symbol),
+      flag: (symbol) => acts.current.flag(symbol),
+      remove: (symbol) => acts.current.remove(symbol),
+      more: (symbol) => acts.current.more(symbol),
+    }),
+    [],
+  );
+
+  if (deskId === null || node === null) {
+    return (
+      <div className="center" data-eid="watchlist">
+        No desk
+      </div>
+    );
+  }
+  if (!list) return <Held error={error} />;
+
+  const pick = (symbol: string) => {
+    setChosen(null);
+    setEdge(null);
+    pickOne(deskId, chart, symbol, shown);
+    if (!chart || symbol === shown) return;
+    acted("symbol");
+    void send(setSymbol(chart, symbol)).then((answer) => answer.status === 200 && arrived(deskId, chart, symbol));
+  };
+  const edit = (name: string, body: object) => verb(`${node}/${name}`, body);
+  /** An answer's refusal line, null on a 200. */
+  const refusal = (answer: { status: number; body: unknown }) => (answer.status === 200 ? null : refusalLine(answer.status, answer.body));
+  /** Posts `watchlist/<name>`; a refusal comes back as its line. */
+  const act = async (name: string, body: object) => refusal(await edit(name, body));
+  const say = (refused: Promise<string | null>) => void refused.then(setSaid);
+  const starred = allFavorites[deskId] ?? [];
+  const favorites = starred.filter((name) => list.lists.some((one) => one.name === name));
+  /** Read when it lands: a rename or a remove changes the stars after its answer. */
+  const keepFavorites = (change: (names: string[]) => string[]) => {
+    const all = favoritesNow();
+    const was = all[deskId] ?? [];
+    const now = change(was);
+    if (now.join("\n") !== was.join("\n")) keep(FAVORITES, { ...all, [deskId]: now });
+  };
+  const favor = (name: string) => keepFavorites((names) => (names.includes(name) ? unstarred(names, name) : [...names, name]));
+  const remove = (symbol: string) => say(removeRow(node, symbol).then(refusal));
+  /** The grid's Remove: the focused row goes, so the pick passes to the row that takes its place (else the one before, in
+   *  the order shown) and the grid keeps the focus, as `flag` does. */
+  const drop = (targets: string[]) => {
+    const at = symbols.findIndex((row) => row.symbol === selected);
+    if (at >= 0 && targets.includes(selected!)) {
+      const kept = symbols.filter((row) => !targets.includes(row.symbol));
+      const next = kept.find((row) => symbols.indexOf(row) > at) ?? kept.at(-1);
+      if (next) pick(next.symbol);
+    }
+    targets.forEach(remove);
+    grid.current?.focus();
+  };
+  const flagOf = (symbol: string): Flag | null => list.flags[symbol] ?? null;
+  /** The active Desk list's symbols, a hotlist shown over it or not. */
+  const inList = new Set(list.rows.flatMap((row) => (isSection(row) ? [] : [row.symbol])));
+  const flagAll = (targets: string[], flag: Flag | null) =>
+    targets.forEach((symbol) => void flagRow(node, symbol, flag));
+  const toggleFlag = (targets: string[]) =>
+    flagAll(targets, toggled(targets.map(flagOf), lastFlag));
+  /** Adds `targets` to the list `name`, the active one staying; each refusal (a symbol already there) is said. */
+  const addTo = async (name: string, targets: string[]) => {
+    const refused: string[] = [];
+    for (const symbol of targets) {
+      const why = await act("add", { symbol, list: name });
+      if (why) refused.push(`${textOf(symbol)}: ${why}`);
+    }
+    setSaid(refused.join("; ") || null);
+  };
+  const set = (patch: Partial<Pick<WatchNode, "columns" | "logo" | "show">>) =>
+    void edit("set", patch);
+  const toggle = (col: Column) =>
+    set({
+      columns: list.columns.includes(col)
+        ? list.columns.filter((one) => one !== col)
+        : [...list.columns, col],
+    });
+  const compare = (targets: string[]) => {
+    if (!chart) return;
+    void send(
+      setView(chart, {
+        compare: [
+          ...(view?.compare ?? []).filter((one) => !targets.includes(one)),
+          ...targets,
+        ].slice(-3),
+      }),
+    );
+  };
+  /** A created list is made active: the hotlist shown gives way to it. */
+  const leaveHot = () => {
+    setHot(null);
+    setSort(null);
+  };
+  const named = (text: string) => {
+    const name = text.trim();
+    if (name && naming)
+      say(
+        naming.kind === "section"
+          ? act("add", { symbol: `###${name}`, at: naming.at ?? 0 })
+          : naming.kind === "hotcopy"
+            ? copyHot(name)
+            : naming.kind === "create"
+              ? act("create", { name }).then((refused) => (refused || leaveHot(), refused))
+              : naming.kind === "rename"
+                ? renamed(naming.list, name)
+                : act(naming.kind, { name, list: naming.list }),
+      );
+    setNaming(null);
+  };
+  /** A rename (of `target`, else the active list) carries the list's star to its new name (`restarred`). */
+  const renamed = (target: string | undefined, name: string) =>
+    renameList(node, name, target).then(refusal).then((refused) => {
+      const from = target ?? list.name;
+      if (!refused) keepFavorites((names) => restarred(names, from, name));
+      return refused;
+    });
+  /** Make a copy… of a hotlist: a Desk list of its rows in their rank (`create` makes it active, then an `add` each). */
+  const copyHot = async (name: string) => {
+    const rows = hotList ?? [];
+    const refused = await act("create", { name });
+    if (refused) return refused;
+    leaveHot();
+    const skipped: string[] = [];
+    for (const row of rows) {
+      const why = await act("add", { symbol: row.symbol, list: name });
+      if (why) skipped.push(`${textOf(row.symbol)}: ${why}`);
+    }
+    return skipped.join("; ") || null;
+  };
+  /** The Upload list…: the file's rows as a new list named after it, made active (`create`, then an `add` each). */
+  const upload = async (picked: File) => {
+    const read = await parseList(await picked.text(), picked.size, listedAs);
+    if ("refused" in read) return setSaid(`${read.refused.title}: ${read.refused.text}`);
+    if (read.items.length === 0) return setSaid(uploadLine(read.skipped));
+    const name = listName(picked.name);
+    const skipped = [...read.skipped];
+    let landed = 0;
+    try {
+      const refused = await act("create", { name });
+      if (refused) return setSaid(`${name}: ${refused}`);
+      leaveHot();
+      for (const symbol of read.items) {
+        const why = await act("add", { symbol, list: name });
+        if (why) skipped.push(`${textOf(symbol)}: ${why}`);
+        else landed += 1;
+      }
+      setSaid(uploadLine(skipped));
+    } catch (error) {
+      setSaid(uploadLine(skipped, { landed, of: read.items.length, why: (error as Error).message }));
+    }
+  };
+  const save = () => download(fileName(list.name), formatList(list.rows));
+  const recents = recentLists(
+    list.lists.map((one) => one.name),
+    used(deskId),
+  );
+
+  // A hotlist shows the list's columns, as it does; a figure its scan leaves out is a dash.
+  const columns = COLUMNS.filter((col) => fit.includes(col.id));
+  // The pitch: a 31px row every 30px, a 37px section every 36px, each overlapping the next by its rule.
+  const pitch = compact ? undefined : {
+    gridTemplateRows: rows
+      .map((row) => (isSection(row) ? "36px" : "30px"))
+      .join(" "),
+  };
+  acts.current = {
+    pick,
+    menu: (event, symbol) => {
+      event.preventDefault();
+      if (!hot) setMenu({ x: event.clientX, y: event.clientY, symbol });
+    },
+    flag: (symbol) => {
+      flagging.current = { symbol, flag: flagOf(symbol) ? null : lastFlag };
+      acted("flag");
+      flagAll([symbol], flagging.current.flag);
+      grid.current?.focus();
+    },
+    remove: (symbol) => drop([symbol]),
+    more: (symbol) => setSheet({ symbol, open: true, drill: null }),
+  };
+  // A figure's sort reads the days here; a row is still handed its plain row and reads its own.
+  const plainOf = list === plain ? null : new Map(plain!.rows.map((row) => [row.symbol, row]));
+  const nameOf = (row: WatchRow) => names[symbols.findIndex((one) => one.symbol === row.symbol)]?.data?.name ?? null;
+
+  // The Watchlist keys (its shortcuts dialog): ↓/Space and ↑/⇧Space step, ⇧↓/⇧↑ widen, ⌘A all, Esc none,
+  // ⌥↵ flag, ⇧W the Watchlists dialog.
+  const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    const { key, shiftKey: shift, altKey: alt } = event;
+    const command = event.metaKey || event.ctrlKey;
+    // Esc and ⇧W need no row; the rest step through them.
+    if (key === "Escape") {
+      setChosen([]);
+      setEdge(null);
+      return event.preventDefault();
+    }
+    if (shift && !command && !alt && key.toLowerCase() === "w") {
+      setOpening(true);
+      return event.preventDefault();
+    }
+    if (symbols.length === 0) return;
+    const index = (symbol: string | null) =>
+      symbols.findIndex((row) => row.symbol === symbol);
+    const at = index(selected ?? shown);
+    const near = (from: number, step: 1 | -1) =>
+      from === -1
+        ? step === 1
+          ? 0
+          : symbols.length - 1
+        : Math.min(Math.max(from + step, 0), symbols.length - 1);
+    const arrow = key === "ArrowDown" || key === "ArrowUp";
+    const down = key === "ArrowDown" || (key === " " && !shift);
+    const up = key === "ArrowUp" || (key === " " && shift);
+    if (shift && arrow) {
+      const anchor = at === -1 ? 0 : at;
+      const end = near(
+        edge === null ? anchor : index(edge),
+        key === "ArrowDown" ? 1 : -1,
+      );
+      setEdge(symbols[end]!.symbol);
+      setChosen(
+        symbols
+          .slice(Math.min(anchor, end), Math.max(anchor, end) + 1)
+          .map((row) => row.symbol),
+      );
+    } else if (down || up) pick(symbols[stepTo(at, down ? 1 : -1, symbols.length)]!.symbol);
+    else if (hot) return;
+    else if (key === "Enter" && alt) toggleFlag(selection);
+    else if (command && key.toLowerCase() === "a")
+      setChosen(symbols.map((row) => row.symbol));
+    else if (key === "Delete" || key === "Backspace") drop(selection);
+    else return;
+    event.preventDefault();
+  };
+
+  /** The row menu on `symbol` in groups, one list for the window's right-click menu and the phone's ⋯ sheet; its acts
+   *  take the selection where `symbol` is in it. */
+  const rowEntries = (symbol: string): RowEntry[][] => {
+    const targets = selection.includes(symbol) ? selection : [symbol];
+    const flag = flagOf(symbol);
+    const others = list.lists.slice(1).map((one) => one.name);
+    return [
+      [
+        { word: `Flag/Unflag ${textOf(symbol)}`, keys: "listFlag", run: () => toggleFlag(targets) },
+        {
+          swatches: FLAGS.map(({ id }) => ({
+            flag: id,
+            on: id === flag,
+            run: () => {
+              lastFlag = id;
+              flagAll(targets, id);
+            },
+          })),
+        },
+        { word: "Unflag all symbols", run: () => say(unflagAll(node).then(refusal)) },
+      ],
+      [
+        {
+          word: `Add ${textOf(symbol)} to watchlist`,
+          icon: <ListPlus size={18} strokeWidth={1.5} />,
+          sub: others.map((name) => ({ word: name, run: () => void addTo(name, targets) })),
+          why: others.length === 0 ? "There is no other list" : undefined,
+        },
+        { word: `Add ${textOf(symbol)} to compare`, icon: <CirclePlus size={18} strokeWidth={1.5} />, off: !chart, run: () => compare(targets) },
+        { word: `Add note for ${textOf(symbol)}`, icon: <SquarePen size={18} strokeWidth={1.5} />, run: () => openNotes(symbol) },
+      ],
+      [{ word: "Financials…", icon: <ChartColumn size={18} strokeWidth={1.5} />, off: true, why: NO_FINANCIALS, run: () => {} }],
+      [
+        {
+          word: "Add section",
+          icon: <Rows2 size={18} strokeWidth={1.5} />,
+          run: () => setNaming({ kind: "section", at: list.rows.findIndex((row) => row.symbol === symbol) }),
+        },
+        { word: "Add symbol", icon: <Plus size={18} strokeWidth={1.5} />, run: () => setAdding(true) },
+      ],
+    ];
+  };
+
+  const rowMenu = (symbol: string) =>
+    rowEntries(symbol).map((group, i) => (
+      <Fragment key={i}>
+        {i > 0 && <Sep />}
+        {group.map((one) =>
+          "swatches" in one ? (
+            <div key="swatches" className="wl-sws" role="group">
+              {one.swatches.map((sw) => (
+                <Menu.Item
+                  key={sw.flag}
+                  className="wl-sw"
+                  aria-label={`Set ${sw.flag} flag`}
+                  data-on={sw.on}
+                  style={{ color: `var(--flag-${sw.flag})` }}
+                  onClick={sw.run}
+                >
+                  <i />
+                </Menu.Item>
+              ))}
+            </div>
+          ) : "sub" in one ? (
+            <Menu.SubmenuRoot key={one.word}>
+              <Menu.SubmenuTrigger className="ctx wl-mi" disabled={one.sub.length === 0} data-tip={one.why}>
+                <span className="ic">{one.icon}</span>
+                <span className="lb wl-ml">{one.word}</span>
+                <ChevronRight className="wl-sub" size={18} strokeWidth={1.5} />
+              </Menu.SubmenuTrigger>
+              <Menu.Portal>
+                <Menu.Positioner className="presets-layer" side="left" align="start">
+                  <Menu.Popup className="ctxmenu wl-menu" render={(props) => <Float {...props} />} data-eid="watchlist.row.lists">
+                    <div className="ctxbox">
+                      {one.sub.map((item) => (
+                        <Item key={item.word} onClick={item.run}>
+                          {item.word}
+                        </Item>
+                      ))}
+                    </div>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.SubmenuRoot>
+          ) : (
+            <Item key={one.word} icon={one.icon} keys={one.keys} disabled={one.off} title={one.why} onClick={one.run}>
+              {one.word}
+            </Item>
+          ),
+        )}
+      </Fragment>
+    ));
+
+  /** The ⋯ sheet's body: the row menu's groups, a 48px row each act, a submenu a row that drills into its items, then
+   *  Remove, the row's ×, which the phone does not draw. */
+  const sheetBody = (open: { symbol: string; drill: string | null }) => {
+    const groups = rowEntries(open.symbol);
+    const drilled = groups.flat().find((one): one is RowSub => "sub" in one && one.word === open.drill);
+    // The modal sheet leaves the page inert: it closes first, so a field the act opens takes the focus.
+    const close = (run: () => void) => () => {
+      flushSync(() => setSheet({ ...open, open: false }));
+      run();
+    };
+    const button = (one: RowAct) => (
+      <button key={one.word} type="button" className={one.danger ? "wl-sheet-item wl-danger" : "wl-sheet-item"} disabled={one.off} data-tip={one.why} onClick={close(one.run)}>
+        <span className="ic">{one.icon}</span>
+        {one.word}
+      </button>
+    );
+    if (drilled)
+      return (
+        <div className="wl-sheet-group" role="group" aria-label={drilled.word}>
+          <button type="button" className="wl-sheet-item" onClick={() => setSheet({ ...open, open: true, drill: null })}>
+            <span className="ic">
+              <ChevronLeft size={18} strokeWidth={1.5} />
+            </span>
+            Back
+          </button>
+          {drilled.sub.map(button)}
+        </div>
+      );
+    const remove: RowEntry[][] = hot ? [] : [[{ word: `Remove ${textOf(open.symbol)}`, run: () => drop([open.symbol]), danger: true }]];
+    return [...groups, ...remove].map((group, i) => (
+      <div key={i} className="wl-sheet-group" role="group">
+        {group.map((one) =>
+          "swatches" in one ? (
+            <div key="swatches" className="wl-sheet-sws">
+              {one.swatches.map((sw) => (
+                <button
+                  key={sw.flag}
+                  type="button"
+                  className="wl-sw"
+                  aria-label={`Set ${sw.flag} flag`}
+                  data-on={sw.on}
+                  style={{ color: `var(--flag-${sw.flag})` }}
+                  onClick={close(sw.run)}
+                >
+                  <i />
+                </button>
+              ))}
+            </div>
+          ) : "sub" in one ? (
+            <button
+              key={one.word}
+              type="button"
+              className="wl-sheet-item"
+              disabled={one.sub.length === 0}
+              data-tip={one.why}
+              onClick={() => setSheet({ ...open, open: true, drill: one.word })}
+            >
+              <span className="ic">{one.icon}</span>
+              {one.word}
+              <ChevronRight className="wl-sub" size={18} strokeWidth={1.5} />
+            </button>
+          ) : (
+            button(one)
+          ),
+        )}
+      </div>
+    ));
+  };
+
+  const hotSaid = !hot
+    ? null
+    : hotRead.error
+      ? hotRead.error instanceof Refused
+        ? (hotRead.error.body as { error?: unknown } | null)?.error === "not_served"
+          ? unservedLine(link)
+          : refusalLine(hotRead.error.status, hotRead.error.body)
+        : hotRead.error.message
+      : hotRead.data !== undefined && !hotList
+        ? "The provider listed no symbols"
+        : null;
+  const title = hot ? `${hot.pill}, ${hot.list}` : list.name;
+  const head = (
+    <div className="wl-head" data-eid="watchlist.head">
+      {naming ? (
+        <input
+          className="wl-name-field"
+          data-eid="watchlist.name"
+          aria-label={NAMING[naming.kind]}
+          placeholder={NAMING[naming.kind]}
+          defaultValue={
+            naming.kind === "rename"
+              ? (naming.list ?? list.name)
+              : naming.kind === "copy" || naming.kind === "hotcopy"
+                ? `${naming.list ?? list.name} copy`
+                : ""
+          }
+          autoFocus
+          maxLength={128}
+          onKeyDown={(event) => {
+            if (enter(event)) named(event.currentTarget.value);
+            if (event.key === "Escape") setNaming(null);
+          }}
+          onBlur={() => setNaming(null)}
+        />
+      ) : (
+        <Menu.Root>
+          <Menu.Trigger
+            className="select"
+            data-eid="watchlist.lists"
+            aria-label={`Watchlists, ${title}`}
+          >
+            <span className="wl-title select-v">{title}</span>
+            {hot && <Lock className="wl-lock" size={14} strokeWidth={1.75} aria-label="Read-only" />}
+            <Updown />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner
+              className="presets-layer"
+              side="bottom"
+              align="start"
+              sideOffset={2}
+            >
+              <Menu.Popup
+                className="ctxmenu wl-menu wl-lists" render={(props) => <Float {...props} />}
+                data-eid="watchlist.lists.menu"
+              >
+                <div className="ctxbox">
+                  {!hot && (
+                    <>
+                      <Item
+                        icon={<AlarmClockPlus size={18} strokeWidth={1.5} />}
+                        disabled
+                        title={NO_ALERTS}
+                        onClick={() => {}}
+                      >
+                        Add alert on the list…
+                      </Item>
+                    </>
+                  )}
+                  <Item
+                    icon={<Copy size={18} strokeWidth={1.5} />}
+                    disabled={!!hot && !hotList?.length}
+                    title={hot && !hotList?.length ? NOTHING_TO_COPY : undefined}
+                    onClick={() => setNaming({ kind: hot ? "hotcopy" : "copy", list: title })}
+                  >
+                    Make a copy…
+                  </Item>
+                  <Item
+                    icon={<Pencil size={18} strokeWidth={1.5} />}
+                    disabled={!!hot}
+                    title={hot ? READ_ONLY : undefined}
+                    onClick={() => setNaming({ kind: "rename" })}
+                  >
+                    Rename
+                  </Item>
+                  <Item
+                    icon={<Rows2 size={18} strokeWidth={1.5} />}
+                    disabled={!!hot}
+                    title={hot ? READ_ONLY : undefined}
+                    onClick={() => setNaming({ kind: "section", at: 0 })}
+                  >
+                    Add section
+                  </Item>
+                  <Item
+                    icon={<Brush size={18} strokeWidth={1.5} />}
+                    disabled={!!hot}
+                    title={hot ? READ_ONLY : undefined}
+                    onClick={() => say(clearRows(node).then(refusal))}
+                  >
+                    Clear list
+                  </Item>
+                  <Sep />
+                  <Item
+                    icon={<ListPlus size={18} strokeWidth={1.5} />}
+                    onClick={() => setNaming({ kind: "create" })}
+                  >
+                    Create new list…
+                  </Item>
+                  <Item
+                    icon={<Upload size={18} strokeWidth={1.5} />}
+                    onClick={() => file.current?.click()}
+                  >
+                    Upload list…
+                  </Item>
+                  {!hot && (
+                    <Item
+                      icon={<Download size={18} strokeWidth={1.5} />}
+                      onClick={save}
+                    >
+                      Download list
+                    </Item>
+                  )}
+                  <Sep />
+                  <Title>Recently used</Title>
+                  {hot && (
+                    <Menu.Item className="ctx wl-mi wl-recent" data-on>
+                      <span className="lb wl-ml">{title}</span>
+                    </Menu.Item>
+                  )}
+                  {recents.map((name) => (
+                    <Menu.Item
+                      key={name}
+                      className="ctx wl-mi wl-recent"
+                      data-on={!hot && name === list.name}
+                      onClick={() => {
+                        if (hot) {
+                          setHot(null);
+                          setSort(null);
+                        }
+                        if (name !== list.name) say(act("pick", { name }));
+                      }}
+                    >
+                      <span className="lb wl-ml">{name}</span>
+                    </Menu.Item>
+                  ))}
+                  <Sep />
+                  <Item
+                    icon={<FolderOpen size={18} strokeWidth={1.5} />}
+                    keys="watchlists"
+                    onClick={() => setOpening(true)}
+                  >
+                    Open list…
+                  </Item>
+                </div>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+      {!hot && (
+        <>
+          <button
+            type="button"
+            className="wl-btn"
+            data-eid="watchlist.add"
+            aria-label="Add symbol"
+            data-tip="Add symbol"
+            onClick={() => setAdding(true)}
+          >
+            <Plus size={22} strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            className="wl-btn"
+            data-eid="watchlist.advanced"
+            aria-label="Advanced view"
+            data-tip="Advanced view"
+            onClick={() => setAdvanced(true)}
+          >
+            <Table2 size={22} strokeWidth={1.5} />
+          </button>
+        </>
+      )}
+      <Menu.Root>
+        <Menu.Trigger
+          className="wl-btn"
+          data-eid="watchlist.more"
+          aria-label="Watchlist settings"
+          data-tip="Watchlist settings"
+        >
+          <Ellipsis size={22} strokeWidth={1.5} />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner
+            className="presets-layer"
+            side="bottom"
+            align="end"
+            sideOffset={2}
+          >
+            <Menu.Popup
+              className="ctxmenu wl-menu" render={(props) => <Float {...props} />}
+              data-eid="watchlist.more.menu"
+            >
+              <div className="ctxbox">
+                <Title>Customize columns</Title>
+                {COLUMNS.map((col) => (
+                  <Menu.CheckboxItem
+                    key={col.id}
+                    className="ctx wl-mi"
+                    checked={list.columns.includes(col.id)}
+                    disabled={!!hot}
+                    data-tip={hot ? READ_ONLY : undefined}
+                    onCheckedChange={() => toggle(col.id)}
+                  >
+                    <span className="ic">
+                      <i
+                        className="wl-box"
+                        data-on={list.columns.includes(col.id)}
+                      />
+                    </span>
+                    <span className="wl-ml">{col.item}</span>
+                  </Menu.CheckboxItem>
+                ))}
+                <Sep />
+                <Title>Symbol display</Title>
+                <Menu.CheckboxItem
+                  className="ctx wl-mi"
+                  checked={list.logo}
+                  onCheckedChange={() => set({ logo: !list.logo })}
+                >
+                  <span className="ic">
+                    <i className="wl-box" data-on={list.logo} />
+                  </span>
+                  <span className="wl-ml">Logo</span>
+                </Menu.CheckboxItem>
+                <Menu.RadioGroup
+                  value={list.show}
+                  onValueChange={(show: WatchNode["show"]) => set({ show })}
+                >
+                  {(["symbol", "name"] as const).map((show) => (
+                    <Menu.RadioItem
+                      key={show}
+                      className="ctx wl-mi"
+                      value={show}
+                      closeOnClick={false}
+                    >
+                      <span className="ic">
+                        <i className="wl-radio" data-on={list.show === show} />
+                      </span>
+                      <span className="wl-ml">
+                        {show === "symbol" ? "Symbol" : "Name"}
+                      </span>
+                    </Menu.RadioItem>
+                  ))}
+                </Menu.RadioGroup>
+              </div>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+    </div>
+  );
+
+  const header = (
+    <Heads
+      ids={["symbol", ...columns.map((col) => col.id)]}
+      flagged={!hot}
+      sort={sort}
+      stale={stale}
+      onSort={(id) => {
+        // A held head re-sorts in the same direction, so the sort it says is the next either way.
+        const next = sort?.col === id && stale ? sort : nextSort(sort, id);
+        setSortSaid(sortLine(headName(id), next!.dir === 1 ? "ascending" : "descending"));
+        click(sort?.col === id, () => setSort(next));
+      }}
+    >
+      {sort && (
+        <span className="wl-unsort-cell" role="gridcell">
+          <button
+            type="button"
+            className="wl-unsort"
+            data-eid="watchlist.unsort"
+            aria-label="Return to custom watchlist order"
+            data-tip="Return to custom watchlist order"
+            onClick={() => setSort(null)}
+          >
+            <RotateCcw size={14} strokeWidth={1.75} />
+          </button>
+        </span>
+      )}
+    </Heads>
+  );
+
+  // The favourites strip under the title: a 22px disc per starred list holding its initial, the current one lit.
+  const strip = favorites.length > 0 && (
+    <div className="wl-favs" role="toolbar" aria-label="Favorite lists" data-eid="watchlist.favorites">
+      {favorites.map((name) => (
+        <button
+          key={name}
+          type="button"
+          className="wl-fav"
+          aria-label={name}
+          aria-current={!hot && name === list.name ? "true" : undefined}
+          data-tip={name}
+          onClick={() => {
+            if (hot) leaveHot();
+            if (name !== list.name) say(act("pick", { name }));
+          }}
+        >
+          <i>{[...name][0]!.toUpperCase()}</i>
+        </button>
+      ))}
+    </div>
+  );
+
+  return (
+    <div data-eid="watchlist" className="wl" data-compact={compact || undefined}>
+      {head}
+      {strip}
+      <SymbolSearch
+        chart={chart ?? ""}
+        item={null}
+        open={adding ? { key: "", n: 1 } : null}
+        onClose={() => setAdding(false)}
+        onPick={(item) => edit("add", { symbol: item })}
+        add={symbols.map((row) => row.symbol)}
+        onRemove={remove}
+        onGo={pick}
+      />
+      <div
+        className="wl-grid"
+        role="grid"
+        aria-multiselectable
+        aria-label={title}
+        aria-activedescendant={active}
+        ref={holdGrid}
+        tabIndex={0}
+        onKeyDown={onKey}
+      >
+        {!compact && header}
+        <div className="wl-list" data-eid="watchlist.list" style={pitch}>
+          {hotSaid && (
+            <div className="wl-empty" role="row" data-eid="watchlist.hot.said">
+              <div role="gridcell" aria-live="polite">
+                {hotSaid}
+              </div>
+            </div>
+          )}
+          {rows.map((row, at) =>
+            isSection(row) ? (
+              <div
+                key={row.symbol}
+                className="wl-sec"
+                data-eid="watchlist.section"
+                role="row"
+              >
+                <span className="wl-sec-label" role="gridcell">{row.section}</span>
+                <span role="gridcell">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className="wl-x"
+                    aria-label={`Remove section ${row.section}`}
+                    data-tip="Remove section"
+                    onClick={() => drop([row.symbol])}
+                  >
+                    <X size={16} strokeWidth={1.75} />
+                  </button>
+                </span>
+              </div>
+            ) : (
+              <SymbolRow
+                key={row.symbol}
+                id={`${gridId}-${at}`}
+                row={hot ? row : ((plainOf?.get(row.symbol) as WatchRow | undefined) ?? row)}
+                live={!hot}
+                selected={selection.includes(row.symbol)}
+                hot={!!hot}
+                flag={flagOf(row.symbol)}
+                listed={inList.has(row.symbol)}
+                logo={list.logo}
+                name={!compact && list.show === "name" ? (nameOf(row) ?? label(row)) : label(row)}
+                title={compact ? nameOf(row) : null}
+                compact={compact}
+                columnIds={fit}
+                acts={rowActs}
+              />
+            ),
+          )}
+        </div>
+      </div>
+      <Menu.Root
+        open={menu !== null}
+        onOpenChange={(open) => !open && setMenu(null)}
+      >
+        {/* Without a trigger the menu has no tree node: Add to watchlist ›'s submenu opening reads as a sibling's and closes it. */}
+        <Menu.Trigger hidden />
+        <Menu.Portal>
+          <Menu.Positioner
+            className="presets-layer"
+            anchor={menu ? at(menu) : null}
+            side="bottom"
+            align="start"
+            // The menu slides along the window's edge, flush, rather than flipping to the pointer's left.
+            collisionAvoidance={{ align: "shift" }}
+            collisionPadding={0}
+          >
+            <Menu.Popup
+              className="ctxmenu wl-rowmenu" render={(props) => <Float {...props} />}
+              data-eid="watchlist.row.menu"
+            >
+              {menu && <div className="ctxbox">{rowMenu(menu.symbol)}</div>}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+      {compact && sheet && (
+        <PhoneSheet open={sheet.open} height="hug" onHeight={() => {}} onClose={() => setSheet({ ...sheet, open: false })} title={textOf(sheet.symbol)}>
+          <div className="wl-sheet" data-eid="watchlist.rowsheet">
+            {sheetBody(sheet)}
+          </div>
+        </PhoneSheet>
+      )}
+      <Said as="p" className="refusal wl-said" said={said} />
+      <Said className="said-unseen" said={sortSaid} />
+      <input
+        ref={file}
+        type="file"
+        accept=".txt,text/plain"
+        hidden
+        data-eid="watchlist.upload"
+        onChange={(event) => {
+          const picked = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (picked) void upload(picked);
+        }}
+      />
+      {advanced && (
+        <Advanced
+          list={list}
+          chart={chart}
+          onPick={(name) => say(act("pick", { name }))}
+          onDownload={save}
+          onClose={() => setAdvanced(false)}
+        />
+      )}
+      {opening && (
+        <Watchlists
+          list={list}
+          hot={hot}
+          favorites={favorites}
+          onFavorite={favor}
+          onPick={async (name) => {
+            setHot(null);
+            return name === list.name ? null : act("pick", { name });
+          }}
+          onHot={(next) => {
+            setHot(next);
+            setSort(null);
+          }}
+          onRename={(name) => {
+            setOpening(false);
+            setNaming({ kind: "rename", list: name });
+          }}
+          onCopy={(name) => {
+            setOpening(false);
+            setNaming({ kind: "copy", list: name });
+          }}
+          onRemove={(name) =>
+            act("delete", { name }).then((refused) => {
+              if (!refused) keepFavorites((names) => unstarred(names, name));
+              return refused;
+            })
+          }
+          onClose={() => setOpening(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The column heads: the flag's grey marker where the list flags, then each column's head, a click sorting. */
+function Heads({
+  ids,
+  flagged,
+  sort,
+  stale = false,
+  onSort,
+  disabled = false,
+  children,
+}: {
+  ids: ("symbol" | Column)[];
+  flagged: boolean;
+  sort: Sort;
+  /** The sorted head's rows are held out of their true order. */
+  stale?: boolean;
+  onSort?: (id: "symbol" | Column) => void;
+  disabled?: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="wl-cols" role="row" data-eid="watchlist.cols">
+      {flagged && <FlagTab flag={null} className="wl-flag" />}
+      {ids.map((id) => (
+        <div
+          key={id}
+          className="wl-col"
+          data-col={id}
+          style={id === "symbol" ? undefined : flex(COLUMNS.find((col) => col.id === id)!)}
+          role="columnheader"
+          aria-sort={sort?.col === id ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
+        >
+          <button
+            type="button"
+            className="wl-colname"
+            disabled={disabled}
+            data-held={stale && sort?.col === id ? "" : undefined}
+            data-tip={stale && sort?.col === id ? "Held as sorted: click to re-sort" : undefined}
+            onClick={() => onSort?.(id)}
+          >
+            {sort?.col === id &&
+              (sort.dir === 1 ? (
+                <ArrowUp size={14} strokeWidth={1.75} />
+              ) : (
+                <ArrowDown size={14} strokeWidth={1.75} />
+              ))}
+            {headName(id)}
+          </button>
+        </div>
+      ))}
+      {children}
+    </div>
+  );
+}
+
+/** A new list's columns (the kernel's), the heads the frame draws before the list says its own. */
+const FRESH: Column[] = ["last", "change", "change_pct", "ext"];
+const NO_COLUMNS: Column[] = [];
+
+/** The list's frame before its read answers: the head with no name and its acts held, the column heads over a loading line;
+ *  a refusal says the kernel's words under them. */
+function Held({ error }: { error: Error | null }) {
+  const [fit, measured] = useShown(FRESH);
+  const why = error ? "The watchlist could not be read" : "The watchlist is still loading";
+  return (
+    <div data-eid="watchlist" className="wl" data-pending={error ? undefined : ""}>
+      <div className="wl-head" data-eid="watchlist.head">
+        <button type="button" className="select" data-eid="watchlist.lists" aria-label="Watchlists" data-tip={why} disabled>
+          <span className="wl-title select-v"></span>
+          <Updown />
+        </button>
+        <button type="button" className="wl-btn" data-eid="watchlist.add" aria-label="Add symbol" data-tip={why} disabled>
+          <Plus size={22} strokeWidth={1.5} />
+        </button>
+        <button type="button" className="wl-btn" data-eid="watchlist.advanced" aria-label="Advanced view" data-tip={why} disabled>
+          <Table2 size={22} strokeWidth={1.5} />
+        </button>
+        <button type="button" className="wl-btn" data-eid="watchlist.more" aria-label="Watchlist settings" data-tip={why} disabled>
+          <Ellipsis size={22} strokeWidth={1.5} />
+        </button>
+      </div>
+      <div className="wl-grid" role="grid" aria-label="Watchlist" ref={measured}>
+        <Heads ids={["symbol", ...fit]} flagged sort={null} disabled />
+        <div className="wl-list" data-eid="watchlist.list">
+          {!error && (
+            <div role="row">
+              <div role="gridcell">
+                <p className="pending-line" role="status" data-eid="watchlist.loading">
+                  Loading the watchlist
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+      {error && <Unserved label="This watchlist" error={error} eid="watchlist.refused" />}
+    </div>
+  );
+}
+
+/** A row's acts on its symbol, the list's as of its latest render; `more` opens its ⋯ sheet. */
+type RowActs = {
+  pick: (symbol: string) => void;
+  menu: (event: MouseEvent, symbol: string) => void;
+  flag: (symbol: string) => void;
+  remove: (symbol: string) => void;
+  more: (symbol: string) => void;
+};
+
+/** A row menu's entry: an act, the flag colours, or a submenu of acts under one word (Add to watchlist). */
+type RowAct = { word: string; run: () => void; icon?: ReactNode; keys?: ShortcutId; off?: boolean; why?: string; danger?: true };
+type RowSub = { word: string; icon: ReactNode; sub: RowAct[]; why?: string };
+type RowEntry = RowAct | RowSub | { swatches: { flag: Flag; on: boolean; run: () => void }[] };
+
+/** One symbol's row, memoized: its own day (`useDayQuote`) re-renders it alone on a tick of its symbol; a hotlist's row
+ *  (`live` false) is its scan's and reads none. */
+const SymbolRow = memo(function SymbolRow({
+  id,
+  row: plain,
+  live,
+  selected,
+  hot,
+  flag,
+  listed,
+  logo,
+  name,
+  title,
+  compact,
+  columnIds,
+  acts,
+}: {
+  id: string;
+  row: WatchRow;
+  live: boolean;
+  selected: boolean;
+  hot: boolean;
+  flag: Flag | null;
+  /** In the active Desk list, a hotlist shown over it or not. */
+  listed: boolean;
+  logo: boolean;
+  name: string;
+  /** The phone's second line: the symbol's name, where the kernel's details state one. */
+  title: string | null;
+  /** The phone's two-line row (`useCompact`). */
+  compact: boolean;
+  columnIds: Column[];
+  acts: RowActs;
+}) {
+  const day = useDayQuote(live && QUOTED.has(plain.class) ? plain.symbol : null);
+  const row = useMemo(() => (live ? withDay(plain, day) : plain), [plain, live, day]);
+  const columns = COLUMNS.filter((col) => columnIds.includes(col.id));
+  const chip =
+    row.refused || row.lapsed ? (
+      <OffChip eid="watchlist.off" lapsed={!row.refused} why={offWords(row)} short />
+    ) : row.delayed ? (
+      <DelayedChip eid="watchlist.delayed" short />
+    ) : (
+      row.source && <i className="wl-live" data-tip={`Live from ${row.source}`} role="img" aria-label={`Live from ${row.source}`} />
+    );
+  if (compact) {
+    const cell = (id: Column) => COLUMNS.find((col) => col.id === id)!.cell(row);
+    const last = cell("last");
+    const pct = cell("change_pct");
+    return (
+      <div
+        id={id}
+        className="wl-line"
+        role="row"
+        aria-selected={selected}
+        data-eid="watchlist.row"
+        data-symbol={row.symbol}
+        data-off={row.refused || row.lapsed ? true : undefined}
+        onClick={() => acts.pick(row.symbol)}
+      >
+        {flag && <FlagTab flag={flag} className="wl-flag" />}
+        <span className="wl-main" role="gridcell">
+          <span className="wl-l1">
+            <span className="wl-tk">
+              <b>{name}</b>
+              {chip}
+            </span>
+            <span className="wl-v">
+              <Tick value={row.last}>{last.text}</Tick>
+            </span>
+          </span>
+          <span className="wl-l2">
+            <span className="wl-nm">{title}</span>
+            <span className={pct.hue ? `wl-v ${pct.hue}` : "wl-v"}>{pct.text}</span>
+          </span>
+        </span>
+        {!hot && (
+          <span role="gridcell">
+            <button
+              type="button"
+              className="wl-dots"
+              data-eid="watchlist.row.more"
+              aria-label={`More for ${textOf(row.symbol)}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                acts.more(row.symbol);
+              }}
+            >
+              <Ellipsis size={20} strokeWidth={1.75} aria-hidden />
+            </button>
+          </span>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div
+      id={id}
+      className="wl-row"
+      role="row"
+      aria-selected={selected}
+      data-eid="watchlist.row"
+      data-symbol={row.symbol}
+      data-off={row.refused || row.lapsed ? true : undefined}
+      onClick={() => acts.pick(row.symbol)}
+      onContextMenu={(event) => acts.menu(event, row.symbol)}
+    >
+      {/* The gutter (`gutterOf`); no Tab stop of its own: the list keeps the focus, and Space steps the list. */}
+      {gutterOf(flag, hot, listed) && (
+        <span role="gridcell">
+          <button
+            type="button"
+            tabIndex={-1}
+            className={flag ? "wl-flag wl-unflag" : "wl-flag wl-unflag wl-ghost"}
+            aria-label={`${flag ? "Unflag" : "Flag"} ${textOf(row.symbol)}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              acts.flag(row.symbol);
+            }}
+          >
+            <FlagTab flag={flag} />
+          </button>
+        </span>
+      )}
+      <span className="wl-c" role="gridcell" data-col="symbol">
+        {logo && <Logo symbol={textOf(row.symbol)} cls={row.class} size={18} />}
+        <span className="wl-tk">{name}</span>
+        {chip}
+      </span>
+      {columns.map((col) => {
+        const { text, hue } = col.cell(row);
+        return (
+          <span key={col.id} className="wl-c" role="gridcell" data-col={col.id} style={flex(col)}>
+            <span className={hue ? `wl-v ${hue}` : "wl-v"}>{col.id === "last" ? <Tick value={row.last}>{text}</Tick> : text}</span>
+          </span>
+        );
+      })}
+      {!hot && (
+        <span role="gridcell">
+          <button
+            type="button"
+            tabIndex={-1}
+            className="wl-x"
+            aria-label={`Remove ${textOf(row.symbol)}`}
+            data-tip={`Remove ${textOf(row.symbol)}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              acts.remove(row.symbol);
+            }}
+          >
+            <X size={16} strokeWidth={1.75} />
+          </button>
+        </span>
+      )}
+    </div>
+  );
+});
+
+const at = ({ x, y }: { x: number; y: number }) => ({
+  getBoundingClientRect: () => DOMRect.fromRect({ x, y, width: 0, height: 0 }),
+});
+
+/** A menu row: a 36px icon cell, the words, then its key. */
+function Item({
+  icon,
+  disabled,
+  title,
+  keys,
+  onClick,
+  children,
+}: {
+  icon?: React.ReactNode;
+  disabled?: boolean;
+  title?: string;
+  keys?: ShortcutId;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  useKeymap();
+  const kb = keys && keysOf(keys);
+  return (
+    <Menu.Item
+      className="ctx wl-mi"
+      disabled={disabled}
+      data-tip={title}
+      onClick={onClick}
+    >
+      <span className="ic">{icon}</span>
+      <span className="lb wl-ml">{children}</span>
+      {kb && <span className="kb">{keyText(kb)}</span>}
+    </Menu.Item>
+  );
+}
+
+const Title = ({ children }: { children: string }) => (
+  <div className="wl-mt">
+    <span className="wl-ml">{children}</span>
+  </div>
+);
+
+const Sep = () => (
+  <Menu.Separator className="wl-sep">
+    <i />
+  </Menu.Separator>
+);

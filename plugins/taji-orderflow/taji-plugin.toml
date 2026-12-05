@@ -1,0 +1,149 @@
+id = "taji-orderflow"
+name = "Order flow"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+skill = ["SKILL.md"]
+
+[process]
+run = ["taji-orderflow"]
+
+[grants]
+reads = ["depth", "trades"]
+
+[[sources]]
+id = "taji-orderflow"
+reads = [
+  { class = ["equity", "future", "crypto"], product = ["taji-orderflow.depth", "taji-orderflow.prints", "taji-orderflow.delta", "taji-orderflow.bbo", "taji-orderflow.book", "taji-orderflow.footprint"], span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "depth"
+description = "A liquidity heatmap: the peak resting size at every price of the book, both sides, over the second starting at its stamp."
+needs = [{ product = "depth", span = "live" }]
+shape = "cells"
+store = true
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "step", type = "decimal", unit = "price" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", doc = "The second's peak resting size at the price." },
+  { name = "levels", type = "int", nullable = true, doc = "Price levels a side the book states." },
+  { name = "venues", type = "string", nullable = true, doc = "Venues the book is from." },
+]
+
+[[products]]
+name = "prints"
+description = "Every print with the kernel's side of the print (`trades.side`): the venue's where it states one, else the quote standing at it, else the tick rule; 0 where none decides."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "marks"
+store = true
+model = "The kernel's side of the print (`trades.side`): the venue's where it states one, else the quote standing at it, else the tick rule; 0 where none decides."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "price", type = "decimal", unit = "price" },
+  { name = "size", type = "float" },
+  { name = "side", type = "int", estimated = true, doc = "1 buyer-initiated, -1 seller-initiated, 0 unknown." },
+]
+
+[[products]]
+name = "delta"
+description = "Each second's traded size by side, and its delta."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "values"
+store = true
+model = "Each print's side is as in prints; buy, sell and unknown are a second's sizes by side, delta is buy minus sell."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "buy", type = "float", estimated = true },
+  { name = "sell", type = "float", estimated = true },
+  { name = "unknown", type = "float", estimated = true },
+  { name = "delta", type = "float", estimated = true, doc = "buy minus sell." },
+  { name = "gap", type = "int", doc = "Rows the feed reported dropped in the second." },
+]
+
+[[products]]
+name = "bbo"
+description = "The best bid and ask at each second's close."
+needs = [{ product = "depth", span = "live" }]
+shape = "values"
+store = true
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "bid", type = "decimal", unit = "price", nullable = true },
+  { name = "ask", type = "decimal", unit = "price", nullable = true },
+]
+
+[[products]]
+name = "book"
+description = "The book at each second's close: bids positive, asks negative."
+needs = [{ product = "depth", span = "live" }]
+shape = "profile"
+store = true
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", doc = "Resting size, positive on the bid, negative on the ask." },
+]
+
+[[products]]
+name = "footprint"
+description = "Each second's traded size at every price, by side: summed by the kernel into a chart's bars."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "cells"
+store = true
+model = "A print's side is as in prints; value is all sized prints at the price, buy, sell and unknown its parts by side."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", fold = "sum", doc = "Size traded at the price." },
+  { name = "buy", type = "list<float>", fold = "sum", estimated = true },
+  { name = "sell", type = "list<float>", fold = "sum", estimated = true },
+  { name = "unknown", type = "list<float>", fold = "sum", estimated = true },
+  { name = "gap", type = "int", fold = "sum", doc = "Rows the feed reported dropped." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.liquidity"
+label = "Liquidity"
+product = "taji-orderflow.depth"
+renderer = "taji.heatmap"
+slot = "behind"
+
+[[ui.layers]]
+id = "taji-orderflow.prints"
+label = "Prints"
+product = "taji-orderflow.prints"
+renderer = "taji.bubbles"
+slot = "above"
+
+[[ui.layers]]
+id = "taji-orderflow.bbo"
+label = "Best bid and ask"
+product = "taji-orderflow.bbo"
+renderer = "taji.levels"
+slot = "above"
+
+[[ui.layers]]
+id = "taji-orderflow.footprint"
+label = "Footprint"
+product = "taji-orderflow.footprint"
+renderer = "taji.footprint"
+slot = "main"
+
+[[ui.layers]]
+id = "taji-orderflow.book"
+label = "Book"
+product = "taji-orderflow.book"
+renderer = "taji.profile"
+slot = "dock"
+style = [{ name = "anchor", type = "string", default = "edge", values = ["center", "edge"], doc = "Where the bars start: the dock's middle, or its edge at the price axis." }]
+
+[[kernel.indicators]]
+name = "cvd"
+source = "indicators/cvd.ts"
+test = "indicators/cvd.test.ts"
+needs = [{ product = "taji-orderflow.delta", span = "live" }]

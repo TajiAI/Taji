@@ -1,0 +1,35 @@
+id = "keyed"
+name = "Keyed"
+version = "0.1.0"
+taji = ">=0.1, <0.2"
+
+[process]
+run = ["keyed", "127.0.0.1:1"]
+
+[[sources]]
+id = "keyed"
+reads = [
+  { class = "index", product = "keyed.ticks", span = "history" },
+  { class = "index", product = "keyed.ticks", span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "ticks"
+description = "A keyed vendor's prints: time and price."
+columns = [{ name = "ts_utc", type = "int" }, { name = "price", type = "decimal" }]
+
+[sign_in]
+kind = "key"
+hosts = ["127.0.0.1:1"]
+
+[[link]]
+form = "keyed"
+kind = "fields"
+group = "Data"
+title = "Keyed"
+lede = "Paste your key."
+next = "Paste the key"
+risk = "Reads data; places no orders."
+act = "Link"
+brief = { why = "Ticks.", reads = "Ticks.", never = "Orders.", need = "A key." }
+fields = [{ name = "key", label = "API key", kind = "secret" }]

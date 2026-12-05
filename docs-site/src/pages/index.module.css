@@ -1,0 +1,588 @@
+.page {
+  inline-size: min(100% - 2 * clamp(1rem, 4vw, 2.5rem), 72rem);
+  margin-inline: auto;
+  padding-block: clamp(2.5rem, 6vw, 5rem) 5rem;
+}
+.page h2 {
+  margin: 0 0 1.25rem;
+  font-size: 1.375rem;
+  letter-spacing: -0.01em;
+}
+.page h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.page p {
+  margin: 0;
+  text-wrap: pretty;
+}
+/* :where keeps this reset below any one-class list rule (.themes, .counts) in specificity. */
+:where(.page) ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  align-items: center;
+  gap: clamp(2rem, 5vw, 4rem);
+}
+.hero h1 {
+  margin: 0;
+  font-size: clamp(2.25rem, 1.5rem + 2vw, 3.25rem);
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.page .lede {
+  margin-block-start: 1rem;
+  max-inline-size: 30ch;
+  color: var(--ink-2);
+  font-size: clamp(1.125rem, 1rem + 0.5vw, 1.3125rem);
+  line-height: 1.45;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-start: 2rem;
+}
+.primary,
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 2.75rem;
+  padding-inline: 1.125rem;
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color var(--dur-1), border-color var(--dur-1);
+}
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.primary:hover {
+  background: color-mix(in oklab, var(--accent) 88%, var(--ink-white));
+  color: var(--on-accent);
+  text-decoration: none;
+}
+.secondary {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.secondary:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+  text-decoration: none;
+}
+.page .door {
+  margin-block-start: 1.5rem;
+  color: var(--ink-2);
+}
+.door a {
+  color: var(--accent);
+  font-weight: 500;
+}
+.counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, max-content));
+  gap: 0.5rem 1.75rem;
+  margin-block-start: 1.5rem;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  line-height: 1.3;
+}
+.counts strong {
+  display: block;
+  color: var(--ink);
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.shot {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-page-card);
+  background: var(--ground);
+}
+
+.section {
+  margin-block-start: clamp(3.5rem, 8vw, 5.5rem);
+}
+
+.page .lead {
+  max-inline-size: 60ch;
+  margin-block-end: 1.25rem;
+  color: var(--ink-2);
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 1rem;
+}
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  block-size: 100%;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-page-card);
+  background: var(--surface-card);
+  transition: background-color var(--dur-1), border-color var(--dur-1);
+}
+.card p {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.card small {
+  margin-block-start: auto;
+  padding-block-start: 0.5rem;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+.cardLink {
+  color: var(--ink);
+  text-decoration: none;
+}
+.cardLink:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.cardLink::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.cardLink:focus-visible {
+  outline: none;
+}
+.card:has(.cardLink:hover) {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+.card:has(.cardLink:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.try {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 1.5rem 2.5rem;
+}
+.recipes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.recipes [role='tab'] {
+  position: relative;
+  display: grid;
+  gap: 0.125rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid transparent;
+  border-radius: var(--r-well);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--dur-1), border-color var(--dur-1);
+}
+.recipes [role='tab'] > span:first-child {
+  color: var(--ink);
+  font-size: 1rem;
+  font-weight: 500;
+}
+.recipes [role='tab']:hover {
+  background: var(--surface-2);
+}
+.recipes [role='tab'][aria-selected='true'] {
+  border-color: var(--line);
+  background: var(--surface-card);
+}
+.recipes [role='tab'][aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  inset: 0.75rem auto 0.75rem -1px;
+  border-inline-start: 2px solid var(--accent);
+}
+/* A link to #try-<slug> lands with the heading in view, below the sticky navbar. */
+.recipes [role='tab']:target {
+  scroll-margin-block-start: calc(var(--ifm-navbar-height) + 4rem);
+}
+.recipes [role='tab']:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.panels {
+  display: grid;
+}
+.panels > * {
+  grid-area: 1 / 1;
+  min-inline-size: 0;
+}
+/* `hidden="until-found"` keeps a panel's box, stacked over the shown one in this cell, so it must not take the pointer. */
+.panels > [hidden] {
+  pointer-events: none;
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.panel > * {
+  margin: 0;
+}
+.source pre {
+  block-size: 18rem;
+}
+.output pre {
+  aspect-ratio: 16 / 9;
+}
+.open {
+  display: inline-flex;
+  align-self: start;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 1.5rem;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.agent {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 2rem 4rem;
+  margin-block-start: clamp(3.5rem, 8vw, 5.5rem);
+  padding: clamp(1.25rem, 3vw, 2rem);
+  border: 1px solid var(--line);
+  border-radius: var(--r-page-card);
+  background: var(--surface-card);
+}
+.agent h2 {
+  margin-block-end: 0.75rem;
+}
+.agent > div > p {
+  color: var(--ink-2);
+}
+.agent dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 1rem 2rem;
+  margin: 0;
+}
+.agent dt {
+  font-weight: 500;
+}
+.agent dd {
+  margin: 0;
+  color: var(--ink-2);
+}
+.agent code {
+  font-size: 0.875em;
+}
+
+.field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+  padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-well);
+  background: var(--surface-1);
+}
+.field code {
+  flex: 1;
+  min-inline-size: 0;
+  padding: 0;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  background: none;
+  color: var(--ink);
+}
+.field button {
+  min-block-size: 2rem;
+  padding-inline: 0.625rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: background-color var(--dur-1);
+}
+.field button:hover {
+  background: var(--surface-2);
+}
+.field [role='status'] {
+  position: absolute;
+  inset-block-start: calc(100% + 0.375rem);
+  inset-inline-end: 0;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  transition: opacity var(--dur-2);
+}
+.field [role='status']:empty {
+  opacity: 0;
+}
+
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+@keyframes hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
+@media (max-width: 996px) {
+  .hero,
+  .try,
+  .agent {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The picker becomes one row that scrolls, each edge fading while more recipes lie past it. */
+  .recipes {
+    --fade-size: 2rem;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: inline proximity;
+    scroll-padding-inline: var(--fade-size);
+    padding-block: 4px;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+  .recipes [role='tab'] {
+    flex: none;
+    align-content: start;
+    inline-size: min(16rem, 75vw);
+    scroll-snap-align: start;
+  }
+  .recipes [role='tab'][aria-selected='true']::before {
+    inset: auto 1rem -1px;
+    border-inline-start: none;
+    border-block-end: 2px solid var(--accent);
+  }
+  .source pre {
+    block-size: 14rem;
+  }
+}
+@media (max-width: 576px) {
+  .agent dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+  }
+  .agent dd + dt {
+    margin-block-start: 1rem;
+  }
+}
+
+.pillars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem;
+}
+.themes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 1.25rem 1.5rem;
+  margin-block-start: 2rem;
+  padding-block-start: 1.75rem;
+  border-block-start: 1px solid var(--line);
+}
+@media (min-width: 64rem) {
+  .themes {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+.themes h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.9375rem;
+}
+.themes h3 a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.themes h3 a:hover {
+  text-decoration: underline;
+}
+.themes p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.providerGroup h3 {
+  margin: 1.75rem 0 0.75rem;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 0.75rem;
+}
+.provider {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.875rem;
+  block-size: 100%;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-page-card);
+  background: var(--surface-card);
+  transition: background-color var(--dur-1), border-color var(--dur-1);
+}
+.provider:has(.cardLink:hover) {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+.provider:has(.cardLink:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+/* Vendor marks are drawn for a light ground, so each sits on its own white tile. */
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  padding: 0.25rem;
+  border-radius: 8px;
+  background: #fff;
+  color: #111;
+  font-weight: 600;
+  object-fit: contain;
+}
+.provider h4 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.25rem;
+  font-size: 0.9375rem;
+}
+.provider p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+.free {
+  padding: 0.0625rem 0.375rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+
+.features {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 30rem), 1fr));
+  gap: 1rem;
+}
+.feature {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-page-card);
+  background: var(--surface-card);
+  transition: background-color var(--dur-1), border-color var(--dur-1);
+}
+.feature:has(.cardLink:hover) {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+.feature:has(.cardLink:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.feature figure {
+  margin: 0;
+  border-block-end: 1px solid var(--line);
+}
+.feature img {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  object-position: left top;
+}
+.feature figcaption {
+  padding: 0.375rem 1.25rem;
+  color: var(--ink-2);
+  font-size: 0.75rem;
+}
+.featureBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1rem 1.25rem 1.25rem;
+}
+.featureBody h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.featureBody p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.featureBody .needs strong {
+  margin-inline-end: 0.375rem;
+  color: var(--ink);
+  font-weight: 500;
+}
+/* Sits above the card's stretched link so it stays its own target. */
+.recipeLink {
+  position: relative;
+  z-index: 1;
+  margin-block-start: auto;
+  padding-block-start: 0.25rem;
+  font-size: 0.8125rem;
+}

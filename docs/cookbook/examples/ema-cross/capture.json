@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-04",
+  "commit": "41dda8ef31103d6deb59f641bdd2f6b7c41a5943",
+  "ran": "Darwin 27.0.0 arm64",
+  "sources": {
+    "ema_cross.ts": "5c4c0022cf09e39d761083cae9fa43c0294a48967a075cfe9f76a40b1a3d5681",
+    "rows.jq": "d8360654285dfdb6aa85c4b85cf8978331e8e42ae448fbc8057d3d03c0375ed5"
+  },
+  "outputs": {
+    "ema_cross.json": "fd101372a878677ef79f8e1062386262c93276333b5949b91a99c3aad23f15cd",
+    "shot.png": "d09e27ff73c922c24ba7f18803e6dc56373adfcb2abe103778c67fb947ae3803"
+  }
+}

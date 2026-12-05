@@ -1,0 +1,36 @@
+[package]
+name = "taji-indicators-host"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+# Indicator host: bindings by definition, params validation, session classifier.
+
+[dependencies]
+taji-chart-objects = { path = "../taji-chart-objects" }
+taji-types = { workspace = true }
+taji-brokerage = { workspace = true }
+jiff = { workspace = true }
+taji-indicators = { path = "../../../substrate/taji-indicators" }
+# A plugin layer's `[[ui.layers]]` row and its product's typed words.
+taji-plugin = { path = "../taji-plugin" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_path_to_error = "0.1"
+# `default-features = false`: params schemas are inline, so the file and HTTP
+# resolvers (which pull `reqwest`, `aws-lc-rs`, `cmake`) are not needed.
+jsonschema = { version = "0.64", default-features = false }
+
+[features]
+# `test-support`: `IndicatorHost::of`, the tests' catalog.
+test-support = []
+
+[dev-dependencies]
+chrono = { workspace = true }
+# `tests/names.rs` reads the kernel's sources as tokens.
+proc-macro2 = "1"
+
+[lints]
+workspace = true

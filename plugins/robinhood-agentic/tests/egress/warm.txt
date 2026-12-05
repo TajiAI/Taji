@@ -1,0 +1,42 @@
+http POST /oauth2/token/
+accept: application/json
+accept-encoding: gzip
+content-length: 128
+content-type: application/x-www-form-urlencoded
+body grant_type=refresh_token&client_id=CID-TEST&refresh_token=RT-TEST-ONE&resource=https%3A%2F%2Fagent.robinhood.com%2Fmcp%2Ftrading
+
+http POST /mcp/trading
+accept: application/json, text/event-stream
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+content-length: 163
+content-type: application/json
+body {"id":2,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"taji-robinhood","version":"0.1.0"},"protocolVersion":"2025-06-18"}}
+
+http POST /mcp/trading
+accept: application/json, text/event-stream
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+content-length: 54
+content-type: application/json
+mcp-protocol-version: 2025-06-18
+body {"jsonrpc":"2.0","method":"notifications/initialized"}
+
+http POST /mcp/trading
+accept: application/json, text/event-stream
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+content-length: 94
+content-type: application/json
+mcp-protocol-version: 2025-06-18
+body {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"get_accounts"}}
+
+http POST /mcp/trading
+accept: application/json, text/event-stream
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+content-length: 40
+content-type: application/json
+mcp-protocol-version: 2025-06-18
+body {"id":3,"jsonrpc":"2.0","method":"ping"}
+

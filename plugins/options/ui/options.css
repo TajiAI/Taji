@@ -1,0 +1,240 @@
+/* The Option chain pane: the modes, its Chain
+   table and ticket. The hues no token holds are named once
+   here; its icon-only acts are the window's 16px at 1.75. */
+.ox,.ox-pop,.ob-dlg{--ox-itm:rgb(24 6 7);--ox-near-ink:rgb(247 124 128);--ox-near:var(--st-problem-bg);
+  --ox-shade:rgb(255 255 255 / 5%);--ox-fill:rgb(255 255 255 / 10%);--ox-fill-hover:rgb(255 255 255 / 19%);--ox-rule:rgb(255 255 255 / 10%);
+  --ox-dots:rgb(255 255 255 / 25%);--ox-ticket:rgb(32 32 32 / 60%);--ox-ticket-shadow:0 12px 32px 9px rgb(0 0 0 / 25%)}
+.ox{flex:1;position:relative;display:flex;min-width:0;min-height:0;overflow:clip;background:var(--agent);color:var(--ink);
+  font-size:var(--fs-ui);line-height:var(--lh-body);outline:none}
+.ox-fill{flex:1}
+.ox-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:34px;height:34px;border-radius:var(--r-field);color:var(--ink)}
+.ox-btn:hover:not(:disabled),.ox-btn[aria-pressed="true"]{background:var(--surface-2)}
+.ox-btn:disabled,.ox-icon:disabled{opacity:.4;cursor:default}
+/* the pane's small icon act: a popover's ‹ Back, a row's edit and remove, the chart's zoom */
+.ox-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:var(--r-control);color:var(--ink)}
+.ox-icon:hover:not(:disabled){background:var(--surface-2)}
+.ox-content{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.ox-modes{flex:none;display:flex;gap:var(--sp-8);height:46px;padding:12px 20px 0;overflow-x:auto;scrollbar-width:none}
+.ox-chip{flex:none;height:34px;padding:0 16px;border-radius:var(--r-pill);background:var(--surface-2);color:var(--ink);font-size:var(--fs-title);white-space:nowrap}
+.ox-chip[aria-selected="true"]{background:var(--surface-3)}
+
+/* ── the chain: 13px tabular, rows 40, no dividers ── */
+.ox-chain{flex:1;min-height:0;display:flex;flex-direction:column}
+.ox-filters{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8);padding:12px 20px 0;margin-bottom:0}
+.ox-quote{color:var(--ink-2);font-size:var(--fs-body)}
+.ox-asof{color:var(--ink-3);font-size:var(--fs-dense)}
+.ox-l{color:var(--ink-2)}
+.ox-said{margin:0;padding:12px 20px;color:var(--ink-2)}
+/* the head's option statistics (Stats.tsx): label and figure pairs, wrapping as the pane narrows, the source at the end;
+   a pair's 6px inset lines its words up with the filters' 20px */
+.oxs{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;margin:0;padding:8px 14px 0;font-size:var(--fs-body);font-variant-numeric:tabular-nums}
+.oxs-cell{display:inline-flex;align-items:baseline;gap:6px;height:24px;padding:0 6px;border-radius:var(--r-chip);white-space:nowrap;cursor:default}
+.oxs-cell:hover{background:var(--surface-2)}
+.oxs-l{color:var(--ink-2);font-size:var(--fs-dense)}
+.oxs-v{color:var(--ink);font-weight:500;line-height:24px}
+.oxs-cell[data-none] .oxs-v{color:var(--ink-3);font-weight:400}
+.oxs-via{margin-left:auto;padding:0 6px;color:var(--ink-3);font-size:var(--fs-dense);white-space:nowrap}
+.oxs-need{gap:12px;padding:8px 20px 0;color:var(--ink-2)}
+.oxs-link.act{height:24px}
+.ox-table{flex:1;min-height:0;margin-top:12px;overflow:auto;scroll-padding-top:113px;outline:none;font-size:var(--fs-body);font-variant-numeric:tabular-nums}
+.ox-head{position:sticky;top:0;z-index:3;background:var(--agent);color:var(--ink-2);font-weight:700}
+.ox-h1,.ox-h2,.ox-row{display:flex;box-sizing:border-box}
+.ox-h1{height:32px;border-bottom:1px solid var(--ox-rule)}
+.ox-h1>span{flex:1 1 0}
+.ox-h1 .ox-mid{grid-template-columns:1fr 1fr;border-color:transparent}
+.ox-h1 .ox-mid>span{display:flex;align-items:center;padding-left:8px}
+.ox-h2{height:41px;border-bottom:1px solid var(--ox-rule)}
+.ox-h2 .ox-c{justify-content:flex-start}
+.ox-h2 .ox-mid>span{display:flex;align-items:center;justify-content:center}
+/* each side's whole columns that fit (ChainMode `sideFit`), scrolled together, the row centred on the strike */
+.ox-h2,.ox-row{justify-content:center}
+.ox-sx{flex:0 0 var(--ox-fit);min-width:0;overflow-x:auto;scrollbar-width:none}
+.ox-sx::-webkit-scrollbar{display:none}
+.ox-row .ox-sx{overflow-x:hidden}
+.ox-sx:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
+.ox-cols{display:flex;height:100%}
+.ox-c{flex:none;box-sizing:border-box;display:flex;align-items:center;justify-content:flex-end;padding:0 8px;white-space:nowrap;overflow:hidden}
+.ox-mid{flex:none;box-sizing:border-box;display:grid;grid-template-columns:82px 82px 146px 82px 82px;width:476px;border-inline:1px solid var(--line)}
+.ox-k{display:flex;align-items:center;justify-content:center}
+.ox-group{position:relative}
+.ox-exp{position:sticky;top:73px;z-index:2;display:flex;align-items:center;gap:var(--sp-8);box-sizing:border-box;width:100%;height:40px;padding-left:8px;
+  border-bottom:1px solid var(--ox-rule);background:var(--ox-fill);backdrop-filter:blur(24px);color:var(--ink)}
+.ox-exp .shut{transform:rotate(-90deg)}
+.ox-exp .ox-dte{justify-content:center;min-width:40px;height:24px;padding:4px;box-sizing:border-box;background:var(--ox-fill);font-size:var(--fs-body);font-weight:400}
+.ox-dim{color:var(--ink-3)}
+.ox-dte{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:var(--r-chip);font-size:var(--fs-micro);font-weight:600;white-space:nowrap}
+.ox-dte.near{color:var(--ox-near-ink);background:var(--ox-near)}
+.ox-dte.grey{color:var(--ink-2);background:var(--surface-2)}
+.ox-rows{padding-bottom:15px}
+.ox-row{height:40px}
+/* a side is its scrolled cells and its Bid and Ask: shaded in the money, lit hovered or staged; the strike never */
+.ox-row[data-itm="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-itm="put"] :is(.ox-sx.put,.ox-q.put){background:var(--ox-shade)}
+.ox-row[data-lit~="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-lit~="put"] :is(.ox-sx.put,.ox-q.put){background:var(--surface-2)}
+.ox-row:has(:is(.ox-sx.call,.ox-q.call):hover) :is(.ox-sx.call,.ox-q.call),.ox-row:has(:is(.ox-sx.put,.ox-q.put):hover) :is(.ox-sx.put,.ox-q.put){background:var(--surface-2)}
+.ox-q{display:flex;align-items:center}
+.ox-q.bid{justify-content:flex-end;padding:0 4px 0 8px}
+.ox-q.ask{justify-content:flex-start;padding:0 8px 0 4px}
+.ox-none{width:70px;text-align:center;color:var(--ink-3)}
+.ox-qb{box-sizing:border-box;width:70px;height:24px;padding:4px 8px;border-radius:var(--r-chip);background:var(--ox-fill);font-weight:700;cursor:pointer}
+.ox-qb.bid{color:var(--ox-sell)}
+.ox-qb.ask{color:var(--ox-buy)}
+.ox-qb:hover:not(:disabled){background:var(--ox-fill-hover)}
+.ox-qb.bid[aria-pressed="true"]{background:var(--ox-sell);color:var(--on-accent)}
+.ox-qb.ask[aria-pressed="true"]{background:var(--ox-buy);color:var(--on-accent)}
+.ox-qb:disabled{opacity:.4;cursor:default}
+/* the spot: a pill on a dotted rule, 15px under the strike above it */
+.ox-spot{position:relative;display:flex;align-items:center;justify-content:center;height:40px;margin-top:15px}
+.ox-spot::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dotted var(--ox-dots)}
+.ox-pill{position:relative;display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:var(--r-pill);background:var(--menu-bg);font-weight:700;white-space:nowrap}
+
+/* ── the phone's chain (ChainMode's compact branch): calls left, puts right, the strike
+   between; a bid or an ask a 44px target 8px from the next, each side's in-the-money cells shaded; on its side OI, Delta
+   and IV beside each side ── */
+.ox[data-compact] .ox-modes{height:60px;padding:8px}
+.ox[data-compact] .ox-chip{height:44px}
+/* the pane scrolls its chips away; the chain under them is the pane's height, its rows scrolling beneath the head */
+.ox[data-compact] .ox-content{overflow:hidden auto;scrollbar-width:none}
+.oxp{flex:none;height:100%;--cols:1fr 1fr 60px 1fr 1fr}
+.oxp[data-land]{--cols:repeat(3,minmax(0,.7fr)) 1fr 1fr 60px 1fr 1fr repeat(3,minmax(0,.7fr))}
+.oxp-table{flex:1;min-height:0;overflow:hidden auto;font-variant-numeric:tabular-nums}
+.oxp-head{flex:none;display:grid;grid-template:"picks picks" "draft review" "h h"/minmax(0,1fr) auto;
+  align-items:center;gap:8px;padding:0 8px 8px;background:var(--agent);box-shadow:inset 0 -1px 0 var(--hair-glass)}
+/* the legs' row only while they show: an empty track still takes its gaps */
+.oxp-head:has(>.oxp-legs){grid-template:"picks picks" "draft review" "legs legs" "h h"/minmax(0,1fr) auto}
+.oxp[data-land] .oxp-head{grid-template:"picks draft review" "h h h"/auto minmax(0,1fr) auto}
+.oxp[data-land] .oxp-head:has(>.oxp-legs){grid-template:"picks draft review" "legs legs legs" "h h h"/auto minmax(0,1fr) auto}
+.oxp-picks{grid-area:picks;display:flex;gap:8px;min-width:0}
+.oxp-picks .select{height:44px}
+.oxp-draft{grid-area:draft;min-width:0;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 8px;color:var(--ink);text-align:start}
+.oxp-draft>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* the structure may ellipsise; its legs and net under it never */
+.oxp-draft>.oxp-line{display:grid;overflow:visible}
+.oxp-line>b{overflow:hidden;text-overflow:ellipsis}
+.oxp-line>.num{font-size:var(--fs-dense);line-height:16px;color:var(--ink-2)}
+.oxp-draft:disabled{color:var(--ink-2)}
+.oxp-review{grid-area:review;min-width:44px;height:44px}
+.oxp-legs{grid-area:legs;display:grid;gap:3px;padding:0 8px;font-size:var(--fs-body);color:var(--ink-2)}
+.oxp-cr{display:grid;grid-template-columns:var(--cols);gap:8px;align-items:center;text-align:center}
+.oxp-caps,.oxp-cols{font-size:var(--fs-dense);line-height:16px;color:var(--ink-2)}
+.oxp-hdr{grid-area:h;display:grid;gap:2px}
+.oxp-calls{grid-column:1/3} .oxp-puts{grid-column:4/6}
+.oxp[data-land] .oxp-calls{grid-column:1/6} .oxp[data-land] .oxp-puts{grid-column:7/12}
+.oxp-rows{display:grid;gap:8px;padding:8px 8px 16px}
+.oxp-q{display:grid;place-content:center;justify-items:center;gap:2px;height:44px;border-radius:var(--r-chip);background:none;box-shadow:var(--rim-well);color:var(--ink);font-size:var(--fs-ui)}
+.oxp-q small{font-size:var(--fs-micro);font-weight:500}
+.oxp-q:disabled{opacity:.4}
+.oxp-none{box-shadow:none;color:var(--ink-3)}
+.oxp-x{display:flex;align-items:center;justify-content:center;height:44px;border-radius:var(--r-chip);font-size:var(--fs-body);color:var(--ink-2)}
+.oxp .itm{background:var(--surface-2)}
+.oxp-q[data-leg="Buy"]{background:var(--buy-tint);color:var(--accent)}
+.oxp-q[data-leg="Sell"]{background:var(--sell-tint);color:var(--down-ink)}
+.oxp-k{font-weight:600}
+.oxp-spot{display:flex;align-items:center;gap:10px;font-size:var(--fs-dense);color:var(--ink-2)}
+.oxp-spot::before,.oxp-spot::after{content:"";flex:1;height:1px;background:var(--line-strong)}
+
+/* ── the chain's ticket: a flyover at the pane's right, 320 wide ── */
+.oxt{position:absolute;z-index:30;top:46px;right:20px;box-sizing:border-box;width:320px;border-radius:var(--r-field);
+  background:var(--ox-ticket);backdrop-filter:blur(15px);box-shadow:var(--ox-ticket-shadow);color:var(--ink);font-size:var(--fs-body)}
+@media (prefers-reduced-transparency:reduce){
+  .ox-exp{background:linear-gradient(var(--ox-fill) 0 0) var(--agent);backdrop-filter:none}
+  .oxt{background:linear-gradient(var(--ox-ticket) 0 0) var(--agent);backdrop-filter:none}
+}
+.oxt-strip{display:flex;align-items:center;width:288px;height:36px;padding-left:8px;box-sizing:border-box;color:var(--ink-2)}
+.oxt-close,.oxt-x{display:inline-flex;align-items:center;justify-content:center;border-radius:var(--r-chip);color:var(--ink-2)}
+.oxt-close{position:absolute;top:4px;right:4px;width:28px;height:28px}
+.oxt-x{position:relative;flex:none;width:20px;height:20px}
+.oxt-x::after{content:"";position:absolute;inset:-2px}
+.oxt-close:hover,.oxt-x:hover{background:var(--ox-fill);color:var(--ink)}
+.oxt-body{display:flex;flex-direction:column;gap:12px;padding:0 16px 12px}
+.oxt-title{margin:0;font-size:var(--fs-ui);font-weight:700}
+.oxt-legs{display:flex;flex-direction:column}
+.oxt-leg{display:flex;align-items:center;gap:var(--sp-8);padding:8px 0}
+.oxt-leg:not(:first-child){border-top:1px solid var(--ox-rule)}
+/* a leg's Stats under it, its figures opening below */
+.oxt-legs>.bk-fold{padding-bottom:var(--sp-8)}
+.oxt-leg-w{flex:1;display:flex;flex-direction:column}
+.oxt-side.buy{color:var(--ox-buy)}
+.oxt-side.sell{color:var(--ox-sell)}
+.oxt-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-8);min-height:32px}
+.oxt-l{display:flex;flex-direction:column}
+.oxt-l small,.oxt-tl small,.oxt-stats small{font-size:var(--fs-micro);color:var(--ink-2)}
+.oxt-l small{white-space:nowrap}
+.oxt-field{display:flex;align-items:center;box-sizing:border-box;width:140px;height:32px;border-radius:var(--r-chip);background:var(--ox-fill)}
+.oxt-field:focus-within{box-shadow:var(--rim-focus)}
+.oxt-pre{padding-left:8px;color:var(--ink-2)}
+.oxt-field input{flex:1;min-width:0;height:100%;padding:0 8px;border:0;background:none;color:inherit;font:inherit;outline:none}
+.oxt-pre+input{padding-left:2px}
+.oxt-steps{display:flex;gap:2px;padding:4px}
+.oxt-steps>button{display:flex;align-items:center;justify-content:center;width:24px;height:var(--row);border-radius:var(--r-mark);background:var(--ox-fill-hover);color:var(--ink)}
+.oxt-select{width:140px}
+.oxt-stats{display:grid;grid-template-columns:repeat(3,1fr);padding:11px 12px 13px;border-radius:var(--r-chip);background:var(--ox-fill);text-align:center}
+.oxt-stats>span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.oxt-stats b{font-weight:400;overflow:hidden;text-overflow:ellipsis}
+.oxt-total{display:flex;justify-content:space-between;gap:var(--sp-8);padding:12px 16px;border-top:1px solid var(--ox-rule)}
+.oxt-tl{display:flex;flex-direction:column}
+.oxt-said{margin:0;padding:0 16px 12px;color:var(--over)}
+.oxt-body .oxt-said{padding:0}
+.oxt .acct-to{padding:0 16px 12px}
+.oxt-foot{display:flex;justify-content:flex-end;gap:var(--sp-8);padding:12px 16px;border-top:1px solid var(--ox-rule)}
+.oxt-btn{height:32px;padding:0 12px;border-radius:var(--r-chip);background:var(--ox-fill);color:var(--ink);font-weight:700}
+.oxt-btn:hover:not(:disabled){background:var(--ox-fill-hover)}
+.oxt-submit:is([data-dir="buy"],[data-dir="debit"]):not(:disabled){background:var(--ox-buy);color:var(--on-accent)}
+.oxt-submit:is([data-dir="sell"],[data-dir="credit"]):not(:disabled){background:var(--ox-sell);color:var(--on-accent)}
+.oxt-submit:disabled{color:var(--ink-3);cursor:default}
+/* in the phone's sheet: every act a 44px target 8px from the next, Submit 16px clear of Cancel */
+.oxt-sheet{position:static;width:auto;border-radius:0;background:none;backdrop-filter:none;box-shadow:none}
+.oxt-sheet .oxt-body{padding:0 16px 12px}
+.oxt-sheet .oxt-x{width:44px;height:44px}
+.oxt-sheet .oxt-x::after{content:none}
+.oxt-sheet .oxt-row{min-height:44px}
+.oxt-sheet .oxt-field{width:208px;height:44px}
+.oxt-sheet .oxt-steps{gap:8px;padding:0 0 0 8px}
+.oxt-sheet .oxt-steps>button{width:44px;height:44px}
+.oxt-sheet .oxt-select{width:208px;height:44px}
+.oxt-sheet .oxt-foot{gap:16px;padding:12px 16px max(12px,env(safe-area-inset-bottom))}
+.oxt-sheet .oxt-btn{flex:1;height:48px}
+
+/* a chart's hover readout */
+.ox-tip{position:absolute;z-index:2;padding:8px 10px;border-radius:var(--r-field);background:var(--tooltip);font-size:var(--fs-dense);white-space:nowrap;pointer-events:none}
+.ox-tip-row{display:flex;align-items:center;gap:var(--sp-8);line-height:var(--lh-body)}
+.ox-tip-row>i{flex:none;width:8px;height:8px;border-radius:50%}
+.ox-tip-row>b:last-child{margin-left:auto;padding-left:12px}
+
+/* ── popovers ── */
+.ox-pop{box-sizing:border-box;width:255px;max-height:min(480px,calc(100vh - 16px));padding:8px;font-size:var(--fs-ui)}
+.ox-pop>.glass-pane__content{overflow:auto}
+.ox-menu{width:auto;min-width:200px}
+.ox-pop-title{display:flex;align-items:center;gap:var(--sp-6);height:34px;padding:0 6px;font-weight:600}
+.ox-caption{padding:6px 8px 4px;font-size:var(--fs-section);text-transform:uppercase;color:var(--ink-2)}
+.ox-track{display:flex;padding:3px;border-radius:var(--r-field);background:var(--surface-2)}
+.ox-seg{flex:1;height:28px;padding:0 10px;border-radius:var(--r-seg);color:var(--ink-seg);white-space:nowrap}
+.ox-seg:is([aria-selected="true"],[aria-checked="true"]){background:var(--surface-3);color:var(--ink-white)}
+.ox-seg:disabled{opacity:.4;cursor:default}
+.ox-items{display:flex;flex-direction:column;margin-top:4px}
+.ox-item{display:flex;align-items:center;gap:var(--sp-8);width:100%;height:32px;padding:0 8px;border-radius:var(--r-control);color:var(--ink);text-align:left;white-space:nowrap;outline:none;cursor:pointer}
+.ox-item:hover,.ox-item[data-highlighted]{background:var(--surface-2)}
+.ox-item:focus-visible{background:var(--surface-2)}
+.ox-item:is([aria-current="true"],[data-checked]){background:var(--ink-on);color:var(--ground)}
+.ox-rule{margin:4px 0;border:0;border-top:1px solid var(--line)}
+.ox-manual{color:var(--ink)}
+.ox-field{box-sizing:border-box;display:flex;align-items:center;width:100%;height:34px;padding:0 8px;border:1px solid var(--line-control);border-radius:var(--r-field);
+  background:none;color:var(--ink);font:inherit;outline:none}
+.ox-field:is(:focus-visible,:has(input:focus-visible)){border-color:var(--ink-3)}
+.ox-field input{flex:1;min-width:0;border:0;background:none;color:inherit;font:inherit;outline:none}
+.ox-search{margin:8px 0 4px}
+.ox-fields{display:flex;gap:var(--sp-8);margin:8px 0}
+.ox-pct{color:var(--ink-2)}
+.ox-list{max-height:300px;overflow:auto}
+.ox-check{display:flex;align-items:center;gap:10px;height:30px;padding:0 8px;border-radius:var(--r-control);cursor:pointer}
+.ox-check:hover{background:var(--surface-2)}
+.ox-check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.ox-date{min-width:84px}
+.ox-foot{margin-top:4px;padding-top:4px;border-top:1px solid var(--line)}
+.ox-box{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;box-sizing:border-box;border:1px solid var(--line-control);border-radius:var(--r-box)}
+.ox-box:is([data-state="on"],[data-state="some"]){border:0;background:var(--ink-on);color:var(--ground)}
+.ox-note{margin:0;padding:8px 20px 0;color:var(--over)}
+/* forced colours drop the head's hairline and the quote buttons' rims: real edges instead */
+@media (forced-colors:active){
+  .oxp-head{border-bottom:1px solid CanvasText}
+  .oxp-q:not(.oxp-none){outline:1px solid ButtonBorder;outline-offset:-1px}
+}

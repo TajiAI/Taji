@@ -1,0 +1,179 @@
+[package]
+name = "taji"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# The plugin seam: a plugin builds on it alone, the registry (`plugin.rs`) serves it;
+# `vendor`, the data sources a plugin registers.
+taji-plugin = { path = "../taji-plugin", features = ["vendor", "schema", "voice"] }
+# Tier 2: the process plugins `TAJI_PLUGINS` names, each one more registry row.
+taji-host = { path = "../taji-host" }
+taji-types = { workspace = true }
+taji-chart = { path = "../taji-chart" }
+taji-pane-layout = { path = "../taji-pane-layout" }
+# The shared vendor contract (`DataProvider`, `DataRequest`) the data and order paths read through.
+# `egress`: the process's one table of logins (`entitlements::vault::egress`).
+taji-brokerage = { workspace = true, features = ["egress"] }
+# `OrderKind`'s schema per class: `/describe/trading/orders/<class>` and the
+# bridge's `order_place_<class>` `kind`.
+schemars.workspace = true
+# The composition root for the order path: the `sim` arm is in-process and needs
+# no credential. `taji` names no `Arc<dyn ExecutionOps>` and declares no
+# `stadium` (`taji-trading/tests/dependency_audit.rs`).
+taji-trading = { path = "../taji-trading" }
+# Parquet decode for `data/register` and the indicator tick scan.
+polars.workspace = true
+# Money quantities and prices on the order path, the intent id, and the
+# `ref_price_asof` stamp — all three are `taji-trading`'s own signature types.
+rust_decimal.workspace = true
+uuid.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+# The pipeline's command channel and a socket's `Sink` are
+# `tokio::sync::mpsc::unbounded_channel`s. `signal`: `exit_trace`. `net`: the window's sockets (`wire::ws`).
+tokio = { workspace = true, features = ["sync", "rt-multi-thread", "time", "signal", "macros", "net"] }
+taji-chart-objects = { path = "../taji-chart-objects" }
+taji-indicators-host = { path = "../taji-indicators-host" }
+# A Desk's custom indicators run on its V8 lane (`indicators`).
+taji-script = { path = "../taji-script" }
+# The chart drawings' values and the brick box (`tree`'s `drawings/values`, `profile`, `view`).
+taji-indicators = { path = "../../../substrate/taji-indicators" }
+base64 = "0.23"
+# The PKCE verifier and the `state` of a venue sign-in (`entitlements/oauth.rs`).
+rand.workspace = true
+# A brokerage may refuse a non-HTTPS callback, so a sign-in's loopback serves TLS on one
+# leaf certificate kept in the state dir (`entitlements/oauth.rs`): rustls on
+# aws-lc-rs, the provider reqwest already builds, rcgen to mint the leaf and
+# x509-parser (already in the tree through rcgen) to read a held one's expiry.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
+x509-parser = "0.18"
+# A venue's redirect may carry its code percent-encoded; a literal `+` stays one.
+percent-encoding = "2"
+# The state dir and `TAJI_STATELESS`.
+taji-persist = { path = "../taji-persist" }
+# The Agent panel's desk cwds, in the user's data dir (`agent::desk_dir`).
+dirs = { workspace = true }
+# A canonical path without Windows' `\\?\` prefix, which refusals, configs and children are handed.
+dunce = "1.0.5"
+# The web UI's built bundle, compiled into this binary (`wire::app`), so an
+# install serves the page with no environment. `debug-embed` because the gate
+# and every dev launch run the debug binary and must serve the same bytes a
+# release one does.
+rust-embed = { version = "8.12.0", features = ["debug-embed"] }
+# The provenance sha over a bar range (`taji::tree`). Same version already
+# resolved in the workspace (taji-indicators-host).
+sha2 = "0.11"
+# The wire's `x-taji-proof` (`wire::Tokens::proof`): HMAC-SHA256.
+hmac = "0.13.0"
+# A layer shader's WGSL, parsed and validated at check and install (`plugin::shader`).
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
+# The plugin registry's signature (`install`), an ed25519 key Taji's build holds.
+ed25519-dalek = "3"
+# A registry artifact, a gzipped tar (`install`, `install::pack`).
+tar = "0.4.46"
+flate2 = "1.1.10"
+# `Sec-WebSocket-Accept` (`wire::ws`), as RFC 6455 fixes it.
+sha1 = "0.11"
+# `/ws/market`'s bar batches and a `get` page's cursor (`wire::ws`); the major `taji-brokerage` encodes. `chrono-tz`: pretty-print reads a `UTC` column's zone through it.
+arrow = { version = "60", default-features = false, features = ["ipc", "prettyprint", "chrono-tz"] }
+# `chrono::Utc::now()` is the wall-clock input to relative-timestamp
+# formatting (e.g. desk timestamps).
+chrono.workspace = true
+log.workspace = true
+env_logger.workspace = true
+thiserror.workspace = true
+# The credential's at-rest storage, the device-local secrets vault: the ceremony
+# stores, reads and deletes venue records on `taji-secrets`, sealed under the
+# password `taji-link` mints. No network and no OS dependency.
+taji-secrets = { path = "../taji-secrets" }
+# Pasted tokens and the minted vault password are held in `Zeroizing<String>`
+# so they are wiped from memory on drop. `alloc` enables the `String`/`Vec`
+# zeroize impls. Version tracks `taji-secrets`'s own zeroize 1.9.
+zeroize = { version = "1.9", features = ["alloc"] }
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+# Remote Control's passkeys (`wire::remote`): `conditional-ui` for the discoverable sign-in,
+# `danger-credential-internals` for a new passkey's BS flag, which `Passkey` does not expose.
+webauthn-rs = { version = "0.6.2", default-features = false, features = ["conditional-ui", "danger-credential-internals"] }
+
+# The sign-in loopback leaf's one-time trust in the user's domain (`entitlements/oauth.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The opener's `ShellExecuteW` and the boot
+# line's `GetCurrentPackageFullName`. `junction`: an agent home's link to Taji's
+# skill, which needs no privilege where a directory symlink needs Developer Mode.
+[target.'cfg(target_os = "windows")'.dependencies]
+junction = "2.1.0"
+windows-sys = { version = "0.101", features = [
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# `link::Auth::at`, the vault tests' agentic auth on a fake vendor.
+taji-robinhood = { workspace = true, features = ["test-endpoint"] }
+# `plugin.rs`'s tests compose it.
+hello = { path = "../../../plugins/hello" }
+# The wire fixture's kernel composes them, as `taji-open` does;
+# `Alpaca::on_hosts`, the trading tests' Alpaca off its hosts.
+taji-alpaca = { workspace = true, features = ["test-support"] }
+cboe-daily = { workspace = true }
+ssga = { workspace = true }
+taji-massive = { workspace = true }
+taji-fred = { workspace = true }
+taji-databento = { workspace = true }
+taji-robinhood-web = { workspace = true }
+taji-yahoo = { workspace = true }
+taji-edgar = { workspace = true }
+# `link::Auth::at`, Schwab's sign-in on a fake vendor.
+taji-schwab = { workspace = true, features = ["test-support"] }
+taji-tradovate = { workspace = true, features = ["test-support"] }
+# `TokenStore::with_signin_base`, a sign-in on a fake vendor.
+taji-tradestation = { workspace = true, features = ["test-endpoint"] }
+taji-ibkr = { workspace = true, features = ["fake"] }
+# `VaultMinted` holds the vault password: asserted to have no `Debug`.
+static_assertions = { workspace = true }
+indicators = { workspace = true }
+taji-discord = { workspace = true }
+taji-imessage = { workspace = true }
+taji-slack = { workspace = true }
+taji-whatsapp = { workspace = true }
+taji-webhook = { workspace = true }
+taji-openai = { workspace = true }
+taji-gemini = { workspace = true }
+taji-types = { workspace = true }
+# `oauth.rs`'s Schwab exchange golden runs over its `Upstream`.
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+tempfile = "3"
+# `tests/docs.rs` reads each plugin manifest.
+toml.workspace = true
+chrono.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }
+# `TradingModel::seed_break`: a confirmed break the sim venue cannot produce.
+taji-trading = { path = "../taji-trading", features = ["test-support"] }
+# `IndicatorHost::of`, the tests' catalog.
+taji-indicators-host = { path = "../taji-indicators-host", features = ["test-support"] }
+# Tradovate's REST faked under the link ceremony, and Schwab's under its
+# sign-in, off 127.0.0.1, never the vendor.
+wiremock.workspace = true
+# `wire::answers::conforms`: the wire suite's answers against the document's schemas.
+jsonschema = { version = "0.64", default-features = false }
+# `wire::remote`'s ceremonies, made by a software authenticator.
+webauthn-authenticator-rs = { version = "0.6.2", features = ["softpasskey"] }
+[lints]
+workspace = true

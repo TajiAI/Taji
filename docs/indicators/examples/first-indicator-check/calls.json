@@ -1,0 +1,4 @@
+[
+  {"name": "check", "method": "POST", "route": "/verb/desk/{desk}/indicators/write", "body": {"name": "pulse", "source": {"$file": "../first-indicator/pulse.ts"}}},
+  {"name": "tested", "method": "POST", "route": "/verb/desk/{desk}/indicators/write", "body": {"name": "pulse", "source": {"$file": "../first-indicator/pulse.ts"}, "test": {"$file": "pulse.test.ts"}}}
+]

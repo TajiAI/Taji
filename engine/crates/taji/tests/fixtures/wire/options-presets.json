@@ -1,0 +1,1241 @@
+{
+  "expiry": "2026-10-23",
+  "feed": "indicative",
+  "presets": [
+    {
+      "finder": true,
+      "group": "directional",
+      "id": "long_call",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Long Call",
+      "net": "2.75",
+      "note": null,
+      "outlook": "bullish",
+      "payoff": {
+        "breakevens": [
+          "502.75"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": null,
+        "max_loss": "275",
+        "premium": "-275",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "-275"
+          ],
+          [
+            "500",
+            "-275"
+          ],
+          [
+            "550",
+            "4725"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "directional",
+      "id": "long_put",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Long Put",
+      "net": "1.75",
+      "note": null,
+      "outlook": "bearish",
+      "payoff": {
+        "breakevens": [
+          "498.25"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "49825",
+        "max_loss": "175",
+        "premium": "-175",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "4825"
+          ],
+          [
+            "500",
+            "-175"
+          ],
+          [
+            "550",
+            "-175"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "directional",
+      "id": "bull_call_spread",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Bull Call Spread",
+      "net": "1.5",
+      "note": null,
+      "outlook": "slightly_bullish",
+      "payoff": {
+        "breakevens": [
+          "501.5"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "350",
+        "max_loss": "150",
+        "premium": "-150",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "495",
+            "-150"
+          ],
+          [
+            "500",
+            "-150"
+          ],
+          [
+            "505",
+            "350"
+          ],
+          [
+            "510",
+            "350"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "directional",
+      "id": "bear_put_spread",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Bear Put Spread",
+      "net": "0.5",
+      "note": null,
+      "outlook": "slightly_bearish",
+      "payoff": {
+        "breakevens": [
+          "499.5"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "450",
+        "max_loss": "50",
+        "premium": "-50",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "490",
+            "450"
+          ],
+          [
+            "495",
+            "450"
+          ],
+          [
+            "500",
+            "-50"
+          ],
+          [
+            "505",
+            "-50"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": false,
+      "group": "directional",
+      "id": "synthetic_long_underlying",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Synthetic Long Underlying",
+      "net": "1",
+      "note": null,
+      "outlook": "bullish",
+      "payoff": {
+        "breakevens": [
+          "501"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": null,
+        "max_loss": "50100",
+        "premium": "-100",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "-5100"
+          ],
+          [
+            "500",
+            "-100"
+          ],
+          [
+            "550",
+            "4900"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": false,
+      "group": "directional",
+      "id": "synthetic_short_underlying",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Synthetic Short Underlying",
+      "net": "-1",
+      "note": null,
+      "outlook": "bearish",
+      "payoff": {
+        "breakevens": [
+          "501"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "50100",
+        "max_loss": null,
+        "premium": "100",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "5100"
+          ],
+          [
+            "500",
+            "100"
+          ],
+          [
+            "550",
+            "-4900"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "short_put",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Short Put",
+      "net": "-1.75",
+      "note": null,
+      "outlook": "slightly_bullish",
+      "payoff": {
+        "breakevens": [
+          "498.25"
+        ],
+        "collateral": "50000",
+        "current": [],
+        "max_gain": "175",
+        "max_loss": "49825",
+        "premium": "175",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "-4825"
+          ],
+          [
+            "500",
+            "175"
+          ],
+          [
+            "550",
+            "175"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "short_call",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Short Call",
+      "net": "-2.75",
+      "note": null,
+      "outlook": "slightly_bearish",
+      "payoff": {
+        "breakevens": [
+          "502.75"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "275",
+        "max_loss": null,
+        "premium": "275",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "275"
+          ],
+          [
+            "500",
+            "275"
+          ],
+          [
+            "550",
+            "-4725"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": false,
+      "group": "income",
+      "id": "covered_call",
+      "legs": null,
+      "name": "Covered Call",
+      "net": null,
+      "note": "a draft holds option legs alone, and without its shares this setup is another position: not laid",
+      "outlook": "slightly_bullish",
+      "payoff": null
+    },
+    {
+      "finder": false,
+      "group": "income",
+      "id": "covered_put",
+      "legs": null,
+      "name": "Covered Put",
+      "net": null,
+      "note": "a draft holds option legs alone, and without its shares this setup is another position: not laid",
+      "outlook": "slightly_bearish",
+      "payoff": null
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "bull_put_spread",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Bull Put Spread",
+      "net": "-0.5",
+      "note": null,
+      "outlook": "slightly_bullish",
+      "payoff": {
+        "breakevens": [
+          "499.5"
+        ],
+        "collateral": "450",
+        "current": [],
+        "max_gain": "50",
+        "max_loss": "450",
+        "premium": "50",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "490",
+            "-450"
+          ],
+          [
+            "495",
+            "-450"
+          ],
+          [
+            "500",
+            "50"
+          ],
+          [
+            "505",
+            "50"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "bear_call_spread",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Bear Call Spread",
+      "net": "-1.5",
+      "note": null,
+      "outlook": "slightly_bearish",
+      "payoff": {
+        "breakevens": [
+          "501.5"
+        ],
+        "collateral": "350",
+        "current": [],
+        "max_gain": "150",
+        "max_loss": "350",
+        "premium": "150",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "495",
+            "150"
+          ],
+          [
+            "500",
+            "150"
+          ],
+          [
+            "505",
+            "-350"
+          ],
+          [
+            "510",
+            "-350"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "short_strangle",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Short Strangle",
+      "net": "-2.5",
+      "note": null,
+      "outlook": "range_bound",
+      "payoff": {
+        "breakevens": [
+          "492.5",
+          "507.5"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "250",
+        "max_loss": null,
+        "premium": "250",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "485",
+            "-750"
+          ],
+          [
+            "495",
+            "250"
+          ],
+          [
+            "505",
+            "250"
+          ],
+          [
+            "515",
+            "-750"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "short_straddle",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Short Straddle",
+      "net": "-4.5",
+      "note": null,
+      "outlook": "near_strike",
+      "payoff": {
+        "breakevens": [
+          "495.5",
+          "504.5"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "450",
+        "max_loss": null,
+        "premium": "450",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "-4550"
+          ],
+          [
+            "500",
+            "450"
+          ],
+          [
+            "550",
+            "-4550"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "short_iron_condor",
+      "legs": null,
+      "name": "Short Iron Condor",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "range_bound",
+      "payoff": null
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "long_iron_butterfly",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Long Iron Butterfly",
+      "net": "-2",
+      "note": null,
+      "outlook": "near_strike",
+      "payoff": {
+        "breakevens": [
+          "498",
+          "502"
+        ],
+        "collateral": "300",
+        "current": [],
+        "max_gain": "200",
+        "max_loss": "300",
+        "premium": "200",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "485",
+            "-300"
+          ],
+          [
+            "495",
+            "-300"
+          ],
+          [
+            "500",
+            "200"
+          ],
+          [
+            "505",
+            "-300"
+          ],
+          [
+            "515",
+            "-300"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "jade_lizard",
+      "legs": null,
+      "name": "Jade Lizard",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "slightly_bullish",
+      "payoff": null
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "reverse_jade_lizard",
+      "legs": null,
+      "name": "Reverse Jade Lizard",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "slightly_bearish",
+      "payoff": null
+    },
+    {
+      "finder": false,
+      "group": "income",
+      "id": "long_calls_condor",
+      "legs": null,
+      "name": "Long Calls Condor",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "either_direction",
+      "payoff": null
+    },
+    {
+      "finder": false,
+      "group": "income",
+      "id": "long_puts_condor",
+      "legs": null,
+      "name": "Long Puts Condor",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "either_direction",
+      "payoff": null
+    },
+    {
+      "finder": false,
+      "group": "income",
+      "id": "short_puts_condor",
+      "legs": null,
+      "name": "Short Puts Condor",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "either_direction",
+      "payoff": null
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "short_puts_butterfly",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 2,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00505000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Short Puts Butterfly",
+      "net": null,
+      "note": null,
+      "outlook": "either_direction",
+      "payoff": null
+    },
+    {
+      "finder": false,
+      "group": "income",
+      "id": "short_calls_condor",
+      "legs": null,
+      "name": "Short Calls Condor",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "either_direction",
+      "payoff": null
+    },
+    {
+      "finder": true,
+      "group": "income",
+      "id": "short_calls_butterfly",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00495000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 2,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Short Calls Butterfly",
+      "net": "-4",
+      "note": null,
+      "outlook": "either_direction",
+      "payoff": {
+        "breakevens": [
+          "499",
+          "501"
+        ],
+        "collateral": "100",
+        "current": [],
+        "max_gain": "400",
+        "max_loss": "100",
+        "premium": "400",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "485",
+            "400"
+          ],
+          [
+            "495",
+            "400"
+          ],
+          [
+            "500",
+            "-100"
+          ],
+          [
+            "505",
+            "400"
+          ],
+          [
+            "515",
+            "400"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "volatility",
+      "id": "long_straddle",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Long Straddle",
+      "net": "4.5",
+      "note": null,
+      "outlook": "either_direction",
+      "payoff": {
+        "breakevens": [
+          "495.5",
+          "504.5"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": null,
+        "max_loss": "450",
+        "premium": "-450",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "4550"
+          ],
+          [
+            "500",
+            "-450"
+          ],
+          [
+            "550",
+            "4550"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "volatility",
+      "id": "long_strangle",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Long Strangle",
+      "net": "2.5",
+      "note": null,
+      "outlook": "either_direction",
+      "payoff": {
+        "breakevens": [
+          "492.5",
+          "507.5"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": null,
+        "max_loss": "250",
+        "premium": "-250",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "485",
+            "750"
+          ],
+          [
+            "495",
+            "-250"
+          ],
+          [
+            "505",
+            "-250"
+          ],
+          [
+            "515",
+            "750"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "volatility",
+      "id": "strap",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 2,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Strap",
+      "net": "7.25",
+      "note": null,
+      "outlook": "either_direction",
+      "payoff": {
+        "breakevens": [
+          "492.75",
+          "503.625"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": null,
+        "max_loss": "725",
+        "premium": "-725",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "4275"
+          ],
+          [
+            "500",
+            "-725"
+          ],
+          [
+            "550",
+            "9275"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "volatility",
+      "id": "strip",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 2,
+          "side": "Buy"
+        }
+      ],
+      "name": "Strip",
+      "net": "6.25",
+      "note": null,
+      "outlook": "either_direction",
+      "payoff": {
+        "breakevens": [
+          "496.875",
+          "506.25"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": null,
+        "max_loss": "625",
+        "premium": "-625",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "450",
+            "9375"
+          ],
+          [
+            "500",
+            "-625"
+          ],
+          [
+            "550",
+            "4375"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "volatility",
+      "id": "long_iron_condor",
+      "legs": null,
+      "name": "Long Iron Condor",
+      "net": null,
+      "note": "2026-10-23 lists no strike 1 strikes a width out",
+      "outlook": "either_direction",
+      "payoff": null
+    },
+    {
+      "finder": true,
+      "group": "volatility",
+      "id": "short_iron_butterfly",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Sell"
+        }
+      ],
+      "name": "Short Iron Butterfly",
+      "net": "2",
+      "note": null,
+      "outlook": "either_direction",
+      "payoff": {
+        "breakevens": [
+          "498",
+          "502"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "300",
+        "max_loss": "200",
+        "premium": "-200",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "485",
+            "300"
+          ],
+          [
+            "495",
+            "300"
+          ],
+          [
+            "500",
+            "-200"
+          ],
+          [
+            "505",
+            "300"
+          ],
+          [
+            "515",
+            "300"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "neutral",
+      "id": "long_calls_butterfly",
+      "legs": [
+        {
+          "instrument": "option:SPY261023C00495000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023C00500000",
+          "ratio": 2,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023C00505000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Long Calls Butterfly",
+      "net": "4",
+      "note": null,
+      "outlook": "near_strike",
+      "payoff": {
+        "breakevens": [
+          "499",
+          "501"
+        ],
+        "collateral": null,
+        "current": [],
+        "max_gain": "100",
+        "max_loss": "400",
+        "premium": "-400",
+        "probability": [],
+        "probability_above": [],
+        "vertices": [
+          [
+            "485",
+            "-400"
+          ],
+          [
+            "495",
+            "-400"
+          ],
+          [
+            "500",
+            "100"
+          ],
+          [
+            "505",
+            "-400"
+          ],
+          [
+            "515",
+            "-400"
+          ]
+        ],
+        "what_ifs": [],
+        "win_rate": null
+      }
+    },
+    {
+      "finder": true,
+      "group": "neutral",
+      "id": "long_puts_butterfly",
+      "legs": [
+        {
+          "instrument": "option:SPY261023P00495000",
+          "ratio": 1,
+          "side": "Buy"
+        },
+        {
+          "instrument": "option:SPY261023P00500000",
+          "ratio": 2,
+          "side": "Sell"
+        },
+        {
+          "instrument": "option:SPY261023P00505000",
+          "ratio": 1,
+          "side": "Buy"
+        }
+      ],
+      "name": "Long Puts Butterfly",
+      "net": null,
+      "note": null,
+      "outlook": "near_strike",
+      "payoff": null
+    },
+    {
+      "finder": false,
+      "group": "hedging",
+      "id": "protective_put",
+      "legs": null,
+      "name": "Protective Put",
+      "net": null,
+      "note": "a draft holds option legs alone, and without its shares this setup is another position: not laid",
+      "outlook": "bullish",
+      "payoff": null
+    }
+  ],
+  "provider": "tradestation",
+  "spot": "501.25",
+  "underlying": "SPY",
+  "width": 1
+}
