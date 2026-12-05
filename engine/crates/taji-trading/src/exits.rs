@@ -10403,7 +10403,7 @@ mod tests {
 
     /// A relaunch holding a level asks the venue's positions at once, not a
     /// cadence later, and its fills back to the level's binding.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_relaunch_holding_exits_reads_the_venue_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), false).await;
@@ -10422,7 +10422,7 @@ mod tests {
     /// back elsewhere, before the day the venue's day read covers. Only the
     /// relaunch's read back sees it: the stop is released, never fired on
     /// the new position.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_outside_round_trip_while_down_releases_the_stop_at_relaunch() {
         let dir = tempfile::tempdir().unwrap();
         let trip = [(Side::Sell, 1), (Side::Buy, 2)];
@@ -10447,7 +10447,7 @@ mod tests {
     /// An arm whose every pair the venue holds, and an
     /// outside round trip while Taji is down. The read back covers its
     /// binding: an edit holding a leg on the new position is refused.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_relaunch_reads_back_a_binding_holding_no_level() {
         let dir = tempfile::tempdir().unwrap();
         let trip = [(Side::Sell, 1), (Side::Buy, 2)];
@@ -10465,7 +10465,7 @@ mod tests {
     /// A relaunch's first print gaps through the stop while the read
     /// back is out. Nothing is judged until it lands; then the round trip it
     /// read releases the stop, and nothing is ever sold.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_print_before_the_read_back_lands_is_never_judged() {
         let dir = tempfile::tempdir().unwrap();
         let trip = [(Side::Sell, 1), (Side::Buy, 2)];
@@ -10533,7 +10533,7 @@ mod tests {
     /// Item 1, in session: the user sells AMD and buys it back elsewhere
     /// after the hold, before the day's fills are read again; the venue's
     /// listing read it flat on two passes in a row. The stop is released.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_outside_round_trip_the_listing_saw_releases_the_stop() {
         let (_dir, root) = listed_over_a_stop(&[1, 0, 0, 1]).await;
         let exits = root.exits();
@@ -10621,7 +10621,7 @@ mod tests {
     /// Two prints that crossed the stop while the relaunch's read back was
     /// out suspend it, flagged once at the first; the next live print through
     /// it after the landing sends nothing.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cross_skipped_while_the_read_back_was_out_is_suspended() {
         let dir = tempfile::tempdir().unwrap();
         let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), true).await;
@@ -10655,7 +10655,7 @@ mod tests {
 
     /// A print skipped while the read back was out, from before the stop was
     /// held, never suspends it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_skipped_print_before_the_hold_is_not_flagged() {
         let dir = tempfile::tempdir().unwrap();
         let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), true).await;
@@ -10673,7 +10673,7 @@ mod tests {
 
     /// A relaunch whose first live print is past the stop: the cross while
     /// Taji was down is suspended and flagged, never sent, nor on the next.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_relaunch_whose_first_print_is_past_the_stop_suspends_it() {
         let dir = tempfile::tempdir().unwrap();
         let (second, _, _) = relaunched_over_a_stop(dir.path(), Some(&[]), false).await;
@@ -10696,7 +10696,7 @@ mod tests {
 
     /// A relaunch whose first live print is short of the stop: the next
     /// print past it fires, once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_relaunch_whose_first_print_is_short_fires_on_the_next_past() {
         let dir = tempfile::tempdir().unwrap();
         let (second, _, _) = relaunched_over_a_stop(dir.path(), Some(&[]), false).await;
@@ -10784,7 +10784,7 @@ mod tests {
 
     /// One pass listing AMD flat between two that list it held is
     /// a transient answer, not a round trip: the stop stays bound and fires.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_empty_listing_never_releases_the_stop() {
         let (_dir, root) = listed_over_a_stop(&[1, 0, 1]).await;
         print(root.exits(), 94.0, MINUTE).await;
@@ -10984,7 +10984,7 @@ mod tests {
 
     /// Item 2: a sell limit placed outside Taji rests over the share; the
     /// stop sends nothing.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stop_never_sells_what_an_outside_sell_covers() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -11569,7 +11569,7 @@ mod tests {
 
     /// A read back's landing restarts watching every level of its
     /// account; its first print past the stop suspends it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_read_back_landing_restarts_watching_and_its_print_suspends() {
         let dir = tempfile::tempdir().unwrap();
         let (second, reads, since) = relaunched_over_a_stop(dir.path(), Some(&[]), true).await;
