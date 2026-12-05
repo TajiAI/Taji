@@ -16,8 +16,9 @@
 //! or 401 is a refused refresh ([`Relay::refused`]). Any other answer is
 //! relayed as it arrives, chunked, its parts redacted (`Login::redact_part`),
 //! with no size cap or idle cut; the plugin's close drops it. A websocket
-//! pings its vendor every 10 s and is closed, both legs with 1001, when the
-//! vendor has sent no frame, a pong included, for 30 s. Caps: 8
+//! pings its vendor every [`Relay::ping`] ([`PING`] in the kernel) and is
+//! closed, both legs with 1001, when the vendor has sent no frame, a pong
+//! included, for three of them. Caps: 8
 //! sockets, 1 MiB a message either way (a vendor's refused at its frame's
 //! header, before its payload is read), the vendor's handshake in 10 s; 8 requests awaiting their answer's head, 30 s to it; a
 //! request body of 8 MiB, and a `seal` url's answer, read whole, 8 MiB in
@@ -56,9 +57,8 @@ const MESSAGE_MAX: usize = 1 << 20;
 const BODY_MAX: usize = 8 << 20;
 const SEND_WAIT: Duration = Duration::from_secs(30);
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
-const PING_EVERY: Duration = Duration::from_secs(10);
-/// A vendor leg that has sent no frame, a pong included, this long is cut.
-const SILENT_CUT: Duration = Duration::from_secs(30);
+/// The kernel's [`Relay::ping`].
+pub const PING: Duration = Duration::from_secs(10);
 /// The close frame to a leg that may not be reading.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const MARK: &[u8] = b"taji-ref-";
@@ -94,6 +94,8 @@ pub struct Relay {
     pub posts: Vec<String>,
     pub token: Option<String>,
     pub refused: Arc<Refused>,
+    /// How often a websocket's vendor is pinged; silent for three of these, it is cut.
+    pub ping: Duration,
 }
 
 impl fmt::Debug for Relay {
@@ -103,6 +105,7 @@ impl fmt::Debug for Relay {
             .field("seal", &self.seal)
             .field("posts", &self.posts)
             .field("token", &self.token)
+            .field("ping", &self.ping)
             .finish_non_exhaustive()
     }
 }
@@ -776,28 +779,32 @@ async fn socket(
     }
     let mut plugin =
         WebSocketStream::from_partially_read(client, rest, Role::Server, Some(config)).await;
-    pump(&mut plugin, &mut vendor, login, refuse).await;
+    let ping = relaying.relay.ping;
+    pump(&mut plugin, &mut vendor, login, refuse, ping).await;
 }
 
-/// `exchange` until a leg closes or the vendor is silent for `SILENT_CUT`: a
+/// `exchange` until a leg closes or the vendor is silent for three `ping`s: a
 /// half-open vendor socket answers no ping, and a send to it may block.
 async fn pump(
     plugin: &mut WebSocketStream<TcpStream>,
     vendor: &mut Socket,
     login: &Login,
     refuse: &Refuse<'_>,
+    ping: Duration,
 ) {
+    let cut = 3 * ping;
     let heard = Mutex::new(Instant::now());
-    let at = || *heard.lock().expect("a clock cannot poison") + SILENT_CUT;
+    let at = || *heard.lock().expect("a clock cannot poison") + cut;
     let silent = async {
         while at() > Instant::now() {
             tokio::time::sleep_until(at()).await;
         }
     };
     tokio::select! {
-        () = exchange(plugin, vendor, login, refuse, &heard) => {}
+        () = exchange(plugin, vendor, login, refuse, &heard, ping) => {}
         () = silent => {
-            let gone = close(CloseCode::Away, "the vendor sent nothing for 30 s");
+            let why = format!("the vendor sent nothing for {} s", cut.as_secs_f64());
+            let gone = close(CloseCode::Away, &why);
             let _ = tokio::time::timeout(CLOSE_WAIT, plugin.send(gone.clone())).await;
             let _ = tokio::time::timeout(CLOSE_WAIT, vendor.ws().send(gone)).await;
         }
@@ -813,8 +820,9 @@ async fn exchange(
     login: &Login,
     refuse: &Refuse<'_>,
     heard: &Mutex<Instant>,
+    every: Duration,
 ) {
-    let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    let mut ping = tokio::time::interval_at(Instant::now() + every, every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -1041,6 +1049,7 @@ mod tests {
                 posts: Vec::new(),
                 token: None,
                 refused: Arc::new(|_, _| {}),
+                ping: PING,
             });
             let log = Arc::new(Log::new(home.path().join("log")));
             let proxy = proxy::bind(

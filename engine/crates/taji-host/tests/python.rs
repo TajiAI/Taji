@@ -158,9 +158,10 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// A plugin with a `lock` lays its environment from PyPI: `python_gate.sh`'s online legs start those.
 #[test]
 #[ignore = "runs Python: python_gate.sh"]
-fn every_python_plugin_in_the_tree_says_hello() {
+fn every_lockless_python_plugin_in_the_tree_says_hello() {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
     let mut found: Vec<PathBuf> = std::fs::read_dir(&tree)
         .unwrap()
@@ -170,13 +171,14 @@ fn every_python_plugin_in_the_tree_says_hello() {
             std::fs::read_to_string(dir.join("taji-plugin.toml"))
                 .ok()
                 .and_then(|text| taji_plugin::Manifest::try_parse(&text).ok())
-                .is_some_and(|m| m.process.is_some_and(|p| p.python.is_some()))
+                .and_then(|m| m.process?.python)
+                .is_some_and(|python| python.lock.is_none())
         })
         .collect();
     found.sort();
     assert!(
         !found.is_empty(),
-        "no Python plugin under {}",
+        "no lockless Python plugin under {}",
         tree.display()
     );
     let mut failed = Vec::new();

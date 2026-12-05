@@ -32,12 +32,13 @@ class Hog(unittest.TestCase):
         self.assertEqual(gone_within(seen, 0), [], "a spinner outlived its section")
         self.assertEqual(contend.spawned(), [])
 
-    def test_the_hog_stops_within_a_second(self):
-        """A spinner holds nothing, so its stop is a SIGKILL: a SIGTERM to a just-forked one can be lost (5 s fallback)."""
+    def test_the_hog_kills_and_joins_its_spinners(self):
+        """A spinner holds nothing, so its stop is a SIGKILL: a SIGTERM to a just-forked one can be lost."""
         for _ in range(5):
-            t0 = time.monotonic()
-            contend.with_hog("1", lambda: None)
-            self.assertLess(time.monotonic() - t0, 1.0, "the hog's stop stalled")
+            held = contend.with_hog("1", lambda: list(contend._procs))
+            self.assertTrue(held)
+            # an exitcode is set only once the spinner is reaped
+            self.assertEqual([p.exitcode for p in held], [-signal.SIGKILL] * len(held))
 
     def test_a_raising_section_still_releases_its_spinners(self):
         seen = []
