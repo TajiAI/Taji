@@ -1310,14 +1310,15 @@ mod tests {
         let writing = pulls.conn();
         let (tx, rx) = std::sync::mpsc::channel();
         let reading = pulls.clone();
-        std::thread::spawn(move || {
+        let read = std::thread::spawn(move || {
             let dataset = super::super::layout::dataset_id("bars:x");
             let answered = reading.answered(dataset, None).map(|a| a.fetches.len());
             let _ = tx.send((answered, reading.added(dataset), reading.spend()));
         });
-        let read = rx.recv_timeout(std::time::Duration::from_secs(2));
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(2));
         drop(writing);
-        let (answered, added, spent) = read.expect("answered under the write");
+        read.join().expect("the reader");
+        let (answered, added, spent) = answer.expect("answered under the write");
         assert_eq!(answered, Ok(1));
         assert_eq!(added, Ok(Vec::new()));
         assert_eq!(spent, Decimal::new(25, 2));

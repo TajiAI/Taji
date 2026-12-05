@@ -4273,7 +4273,7 @@ mod tests {
         let release = crate::hub::tests::hold_writer(&store);
         let (done, answered) = std::sync::mpsc::channel();
         let reader = store.clone();
-        std::thread::spawn(move || {
+        let reading = std::thread::spawn(move || {
             let headlines = |from: i64, to: i64| {
                 std::future::ready(Ok((
                     (from..to)
@@ -4295,6 +4295,7 @@ mod tests {
         });
         let read = answered.recv_timeout(std::time::Duration::from_secs(2));
         release.send(()).expect("the writer waits");
+        reading.join().expect("the reader");
         let body = read
             .expect("the read waited on the writer")
             .expect("the vendor answers");
