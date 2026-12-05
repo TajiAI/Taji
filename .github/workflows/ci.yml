@@ -96,8 +96,7 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "0.13.10"
-      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
-      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - run: rustup toolchain install
       - &sccache-action
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -150,6 +149,14 @@ jobs:
           EOF
           sudo chmod +x /usr/local/bin/offline
       - run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --partition "$PARTITION" --no-tests=warn ${FILTER:+-E "$FILTER"}
+      # Each test's result and time, kept for the slow and flaky ones: nextest writes it, failed or not.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-linux-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
       # The tests that run Python (python_gate.sh's cargo legs), on Taji's interpreter.
       - env:
           PYTHON_TESTS: binary_id(taji-host::python) | (package(taji-edgar) & kind(lib)) | (package(taji-yahoo) & kind(lib))
@@ -180,8 +187,7 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "0.13.10"
-      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
-      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - run: rustup toolchain install
       - *sccache-action
       - *sccache-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -250,7 +256,7 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "0.13.10"
-      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - run: rustup toolchain install
       - run: make setup
       # make setup fetches the browsers alone; WebKit needs its system libraries on Linux.
       - run: pnpm --filter @taji/ui exec playwright-core install-deps chromium-headless-shell webkit
@@ -286,8 +292,9 @@ jobs:
           cache: false
           install_args: node pnpm bun
       - run: pnpm install --frozen-lockfile
+      - *offline
       # The runner's Google Chrome, which `reach.ts` launches.
-      - run: pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach" --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'
+      - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach" --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'
 
   docs:
     needs: changes
@@ -304,7 +311,8 @@ jobs:
           install_args: node pnpm
       - run: pnpm --dir docs-site install --frozen-lockfile
       - run: pnpm --dir docs-site exec playwright-core install --with-deps chromium-headless-shell
-      - run: make docs
+      - *offline
+      - run: offline make docs
 
   lint:
     needs: changes
@@ -358,13 +366,17 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - run: cargo install --locked cargo-deny@0.22.1
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-deny@0.22.1
       - run: cargo deny check
       - run: cargo deny check
         working-directory: substrate
       - run: cargo deny --manifest-path substrate/taji-indicators-wasm/Cargo.toml --config substrate/deny.toml check
       # 0.10.3 matches supply-chain/'s store version; a newer cargo-vet fails --locked.
-      - run: cargo install --locked cargo-vet@0.10.3
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-vet@0.10.3
       - run: cargo vet --locked
       - run: cargo vet --locked
         working-directory: substrate
@@ -434,7 +446,9 @@ jobs:
             --lockfile=requirements.txt:plugins/pyvendor/requirements.lock
             --lockfile=go.mod:plugins/tailscale/sidecar/go.mod
       - run: rustup toolchain install
-      - run: cargo install --locked cargo-deny@0.22.1
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-deny@0.22.1
       - run: cargo deny check advisories
       - run: cargo deny check advisories
         working-directory: substrate

@@ -121,8 +121,7 @@ jobs:
           version: "0.13.10"
           enable-cache: false
       # The toolchain rust-toolchain.toml pins; rustup does not install it on first use.
-      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
-      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - run: rustup toolchain install
       - run: make setup
       # stage.sh's notices.
       - run: cargo install --locked --features cli cargo-about@0.9.3
@@ -252,8 +251,7 @@ jobs:
         with:
           version: "0.13.10"
           enable-cache: false
-      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
-      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - run: rustup toolchain install
       # cargo-xwin builds for it; rust-toolchain.toml does not list it.
       - run: rustup target add x86_64-pc-windows-msvc
       # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.

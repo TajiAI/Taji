@@ -51,9 +51,8 @@ jobs:
           version: "0.13.10"
           enable-cache: false
       # The toolchain rust-toolchain.toml pins; rustup does not install it on first use.
-      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
       - &toolchain
-        run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+        run: rustup toolchain install
       - &sccache-action
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
