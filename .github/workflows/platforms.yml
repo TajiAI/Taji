@@ -111,7 +111,7 @@ jobs:
           name: nextest-macos.tar.zst
           path: ${{ runner.temp }}
       # Into the checkout: tests hold the build's target/ paths (env!("CARGO_BIN_EXE_taji")).
-      - run: cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --partition hash:${{ matrix.shard }}/3
+      - run: cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
 
   # The lint job is Linux's: this lints the macOS-only code. Substrate's tests ride along: the archive holds the root workspace alone.
   clippy-macos:
@@ -276,7 +276,7 @@ jobs:
       # taji-host's sandbox and python suites confine for real and Windows Server lacks the process security
       # environment; the sandbox suite runs on arm64 (sandbox-windows).
       - run: >-
-          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/nextest-windows.tar.zst" --extract-to D:/
+          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/nextest-windows.tar.zst" --extract-to D:/ --extract-overwrite
           --partition hash:${{ matrix.shard }}/3 -E 'not (binary_id(taji-host::sandbox) | binary_id(taji-host::python))'
 
   # The lint job is Linux's: this lints the Windows-only code. Substrate's tests ride along: the archive holds the root workspace alone.
