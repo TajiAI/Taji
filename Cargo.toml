@@ -144,10 +144,8 @@ taji-gemini = { path = "plugins/gemini" }
 
 toml = "1.1"
 
-# Full debuginfo puts these rlibs past 1 GB; polars-ops' 10 GB on Windows is more than lld-link reads.
-[profile.dev.package.polars-ops]
-debug = "line-tables-only"
-[profile.dev.package.polars-core]
+# Backtraces keep their lines; full debuginfo slowed every link, and made polars' rlibs past 1 GB (10 GB on Windows, more than lld-link reads).
+[profile.dev]
 debug = "line-tables-only"
 # DuckDB's C++ unoptimized is tens of times slower: every store read pays it.
 [profile.dev.package.libduckdb-sys]

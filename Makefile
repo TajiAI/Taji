@@ -2,7 +2,7 @@
 # on wire port 7790 so it never attaches to a kernel already on 7780.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup dev bundled check unlock sidecar whatsapp test type-check lint docs docs-dev docs-capture reset down clean
+.PHONY: help setup dev bundled check unlock sidecar whatsapp test test-changed type-check lint docs docs-dev docs-capture reset down clean
 
 BUNDLED := $(CURDIR)/target/bundled
 FRESH_ENV := TAJI_STATE_DIR=$(CURDIR)/target/fresh/state TAJI_STORE_DIR=$(CURDIR)/target/fresh/store TAJI_HOME=$(CURDIR)/target/fresh/home TAJI_WIRE=7790
@@ -79,6 +79,21 @@ whatsapp:
 test:
 	pnpm test
 	pnpm --filter @taji/ui exec bun run mock/app/reach.ts $(CURDIR)/target/reach-webkit --engine webkit
+
+BASE ?= origin/main
+
+## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), then the changed TypeScript tests
+test-changed:
+	@set -eu; \
+	out=$$(git diff --name-only $$(git merge-base $(BASE) HEAD) | python3 -I .github/scripts/changes.py); \
+	pick() { printf '%s\n' "$$out" | sed -n "s/^$$1=//p"; }; \
+	if [ "$$(pick rust)" = true ]; then \
+		filter=$$(pick filter); \
+		cargo nextest run --locked --workspace --no-tests=warn $${filter:+-E "$$filter"}; \
+	fi; \
+	if [ "$$(pick ts)" = true ]; then \
+		pnpm -r --no-bail --filter '!docs-site' run test --parallel --changed; \
+	fi
 
 ## TypeScript type-check
 type-check:

@@ -24,7 +24,7 @@ Which checks a change needs: `docs/contribute/testing.md`.
 | Build | `pnpm --filter @taji/ui build`, then `cargo build --locked -p taji-open`: the page is embedded at compile time |
 | Run | `FRESH=1 make dev`: empty state, store and home under `target/fresh`, port 7790 |
 | Run headless | Export `TAJI_STATE_DIR`, `TAJI_STORE_DIR`, `TAJI_HOME` as new `mktemp -d` dirs and `TAJI_WIRE=0`, then `TAJI_HEADLESS=1 target/debug/taji`. Port: `<state dir>/wire-port`; send `x-taji-token` from `wire-token` there (`docs/reference/wire.md`); stop: `target/debug/taji quit` |
-| Rust tests | `cargo test -p <crate>` while you work; before a push, `cargo test --workspace`, also in `substrate/`. Never `-- --ignored` across a workspace: the vendor legs rest a paper order wherever a key is found |
+| Rust tests | `make test-changed` for what your change can break (nextest, workspace features), or `cargo test -p <crate>` while you work; before a push, `cargo test --workspace`, also in `substrate/`. Never `-- --ignored` across a workspace: the vendor legs rest a paper order wherever a key is found |
 | Rust lint | `cargo fmt --all`, `cargo clippy --locked --workspace --all-targets -- -D warnings`; also in `substrate/`, `substrate/taji-indicators-wasm`, `plugins/outsider` and `plugins/keyed` (own workspaces) |
 | TypeScript | `make test`, `make type-check`, `make lint` |
 | Docs site | `make docs` builds and checks it; `make docs-dev` serves it |
