@@ -38,6 +38,7 @@ import {
   type ToolCallMessagePartComponent,
   unstable_useTriggerPopoverRootContextOptional as useTriggerPopoverRoot,
   useAuiState,
+  useThreadViewportStore,
 } from "@assistant-ui/react";
 import {
   ArrowDownIcon,
@@ -60,6 +61,8 @@ import {
 import {
   createContext,
   useContext,
+  useEffect,
+  type RefObject,
   useLayoutEffect,
   useRef,
   useState,
@@ -207,11 +210,45 @@ export const Thread: FC<ThreadProps> = ({
   );
 };
 
-/** Taji: how far the viewport scrolls when its footer grew by `grew` px: all of it when the viewport was at its bottom
- *  (within 1px) just before, the footer's growth being the scroll height's; else nothing, so a reader scrolled up stays. */
-export function footerFollow(view: { scrollHeight: number; scrollTop: number; clientHeight: number }, grew: number): number {
-  return grew > 0 && view.scrollHeight - grew - view.scrollTop - view.clientHeight <= 1 ? grew : 0;
+/** Taji: how far the viewport scrolls when its footer grew by `grew` px or it lost `shrank` px of its own height (the
+ *  phone's sheet put back to half): all of it when the viewport was at its bottom (within 1px) just before, the footer's
+ *  growth being the scroll height's; else nothing, so a reader scrolled up stays. */
+export function footerFollow(view: { scrollHeight: number; scrollTop: number; clientHeight: number }, grew: number, shrank = 0): number {
+  const taken = Math.max(grew, 0) + Math.max(shrank, 0);
+  return taken > 0 && view.scrollHeight - Math.max(grew, 0) - view.scrollTop - (view.clientHeight + Math.max(shrank, 0)) <= 1 ? taken : 0;
 }
+
+/** Taji: whether a press on the footer cost the viewport a scroll to the bottom it was owed: it stood at its bottom
+ *  before the press (assistant-ui counts a pending scroll there as at the bottom) and no longer does after. */
+export function footerPressDropped(before: boolean, after: boolean): boolean {
+  return before && !after;
+}
+
+/** Taji: a press on the footer (the composer's acts, the call bar) is no scroll gesture, but assistant-ui takes any press
+ *  inside the viewport for one and drops the scroll to the bottom it has pending: the first, a frame after the messages
+ *  arrive. A press in that frame left the thread at its top, its last reply under the footer. The press gives it back. */
+const FooterPress: FC<{ footer: RefObject<HTMLDivElement | null> }> = ({ footer }) => {
+  const store = useThreadViewportStore();
+  useEffect(() => {
+    const foot = footer.current;
+    if (!foot) return;
+    // Capture, so the viewport's state is read before assistant-ui's own listener on it drops the scroll.
+    const pressed = () => {
+      const before = store.getState().isAtBottom;
+      requestAnimationFrame(() => {
+        const { isAtBottom, scrollToBottom } = store.getState();
+        if (footerPressDropped(before, isAtBottom)) scrollToBottom({ behavior: "instant" });
+      });
+    };
+    foot.addEventListener("pointerdown", pressed, { capture: true, passive: true });
+    foot.addEventListener("touchstart", pressed, { capture: true, passive: true });
+    return () => {
+      foot.removeEventListener("pointerdown", pressed, { capture: true });
+      foot.removeEventListener("touchstart", pressed, { capture: true });
+    };
+  }, [footer, store]);
+  return null;
+};
 
 const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
@@ -220,19 +257,22 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
   const viewport = useRef<HTMLDivElement>(null);
   const footer = useRef<HTMLDivElement>(null);
-  // Taji: `turnAnchor="top"` leaves assistant-ui's autoScroll off, so it follows no footer growth, and turning autoScroll on
-  // would also follow content after a run.
+  // Taji: `turnAnchor="top"` leaves assistant-ui's autoScroll off, so it follows no footer growth and no shrinking of the
+  // viewport, and turning autoScroll on would also follow content after a run.
   useLayoutEffect(() => {
     const view = viewport.current;
     const foot = footer.current;
     if (!view || !foot) return;
     let height = foot.offsetHeight;
+    let room = view.clientHeight;
     const observer = new ResizeObserver(() => {
-      const by = footerFollow(view, foot.offsetHeight - height);
+      const by = footerFollow(view, foot.offsetHeight - height, room - view.clientHeight);
       height = foot.offsetHeight;
+      room = view.clientHeight;
       if (by) view.scrollBy({ top: by, behavior: "instant" });
     });
     observer.observe(foot);
+    observer.observe(view);
     return () => observer.disconnect();
   }, []);
 
@@ -283,6 +323,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
                 "tw:sticky tw:bottom-0 tw:mt-auto tw:rounded-t-(--r-composer)",
             )}
           >
+            <FooterPress footer={footer} />
             <ThreadScrollToBottom />
             <ThreadFollowupSuggestions />
             <Composer autoFocus={autoFocus} />
