@@ -1,13 +1,10 @@
 import { expect, test } from "bun:test";
-import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { mountIn, registerDom } from "@taji/kit/test/dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { holdWire, mountIn, registerDom } from "@taji/kit/test/dom";
 
 registerDom();
 // Every read stays in flight, the list's too.
-globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof fetch;
-// React Query hands observers each change on a timer, and a change can start reads that notify on another: delivered
-// at once, every update lands inside the act that caused it.
-notifyManager.setScheduler((notify) => notify());
+holdWire();
 const { act } = await import("react");
 const { default: Details } = await import("./Details");
 
@@ -20,6 +17,11 @@ test("on a chart symbol the list does not hold, before the list answers, the det
       <Details deskId="d" chart="desk/d/chart/1" />
     </QueryClientProvider>,
   );
-  await act(async () => view("5m"));
+  // Written inside the act: React Query hands the new view to its observers on a timer, which an event-loop turn before
+  // the act opens would let fire outside it.
+  await act(async () => {
+    view("5m");
+    await new Promise((turn) => setTimeout(turn, 0));
+  });
   expect(host.querySelector(".dt-sym")?.textContent).toBe("NQZ26");
 });
