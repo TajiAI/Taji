@@ -2377,8 +2377,8 @@ mod tests {
     /// The frames a session builds: a redial asks one symbol a frame, its
     /// channels together; a pushed control message is its own frame and moves
     /// the tracked set.
-    #[test]
-    fn the_sessions_frames_ask_one_symbol_each() {
+    #[tokio::test]
+    async fn the_sessions_frames_ask_one_symbol_each() {
         let (_, _, mut tracked, _, _) = session();
         tracked.extend([
             (Channel::Trades, "AAPL".to_string()),

@@ -442,6 +442,7 @@ fn a_rebuild_answers_every_product_from_the_log() {
         serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
             .expect("json");
     let now = before["now"].as_i64().expect("its instant");
+    fake::admit(&super::FACTS);
     let store = Store::new(root);
     let asks = stored_asks(before["asked"].as_i64().expect("what it asked"));
     let errors = applied(&store);

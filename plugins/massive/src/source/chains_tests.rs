@@ -366,6 +366,7 @@ fn a_rebuild_answers_the_chain_from_the_log() {
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
             .expect("json");
+    fake::admit(&super::FACTS);
     let store = Store::new(root);
     let again = from_the_store(&chain_unit(&[]), &store, before["at"].as_i64().unwrap());
     assert_eq!(before["answer"].to_string(), again.to_string());

@@ -56,13 +56,17 @@ jobs:
           [ "$(printf '%s\n' "$files" | wc -l)" -lt 3000 ] || { everything; exit 0; }
           printf '%s\n' "$files" | python3 -I .github/scripts/changes.py | tee -a "$GITHUB_OUTPUT"
 
+  # Every test, split four ways by count (uv's pattern): each shard builds off main's cache and runs a quarter.
   test-linux:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
-      CARGO_BUILD_JOBS: "2"
       # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
       RUSTY_V8_ARCHIVE_SHA256: b6683e9afcb77fbd8cb2c3acf45d34d52029ab216b332522c95179c12f0fed3c
     steps:
@@ -79,8 +83,11 @@ jobs:
       - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Saved by main alone, so a pull request reads main's cache and cannot write one main would read.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # One entry for every shard and the extras, saved by main's first shard alone: a pull request reads
+          # main's cache and cannot write one main would read.
+          shared-key: test-linux
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' && strategy.job-index == 0 }}
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           tool: cargo-nextest@0.9.152
@@ -97,7 +104,50 @@ jobs:
       - run: cargo build --locked -p taji-open
       - env:
           FILTER: ${{ needs.changes.outputs.filter }}
-        run: cargo nextest run --locked --profile ci --workspace ${FILTER:+-E "$FILTER"}
+        run: cargo nextest run --locked --profile ci --workspace --partition count:${{ matrix.shard }}/4 --no-tests=warn ${FILTER:+-E "$FILTER"}
+      - run: git diff --exit-code
+
+  # What nextest does not run, beside the shards: doc tests, substrate's own workspaces, and the gates.
+  test-extras:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Pins rusty_v8 v152.2.0's archive for this target; a v8 bump changes it with the version.
+      RUSTY_V8_ARCHIVE_SHA256: b6683e9afcb77fbd8cb2c3acf45d34d52029ab216b332522c95179c12f0fed3c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.10"
+      # mise exports RUSTUP_TOOLCHAIN, which hides rust-toolchain.toml and so its components (clippy).
+      - run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # test-linux's entry, which its first shard saves.
+          shared-key: test-linux
+          add-job-id-key: false
+          save-if: false
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-nextest@0.9.152
+      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
+      # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: make setup
+      # make setup fetches the browsers alone; WebKit needs its system libraries on Linux.
+      - run: pnpm --filter @taji/ui exec playwright-core install-deps chromium-headless-shell webkit
+      - run: pnpm --filter @taji/ui build
+      - run: cargo build --locked -p taji-open
       - run: cargo test --locked --doc --workspace
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo nextest run --locked --profile ci --workspace && cargo test --locked --doc --workspace
@@ -305,7 +355,7 @@ jobs:
 
   ci-pass:
     if: always()
-    needs: [changes, test-linux, test-ts, scenes, docs, lint, licences, sidecar, workflows, advisories]
+    needs: [changes, test-linux, test-extras, test-ts, scenes, docs, lint, licences, sidecar, workflows, advisories]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
