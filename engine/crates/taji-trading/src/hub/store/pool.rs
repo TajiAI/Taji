@@ -366,7 +366,7 @@ mod tests {
         let vendor = Arc::new(Slow::new(Duration::ZERO));
         let (tx, rx) = channel();
         let seen = vendor.clone();
-        std::thread::spawn(move || {
+        let hub = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -386,5 +386,7 @@ mod tests {
         for (_, release, _) in held {
             release.send(()).unwrap();
         }
+        // The store drops on that thread, closing DuckDB: an exit before it ends crashes.
+        hub.join().unwrap();
     }
 }
