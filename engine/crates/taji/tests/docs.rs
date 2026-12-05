@@ -1054,7 +1054,10 @@ fn policy_files_make_their_promises() {
         ("CODE_OF_CONDUCT.md", "its Discord"),
         ("CODE_OF_CONDUCT.md", "can be questioned"),
         ("CONTRIBUTING.md", "## Maintainers"),
-        ("CONTRIBUTING.md", "licensed under Apache-2.0, as its section 5 provides"),
+        (
+            "CONTRIBUTING.md",
+            "licensed under Apache-2.0, as its section 5 provides",
+        ),
         ("CONTRIBUTING.md", "A vendor that objects to a plugin"),
     ];
     let missing: Vec<String> = promises
