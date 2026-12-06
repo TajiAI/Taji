@@ -1571,7 +1571,7 @@ impl Out {
 /// and a set holding it is refused 404 on every later start; `$WIDE` pushes
 /// 129 rows at once, `$SHORT` a negative size, and a set holding `$LONG` is
 /// refused 400 with a reason of 1000 bytes; once a set holding `$STALL` is
-/// answered, it reads its stdin no more. Any other call it refuses `400
+/// answered, it pushes one row and reads its stdin no more. Any other call it refuses `400
 /// unknown_kind`.
 fn streamer(id: &str, home: &Path) -> ! {
     let out = Arc::new(Out {
@@ -1652,7 +1652,9 @@ fn streamer(id: &str, home: &Path) -> ! {
         }
         *set.lock().unwrap() = now.clone();
         out.say(&json!({ "id": id, "ok": {} }), true);
-        if holds("$STALL") {
+        if let Some((sub, _)) = now.iter().find(|(_, asked)| asked == "$STALL") {
+            let row = json!({ "bid_price": "20.00", "ask_price": "21.00" });
+            out.say(&json!({ "push": { "sub": sub, "rows": [row] } }), true);
             loop {
                 std::thread::sleep(Duration::from_secs(60));
             }
@@ -1941,7 +1943,8 @@ fn a_streaming_process_that_answers_no_ping_is_an_exit_and_restarts() {
     block_on(async {
         let s = streamed();
         let (mut stall, _stall) = s.open("index:$STALL");
-        settle("its subscribe", || s.subs().len() == 1).await;
+        // Its row follows its answer on the one pipe: heard, the subscribe is answered before time jumps past its deadline.
+        quote(&mut stall).await;
         advance(Duration::from_secs(10)).await;
         assert_eq!(
             told(&mut stall).await,
