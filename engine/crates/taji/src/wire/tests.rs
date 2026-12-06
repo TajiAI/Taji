@@ -8223,10 +8223,9 @@ async fn dropping_a_filled_otos_stop_withdraws_it() {
     let (status, body) = post(addr, &format!("/verb/{node}/orders/{leg}/cancel"), "");
     assert_eq!(status, 202, "{body}");
     until(&mut events, "changed", &format!("{node}/orders/{id}"));
-    // The model's run loop settles on the cancel's journal append and may mark the plan changed before the drop's notice.
     let notice = loop {
         let (word, data) = event(&mut events);
-        if data["path"] == plan.as_str() && word != "changed" {
+        if data["path"] == plan.as_str() {
             break (word, data);
         }
     };
@@ -8243,6 +8242,13 @@ async fn dropping_a_filled_otos_stop_withdraws_it() {
         get(addr, &format!("/read/{plan}/legs/SL1")).0,
         404,
         "the dropped leg is still a node"
+    );
+    // The withdrawal leaves the shares unprotected, not gone: a pass reading
+    // the venue finds them there.
+    model.sighted().await;
+    assert_eq!(
+        model.symbol("AMD").position_qty,
+        rust_decimal::Decimal::new(10, 0)
     );
 }
 

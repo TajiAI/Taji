@@ -111,6 +111,9 @@ pub struct TradingRoot {
     /// Serializes adoption's journal read and append, so two acts on one venue
     /// row mint one intent.
     adopting: tokio::sync::Mutex<()>,
+    /// The carry's sims ([`Carry::sim_armed`]).
+    #[cfg(feature = "test-support")]
+    sims: BTreeMap<String, Arc<stadium::sim::SimBroker>>,
     tasks: Vec<AbortHandle>,
     /// Every chase this root walks.
     chases: Arc<crate::chase::Chases>,
@@ -647,6 +650,12 @@ impl TradingRoot {
             clock,
             signals,
             adopting: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "test-support")]
+            sims: config
+                .carry
+                .as_ref()
+                .map(|c| c.sims.clone())
+                .unwrap_or_default(),
             tasks,
             chases,
             unbound: prepared
@@ -968,7 +977,15 @@ impl TradingRoot {
                 .iter()
                 .map(|(account, wake)| (account.clone(), wake.resubscribe()))
                 .collect(),
+            #[cfg(feature = "test-support")]
+            sims: self.sims.clone(),
         }
+    }
+
+    /// The sim `account` is armed on by [`Carry::sim_armed`].
+    #[cfg(feature = "test-support")]
+    pub(crate) fn sim(&self, account: &str) -> Option<&Arc<stadium::sim::SimBroker>> {
+        self.sims.get(account)
     }
 
     /// The one manager of every order Taji works itself.
@@ -1582,8 +1599,9 @@ impl Carry {
     pub fn sim_armed(mut self, account: &str, state_dir: Option<&Path>) -> Self {
         let book = state_dir
             .map(|d| sim_book(d, account).expect("invariant: the sim book dir is writable"));
-        let (_, ops) = arms::sim_arm(None, book).expect("invariant: a sim arm always builds");
+        let (sim, ops) = arms::sim_arm(None, book).expect("invariant: a sim arm always builds");
         self.brokers.insert(account.to_string(), ops);
+        self.sims.insert(account.to_string(), sim);
         self
     }
 }
