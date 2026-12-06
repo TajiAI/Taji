@@ -27,8 +27,6 @@ export const AGENTS: [string, Mark][] = [
 // named by its manifest; only a brokerage takes an order
 const manifests = import.meta.glob<string>("../../../plugins/*/taji-plugin.toml", { eager: true, query: "?raw", import: "default" });
 export const PROVIDERS = providers(manifests, MARKS);
-// Taji's mark: the nav wordmark's circle and face
-export const FACE = "M12 4C10.5 4 9.5 5 9 6C8.5 5.5 7.5 5 6 5C5.5 5 5 5.5 5 6C5 7 5.5 8 6.5 8.5C5.5 9.5 5 11 5 13C5 17 8 20 12 20C16 20 19 17 19 13C19 11 18.5 9.5 17.5 8.5C18.5 8 19 7 19 6C19 5.5 18.5 5 18 5C16.5 5 15.5 5.5 15 6C14.5 5 13.5 4 12 4Z";
 
 /** A mark as an <img> of its own file, in its own colours. */
 export function markNode(mark: Mark): HTMLImageElement {
