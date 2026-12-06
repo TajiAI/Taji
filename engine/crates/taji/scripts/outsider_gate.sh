@@ -164,7 +164,7 @@
 # plugin check` on it exits 0, a row each. Then a copy of `taji-gex` gaining
 # `taji-gex.heavy` (`frame_gate.sh`'s `ui/walk/frame/outsider/ui/heavy.*`, a
 # builder's eight rects over the whole view under a costly shader), checked
-# from the source tree under `--bless`: its `budget` line FAILs (SKIP where
+# from the source tree: its `budget` line FAILs (SKIP where
 # `draw` skips or the adapter lacks `timestamp-query`). Then, on fresh dirs, `taji-gex`
 # (manifest, `indicators/`, `ui/`, `SKILL.md`, the built binary) and `gexfeed` under
 # `TAJI_PLUGINS`, the one kernel path `check` cannot reach: with `gexfeed`
@@ -1371,8 +1371,8 @@ mkdir -p "$HEAVY/ui" \
   && cp "$ROOT/ui/walk/frame/outsider/ui/heavy.ts" "$ROOT/ui/walk/frame/outsider/ui/heavy.wgsl" "$HEAVY/ui/" \
   && printf '\n[[ui.layers]]\nid = "taji-gex.heavy"\nlabel = "Heavy"\nproduct = "taji-gex.levels"\nrenderer = "ui/heavy.js"\nshader = "ui/heavy.wgsl"\nslot = "behind"\n' >> "$HEAVY/taji-plugin.toml"
 check $? "taji-gex copied to $HEAVY with frame_gate's heavy builder and shader as taji-gex.heavy"
-# From Taji's source tree, where draw runs; blessed, as the copy holds no golden.
-(cd "$ROOT" && CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$HEAVY" --bless) > "$OUT/check-heavy.out" 2>&1
+# From Taji's source tree, where draw runs.
+(cd "$ROOT" && CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$HEAVY") > "$OUT/check-heavy.out" 2>&1
 BUDGET=$(grep -E '^(PASS|FAIL|SKIP) budget' "$OUT/check-heavy.out" | grep -E 'taji-gex.heavy|^SKIP' | head -1)
 case "$BUDGET" in
   "SKIP budget: no timestamp-query" | "SKIP budget: draw skipped") skip "taji plugin check of taji-gex.heavy: $BUDGET" ;;

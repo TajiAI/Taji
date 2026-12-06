@@ -247,7 +247,7 @@ Each fixture line is one JSON object of the fields below, and any other field is
 
 Stamps have units: `ts_event` and `ts_init` are epoch nanoseconds, a hub `Timestamp` column (`Bar.start_dt`, `Quote.ts`, `Chain.snapshot_dt`) epoch microseconds, `knowable_ms` and `ts_ms` epoch milliseconds, `knowable_utc` and `ts_utc` seconds.
 
-Draw a fixture's sizes from the spread real ones have, a log-normal about a decade wide, not a narrow uniform band: a heatmap colours by percentiles of the sizes in view, so a book of uniform 20 to 90 lots beside a few walls draws in two colours whatever the ramp, and its golden proves nothing about the ramp.
+Draw a fixture's sizes from the spread real ones have, a log-normal about a decade wide, not a narrow uniform band: a heatmap colours by percentiles of the sizes in view, so a book of uniform 20 to 90 lots beside a few walls draws in two colours whatever the ramp.
 
 A Rust test of your own reads the same files: [`plugins/taji-orderflow/tests/flow.rs`](../../plugins/taji-orderflow/tests/flow.rs)'s `fixture::<P>(name)` parses `fixtures/<name>.jsonl` from `CARGO_MANIFEST_DIR` into `Batch<P>`s, folding each `lost` line into the next batch's `gap`.
 
@@ -269,22 +269,16 @@ taji plugin check .
 | `prefix` | a run on each fixture's first half pushes the full run's first rows in order |
 | `read` | a product with a `history` source, read twice over the span it pushed, answers the same both times and equals the rows the kernel keeps; skips here, [GEX](../../plugins/taji-gex/README.md) has a `history` |
 | `scripts` | each script compiles, passes its test and its invariants, and draws something different with your rows than without |
-| `draw` | each layer renders alone in headless Chrome and matches `golden/<layer>.png` on the renderer that blessed it |
+| `draw` | each layer renders alone in headless Chrome and holds its structure (below); its shot is written to `target/check/draw/<layer>.png` |
 | `budget` | a layer with a `shader` is redrawn 100 times in a 2560×1440 page at scale 2, the largest chart the window draws, and its median GPU time a frame stays under the window's 2 ms; a heatmap, bubbles or footprint layer prints `pan p95`, unjudged |
 
 `prefix` cuts each fixture at its first half's end, takes the earliest such instant, and holds the run to the full run's rows through at least the last one knowable by then, stamped as the kernel stamps a pushed row: the later of its instant and the newest batch handed to the plugin before it.
 
 `draw` builds 1-minute candles from the first fixture's batches, so they need a `spot`; a heatmap must change 2% of the plot, bubbles must draw a circle, and a footprint must change 2% of the plot and draw a number. It runs where a Taji source tree is above the plugin or your working directory, and skips elsewhere. [Draw a chart layer](layer.md) covers `shader` and `budget`.
 
-A new layer has no golden, so its first `check` FAILs `draw` until the next step.
+## 7. Look at the drawings
 
-## 7. Bless the golden
-
-```sh
-taji plugin check . --bless
-```
-
-`golden/<layer>.png` is written for each layer, with `golden/renderer.json` naming your renderer (OS, Chrome version and GPU, as a digest), and `indicators/products.d.ts` is rewritten. Open each golden, look, then commit them. Pixels differ across machines, so another renderer compares none and its `PASS draw` says so: its `draw` still holds each layer to its structure. A later `draw` `FAIL` after an intended layer change is answered the same way; an unintended one is a bug to fix. Never edit a golden by hand.
+`check` compares no pixels, since they differ by OS, Chrome build and GPU. Open each `target/check/draw/<layer>.png` and look: that is the check no program makes for you. Where `check` FAILs `scripts` because `indicators/products.d.ts` differs from the manifest, `taji plugin check . --bless` rewrites it, the only file `--bless` writes.
 
 Run `taji plugin check .` once more: it ends with no `FAIL`, and the exit code is 0.
 
@@ -356,7 +350,6 @@ Stop the kernel with Ctrl-C.
 - **`FAIL determinism`:** a clock, randomness or state kept across runs. Compute each row from its batch alone.
 - **`FAIL prefix`:** a row depends on a later batch. A `SKIP prefix` means nothing was compared: widen the fixture.
 - **`FAIL scripts`:** the script does not compile, fails its test or an invariant, or draws the same with your rows as without. When `products.d.ts` differs from the manifest, run `check . --bless`.
-- **`FAIL draw` on a new layer:** it has no golden: bless it (step 7).
 - **A row refused from a source you did not expect, under `plugin dev`:** read `target/dev/state/plugins/<id>/log`, then `target/dev/state/taji.log`. A plugin that failed to start makes the hub fall through to another source.
 
 ## Next

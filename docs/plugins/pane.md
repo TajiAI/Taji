@@ -161,11 +161,10 @@ A pane that draws rows Taji already serves needs no process. `plugin new --pane`
 
 ```sh
 target/debug/taji plugin new toy --pane
-target/debug/taji plugin check toy --bless
 target/debug/taji plugin check toy
 ```
 
-You see `PASS manifest` and `PASS pane (blessed map)`, then `PASS manifest` and `PASS pane`, each run exiting 0. `toy/golden/pane.map.png` is the pane as `check` drew it in a 960 by 600 window, and `toy/golden/renderer.json` the renderer it compares pixels on: open the picture before you commit both, since `--bless` accepts whatever the pane drew. `toy` holds `taji-plugin.toml`, `plugin.tsx` under `ui/`, `fixtures/screener.jsonl`, `AGENTS.md`, `README.md` and `.gitignore`, and no `[process]`: `taji plugin dev` refuses it, and a kernel refuses it under `TAJI_PLUGINS`, where a plugin runs as a process. The manifest grants the `screener` product and declares one pane that reads it:
+You see `PASS manifest` and `PASS pane`, exiting 0. `toy/target/check/pane/map.png` is the pane as `check` drew it in a 960 by 600 window: open it and look, since `check` compares no pixels, which differ by OS, Chrome build and GPU. `toy` holds `taji-plugin.toml`, `plugin.tsx` under `ui/`, `fixtures/screener.jsonl`, `AGENTS.md`, `README.md` and `.gitignore`, and no `[process]`: `taji plugin dev` refuses it, and a kernel refuses it under `TAJI_PLUGINS`, where a plugin runs as a process. The manifest grants the `screener` product and declares one pane that reads it:
 
 <!-- scaffold: pane/taji-plugin.toml.tmpl -->
 ```toml
@@ -230,9 +229,8 @@ What `Chart` draws and gives you, how `shapes`, `treemap`, `units` and `columnsO
 - `fixtures/<product>.jsonl: …`: a product in `[grants] reads` has no fixture, or it is not in the form above.
 - `<kind>'s frame did not greet its host in 12 s`: the pane threw before it said hello, or the window compiles in a pane of this kind ([Compiled-in panes](#compiled-in-panes)) and drew it in the page, so no frame mounted. The saved picture may still look right.
 - `<word>'s Chart states "rects": 0`: no row has a size above 0. Fix the fixture or `shapes`.
-- `<word> has no golden/pane.<word>.png`, or it differs: look at `target/check/pane/<word>.png`, and if the picture is meant, run `check --bless` and commit `golden/`.
 
-`PASS pane` holds the pane's frame, its rects and its picture, not a run on a kernel.
+`PASS pane` holds the pane's frame and its rects, not a run on a kernel; its picture is `target/check/pane/<word>.png`, for you to look at.
 
 ## Compiled-in panes
 

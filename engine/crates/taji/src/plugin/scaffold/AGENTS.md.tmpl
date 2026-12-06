@@ -15,14 +15,13 @@ A Taji feature plugin serving `{{id}}.levels` over `taji-plugin/1` via `taji-sdk
 ```sh
 cargo build
 taji plugin check .
-taji plugin check . --bless   # when a layer change is meant
+taji plugin check . --bless   # rewrites indicators/products.d.ts
 ```
 
 ## Rules
 
 - No clock, no randomness, nothing kept across runs: compute each row from its batches alone.
 - A row is one instant (`ts_utc`), knowable at its batch's `knowable_utc`.
-- Never edit `golden/` by hand; `--bless` regenerates it.
 
 ## Run headless
 

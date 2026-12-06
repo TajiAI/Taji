@@ -38,7 +38,7 @@ TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel
 | The top bar | `pnpm --filter @taji/ui mock:app:toolbar [scene id...]`: the bar's fold at every window width | Chrome |
 | The chart's speed | `pnpm --filter @taji/ui mock:app:perf <out.json>`: frames, first paint, chart idle wakes, tick commits; in `ui_gate.sh` | Chrome with a GPU |
 | Styling that moves across scenes (the cascade-layer batch) | `bash ui/mock/app/eiddiff.sh <base-rev> <dir>`: both revisions are dumped on one machine, and `<dir>/diff.tsv` must hold no unexplained row | `<base-rev>` in this repo's history: it adds a worktree under `<dir>` and removes it after |
-| The check harness (`ui/mock/app/check.ts`, `checkNow` in `ui/mock/app/scenes.ts`) or a stock renderer (`packages/plugin/layer/stock/`) | `taji plugin check` on every plugin holding `golden/` (`taji-darkpool`, `taji-gex`, `taji-orderflow`, `taji-sectors`), re-blessed in the same commit, with what moved said in its message | The built kernel's `taji` |
+| The check harness (`ui/mock/app/check.ts`, `checkNow` in `ui/mock/app/scenes.ts`) or a stock renderer (`packages/plugin/layer/stock/`) | `taji plugin check` on `taji-darkpool`, `taji-gex`, `taji-orderflow` and `taji-sectors`, the plugins that draw layers and panes | The built kernel's `taji` |
 | The MCP bridge, registration or the skill (`agent/`) | `make test`, `make type-check`; `register_gate.sh` when `agent/src/register.ts` changes | The built kernel |
 | Python (`substrate/taji-python`, a plugin's Python worker) | `python_gate.sh` | `make setup`'s `.python`; `GATE_ONLINE=1` also dials PyPI |
 | Docs (`docs/`, `docs-site/`, a `README.md`, a plugin page) | `cargo test -p taji --test docs` and `cargo test -p taji --test legacy_words`; `pnpm --dir docs-site exec node --test test/anchors.test.ts` checks every `#fragment` without a build; `make docs` for a change under `docs/` or `docs-site/`, after `make docs-capture EXAMPLE=<dir>` for an example you changed. `docs/reference/coverage/` is generated: change its source, then [rewrite the fixture](#rewrite-a-stale-wire-fixture) | `make docs`: the network for `pnpm install`. `make docs-capture` builds nothing: the kernel built, `ui/dist` (and `window/dist` for a pane's shot), `.python`, `jq`, `bun` and the network, no key |
@@ -98,7 +98,7 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 | `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh`, `ui_gate.sh` | `platforms`, macOS | the plugin and window rows |
 | Live suites, `python_gate.sh` with `GATE_ONLINE=1` | not run | the provider and Python rows |
 
-No pixel baseline is committed: pixels depend on the machine and the Chrome build, and the `scenes` job runs a sample, not every scene. A plugin's `golden/` is the exception, compared only on the renderer that blessed it (`golden/renderer.json`): elsewhere, CI included, `check` holds a layer to its structure and says it compared no pixels, so the re-bless above is what catches a pixel change.
+No pixel baseline is committed: pixels depend on the machine and the Chrome build, and the `scenes` job runs a sample, not every scene. A plugin's `check` holds its layers and panes to structure alone and writes their shots under `target/check/` for a person to look at.
 
 ## Walks
 
