@@ -7,7 +7,7 @@ import { holdWire, registerDom } from "@taji/kit/test/dom";
 import Watchlist from "./Watchlist";
 
 registerDom();
-// Every read but the seeded list stays in flight and the market socket opening: nothing wakes a mounted list outside `act`.
+// Every read but the seeded list stays in flight: nothing wakes a mounted list outside `act`.
 holdWire();
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");

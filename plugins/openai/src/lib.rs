@@ -99,6 +99,20 @@ const VOICES: [Preset; 10] = [
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// The longest a hang-up waits for the server's Close.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// Ends `ws` as RFC 6455 does: its Close, then the server's, read past whatever the server still had in flight.
+/// Dropped with frames unread, Windows resets the connection and the server may never read the Close.
+async fn hang_up(ws: &mut Ws) {
+    if ws.close(None).await.is_ok() {
+        let _ = tokio::time::timeout(CLOSE_WAIT, async {
+            while let Some(Ok(_)) = ws.next().await {}
+        })
+        .await;
+    }
+}
+
 /// The OpenAI Realtime arm; `Default` points at OpenAI's realtime WebSocket for [`MODEL`]
 /// and swaps sessions inside OpenAI's 60-minute cap.
 pub struct OpenAi {
@@ -885,7 +899,7 @@ impl OpenAi {
         let Some(created) =
             queue_during(expect(&mut ws, "session.created", api_key), hears, waiting).await
         else {
-            let _ = ws.close(None).await;
+            hang_up(&mut ws).await;
             return Ok(None);
         };
         created?;
@@ -894,7 +908,7 @@ impl OpenAi {
         let Some(updated) =
             queue_during(expect(&mut ws, "session.updated", api_key), hears, waiting).await
         else {
-            let _ = ws.close(None).await;
+            hang_up(&mut ws).await;
             return Ok(None);
         };
         updated?;
@@ -1062,7 +1076,7 @@ impl Voice for OpenAi {
                 .await;
             let dropped = match served {
                 Ok(End::Over) => {
-                    let _ = ws.close(None).await;
+                    hang_up(&mut ws).await;
                     return Ok(());
                 }
                 Ok(End::Swap) => None,
@@ -1105,13 +1119,16 @@ impl Voice for OpenAi {
                     }
                 }
             };
-            let _ = ws.close(None).await;
             let Some((new_ws, new_created)) = opened else {
+                hang_up(&mut ws).await;
                 return Ok(());
             };
-            (ws, created) = (new_ws, new_created);
+            // The old session hangs up beside the new one, which serves from now.
+            let mut old = std::mem::replace(&mut ws, new_ws);
+            tokio::spawn(async move { hang_up(&mut old).await });
+            created = new_created;
             if cut && says.send(Output::Reconnected).await.is_err() {
-                let _ = ws.close(None).await;
+                hang_up(&mut ws).await;
                 return Ok(());
             }
         }

@@ -63,11 +63,13 @@ test("typed on the chart, AAPL opens the search holding AAPL: the key that opens
     ),
   );
   // The chart's keydown asks with the first letter; each next one lands in the field, replacing its selection as a browser's typing does.
+  // Through the prototype's setter: `setRangeText` sets `value` through React's tracker, so React would see no change and the next render would undo it.
   await act(async () => askSearch("A"));
   const field = document.querySelector<HTMLInputElement>('[data-eid="search.input"]')!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   for (const key of "APL")
     await act(async () => {
-      field.setRangeText(key, field.selectionStart ?? 0, field.selectionEnd ?? 0, "end");
+      setValue.call(field, field.value.slice(0, field.selectionStart ?? 0) + key + field.value.slice(field.selectionEnd ?? 0));
       field.dispatchEvent(new InputEvent("input", { data: key, inputType: "insertText", bubbles: true }));
     });
   expect(field.value).toBe("AAPL");

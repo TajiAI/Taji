@@ -120,7 +120,7 @@ def suites(paths, packages, graph):
         # The gates' scripts, and the Python they boot.
         if path.startswith("engine/crates/taji/scripts/") or (path.startswith("plugins/") and path.endswith(".py")):
             gates = True
-        # A plugin's code is not the docs site's; its manifest, golden pictures and pages are.
+        # A plugin's code is not the docs site's; its manifest and pages are.
         if matches(path, DOCS_SITE) or not (matches(path, NOT_DOCS_SITE) or (path.startswith("plugins/") and path.endswith(".rs"))):
             docs = True
         if matches(path, NEITHER):

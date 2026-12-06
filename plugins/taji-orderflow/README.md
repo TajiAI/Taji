@@ -38,7 +38,7 @@ Five chart layers draw them:
 - `Footprint` (`taji.footprint`, under the candles, which narrow to a thin body): `footprint` on the chart's bars, intraday only.
 - `Book` (`taji.profile`, in the dock): `book`.
 
-`golden/` holds each layer's capture: `taji plugin check . --bless` rewrites it.
+`taji plugin check .` writes each layer's shot to `target/check/draw/` for you to look at.
 
 The `cvd` script is the running sum of `delta` rows per bar, reset at each session's first bar. It plots `cvd` and takes the `session` input.
 

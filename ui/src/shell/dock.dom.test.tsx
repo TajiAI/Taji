@@ -177,6 +177,18 @@ test("a pin's place is before the first app whose middle lies below the pointer,
   expect(pins()).toEqual(["chart", "ladder", "book", "watchlist"]);
 });
 
+const shown = () => find("dock")!.closest(".dock-rail")!.hasAttribute("data-shown");
+const wait = (ms: number) => act(async () => void (await new Promise((done) => setTimeout(done, ms))));
+/** The hiding's rest and leave timers on a fake clock, so a loaded run cannot pass a window between two checks. */
+const timed = (run: (advance: (ms: number) => Promise<void>) => Promise<void>) => async () => {
+  jest.useFakeTimers();
+  try {
+    await run((ms) => act(async () => void jest.advanceTimersByTime(ms)));
+  } finally {
+    jest.useRealTimers();
+  }
+};
+
 /** A grid beside the dock: 1000x480 at the page's origin, its `.drop` preview inside. */
 function grid() {
   const el = document.body.appendChild(document.createElement("div"));
@@ -189,19 +201,21 @@ function grid() {
 }
 const pointer = (type: string, x: number, y: number) => act(() => void dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, bubbles: true })));
 
-test("an app dragged onto a pane's left third adds its kind there, the preview on that half while held", async () => {
+test("an app dragged onto a pane's left third adds its kind there, the preview on that half while held; the dock leaves 300 ms after", timed(async (wait) => {
   const el = grid();
   await act(async () => void find("dock.app.watchlist")!.dispatchEvent(new PointerEvent("pointerdown", { clientX: 1100, clientY: 300, pointerId: 1, button: 0, bubbles: true })));
   pointer("pointermove", 100, 200);
   expect(el.querySelector<HTMLElement>(".drop")!.hidden).toBe(false);
   await act(async () => void pointer("pointerup", 100, 200));
-  await settle();
+  expect(shown()).toBe(true);
+  await wait(300);
   expect(posted).toEqual([{ path: "add_pane", body: { kind: "watchlist", position: "left", anchor_pane_id: 1 } }]);
   expect(el.querySelector<HTMLElement>(".drop")!.hidden).toBe(true);
+  expect(shown()).toBe(false);
   el.remove();
-});
+}));
 
-test("an app dragged over the pins lands before the app under it; Escape lands nothing", async () => {
+test("an app dragged over the pins lands before the app under it; Escape lands nothing; the dock leaves 300 ms after", timed(async (wait) => {
   const el = grid();
   const dock = find("dock")!;
   dock.getBoundingClientRect = () => new DOMRect(1100, 100, 48, 300);
@@ -219,23 +233,13 @@ test("an app dragged over the pins lands before the app under it; Escape lands n
   pointer("pointermove", 100, 200);
   act(() => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
   pointer("pointerup", 100, 200);
-  await settle();
+  await wait(300);
   expect(posted).toEqual([]);
+  expect(shown()).toBe(false);
   el.remove();
-});
+}));
 
 const { askDock } = await import("./Dock");
-const shown = () => find("dock")!.closest(".dock-rail")!.hasAttribute("data-shown");
-const wait = (ms: number) => act(async () => void (await new Promise((done) => setTimeout(done, ms))));
-/** The hiding's rest and leave timers on a fake clock, so a loaded run cannot pass a window between two checks. */
-const timed = (run: (advance: (ms: number) => Promise<void>) => Promise<void>) => async () => {
-  jest.useFakeTimers();
-  try {
-    await run((ms) => act(async () => void jest.advanceTimersByTime(ms)));
-  } finally {
-    jest.useRealTimers();
-  }
-};
 
 test("Hiding on by default: the dock is off the edge and inert until ⌘⌥B, which shows it with focus on its first app", async () => {
   expect(shown()).toBe(false);

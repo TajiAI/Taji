@@ -8243,6 +8243,13 @@ async fn dropping_a_filled_otos_stop_withdraws_it() {
         404,
         "the dropped leg is still a node"
     );
+    // The withdrawal leaves the shares unprotected, not gone: a pass reading
+    // the venue finds them there.
+    model.sighted().await;
+    assert_eq!(
+        model.symbol("AMD").position_qty,
+        rust_decimal::Decimal::new(10, 0)
+    );
 }
 
 fn add_annotation_json(price: f64, label: &str) -> Value {

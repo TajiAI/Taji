@@ -14,14 +14,12 @@ Run from inside a Taji checkout; outside one the `pane` step skips.
 
 ```sh
 taji plugin check .
-taji plugin check . --bless   # when a change to the picture is meant
 ```
 
-`check` packs `ui/plugin.tsx`, draws the pane at 960 by 600 from `fixtures/` and compares it with `golden/pane.map.png`. It fails a `Chart` that states `"rects": 0`.
+`check` packs `ui/plugin.tsx`, draws the pane at 960 by 600 from `fixtures/` to `target/check/pane/map.png` for you to look at. It fails a `Chart` that states `"rects": 0`.
 
 ## Rules
 
-- Never edit `golden/` by hand; `--bless` regenerates it.
 - The kernel computes, the pane draws: a figure with trading meaning is a column a read serves, not one the pane computes.
 - `taji plugin dev` plays fixtures to a backend, so it refuses a plugin with no `[process]`.
 

@@ -28,5 +28,5 @@ Build and check: [AGENTS.md](AGENTS.md).
 
 - `taji-darkpool.levels` pushes a row at its newest block's second, so two blocks in one second from two batches keep the first push and its profile until the next block.
 - `levels` sums only since the stream opened, and a late off-exchange print lands in the wrong minute.
-- It sides a block by its stated `aggressor` alone (`plugins/taji-darkpool/src/main.rs`, `print`), so equity blocks are 0; reading the kernel's `trades.side` instead would change what its rows mean and its golden.
+- It sides a block by its stated `aggressor` alone (`plugins/taji-darkpool/src/main.rs`, `print`), so equity blocks are 0; reading the kernel's `trades.side` instead would change what its rows mean.
 - Nothing says what grey prints mean (side 0, not stated).

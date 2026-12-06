@@ -44,7 +44,7 @@
 //! default words, and fails one those rows do not change the drawing of. A
 //! plugin with `[[products]]` and a script also fails where
 //! `indicators/products.d.ts` is not `taji_plugin::products_dts` of its
-//! manifest; `--bless` writes it.
+//! manifest; `--bless` writes it, the only file it writes.
 //!
 //! `shader` puts each layer's `shader` through `plugin::shader::module` and
 //! writes the validated text (wrapper, prelude, source) to
@@ -52,8 +52,8 @@
 //!
 //! `draw` (`draw.rs`) renders every layer alone, stock, stock with a shader
 //! or custom, through `ui/mock/app/check.ts` in headless Chrome and compares
-//! `<dir>/target/check/draw/<layer>.png` against `<dir>/golden/<layer>.png`
-//! (or writes the golden under `--bless`). A shader layer must draw on
+//! `<dir>/target/check/draw/<layer>.png`: pixels differ by OS, Chrome build and
+//! GPU, so the shots are for a person to look at and none is compared. A shader layer must draw on
 //! `webgpu`, time its frames into `data-shader-ms` and differ from itself drawn
 //! with no shader inside the box its rects cover; a `taji.levels` layer must
 //! label each level its newest row holds; a `taji.heatmap` layer must draw a
@@ -69,8 +69,8 @@
 //! `budget <layer>: pan p95`, not judged (`SKIP` where none was timed).
 //!
 //! `pane` (`pane.rs`) packs a plugin's `ui/plugin.tsx`, draws each `[[ui.panes]]`
-//! alone from `fixtures/` through the same harness and holds
-//! `<dir>/target/check/pane/<word>.png` to `<dir>/golden/pane.<word>.png`. A plugin
+//! alone from `fixtures/` through the same harness, each shot written to
+//! `<dir>/target/check/pane/<word>.png`. A plugin
 //! with no `[process]` runs `manifest` and `pane` alone.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -161,14 +161,14 @@ fn each_step(dir: &Path, bless: bool, say: &mut dyn FnMut(String)) {
                 shader(dir, &m, say);
                 let played = crate::block_on(run(dir, &m, say));
                 say(scripts::step(dir, &m, played.as_ref(), bless));
-                for line in draw::step(dir, &m, played.as_ref(), bless) {
+                for line in draw::step(dir, &m, played.as_ref()) {
                     say(line);
                 }
                 played
             } else {
                 None
             };
-            if let Some(line) = pane::step(dir, &m, played.as_ref(), bless) {
+            if let Some(line) = pane::step(dir, &m, played.as_ref()) {
                 say(line);
             }
         }

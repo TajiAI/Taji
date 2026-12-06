@@ -155,17 +155,37 @@ jobs:
       - *setup
       - *macos-cache-read
       - run: pnpm --filter @taji/ui build
-      - run: cargo build --locked -p taji-open
+      - id: built
+        run: cargo build --locked -p taji-open
+      # Each gate runs whatever an earlier one said: one run names every failure.
       # Offline: GATE_ONLINE=1 would dial PyPI. The gate's (a) is the Python confinement suite nextest skips as ignored.
-      - run: bash engine/crates/taji/scripts/python_gate.sh
-      - run: bash engine/crates/taji/scripts/desk_gate.sh
-      - run: bash engine/crates/taji/scripts/register_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/python_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/desk_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/register_gate.sh
       # plugin_gate.sh runs process_gate.sh.
-      - run: bash engine/crates/taji/scripts/plugin_gate.sh
-      - run: bash engine/crates/taji/scripts/outsider_gate.sh
-      - run: bash engine/crates/taji/scripts/plugin_install_gate.sh
-      - run: bash engine/crates/taji/scripts/frame_gate.sh
-      - run: bash engine/crates/taji/scripts/ui_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/plugin_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/outsider_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/plugin_install_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/frame_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/ui_gate.sh
+      # The gates' logs and `taji plugin check`'s shots, to read a failure rather than rerun it; not their state dirs,
+      # which hold each throwaway kernel's token.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gates-macos
+          path: |
+            target/gate/**/*.log
+            plugins/*/target/check/
+          retention-days: 7
       - *sccache-stats
 
   ts-macos:
@@ -277,6 +297,10 @@ jobs:
       - run: >-
           cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/nextest-windows.tar.zst" --extract-to D:/ --extract-overwrite
           --partition hash:${{ matrix.shard }}/3 -E 'not (binary_id(taji-host::sandbox) | binary_id(taji-host::python))'
+        # Tests keep their stores in the temp dir: D:, beside the checkout, not the C: system disk.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
 
   # The lint job is Linux's: this lints the Windows-only code. Substrate's tests ride along: the archive holds the root workspace alone.
   clippy-windows:

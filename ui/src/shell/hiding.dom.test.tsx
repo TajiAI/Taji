@@ -1,6 +1,6 @@
 // One Hiding hook: a 150 ms rest in its strip shows the surface, a hold keeps it, and it leaves 300 ms after nothing does.
 import { registerDom } from "@taji/kit/test/dom";
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 
 registerDom("http://localhost/app/");
 const { act, useRef } = await import("react");
@@ -41,6 +41,21 @@ test("a rest of 150 ms in the strip shows it, a hold keeps it, and it leaves 300
   expect(shown()).toBe(false);
   await act(async () => root.unmount());
   host.remove();
+});
+
+test("mounted with nothing shown, it arms no leave, whose timer would land as an update between a test's acts", async () => {
+  jest.useFakeTimers();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host.appendChild(document.createElement("div")));
+  try {
+    // A sync act: an async one leaves a timer of React's own.
+    act(() => root.render(<Probe held={false} />));
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    jest.useRealTimers();
+  }
 });
 
 function Chip({ chip }: { chip: boolean }) {

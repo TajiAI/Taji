@@ -108,6 +108,10 @@ pub struct Carry {
     pub(crate) brokers: BTreeMap<String, Arc<dyn ExecutionOps>>,
     pub(crate) venue_reads: BTreeMap<String, Arc<dyn VenueReads>>,
     pub(crate) wakes: BTreeMap<String, broadcast::Receiver<()>>,
+    /// The sims behind [`Carry::sim_armed`]'s arms, for a seed to stand the
+    /// venue's side of what it journals.
+    #[cfg(feature = "test-support")]
+    pub(crate) sims: BTreeMap<String, Arc<stadium::sim::SimBroker>>,
 }
 
 impl Carry {
@@ -119,6 +123,8 @@ impl Carry {
             brokers: BTreeMap::new(),
             venue_reads: BTreeMap::new(),
             wakes: BTreeMap::new(),
+            #[cfg(feature = "test-support")]
+            sims: BTreeMap::new(),
         }
     }
 
@@ -400,6 +406,8 @@ impl Clone for Carry {
                 .iter()
                 .map(|(account, wake)| (account.clone(), wake.resubscribe()))
                 .collect(),
+            #[cfg(feature = "test-support")]
+            sims: self.sims.clone(),
         }
     }
 }

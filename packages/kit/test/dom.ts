@@ -9,14 +9,16 @@ export function answerSettings(): void {
   globalThis.fetch = ((input, init) => (String(input).endsWith("/verb/ui/settings/set") ? Promise.resolve(Response.json({})) : send(input, init))) as typeof fetch;
 }
 
-/** Nothing the page asks for answers: every read stays in flight and every socket stays opening, so no refused connect
- * lapses a stream and redraws its reader outside `act`. */
+/** Every read the page asks for stays in flight. */
 export function holdWire(): void {
   globalThis.fetch = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
-  globalThis.WebSocket = class {
-    close() {}
-    send() {}
-  } as unknown as typeof WebSocket;
+}
+
+/** A socket that stays opening: happy-dom's would connect off the machine, and its refusal, landing whenever the
+ * network answers, lapses a stream and redraws its reader outside `act`. */
+class HeldSocket {
+  close() {}
+  send() {}
 }
 
 const mounted: { root: Root; host: HTMLElement }[] = [];
@@ -33,7 +35,7 @@ async function unmountAll(): Promise<void> {
 /** A DOM for a test that mounts a React root: call it before React is imported (`await import("react")`). Roots `mountIn` made unmount after each test. */
 export function registerDom(url?: string, settings?: NonNullable<Parameters<typeof GlobalRegistrator.register>[0]>["settings"]): void {
   GlobalRegistrator.register(url || settings ? { url, settings } : undefined);
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, WebSocket: HeldSocket });
   // happy-dom has no `FontFaceSet`: every font reads as loaded and none loads later.
   Object.assign(document, { fonts: Object.assign(new EventTarget(), { check: () => true }) });
   answerSettings();

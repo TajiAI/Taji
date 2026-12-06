@@ -319,6 +319,38 @@ fn the_voices_list_marin_first_with_no_duplicate() {
     assert!(voices[2..].iter().all(|v| v.tone.is_none()));
 }
 
+/// A hang-up lets the connection go only once the server's Close answers its own: dropped with the server's frames
+/// unread, Windows resets the connection, and the server may never read the Close.
+#[tokio::test]
+async fn a_hang_up_waits_for_the_servers_close() {
+    let (listener, url) = listen().await;
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_with_auth(&listener).await;
+        handshake(&mut ws).await;
+        seen_tx.send(()).unwrap();
+        match ws.next().await {
+            Some(Ok(Message::Close(_))) => {}
+            other => panic!("expected the session's Close, got {other:?}"),
+        }
+        reply_rx.await.unwrap();
+        let _ = ws.close(None).await;
+    });
+
+    let (hears, _says, handle) = start_as(url, setup());
+    seen_rx.await.unwrap();
+    drop(hears);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !handle.is_finished(),
+        "the session let go before the server's Close"
+    );
+    reply_tx.send(()).unwrap();
+    handle.await.unwrap().expect("run returns Ok(())");
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn the_session_speaks_in_the_chosen_voice() {
     let (listener, url) = listen().await;

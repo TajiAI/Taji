@@ -15,14 +15,13 @@ A Taji feature plugin serving `depth`, `prints`, `delta`, `footprint`, `bbo` and
 ```sh
 cargo build
 taji plugin check .
-taji plugin check . --bless   # when a layer change is meant
+taji plugin check . --bless   # rewrites indicators/products.d.ts
 ```
 
 ## Rules
 
 - No clock, no randomness, nothing kept across runs: compute each row from its batches alone. The one clock is `main.rs`'s `delta` timer, which closes a quiet second from the stream's own `knowable_ms` plus the time since it came.
 - A row is one instant (`ts_utc`), knowable at its batch's `knowable_utc`.
-- Never edit `golden/` by hand; regenerate it with `taji plugin check . --bless`.
 
 ## Run headless
 

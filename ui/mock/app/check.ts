@@ -1,6 +1,7 @@
 // Plugin layer draw harness (`taji plugin check` `draw` and `budget` steps): renders each layer alone through the prod mock
-// bundle in headless Chrome at 960x600 scale 1, compares the chart pane screenshot against its golden (or writes it with
-// `--bless`), and prints what it saw of each layer as `LAYER <json>` for the kernel to judge (`plugin_check/draw.rs`), its
+// bundle in headless Chrome at 960x600 scale 1, writes the chart pane screenshot to `<out>/<layer>.png` for a person to look at
+// (pixels differ by OS, Chrome build and GPU, so none is compared), and prints what it saw of each layer as `LAYER <json>` for
+// the kernel to judge (`plugin_check/draw.rs`), its
 // `visible` the share of the plot's pixels that differ from the pane shot with the layer unbound. The page's clock stands
 // just past the fixture's newest spot or row (`checkNow`). A
 // shader layer's module comes from `input.shaders` through the mock's `/plugin/<id>/shader/<word>`; it is also drawn with
@@ -15,10 +16,10 @@
 // kernel serves a window half (`/plugin/<id>/frame`, `ui/index.js`, `ui/index.css`), and prints `PANE <json>` a pane: its
 // `word`, its `hello` (the host's sentence where the frame was refused at its hello, else null), the `shapes` of the `Chart`
 // it drew (`data-chart-shapes`, null where it drew none), an `error` (an uncaught exception or the `Chart`'s own
-// refusal, else null), `diff` against `golden/pane.<word>.png` and `blessed`. The shot is `<out>/<word>.png`.
+// refusal, else null). The shot is `<out>/<word>.png`.
 //
-//   bun run mock/app/check.ts <input> <out> <golden> [--bless]
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+//   bun run mock/app/check.ts <input> <out>
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { BUDGET_MS } from "../../../packages/plugin/layer/budget";
@@ -29,12 +30,9 @@ import { play } from "./play";
 import { serveProd } from "./prod";
 import { checkNow, layerScene, paneNow, pluginPaneScene, SCENES, type CheckInput, type PaneInput, type Scene, type Tree } from "./scenes";
 
-const rawArgs = process.argv.slice(2);
-const bless = rawArgs.includes("--bless");
-const positional = rawArgs.filter((a) => !a.startsWith("--"));
-const [inputPath, outDir, goldenDir] = positional;
-if (!inputPath || !outDir || !goldenDir) {
-  throw new Error("usage: check.ts <input> <out> <golden> [--bless]");
+const [inputPath, outDir] = process.argv.slice(2);
+if (!inputPath || !outDir) {
+  throw new Error("usage: check.ts <input> <out>");
 }
 
 const parsed = JSON.parse(readFileSync(inputPath, "utf8")) as (CheckInput & { shaders: Record<string, ShaderModule>; marks: Record<string, ShaderModule>; packed: string | null }) | PaneInput;
@@ -42,7 +40,6 @@ const paneInput = "panes" in parsed.plugin ? (parsed as PaneInput) : null;
 // The layer pass's, read only where `paneInput` is null.
 const input = parsed as Exclude<typeof parsed, PaneInput>;
 mkdirSync(outDir, { recursive: true });
-if (bless) mkdirSync(goldenDir, { recursive: true });
 
 const PANE = '.pane[data-kind="chart"]';
 const REDRAWS = 100;
@@ -51,8 +48,8 @@ const PANNED = ["taji.heatmap", "taji.bubbles", "taji.footprint"];
 const VIEWPORT = { width: 960, height: 600 };
 /** The page `budget` times its frames in: a 27" 5K display's window, the largest chart the window draws. */
 const BUDGET = { viewport: { width: 2560, height: 1440 }, scale: 2, said: "2560x1440@2" };
-// Two captures match where at most SHARE of their pixels differ by more than TOLERANCE in a channel.
-const [TOLERANCE, SHARE] = [24, 0.005];
+// A pixel of a layer's capture differs from the pane's without it by more than this in a channel.
+const VISIBLE_TOLERANCE = 24;
 // A pixel of a shaded capture differs from its unshaded one by more than this in a channel.
 const SHADED_TOLERANCE = 2;
 
@@ -194,24 +191,10 @@ async function differing(page: Page, a: string, b: string, tolerance: number, wi
   );
 }
 
-/** How the shot at `shotPath` differs from `golden/<name>.png` past the tolerance, null where it does not; under `--bless`, it becomes the golden. */
-async function againstGolden(page: Page, shotPath: string, name: string): Promise<string | null> {
-  const goldenPath = join(goldenDir, `${name}.png`);
-  if (bless) {
-    copyFileSync(shotPath, goldenPath);
-    return null;
-  }
-  if (!existsSync(goldenPath)) return `no golden/${name}.png; run with --bless and commit it`;
-  const d = await differing(page, shotPath, goldenPath, TOLERANCE);
-  if (!d.sameSize) return `${d.aw}x${d.ah}, the golden ${d.bw}x${d.bh}`;
-  if (d.differing / d.total > SHARE) return `${d.differing} of ${d.total} pixels differ (${((d.differing / d.total) * 100).toFixed(2)}%), over 0.5%`;
-  return null;
-}
-
 /** How long a pane's frame has to greet its host: the host's own `HELLO_MS`, plus a beat. */
 const GREET_MS = 12_000;
 
-/** Each pane of the plugin drawn alone: shot to `<out>/<word>.png`, judged against `golden/pane.<word>.png`, one `PANE <json>` line a pane. */
+/** Each pane of the plugin drawn alone: shot to `<out>/<word>.png`, one `PANE <json>` line a pane. */
 async function drawPanes(draw: PaneInput): Promise<void> {
   for (const { kind } of draw.plugin.panes) {
     const word = kind.slice(kind.indexOf(".") + 1);
@@ -241,13 +224,7 @@ async function drawPanes(draw: PaneInput): Promise<void> {
     } finally {
       await page.close();
     }
-    const blank = await browser.newPage();
-    try {
-      const diff = await againstGolden(blank, outPath, `pane.${word}`);
-      console.log(`PANE ${JSON.stringify({ word, shapes: seen.shapes, hello: seen.hello, error: errors[0] ?? seen.said, diff, blessed: bless, viewport: `${VIEWPORT.width}x${VIEWPORT.height}` })}`);
-    } finally {
-      await blank.close();
-    }
+    console.log(`PANE ${JSON.stringify({ word, shapes: seen.shapes, hello: seen.hello, error: errors[0] ?? seen.said, viewport: `${VIEWPORT.width}x${VIEWPORT.height}` })}`);
   }
 }
 
@@ -367,7 +344,7 @@ try {
         await capture(undefined, plainPath);
         await capture(input.marks[layer], markPath);
         // Only where the shader draws: elsewhere a pixel is the same scene's either way, and counting the whole pane let
-        // a small layer's change fall under SHARE and unrelated pixels stand in for one.
+        // unrelated pixels stand in for a small layer's change.
         const drawn = await differing(page, markPath, plainPath, SHADED_TOLERANCE);
         const box = drawn.sameSize ? drawn.box : null;
         // Up to a line's worth each way is the same: a shade returning `in.base` still moves the pixels of a line crossing
@@ -384,10 +361,9 @@ try {
       } finally {
         await bare.close();
       }
-      const own = await differing(page, outPath, hiddenPath, TOLERANCE, plot);
+      const own = await differing(page, outPath, hiddenPath, VISIBLE_TOLERANCE, plot);
       const visible = own.sameSize ? own.differing / own.total : 0;
 
-      const diff = await againstGolden(page, outPath, layer);
       const { shapes, ...rest } = seen;
       const said = (kind: string) => shapes?.split(" ").find((one) => one.startsWith(`${binding}:${kind}:`))?.split(":") ?? null;
       const raster = said("raster");
@@ -401,7 +377,7 @@ try {
         texts: texts ? Number(texts[2]) : null,
         panP95: panned ? panP95 : null,
       };
-      console.log(`LAYER ${JSON.stringify({ layer, binding, ...rest, ...drew, diff, blessed: bless, unshadedSame, budgetMs: BUDGET_MS, viewport: BUDGET.said })}`);
+      console.log(`LAYER ${JSON.stringify({ layer, binding, ...rest, ...drew, unshadedSame, budgetMs: BUDGET_MS, viewport: BUDGET.said })}`);
     } finally {
       await page.close();
     }

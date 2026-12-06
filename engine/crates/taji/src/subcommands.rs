@@ -1530,7 +1530,6 @@ mod tests {
             let text = std::fs::read_to_string(root.join(rel)).expect(rel);
             assert!(!text.contains("{{"), "{rel} still holds a placeholder");
         }
-        assert!(!root.join("golden").exists());
         let manifest_text = std::fs::read_to_string(root.join("taji-plugin.toml")).unwrap();
         let manifest = taji_plugin::Manifest::try_parse(&manifest_text)
             .unwrap_or_else(|e| panic!("generated manifest failed to parse: {e}\n{manifest_text}"));
@@ -1718,7 +1717,6 @@ mod tests {
         assert!(readme.contains("toy-pane.map") && readme.contains("@taji/plugin/chart"));
         let agents = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
         assert!(agents.contains("taji plugin check ."));
-        assert!(agents.contains("--bless"));
         assert!(agents.contains("@taji/plugin/chart") && agents.contains("docs/plugins/pane.md"));
         assert!(agents.contains("No backend"));
         assert!(

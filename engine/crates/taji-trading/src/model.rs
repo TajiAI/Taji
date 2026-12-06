@@ -5789,6 +5789,20 @@ impl TradingModel {
         use taji_brokerage::intent::{OrderIntent, OrderSource};
         let symbol = &item.key();
 
+        // The venue holds the shares the seed fills, or a pass reading it flat
+        // adopts them away once the exits stop naming the symbol.
+        let sim = self.root.sim(&self.account).expect("a sim-armed account");
+        let mut book = taji_brokerage::traits::ExecutionOps::positions(&**sim, "", &self.account)
+            .await
+            .expect("the sim's book");
+        book.push(taji_brokerage::execution::InstrumentPosition {
+            instrument_id: symbol.to_string(),
+            side_quantity: qty,
+            avg_entry_price: Some(basis),
+            current_price: Some(basis),
+        });
+        sim.set_positions(&self.account, book);
+
         let (id, now) = (Uuid::now_v7(), self.root.now());
         let order_id = format!("seed-{id}");
         let kinds = vec![

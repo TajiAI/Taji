@@ -6,6 +6,8 @@ registerDom("http://localhost/app/");
 // Chimes need an audio device: each one played is recorded instead.
 const chimed: string[] = [];
 mock.module("./chimes", () => ({ chime: (which: string) => void chimed.push(which) }));
+// The picker's opening clip is Vite's `import.meta.glob`, which Bun lacks: a picker left open past it would throw.
+mock.module("./voiceSamples", () => ({ samples: () => [] }));
 // A read no test seeds waits forever rather than reaching for a kernel.
 globalThis.fetch = window.fetch = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
 

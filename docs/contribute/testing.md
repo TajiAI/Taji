@@ -36,9 +36,9 @@ TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel
 | A pane or the window (`ui/`, `window/`, `packages/`, `plugins/*/ui`) | A pane reading a platform product is a `PANELS` and a `FIRST_PAINT` row of `engine/crates/taji/src/wire/coverage/panels.rs` (`cargo test -p taji --lib coverage`, then [the fixture](#rewrite-a-stale-wire-fixture)); `make test` (ends with every phone scene in Playwright's iPhone WebKit, WebGPU and `gl=1` WebGL2, except on Windows, whose WebKit has no Web Audio; a real iPhone is checked by hand), `make type-check`, `ui_gate.sh`; a landing that touches `.ts` or `.tsx` also `make lint`. A package's tests run as its script does, `bun test --parallel`: bare `bun test plugins/chart/ui` fails on Happy DOM's double registration. New surfaces start as scenes ([UI](ui.md)) | `make setup`'s headless browsers; `ui_gate.sh` also Chrome with a GPU |
 | A scene's mounts, accessibility, preferences or phone touch | `pnpm --filter @taji/ui mock:app:reach <out dir> [--scenes <glob>]`: clean mounts, axe, preferences and phone touch per scene; the exit code is the FAIL count | Chrome |
 | The top bar | `pnpm --filter @taji/ui mock:app:toolbar [scene id...]`: the bar's fold at every window width | Chrome |
-| The chart's speed | `pnpm --filter @taji/ui mock:app:perf <out.json>`: frames, first paint, chart idle wakes, tick commits; in `ui_gate.sh` | Chrome with a GPU |
+| The chart's speed | `pnpm --filter @taji/ui mock:app:perf <out.json>`: frames, first paint, chart idle wakes, tick commits; on a Mac's own GPU, and before every release | Chrome with a GPU |
 | Styling that moves across scenes (the cascade-layer batch) | `bash ui/mock/app/eiddiff.sh <base-rev> <dir>`: both revisions are dumped on one machine, and `<dir>/diff.tsv` must hold no unexplained row | `<base-rev>` in this repo's history: it adds a worktree under `<dir>` and removes it after |
-| The check harness (`ui/mock/app/check.ts`, `checkNow` in `ui/mock/app/scenes.ts`) or a stock renderer (`packages/plugin/layer/stock/`) | `taji plugin check` on every plugin holding `golden/` (`taji-darkpool`, `taji-gex`, `taji-orderflow`, `taji-sectors`), re-blessed in the same commit, with what moved said in its message | The built kernel's `taji` |
+| The check harness (`ui/mock/app/check.ts`, `checkNow` in `ui/mock/app/scenes.ts`) or a stock renderer (`packages/plugin/layer/stock/`) | `taji plugin check` on `taji-darkpool`, `taji-gex`, `taji-orderflow` and `taji-sectors`, the plugins that draw layers and panes | The built kernel's `taji` |
 | The MCP bridge, registration or the skill (`agent/`) | `make test`, `make type-check`; `register_gate.sh` when `agent/src/register.ts` changes | The built kernel |
 | Python (`substrate/taji-python`, a plugin's Python worker) | `python_gate.sh` | `make setup`'s `.python`; `GATE_ONLINE=1` also dials PyPI |
 | Docs (`docs/`, `docs-site/`, a `README.md`, a plugin page) | `cargo test -p taji --test docs` and `cargo test -p taji --test legacy_words`; `pnpm --dir docs-site exec node --test test/anchors.test.ts` checks every `#fragment` without a build; `make docs` for a change under `docs/` or `docs-site/`, after `make docs-capture EXAMPLE=<dir>` for an example you changed. `docs/reference/coverage/` is generated: change its source, then [rewrite the fixture](#rewrite-a-stale-wire-fixture) | `make docs`: the network for `pnpm install`. `make docs-capture` builds nothing: the kernel built, `ui/dist` (and `window/dist` for a pane's shot), `.python`, `jq`, `bun` and the network, no key |
@@ -54,7 +54,7 @@ Gate scripts are in `engine/crates/taji/scripts/` and exit non-zero on failure, 
 | `desk_gate.sh` | the binary keeps a desk across a quit | the built kernel; builds nothing |
 | `matrix_gate.sh` | every frozen row of `tests/fixtures/matrix.tsv` is still in `GET /read/data/coverage`, and an unlinked provider answers 422 `not_linked` | the built kernel, `jq` |
 | `frame_gate.sh` | installed plugins' window halves, framed | the built kernel, `bun`, headless Chromium |
-| `ui_gate.sh` | the window: the bundle, the routes a browser asks for, the embedded copy, the chart's speed budgets | builds the page, then `cargo build -p taji-open` itself; Chrome with a GPU for the budgets |
+| `ui_gate.sh` | the window: the bundle, the routes a browser asks for, the embedded copy | builds the page, then `cargo build -p taji-open` itself |
 | `plugin_gate.sh` | the plugin seam, proven by `plugins/hello`; runs `process_gate.sh`, then `cargo test -p taji --lib plugin` and `make test` | builds what it boots; headless Chromium |
 | `process_gate.sh` | a process plugin: its row, its sandbox, a restart after `kill -9` | `cargo build -p taji-open -p echo -p probe` first |
 | `outsider_gate.sh` | plugins built and run as an outsider builds them | the built kernel; a check needing a regular US session SKIPs outside one |
@@ -97,8 +97,9 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 | `pnpm --filter @taji/ui mock:app:reach <dir> --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'` (a sample of the scenes; exit = FAIL count) | `scenes`, Linux | the scene row, over the scenes you touched |
 | `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh`, `ui_gate.sh` | `platforms`, macOS | the plugin and window rows |
 | Live suites, `python_gate.sh` with `GATE_ONLINE=1` | not run | the provider and Python rows |
+| `mock:app:perf`, the chart's speed budgets | not run: a hosted runner's virtual GPU times the runner, not what a user sees | the speed row, on a Mac |
 
-No pixel baseline is committed: pixels depend on the machine and the Chrome build, and the `scenes` job runs a sample, not every scene.
+No pixel baseline is committed: pixels depend on the machine and the Chrome build, and the `scenes` job runs a sample, not every scene. A plugin's `check` holds its layers and panes to structure alone and writes their shots under `target/check/` for a person to look at.
 
 ## Walks
 

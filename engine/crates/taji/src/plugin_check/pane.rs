@@ -1,15 +1,13 @@
 //! `pane`: packs `<dir>/ui/plugin.tsx` into `<dir>/target/check/pane/ui`, writes
 //! the manifest's panes and grants and the rows each pane reads to
 //! `<dir>/target/check/pane/input.json`, draws each `[[ui.panes]]` alone
-//! through `ui/mock/app/check.ts` in headless Chrome and compares
-//! `<dir>/target/check/pane/<word>.png` against `<dir>/golden/pane.<word>.png`
-//! (or writes the golden under `--bless`). The rows are the first run's
+//! through `ui/mock/app/check.ts` in headless Chrome, each shot written to
+//! `<dir>/target/check/pane/<word>.png`. The rows are the first run's
 //! stamped rows for the plugin's own products and, for each other product of
 //! `[grants] reads`, the newest batch of `fixtures/<product>.jsonl`, as
 //! `GET /get/<product>` answers them. The harness answers what it saw of each
 //! pane as a `PANE <json>` line, and this file judges it: the host took its
-//! frame's hello, no uncaught error, a `Chart` that states at least one rect,
-//! and the golden.
+//! frame's hello, no uncaught error and a `Chart` that states at least one rect.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,9 +29,6 @@ struct Drew {
     hello: Option<String>,
     /// An uncaught exception, or the `Chart`'s own refusal.
     error: Option<String>,
-    /// How the capture differs from its golden past the tolerance, or that it has none.
-    diff: Option<String>,
-    blessed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,19 +37,14 @@ struct Shapes {
 }
 
 /// The `pane` step's line, none for a plugin with no `[[ui.panes]]`.
-pub(super) fn step(
-    dir: &Path,
-    m: &Manifest,
-    played: Option<&Played>,
-    bless: bool,
-) -> Option<String> {
+pub(super) fn step(dir: &Path, m: &Manifest, played: Option<&Played>) -> Option<String> {
     if m.ui.as_ref().is_none_or(|ui| ui.panes.is_empty()) {
         return None;
     }
-    Some(pane(dir, m, played, bless).unwrap_or_else(|line| line))
+    Some(pane(dir, m, played).unwrap_or_else(|line| line))
 }
 
-fn pane(dir: &Path, m: &Manifest, played: Option<&Played>, bless: bool) -> Result<String, String> {
+fn pane(dir: &Path, m: &Manifest, played: Option<&Played>) -> Result<String, String> {
     let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let Some(root) = source_root(&canon) else {
         return Err(format!(
@@ -99,22 +89,15 @@ fn pane(dir: &Path, m: &Manifest, played: Option<&Played>, bless: bool) -> Resul
     std::fs::write(&input_path, bytes)
         .map_err(|e| writable(format!("{}: {e}", input_path.display())))?;
 
-    let golden_dir = canon.join("golden");
-    let mut argv: Vec<String> = vec![
+    let argv: Vec<String> = vec![
         "run".into(),
         "mock/app/check.ts".into(),
         input_path.to_string_lossy().into_owned(),
         out_dir.to_string_lossy().into_owned(),
-        golden_dir.to_string_lossy().into_owned(),
     ];
-    if bless {
-        argv.push("--bless".into());
-    }
     let command = format!("bun {}", argv.join(" "));
     let output = crate::block_on(bun("pane", &root.join("ui"), &argv, &command))?;
     parse_output(
-        dir,
-        &golden_dir,
         &command,
         output.status.success(),
         &String::from_utf8_lossy(&output.stdout),
@@ -179,14 +162,7 @@ fn input(m: &Manifest, rows: &BTreeMap<String, Vec<Value>>, packed: &Path) -> Va
     })
 }
 
-fn parse_output(
-    dir: &Path,
-    golden_dir: &Path,
-    command: &str,
-    ok: bool,
-    stdout: &str,
-    stderr: &str,
-) -> Result<String, String> {
+fn parse_output(command: &str, ok: bool, stdout: &str, stderr: &str) -> Result<String, String> {
     let mut drew = Vec::new();
     for line in stdout.lines().map(str::trim) {
         if let Some(why) = line.strip_prefix("SKIP ") {
@@ -210,22 +186,14 @@ fn parse_output(
         let why = "the pane harness produced no result";
         return Err(fail("pane", why, &format!("run it by hand: {command}")));
     }
-    if let Some(line) = drew.iter().find_map(|d| judged(dir, golden_dir, d)) {
+    if let Some(line) = drew.iter().find_map(judged) {
         return Err(line);
     }
-    let blessed: Vec<&str> = (drew.iter())
-        .filter(|d| d.blessed)
-        .map(|d| d.word.as_str())
-        .collect();
-    Ok(if blessed.is_empty() {
-        "PASS pane".into()
-    } else {
-        format!("PASS pane (blessed {})", blessed.join(", "))
-    })
+    Ok("PASS pane".into())
 }
 
 /// The FAIL line for one drawn pane, if it is held to something it misses.
-fn judged(dir: &Path, golden_dir: &Path, d: &Drew) -> Option<String> {
+fn judged(d: &Drew) -> Option<String> {
     let word = &d.word;
     if let Some(sentence) = &d.hello {
         return Some(fail(
@@ -241,27 +209,12 @@ fn judged(dir: &Path, golden_dir: &Path, d: &Drew) -> Option<String> {
             "fix what the pane throws or the Chart refuses, then run check again",
         ));
     }
-    if d.shapes.as_ref().is_some_and(|s| s.rects == 0) {
-        return Some(fail(
+    d.shapes.as_ref().filter(|s| s.rects == 0).map(|_| {
+        fail(
             "pane",
             &format!("{word}'s Chart states \"rects\": 0"),
             "serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column",
-        ));
-    }
-    let diff = d.diff.as_ref()?;
-    let bless = format!(
-        "if the picture is meant, run taji plugin check {} --bless and commit golden/",
-        dir.display()
-    );
-    let golden = format!("golden/pane.{word}.png");
-    Some(if golden_dir.join(format!("pane.{word}.png")).is_file() {
-        fail(
-            "pane",
-            &format!("{word}: {diff}"),
-            &format!("compare target/check/pane/{word}.png with {golden}; {bless}"),
         )
-    } else {
-        fail("pane", &format!("{word} has no {golden}"), &bless)
     })
 }
 
@@ -269,7 +222,6 @@ fn judged(dir: &Path, golden_dir: &Path, d: &Drew) -> Option<String> {
 mod tests {
     use super::*;
 
-    const DIR: &str = "plugins/taji-sectors";
     const CMD: &str = "bun run mock/app/check.ts a b c";
 
     const TOY: &str = r#"
@@ -295,7 +247,7 @@ reads = ["/get/screener"]
     fn drew(word: &str, fields: &str) -> String {
         let mut seen = json!({
             "word": word, "shapes": { "rects": 12, "labels": 12 }, "hello": null,
-            "error": null, "diff": null, "blessed": false, "viewport": "960x600",
+            "error": null, "viewport": "960x600",
         });
         let fields: serde_json::Map<String, Value> =
             serde_json::from_str(&format!("{{{fields}}}")).unwrap();
@@ -303,74 +255,52 @@ reads = ["/get/screener"]
         format!("PANE {seen}\n")
     }
 
-    fn parsed(golden: &Path, stdout: &str) -> Result<String, String> {
-        parse_output(Path::new(DIR), golden, CMD, true, stdout, "")
+    fn parsed(stdout: &str) -> Result<String, String> {
+        parse_output(CMD, true, stdout, "")
     }
 
     #[test]
-    fn plugin_check_pane_passes_blesses_and_skips_what_the_harness_says() {
-        let none = Path::new("/nonexistent");
-        assert_eq!(parsed(none, &drew("map", "")), Ok("PASS pane".into()));
-        // A pane with no Chart is held to nothing but its hello and its golden.
+    fn plugin_check_pane_passes_and_skips_what_the_harness_says() {
+        assert_eq!(parsed(&drew("map", "")), Ok("PASS pane".into()));
+        // A pane with no Chart is held to nothing but its hello.
         assert_eq!(
-            parsed(none, &drew("hello", "\"shapes\":null")),
+            parsed(&drew("hello", "\"shapes\":null")),
             Ok("PASS pane".into())
         );
-        let blessed = drew("map", "\"blessed\":true") + &drew("hello", "\"blessed\":true");
         assert_eq!(
-            parsed(none, &blessed),
-            Ok("PASS pane (blessed map, hello)".into())
-        );
-        assert_eq!(
-            parsed(none, "SKIP Chrome did not start: no binary\n"),
+            parsed("SKIP Chrome did not start: no binary\n"),
             Ok("SKIP pane: Chrome did not start: no binary".into())
         );
         assert_eq!(
-            parse_output(Path::new(DIR), none, CMD, false, "", "line 1\nboom\n\n"),
+            parse_output(CMD, false, "", "line 1\nboom\n\n"),
             Err("FAIL pane: the pane harness failed: boom — run it by hand: bun run mock/app/check.ts a b c".into())
         );
         assert_eq!(
-            parsed(none, ""),
+            parsed(""),
             Err("FAIL pane: the pane harness produced no result — run it by hand: bun run mock/app/check.ts a b c".into())
         );
     }
 
     #[test]
     fn plugin_check_pane_fails_a_refused_hello_an_error_and_zero_rects() {
-        let none = Path::new("/nonexistent");
         let hello = "\"hello\":\"Toy's bundle and its taji-plugin.toml disagree on panes toy.mpa\"";
         assert_eq!(
-            parsed(none, &drew("map", hello)),
+            parsed(&drew("map", hello)),
             Err("FAIL pane: map: the host refused its frame: Toy's bundle and its taji-plugin.toml disagree on panes toy.mpa — make definePlugin's id, panes and items say what [ui] of taji-plugin.toml says, and pack it again".into())
         );
         assert_eq!(
-            parsed(none, &drew("map", "\"error\":\"x is not defined\"")),
+            parsed(&drew("map", "\"error\":\"x is not defined\"")),
             Err("FAIL pane: map: x is not defined — fix what the pane throws or the Chart refuses, then run check again".into())
         );
         assert_eq!(
-            parsed(none, &drew("map", "\"shapes\":{\"rects\":0,\"labels\":0}")),
+            parsed(&drew("map", "\"shapes\":{\"rects\":0,\"labels\":0}")),
             Err("FAIL pane: map's Chart states \"rects\": 0 — serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column".into())
         );
         // The first pane that misses is the line.
         assert!(
-            parsed(none, &(drew("a", "") + &drew("b", hello)))
+            parsed(&(drew("a", "") + &drew("b", hello)))
                 .unwrap_err()
                 .starts_with("FAIL pane: b: the host refused")
-        );
-    }
-
-    #[test]
-    fn plugin_check_pane_fails_a_golden_that_is_missing_or_differs() {
-        let held = tempfile::tempdir().unwrap();
-        let diff = "\"diff\":\"100 of 1000 pixels differ (10.00%), over 0.5%\"";
-        assert_eq!(
-            parsed(held.path(), &drew("map", "\"diff\":\"no golden/pane.map.png; run with --bless and commit it\"")),
-            Err("FAIL pane: map has no golden/pane.map.png — if the picture is meant, run taji plugin check plugins/taji-sectors --bless and commit golden/".into())
-        );
-        std::fs::write(held.path().join("pane.map.png"), b"").unwrap();
-        assert_eq!(
-            parsed(held.path(), &drew("map", diff)),
-            Err("FAIL pane: map: 100 of 1000 pixels differ (10.00%), over 0.5% — compare target/check/pane/map.png with golden/pane.map.png; if the picture is meant, run taji plugin check plugins/taji-sectors --bless and commit golden/".into())
         );
     }
 
@@ -428,7 +358,7 @@ reads = ["/get/screener"]
             "id = \"toy\"\nname = \"Toy\"\nversion = \"0.1.0\"\ntaji = \">=0.1, <0.2\"\n[process]\nrun = [\"toy\"]\n",
         )
         .unwrap();
-        assert_eq!(step(Path::new("."), &m, None, false), None);
+        assert_eq!(step(Path::new("."), &m, None), None);
     }
 
     #[test]

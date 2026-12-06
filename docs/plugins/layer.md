@@ -263,13 +263,13 @@ rm -rf "$W"
 
 ## 5. Prove it with `plugin check`
 
-`taji plugin check <dir>` holds a plugin to its manifest with no kernel state, key or network, answering its `get` and `stream` from `<dir>/fixtures/<product>.jsonl`; `plugins/taji-gex/fixtures/` and `plugins/taji-gex/golden/` are a worked set. A layer is held in three steps:
+`taji plugin check <dir>` holds a plugin to its manifest with no kernel state, key or network, answering its `get` and `stream` from `<dir>/fixtures/<product>.jsonl`; `plugins/taji-gex/fixtures/` is a worked set. A layer is held in three steps:
 
 - `shader` writes the validated text to `target/check/shader/<word>.wgsl`, `<word>` being the layer id after its last dot.
-- `draw` draws each layer alone and compares it with `golden/<layer>.png`; a shaded layer must also draw on WebGPU, time its frames and differ from itself drawn with no shader. A heatmap must change at least 2% of the plot's pixels, bubbles must draw a circle, and a footprint must change at least 2% of the plot and draw a number; the fixture's first batches need a `spot`. A `main` layer is drawn over the fixture's bars alone, so its numbers have room at 960×600.
+- `draw` draws each layer alone and writes its shot to `target/check/draw/<layer>.png` for you to look at; it compares no pixels, which differ by OS, Chrome build and GPU. A shaded layer must also draw on WebGPU, time its frames and differ from itself drawn with no shader. A heatmap must change at least 2% of the plot's pixels, bubbles must draw a circle, and a footprint must change at least 2% of the plot and draw a number; the fixture's first batches need a `spot`. A `main` layer is drawn over the fixture's bars alone, so its numbers have room at 960×600.
 - `budget` redraws each shaded layer 100 times in a 2560×1440 page at scale 2, the largest chart the window draws, and fails over 2 ms a frame, naming that size; it skips without `timestamp-query`. A heatmap, bubbles or footprint layer prints `pan p95` over 100 one-pixel pans at that size.
 
-`taji plugin check <dir> --bless` writes each layer's `golden/<layer>.png`, the first time and after a look you meant to change; open it, then commit it.
+`taji plugin check <dir> --bless` rewrites `indicators/products.d.ts`, the only file it writes.
 
 ## Pick a renderer and a slot
 

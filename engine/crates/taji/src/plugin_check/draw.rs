@@ -3,8 +3,7 @@
 //! validated module and `MARK` module to `<dir>/target/check/draw/input.json`;
 //! packs a custom layer's `ui/<name>.ts` into `<dir>/target/check/draw/ui`;
 //! renders every layer alone through `ui/mock/app/check.ts` in headless
-//! Chrome, and compares `<dir>/target/check/draw/<layer>.png` against
-//! `<dir>/golden/<layer>.png` (or writes the golden under `--bless`). The
+//! Chrome, each shot written to `<dir>/target/check/draw/<layer>.png`. The
 //! harness answers what it saw of each layer as a `LAYER <json>` line, and
 //! this file judges it: a shader layer drew on `webgpu`, timed its frames into
 //! `data-shader-ms` and differs from itself drawn with no shader inside the
@@ -50,9 +49,6 @@ struct Drew {
     shader_ms: Option<String>,
     /// Each `.layer-label`'s text.
     labels: Vec<String>,
-    /// How the capture differs from its golden past the tolerance.
-    diff: Option<String>,
-    blessed: bool,
     /// A shader layer's capture matches its capture with `shader: null` inside its `MARK` box.
     unshaded_same: bool,
     /// The legend `!`'s reason.
@@ -77,7 +73,7 @@ struct Drew {
 /// The least share of the plot a `taji.heatmap` or `taji.footprint` layer must change.
 const VISIBLE: f64 = 0.02;
 
-/// What a layer is held to beyond its golden.
+/// What a layer is held to beyond drawing.
 #[derive(Debug, Default)]
 struct Want {
     shader: bool,
@@ -92,11 +88,11 @@ struct Want {
 }
 
 /// The `draw` step's line, then the `budget` step's lines.
-pub(super) fn step(dir: &Path, m: &Manifest, played: Option<&Played>, bless: bool) -> Vec<String> {
+pub(super) fn step(dir: &Path, m: &Manifest, played: Option<&Played>) -> Vec<String> {
     let layers = || m.ui.iter().flat_map(|u| &u.layers);
     let shaded = layers().any(|l| l.shader.is_some());
     let panned = layers().any(|l| PANNED.contains(&l.renderer.as_str()));
-    let (line, budget) = draw(dir, m, played, bless).unwrap_or_else(|line| (line, None));
+    let (line, budget) = draw(dir, m, played).unwrap_or_else(|line| (line, None));
     let budget = if shaded || panned {
         budget.unwrap_or_else(|| {
             let how = if line.starts_with("FAIL ") {
@@ -114,7 +110,7 @@ pub(super) fn step(dir: &Path, m: &Manifest, played: Option<&Played>, bless: boo
 
 type Lines = (String, Option<Vec<String>>);
 
-fn draw(dir: &Path, m: &Manifest, played: Option<&Played>, bless: bool) -> Result<Lines, String> {
+fn draw(dir: &Path, m: &Manifest, played: Option<&Played>) -> Result<Lines, String> {
     let layers = m.ui.as_ref().map_or(&[][..], |u| u.layers.as_slice());
     if layers.is_empty() {
         return Err("SKIP draw: it declares no [[ui.layers]]".into());
@@ -259,21 +255,15 @@ fn draw(dir: &Path, m: &Manifest, played: Option<&Played>, bless: bool) -> Resul
         )
     })?;
 
-    let golden_dir = canon.join("golden");
-    let mut argv: Vec<String> = vec![
+    let argv: Vec<String> = vec![
         "run".into(),
         "mock/app/check.ts".into(),
         input_path.to_string_lossy().into_owned(),
         out_dir.to_string_lossy().into_owned(),
-        golden_dir.to_string_lossy().into_owned(),
     ];
-    if bless {
-        argv.push("--bless".into());
-    }
     let command = format!("bun {}", argv.join(" "));
     let output = crate::block_on(bun("draw", &root.join("ui"), &argv, &command))?;
     Ok(parse_output(
-        dir,
         &command,
         output.status.success(),
         &String::from_utf8_lossy(&output.stdout),
@@ -346,7 +336,7 @@ fn shader_ms<'a>(attr: Option<&'a str>, binding: &str) -> Option<&'a str> {
 }
 
 /// The `draw` FAIL line for one drawn layer, if it is held to something it misses.
-fn judged(dir: &Path, d: &Drew, want: &Want) -> Option<String> {
+fn judged(d: &Drew, want: &Want) -> Option<String> {
     let legend = d
         .fault
         .as_ref()
@@ -432,24 +422,15 @@ fn judged(dir: &Path, d: &Drew, want: &Want) -> Option<String> {
         }
     }
     let names = label_names(&d.labels);
-    if let Some(column) = (want.levels.iter()).find(|c| !names.contains(words_of(c).as_str())) {
-        return Some(fail(
-            "draw",
-            &format!("{} draws no label for its {column} level", d.layer),
-            "label each level the newest row holds, at its price",
-        ));
-    }
-    d.diff.as_ref().map(|diff| {
-        let layer = &d.layer;
-        fail(
-            "draw",
-            &format!("{layer}: {diff}"),
-            &format!(
-                "compare target/check/draw/{layer}.png with golden/{layer}.png; if the change is meant, run taji plugin check {} --bless and commit golden/",
-                dir.display()
-            ),
-        )
-    })
+    (want.levels.iter())
+        .find(|c| !names.contains(words_of(c).as_str()))
+        .map(|column| {
+            fail(
+                "draw",
+                &format!("{} draws no label for its {column} level", d.layer),
+                "label each level the newest row holds, at its price",
+            )
+        })
 }
 
 /// A `PANNED` layer's `budget` line: printed, not judged.
@@ -489,7 +470,6 @@ fn budget(drew: &[&Drew]) -> Vec<String> {
 }
 
 fn parse_output(
-    dir: &Path,
     command: &str,
     ok: bool,
     stdout: &str,
@@ -530,24 +510,15 @@ fn parse_output(
     }
     let none = Want::default();
     let want = |d: &Drew| wants.get(&d.layer).unwrap_or(&none);
-    if let Some(line) = drew.iter().find_map(|d| judged(dir, d, want(d))) {
+    if let Some(line) = drew.iter().find_map(|d| judged(d, want(d))) {
         return (line, None);
     }
-    let blessed: Vec<&str> = (drew.iter())
-        .filter(|d| d.blessed)
-        .map(|d| d.layer.as_str())
-        .collect();
-    let line = if blessed.is_empty() {
-        "PASS draw".into()
-    } else {
-        format!("PASS draw (blessed {})", blessed.join(", "))
-    };
     let shaded: Vec<&Drew> = drew.iter().filter(|d| want(d).shader).collect();
     let pans = (drew.iter())
         .filter(|d| want(d).raster || want(d).circles || want(d).footprint)
         .map(panned);
     (
-        line,
+        "PASS draw".into(),
         Some(budget(&shaded).into_iter().chain(pans).collect()),
     )
 }
@@ -630,7 +601,7 @@ mod tests {
     fn plugin_check_draw_skips_no_layers_and_failed_rows_and_budget_no_shader() {
         let none = toy("");
         assert_eq!(
-            step(Path::new("."), &none, None, false),
+            step(Path::new("."), &none, None),
             [
                 "SKIP draw: it declares no [[ui.layers]]",
                 "SKIP budget: it declares no shader"
@@ -642,7 +613,7 @@ mod tests {
             "[[ui.layers]]\nid = \"toy.l\"\nlabel = \"L\"\nproduct = \"toy.p\"\nrenderer = \"taji.levels\"\n",
         ));
         assert_eq!(
-            step(Path::new("."), &stock, None, false),
+            step(Path::new("."), &stock, None),
             [
                 "SKIP draw: rows failed",
                 "SKIP budget: it declares no shader"
@@ -654,7 +625,7 @@ mod tests {
             "[[ui.layers]]\nid = \"toy.s\"\nlabel = \"S\"\nproduct = \"toy.p\"\nrenderer = \"taji.profile\"\nshader = \"ui/s.wgsl\"\n",
         ));
         assert_eq!(
-            step(Path::new("."), &shaded, None, false),
+            step(Path::new("."), &shaded, None),
             ["SKIP draw: rows failed", "SKIP budget: draw skipped"]
         );
         let heat = toy(concat!(
@@ -663,7 +634,7 @@ mod tests {
             "[[ui.layers]]\nid = \"toy.h\"\nlabel = \"H\"\nproduct = \"toy.p\"\nrenderer = \"taji.heatmap\"\n",
         ));
         assert_eq!(
-            step(Path::new("."), &heat, None, false),
+            step(Path::new("."), &heat, None),
             ["SKIP draw: rows failed", "SKIP budget: draw skipped"]
         );
     }
@@ -699,14 +670,13 @@ mod tests {
         assert_eq!(shader_ms(None, "a"), None);
     }
 
-    const DIR: &str = "plugins/taji-gex";
     const CMD: &str = "bun run mock/app/check.ts a b c";
 
     /// A `LAYER` answer of a layer drawn as wanted, `fields` over it.
     fn layer(name: &str, fields: &str) -> String {
         let mut seen = json!({
             "layer": format!("taji-gex.{name}"), "binding": "b1", "backend": "webgpu",
-            "shaderMs": "b1:0.4", "labels": [], "diff": null, "blessed": false,
+            "shaderMs": "b1:0.4", "labels": [],
             "unshadedSame": false, "fault": null, "timestampQuery": true, "budgetMs": 2,
             "viewport": "960x600", "visible": 0.5,
         });
@@ -729,48 +699,29 @@ mod tests {
     }
 
     fn parsed(stdout: &str, wants: &BTreeMap<String, Want>) -> Lines {
-        parse_output(Path::new(DIR), CMD, true, stdout, "", wants)
+        parse_output(CMD, true, stdout, "", wants)
     }
 
     #[test]
-    fn plugin_check_draw_parses_harness_skips_failures_and_blesses() {
+    fn plugin_check_draw_parses_harness_skips_and_failures() {
         let none = wants(&[], &[]);
         assert_eq!(
             parsed("SKIP Chrome did not start: no binary\n", &none),
             ("SKIP draw: Chrome did not start: no binary".into(), None)
         );
         assert_eq!(
-            parse_output(Path::new(DIR), CMD, false, "", "line 1\nboom\n\n", &none).0,
+            parse_output(CMD, false, "", "line 1\nboom\n\n", &none).0,
             "FAIL draw: the draw harness failed: boom — run it by hand: bun run mock/app/check.ts a b c"
         );
         // Bun's own trace: the source excerpt, the error, its stack, then the runtime's version.
         let thrown = "111 |   await page.waitForLoadState(\"networkidle\");\n                   ^\nTimeoutError: waitForLoadState: Timeout 30000ms exceeded.\n  log: [],\n      at play (/x/play.ts:111:14)\n\nBun v1.4.4 (macOS arm64)\n";
         assert_eq!(
-            parse_output(Path::new(DIR), CMD, false, "", thrown, &none).0,
+            parse_output(CMD, false, "", thrown, &none).0,
             "FAIL draw: the draw harness failed: TimeoutError: waitForLoadState: Timeout 30000ms exceeded. — run it by hand: bun run mock/app/check.ts a b c"
         );
         assert_eq!(
             parsed("", &none).0,
             "FAIL draw: the draw harness produced no result — run it by hand: bun run mock/app/check.ts a b c"
-        );
-        let differs = layer(
-            "profile",
-            "\"diff\":\"100 of 1000 pixels differ (10.00%), over 0.5%\"",
-        );
-        assert_eq!(
-            parsed(&(layer("walls", "") + &differs), &none),
-            (
-                "FAIL draw: taji-gex.profile: 100 of 1000 pixels differ (10.00%), over 0.5% — compare target/check/draw/taji-gex.profile.png with golden/taji-gex.profile.png; if the change is meant, run taji plugin check plugins/taji-gex --bless and commit golden/".into(),
-                None
-            )
-        );
-        let blessed = layer("walls", "\"blessed\":true") + &layer("profile", "\"blessed\":true");
-        assert_eq!(
-            parsed(&blessed, &none),
-            (
-                "PASS draw (blessed taji-gex.walls, taji-gex.profile)".into(),
-                Some(vec![])
-            )
         );
         assert_eq!(
             parsed(&layer("walls", ""), &none),

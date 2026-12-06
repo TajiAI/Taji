@@ -3391,20 +3391,23 @@ mod tests {
     }
 
     /// An unpinned daily read at 11:30 ET on day 4 keeps the forming day both
-    /// members serve, as a read pinned to Alpaca does.
-    #[tokio::test]
+    /// members serve, as a read pinned to Alpaca does. TradeStation answers a
+    /// second late, and each read is at the hub's clock, past what the one
+    /// before it stored.
+    #[tokio::test(start_paused = true)]
     async fn a_live_daily_read_keeps_its_forming_day() {
         let midnight = |n: i64| day(n) - day(n).rem_euclid(DAY);
         let days: Vec<i64> = (0..5).map(midnight).collect();
         let (ts, alpaca) = (Tape::of(&days, 100), Tape::of(&days, 100));
+        *lock(&ts.delay) = Some(Duration::from_secs(1));
         let (hub, _tmp) = rig(&ts, &alpaca);
-        let now = day(4) + 2 * 3_600;
-        hub.clock_at(now);
-        let g = Get {
-            timeframe: Some(Timeframe::Daily),
-            ..ask(midnight(0), now, None)
-        };
+        hub.clock_at(day(4) + 2 * 3_600);
         for provider in [None, Some(taji_alpaca::provider())] {
+            let now = hub.wall();
+            let g = Get {
+                timeframe: Some(Timeframe::Daily),
+                ..ask(midnight(0), now, None)
+            };
             let policy = Policy {
                 provider,
                 ..Policy::default()
