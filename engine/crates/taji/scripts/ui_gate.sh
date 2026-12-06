@@ -2,8 +2,7 @@
 # The web UI's gate: the bundle builds, and a keyless headless kernel serves it
 # the way a browser asks for it — the page tokenless, the traversals 404, the
 # nonce bought once, `/ws/live` and `/ws/market` refusing a foreign Origin, and the same page off the binary's own embedded copy with no
-# `TAJI_UI_DIR`; then the chart's speed budgets (`ui/mock/app/perf.ts`, which
-# needs Chrome with a GPU engine). Every check runs; exit 1 if any failed (0 if none). Keyless and off the
+# `TAJI_UI_DIR`. Every check runs; exit 1 if any failed (0 if none). Keyless and off the
 # venue: static parquet and the sim row, on a throwaway state dir, store and Taji home.
 #
 # The bundle is embedded at compile time, so this builds the page and THEN
@@ -109,10 +108,6 @@ check "GET /app/../Cargo.toml" 404 \
 check "ui/open off the embed" 200 \
   "$(code -H "x-taji-token: $TOKEN" -X POST "localhost:$PORT/verb/ui/open" --data-binary '{}')"
 quit
-
-say "the chart's speed budgets"
-(cd "$ROOT/ui" && bun run mock/app/perf.ts "$(dirname "$LOG")/perf.json")
-check "perf.ts FAIL count" 0 "$?"
 
 printf '\n== %s\n' "$([ $FAILED -eq 0 ] && echo 'the web UI gate passed' || echo 'the web UI gate FAILED')"
 exit $FAILED

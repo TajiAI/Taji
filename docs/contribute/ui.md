@@ -17,7 +17,7 @@ The rules a change to `ui/`, `window/`, `packages/` or `plugins/*/ui` works to: 
 1. Add or change a scene in `ui/mock/app/scenes.ts`.
 2. Run `pnpm --filter @taji/ui mock:app` and open `localhost:7793/app/?scene=<id>`.
 3. Build the pane against that scene (`ui/src/connections/` for a full-window page).
-4. Check: `bash engine/crates/taji/scripts/ui_gate.sh`.
+4. Check: `bash engine/crates/taji/scripts/ui_gate.sh`; where the chart's speed may move, also `pnpm --filter @taji/ui mock:app:perf <out.json>` on a Mac, as no CI job measures it.
 
 ## Tokens
 
