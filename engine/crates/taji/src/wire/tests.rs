@@ -8223,9 +8223,10 @@ async fn dropping_a_filled_otos_stop_withdraws_it() {
     let (status, body) = post(addr, &format!("/verb/{node}/orders/{leg}/cancel"), "");
     assert_eq!(status, 202, "{body}");
     until(&mut events, "changed", &format!("{node}/orders/{id}"));
+    // The model's run loop settles on the cancel's journal append and may mark the plan changed before the drop's notice.
     let notice = loop {
         let (word, data) = event(&mut events);
-        if data["path"] == plan.as_str() {
+        if data["path"] == plan.as_str() && word != "changed" {
             break (word, data);
         }
     };
