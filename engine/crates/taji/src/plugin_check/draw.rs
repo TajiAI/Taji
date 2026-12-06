@@ -52,6 +52,8 @@ struct Drew {
     labels: Vec<String>,
     /// How the capture differs from its golden past the tolerance.
     diff: Option<String>,
+    /// Why its pixels were not compared: its goldens were blessed on another renderer.
+    golden: Option<String>,
     blessed: bool,
     /// A shader layer's capture matches its capture with `shader: null` inside its `MARK` box.
     unshaded_same: bool,
@@ -537,11 +539,11 @@ fn parse_output(
         .filter(|d| d.blessed)
         .map(|d| d.layer.as_str())
         .collect();
-    let line = if blessed.is_empty() {
-        "PASS draw".into()
-    } else {
-        format!("PASS draw (blessed {})", blessed.join(", "))
-    };
+    let line = super::passed(
+        "draw",
+        &blessed,
+        drew.iter().find_map(|d| d.golden.as_deref()),
+    );
     let shaded: Vec<&Drew> = drew.iter().filter(|d| want(d).shader).collect();
     let pans = (drew.iter())
         .filter(|d| want(d).raster || want(d).circles || want(d).footprint)
@@ -775,6 +777,11 @@ mod tests {
         assert_eq!(
             parsed(&layer("walls", ""), &none),
             ("PASS draw".into(), Some(vec![]))
+        );
+        let elsewhere = layer("walls", "\"golden\":\"blessed on renderer a1, this is b2\"");
+        assert_eq!(
+            parsed(&elsewhere, &none).0,
+            "PASS draw (pixels not compared: blessed on renderer a1, this is b2)"
         );
     }
 

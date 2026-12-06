@@ -269,7 +269,7 @@ rm -rf "$W"
 - `draw` draws each layer alone and compares it with `golden/<layer>.png`; a shaded layer must also draw on WebGPU, time its frames and differ from itself drawn with no shader. A heatmap must change at least 2% of the plot's pixels, bubbles must draw a circle, and a footprint must change at least 2% of the plot and draw a number; the fixture's first batches need a `spot`. A `main` layer is drawn over the fixture's bars alone, so its numbers have room at 960×600.
 - `budget` redraws each shaded layer 100 times in a 2560×1440 page at scale 2, the largest chart the window draws, and fails over 2 ms a frame, naming that size; it skips without `timestamp-query`. A heatmap, bubbles or footprint layer prints `pan p95` over 100 one-pixel pans at that size.
 
-`taji plugin check <dir> --bless` writes each layer's `golden/<layer>.png`, the first time and after a look you meant to change; open it, then commit it.
+`taji plugin check <dir> --bless` writes each layer's `golden/<layer>.png` and `golden/renderer.json`, the first time and after a look you meant to change; open it, then commit them. Only the renderer that blessed them compares pixels; another says `pixels not compared` and checks the rest.
 
 ## Pick a renderer and a slot
 

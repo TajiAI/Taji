@@ -15,10 +15,11 @@
 // kernel serves a window half (`/plugin/<id>/frame`, `ui/index.js`, `ui/index.css`), and prints `PANE <json>` a pane: its
 // `word`, its `hello` (the host's sentence where the frame was refused at its hello, else null), the `shapes` of the `Chart`
 // it drew (`data-chart-shapes`, null where it drew none), an `error` (an uncaught exception or the `Chart`'s own
-// refusal, else null), `diff` against `golden/pane.<word>.png` and `blessed`. The shot is `<out>/<word>.png`.
+// refusal, else null), `diff` against `golden/pane.<word>.png`, `golden` (why no pixels were compared, else null) and `blessed`. The shot is `<out>/<word>.png`.
 //
 //   bun run mock/app/check.ts <input> <out> <golden> [--bless]
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { BUDGET_MS } from "../../../packages/plugin/layer/budget";
@@ -64,6 +65,25 @@ try {
   console.log(`SKIP Chrome did not start: ${msg}`);
   process.exit(0);
 }
+
+// Pixels differ by OS, Chrome build and GPU, so a golden compares only on the renderer that blessed it, which
+// `golden/renderer.json` names as a digest: the key itself names the blessing machine's GPU.
+const renderer = await (async () => {
+  const page = await browser.newPage();
+  const gpu = await page.evaluate(() => {
+    const gl = document.createElement("canvas").getContext("webgl");
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    return info ? String(gl!.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "no WebGL";
+  });
+  await page.close();
+  return `${process.platform}-${process.arch}, Chrome ${browser.version().split(".")[0]}, ${gpu}`;
+})();
+const stamp = createHash("sha256").update(renderer).digest("hex").slice(0, 12);
+const stampPath = join(goldenDir, "renderer.json");
+if (bless) writeFileSync(stampPath, `${JSON.stringify({ renderer: stamp })}\n`);
+const blessedOn = existsSync(stampPath) ? (JSON.parse(readFileSync(stampPath, "utf8")) as { renderer?: string }).renderer : undefined;
+/** Why no capture is compared with its golden here, null where they are. */
+const unmatched = blessedOn !== undefined && blessedOn !== stamp ? `blessed on renderer ${blessedOn}, this is ${stamp} (${renderer})` : null;
 
 const packed = paneInput ? paneInput.packed : input.packed;
 const { base, close } = await serveProd(undefined, [], packed ? { plugins: { [parsed.plugin.id]: packed } } : undefined);
@@ -202,6 +222,8 @@ async function againstGolden(page: Page, shotPath: string, name: string): Promis
     return null;
   }
   if (!existsSync(goldenPath)) return `no golden/${name}.png; run with --bless and commit it`;
+  if (blessedOn === undefined) return "no golden/renderer.json; run with --bless and commit it";
+  if (unmatched) return null;
   const d = await differing(page, shotPath, goldenPath, TOLERANCE);
   if (!d.sameSize) return `${d.aw}x${d.ah}, the golden ${d.bw}x${d.bh}`;
   if (d.differing / d.total > SHARE) return `${d.differing} of ${d.total} pixels differ (${((d.differing / d.total) * 100).toFixed(2)}%), over 0.5%`;
@@ -244,7 +266,7 @@ async function drawPanes(draw: PaneInput): Promise<void> {
     const blank = await browser.newPage();
     try {
       const diff = await againstGolden(blank, outPath, `pane.${word}`);
-      console.log(`PANE ${JSON.stringify({ word, shapes: seen.shapes, hello: seen.hello, error: errors[0] ?? seen.said, diff, blessed: bless, viewport: `${VIEWPORT.width}x${VIEWPORT.height}` })}`);
+      console.log(`PANE ${JSON.stringify({ word, shapes: seen.shapes, hello: seen.hello, error: errors[0] ?? seen.said, diff, golden: unmatched, blessed: bless, viewport: `${VIEWPORT.width}x${VIEWPORT.height}` })}`);
     } finally {
       await blank.close();
     }
@@ -401,7 +423,7 @@ try {
         texts: texts ? Number(texts[2]) : null,
         panP95: panned ? panP95 : null,
       };
-      console.log(`LAYER ${JSON.stringify({ layer, binding, ...rest, ...drew, diff, blessed: bless, unshadedSame, budgetMs: BUDGET_MS, viewport: BUDGET.said })}`);
+      console.log(`LAYER ${JSON.stringify({ layer, binding, ...rest, ...drew, diff, golden: unmatched, blessed: bless, unshadedSame, budgetMs: BUDGET_MS, viewport: BUDGET.said })}`);
     } finally {
       await page.close();
     }

@@ -165,7 +165,7 @@ target/debug/taji plugin check toy --bless
 target/debug/taji plugin check toy
 ```
 
-You see `PASS manifest` and `PASS pane (blessed map)`, then `PASS manifest` and `PASS pane`, each run exiting 0. `toy/golden/pane.map.png` is the pane as `check` drew it in a 960 by 600 window: open it before you commit it, since `--bless` accepts whatever the pane drew. `toy` holds `taji-plugin.toml`, `plugin.tsx` under `ui/`, `fixtures/screener.jsonl`, `AGENTS.md`, `README.md` and `.gitignore`, and no `[process]`: `taji plugin dev` refuses it, and a kernel refuses it under `TAJI_PLUGINS`, where a plugin runs as a process. The manifest grants the `screener` product and declares one pane that reads it:
+You see `PASS manifest` and `PASS pane (blessed map)`, then `PASS manifest` and `PASS pane`, each run exiting 0. `toy/golden/pane.map.png` is the pane as `check` drew it in a 960 by 600 window, and `toy/golden/renderer.json` the renderer it compares pixels on: open the picture before you commit both, since `--bless` accepts whatever the pane drew. `toy` holds `taji-plugin.toml`, `plugin.tsx` under `ui/`, `fixtures/screener.jsonl`, `AGENTS.md`, `README.md` and `.gitignore`, and no `[process]`: `taji plugin dev` refuses it, and a kernel refuses it under `TAJI_PLUGINS`, where a plugin runs as a process. The manifest grants the `screener` product and declares one pane that reads it:
 
 <!-- scaffold: pane/taji-plugin.toml.tmpl -->
 ```toml

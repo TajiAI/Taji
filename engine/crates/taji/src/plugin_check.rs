@@ -112,6 +112,19 @@ fn fail(step: &str, why: &str, fix: &str) -> String {
     format!("FAIL {step}: {why} — {fix}")
 }
 
+/// A drawing step's PASS line: what it blessed, and why it compared no pixels
+/// where it did not (its goldens blessed on another renderer).
+fn passed(step: &str, blessed: &[&str], unmatched: Option<&str>) -> String {
+    let mut line = format!("PASS {step}");
+    if !blessed.is_empty() {
+        line += &format!(" (blessed {})", blessed.join(", "));
+    }
+    if let Some(why) = unmatched {
+        line += &format!(" (pixels not compared: {why})");
+    }
+    line
+}
+
 fn skip(say: &mut dyn FnMut(String), steps: &[&str], why: &str) {
     for step in steps {
         say(format!("SKIP {step}: {why}"));

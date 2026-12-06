@@ -98,7 +98,7 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 | `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh`, `ui_gate.sh` | `platforms`, macOS | the plugin and window rows |
 | Live suites, `python_gate.sh` with `GATE_ONLINE=1` | not run | the provider and Python rows |
 
-No pixel baseline is committed: pixels depend on the machine and the Chrome build, and the `scenes` job runs a sample, not every scene.
+No pixel baseline is committed: pixels depend on the machine and the Chrome build, and the `scenes` job runs a sample, not every scene. A plugin's `golden/` is the exception, compared only on the renderer that blessed it (`golden/renderer.json`): elsewhere, CI included, `check` holds a layer to its structure and says it compared no pixels, so the re-bless above is what catches a pixel change.
 
 ## Walks
 

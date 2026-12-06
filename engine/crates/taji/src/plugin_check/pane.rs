@@ -33,6 +33,8 @@ struct Drew {
     error: Option<String>,
     /// How the capture differs from its golden past the tolerance, or that it has none.
     diff: Option<String>,
+    /// Why its pixels were not compared: its goldens were blessed on another renderer.
+    golden: Option<String>,
     blessed: bool,
 }
 
@@ -217,11 +219,11 @@ fn parse_output(
         .filter(|d| d.blessed)
         .map(|d| d.word.as_str())
         .collect();
-    Ok(if blessed.is_empty() {
-        "PASS pane".into()
-    } else {
-        format!("PASS pane (blessed {})", blessed.join(", "))
-    })
+    Ok(super::passed(
+        "pane",
+        &blessed,
+        drew.iter().find_map(|d| d.golden.as_deref()),
+    ))
 }
 
 /// The FAIL line for one drawn pane, if it is held to something it misses.
