@@ -277,6 +277,10 @@ jobs:
       - run: >-
           cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/nextest-windows.tar.zst" --extract-to D:/ --extract-overwrite
           --partition hash:${{ matrix.shard }}/3 -E 'not (binary_id(taji-host::sandbox) | binary_id(taji-host::python))'
+        # Tests keep their stores in the temp dir: D:, beside the checkout, not the C: system disk.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
 
   # The lint job is Linux's: this lints the Windows-only code. Substrate's tests ride along: the archive holds the root workspace alone.
   clippy-windows:
