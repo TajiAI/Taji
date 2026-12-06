@@ -3102,7 +3102,8 @@ mod tests {
             ],
         );
         let rig = linked(&arm);
-        let mut socket = started(serve(&rig.voices, &agent));
+        let app = desks(Duration::ZERO);
+        let mut socket = started(serve_on(&rig.voices, &agent, app, frozen()));
         ready(&mut socket);
         utter(&mut socket);
         next(&mut socket);
@@ -3141,7 +3142,8 @@ mod tests {
             ],
         );
         let rig = linked(&arm);
-        let mut socket = started(serve(&rig.voices, &agent));
+        let app = desks(Duration::ZERO);
+        let mut socket = started(serve_on(&rig.voices, &agent, app, frozen()));
         ready(&mut socket);
         utter(&mut socket);
         assert_eq!(inputs(&arm, 3).len(), 3);
@@ -4732,21 +4734,19 @@ mod tests {
             )],
         );
         let rig = linked(&arm);
-        // One blocking thread, held: the send's task waits unrun while the call ends.
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()
-            .unwrap();
+        // The clock's blocking thread and one more, held: the send's task waits unrun while the call ends.
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.max_blocking_threads(2);
+        let clock = frozen_on(builder);
         let mut socket = started(serve_on(
             &rig.voices,
             &agent,
             desks(Duration::ZERO),
-            rt.handle().clone(),
+            clock.clone(),
         ));
         ready(&mut socket);
         let (free, freed) = std::sync::mpsc::channel::<()>();
-        rt.spawn_blocking(move || freed.recv());
+        clock.spawn_blocking(move || freed.recv());
         utter(&mut socket);
         std::thread::sleep(Duration::from_millis(300));
         socket.close(None).unwrap();
@@ -4937,11 +4937,13 @@ mod tests {
     /// for its life stops tokio's auto-advance.
     #[cfg(unix)]
     fn frozen() -> tokio::runtime::Handle {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
+        frozen_on(tokio::runtime::Builder::new_current_thread())
+    }
+
+    /// [`frozen`] on `builder`, a current-thread runtime's.
+    #[cfg(unix)]
+    fn frozen_on(mut builder: tokio::runtime::Builder) -> tokio::runtime::Handle {
+        let rt = builder.enable_all().start_paused(true).build().unwrap();
         let handle = rt.handle().clone();
         handle.spawn_blocking(|| {
             loop {
@@ -5617,7 +5619,8 @@ mod tests {
             ],
         );
         let rig = linked(&arm);
-        let mut socket = started(serve(&rig.voices, &agent));
+        let app = desks(Duration::ZERO);
+        let mut socket = started(serve_on(&rig.voices, &agent, app, frozen()));
         ready(&mut socket);
         crate::agent::tests::turn(&agent, &sessions[0], "is AAPL up");
         assert_eq!(
