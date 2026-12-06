@@ -2822,7 +2822,9 @@ impl Hub {
         hub
     }
 
-    /// Holds the hub's clock at `now`, moving with tokio's. Tests only.
+    /// Holds the hub's clock at `now`, moving with tokio's. Tests only: a read
+    /// after a slow one asks at [`Hub::wall`], not `now`, or what that one
+    /// stored a second on is not yet knowable to it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn clock_at(&self, now: i64) {
         *lock(&self.clock) = Some((now, tokio::time::Instant::now()));
