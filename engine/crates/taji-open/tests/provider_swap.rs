@@ -105,12 +105,12 @@ fn stream(kernel: &Kernel, chart: &str) -> Socket {
     socket
 }
 
-/// The headers of the frames `socket` hears within `wait`, up to the first
-/// `status`, which ends every load: only a load's absence takes all of `wait`.
+/// The headers of the frames `socket` hears within `wait`, up to the `status`
+/// that ends a load: only a load's absence takes all of `wait`.
 fn heard(socket: &mut Socket, wait: Duration) -> Vec<Value> {
     let deadline = Instant::now() + wait;
     let mut headers: Vec<Value> = Vec::new();
-    while Instant::now() < deadline && !headers.iter().any(|h| h["type"] == "status") {
+    while Instant::now() < deadline && !ended(&headers) {
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
                 let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
@@ -129,11 +129,37 @@ fn heard(socket: &mut Socket, wait: Duration) -> Vec<Value> {
 }
 
 /// Whether `headers` hold a load afresh: its first history frame, or the
-/// status a refused load sends alone.
+/// status a refused load sends alone. Any other `status` is a field changing
+/// (a `prev_close` read after the load), not a load.
 fn loaded(headers: &[Value]) -> bool {
-    headers
-        .iter()
-        .any(|h| (h["type"] == "rows" && h["load"] == true) || h["type"] == "status")
+    headers.iter().any(|h| begins(h) || refused(h))
+}
+
+/// Whether `headers` hold a load's end: a refusal, or a `status` after its
+/// first history frame.
+fn ended(headers: &[Value]) -> bool {
+    headers.iter().any(refused)
+        || (headers.iter().position(begins))
+            .is_some_and(|i| headers[i..].iter().any(|h| h["type"] == "status"))
+}
+
+fn begins(header: &Value) -> bool {
+    header["type"] == "rows" && header["load"] == true
+}
+
+fn refused(header: &Value) -> bool {
+    header["type"] == "status" && !header["error"].is_null()
+}
+
+#[test]
+fn a_status_change_alone_is_no_load() {
+    let changed = json!({"type": "status", "error": null, "prev_close": "430.69"});
+    assert!(!loaded(std::slice::from_ref(&changed)));
+    assert!(!ended(std::slice::from_ref(&changed)));
+    let load = [json!({"type": "rows", "load": true}), changed];
+    assert!(loaded(&load) && ended(&load));
+    let refusal = json!({"type": "status", "error": "not_served"});
+    assert!(loaded(std::slice::from_ref(&refusal)) && ended(&[refusal]));
 }
 
 /// The pane's first load, then a quiet stream: nothing new is heard until
