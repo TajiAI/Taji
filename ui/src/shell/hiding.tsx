@@ -55,7 +55,8 @@ export function useHiding({ key, root, strip, held = false, off = false, skip }:
       if (!within.current.pointer && !focused() && !holds.current) setRevealed(false);
     }, LEAVE);
   };
-  useEffect(() => void (!held && !ground && leaveSoon()), [held, ground]);
+  // Only a shown surface leaves: at mount none is, and a timer armed for nothing lands as a stray update.
+  useEffect(() => void (revealed && !held && !ground && leaveSoon()), [held, ground]);
   useEffect(() => stay, []);
   // A press outside is a click out: it forgets the pointer and focus, whose leave and blur a control unmounting under the
   // pointer never fires. React runs `onPointerDownCapture` (portaled children included) before this window listener.
