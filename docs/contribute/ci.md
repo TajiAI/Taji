@@ -125,6 +125,7 @@ Rust tests run under [cargo-nextest](https://nexte.st) with the `ci` profile in 
 
 - A test running past 30 seconds is named slow; after three such periods, 90 seconds, it is killed and fails.
 - Each test gets one retry, and a test that passes only on its retry fails the run as flaky. A slow or flaky test is fixed at its cause; the file holds no exception.
+- A hosted runner can take seconds where a laptop takes milliseconds, so no test leans on elapsed time or on which of two tasks answers first. A Rust test that reads a stamp or a deadline runs on a paused tokio clock (`start_paused`). A React test advances fake timers inside `act` and types through the input's own `value` setter. `registerDom` holds every socket opening.
 - TypeScript tests are killed at 90 seconds too: every package's `test` script passes `--timeout 90000`, since bunfig has no such key. Bun has no slow notice and no retry that fails as flaky.
 - The profile does not stop at the first failure and prints each failure as it happens and again at the end.
 - Each test runs in its own process. A test leaning on another test's setup in the same process fails, and a `harness = false` binary runs through `taji_plugin::harness::run` so nextest can list it.
