@@ -2,7 +2,8 @@
 // `ui/walk/window.ts` launches it) on a desk whose chart (`crypto:TOY/USD` on pyfeed) has `outsider.heavy`
 // bound: on WebGPU, panning a pixel a frame until the layer's legend row shows `!` naming `budget` (60 s at most), the
 // shader turned off in this window alone; then the layer still draws its renderer colour and no other legend row shows
-// `!`. Closing the window quits Taji. Each check one `PASS|FAIL  <words>` line.
+// `!`. An adapter without `timestamp-query` times no frame, so it SKIPs the budget's rows, as `taji plugin check`'s
+// `budget` does. Closing the window quits Taji. Each check one `PASS|FAIL|SKIP  <words>` line.
 //
 //   bun walk/frame/heavy.ts <base url>   (env TAJI_WIRE, TAJI_STATE_DIR, TAJI_BIN)
 import { createRequire } from "node:module";
@@ -26,6 +27,7 @@ const line = (ok: boolean, words: string) => {
   if (!ok) failed++;
   console.log(`${ok ? "PASS" : "FAIL"}  ${words}`);
 };
+const skip = (words: string) => console.log(`SKIP  ${words}`);
 
 /** The share of a grid of `at`'s composited pixels that are `HEAVY`, and the commonest colour among them. */
 async function heavyShare(page: Page, at: Locator): Promise<{ share: number; common: string }> {
@@ -75,26 +77,32 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('[data-eid="pane"]:not([inert])').length === 1, null, { timeout: WAIT });
   await page.locator(ROW).waitFor({ timeout: WAIT });
 
-  box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  const fault = page.locator(`${ROW} .lg-fault`);
-  const end = Date.now() + BUDGET_WAIT;
-  let [said, ms, frames] = ["", "", 0];
-  while (Date.now() < end) {
-    await page.mouse.wheel(frames % 2 ? -1 : 1, 0);
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    frames++;
-    ms = (await canvas.getAttribute("data-shader-ms")) ?? ms;
-    said = (await fault.count()) ? ((await fault.getAttribute("data-tip")) ?? "") : "";
-    if (said.includes("budget")) break;
-  }
-  line(said.includes("budget"), `outsider.heavy's legend row shows ! naming budget after ${frames} one-pixel pans: ${said ? JSON.stringify(said) : `none within ${BUDGET_WAIT / 1000} s`}; data-shader-ms ${ms || "never set"}`);
+  const timed = await page.evaluate(async () => !!(await navigator.gpu?.requestAdapter())?.features.has("timestamp-query"));
+  if (!timed) {
+    skip("outsider.heavy's legend row shows ! naming budget: the adapter has no timestamp-query, so no frame is timed");
+    skip("the layer still draws its renderer colour once over budget: never over it here");
+  } else {
+    box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const fault = page.locator(`${ROW} .lg-fault`);
+    const end = Date.now() + BUDGET_WAIT;
+    let [said, ms, frames] = ["", "", 0];
+    while (Date.now() < end) {
+      await page.mouse.wheel(frames % 2 ? -1 : 1, 0);
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      frames++;
+      ms = (await canvas.getAttribute("data-shader-ms")) ?? ms;
+      said = (await fault.count()) ? ((await fault.getAttribute("data-tip")) ?? "") : "";
+      if (said.includes("budget")) break;
+    }
+    line(said.includes("budget"), `outsider.heavy's legend row shows ! naming budget after ${frames} one-pixel pans: ${said ? JSON.stringify(said) : `none within ${BUDGET_WAIT / 1000} s`}; data-shader-ms ${ms || "never set"}`);
 
-  // Off is held in the window: the next draws are the builder's opaque rects in their own colour.
-  await page.mouse.wheel(1, 0);
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  const { share, common } = await heavyShare(page, canvas);
-  line(share > 0.4, `the layer still draws its renderer colour: ${(share * 100).toFixed(0)}% of the plot's sampled pixels near #2f6fd8, the commonest ${common}`);
+    // Off is held in the window: the next draws are the builder's opaque rects in their own colour.
+    await page.mouse.wheel(1, 0);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const { share, common } = await heavyShare(page, canvas);
+    line(share > 0.4, `the layer still draws its renderer colour: ${(share * 100).toFixed(0)}% of the plot's sampled pixels near #2f6fd8, the commonest ${common}`);
+  }
 
   const others = await page.locator(`.r:not([data-name="Heavy"]) .lg-fault`).evaluateAll((keys) => keys.map((key) => `${key.closest(".r")?.getAttribute("data-name")}: ${key.getAttribute("data-tip")}`));
   line(others.length === 0, `no other legend row shows !${others.length ? `: ${others.join("; ")}` : ""}`);

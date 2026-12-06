@@ -179,10 +179,10 @@ sys.exit(got != json.loads(want))
 PY
 }
 said=$(row outsider '{"enabled": true, "reason": null, "ui": {"frame": "/plugin/outsider/frame", "name": "Outsider",
-  "panes": [{"kind": "outsider.levels", "label": "Levels", "icon": null}], "items": [], "reads": ["outsider.levels"]}}')
+  "panes": [{"kind": "outsider.levels", "label": "Levels", "icon": null, "readiness": []}], "items": [], "reads": ["outsider.levels"]}}')
 check $? "outsider: enabled, with its ui: $said"
 said=$(row echo '{"enabled": true, "reason": null, "ui": {"frame": "/plugin/echo/frame", "name": "Echo",
-  "panes": [{"kind": "echo.say", "label": "Echo", "icon": null}],
+  "panes": [{"kind": "echo.say", "label": "Echo", "icon": null, "readiness": []}],
   "items": [{"slot": "chart.menu@1", "id": "echo.mark", "label": "Echo: say symbol", "order": 10}], "reads": []}}')
 check $? "echo: enabled, with its ui: $said"
 BARE=$(cd "$PLUGINS/bare" && pwd -P)
