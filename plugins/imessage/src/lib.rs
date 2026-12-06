@@ -775,6 +775,20 @@ mod tests {
         assert!(mark > stranger, "a dropped row still moves the watermark");
     }
 
+    /// Until `holds`, for at most 10 s: a run opens the database off its task and polls on a 1 s tick.
+    async fn until(what: &str, holds: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !holds() {
+            assert!(std::time::Instant::now() < deadline, "{what} within 10 s");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Whether a run has read where it starts.
+    fn started(arm: &IMessage) -> bool {
+        arm.watermark.lock().unwrap().is_some()
+    }
+
     #[tokio::test]
     async fn run_hears_only_what_arrives_after_it_starts() {
         let mut f = Fixture::new("run");
@@ -784,11 +798,14 @@ mod tests {
             let heard = heard.clone();
             Inbox::new(move |m: Inbound| heard.lock().unwrap().push(m.text))
         };
-        let arm = f.arm(Default::default());
-        let run = tokio::spawn(async move { arm.run(Secret::new(), inbox).await });
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let arm = Arc::new(f.arm(Default::default()));
+        let run = tokio::spawn({
+            let arm = arm.clone();
+            async move { arm.run(Secret::new(), inbox).await }
+        });
+        until("the run starts", || started(&arm)).await;
         f.insert(Msg::owner("after"));
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        until("the run hears a row", || !heard.lock().unwrap().is_empty()).await;
         run.abort();
         assert_eq!(*heard.lock().unwrap(), ["after"]);
     }
@@ -804,18 +821,27 @@ mod tests {
             tokio::spawn(async move { arm.run(Secret::new(), inbox).await })
         };
         let first = run(arm.clone());
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        until("the first run starts", || started(&arm)).await;
         first.abort();
         f.insert(Msg::owner("between runs"));
         let rerun = run(arm.clone());
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        until("the rerun hears a row", || {
+            !heard.lock().unwrap().is_empty()
+        })
+        .await;
         rerun.abort();
         f.insert(Msg::owner("before the link"));
         arm.link(Secret::new(), &Report::new(|_| {})).await.unwrap();
         let relinked = run(arm.clone());
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        until("the relinked run starts", || started(&arm)).await;
+        // Heard, a row after it proves a poll ran past the one before the link.
+        f.insert(Msg::owner("after the link"));
+        until("the relinked run hears a row", || {
+            heard.lock().unwrap().len() > 1
+        })
+        .await;
         relinked.abort();
-        assert_eq!(*heard.lock().unwrap(), ["between runs"]);
+        assert_eq!(*heard.lock().unwrap(), ["between runs", "after the link"]);
     }
 
     #[test]
