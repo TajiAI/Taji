@@ -170,10 +170,11 @@ async function ask(label: string): Promise<string> {
 
 /** [`ask`] in a TTY, stoppable: `cancel` leaves the terminal as it found it. */
 function hidden(label: string, interrupt: () => void = () => process.exit(130)): { value: Promise<string>; cancel: () => void } {
-  process.stdout.write(`${label} `);
+  // Echo off before the prompt invites typing: a key pasted the moment it shows would otherwise echo in clear.
   process.stdin.setRawMode(true);
   process.stdin.setEncoding("utf8");
   process.stdin.resume();
+  process.stdout.write(`${label} `);
   let done = () => {};
   const value = new Promise<string>((resolve) => {
     let value = "";
