@@ -1,11 +1,14 @@
 //! Why the window refuses an ask its plan grants, so routing passes Robinhood over for that ask alone: a
 //! process-wide set, since [`crate::source::FACTS`]' `refuses` is a `fn` with no source in hand. The seated window
-//! stream writes it as its holds change; an entry leaves when its cause clears.
+//! stream writes it as its holds change; an entry leaves when its cause clears. The window task writes what blocks a
+//! steer, so a ready window streams the symbol it holds and refuses only asks for another.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, PoisonError, RwLock};
+use std::time::Duration;
 
 use taji_plugin::vendor::brokerage::{DataProduct, Get};
+use tokio::time::Instant;
 
 use super::stream::{spell, windowed};
 
@@ -16,9 +19,75 @@ pub(crate) enum Cause {
     Held,
 }
 
-/// Each entry, keyed by its product and the symbol as the window's tap spells it.
+/// Why the ready window cannot steer its chart to a new symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Blocked {
+    Hidden,
+    // Set by the steer budget, which spends a steer at a time.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Capped {
+        cap: Cap,
+        until: Instant,
+    },
+}
+
+/// A steer budget's limit: so many steers per rolling span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum Cap {
+    Minute,
+    Day,
+}
+
+impl Cap {
+    /// The steers it allows and the span they are counted over.
+    pub(crate) const fn limit(self) -> (usize, Duration) {
+        match self {
+            Cap::Minute => (20, Duration::from_secs(60)),
+            Cap::Day => (1000, Duration::from_secs(24 * 3600)),
+        }
+    }
+}
+
+impl Blocked {
+    /// Its refusal, read `now`.
+    fn sentence(self, now: Instant) -> String {
+        match self {
+            Blocked::Hidden => "Robinhood Legend is hidden and cannot switch symbols".into(),
+            Blocked::Capped { cap, until } => {
+                let (steers, _) = cap.limit();
+                let span = match cap {
+                    Cap::Minute => "a minute",
+                    Cap::Day => "24 hours",
+                };
+                format!(
+                    "Robinhood Legend switched symbols {steers} times in {span}, Taji's cap; it can switch again in {}",
+                    wait(until.saturating_duration_since(now))
+                )
+            }
+        }
+    }
+}
+
+/// `d` rounded up, in the largest unit that keeps it short.
+fn wait(d: Duration) -> String {
+    let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s.div_ceil(60)),
+        _ => {
+            let m = s.div_ceil(60);
+            format!("{} h {} min", m / 60, m % 60)
+        }
+    }
+}
+
+/// Each entry, keyed by its product and the symbol as the window's tap spells it, and what blocks a steer.
 #[derive(Default)]
-pub(crate) struct Refusals(RwLock<HashMap<(DataProduct, String), Cause>>);
+pub(crate) struct Refusals {
+    set: RwLock<HashMap<(DataProduct, String), Cause>>,
+    blocked: RwLock<Option<Blocked>>,
+}
 
 /// The window's refusals, which the source's `refuses` reads.
 pub(crate) static REFUSALS: LazyLock<Refusals> = LazyLock::new(Refusals::default);
@@ -26,21 +95,34 @@ pub(crate) static REFUSALS: LazyLock<Refusals> = LazyLock::new(Refusals::default
 impl Refusals {
     /// The chart holds `symbol`'s bars.
     pub(crate) fn hold(&self, symbol: &str) {
-        let mut set = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut set = self.set.write().unwrap_or_else(PoisonError::into_inner);
         set.insert((DataProduct::Bars, symbol.to_owned()), Cause::Held);
     }
 
     /// The chart holds `symbol`'s bars no more.
     pub(crate) fn release(&self, symbol: &str) {
-        let mut set = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut set = self.set.write().unwrap_or_else(PoisonError::into_inner);
         set.remove(&(DataProduct::Bars, symbol.to_owned()));
     }
 
-    /// Why `symbol`'s `product` is refused.
-    fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
-        let set = self.0.read().unwrap_or_else(PoisonError::into_inner);
+    /// What blocks a steer now, `None` once nothing does.
+    pub(crate) fn block(&self, blocked: Option<Blocked>) {
+        *self.blocked.write().unwrap_or_else(PoisonError::into_inner) = blocked;
+    }
+
+    /// Why `symbol`'s `product` is refused: a blocked steer to any bars symbol not held, else another symbol held.
+    pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
+        let set = self.set.read().unwrap_or_else(PoisonError::into_inner);
+        if set.contains_key(&(product, symbol.to_owned())) {
+            return None;
+        }
+        let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
+        // Only bars are steered.
+        if let Some(blocked) = blocked.filter(|_| product == DataProduct::Bars) {
+            return Some(blocked.sentence(Instant::now()));
+        }
         set.iter().find_map(|((p, held), cause)| match cause {
-            Cause::Held => (*p == product && held != symbol).then(|| {
+            Cause::Held => (*p == product).then(|| {
                 // A pair as the person spells it, not the tap's `BTC/USD:CXBITS`.
                 let shown = held.split(':').next().unwrap_or(held);
                 format!("Robinhood Legend's chart is showing {shown} for another pane")
@@ -55,4 +137,74 @@ pub(crate) fn refuses(product: DataProduct, ask: &Get) -> Option<String> {
         .filter(|item| windowed(item))
         .filter_map(|item| spell(item).ok())
         .find_map(|symbol| REFUSALS.why(product, &symbol))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusals() -> Refusals {
+        let r = Refusals::default();
+        r.hold("/MES");
+        r
+    }
+
+    #[test]
+    fn a_held_symbol_refuses_another_with_its_name() {
+        let r = refusals();
+        assert_eq!(
+            r.why(DataProduct::Bars, "BTC/USD:CXBITS").as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        assert_eq!(r.why(DataProduct::Bars, "/MES"), None);
+    }
+
+    #[test]
+    fn a_hidden_window_refuses_only_a_symbol_it_does_not_hold() {
+        let r = Refusals::default();
+        r.block(Some(Blocked::Hidden));
+        let hidden = Some("Robinhood Legend is hidden and cannot switch symbols");
+        assert_eq!(
+            r.why(DataProduct::Bars, "/MES").as_deref(),
+            hidden,
+            "none held"
+        );
+        assert_eq!(r.why(DataProduct::Quotes, "/MES"), None, "not steered");
+        r.hold("/MES");
+        assert_eq!(r.why(DataProduct::Bars, "/MES"), None, "held");
+        assert_eq!(
+            r.why(DataProduct::Bars, "BTC/USD:CXBITS").as_deref(),
+            hidden,
+            "over another held"
+        );
+        r.release("/MES");
+        r.block(None);
+        assert_eq!(r.why(DataProduct::Bars, "/MES"), None, "visible");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_window_names_its_cap_and_when_it_resets() {
+        let r = Refusals::default();
+        let now = Instant::now();
+        r.block(Some(Blocked::Capped {
+            cap: Cap::Minute,
+            until: now + Duration::from_millis(39_200),
+        }));
+        assert_eq!(
+            r.why(DataProduct::Bars, "/MES").as_deref(),
+            Some(
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; it can switch again in 40 s"
+            )
+        );
+        r.block(Some(Blocked::Capped {
+            cap: Cap::Day,
+            until: now + Duration::from_secs(3 * 3600 + 4 * 60 + 1),
+        }));
+        assert_eq!(
+            r.why(DataProduct::Bars, "/MES").as_deref(),
+            Some(
+                "Robinhood Legend switched symbols 1000 times in 24 hours, Taji's cap; it can switch again in 3 h 5 min"
+            )
+        );
+    }
 }
