@@ -65,7 +65,7 @@ test("the builder's payoff off delayed legs carries the kernel's D with how late
   };
   const late = drawn({ ...answer, provider: "yahoo", feed: "delayed", delayed: true, delay_s: 900 });
   expect(late).toContain('data-eid="options.builder.delayed"');
-  expect(late).toContain("Delayed 15 min");
+  expect(late).toContain("Delayed 15m");
   expect(drawn({ ...answer, provider: "tradestation", delayed: false, delay_s: null })).not.toContain('data-eid="options.builder.delayed"');
 });
 
