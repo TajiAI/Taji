@@ -72,9 +72,9 @@ test("Compare names each column under its mark and leads with Back", () => {
   expect(head.slice(0, head.indexOf("</th>"))).toContain(`<span class="prov-head-name">${named("alpaca")}</span>`);
 });
 
-test("while what the providers offer is on its way the head, the vault, the class bar and Orders | Data draw, each class panel an empty frame, and no count", () => {
+test("while what the providers offer is on its way the head, the class bar and Orders | Data draw, each class panel an empty frame, and no count", () => {
   const markup = shown({});
-  for (const eid of ["page.title", "vault.list", "prov.list", "compare", "tabs", "view.flip", "cap.equity.frame", "cap.option.frame"]) expect(markup).toContain(`data-eid="${eid}"`);
+  for (const eid of ["page.title", "prov.list", "compare", "tabs", "view.flip", "cap.equity.frame", "cap.option.frame"]) expect(markup).toContain(`data-eid="${eid}"`);
   expect(markup).not.toContain('data-eid="data.equity"');
   expect(markup).not.toContain("0 linked");
   expect(markup).not.toContain("Nothing linked yet");
@@ -197,9 +197,8 @@ test("a re-link button reads the form's redo; a sign-in due shows from refresh_b
 });
 
 /** The first link's cards over `link/forms` narrowed to `plugins`: nothing linked, so the cards are the page. */
-function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean, voice: object[] = []) {
+function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
-  client.setQueryData(["read", "voice"], voice);
   client.setQueryData(["read", "link/forms"], { forms: forms.forms.filter(keep) });
   client.setQueryData(["read", "plugins"], root.plugins);
   // The offer with nothing linked.
@@ -213,10 +212,10 @@ function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean, voice
 }
 
 test("the paper hint shows only over a paper-offering board, every form card is a name and one Link button under two groups, the keyless ones one line", () => {
-  const live = firstBoard((one) => one.env === "live", []);
+  const live = firstBoard((one) => one.env === "live");
   expect(live).toContain('data-eid="first.link"');
   expect(live).not.toContain("Start on paper");
-  const all = firstBoard(() => true, []);
+  const all = firstBoard(() => true);
   expect(all).toContain("Start on paper where you can. Your keys stay sealed in your vault on this device.");
 
   // one Link button per form card, paper where offered, no Paper/Live buttons, no live-only tag.
@@ -518,16 +517,8 @@ test("a handed flow wears HandStrip's row on its channel row and provider-page s
   expect(paperStage).not.toContain(">Link<");
 });
 
-test("the Vault card's rows, the Vault, Remote Control and the Recorder, draw no box on hover or once picked; the open one an accent edge", () => {
+test("the Vault's, Remote Control's and the Recorder's rows draw no box on hover or once picked; the open one an accent edge", () => {
   const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
-  expect(css).toContain('.connections :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) .tbl tbody tr:is(:hover,[aria-current="true"]){background:none}');
-  expect(css).toContain('.connections :is([data-eid="vault.list"],[data-eid="recorder.list"]) .tbl tbody tr[aria-current="true"] td:first-child::before{content:"";position:absolute;left:calc(-1 * var(--sp-12));top:var(--sp-12);bottom:var(--sp-12);width:2px;border-radius:var(--r-pill);background:var(--accent)}');
-});
-
-// The composer's "Link a voice provider in Connections." opens a page that lists the voice providers even with nothing linked.
-test("the first link's page lists the voice providers beside the channels", () => {
-  const openai = { id: "openai", name: "OpenAI", state: "unlinked", error: null, fields: ["api_key"] };
-  const board = firstBoard(() => true, [openai]);
-  expect(board).toContain('data-eid="voice.list"');
-  expect(board.indexOf('class="fl-chan"')).toBeLessThan(board.indexOf('data-eid="voice.list"'));
+  expect(css).toContain(':is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) .tbl tbody tr:is(:hover,[aria-current="true"]){background:none}');
+  expect(css).toContain(':is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="recorder.list"]) .tbl tbody tr[aria-current="true"] td:first-child::before{content:"";position:absolute;left:calc(-1 * var(--sp-12));top:var(--sp-12);bottom:var(--sp-12);width:2px;border-radius:var(--r-pill);background:var(--accent)}');
 });

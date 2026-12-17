@@ -4820,7 +4820,7 @@ const NOTHING_LINKED: Tree = {
 const DOCK_SHOWN = { "taji.dock.hide": false };
 
 export const SCENES: Scene[] = [
-  { id: "connections", title: "Connections: the vault row, Alpaca and Databento linked, the rest available, five channels to link", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
+  { id: "connections", title: "Connections: Remote Control's card, Alpaca and Databento linked, the rest available, five channels to link", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
   { id: "connections-narrow", title: "Connections at 800: one column below 900px", url: "?view=connections", tree: CONNECTIONS, width: 800, height: 1900 },
   {
     id: "connections-channels",
@@ -4852,9 +4852,9 @@ export const SCENES: Scene[] = [
   },
   { id: "connections-channels-narrow", title: "Connections' Channels at 940: the card in the one column", url: "?view=connections", tree: CHANNELS_LINKED, width: 940, height: 1900 },
   {
-    id: "connections-voice",
-    title: "Connections' Voice under Channels: OpenAI linked, Turn voice on in the composer; Gemini unlinked, Talk to your agent and hear it answer; the hint: the microphone is open while voice is on",
-    url: "?view=connections",
+    id: "settings-voice",
+    title: "Settings › Voice: OpenAI linked, Turn voice on in the composer; Gemini unlinked, Talk to your agent and hear it answer; the hint: the microphone is open while voice is on",
+    url: "?view=settings",
     tree: {
       ...CONNECTIONS,
       voice: [
@@ -4864,7 +4864,7 @@ export const SCENES: Scene[] = [
     },
     height: 1900,
   },
-  { id: "connections-remote", title: "Remote Control, the Vault card's second row, never set up: Use Taji from your phone, the switch off, no •••", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 1900 },
+  { id: "connections-remote", title: "Remote Control, its own card above the providers, never set up: Use Taji from your phone, the switch off, no •••", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 1900 },
   {
     id: "connections-remote-on",
     title: "Remote Control on, two phones paired: iPhone · 14:02, ••• and the switch on",
@@ -4926,7 +4926,7 @@ export const SCENES: Scene[] = [
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "off", error: SIGNED_OUT }) },
     height: 1900,
   },
-  { id: "connections-agent-apps", title: "Your agent apps under Voice: Claude Code connected, Cursor set up for another copy of Taji, Codex not connected, each unconnected one with Connect", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-agent-apps", title: "Your agent apps under Channels: Claude Code connected, Cursor set up for another copy of Taji, Codex not connected, each unconnected one with Connect", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
   {
     id: "connections-agent-apps-connected",
     title: "Codex's Connect pressed: Connected: start a new session in Codex, its Connect gone",
@@ -4946,40 +4946,40 @@ export const SCENES: Scene[] = [
     click: { at: '[data-eid="agentapp.codex.connect"]' },
   },
   {
-    id: "connections-recorder",
-    title: "The Recorder, the Vault card's third row: 3 recording · 1 not served · 48.3 MB store, the switch on; its page beside it, the store's size and each item held",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder",
+    title: "Settings › Recorder's page: 3 recording · 1 not served · 48.3 MB store, the switch on, the store's size and each item held",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER },
     height: 900,
   },
   {
-    id: "connections-recorder-narrow",
-    title: "The Recorder's page at 900 wide, one column: the page is scrolled into view with its Back focused, not left below the cards",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-narrow",
+    title: "Settings › Recorder's page at 900 wide: Back, the switch and the items, nothing cut",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER },
     width: 900,
     height: 700,
   },
   {
-    id: "connections-recorder-off",
-    title: "The Recorder off: the row reads Off, and its page lists what is held under Off. What is held is kept.",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-off",
+    title: "Settings › Recorder off: its page lists what is held under Off. What is held is kept.",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER },
     settings: { recorder_off: true },
     height: 900,
   },
   {
-    id: "connections-recorder-tape",
-    title: "The Recorder's Tape: SPY held off Alpaca, QQQ refused as billed, SPY? not an item, AAPL waiting, 14 days kept; the tape rows in the table under it",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-tape",
+    title: "Settings › Recorder's Tape: SPY held off Alpaca, QQQ refused as billed, SPY? not an item, AAPL waiting, 14 days kept; the tape rows in the table under it",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER_TAPE },
     settings: { recorder_tape: ["equity:SPY", "equity:QQQ", "SPY?", "equity:AAPL"], recorder_tape_days: 14 },
     height: 1100,
   },
   {
-    id: "connections-recorder-refused",
-    title: "The Recorder's page with a long refusal reason wrapping in its cell, and a product's words after its title",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-refused",
+    title: "Settings › Recorder's page with a long refusal reason wrapping in its cell, and a product's words after its title",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER_REFUSED },
     height: 900,
   },
@@ -5214,29 +5214,31 @@ export const SCENES: Scene[] = [
     url: "?view=connections&provider=alpaca",
     tree: { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: "2026-09-30T19:44:00Z" } }) },
   },
-  { id: "connections-vault", title: "The vault's page, unlocked: the 12-hour lock on", url: "?view=connections&vault=1", tree: CONNECTIONS },
+  { id: "settings", title: "Settings: Vault, Recorder, Startup (Open Taji at login, in Taji's window) and Voice, one column", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER }, height: 1200 },
+  { id: "settings-narrow", title: "Settings at 800: the four sections in one column, nothing cut", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER }, width: 800, height: 1200 },
+  { id: "settings-vault", title: "Settings › Vault's page, unlocked: the 12-hour lock on", url: "?view=settings&vault=1", tree: CONNECTIONS },
   {
-    id: "connections-vault-device",
-    title: "The vault's page, unlocked with no Touch ID slot yet: its row, Turn on",
-    url: "?view=connections&vault=1",
+    id: "settings-vault-device",
+    title: "Settings › Vault's page, unlocked with no Touch ID slot yet: its row, Turn on",
+    url: "?view=settings&vault=1",
     tree: { ...CONNECTIONS, link: linked({ vault: { state: "unlocked", locks_at: NOW + 8 * 60 * 60, ttl_hours: 12, device: NO_SLOT } }) },
   },
   {
-    id: "connections-vault-locked",
-    title: "The vault's page, locked: Unlock",
-    url: "?view=connections&vault=1",
+    id: "settings-vault-locked",
+    title: "Settings › Vault's page, locked: Unlock",
+    url: "?view=settings&vault=1",
     tree: { ...CONNECTIONS, link: linked({ vault: { state: "locked", locks_at: null, ttl_hours: 12, device: SLOT } }) },
     // A locked vault opens the unlock sheet once at boot; closed, the page shows.
     press: ["Close"],
   },
-  { id: "connections-vault-forget", title: "The vault's Forget everything pressed: the link sheet's Forget everything pane opens at the page's edge, Cancel focused", url: "?view=connections&vault=1", tree: CONNECTIONS, press: ["Forget everything"] },
-  { id: "connections-vault-narrow", title: "The vault's page at 940: the list above the page", url: "?view=connections&vault=1", tree: CONNECTIONS, width: 940 },
+  { id: "settings-vault-forget", title: "Settings › Vault's Forget everything pressed: the link sheet's Forget everything pane opens at the page's edge, Cancel focused", url: "?view=settings&vault=1", tree: CONNECTIONS, press: ["Forget everything"] },
+  { id: "settings-vault-narrow", title: "Settings › Vault's page at 940: Back and the page, nothing cut", url: "?view=settings&vault=1", tree: CONNECTIONS, width: 940 },
   { id: "connections-compare", title: "Connections › Compare coverage: Back, the class bar, Equities' data sheet, each column head a mark over its name", url: "?view=connections&compare=1", tree: CONNECTIONS, height: 1500 },
   { id: "connections-compare-options", title: "Connections › Compare coverage on Options: Alpaca and Databento linked, each column named", url: "?view=connections&compare=1&class=option", tree: CONNECTIONS, height: 1500 },
   { id: "connections-compare-narrow", title: "Connections › Compare coverage at 800: the matrix scrolls sideways under its row names, N more → for the hidden columns", url: "?view=connections&compare=1", tree: CONNECTIONS, width: 800, height: 1500 },
   { id: "connections-options", title: "Connections, Options: Alpaca and Databento linked", url: "?view=connections&class=option", tree: CONNECTIONS },
   { id: "connections-futures", title: "Connections, Futures: nothing linked trades futures", url: "?view=connections&class=future", tree: CONNECTIONS },
-  { id: "connections-ibkr", title: "Connections, Futures filtered on IBKR, not linked", url: "?view=connections&class=future&provider=ibkr", tree: CONNECTIONS },
+  { id: "connections-ibkr", title: "Connections asked for IBKR on Futures, IBKR not linked: no page for it yet, the list and the Compare coverage act", url: "?view=connections&class=future&provider=ibkr", tree: CONNECTIONS },
   { id: "connections-agent", title: "Connections with the agent lens open", url: "?view=connections&agent=1", tree: CONNECTIONS },
   { id: "first", title: "A first run: the hero and Get started, a plain primary button", url: "", tree: keylessFirst() },
   { id: "first-960", title: "The first run's hero at 960×640, whole and unscrolled", url: "", tree: keylessFirst(), width: 960, height: 640 },
@@ -14380,6 +14382,9 @@ SCENES.push(
 SCENES.push({ id: "connections-narrow-tabs", title: "Connections › Compare coverage at 960×640 with the Watchlist open: the class tabs scroll inside their column", url: "?view=connections&compare=1", tree: CONNECTIONS, width: 960, height: 640 });
 // Connections' open with what its providers offer still on its way: `data/coverage` and every class's sheet held.
 SCENES.push({ id: "connections-stalled", title: "Connections while what its providers offer is still on its way: data/coverage and every class's sheet held", url: "?view=connections", tree: CONNECTIONS, height: 900, stall: { "data/coverage": Infinity } });
+// Settings open with its own reads still on their way (the Shell's `link`, its door, answered): the head and the vault's
+// row drawn, the Recorder and Voice waiting.
+SCENES.push({ id: "settings-stalled", title: "Settings while the recorder and voice reads are still on their way: the head and the vault's row, nothing guessed", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER }, height: 1200, stall: { recorder: Infinity, voice: Infinity } });
 // Live frames on the pane's pair (three ticks of the forming bar, a fill, then the next bar): no rebuild,
 // and the Table view and the fill's marker follow them.
 SCENES.push({
@@ -16476,7 +16481,7 @@ SCENES.push(
 SCENES.push(
   { id: "look-mac-dialog", title: "The Mac look's plain Alert: the welcome's Forget everything pressed, Cancel focused", url: "?view=first", tree: lockedWelcome(), press: ["Forgot the password? Forget everything"] },
   { id: "look-mac-confirm", title: "The Mac look's order confirm (`.confirm`): the chart's staged AMD buy sent with One-click trading off", url: "?view=desk", tree: bookTicketScene(SCHWAB), book: SCHWAB, replies: ROUTE(SCHWAB), press: ["Send buy order"] },
-  { id: "look-mac-connections", title: "The Mac look's Connections page: the vault row, Alpaca and Databento linked, the rest available", url: "?view=connections", tree: CONNECTIONS },
+  { id: "look-mac-connections", title: "The Mac look's Connections page: Remote Control's card, Alpaca and Databento linked, the rest available", url: "?view=connections", tree: CONNECTIONS },
 );
 
 // The window's composer (`shell/Prompt.tsx`) at the canvas's foot, the conversation hidden: Hiding on, its orb's press

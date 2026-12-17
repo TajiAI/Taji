@@ -1,0 +1,164 @@
+// Settings: the vault's and the Recorder's rows open their pages in place; Back and Escape return focus to the row.
+import { afterEach, expect, test } from "bun:test";
+import { registerDom } from "@taji/kit/test/dom";
+import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
+import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
+import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
+import type { LinkNode } from "@taji/plugin";
+
+registerDom();
+globalThis.fetch = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const Settings = (await import("../settings/Page")).default;
+
+let host: HTMLElement | null = null;
+let mounted: ReturnType<typeof createRoot> | null = null;
+let activeClient: InstanceType<typeof QueryClient> | null = null;
+
+afterEach(async () => {
+  if (mounted) await act(async () => mounted!.unmount());
+  activeClient?.clear();
+  host?.remove();
+  mounted = null;
+  activeClient = null;
+  host = null;
+});
+
+const HELD = { off: false, bytes: 48_300_000, rows: [{ product: "chains", symbol: "equity:SPY", provider: "alpaca", refused: null, rows: 61_240, since: "2026-09-02", words: {} }] };
+
+/** Settings mounted over the fixtures and a recorder read. */
+async function mount() {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "recorder"], HELD);
+  client.setQueryData(["read", "voice"], []);
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <QueryClientProvider client={client}>
+        <Settings link={linked as unknown as LinkNode} />
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+const find = (eid: string) => host!.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
+
+test("the page is Settings' four sections in order, Startup only where the window can open at login", async () => {
+  await mount();
+  expect(find("settings.head")!.querySelector("h1")!.textContent).toBe("Settings");
+  const sections = [...host!.querySelectorAll("[data-eid^='settings.']")].map((one) => one.getAttribute("data-eid")).filter((eid) => eid !== "settings.head");
+  expect(sections).toEqual(["settings.vault", "settings.recorder", "settings.voice"]);
+  expect(find("settings.vault")!.querySelector('[data-eid="vault.row"]')).not.toBeNull();
+  expect(find("settings.recorder")!.querySelector('[data-eid="recorder.row"]')).not.toBeNull();
+});
+
+for (const eid of ["vault", "recorder"] as const) {
+  test(`picking ${eid} shows its page in place of the sections; Back and Escape return focus to the row`, async () => {
+    await mount();
+    find(`${eid}.row`)!.focus();
+    await act(async () => find(`${eid}.row`)!.click());
+    expect(find(`${eid}.page`)).not.toBeNull();
+    expect(find("settings.vault")).toBeNull();
+    await act(async () => find(`${eid}.page.back`)!.click());
+    expect(find(`${eid}.page`)).toBeNull();
+    expect(document.activeElement === find(`${eid}.row`)).toBe(true);
+
+    await act(async () => find(`${eid}.row`)!.click());
+    const escape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    await act(async () => window.dispatchEvent(escape));
+    expect(escape.defaultPrevented).toBe(true);
+    expect(find(`${eid}.page`)).toBeNull();
+    expect(document.activeElement === find(`${eid}.row`)).toBe(true);
+  });
+}
+
+test("the recorder's row list is no scroll region, however its box measures", async () => {
+  const wide = Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth");
+  Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get: () => 600 });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 400 });
+  try {
+    await mount();
+    expect(host!.querySelector('[data-eid="recorder.list"] .tbl')).not.toBeNull();
+    expect(host!.querySelector('[data-eid="recorder.list"] .tbl')!.hasAttribute("tabindex")).toBe(false);
+  } finally {
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+    if (wide) Object.defineProperty(Element.prototype, "scrollWidth", wide);
+  }
+});
+
+test("the tape's field adds an entry on Enter and Esc clears it, a chip's remove drops one, each sending the whole list; days clamp at 1, an emptied field sends none", async () => {
+  const { RecorderPage } = await import("./Recorder");
+  const { hold } = await import("@taji/plugin/state/settings");
+  const sent: { key: string; value: unknown }[] = [];
+  const real = globalThis.fetch;
+  const node = { ...HELD, tape_bytes: 0, tape_days: 30 };
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith("/verb/ui/settings/set")) sent.push(JSON.parse(String(init!.body)));
+    return Response.json(String(url).includes("/read/recorder") ? node : {});
+  }) as unknown as typeof fetch;
+  hold("recorder_tape", ["equity:SPY", "SPY?"]);
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "recorder"], node);
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  try {
+    await act(async () =>
+      mounted!.render(
+        <QueryClientProvider client={client}>
+          <RecorderPage onBack={() => {}} />
+        </QueryClientProvider>,
+      ),
+    );
+    const find = <T extends Element = HTMLElement>(eid: string) => host!.querySelector<T>(`[data-eid="${eid}"]`)!;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const type = async (field: HTMLInputElement, text: string) =>
+      act(async () => {
+        set.call(field, text);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const key = async (field: HTMLElement, name: string) => act(async () => void field.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })));
+    const add = find<HTMLInputElement>("recorder.tape.add");
+
+    await type(add, " equity:QQQ ");
+    await key(add, "Enter");
+    expect(sent).toEqual([{ key: "recorder_tape", value: ["equity:SPY", "SPY?", "equity:QQQ"] }]);
+    expect(add.value).toBe("");
+    expect([...host.querySelectorAll(".rec-chip-name")].map((one) => one.textContent)).toEqual(["equity:SPY", "SPY?", "equity:QQQ"]);
+
+    await type(add, "equity:IWM");
+    await key(add, "Escape");
+    expect(add.value).toBe("");
+    expect(sent).toHaveLength(1);
+
+    await act(async () => host!.querySelectorAll<HTMLElement>('[data-eid="recorder.tape.remove"]')[1]!.click());
+    expect(sent[1]).toEqual({ key: "recorder_tape", value: ["equity:SPY", "equity:QQQ"] });
+
+    const days = find<HTMLInputElement>("recorder.tape.days");
+    expect(days.value).toBe("30");
+    await type(days, "0");
+    await key(days, "Enter");
+    expect(sent[2]).toEqual({ key: "recorder_tape_days", value: 1 });
+    await type(days, "7");
+    await act(async () => void days.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(sent[3]).toEqual({ key: "recorder_tape_days", value: 7 });
+    await type(days, "");
+    await key(days, "Enter");
+    expect(sent).toHaveLength(4);
+    expect(days.value).toBe("30");
+  } finally {
+    globalThis.fetch = real;
+    await act(async () => {
+      hold("recorder_tape", null);
+      hold("recorder_tape_days", null);
+    });
+  }
+});

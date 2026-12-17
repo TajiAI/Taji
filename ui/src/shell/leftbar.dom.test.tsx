@@ -42,6 +42,7 @@ const { queryClient } = await import("@taji/plugin/window");
 const { setInstalled } = await import("@taji/plugin/host");
 const { default: LeftBar, useBar } = await import("./LeftBar");
 const { default: Apps, closeApps } = await import("./Apps");
+const { keyLabel } = await import("@taji/kit/shell/keymap");
 
 const Body = () => null;
 setInstalled([
@@ -398,6 +399,16 @@ test("the account menu's Connections row wears the status dot and its lines", as
   expect(find("side.account.connections.dot")!.getAttribute("data-state")).toBe("live");
   expect(find("side.account.connections")!.getAttribute("data-tip")).toBe("Live feed\nTaji reconnecting");
   expect(find("side.account.quit")).not.toBeNull();
+});
+
+test("the account menu's Settings sits above Connections and carries the ⌘, hint; Connections carries none", async () => {
+  await mount(DESKS);
+  await press(find("side.account")!);
+  const settings = find("side.account.settings")!;
+  const connections = find("side.account.connections")!;
+  expect(settings.compareDocumentPosition(connections) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(settings.querySelector(".tb-kb")!.textContent).toBe(keyLabel("settings"));
+  expect(connections.querySelector(".tb-kb")).toBeNull();
 });
 
 test("on the phone, the account menu leaves out Quit Taji", async () => {

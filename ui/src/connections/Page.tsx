@@ -1,8 +1,9 @@
-// Connections: the user's providers and the vault, and beside them the right column: a linked provider's page, the
-// vault's or the recorder's, or the coverage matrix (`Compare`, Matrix.tsx) behind its Compare coverage act. Every figure
-// is `data/coverage` and `link`; the page holds only the pick, the class and the lens, and takes no secret.
+// Connections: the user's providers, channels, phone and agent apps, and beside them the right column: a linked
+// provider's page, or the coverage matrix (`Compare`, Matrix.tsx) behind its Compare coverage act. This device's settings
+// are Settings' (ui/src/settings). Every figure is `data/coverage` and `link`; the page holds only the pick, the class
+// and the lens, and takes no secret.
 import { createColumnHelper } from "@tanstack/react-table";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Agent from "../data/Agent";
 import type { Coverage } from "../data/model";
 import type { FreshRow } from "@taji/kit/connections/fresh";
@@ -36,39 +37,29 @@ import {
   type ProviderRow,
 } from "./model";
 import Channels, { LIST_LOGO } from "./Channels";
-import Voice from "./Voice";
 import AgentApps from "./AgentApps";
 import Remote from "./Remote";
-import { RecorderPage, RecorderRow } from "./Recorder";
-import OpenAtLogin from "./OpenAtLogin";
 import ProviderPage from "./Provider";
 import ProviderSwitch from "./ProviderSwitch";
 import ProviderTip from "./ProviderTip";
 import { Compare, tipLines } from "./Matrix";
 import { handedOf, type FlowsNode, type Hand } from "../link/flows";
 import RowState, { HandRow } from "./RowState";
-import VaultPage, { useVaultLine } from "./VaultPage";
 import TermsLink from "./Terms";
+import { useSheetClear } from "./clear";
 import "./page.css";
 import { openedQuery } from "../shell/asked";
 
 const OPENED = openedQuery();
-/** The link sheet's 420 px and 32 px of air before it: nothing sits under it. */
-const SHEET_CLEAR = 420 + 32;
-/** An ask for a provider, the vault or the recorder opens on what it names, never on the first link's cards. */
-const ASKED = ["provider", "vault", "recorder"].some((key) => OPENED.has(key));
+/** An ask for a provider opens on its page, never on the first link's cards. */
+const ASKED = OPENED.has("provider");
 
 // ── what the right column shows: the page's own pick, or the address's; `class=` alone, or `compare=1`, is the matrix ──
-let shown: Picked =
-  OPENED.get("vault") === "1"
-    ? { kind: "vault" }
-    : OPENED.get("recorder") === "1"
-      ? { kind: "recorder" }
-      : OPENED.get("provider")
-        ? { kind: "provider", key: OPENED.get("provider")! }
-        : OPENED.get("compare") === "1" || OPENED.has("class")
-          ? { kind: "compare" }
-          : null;
+let shown: Picked = OPENED.get("provider")
+  ? { kind: "provider", key: OPENED.get("provider")! }
+  : OPENED.get("compare") === "1" || OPENED.has("class")
+    ? { kind: "compare" }
+    : null;
 const heard = new Set<() => void>();
 /** Shows `next` in the right column; the module's, so a test or a later opener can set it before the page mounts. */
 export const pick = (next: Picked) => {
@@ -85,7 +76,6 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const node = useNode<CoverageNode>("data/coverage");
   const panels = useNode<PanelsNode>("data/panels");
   const fresh = useNode<{ rows: FreshRow[] }>("data/freshness");
-  const vaultLine = useVaultLine(link, true);
   const main = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const stageContent = useRef<HTMLDivElement>(null);
@@ -106,35 +96,22 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const offered = forms && plugins && node.data;
   const rows = useMemo(() => (offered ? providers(offered, link, forms, plugins) : []), [offered, link, forms, plugins]);
   const chosenRow = chosen?.kind === "provider" ? rows.find((row) => row.key === chosen.key) : undefined;
-  const page = chosen?.kind === "vault" || chosen?.kind === "recorder" ? chosen.kind : chosenRow?.linked ? chosenRow.key : null;
+  const page = chosenRow?.linked ? chosenRow.key : null;
   const comparing = chosen?.kind === "compare";
   const prevPage = useRef<string | null>(page);
   const prevComparing = useRef(comparing);
-  // The grid mounts once the offer is in; a deep link's page waits for it.
-  const shownGrid = !!offered;
   useEffect(() => {
     const was = prevPage.current;
     prevPage.current = page;
-    if (was && page === null) {
-      const row = was === "vault" || was === "recorder" ? `${was}.row` : `prov.${was}`;
-      document.querySelector<HTMLElement>(`[data-eid="${row}"]`)?.focus();
-    }
-    // At one column the stage sits under the cards: bring the Vault's or Recorder's page into view and put focus on its Back.
-    if (shownGrid && (page === "vault" || page === "recorder")) {
-      const columns = main.current?.querySelector(".grid");
-      if (columns && getComputedStyle(columns).gridTemplateColumns.split(/\s+/).filter(Boolean).length === 1) {
-        stage.current?.scrollIntoView?.({ block: "start" });
-        document.querySelector<HTMLElement>(`[data-eid="${page}.page.back"]`)?.focus({ preventScroll: true });
-      }
-    }
-  }, [page, shownGrid]);
+    if (was && page === null) document.querySelector<HTMLElement>(`[data-eid="prov.${was}"]`)?.focus();
+  }, [page]);
   // Leaving the matrix returns focus to the act that opened it.
   useEffect(() => {
     if (prevComparing.current && !comparing && page === null) document.querySelector<HTMLElement>('[data-eid="prov.compare"]')?.focus();
     prevComparing.current = comparing;
   }, [comparing, page]);
   // The intro forms the panel once its sheet has the class's dates. Until then each class panel is its empty frame,
-  // shown; what draws before its data (the vault's page) is hidden until the intro, as before.
+  // shown.
   const ready = !!offered && (classCov.data !== undefined || !!classCov.error);
   // Latched at the first `ready`: a tab's later wait on its sheet keeps the panel, as it always has.
   const [opened, setOpened] = useState(false);
@@ -142,31 +119,8 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const morph = useMorph(stage, stageContent, stageCanvas, ready, page === null);
   const columns = useMemo(() => providerColumns(link, node.data, panels.data), [link, node.data, panels.data]);
 
-  // The sheet's clearance comes off the page's content; a phone's sheet docks to the foot instead.
   const sheet = useLinkOpen() && !onPhone();
-  const [clear, setClear] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const box = main.current;
-    if (!box) return;
-    const occupied = sheet ? SHEET_CLEAR : null;
-    const measure = () => {
-      setClear(occupied !== null ? Math.max(32, box.getBoundingClientRect().right - (window.innerWidth - occupied)) : null);
-    };
-    measure();
-    // `clear` moves the observed box: a frame later, not inside the delivery.
-    let frame = 0;
-    const watch = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
-    });
-    watch.observe(box);
-    window.addEventListener("resize", measure);
-    return () => {
-      watch.disconnect();
-      cancelAnimationFrame(frame);
-      window.removeEventListener("resize", measure);
-    };
-  }, [sheet]);
+  const clear = useSheetClear(main);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -199,24 +153,10 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const freeOn = keylessOn(rows);
   // `providers` answers in the kernel's order; the sort keeps it within each group.
   const listed = rows.toSorted((a, b) => Number(b.linked) - Number(a.linked));
-  const vaultState = link?.vault?.state;
   const first = !!offered && linkedByUser(rows) === 0 && chosen === null && !ASKED;
-  const vaultList = (
+  const remote = (
     <Card>
-      <div data-eid="vault.list">
-        <Table
-          columns={vaultColumns}
-          rows={[{ line: vaultLine, state: vaultState }]}
-          rowKey={() => "vault"}
-          empty=""
-          selected={page === "vault" ? "vault" : null}
-          onRow={() => morph(() => pick({ kind: "vault" }))}
-          rowProps={() => ({ "data-eid": "vault.row" })}
-        />
-      </div>
       <Remote />
-      <RecorderRow selected={page === "recorder"} onPick={() => morph(() => pick({ kind: "recorder" }))} />
-      <OpenAtLogin />
     </Card>
   );
 
@@ -239,11 +179,11 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
             </p>
           )}
           {first ? (
-            <FirstLink node={offered!} panels={panels.data} link={link} rows={rows} vault={vaultList} onAgent={onAgent} onCompare={() => pick({ kind: "compare" })} />
+            <FirstLink node={offered!} panels={panels.data} link={link} rows={rows} remote={remote} onAgent={onAgent} onCompare={() => pick({ kind: "compare" })} />
           ) : (
           <div className="grid">
             <section className="providers">
-              {vaultList}
+              {remote}
               {linkedByUser(rows) === 0 && offered && (
                 <p className="none-linked" data-eid="prov.none">
                   Nothing linked yet. Link one below, ask your agent to, or run <code className="code">taji-link</code> in a terminal.
@@ -268,16 +208,22 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
                 Taji's own simulator is always yours.
               </div>
               <Channels />
-              <Voice />
               <AgentApps />
             </section>
             <section className="classes">
               <Card className="classes-card">
+                {/* The act is the column's frame, not data the intro forms: outside the stage, never veiled. */}
+                {page === null && !comparing && (
+                  <div className="compare-open">
+                    <p className="compare-say">Which provider trades and serves each instrument class, side by side.</p>
+                    <Button variant="glass" size="small" data-eid="prov.compare" onClick={() => morph(() => pick({ kind: "compare" }))}>
+                      Compare coverage
+                    </Button>
+                  </div>
+                )}
                 <div className="morph" ref={stage}>
                   <div className="morph-content" ref={stageContent}>
-                    {page === "vault" && <VaultPage link={link} onBack={back} />}
-                    {page === "recorder" && <RecorderPage onBack={back} />}
-                    {page !== null && page !== "vault" && page !== "recorder" && offered && panels.data && (
+                    {page !== null && offered && panels.data && (
                       <ProviderPage
                         key={page}
                         provider={page}
@@ -289,8 +235,7 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
                         onMatrix={() => morph(() => pick({ kind: "compare" }))}
                       />
                     )}
-                    {page === null &&
-                      (comparing ? (
+                    {page === null && comparing && (
                         <Compare
                           node={offered || undefined}
                           all={all}
@@ -305,14 +250,7 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
                           onLens={() => setAgent(true)}
                           onBack={back}
                         />
-                      ) : (
-                        <div className="compare-open">
-                          <p className="compare-say">Which provider trades and serves each instrument class, side by side.</p>
-                          <Button variant="glass" size="small" data-eid="prov.compare" onClick={() => morph(() => pick({ kind: "compare" }))}>
-                            Compare coverage
-                          </Button>
-                        </div>
-                      ))}
+                    )}
                   </div>
                   <canvas className="morph-gl" ref={stageCanvas} hidden />
                 </div>
@@ -337,47 +275,6 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
     </div>
   );
 }
-
-type VaultRow = { line: string; state: string | undefined };
-const vaultCol = createColumnHelper<typeof features, VaultRow>();
-/** The vault's one row: its state, then Settings (the row's own pick) or Seal. */
-const vaultColumns = vaultCol.columns([
-  vaultCol.display({
-    id: "name",
-    header: "",
-    cell: (c) => (
-      <span className="prov-id">
-        <span className="prov-name">Vault</span>
-        <span className="prov-cap" data-eid="vault.row.state">
-          {c.row.original.line}
-        </span>
-      </span>
-    ),
-  }),
-  vaultCol.display({
-    id: "act",
-    header: "",
-    meta: { width: "120px" },
-    cell: (c) =>
-      c.row.original.state === "unlocked" || c.row.original.state === "locked" ? (
-        <Button variant="glass" size="small" data-eid="vault.settings">
-          Settings
-        </Button>
-      ) : (
-        <Button
-          variant="glass"
-          size="small"
-          data-eid="vault.settings"
-          onClick={(event) => {
-            event.stopPropagation();
-            openLink("vault");
-          }}
-        >
-          Seal
-        </Button>
-      ),
-  }),
-]);
 
 const provider = createColumnHelper<typeof features, ProviderRow>();
 /** The providers as records: the logo and the name, then Link, Linked, or its rows' state while none is bound. */
@@ -433,8 +330,8 @@ function ProviderLink({ row, state, env }: { row: ProviderRow; state: AccountRow
  * the page's list and matrix. The title row ends in
  * the agent's act on the kernel's `first` flow: Ask while it serves a prompt and nothing is handed, its pill once handed.
  */
-function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; link: LinkNode | undefined; rows: ProviderRow[]; vault: ReactNode; onAgent: () => void; onCompare: () => void }) {
-  const { node, panels, link, rows, vault, onAgent, onCompare } = props;
+function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; link: LinkNode | undefined; rows: ProviderRow[]; remote: ReactNode; onAgent: () => void; onCompare: () => void }) {
+  const { node, panels, link, rows, remote, onAgent, onCompare } = props;
   const served = useNode<FormsNode>("link/forms").data?.forms ?? [];
   const flows = useNode<FlowsNode>("flows").data;
   const first = flows?.first;
@@ -507,7 +404,7 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
   ].filter((group) => group.some.length > 0);
   return (
     <div className="first-link" data-eid="first.link">
-      <div className="fl-vault">{vault}</div>
+      <div className="fl-vault">{remote}</div>
       <div className="fl-head">
         <h2 className="fl-title">Link your first provider</h2>
         {act}
@@ -529,7 +426,6 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
       </Button>
       <div className="fl-chan">
         <Channels />
-        <Voice />
         <AgentApps />
       </div>
       <p className="hint" data-eid="first.route">

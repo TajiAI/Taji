@@ -41,10 +41,11 @@ export default function Shell() {
   const [held, hold] = useState(UNDECIDED);
   const seen = decide(held, desks, link, setting<unknown>(WELCOMED, false) === true);
   if (seen !== held) hold(seen);
-  // `?view=first` is the walk's door onto a used kernel and `?view=desk`, `?view=connections`, `?view=accounts`, or `?view=catalog` its door past a first run; a real first run needs no query.
+  // `?view=first` is the walk's door onto a used kernel and `?view=desk`, `?view=connections`, `?view=settings`, `?view=accounts`, or `?view=catalog` its door past a first run; a real first run needs no query.
   const first =
     OPENED.get("view") !== "desk" &&
     OPENED.get("view") !== "connections" &&
+    OPENED.get("view") !== "settings" &&
     OPENED.get("view") !== "accounts" &&
     OPENED.get("view") !== "catalog" &&
     (seen.first === true || OPENED.get("view") === "first");
@@ -54,6 +55,7 @@ export default function Shell() {
     opening({
       first,
       connections: OPENED.get("view") === "connections" || openedForm() !== null,
+      settings: OPENED.get("view") === "settings",
       accounts: OPENED.get("view") === "accounts",
       catalog: OPENED.get("view") === "catalog",
     });
