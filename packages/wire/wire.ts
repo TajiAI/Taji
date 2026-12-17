@@ -3242,6 +3242,13 @@ export interface components {
             default_session: components["schemas"]["EquitySession"];
             rows: components["schemas"]["HistoryRow"][];
         };
+        /** A class a source serves a minute or more late. */
+        ClassDelay: {
+            /** One of `classes` on `data/coverage`. */
+            class: string;
+            /** The source's least `lag_s` over the class's products. */
+            lag_s: number;
+        };
         /** An item of a class. */
         Classed: {
             /**
@@ -6105,6 +6112,11 @@ export interface components {
         };
         /** What each linked source's live path can give, per class and product; nothing linked is `rows: []`. */
         Freshness: {
+            /**
+             * Per source, each class whose least lag over its products is 60 s or
+             * more, in `rows`' class order; a source within the minute on every class is absent.
+             */
+            delays: { [key: string]: components["schemas"]["ClassDelay"][] };
             rows: components["schemas"]["FreshnessRow"][];
         };
         /** One class and product's live paths. */
