@@ -6,7 +6,9 @@ day; the app is notarized and stapled before the image carries it."""
 import re, unittest
 from pathlib import Path
 
-WORKFLOW = Path(__file__).resolve().parents[4] / ".github/workflows/release.yml"
+WORKFLOWS = Path(__file__).resolve().parents[4] / ".github/workflows"
+# release.yml's jobs and windows-package.yml's, which builds what windows-sign signs.
+WORKFLOW = [WORKFLOWS / "release.yml", WORKFLOWS / "windows-package.yml"]
 PACKAGE = Path(__file__).with_name("package.sh")
 TOOLCHAIN = re.compile(r"(^|[\s;&|(])(cargo|rustup|pnpm|npm|npx|node|bun|bunx|go|uv|uvx|make)(\s|$)"
                        r"|package\.sh \w+( build)?\s*$")
@@ -15,8 +17,8 @@ PRIVILEGE = re.compile(r"^\s+environment:|id-token: write|\$\{\{ *secrets\.", re
 
 
 def jobs():
-    body = WORKFLOW.read_text().split("\njobs:\n", 1)[1]
-    return dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", body))
+    bodies = (workflow.read_text().split("\njobs:\n", 1)[1] for workflow in WORKFLOW)
+    return {name: job for body in bodies for name, job in re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", body)}
 
 
 def commands(job):
