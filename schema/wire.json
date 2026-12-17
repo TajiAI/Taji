@@ -25308,6 +25308,13 @@
       "Liveness": {
         "description": "Whether the feed is up, folded off `data/hub`: the worst state any upstream\nis in, and the newest instant any of them delivered. Staleness is the\nreader's subtraction, not a classification made here.",
         "properties": {
+          "down": {
+            "description": "Each linked provider whose source is down, whatever class it reads.",
+            "items": {
+              "$ref": "#/components/schemas/DownProvider"
+            },
+            "type": "array"
+          },
           "last_tick_utc": {
             "description": "The newest wall second any upstream delivered, `null` for none.",
             "format": "int64",
@@ -25330,7 +25337,8 @@
         "required": [
           "state",
           "last_tick_utc",
-          "upstreams"
+          "upstreams",
+          "down"
         ],
         "type": "object"
       },
@@ -63251,7 +63259,7 @@
     },
     "/read/data/liveness": {
       "get": {
-        "description": "200 `Liveness` — whether the feed is up, folded off those rows. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
+        "description": "200 `Liveness` — whether the feed is up, folded off those rows, and `down` `[{provider, reason, reopen}]` each linked provider whose source is down, whatever class it reads, as a bars `status` names it. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
         "operationId": "read.data.liveness",
         "parameters": [],
         "responses": {
@@ -81444,7 +81452,7 @@
     },
     "/verb/link/data/reopen": {
       "post": {
-        "description": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen. The `agent` token's call parks for the user's approval (any verb, below)",
+        "description": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below)",
         "operationId": "verb.link.data.reopen",
         "parameters": [],
         "requestBody": {

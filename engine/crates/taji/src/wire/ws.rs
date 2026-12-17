@@ -1598,7 +1598,7 @@ pub struct ProviderCandidate {
 }
 
 /// A provider whose feed is down, as a bars `status` names it.
-#[derive(Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DownProvider {
     /// The provider's word.
     provider: &'static str,
