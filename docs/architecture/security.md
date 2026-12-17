@@ -120,7 +120,7 @@ What its manifest declares, each held by the kernel rather than by the plugin:
 
 A budget of $0 still admits a $0 purchase, and both ceilings hold a buy's gated quote alone: a higher quote taken again at the fetch, or a vendor's bill above it, can pass them. A process `get` of an unheld `bars` or `chains` span, or a polled `chains` stream's first read of one, still asks a metered source's price, and a `get` of `quotes`, or a `stream` of a product a source streams live, reads its vendor, outside any call. A plugin's spend is kept by its id across whatever holds it, and so is its budget until an uninstall, or an install with no record of the id or from another publisher, clears it ([P4](constraints.md#p4-a-process-plugin-reads-only-the-data-products-and-desk-documents-it-was-granted)'s known gap).
 
-### On macOS: Seatbelt, macOS 26 or later
+### On macOS: Seatbelt, macOS 27 or later
 
 `mxc-sdk` enforces filesystem allowlists, a cleared environment, an exact `argv` and a network that reaches only the loopback proxy (`engine/crates/taji-host/tests/sandbox.rs`: `the_canary_holds_under_the_proxied_policy`, `unconfined_the_canary_opens_what_a_hole_would`, `a_canary_granted_the_state_dir_fails_naming_the_check`, `a_state_dir_without_its_lock_fails_naming_it_and_no_vault_holds`, `a_spawned_child_sees_only_the_policys_env`, `a_confined_child_gets_its_argv_exactly`). Its baseline permits file metadata queries, sandboxed child binaries, and reads under `/System`, `/Library`, `/usr`, `/bin`, `/sbin` and `/private/etc`.
 

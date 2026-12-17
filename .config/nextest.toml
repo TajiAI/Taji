@@ -30,10 +30,14 @@ inherits = "ci"
 default-filter = "binary(/^heavy_/) | test(/(^|::)heavy_/)"
 
 # The headless suite boots the `headless` example, which an archive holds only when named; one OS's spelling is absent.
+# taji-script's build.rs lays `taji-rustc/` and `taji-native/` beside the binaries; an archive holds their files, not
+# `taji-rustc/`'s links into the toolchain (nextest follows a link), which platforms.yml's test jobs lay again.
 [profile.ci.archive]
 include = [
     { path = "debug/examples/headless", relative-to = "target", depth = 0, on-missing = "ignore" },
     { path = "debug/examples/headless.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "debug/taji-rustc/taji", relative-to = "target", depth = 1 },
+    { path = "debug/taji-native", relative-to = "target", depth = 1 },
 ]
 
 # A slow shared runner's load: 64 tests at once (4 per core on a 16-core machine, more on fewer), no retry, so a test that leans on the machine's speed fails here first.

@@ -176,6 +176,7 @@ class Suites(unittest.TestCase):
             "engine/crates/taji/scripts/boot.sh", "engine/crates/taji/scripts/desk_gate.sh", "engine/crates/taji/scripts/register_gate.sh",
             "engine/crates/taji/scripts/sidecar_gate.sh", "docs/plugins/examples/sidecars/sidecars/taji-plugin.toml", "engine/crates/taji/scripts/read_gate.py", "plugins/yahoo/scripts/python_gate.sh", "plugins/pyecho/pyecho.py",
             "engine/crates/taji/src/plugin_dev/replay.py", "agent/src/register.ts", "agent/src/mcp/stdio.ts", "agent/skills/taji/SKILL.md",
+            "engine/crates/taji/scripts/strategy_gate.sh", "docs/plugins/examples/strategy/strategy/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(run(path)["gates"])

@@ -1487,8 +1487,11 @@ mod heavy_tests {
             let mut out = String::new();
             std::io::Read::read_to_string(&mut running.stdout, &mut out).unwrap();
             ended(&mut running).await;
+            // cmd.exe sets these in its own environment when they are absent.
+            let cmds_own = ["COMSPEC", "PATHEXT", "PROMPT"];
             let mut vars: Vec<(String, String)> = (out.lines())
                 .filter_map(|l| l.split_once('='))
+                .filter(|(k, _)| !(cfg!(windows) && cmds_own.contains(k)))
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
             vars.sort();

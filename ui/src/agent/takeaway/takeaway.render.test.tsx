@@ -209,6 +209,8 @@ test("under reduced motion every fact, the aside and next show at once", async (
 });
 
 test("Dismiss and Escape post the shown desk and the at_utc of the takeaway they saw", async () => {
+  // The reveal's timers would fire between the presses on a slow runner, outside act.
+  reduced = true;
   await mount(HELD);
   await press(document.querySelector('[data-eid="agent.takeaway.dismiss"]')!);
   await press(card()!, "Escape");

@@ -35,7 +35,7 @@ defaults:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -98,7 +98,7 @@ jobs:
 
   mac-build:
     needs: check
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 120
     permissions:
       contents: read
@@ -136,7 +136,7 @@ jobs:
 
   mac-sign:
     needs: mac-build
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 60
     environment: release
     permissions:
@@ -227,7 +227,7 @@ jobs:
 
   windows-build:
     needs: check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       XWIN_VERSION: "17"
@@ -256,16 +256,8 @@ jobs:
       - run: make setup
       - run: cargo install --locked --features cli cargo-about@0.9.3
       - run: cargo install --locked cargo-xwin@0.24.1
-      # The image's clang stops at 18 and the MSVC STL wants 19 (stage.sh); 21 is the version release builds use.
-      - name: Install LLVM 21's clang-cl and lld-link
-        env:
-          LLVM: LLVM-21.1.8-Linux-X64
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/$LLVM.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM.tar.xz"
-          echo "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b  $RUNNER_TEMP/$LLVM.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/$LLVM.tar.xz" -C "$RUNNER_TEMP"
-          rm "$RUNNER_TEMP/$LLVM.tar.xz"
-          echo "$RUNNER_TEMP/$LLVM/bin" >> "$GITHUB_PATH"
+      # The image's LLVM 21: clang-cl and lld-link (the MSVC STL wants 19 or later, stage.sh), and llvm-21's llvm-lib.
+      - run: sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 && echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
       - run: bash engine/crates/taji/scripts/package.sh windows build
         env:
           TAJI_COMMIT: ${{ github.sha }}
@@ -278,7 +270,7 @@ jobs:
 
   windows-sign:
     needs: windows-build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
     permissions:
@@ -334,7 +326,7 @@ jobs:
   # runs nowhere one is held.
   mac-smoke:
     needs: mac-sign
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -367,7 +359,7 @@ jobs:
 
   windows-smoke:
     needs: windows-sign
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -397,7 +389,7 @@ jobs:
   # No secret: the .deb is unsigned (dpkg checks none), so the attestation and SHA256SUMS are its check.
   linux-build:
     needs: check
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read
@@ -433,7 +425,7 @@ jobs:
   # third-party code, so they must be the commit's own, byte for byte.
   linux-attest:
     needs: linux-build
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -469,7 +461,7 @@ jobs:
   # Stock Ubuntu: the user-namespace restriction stays on, as a user's is.
   linux-smoke:
     needs: linux-attest
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -530,7 +522,7 @@ jobs:
   # docs/contribute/testing.md names the globs. Too heavy for every pull request, so a release runs it.
   scenes:
     needs: check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -562,7 +554,7 @@ jobs:
   # Every scene plays and settles in the production build: `eiddump.ts` exits 1 on any `!error` row.
   eiddump:
     needs: check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -594,7 +586,7 @@ jobs:
       needs.windows-smoke.result == 'success' && needs.linux-smoke.result == 'success' && needs.scenes.result == 'success' &&
       needs.eiddump.result == 'success' && (needs.platforms.result == 'success' ||
       needs.platforms.result == 'skipped' && needs.check.outputs.platforms == 'passed')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write

@@ -43,7 +43,7 @@ export default {
           !(path === "/dist/haptic.node" && (process.env.TAJI_STAGE_OS ?? "mac") !== "mac"))
       ),
     extendInfo: {
-      LSMinimumSystemVersion: "26.0",
+      LSMinimumSystemVersion: "27.0",
       NSHighResolutionCapable: true,
       NSAppleEventsUsageDescription: "Taji sends your alerts and replies as texts to yourself through Messages.",
       NSMicrophoneUsageDescription: "Taji listens while voice is on, to hear what you tell your agent.",

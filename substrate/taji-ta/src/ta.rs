@@ -1003,7 +1003,8 @@ impl Session {
     }
 }
 
-/// `x²`, as std's `powi(2)` computes it.
+/// `x²` as one product, which `primitives::window`'s batch kernels share: unoptimized, std's `powi(2)` is the
+/// C runtime's `pow` on x86_64-pc-windows-msvc, which can round otherwise.
 fn sq(x: f64) -> f64 {
     x * x
 }
