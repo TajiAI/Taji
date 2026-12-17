@@ -37,6 +37,7 @@ The kernel reads what your provider is from statics and never probes it (`engine
 | `tiers`, `gated` | the plan a key holds on each tier marker (`atp`, `basic`); the classes a plan decides |
 | `permits`, `quote_batch`, `now_only`, `delayed_feeds` | the gate's shared permits; symbols per quote call; products answered only as they stand now; feeds that serve late |
 | `offer` | `Some(&OFFER)` |
+| `opt_in` | `true` for a keyless source that stays off until its `data.<id>` setting is `true`; `false` otherwise |
 
 **`VenueFacts`** (`venue.rs`): `name` and `handle` (`"Alpaca"` and `"alpaca"`; a row id spells the handle), `records` (the vault record for each `Env`: paper `alpaca`, live `alpaca-live`, no fallback between them), `fee` per class with its source and date, `levies` (the regulatory charges its fee page says it passes through, `Levy::Sec31`; cite the page in the README's fees), `declared` (the arm's capability and protection matrices), `env_pair` (the `.env` names of a paper pair), `link` (`LinkFacts::of(LinkMethod::Key)`) and `offer`.
 
@@ -78,7 +79,7 @@ A process plugin sends the same events as `orders` messages, and states `by_orde
 - **The arm.** `engine/crates/taji-trading/src/arms.rs` binds it from the vault record over the login's one token store and budget set, and wraps it in `Queued`, the login's `WriteSlot`.
 - **The source.** `FACTS` is admitted at boot (`engine/crates/taji-trading/src/hub/plugin.rs`; test `every_source_is_named_by_its_provider_id`). A source that reads futures' `instrument` states what a roll trades as (`hub::trades_as`; test `every_futures_bars_provider_states_what_a_roll_trades_as`).
 - **Raw storage.** A product whose answer the store keeps returns `Raw`: format `<provider>.<product>.v1`, a `request` per vendor call and never a key, the pages as bytes. `raw_read` reads it and the `parse` that `FACTS` names parses it; follow the `//!` recipe in `engine/crates/taji-trading/src/hub/raw.rs`.
-- **Ranking.** A joined product (`engine/crates/taji-trading/src/hub/join.rs`: earnings, fundamentals) ranks each field group (`group_rank` in `engine/crates/taji-trading/src/hub/products.rs`; [the data architecture](../architecture/data.md)). Where facts leave providers equal, Taji's `Ties` orders them (`BUILD` in `engine/crates/taji-open/ties/src/lib.rs`, handed in by `Kernel::ties`). A plugin never ranks itself, and the user's `link.prefer.data` list per class leads. `Source::down` says why a source serves nothing until restarted, so routing passes it over unpinned. A source that `Source::reopens` is started again by `Source::reopen` when you press Reopen (`POST /verb/link/data/reopen` `{provider}`): one kernel verb for every provider, so no plugin declares its own.
+- **Ranking.** A joined product (`engine/crates/taji-trading/src/hub/join.rs`: earnings, fundamentals) ranks each field group (`group_rank` in `engine/crates/taji-trading/src/hub/products.rs`; [the data architecture](../architecture/data.md)). Where facts leave providers equal, Taji's `Ties` orders them (`BUILD` in `engine/crates/taji-open/ties/src/lib.rs`, handed in by `Kernel::ties`). A plugin never ranks itself, and the user's `link.prefer.data` list per class leads. `Source::down` says who acts while a source serves nothing, so routing passes it over unpinned: `Downed { state, reason }`, `state` one of `Starting`, `SignIn`, `Retrying`, `Stopped`, served as `starting`, `sign_in`, `retrying`, `stopped` on `data/liveness`. `Source::switch(cx, on)` tells a source whether it is read now (`seated` and its data on), a level told again with the same value. `Cx::moved()` tells the hub the source's `down` changed, so `data/liveness` is framed. A source that `Source::reopens` is started again by `Source::reopen` when you press Reopen (`POST /verb/link/data/reopen` `{provider}`): one kernel verb for every provider, so no plugin declares its own.
 
 Every capability is a `DataProduct` row or a seam trait's answer, never a surface of the provider's own ([0004](../decisions/0004-capabilities-through-the-hub.md)). What fits neither is a line in `plugins/<provider>/README.md`, never a route.
 
@@ -149,12 +150,6 @@ The crypto coverage:
           "history": "range"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "range"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -188,12 +183,6 @@ The crypto coverage:
         },
         {
           "link": "tradestation",
-          "from": null,
-          "cost": "free",
-          "history": "range"
-        },
-        {
-          "link": "robinhood-web",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -238,6 +227,18 @@ The crypto coverage:
         },
         {
           "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "coinbase",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "kraken",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -303,12 +304,6 @@ The crypto coverage:
           "history": "today"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -353,12 +348,6 @@ The crypto coverage:
           "history": "today"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -398,12 +387,6 @@ The crypto coverage:
         },
         {
           "link": "robinhood-agentic",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
-          "link": "robinhood-web",
           "from": null,
           "cost": "free",
           "history": "today"

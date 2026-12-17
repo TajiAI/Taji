@@ -264,7 +264,7 @@ mod tests {
     fn venues() -> [ProviderId; 3] {
         [
             taji_alpaca::provider(),
-            taji_robinhood_web::provider(),
+            taji_kraken::provider(),
             taji_ibkr::provider(),
         ]
     }

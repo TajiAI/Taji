@@ -12009,8 +12009,8 @@ impl TestApp {
                         record: "hello".into(),
                         provider: "hello".into(),
                     }),
-                    LinkVerb::WebStart { .. } => super::to_wire(link::WebStarted {
-                        started: "robinhood-web".into(),
+                    LinkVerb::WebStart { provider } => super::to_wire(link::WebStarted {
+                        started: provider.wire().into(),
                     }),
                     LinkVerb::VenueCancel => super::to_wire(link::LinkCancelled {
                         cancelled: "tradestation".into(),
@@ -17024,13 +17024,14 @@ fn the_venue_sign_ins_name_their_venue() {
         r#"{"venue":"robinhood-agentic"}"#,
     );
     assert_eq!(status, 200, "{answered}");
+    let captured = crate::wire::fixture::captured();
     let (status, answered) = post(
         addr,
         "/verb/link/venue/start",
-        r#"{"venue":"robinhood-web"}"#,
+        &json!({ "venue": captured.wire() }).to_string(),
     );
     assert_eq!(status, 200, "{answered}");
-    assert_eq!(json(&answered)["started"], "robinhood-web");
+    assert_eq!(json(&answered)["started"], captured.wire());
     assert_eq!(
         app.lock().expect("the app").linked,
         vec![
@@ -17054,9 +17055,7 @@ fn the_venue_sign_ins_name_their_venue() {
             LinkVerb::VenueStart {
                 venue: taji_robinhood::venue(),
             },
-            LinkVerb::WebStart {
-                provider: taji_robinhood_web::provider(),
-            },
+            LinkVerb::WebStart { provider: captured },
         ],
     );
 }
@@ -17065,6 +17064,7 @@ fn the_venue_sign_ins_name_their_venue() {
 /// that takes no key is refused before anything reaches the app.
 #[test]
 fn the_data_link_seals_a_provider_key() {
+    crate::wire::fixture::captured();
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
@@ -17086,9 +17086,9 @@ fn the_data_link_seals_a_provider_key() {
         ),
         (r#"{"provider":"databento"}"#, 400, "key"),
         (r#"{"provider":"massive"}"#, 400, "key"),
-        (r#"{"provider":"robinhood-web","key":"r"}"#, 400, "secret"),
+        (r#"{"provider":"captured-web","key":"r"}"#, 400, "secret"),
         (
-            r#"{"provider":"robinhood-web","key":"r","secret":""}"#,
+            r#"{"provider":"captured-web","key":"r","secret":""}"#,
             400,
             "secret",
         ),
@@ -19629,7 +19629,6 @@ fn coverage_by_class_names_the_linked_and_the_rest() {
             "tradestation",
             "databento",
             "robinhood-agentic",
-            "robinhood-web",
             "massive",
             "ibkr",
             "schwab",
@@ -21160,7 +21159,7 @@ fn an_index_ask_names_who_serves_the_class() {
     );
     assert!(
         words.contains(
-            "tradestation and databento and robinhood-agentic and robinhood-web and massive and ibkr and schwab and yahoo serves index"
+            "tradestation and databento and robinhood-agentic and massive and ibkr and schwab and yahoo serves index"
         ),
         "{words}"
     );

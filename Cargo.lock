@@ -7307,29 +7307,14 @@ dependencies = [
 name = "taji-robinhood-web"
 version = "0.4.0"
 dependencies = [
- "arrow",
- "bytes",
- "chrono",
- "futures-util",
- "jiff 1.1.1",
  "log",
- "reqwest 0.13.5",
  "rust_decimal",
- "rustls",
  "serde_json",
- "taji-brokerage",
  "taji-live",
  "taji-plugin",
- "taji-robinhood-reads",
- "taji-robinhood-web",
- "taji-trading",
  "tempfile",
  "tokio",
- "tokio-tungstenite",
  "uuid",
- "webpki-roots 1.0.12",
- "wiremock",
- "zeroize",
 ]
 
 [[package]]
@@ -7515,6 +7500,7 @@ dependencies = [
  "taji-fred",
  "taji-ibkr",
  "taji-indicators",
+ "taji-kraken",
  "taji-massive",
  "taji-open-ties",
  "taji-persist",
@@ -7522,7 +7508,6 @@ dependencies = [
  "taji-python",
  "taji-robinhood",
  "taji-robinhood-reads",
- "taji-robinhood-web",
  "taji-schwab",
  "taji-secrets",
  "taji-tradestation",

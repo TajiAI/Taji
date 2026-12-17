@@ -2,7 +2,7 @@
 
 ## Robinhood web
 
-`link.data["robinhood-web"]` appears once Taji has proved and sealed the sign-in; `expired: true` means it is spent: reopen the form.
+Robinhood web is Taji's own Chrome window on Robinhood's Legend; it has no key or form. Tell the person a Chrome window will appear, then turn it on with `ui/settings/set {key: "data.robinhood-web", value: true}`; they sign in there once. It serves live 1-minute bars only, for now. `link.data` lists it only while it is off. Its state is `data/liveness` `down` (`state`: `starting`, `sign_in`, `retrying`, `stopped`, who acts); Reopen is `link/data/reopen`, held for the person's approval like every `link` verb.
 
 ## Schwab
 

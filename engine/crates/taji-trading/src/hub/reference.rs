@@ -1869,62 +1869,6 @@ mod tests {
         assert_eq!(symbols.value(0), "X");
     }
 
-    /// Robinhood web's `statistics` page, parsed as a pull is, answers its
-    /// `optstat` figures and each ended session's daily `iv`.
-    #[test]
-    fn a_robinhood_web_statistics_page_answers_its_rows() {
-        use taji_brokerage::reference::Stat;
-        let day = AT - AT.rem_euclid(86_400);
-        let candle = |at: i64, iv: f64| {
-            json!({"eventSymbol": "SPX{=d,a=m}", "eventType": "Candle", "eventFlags": 0,
-                "time": at * 1000, "close": 100.0, "impVolatility": iv})
-        };
-        let page = json!({
-            "candles": [candle(day - 86_400, 0.25), candle(day, 0.3)],
-            "optstat": {"eventSymbol": "SPX{type=optstat}", "eventType": "Configuration",
-                "attachment": {"iv": 0.31, "ivPercentile": 50.0, "hv": 0.2,
-                    "vwap": "NaN"}},
-        });
-        let ask = taji_plugin::vendor::Unit {
-            product: DataProduct::Statistics,
-            class: InstrumentClass::Index,
-            asked: "index:$SPX".parse().ok(),
-            from: Some(AT - 30 * 86_400),
-            to: Some(AT),
-            limit: None,
-            words: std::collections::BTreeMap::new(),
-            refresh: false,
-        };
-        let pages = [bytes::Bytes::from(page.to_string())];
-        let parse = taji_robinhood_web::source::FACTS.parse;
-        let body = parse("robinhood-web.statistics.v1", &pages, &ask, AT).expect("parsed");
-        let batch = rows(
-            taji_robinhood_web::provider(),
-            DataProduct::Statistics,
-            InstrumentClass::Index,
-            body,
-            None,
-        );
-        let stats = batch.column_by_name("stat").unwrap().as_string::<i32>();
-        let events = (batch.column_by_name("ts_event").unwrap())
-            .as_primitive::<arrow::datatypes::Int64Type>();
-        let stated: Vec<(&str, i64)> = (0..batch.num_rows())
-            .map(|i| (stats.value(i), events.value(i) / NS))
-            .collect();
-        for (stat, at) in [
-            (Stat::Iv, day - 86_400),
-            (Stat::Iv, day),
-            (Stat::Iv, AT),
-            (Stat::IvPercentile, AT),
-            (Stat::Hv, AT),
-        ] {
-            assert!(
-                stated.contains(&(stat.word(), at)),
-                "{stat:?} at {at}: {stated:?}"
-            );
-        }
-    }
-
     /// A Massive settlement is known at the end of its session's date; a
     /// future's market status now is a row.
     #[test]

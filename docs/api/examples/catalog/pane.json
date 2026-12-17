@@ -6,5 +6,6 @@
   "origin": "taji",
   "needs": [],
   "uses": [],
-  "readiness": []
+  "readiness": [],
+  "forkable": false
 }

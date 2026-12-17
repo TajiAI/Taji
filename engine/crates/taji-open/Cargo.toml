@@ -88,8 +88,6 @@ taji-indicators = { path = "../../../substrate/taji-indicators" }
 taji-plugin = { path = "../taji-plugin", features = ["vendor", "test-support"] }
 # `McpSession::at_endpoint`: the test kernel stays off the vendor.
 taji-robinhood = { workspace = true, features = ["test-endpoint"] }
-# `WebClient::at`: the test kernel stays off the vendor.
-taji-robinhood-web = { workspace = true, features = ["test-endpoint"] }
 taji-secrets = { path = "../taji-secrets" }
 taji-trading = { path = "../taji-trading", features = ["test-support"] }
 # `testing`: the hang guard and its polls.
