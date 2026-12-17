@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "Pay-as-you-go market data: bars, trades and quotes for stocks, options and futures."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Exchange-grade futures, options, stocks"
+cost = "$125 credit, then per use"
+needs = "API key"
+feed = "Live on a paid plan"
+
 [[sources]]
 id = "databento"
 

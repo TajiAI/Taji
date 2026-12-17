@@ -1,6 +1,11 @@
 {
   "alpaca": {
-    "card": null,
+    "card": {
+      "cost": "Free",
+      "feed": "Real-time IEX",
+      "needs": "Email signup",
+      "value": "Free paper trading, stocks to crypto"
+    },
     "id": "alpaca",
     "layers": [],
     "name": "Alpaca",
@@ -32,7 +37,12 @@
     "version": "0.1.0"
   },
   "databento": {
-    "card": null,
+    "card": {
+      "cost": "$125 credit, then per use",
+      "feed": "Live on a paid plan",
+      "needs": "API key",
+      "value": "Exchange-grade futures, options, stocks"
+    },
     "id": "databento",
     "layers": [],
     "name": "Databento",
@@ -64,7 +74,12 @@
     "version": "0.1.0"
   },
   "fred": {
-    "card": null,
+    "card": {
+      "cost": "Free",
+      "feed": "On each release",
+      "needs": "Free API key",
+      "value": "The economic calendar"
+    },
     "id": "fred",
     "layers": [],
     "name": "FRED",
@@ -96,7 +111,12 @@
     "version": "0.1.0"
   },
   "ibkr": {
-    "card": null,
+    "card": {
+      "cost": "Funded IBKR Pro account",
+      "feed": "Your data plan",
+      "needs": "IB Gateway",
+      "value": "Global stocks, options, futures"
+    },
     "id": "ibkr",
     "layers": [],
     "name": "Interactive Brokers",
@@ -159,7 +179,12 @@
     "version": "0.1.0"
   },
   "massive": {
-    "card": null,
+    "card": {
+      "cost": "Free tier or plan",
+      "feed": "End of day on free",
+      "needs": "API key",
+      "value": "Stocks, options, crypto from one key"
+    },
     "id": "massive",
     "layers": [],
     "name": "Massive",
@@ -267,7 +292,12 @@
     "version": "0.1.0"
   },
   "robinhood-agentic": {
-    "card": null,
+    "card": {
+      "cost": "Free",
+      "feed": "Real-time",
+      "needs": "Robinhood sign-in",
+      "value": "Agentic Trading account"
+    },
     "id": "robinhood-agentic",
     "layers": [],
     "name": "Robinhood Agentic",
@@ -291,7 +321,12 @@
     "version": "0.1.0"
   },
   "schwab": {
-    "card": null,
+    "card": {
+      "cost": "Free",
+      "feed": "Real-time",
+      "needs": "Schwab API app",
+      "value": "Your Schwab account, weekly sign-in"
+    },
     "id": "schwab",
     "layers": [],
     "name": "Schwab",
@@ -323,7 +358,12 @@
     "version": "0.1.0"
   },
   "taji-darkpool": {
-    "card": null,
+    "card": {
+      "cost": null,
+      "feed": null,
+      "needs": null,
+      "value": "Off-exchange prints and their levels."
+    },
     "id": "taji-darkpool",
     "layers": [
       {
@@ -503,7 +543,12 @@
     "version": "0.1.0"
   },
   "taji-gex": {
-    "card": null,
+    "card": {
+      "cost": null,
+      "feed": null,
+      "needs": null,
+      "value": "Dealer gamma levels by strike."
+    },
     "id": "taji-gex",
     "layers": [
       {
@@ -1161,7 +1206,12 @@
     "version": "0.1.0"
   },
   "taji-orderflow": {
-    "card": null,
+    "card": {
+      "cost": null,
+      "feed": null,
+      "needs": null,
+      "value": "Book heatmap, footprint and delta."
+    },
     "id": "taji-orderflow",
     "layers": [
       {
@@ -3152,7 +3202,12 @@
     "version": "0.1.0"
   },
   "taji-sectors": {
-    "card": null,
+    "card": {
+      "cost": null,
+      "feed": null,
+      "needs": null,
+      "value": "Today's moves, sector by sector."
+    },
     "id": "taji-sectors",
     "layers": [],
     "name": "Sector heatmap",
@@ -3160,7 +3215,12 @@
     "version": "0.1.0"
   },
   "tradestation": {
-    "card": null,
+    "card": {
+      "cost": "Funded account",
+      "feed": "Real-time",
+      "needs": "API key",
+      "value": "Stocks, options, futures"
+    },
     "id": "tradestation",
     "layers": [],
     "name": "TradeStation",
@@ -3168,7 +3228,12 @@
     "version": "0.1.0"
   },
   "tradovate": {
-    "card": null,
+    "card": {
+      "cost": "API add-on",
+      "feed": "No market data",
+      "needs": "Tradovate login",
+      "value": "Futures, demo and live"
+    },
     "id": "tradovate",
     "layers": [],
     "name": "Tradovate",
@@ -3176,7 +3241,12 @@
     "version": "0.1.0"
   },
   "unusual-whales": {
-    "card": null,
+    "card": {
+      "cost": "Paid API plan",
+      "feed": "Real-time",
+      "needs": "API token",
+      "value": "Options flow and dark pool prints"
+    },
     "id": "unusual-whales",
     "layers": [],
     "name": "Unusual Whales",
