@@ -2,7 +2,8 @@
 //! `<state dir>/robinhood-window/profile`, for the kernel's life. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the hub reads
-//! to pass the provider over, and lapses the stream; Reopen ([`Shared::reopen`]) runs the page again, or a new Chrome.
+//! to pass the provider over, and lapses the stream. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
+//! the page again, or a new Chrome; a layout cap waits for Reopen alone.
 
 pub(crate) mod cdp;
 pub(crate) mod legend;
@@ -38,6 +39,15 @@ const READY_TICK: Duration = Duration::from_secs(5);
 const STEER_GAP: Duration = Duration::from_secs(3);
 const CONFIRM: Duration = Duration::from_secs(6);
 const MISSES: u32 = 3;
+/// Each retry's wait, the last repeated.
+const WAITS: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
+/// A life ready this long resets the waits.
+const STEADY: Duration = Duration::from_secs(600);
 /// The DevTools port is picked once per install from here: below macOS's (49152) and Linux's (32768) ephemeral ports.
 const PORTS: std::ops::Range<u16> = 10_000..32_768;
 
@@ -64,7 +74,7 @@ impl Health {
             Health::LayoutMissing => "layout missing",
             Health::LayoutCap => "layout cap",
             Health::Drift(_) => "drift",
-            Health::Closed(_) => "window closed",
+            Health::Closed(_) => "closed",
             Health::Ready => "ready",
         }
     }
@@ -124,8 +134,8 @@ pub(crate) struct Shared {
     stream: Mutex<Weak<RhWebStream>>,
     reopen: Notify,
     started: AtomicBool,
-    /// The state last set, so each change is logged once.
-    health: Mutex<Option<Health>>,
+    /// The state last set and since when, so each change is logged once.
+    health: Mutex<Option<(Health, Instant)>>,
 }
 
 impl Shared {
@@ -192,12 +202,21 @@ impl Shared {
         locked(&self.down).is_none()
     }
 
+    /// Ready for [`STEADY`] or longer.
+    fn steady(&self) -> bool {
+        locked(&self.health)
+            .as_ref()
+            .is_some_and(|(health, since)| *health == Health::Ready && since.elapsed() >= STEADY)
+    }
+
     fn set(&self, health: Health) {
         *locked(&self.down) = health.down();
-        let changed = locked(&self.health).replace(health.clone()) != Some(health.clone());
-        if changed {
+        let mut last = locked(&self.health);
+        if last.as_ref().is_none_or(|(was, _)| *was != health) {
+            *last = Some((health.clone(), Instant::now()));
             log::info!("robinhood-web: window {}", health.name());
         }
+        drop(last);
         if let Some(stream) = self.stream() {
             match health {
                 Health::Ready => stream.up(),
@@ -247,19 +266,40 @@ fn stored_layout(dir: &Path) -> Option<String> {
     .then(|| id.to_string())
 }
 
-/// The window task: one Chrome life after another, each started at once or by Reopen. A dropped task drops its
-/// `Run`, and the supervisor closes Chrome.
+/// Until Reopen, or the next of [`WAITS`] unless `health` waits for the user: a layout cap, or a sign-in `page`
+/// already waits for.
+async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
+    if matches!(health, Health::LayoutCap | Health::SignedOut) {
+        return shared.reopen.notified().await;
+    }
+    let wait = WAITS[(*tries).min(WAITS.len() - 1)];
+    *tries += 1;
+    log::info!(
+        "robinhood-web: window {}; retry in {} s",
+        health.name(),
+        wait.as_secs()
+    );
+    tokio::select! {
+        () = shared.reopen.notified() => {}
+        () = sleep(wait) => {}
+    }
+}
+
+/// The window task: one Chrome life after another, each run again after a wait or by Reopen. A dropped task drops
+/// its `Run`, and the supervisor closes Chrome.
 pub(crate) async fn run(shared: Arc<Shared>) {
     let Some(mut orders) = locked(&shared.inbox).take() else {
         return;
     };
+    let mut tries = 0;
     loop {
         shared.set(Health::Starting);
         let run = match shared.launch().await {
             Ok(run) => run,
             Err(words) => {
-                shared.set(Health::Closed(Some(words)));
-                shared.reopen.notified().await;
+                let health = Health::Closed(Some(words));
+                shared.set(health.clone());
+                rest(&shared, &health, &mut tries).await;
                 continue;
             }
         };
@@ -275,12 +315,16 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                     continue;
                 }
             };
-            shared.set(health);
+            if shared.steady() {
+                tries = 0;
+            }
+            shared.set(health.clone());
+            let closed = matches!(health, Health::Closed(_));
             tokio::select! {
-                () = shared.reopen.notified() => {}
-                () = life.lost() => {
+                () = rest(&shared, &health, &mut tries) => {}
+                () = life.lost(), if !closed => {
                     shared.set(Health::Closed(None));
-                    shared.reopen.notified().await;
+                    rest(&shared, &Health::Closed(None), &mut tries).await;
                 }
             }
             if life.gone() {
@@ -862,6 +906,8 @@ mod tests {
         sent: Arc<Mutex<Vec<Value>>>,
         say: Mutex<Option<mpsc::UnboundedSender<Say>>>,
         starts: AtomicUsize,
+        /// Every start asked for, refused ones too.
+        asked: AtomicUsize,
         anew: AtomicUsize,
     }
 
@@ -873,6 +919,7 @@ mod tests {
         ) -> BoxFuture<'static, Result<Run, Refused>> {
             assert_eq!(sidecar, "window");
             assert_eq!(args.len(), 2, "the profile and the port");
+            self.asked.fetch_add(1, Ordering::SeqCst);
             if let Some(why) = self.refuse.clone() {
                 return Box::pin(async move { Err(Refused::Off(why)) });
             }
@@ -1090,12 +1137,98 @@ mod tests {
         ));
         assert_eq!(stream.ended(&aapl()).as_deref(), Some(CLOSED));
         assert_eq!(stream.wanted_bars(), None);
-        sleep(Duration::from_secs(60)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_life_relaunches_5_s_later_with_no_reopen() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        chrome.say(Say::Quit);
+        sleep(Duration::from_millis(4900)).await;
+        assert_eq!(shared.down().as_deref(), Some(CLOSED), "down while waiting");
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1);
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(chrome.anew.load(Ordering::SeqCst), 0, "no Reopen");
         assert_eq!(
-            chrome.starts.load(Ordering::SeqCst),
-            1,
-            "no start without Reopen"
+            shared.down().as_deref(),
+            Some("Robinhood's window is starting")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drift_reruns_the_page_after_its_wait() {
+        let chrome = Chrome::at(LAYOUT);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_millis(24_500)).await;
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood Legend changed: no layouts were read")
+        );
+        assert_eq!(chrome.of("Page.navigate").len(), 1);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.of("Page.navigate").len(), 2, "the page again");
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "on the same life");
+    }
+
+    /// A refused start, asked again after each wait.
+    fn refusing() -> Arc<Chrome> {
+        Arc::new(Chrome {
+            refuse: Some("off".into()),
+            ..Chrome::default()
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_waits_grow_5_15_60_s() {
+        let chrome = refusing();
+        let t0 = Instant::now();
+        let (shared, _dir) = rig(&chrome);
+        for (at_ms, asked) in [
+            (4_900, 1),
+            (5_100, 2),
+            (19_900, 2),
+            (20_100, 3),
+            (79_900, 3),
+            (80_100, 4),
+        ] {
+            tokio::time::sleep_until(t0 + Duration::from_millis(at_ms)).await;
+            assert_eq!(chrome.asked.load(Ordering::SeqCst), asked, "at {at_ms} ms");
+        }
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood's window closed: off")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reopen_during_a_wait_starts_at_once() {
+        let chrome = refusing();
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(6)).await;
+        assert_eq!(chrome.asked.load(Ordering::SeqCst), 2, "in the 15 s wait");
+        shared.reopen();
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(chrome.asked.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn layout_cap_waits_for_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = Sidecar::new("window", Chrome::at(LOGIN));
+        let shared = Shared::new(sidecar, dir.path().to_path_buf(), true);
+        let mut tries = 0;
+        let rested = rest(&shared, &Health::LayoutCap, &mut tries);
+        tokio::pin!(rested);
+        assert!(
+            timeout(Duration::from_secs(3600), &mut rested)
+                .await
+                .is_err(),
+            "no retry in an hour"
+        );
+        shared.reopen();
+        assert!(timeout(Duration::from_millis(1), rested).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1107,11 +1240,12 @@ mod tests {
             "params": {"sessionId": "S1", "targetId": "T1"}})));
         sleep(Duration::from_secs(1)).await;
         assert_eq!(shared.down().as_deref(), Some(CLOSED));
-        sleep(Duration::from_secs(30)).await;
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "the same Chrome");
         assert_eq!(
-            shared.down().as_deref(),
-            Some(CLOSED),
-            "no sign-in wait on a closed page"
+            chrome.of("Target.createTarget").len(),
+            2,
+            "a new page in it, not the closed one's sign-in wait"
         );
     }
 
