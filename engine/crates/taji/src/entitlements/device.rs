@@ -1,10 +1,11 @@
 //! The device that opens the vault's second slot: Touch ID through the
-//! `taji-unlock` helper beside the kernel binary on macOS; nothing elsewhere
-//! yet. The one place that names an OS. The kernel asks; the 32-byte secret
-//! reaches only `vault.rs`, never the wire.
+//! `taji-unlock` helper beside the kernel binary on macOS; Windows Hello in
+//! the kernel itself on Windows 11 24H2 or later, its prompt owned by the
+//! foreground window; nothing on Linux. The one place that names an OS. The
+//! kernel asks; the 32-byte secret reaches only `vault.rs`, never the wire.
 
 use std::sync::{Mutex, PoisonError};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::time::Duration;
 
 use zeroize::Zeroizing;
@@ -16,6 +17,8 @@ use crate::wire::Code;
 pub(crate) enum Kind {
     #[cfg(target_os = "macos")]
     TouchId,
+    #[cfg(target_os = "windows")]
+    Hello,
 }
 
 impl Kind {
@@ -23,6 +26,8 @@ impl Kind {
         match self {
             #[cfg(target_os = "macos")]
             Self::TouchId => "touchid",
+            #[cfg(target_os = "windows")]
+            Self::Hello => "hello",
         }
     }
 }
@@ -32,12 +37,12 @@ pub(crate) enum DeviceError {
     /// No sensor, no helper, or the OS will not ask now.
     Unavailable,
     /// The user or the system dismissed the prompt, or it went unanswered.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     Cancelled,
     /// The slot's credential no longer derives: a changed enrolment or
     /// another device's file.
     Invalid,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     Failed,
 }
 
@@ -45,10 +50,10 @@ impl DeviceError {
     pub(crate) const fn wire(self) -> Code {
         match self {
             Self::Unavailable => Code::DeviceUnavailable,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::Cancelled => Code::Cancelled,
             Self::Invalid => Code::DeviceInvalid,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::Failed => Code::Vault,
         }
     }
@@ -59,7 +64,7 @@ pub(super) const BOUND: bool = false;
 
 /// An unanswered prompt ends as [`DeviceError::Cancelled`], so `vault_busy`
 /// never sticks.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) const ASK: Duration = Duration::from_secs(60);
 
 /// Probed once per boot ([`probe`]); `None` until then.
@@ -69,8 +74,13 @@ static KIND: Mutex<Option<Kind>> = Mutex::new(None);
 pub(crate) fn probe() {
     let kind = os::probe();
     *KIND.lock().unwrap_or_else(PoisonError::into_inner) = kind;
-    if kind.is_some() && !BOUND {
-        log::info!("touch id: unbound on this build (docs/guide/first-session.md)");
+    if let Some(kind) = kind
+        && !BOUND
+    {
+        log::info!(
+            "{}: unbound on this build (docs/guide/first-session.md)",
+            kind.wire()
+        );
     }
 }
 
@@ -91,6 +101,13 @@ pub(super) fn derive(
     salt: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 32]>, DeviceError> {
     os::derive(credential_id, salt)
+}
+
+/// Windows Hello's slot secret: SHA-256 of the key's signature over the salt.
+#[cfg(any(target_os = "windows", test))]
+fn hello_secret(signature: &[u8]) -> Zeroizing<[u8; 32]> {
+    use sha2::Digest as _;
+    Zeroizing::new(sha2::Sha256::digest(signature).into())
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -264,7 +281,144 @@ mod os {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod os {
+    use std::sync::mpsc;
+
+    use windows_core::{Array, Interface as _, RuntimeType};
+    use windows_future::IAsyncOperation;
+    use zeroize::{Zeroize as _, Zeroizing};
+
+    use super::super::hello::{
+        CryptographicBuffer, IKeyCredentialManagerCreateWithWindowStatics,
+        IKeyCredentialWithWindow, KeyCredential, KeyCredentialCreationOption, KeyCredentialManager,
+        KeyCredentialStatus, WindowId,
+    };
+    use super::{ASK, DeviceError, DeviceSlot, Kind, hello_secret};
+
+    /// Every key Taji names starts so; a slot naming anything else is another
+    /// device's, such as a Mac's Secure Enclave handle.
+    const PREFIX: &str = "taji-vault-";
+
+    fn failed(_: windows_core::Error) -> DeviceError {
+        DeviceError::Failed
+    }
+
+    /// The prompt's owner: the window the user just clicked in, or whatever
+    /// is in front of a headless kernel.
+    fn window() -> Result<WindowId, DeviceError> {
+        // SAFETY: takes nothing and returns a handle, null when no window is in front.
+        let hwnd = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if hwnd.is_null() {
+            return Err(DeviceError::Unavailable);
+        }
+        Ok(WindowId {
+            value: hwnd.addr() as u64,
+        })
+    }
+
+    /// `op`'s result, the op cancelled once [`ASK`] passes unanswered.
+    fn ask<T: RuntimeType + Send + 'static>(op: IAsyncOperation<T>) -> Result<T, DeviceError> {
+        let (tx, rx) = mpsc::channel();
+        op.when(move |result| {
+            let _ = tx.send(result);
+        })
+        .map_err(failed)?;
+        let Ok(result) = rx.recv_timeout(ASK) else {
+            let _ = op.Cancel();
+            return Err(DeviceError::Cancelled);
+        };
+        result.map_err(failed)
+    }
+
+    fn status(status: KeyCredentialStatus) -> Result<(), DeviceError> {
+        match status {
+            KeyCredentialStatus::Success => Ok(()),
+            KeyCredentialStatus::SecurityDeviceLocked
+            | KeyCredentialStatus::AlgorithmNotSupported => Err(DeviceError::Unavailable),
+            KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => {
+                Err(DeviceError::Cancelled)
+            }
+            KeyCredentialStatus::NotFound => Err(DeviceError::Invalid),
+            _ => Err(DeviceError::Failed),
+        }
+    }
+
+    fn sign(
+        credential: &KeyCredential,
+        salt: &[u8; 32],
+    ) -> Result<Zeroizing<[u8; 32]>, DeviceError> {
+        let credential = credential
+            .cast::<IKeyCredentialWithWindow>()
+            .map_err(|_| DeviceError::Unavailable)?;
+        let salt = CryptographicBuffer::CreateFromByteArray(salt).map_err(failed)?;
+        let signed = ask(credential
+            .RequestSignForWindowAsync(window()?, &salt)
+            .map_err(failed)?)?;
+        status(signed.Status().map_err(failed)?)?;
+        let mut signature = Array::<u8>::new();
+        CryptographicBuffer::CopyToByteArray(&signed.Result().map_err(failed)?, &mut signature)
+            .map_err(failed)?;
+        if signature.is_empty() {
+            return Err(DeviceError::Failed);
+        }
+        let secret = hello_secret(&signature);
+        signature.zeroize();
+        Ok(secret)
+    }
+
+    pub(super) fn probe() -> Option<Kind> {
+        // Never prompts.
+        let supported = KeyCredentialManager::IsSupportedAsync()
+            .and_then(|op| op.join())
+            .unwrap_or(false);
+        let parented = windows_core::factory::<
+            KeyCredentialManager,
+            IKeyCredentialManagerCreateWithWindowStatics,
+        >()
+        .is_ok();
+        (supported && parented).then_some(Kind::Hello)
+    }
+
+    pub(super) fn enroll() -> Result<DeviceSlot, DeviceError> {
+        let mut key = [0u8; 16];
+        rand::fill(&mut key);
+        let name = format!(
+            "{PREFIX}{}",
+            key.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        let mut salt = [0u8; 32];
+        rand::fill(&mut salt);
+        let created = ask(KeyCredentialManager::RequestCreateForWindowAsync(
+            window()?,
+            &name,
+            KeyCredentialCreationOption::FailIfExists,
+        )
+        .map_err(|_| DeviceError::Unavailable)?)?;
+        status(created.Status().map_err(failed)?)?;
+        let secret = sign(&created.Credential().map_err(failed)?, &salt)?;
+        Ok(DeviceSlot {
+            credential_id: name.into_bytes(),
+            salt,
+            secret,
+        })
+    }
+
+    pub(super) fn derive(
+        credential_id: &[u8],
+        salt: &[u8; 32],
+    ) -> Result<Zeroizing<[u8; 32]>, DeviceError> {
+        let name = std::str::from_utf8(credential_id)
+            .ok()
+            .filter(|name| name.starts_with(PREFIX))
+            .ok_or(DeviceError::Invalid)?;
+        let opened = ask(KeyCredentialManager::OpenAsync(name).map_err(failed)?)?;
+        status(opened.Status().map_err(failed)?)?;
+        sign(&opened.Credential().map_err(failed)?, salt)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod os {
     use zeroize::Zeroizing;
 
@@ -298,6 +452,23 @@ mod tests {
         assert_eq!(
             super::os::beside(&dir.path().join("taji")),
             Some(std::fs::canonicalize(&real).unwrap().join("taji-unlock"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod hello_tests {
+    /// Pins the stored format: a changed derivation turns every enrolled
+    /// Windows slot into `device_invalid`.
+    #[test]
+    fn the_hello_secret_is_sha256_of_the_signature() {
+        let secret = super::hello_secret(&(0..=255u8).collect::<Vec<_>>());
+        assert_eq!(
+            secret
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"
         );
     }
 }

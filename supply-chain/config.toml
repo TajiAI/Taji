@@ -2222,6 +2222,10 @@ criteria = "safe-to-deploy"
 version = "0.62.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.windows-bindgen]]
+version = "0.104.0"
+criteria = "safe-to-run"
+
 [[exemptions.windows-collections]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
@@ -2230,21 +2234,45 @@ criteria = "safe-to-deploy"
 version = "0.62.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.windows-core]]
+version = "0.101.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-default]]
+version = "0.103.0"
+criteria = "safe-to-run"
+
 [[exemptions.windows-future]]
 version = "0.3.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-future]]
+version = "0.101.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.windows-implement]]
 version = "0.60.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.windows-implement]]
+version = "0.101.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.windows-interface]]
 version = "0.59.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-interface]]
+version = "0.101.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.windows-link]]
 version = "0.101.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.windows-metadata]]
+version = "0.102.0"
+criteria = "safe-to-run"
 
 [[exemptions.windows-numerics]]
 version = "0.3.1"
@@ -2254,8 +2282,16 @@ criteria = "safe-to-deploy"
 version = "0.4.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.windows-result]]
+version = "0.101.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.windows-strings]]
 version = "0.5.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-strings]]
+version = "0.101.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.windows-sys]]
@@ -2280,6 +2316,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.windows-threading]]
 version = "0.2.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-threading]]
+version = "0.101.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.windows_aarch64_gnullvm]]

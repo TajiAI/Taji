@@ -1,6 +1,6 @@
 // The vault's acts that make, type, prove or change a password, or spend or write the device's slot, the sheet's alone
 // (`wire/routes.rs` `SHEET`): the page's token is refused them, and nothing the page imports reaches this file
-// (`ui/src/boundaries.test.ts`). Bodiless where the kernel asks the device itself (Touch ID); no secret
+// (`ui/src/boundaries.test.ts`). Bodiless where the kernel asks the device itself (Touch ID, Windows Hello); no secret
 // crosses but the backup password this view showed or was typed.
 import { verb } from "@taji/plugin";
 import { onPhone } from "@taji/plugin/host";
