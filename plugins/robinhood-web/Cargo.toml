@@ -13,7 +13,7 @@ description = "Robinhood web's market data, read only off a sign-in captured fro
 test-endpoint = []
 
 [dependencies]
-taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor", "launch"] }
 # Robinhood's bodies, decoded and mapped as agentic's are.
 taji-robinhood-reads = { workspace = true }
 bytes = "1"

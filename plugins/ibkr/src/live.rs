@@ -12,9 +12,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ibapi::Notice;
 use ibapi::market_data::TradingHours;
 use ibapi::market_data::realtime::Bar as RealtimeBar;
+use ibapi::notices::Notice;
 use ibapi::subscriptions::SubscriptionItem;
 use taji_plugin::vendor::brokerage::traits::LiveStream;
 use taji_plugin::vendor::brokerage::{
@@ -174,6 +174,10 @@ async fn fold(
                     log::debug!("ibkr {symbol} realtime bars: {n}");
                     continue;
                 }
+                Some(Ok(SubscriptionItem::Gap(gap))) => {
+                    log::debug!("ibkr {symbol} realtime bars: {gap:?}");
+                    continue;
+                }
                 Some(Err(e)) => e.to_string(),
             },
             notice = notice => match notice {
@@ -245,7 +249,7 @@ impl Minute {
             bar.high,
             bar.low,
             bar.close,
-            if bar.volume < 0.0 { 0.0 } else { bar.volume },
+            bar.volume.filter(|v| *v >= 0.0).unwrap_or(0.0),
         ]
         .map(px::from_f64);
         let [Some(o), Some(h), Some(l), Some(c), Some(v)] = read else {
@@ -369,9 +373,9 @@ mod tests {
             high: close + 1.0,
             low: close - 1.0,
             close,
-            volume: 10.0,
-            wap: close,
-            count: 1,
+            volume: Some(10.0),
+            wap: Some(close),
+            count: Some(1),
         }
     }
 
@@ -427,7 +431,7 @@ mod tests {
         let with = |symbol: &str, close: f64, volume: f64| {
             Minute::new(symbol.into(), symbol.contains('/'))
                 .step(&RealtimeBar {
-                    volume,
+                    volume: Some(volume),
                     ..bar(OPEN, close)
                 })
                 .iter()
@@ -613,7 +617,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             fake.details_asked.lock().unwrap()[0].security_type,
-            ibapi::contracts::SecurityType::Option
+            Some(ibapi::contracts::SecurityType::Option)
         );
         assert!(fake.push_bar(Ok(SubscriptionItem::Data(bar(OPEN + 55, 2.0)))));
         assert_eq!(snap(&rx.recv().await.unwrap()), (OPEN, true, 2.0, 10.0));

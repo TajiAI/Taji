@@ -795,7 +795,7 @@ fn execution_rows(linked: &[Venue], accounts: &[Account]) -> Vec<VenueCoverage> 
             // An index routes no order — options on it are the `option` row —
             // so it has no capability cell to read.
             let cell = class.orderable().then(|| declared.capabilities.get(class));
-            let walked = !taji_trading::venues::facts(venue).unwalked;
+            let walked = !taji_trading::venues::facts(venue).unwalked.contains(&class);
             let orders = cell.filter(|_| walked).map(|cell| Orders::of(&cell.orders));
             rows.push(VenueCoverage {
                 venue: venue.wire(),

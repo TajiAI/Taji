@@ -451,6 +451,8 @@ pub struct EarningsCalendar {
     days: Option<i32>,
     end_date: Option<String>,
     filter: Option<String>,
+    /// Only these tickers, exact match.
+    pub symbols: Option<Vec<String>>,
 }
 
 impl EarningsCalendar {
@@ -509,6 +511,7 @@ impl EarningsCalendar {
             days,
             end_date: end.map(|d| d.to_string()),
             filter: filter.map(str::to_string),
+            symbols: None,
         })
     }
 
@@ -518,6 +521,11 @@ impl EarningsCalendar {
         put_json(&mut args, "days", self.days.map(|v| json!(v)));
         put(&mut args, "end_date", self.end_date.as_deref());
         put(&mut args, "filter", self.filter.as_deref());
+        put_json(
+            &mut args,
+            "symbols",
+            self.symbols.as_ref().map(|v| json!(v)),
+        );
         args
     }
 }
@@ -794,7 +802,7 @@ impl IndexHistoricals {
         interval: Interval,
     ) -> Result<Self, String> {
         Ok(Self {
-            instrument_ids: IdList::new(instrument_ids, Some(10))?,
+            instrument_ids: IdList::new(instrument_ids, Some(crate::mcp::MAX_IDS_PER_CALL))?,
             start_time,
             end_time: None,
             interval,

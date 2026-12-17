@@ -63,7 +63,7 @@ fn calls(
         .map(|(&strike, conid)| {
             let mut contract = Contract::option(
                 root,
-                &expiry.strftime("%Y%m%d").to_string(),
+                expiry.strftime("%Y%m%d").to_string().parse().unwrap(),
                 strike,
                 OptionRight::Call,
             );
@@ -367,8 +367,8 @@ async fn a_future_option_chain_replays() {
     contract.contract_id = 100_003;
     fake.details(vec![ContractDetails {
         contract,
-        contract_month: "209912".into(),
-        real_expiration_date: "20991217".into(),
+        contract_month: Some("209912".parse().unwrap()),
+        real_expiration_date: Some("20991217".parse().unwrap()),
         ..ContractDetails::default()
     }]);
     *fake.chains.lock().unwrap() = vec![ChainRow {

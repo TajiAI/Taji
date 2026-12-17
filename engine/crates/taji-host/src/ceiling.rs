@@ -4,8 +4,11 @@
 //! descendant whose parent has exited is reparented: in the bubblewrap
 //! sandbox to its init, in the tree; outside it, out of the tree, where
 //! only the group counts it, so one that has also left the group
-//! (`setsid`), and on Windows any, is not counted. Past
-//! [`Ceiling::resident`] bytes resident together, or
+//! (`setsid`), and on Windows any, is not counted. Each process counts its
+//! physical footprint: on macOS `ri_phys_footprint` (a clean mapped file's
+//! pages not at all, an anonymous page shared in each that maps it), on
+//! Linux `Pss` (a page shared by n processes a 1/n share in each), on
+//! Windows its private bytes. Past [`Ceiling::footprint`] bytes together, or
 //! where it has a [`Ceiling::cpu`] past its CPU-seconds within any window,
 //! the [`Sampler`] records why and ends the run through the run's own kill,
 //! never by pid, so its exit reads the sentence and counts as an exit.
@@ -35,11 +38,11 @@ use crate::process::seconds;
 /// How often a run's tree is sampled.
 pub(crate) const SAMPLE: Duration = Duration::from_secs(1);
 
-/// What a process tree may hold: `resident` bytes, and where it has one,
+/// What a process tree may hold: `footprint` bytes, and where it has one,
 /// its `cpu`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ceiling {
-    pub resident: u64,
+    pub footprint: u64,
     pub cpu: Option<CpuWindow>,
 }
 
@@ -53,23 +56,23 @@ pub struct CpuWindow {
 impl Ceiling {
     /// A written plugin's: 2 GiB, and 240 s of CPU in 60 s.
     pub const WRITTEN: Self = Self {
-        resident: 2 << 30,
+        footprint: 2 << 30,
         cpu: Some(CpuWindow {
             s: 240,
             window: Duration::from_secs(60),
         }),
     };
 
-    /// A sidecar's: 2 GiB, and no CPU window.
+    /// A sidecar's: 4 GiB, and no CPU window.
     pub const SIDECAR: Self = Self {
-        resident: 2 << 30,
+        footprint: 4 << 30,
         cpu: None,
     };
 
     /// A registry run's or a checker's, a toolchain's run as a child's is:
     /// 4 GiB, and no CPU window, which a lay's compile would pass.
     pub const TOOL: Self = Self {
-        resident: 4 << 30,
+        footprint: 4 << 30,
         cpu: None,
     };
 }
@@ -85,7 +88,7 @@ struct Cpu {
     reaped: Option<u64>,
 }
 
-/// One sample of a process: who, its resident bytes, its CPU.
+/// One sample of a process: who, its physical footprint in bytes, its CPU.
 type Seen = (Key, u64, Cpu);
 
 /// A tree's samples against its ceiling.
@@ -114,9 +117,9 @@ impl Tally {
     /// counts all its CPU; one gone since counts nothing more itself, and
     /// what its reaper's `reaped` grows by counts past what was counted of it.
     fn take(&mut self, at: Instant, tree: &[Seen]) -> Option<String> {
-        let Ceiling { resident, cpu } = self.ceiling;
-        if tree.iter().map(|&(_, bytes, _)| bytes).sum::<u64>() > resident {
-            return Some(format!("ceiling: memory past {}", size(resident)));
+        let Ceiling { footprint, cpu } = self.ceiling;
+        if tree.iter().map(|&(_, bytes, _)| bytes).sum::<u64>() > footprint {
+            return Some(format!("ceiling: memory past {}", size(footprint)));
         }
         let CpuWindow { s: cpu_s, window } = cpu?;
         let (mut own, mut reaped) = (0, 0);
@@ -196,7 +199,9 @@ fn tree(system: &System, root: Pid) -> Vec<Seen> {
             own: p.accumulated_cpu_time(),
             reaped: reaped(pid),
         };
-        tree.push(((pid.as_u32(), p.start_time()), p.memory(), cpu));
+        // Not read (a Linux before 4.14 has no `smaps_rollup`): its resident size.
+        let bytes = footprint(pid).unwrap_or_else(|| p.memory());
+        tree.push(((pid.as_u32(), p.start_time()), bytes, cpu));
         let started = p.start_time();
         next.extend((children.get(&pid).into_iter().flatten()).map(|&c| (c, started)));
     }
@@ -240,6 +245,61 @@ fn reaped(pid: Pid) -> Option<u64> {
 /// Not read off Linux: see the module's paragraph.
 #[cfg(not(target_os = "linux"))]
 fn reaped(_: Pid) -> Option<u64> {
+    None
+}
+
+/// Process `pid`'s physical footprint in bytes, `top`'s `MEM`.
+#[cfg(target_os = "macos")]
+fn footprint(pid: Pid) -> Option<u64> {
+    let pid = i32::try_from(pid.as_u32()).ok()?;
+    // SAFETY: a zeroed `rusage_info_v2` is a valid value of a C struct of integers.
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a `rusage_info_v2`, which RUSAGE_INFO_V2 fills.
+    let got = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut info).cast()) };
+    (got == 0).then_some(info.ri_phys_footprint)
+}
+
+/// Process `pid`'s proportional set size in bytes: `Pss` of
+/// `/proc/<pid>/smaps_rollup`, which `sysinfo` leaves.
+#[cfg(target_os = "linux")]
+fn footprint(pid: Pid) -> Option<u64> {
+    let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+    let kb = rollup.lines().find_map(|line| line.strip_prefix("Pss:"))?;
+    let kb: u64 = kb.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kb.checked_mul(1024)
+}
+
+/// Process `pid`'s private bytes, its `PrivateUsage`.
+#[cfg(windows)]
+fn footprint(pid: Pid) -> Option<u64> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let size = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).ok()?;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    // SAFETY: OpenProcess on any pid answers a handle or null.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.as_u32()) };
+    if process.is_null() {
+        return None;
+    }
+    // SAFETY: `process` is open with the query right, `counters` is a
+    // `PROCESS_MEMORY_COUNTERS_EX` of `size` bytes on this stack, and the
+    // handle is closed once.
+    let got = unsafe {
+        let got = GetProcessMemoryInfo(process, (&raw mut counters).cast(), size);
+        CloseHandle(process);
+        got
+    };
+    if got == 0 {
+        return None;
+    }
+    u64::try_from(counters.PrivateUsage).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn footprint(_: Pid) -> Option<u64> {
     None
 }
 
@@ -307,9 +367,9 @@ impl Trees {
         Self(System::new().ok())
     }
 
-    /// The bytes resident in the trees of `roots` together, a process in
-    /// two of them counted once.
-    pub(crate) fn resident(&mut self, roots: impl IntoIterator<Item = u32>) -> u64 {
+    /// The physical footprint of the trees of `roots` together, in bytes, a
+    /// process in two of them counted once.
+    pub(crate) fn footprint(&mut self, roots: impl IntoIterator<Item = u32>) -> u64 {
         let Some(system) = self.0.as_mut() else {
             return 0;
         };
@@ -329,7 +389,7 @@ mod tests {
     use crate::Kind;
 
     const SMALL: Ceiling = Ceiling {
-        resident: 100 << 20,
+        footprint: 100 << 20,
         cpu: Some(CpuWindow {
             s: 2,
             window: Duration::from_secs(10),
@@ -378,12 +438,12 @@ mod tests {
         let start = Instant::now();
         // An hour of CPU each second, for a minute.
         for s in 0..60 {
-            let tree = [((7, 1), 2 << 30, own(3_600_000 * (s + 1)))];
+            let tree = [((7, 1), 4 << 30, own(3_600_000 * (s + 1)))];
             assert_eq!(tally.take(at(start, s), &tree), None, "{s} s");
         }
         assert_eq!(
-            tally.take(at(start, 60), &[((7, 1), (2 << 30) + 1, own(0))]),
-            Some("ceiling: memory past 2 GiB".into())
+            tally.take(at(start, 60), &[((7, 1), (4 << 30) + 1, own(0))]),
+            Some("ceiling: memory past 4 GiB".into())
         );
     }
 
@@ -539,6 +599,95 @@ mod tests {
             child.wait().unwrap();
         }
         assert_eq!(seen, [root.id()]);
+    }
+
+    /// A file a parent and its child both map and read, as each of Chrome's
+    /// processes maps its framework: resident in each, counted once at most.
+    #[cfg(unix)]
+    #[test]
+    fn heavy_a_mapping_a_parent_and_child_share_counts_once_at_most() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+
+        use taji_types::testing::until;
+        const SHARED: usize = 256 << 20;
+        /// Ends the group the parent leads, its child in it, however the test ends.
+        struct Group(i32);
+        impl Drop for Group {
+            fn drop(&mut self) {
+                // SAFETY: kill(2) on the group this test made, and waitpid(2) on its leader, this test's child.
+                unsafe {
+                    libc::kill(-self.0, libc::SIGKILL);
+                    libc::waitpid(self.0, std::ptr::null_mut(), 0);
+                }
+            }
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        for _ in 0..SHARED >> 20 {
+            file.write_all(&[1; 1 << 20]).unwrap();
+        }
+        // SAFETY: a fresh read-only shared mapping of a file this test wrote, of its length.
+        let map = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                SHARED,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(map, libc::MAP_FAILED);
+        let touch = || {
+            for at in (0..SHARED).step_by(4096) {
+                // SAFETY: `at` is within the mapping, which is readable.
+                unsafe { std::ptr::read_volatile(map.cast::<u8>().add(at)) };
+            }
+        };
+        // SAFETY: the forked child allocates nothing and calls only fork(2),
+        // setpgid(2) and pause(2) besides reading the mapping.
+        let root = unsafe { libc::fork() };
+        assert!(root >= 0);
+        if root == 0 {
+            // SAFETY: setpgid(2) on itself, to lead the group the test ends.
+            unsafe { libc::setpgid(0, 0) };
+            touch();
+            // SAFETY: as the first fork; the grandchild runs the same code from here.
+            unsafe { libc::fork() };
+            touch();
+            loop {
+                // SAFETY: pause(2) waits for the test's SIGKILL and touches no memory.
+                unsafe { libc::pause() };
+            }
+        }
+        // SAFETY: setpgid(2) on this test's child, as it does itself.
+        unsafe { libc::setpgid(root, root) };
+        let _group = Group(root);
+        let root = Pid::from_u32(u32::try_from(root).unwrap());
+        let mut system = System::new().unwrap();
+        until(
+            "the parent and its child each hold the file resident",
+            || {
+                refresh(&mut system);
+                let tree = tree(&system, root);
+                tree.len() == 2
+                    && (tree.iter()).all(|&((pid, _), _, _)| {
+                        (system.process(Pid::from_u32(pid)))
+                            .is_some_and(|p| p.memory() > SHARED as u64 * 9 / 10)
+                    })
+            },
+        );
+        let counted: u64 = (tree(&system, root).iter())
+            .map(|&(_, bytes, _)| bytes)
+            .sum();
+        // SAFETY: the mapping this test made, which nothing reads now.
+        unsafe { libc::munmap(map, SHARED) };
+        assert!(
+            counted < SHARED as u64 * 3 / 2,
+            "{} MiB counted for {} MiB shared",
+            counted >> 20,
+            SHARED >> 20
+        );
     }
 
     /// A shell whose children each burn some 10 ms and are reaped long before

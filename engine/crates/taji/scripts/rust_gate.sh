@@ -17,7 +17,7 @@ case $PACKAGE in
   *) BIN=$PACKAGE/bin PYTHON=$PACKAGE/python ;;
 esac
 EXE=""; [ -e "$BIN/taji.exe" ] && EXE=.exe
-PY=$ROOT/.python/python; [ -x "$ROOT/.python/python.exe" ] && PY=$ROOT/.python/python.exe
+PY=$ROOT/.python/python  # on Windows too: python.exe beside it lacks the env that holds pyarrow
 [ -x "$PY" ] || { echo "no $PY: make setup" >&2; exit 1; }
 
 FAILED=0

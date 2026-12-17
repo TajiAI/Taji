@@ -4800,6 +4800,13 @@ function noLiveScene(rows: Listed[], error: string, code: string | null): Tree {
   };
 }
 
+/** AAPL 1m live off Alpaca after Robinhood's window closed: its status names robinhood-web down, and that it reopens. */
+function downScene(): Tree {
+  const tree = chartScene("AAPL", "1m", walk(200, 60, 231, 0.6, 0.01), EQUITY, []);
+  const bars = `desk/${DESK}/chart/1/series`;
+  return { ...tree, [bars]: { ...(tree[bars] as object), source: "alpaca", liveness: "live", down: [{ provider: "robinhood-web", reason: "Robinhood's window closed", reopen: true }] } };
+}
+
 /** Tradovate alone linked: nothing streams AAPL, SPY or NVDA, each stream refused `not_served`. */
 const TRADOVATE_OFF = Object.fromEntries(
   ["AAPL", "SPY", "NVDA"].map((symbol) => [symbol, { type: "error", status: 501, error: { error: "not_served", product: "quotes", skipped: [{ provider: "tradovate", reason: "serves no equity quotes" }], reason: "tradovate: serves no equity quotes" } }]),
@@ -7973,6 +7980,17 @@ export const SCENES: Scene[] = [
     tree: besideChart(noLiveScene(unquotedList("", true), 'massive: serves adjustment raw, split; pass one as "adjustment"', null), ["watchlist", "details"]),
     quoteOff: MASSIVE_OFF,
     book: PAPER,
+  },
+  {
+    id: "chart-down-reopen",
+    title: "AAPL 1m live off Alpaca after Robinhood's window closed: the pill's ! chip, its card naming Robinhood's feed broken and why, with Reopen",
+    url: "?view=desk",
+    tree: downScene(),
+    book: PAPER,
+    answers: { "link/data/reopen": { status: 200, body: { reopened: "robinhood-web" } } },
+    // The press focuses the pill and Enter opens it: the legend reflows under the press, so its release clicks the legend.
+    click: { at: '[data-eid="pane.legend.status"]' },
+    key: "Enter",
   },
   {
     id: "watchlist-lagged",

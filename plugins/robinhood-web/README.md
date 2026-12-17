@@ -8,7 +8,7 @@ You need Google Chrome: you sign in on Robinhood's page, and Taji keeps the sess
 
 ## Link
 
-Start `robinhood-web` from Connections in the window, or run `taji link robinhood-web`. You sign in on Robinhood's page in Chrome, Edge, Chromium or Brave (the first installed, in that order); your Agentic link is untouched. Uses Robinhood's web API; not officially supported by Robinhood. It can stop without notice.
+Start `robinhood-web` from Connections in the window, or run `taji link robinhood-web`. You sign in on Robinhood's page in Google Chrome (the only browser it supports); your Agentic link is untouched. Uses Robinhood's web API; not officially supported by Robinhood. It can stop without notice.
 
 ### Linking
 

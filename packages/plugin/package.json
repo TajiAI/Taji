@@ -27,6 +27,6 @@
     "ajv": "8.20.0",
     "playwright-core": "1.66.0",
     "typescript": "7.0.2",
-    "vite": "8.4.2"
+    "vite": "8.4.3"
   }
 }

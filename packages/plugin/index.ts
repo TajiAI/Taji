@@ -3,7 +3,7 @@
 // `test.ts`. A plugin's contributions are `plugin.ts`'s.
 export type { AccountRow, AwaitingOrder, AwaitingOrders, LinkNode } from "./state/account";
 export { bookAccountOf, bookPath, positionOf, useBook, type BookAccount, type BookFill, type BookLeg, type BookNode, type BookPlaced, type BookPosition, type BookStop, type BookTotals } from "./state/book";
-export { subscribeBars, type BarFrame, type Candidate, type Draw, type Segment, type StyleWords } from "./state/bars";
+export { subscribeBars, type BarFrame, type Candidate, type DownProvider, type Draw, type Segment, type StyleWords } from "./state/bars";
 export type { Limit, LimitsNode, Login } from "./state/limits";
 export { markNote, marksNote, positionsRefusalOf, usePositions, type MarkNote, type PositionRow, type PositionTotals, type Positions } from "./state/positions";
 export { QUOTED, useDayQuote, useQuotes, type Quote } from "./state/quotes";

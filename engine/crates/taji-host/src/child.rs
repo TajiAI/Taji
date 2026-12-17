@@ -543,7 +543,7 @@ fn sample(children: Weak<Children>, total: u64) {
                     .map(|(k, kid)| (*k, kid.pid))
                     .collect()
             };
-            if trees.resident(roots.iter().map(|&(_, pid)| pid)) > total
+            if trees.footprint(roots.iter().map(|&(_, pid)| pid)) > total
                 && let Some((newest, _)) = roots.last()
                 && let Some(kid) = lock(&me.live).running.get(newest)
             {

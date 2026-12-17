@@ -6,6 +6,10 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Added
 
+- Wire 0.10.0, additive: `POST /verb/link/data/reopen` (`DataReopened`, `Reopening`, refusal `not_reopenable`) starts a provider's feed again; a bars `status` frame's `down` (`DownProvider`: provider, reason, `reopen`) names a provider whose feed is down, and the chart's status card offers Reopen.
+- Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `DownProvider`, and a chart's bars state carries `down`.
+- With `TAJI_ROBINHOOD_WINDOW=1`, Robinhood Web reads live 1m bars for stocks (a `24h` chart included), crypto pairs and a future's front contract from a Robinhood Legend window Taji keeps in its own Chrome profile, parked in a screen corner; Taji calls no Robinhood API itself.
+- A `24h` stock chart no provider has overnight history for shows its extended hours, the overnight as a gap, and streams.
 - Wire 0.10.0, additive: each class of a `readiness` carries `short`, the sentence in a list's few words (`Ready · Yahoo Finance`, `Needs a source · Alpaca, Databento +2`, `Not available`); the Catalog shows it, the sentence in its tip.
 - Plugin API 0.4.0, additive: a `[[ui.panes]]` row may carry `description`, one sentence of at most 200 characters, the catalog's line under its label (`UiPane.description` in taji.json).
 - Wire 0.10.0, additive: an approval carries `stakes` (`Stakes`: the act's verb, one sentence, side, cost, share of buying power, stops, risk, fee and rows), a strategy's arm and resume too; an agent permission's `acts` carries `stakes` and `waits`, and where `waits` names a later approval the kernel answers the permission `allow_once` unframed; `GET /read/trading/<acct>/awaiting` lists the orders waiting for approval on an account (`AwaitingOrders`), framed `changed trading/<acct>/awaiting`.
@@ -66,7 +70,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Robinhood Agentic places orders: its link is no longer refused until a live walk.
 - The packages carry ruff, ty, tsc and Biome, so a written plugin declaring no packages is checked at its first write without reaching PyPI or npm; the installed size grows 163 MB on macOS and 206 MB on Windows.
 - The Agent panel runs Claude Code and Codex on the Bun Taji ships, so neither needs Node, npm, `claude` or `codex` installed.
-- Robinhood Web's link signs in with Google Chrome, Microsoft Edge, Chromium or Brave, the first found in that order, on macOS, Windows and Linux.
+- Robinhood Web's link signs in with Google Chrome alone, on macOS, Windows and Linux; with no Chrome installed the link says so.
 - Wire 0.10.0, breaking: automations are strategies: `/read/strategies` and `/verb/strategies/…` replace `/read/automations` and `/verb/automations/…`, the `Automation*` types are `Strategy*`, the event kind `automation_held` is `strategy_held`, a link account's `automations` is `strategies`, and the frame's change path is `strategies`. Armed rows stay armed; the plugin lane, the child's hello and the Rust SDK's `automation` module keep their names.
 - O4 (decision 0013 replaces 0012): a pane may stage an order draft into Taji's ticket and ask to place it; a pane's place always waits for the person's approval, whatever the account's approvals setting, and the approval names the pane. A pane never approves its own order.
 - Wire 0.10.0, breaking: a draft's `actor` may be a pane's (`Actor` gains `Pane`); its proposal names the pane in `pane`, its `chip` reads `STAGED · <who>'s pane` and its `verbatim` `<who>'s pane staged this; sending is yours.`, and a chart's staged line wears `pane`.

@@ -4497,7 +4497,6 @@
           "last"
         ],
         "screener": [
-          "name",
           "list"
         ],
         "search": [
@@ -4661,7 +4660,6 @@
           "last"
         ],
         "screener": [
-          "name",
           "list"
         ],
         "search": [
@@ -9098,7 +9096,7 @@
       "offered": true,
       "offered_multi_leg": null,
       "offered_orders": {
-        "as_of": "2026-11-19",
+        "as_of": "2026-12-17",
         "constraints": [],
         "fractional": true,
         "kinds": [
@@ -9158,20 +9156,20 @@
     {
       "approved": [],
       "class": "future",
-      "constraints": null,
+      "constraints": [],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
       "multi_leg": false,
-      "notional": null,
+      "notional": false,
       "offered": false,
       "offered_multi_leg": null,
       "offered_orders": {
-        "as_of": "2026-11-19",
+        "as_of": "2026-12-17",
         "constraints": [],
         "fractional": false,
         "kinds": [],
@@ -9181,19 +9179,19 @@
         "source": "the vendor's tools/list",
         "tifs": []
       },
-      "order_kinds": null,
+      "order_kinds": [],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
+      "sessions": [],
       "short": null,
-      "tif": null,
+      "tif": [],
       "trade": false,
       "venue": "robinhood-agentic"
     },
     {
       "approved": [],
       "class": "option",
-      "constraints": null,
+      "constraints": [],
       "data": true,
       "fees": {
         "as_of": "2026-09-17",
@@ -9203,17 +9201,17 @@
         "per_share": "0",
         "source": "cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf"
       },
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": true,
       "linked": false,
       "live": true,
       "measured": "not measured",
-      "multi_leg": false,
-      "notional": null,
+      "multi_leg": true,
+      "notional": false,
       "offered": true,
-      "offered_multi_leg": false,
+      "offered_multi_leg": true,
       "offered_orders": {
-        "as_of": "2026-11-19",
+        "as_of": "2026-12-17",
         "constraints": [],
         "fractional": false,
         "kinds": [
@@ -9234,12 +9232,23 @@
           "gtc"
         ]
       },
-      "order_kinds": null,
+      "order_kinds": [
+        "market",
+        "limit",
+        "stop",
+        "stop_limit"
+      ],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
-      "short": null,
-      "tif": null,
+      "sessions": [
+        "regular",
+        "24h"
+      ],
+      "short": true,
+      "tif": [
+        "day",
+        "gtc"
+      ],
       "trade": true,
       "venue": "robinhood-agentic"
     },
@@ -9259,7 +9268,7 @@
       "offered": true,
       "offered_multi_leg": null,
       "offered_orders": {
-        "as_of": "2026-11-19",
+        "as_of": "2026-12-17",
         "constraints": [],
         "fractional": true,
         "kinds": [
@@ -9289,25 +9298,25 @@
     {
       "approved": [],
       "class": "future_option",
-      "constraints": null,
+      "constraints": [],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
       "multi_leg": false,
-      "notional": null,
+      "notional": false,
       "offered": null,
       "offered_multi_leg": null,
       "offered_orders": null,
-      "order_kinds": null,
+      "order_kinds": [],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
+      "sessions": [],
       "short": null,
-      "tif": null,
+      "tif": [],
       "trade": false,
       "venue": "robinhood-agentic"
     },
@@ -9327,7 +9336,7 @@
       "offered": false,
       "offered_multi_leg": null,
       "offered_orders": {
-        "as_of": "2026-11-19",
+        "as_of": "2026-12-17",
         "constraints": [],
         "fractional": false,
         "kinds": [],

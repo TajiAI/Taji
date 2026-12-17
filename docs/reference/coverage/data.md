@@ -102,7 +102,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 | Field | alpaca | massive | ibkr | schwab | yahoo |
 |---|---|---|---|---|---|
-| name | — | — | filled | filled | filled |
+| name | — | — | — | filled | filled |
 | last | filled | filled | — | filled | filled |
 | change | filled | filled | — | — | filled |
 | change_pct | filled | filled | — | filled | filled |
@@ -292,7 +292,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 | Field | massive | ibkr |
 |---|---|---|
-| name | filled | filled |
+| name | filled | — |
 | last | filled | — |
 | change | filled | — |
 | change_pct | filled | — |

@@ -1174,7 +1174,7 @@ fn an_installed_plugins_sidecar_past_its_ceiling_is_ended() {
     let state = common::real(state.path());
     let code = package(root.path(), &acme("[\"child\", \"hog\"]", &[]));
     let small = Ceiling {
-        resident: 64 << 20,
+        footprint: 64 << 20,
         ..Ceiling::SIDECAR
     };
     let (process, gate) = followed(&code, &state, small, |_| {});

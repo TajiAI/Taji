@@ -1,0 +1,1210 @@
+//! Robinhood's window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
+//! `<state dir>/robinhood-window/profile`, for the kernel's life. It waits for the user's own sign-in, turns the tap
+//! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
+//! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the hub reads
+//! to pass the provider over, and lapses the stream; Reopen ([`Shared::reopen`]) runs the page again, or a new Chrome.
+
+pub(crate) mod cdp;
+pub(crate) mod legend;
+pub(crate) mod tap;
+
+use std::convert::Infallible;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use taji_plugin::launch::{Refused, Run, Sidecar};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::{Control, RhWebStream, WindowEnd, locked};
+use cdp::{Cdp, CdpError, Event, Method};
+use legend::{Miss, Page};
+use tap::{At, Out, Tap, at};
+
+const LEGEND: &str = "https://robinhood.com/legend";
+/// Off every screen, never minimized (handbook §2).
+const PARKED: (i64, i64, i64, i64) = (100_000, 100_000, 2400, 1400);
+const SHOWN: (i64, i64, i64, i64) = (80, 80, 1280, 900);
+const SIGN_IN: Duration = Duration::from_secs(20);
+const LAYOUTS: Duration = Duration::from_secs(20);
+const FRONT: Duration = Duration::from_secs(15);
+const NEW_LAYOUT: Duration = Duration::from_secs(10);
+const SEEN: Duration = Duration::from_secs(30);
+const READY_TICK: Duration = Duration::from_secs(5);
+const STEER_GAP: Duration = Duration::from_secs(3);
+const CONFIRM: Duration = Duration::from_secs(6);
+const MISSES: u32 = 3;
+/// The DevTools port is picked once per install from here: below macOS's (49152) and Linux's (32768) ephemeral ports.
+const PORTS: std::ops::Range<u16> = 10_000..32_768;
+
+/// The window's health; the words are the provider's `down` sentence on the wire.
+#[derive(Debug, Clone, PartialEq)]
+enum Health {
+    Starting,
+    SignedOut,
+    Hidden,
+    LayoutMissing,
+    LayoutCap,
+    Drift(String),
+    /// With the supervisor's words when it refused the start.
+    Closed(Option<String>),
+    Ready,
+}
+
+impl Health {
+    fn name(&self) -> &'static str {
+        match self {
+            Health::Starting => "starting",
+            Health::SignedOut => "signed out",
+            Health::Hidden => "hidden",
+            Health::LayoutMissing => "layout missing",
+            Health::LayoutCap => "layout cap",
+            Health::Drift(_) => "drift",
+            Health::Closed(_) => "window closed",
+            Health::Ready => "ready",
+        }
+    }
+
+    fn down(&self) -> Option<String> {
+        Some(match self {
+            Health::Starting => "Robinhood's window is starting".into(),
+            Health::SignedOut => "Sign in to Robinhood in Taji's Chrome window".into(),
+            Health::Hidden => "Robinhood's window is hidden, so Taji cannot switch symbols".into(),
+            Health::LayoutMissing => "Taji's Robinhood Legend layout is not in front".into(),
+            Health::LayoutCap => "Robinhood Legend holds 8 layouts: delete one, then reopen".into(),
+            Health::Drift(why) => format!("Robinhood Legend changed: {why}"),
+            Health::Closed(None) => "Robinhood's window closed".into(),
+            Health::Closed(Some(words)) => format!("Robinhood's window closed: {words}"),
+            Health::Ready => return None,
+        })
+    }
+}
+
+impl From<CdpError> for Health {
+    fn from(e: CdpError) -> Self {
+        match e {
+            CdpError::Closed => Health::Closed(None),
+            CdpError::Timeout(method) => Health::Drift(format!("Chrome did not answer {method}")),
+            CdpError::Protocol { .. } | CdpError::Refused(_) => {
+                Health::Drift("Chrome refused a call".into())
+            }
+        }
+    }
+}
+
+/// A steering miss as a state: no visible page is hidden, any other is drift.
+impl From<Miss> for Health {
+    fn from(m: Miss) -> Self {
+        match m {
+            Miss::NotThere(legend::VISIBLE) => Health::Hidden,
+            Miss::NotThere(what) => Health::Drift(format!("expected {what}")),
+            Miss::Covered => Health::Drift("a control was covered".into()),
+            Miss::Zoomed => Health::Drift("the page is zoomed".into()),
+            Miss::Dialog => Health::Drift("a dialog opened".into()),
+            Miss::Refused => Health::Drift("a control was off Taji's list".into()),
+            Miss::Cdp(e) => e.into(),
+        }
+    }
+}
+
+/// What the source, the window task and the Reopen verb share, built once in `Plugin::build`.
+pub(crate) struct Shared {
+    sidecar: Sidecar,
+    /// `<state dir>/robinhood-window`.
+    dir: PathBuf,
+    on: bool,
+    down: Arc<Mutex<Option<String>>>,
+    orders: mpsc::UnboundedSender<Control>,
+    /// The orders' reader, until the task takes it.
+    inbox: Mutex<Option<mpsc::UnboundedReceiver<Control>>>,
+    stream: Mutex<Weak<RhWebStream>>,
+    reopen: Notify,
+    started: AtomicBool,
+    /// The state last set, so each change is logged once.
+    health: Mutex<Option<Health>>,
+}
+
+impl Shared {
+    /// With `on`, down as starting until the task is ready.
+    pub(crate) fn new(sidecar: Sidecar, dir: PathBuf, on: bool) -> Self {
+        let (orders, inbox) = mpsc::unbounded_channel();
+        Self {
+            sidecar,
+            dir,
+            on,
+            down: Arc::new(Mutex::new(on.then(|| Health::Starting.down()).flatten())),
+            orders,
+            inbox: Mutex::new(Some(inbox)),
+            stream: Mutex::default(),
+            reopen: Notify::new(),
+            started: AtomicBool::new(false),
+            health: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn on(&self) -> bool {
+        self.on
+    }
+
+    /// A window stream's end of the task.
+    pub(crate) fn end(&self) -> WindowEnd {
+        WindowEnd {
+            orders: self.orders.clone(),
+            down: self.down.clone(),
+        }
+    }
+
+    /// `stream` is the one the task feeds; the one it replaces lapses.
+    pub(crate) fn seat(&self, stream: &Arc<RhWebStream>) {
+        let old = std::mem::replace(&mut *locked(&self.stream), Arc::downgrade(stream));
+        if let Some(old) = old.upgrade()
+            && !Arc::ptr_eq(&old, stream)
+        {
+            old.lapse();
+        }
+    }
+
+    /// Why the window is down; `None` while ready, and always with the switch off.
+    pub(crate) fn down(&self) -> Option<String> {
+        locked(&self.down).clone()
+    }
+
+    /// An off sidecar may start again, and the task runs the page again, or a new Chrome if it is gone.
+    pub(crate) fn reopen(&self) {
+        self.sidecar.anew();
+        self.reopen.notify_one();
+    }
+
+    /// True once: the caller spawns [`run`].
+    pub(crate) fn start(&self) -> bool {
+        !self.started.swap(true, Ordering::SeqCst)
+    }
+
+    fn stream(&self) -> Option<Arc<RhWebStream>> {
+        locked(&self.stream).upgrade()
+    }
+
+    fn ready(&self) -> bool {
+        locked(&self.down).is_none()
+    }
+
+    fn set(&self, health: Health) {
+        *locked(&self.down) = health.down();
+        let changed = locked(&self.health).replace(health.clone()) != Some(health.clone());
+        if changed {
+            log::info!("robinhood-web: window {}", health.name());
+        }
+        if let Some(stream) = self.stream() {
+            match health {
+                Health::Ready => stream.up(),
+                _ => stream.lapse(),
+            }
+        }
+    }
+
+    /// The helper started on the profile and the install's port, or the supervisor's words.
+    async fn launch(&self) -> Result<Run, String> {
+        let port = port(&self.dir).map_err(|e| e.to_string())?;
+        let profile = self.dir.join("profile").to_string_lossy().into_owned();
+        (self.sidecar.start([profile, port.to_string()]).await).map_err(|refused| match refused {
+            Refused::Off(words) | Refused::Missing(words) => words,
+        })
+    }
+}
+
+/// The install's DevTools port, picked at random the first time.
+fn port(dir: &Path) -> std::io::Result<u16> {
+    let path = dir.join("port");
+    if let Some(port) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u16>().ok())
+        .filter(|port| PORTS.contains(port))
+    {
+        return Ok(port);
+    }
+    let span = u128::from(PORTS.end - PORTS.start);
+    // Random bits for a port, not an id.
+    #[allow(clippy::disallowed_methods)]
+    let bits = uuid::Uuid::new_v4().as_u128();
+    let port = PORTS.start + u16::try_from(bits % span).unwrap_or(0);
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(&path, format!("{port}\n"))?;
+    Ok(port)
+}
+
+/// Taji's layout id, as built: one line of 36 of `0-9a-f-`.
+fn stored_layout(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("layout")).ok()?;
+    let id = text.trim();
+    (id.len() == 36
+        && id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')))
+    .then(|| id.to_string())
+}
+
+/// The window task: one Chrome life after another, each started at once or by Reopen. A dropped task drops its
+/// `Run`, and the supervisor closes Chrome.
+pub(crate) async fn run(shared: Arc<Shared>) {
+    let Some(mut orders) = locked(&shared.inbox).take() else {
+        return;
+    };
+    loop {
+        shared.set(Health::Starting);
+        let run = match shared.launch().await {
+            Ok(run) => run,
+            Err(words) => {
+                shared.set(Health::Closed(Some(words)));
+                shared.reopen.notified().await;
+                continue;
+            }
+        };
+        let (life, _tasks) = Life::begin(&shared, run);
+        loop {
+            let health = tokio::select! {
+                health = page(&shared, &life, &mut orders) => health,
+                () = shared.reopen.notified() => {
+                    if life.gone() {
+                        break;
+                    }
+                    shared.set(Health::Starting);
+                    continue;
+                }
+            };
+            shared.set(health);
+            tokio::select! {
+                () = shared.reopen.notified() => {}
+                () = life.lost() => {
+                    shared.set(Health::Closed(None));
+                    shared.reopen.notified().await;
+                }
+            }
+            if life.gone() {
+                break;
+            }
+            shared.set(Health::Starting);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Ids {
+    target: String,
+    session: String,
+    window: i64,
+}
+
+/// One Chrome's life: its client, the tap over its page, and what the event pump tells the page flow.
+struct Life {
+    cdp: Cdp,
+    t0: Instant,
+    tap: Mutex<Tap>,
+    page: Mutex<Option<Ids>>,
+    detached: watch::Sender<bool>,
+    gone: watch::Sender<bool>,
+    /// The tap is on: each child session attached is enabled too.
+    net: AtomicBool,
+    /// The deep adds seen while a steer awaits its confirmation.
+    steering: Mutex<Option<Vec<(String, String)>>>,
+}
+
+impl Life {
+    /// The client over `run`: one task writes its lines to stdin, then feeds stdout's to the client and, at their
+    /// end, reads the exit; another pumps the client's events. Both end with the returned set.
+    fn begin(shared: &Arc<Shared>, run: Run) -> (Arc<Life>, JoinSet<()>) {
+        let (out, lines) = mpsc::channel(64);
+        let (feed, inp) = mpsc::channel(1024);
+        let (cdp, events) = Cdp::new(out, inp);
+        let life = Arc::new(Life {
+            cdp,
+            t0: Instant::now(),
+            tap: Mutex::default(),
+            page: Mutex::default(),
+            detached: watch::Sender::new(false),
+            gone: watch::Sender::new(false),
+            net: AtomicBool::new(false),
+            steering: Mutex::default(),
+        });
+        let mut tasks = JoinSet::new();
+        tasks.spawn(io(run, lines, feed, life.clone()));
+        tasks.spawn(pump(shared.clone(), life.clone(), events));
+        (life, tasks)
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.t0.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn gone(&self) -> bool {
+        *self.gone.borrow()
+    }
+
+    fn is_page(&self, session: &str) -> bool {
+        locked(&self.page)
+            .as_ref()
+            .is_some_and(|ids| ids.session == session)
+    }
+
+    /// Chrome ended or the page detached or crashed.
+    async fn lost(&self) {
+        let (mut gone, mut detached) = (self.gone.subscribe(), self.detached.subscribe());
+        tokio::select! {
+            _ = gone.wait_for(|g| *g) => {}
+            _ = detached.wait_for(|d| *d) => {}
+        }
+    }
+
+    fn visible_now(&self) -> bool {
+        locked(&self.tap).visible(self.now_ms()) == Some(true)
+    }
+
+    /// Check 2 before a click: the page is visible, re-read each second for up to 30 s.
+    async fn visible(&self) -> Result<(), Health> {
+        let end = Instant::now() + SEEN;
+        while !self.visible_now() {
+            if Instant::now() >= end {
+                return Err(Health::Hidden);
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+        Ok(())
+    }
+
+    async fn call(&self, m: Method, params: Value, session: Option<&str>) -> Result<Value, Health> {
+        Ok(self.cdp.call(m, params, session).await?)
+    }
+
+    /// The page's URL; a failed read is a closed window.
+    async fn url(&self, ids: &Ids) -> Result<String, Health> {
+        let info = (self.cdp)
+            .call(
+                Method::TargetGetTargetInfo,
+                json!({"targetId": ids.target}),
+                None,
+            )
+            .await
+            .map_err(|_| Health::Closed(None))?;
+        Ok(info["targetInfo"]["url"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// The URL's layout id, re-read each second until `want` takes it or `within` passes.
+    async fn layout(
+        &self,
+        ids: &Ids,
+        within: Duration,
+        want: impl Fn(&str) -> bool,
+    ) -> Result<Option<String>, Health> {
+        let end = Instant::now() + within;
+        loop {
+            if let At::Layout(id) = at(&self.url(ids).await?)
+                && want(&id)
+            {
+                return Ok(Some(id));
+            }
+            if Instant::now() >= end {
+                return Ok(None);
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// The window moved to the rectangle, restored first when minimized, maximized or fullscreen: Chrome refuses
+    /// a rectangle on those.
+    async fn bounds(
+        &self,
+        ids: &Ids,
+        (left, top, width, height): (i64, i64, i64, i64),
+    ) -> Result<(), Health> {
+        let now = self
+            .call(
+                Method::BrowserGetWindowBounds,
+                json!({"windowId": ids.window}),
+                None,
+            )
+            .await?;
+        if now["bounds"]["windowState"]
+            .as_str()
+            .is_some_and(|state| state != "normal")
+        {
+            self.call(
+                Method::BrowserSetWindowBounds,
+                json!({"windowId": ids.window, "bounds": {"windowState": "normal"}}),
+                None,
+            )
+            .await?;
+        }
+        let bounds = json!({"left": left, "top": top, "width": width, "height": height});
+        self.call(
+            Method::BrowserSetWindowBounds,
+            json!({"windowId": ids.window, "bounds": bounds}),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The page kept from an earlier run, else a new one in its own window.
+    async fn ensure_page(&self) -> Result<Ids, Health> {
+        if let Some(ids) = locked(&self.page).clone() {
+            return Ok(ids);
+        }
+        let made = self
+            .call(
+                Method::TargetCreateTarget,
+                json!({"url": "about:blank", "newWindow": true}),
+                None,
+            )
+            .await?;
+        let target = text(&made, "targetId")?;
+        let attached = self
+            .call(
+                Method::TargetAttachToTarget,
+                json!({"targetId": target, "flatten": true}),
+                None,
+            )
+            .await?;
+        let session = text(&attached, "sessionId")?;
+        self.net.store(false, Ordering::SeqCst);
+        // Before the first call on it, so its detach is known.
+        *locked(&self.page) = Some(Ids {
+            target: target.clone(),
+            session: session.clone(),
+            window: 0,
+        });
+        self.call(
+            Method::TargetSetAutoAttach,
+            json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}),
+            Some(&session),
+        )
+        .await?;
+        let window = self
+            .call(
+                Method::BrowserGetWindowForTarget,
+                json!({"targetId": target}),
+                None,
+            )
+            .await?["windowId"]
+            .as_i64()
+            .ok_or_else(|| Health::Drift("Chrome named no window for its page".into()))?;
+        let ids = Ids {
+            target,
+            session,
+            window,
+        };
+        *locked(&self.page) = Some(ids.clone());
+        Ok(ids)
+    }
+}
+
+fn text(reply: &Value, key: &str) -> Result<String, Health> {
+    reply[key]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| Health::Drift(format!("Chrome answered no {key}")))
+}
+
+/// The helper's lines both ways; at stdout's end the client closes and its exit is read.
+async fn io(
+    run: Run,
+    mut lines: mpsc::Receiver<String>,
+    feed: mpsc::Sender<String>,
+    life: Arc<Life>,
+) {
+    let (stdin, run) = run.split();
+    // Declared before `run`, so dropped after it: a stdin closed first ends the helper on its own, counted.
+    let mut stdin = stdin;
+    let mut run = run;
+    let write = async {
+        while let Some(line) = lines.recv().await {
+            if stdin.send(&line).await.is_err() {
+                break;
+            }
+        }
+        std::future::pending::<()>().await;
+    };
+    let read = async {
+        while let Some(line) = run.line().await {
+            if feed.send(line).await.is_err() {
+                break;
+            }
+        }
+        drop(feed);
+        run.exited().await
+    };
+    let ended = tokio::select! {
+        ended = read => ended,
+        () = write => unreachable!("the write loop never ends"),
+    };
+    log::info!(
+        "robinhood-web: the window's helper exited ({:?}{})",
+        ended.status,
+        ended.why.map(|why| format!(", {why}")).unwrap_or_default()
+    );
+    life.gone.send_replace(true);
+}
+
+/// Each event through the tap: live rows and keepalives to the seated stream while ready, a layouts body fetched,
+/// a child session enabled once the tap is on, the page's detach or crash noted.
+async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<Event>) {
+    while let Some(ev) = events.recv().await {
+        let session = ev.params["sessionId"].as_str();
+        match ev.method.as_str() {
+            "Target.detachedFromTarget" if session.is_some_and(|s| life.is_page(s)) => {
+                life.detached.send_replace(true);
+            }
+            // A crashed renderer keeps its session attached; its page is as gone as a detached one.
+            "Inspector.targetCrashed" if ev.session.as_deref().is_some_and(|s| life.is_page(s)) => {
+                life.detached.send_replace(true);
+            }
+            "Target.attachedToTarget" if life.net.load(Ordering::SeqCst) => {
+                if let Some(child) = session.map(str::to_string) {
+                    let life = life.clone();
+                    tokio::spawn(async move {
+                        let enable = json!({"maxPostDataSize": 1});
+                        let _ = (life.cdp)
+                            .call(Method::NetworkEnable, enable, Some(&child))
+                            .await;
+                    });
+                }
+            }
+            _ => {}
+        }
+        let outs = locked(&life.tap).event(&ev, life.now_ms());
+        for out in outs {
+            match out {
+                Out::Bars(rows) if shared.ready() => {
+                    if let Some(stream) = shared.stream() {
+                        stream.deliver(rows);
+                    }
+                }
+                Out::Keepalive if shared.ready() => {
+                    if let Some(stream) = shared.stream() {
+                        stream.beat();
+                    }
+                }
+                Out::Added { symbol, period } => {
+                    if let Some(seen) = locked(&life.steering).as_mut() {
+                        seen.push((symbol, period));
+                    }
+                }
+                Out::WantBody {
+                    request_id,
+                    session,
+                } => {
+                    let life = life.clone();
+                    tokio::spawn(async move {
+                        let read = json!({"requestId": request_id});
+                        let Ok(body) = (life.cdp)
+                            .call(Method::NetworkGetResponseBody, read, session.as_deref())
+                            .await
+                        else {
+                            return;
+                        };
+                        if body["base64Encoded"] != true
+                            && let Some(text) = body["body"].as_str()
+                        {
+                            locked(&life.tap).body(text.to_string());
+                        }
+                    });
+                }
+                Out::Bars(_) | Out::Keepalive => {}
+            }
+        }
+    }
+}
+
+/// The page flow until it stops, in the state it stopped in.
+async fn page(
+    shared: &Shared,
+    life: &Life,
+    orders: &mut mpsc::UnboundedReceiver<Control>,
+) -> Health {
+    if *life.detached.borrow() {
+        *locked(&life.page) = None;
+        life.detached.send_replace(false);
+    }
+    let flow = async {
+        match flow(shared, life, orders).await {
+            Ok(never) => match never {},
+            Err(health) => health,
+        }
+    };
+    tokio::select! {
+        health = flow => health,
+        () = life.lost() => Health::Closed(None),
+    }
+}
+
+async fn flow(
+    shared: &Shared,
+    life: &Life,
+    orders: &mut mpsc::UnboundedReceiver<Control>,
+) -> Result<Infallible, Health> {
+    *locked(&life.tap) = Tap::default();
+    *locked(&life.steering) = None;
+    let ids = life.ensure_page().await?;
+    life.bounds(&ids, PARKED).await?;
+    let session = Some(ids.session.as_str());
+    life.call(Method::PageNavigate, json!({"url": LEGEND}), session)
+        .await?;
+
+    // The sign-in is the user's, by hand, in the shown window; Taji only reads the URL.
+    if life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {
+        shared.set(Health::SignedOut);
+        life.bounds(&ids, SHOWN).await?;
+        while life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {}
+        shared.set(Health::Starting);
+    }
+
+    // The tap from the first frame of a reloaded page.
+    life.call(
+        Method::NetworkEnable,
+        json!({"maxPostDataSize": 1}),
+        session,
+    )
+    .await?;
+    life.net.store(true, Ordering::SeqCst);
+    life.call(Method::PageReload, json!({}), session).await?;
+    if life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {
+        return Err(Health::Drift("the page left Legend on its reload".into()));
+    }
+    life.bounds(&ids, PARKED).await?;
+
+    let body = {
+        let end = Instant::now() + LAYOUTS;
+        loop {
+            if let Some(body) = locked(&life.tap).layouts().map(str::to_string) {
+                break body;
+            }
+            if Instant::now() >= end {
+                return Err(Health::Drift("no layouts were read".into()));
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    };
+    let p = Page {
+        cdp: &life.cdp,
+        session: &ids.session,
+    };
+    let taji = match stored_layout(&shared.dir).filter(|id| body.contains(id.as_str())) {
+        Some(id) => {
+            if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == id) {
+                let url = format!("{LEGEND}/layout/{id}");
+                life.call(Method::PageNavigate, json!({"url": url}), session)
+                    .await?;
+                if life
+                    .layout(&ids, FRONT, |front| front == id)
+                    .await?
+                    .is_none()
+                {
+                    return Err(Health::LayoutMissing);
+                }
+            }
+            id
+        }
+        None => build(shared, life, &ids, &p).await?,
+    };
+
+    // The chart, unless Taji's layout already shows one.
+    let mut nodes = p.settled().await?;
+    if legend::symbol_buttons(&nodes).is_empty() {
+        life.visible().await?;
+        p.add_chart().await?;
+        nodes = p.nodes().await?;
+    }
+    if legend::check(&nodes).is_err() {
+        life.visible().await?;
+        nodes = p.unlinked().await?;
+    }
+    let mut shown = legend::symbol_button(&nodes)?.1.name.clone();
+    shared.set(Health::Ready);
+
+    let mut last: Option<Instant> = None;
+    let mut misses: (String, u32) = (String::new(), 0);
+    loop {
+        let _ = timeout(READY_TICK, orders.recv()).await;
+        while orders.try_recv().is_ok() {}
+        let stream = shared.stream();
+        if let Some(stream) = &stream {
+            stream.sweep();
+        }
+        // Check 1.
+        if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == taji) {
+            return Err(Health::LayoutMissing);
+        }
+        let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
+            continue;
+        };
+        if legend::shows(&shown, &want) {
+            continue;
+        }
+        if let Some(last) = last {
+            sleep(STEER_GAP.saturating_sub(last.elapsed())).await;
+        }
+        life.visible().await?;
+        last = Some(Instant::now());
+        if steer(life, &p, &want).await? {
+            shown = want;
+            misses = (String::new(), 0);
+            continue;
+        }
+        if misses.0 == want {
+            misses.1 += 1;
+        } else {
+            misses = (want.clone(), 1);
+        }
+        if misses.1 >= MISSES {
+            return Err(Health::Drift(format!(
+                "Taji's chart did not switch to {want}"
+            )));
+        }
+    }
+}
+
+/// Taji's layout built from scratch, its id kept the moment the URL shows it.
+async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<String, Health> {
+    let before = match at(&life.url(ids).await?) {
+        At::Layout(id) => Some(id),
+        _ => None,
+    };
+    life.visible().await?;
+    p.begin_layout().await.map_err(|m| match m {
+        Miss::NotThere(legend::OPEN_PRESETS) => Health::LayoutCap,
+        m => m.into(),
+    })?;
+    let id = (life
+        .layout(ids, NEW_LAYOUT, |id| before.as_deref() != Some(id))
+        .await?)
+        .ok_or_else(|| Health::Drift("no new layout opened".into()))?;
+    // At once: a build that fails later must not leave a layout no one knows of, built again toward the cap.
+    std::fs::create_dir_all(&shared.dir)
+        .and_then(|()| std::fs::write(shared.dir.join("layout"), format!("{id}\n")))
+        .map_err(|e| Health::Drift(format!("Taji could not keep its layout: {e}")))?;
+    Ok(id)
+}
+
+/// One steer to `want`: whether Legend confirmed it within 6 s. No row listed, or no confirmation, is a miss; a
+/// deep add of `want` on another period is drift.
+async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
+    *locked(&life.steering) = Some(Vec::new());
+    let steered = async {
+        match p.steer(want, || life.visible_now()).await {
+            Ok(()) => {}
+            Err(Miss::NotThere(legend::ROW)) => return Ok(false),
+            Err(m) => return Err(m.into()),
+        }
+        let end = Instant::now() + CONFIRM;
+        loop {
+            let added = locked(&life.steering)
+                .iter()
+                .flatten()
+                .find(|(symbol, _)| symbol == want)
+                .map(|(_, period)| period == "m");
+            match added {
+                Some(true) => return Ok(true),
+                Some(false) => return Err(Health::Drift("Taji's chart is not on 1 minute".into())),
+                None => {}
+            }
+            let nodes = p.nodes().await?;
+            if legend::symbol_button(&nodes).is_ok_and(|(_, b)| legend::shows(&b.name, want)) {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                p.escape().await?;
+                return Ok(false);
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    };
+    let r = steered.await;
+    *locked(&life.steering) = None;
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use taji_plugin::BoxFuture;
+    use taji_plugin::launch::{Ended, Launch};
+    use taji_plugin::vendor::brokerage::traits::LiveStream;
+    use taji_plugin::vendor::brokerage::{BarEvent, Subject};
+    use taji_plugin::vendor::types::Timeframe;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+    use tokio::sync::{broadcast, oneshot};
+
+    use super::*;
+
+    const LOGIN: &str = "https://robinhood.com/login?redirect_to=%2Flegend";
+    const LAYOUT: &str = "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
+    const CLOSED: &str = "Robinhood's window closed";
+
+    /// A message to the fake Chrome: an event line to write, or its end (exit 3, as the helper's on Chrome's).
+    enum Say {
+        Event(Value),
+        Quit,
+    }
+
+    /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`.
+    #[derive(Default)]
+    struct Chrome {
+        url: Mutex<String>,
+        /// The window's `windowState`; a rectangle on one not `normal` is refused, as Chrome does.
+        state: Arc<Mutex<String>>,
+        refuse: Option<String>,
+        sent: Arc<Mutex<Vec<Value>>>,
+        say: Mutex<Option<mpsc::UnboundedSender<Say>>>,
+        starts: AtomicUsize,
+        anew: AtomicUsize,
+    }
+
+    impl Launch for Chrome {
+        fn start(
+            &self,
+            sidecar: &str,
+            args: Vec<String>,
+        ) -> BoxFuture<'static, Result<Run, Refused>> {
+            assert_eq!(sidecar, "window");
+            assert_eq!(args.len(), 2, "the profile and the port");
+            if let Some(why) = self.refuse.clone() {
+                return Box::pin(async move { Err(Refused::Off(why)) });
+            }
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            let (stdin, program_in) = duplex(1 << 16);
+            let (mut program_out, stdout) = duplex(1 << 16);
+            let (exited, exit) = oneshot::channel();
+            let (kill, _) = oneshot::channel();
+            let (say, mut said) = mpsc::unbounded_channel();
+            *self.say.lock().unwrap() = Some(say);
+            let url = self.url.lock().unwrap().clone();
+            let sent = self.sent.clone();
+            let state = self.state.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(program_in).lines();
+                loop {
+                    let reply = tokio::select! {
+                        line = lines.next_line() => match line {
+                            Ok(Some(line)) => serde_json::from_str::<Value>(&line).unwrap(),
+                            _ => break,
+                        },
+                        say = said.recv() => match say {
+                            Some(Say::Event(ev)) => ev,
+                            Some(Say::Quit) | None => break,
+                        },
+                    };
+                    let reply = if reply["id"].is_null() {
+                        reply
+                    } else {
+                        let m = reply;
+                        sent.lock().unwrap().push(m.clone());
+                        let mut state = state.lock().unwrap();
+                        let rectangle = m["params"]["bounds"]["left"].is_i64();
+                        let normal = matches!(state.as_str(), "" | "normal");
+                        if m["method"] == "Browser.setWindowBounds" && rectangle && !normal {
+                            let refused = "To resize minimized/maximized/fullscreen window, \
+                                           restore it to normal state first.";
+                            json!({"id": m["id"], "error": {"code": -32000, "message": refused}})
+                        } else {
+                            if let Some(to) = m["params"]["bounds"]["windowState"].as_str() {
+                                *state = to.to_string();
+                            }
+                            let window_state = if normal { "normal" } else { state.as_str() };
+                            let result = match m["method"].as_str().unwrap() {
+                                "Browser.getWindowBounds" => {
+                                    json!({"bounds": {"windowState": window_state}})
+                                }
+                                "Target.createTarget" => json!({"targetId": "T1"}),
+                                "Target.attachToTarget" => json!({"sessionId": "S1"}),
+                                "Browser.getWindowForTarget" => {
+                                    json!({"windowId": 7, "bounds": {}})
+                                }
+                                "Target.getTargetInfo" => {
+                                    json!({"targetInfo": {"targetId": "T1", "type": "page", "url": url}})
+                                }
+                                _ => json!({}),
+                            };
+                            json!({"id": m["id"], "result": result})
+                        }
+                    };
+                    let line = format!("{reply}\n");
+                    if program_out.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                drop(program_out);
+                let _ = exited.send(Ended {
+                    status: Some(3),
+                    why: None,
+                });
+            });
+            Box::pin(async move { Ok(Run::from_parts(stdin, stdout, exit, kill)) })
+        }
+
+        fn anew(&self, sidecar: &str) {
+            assert_eq!(sidecar, "window");
+            self.anew.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Chrome {
+        fn at(url: &str) -> Arc<Self> {
+            Arc::new(Chrome {
+                url: Mutex::new(url.into()),
+                ..Chrome::default()
+            })
+        }
+
+        /// The `(params, sessionId)` of each `method` sent.
+        fn of(&self, method: &str) -> Vec<(Value, Value)> {
+            (self.sent.lock().unwrap().iter())
+                .filter(|m| m["method"] == method)
+                .map(|m| (m["params"].clone(), m["sessionId"].clone()))
+                .collect()
+        }
+
+        fn methods(&self) -> Vec<String> {
+            (self.sent.lock().unwrap().iter())
+                .map(|m| m["method"].as_str().unwrap().to_string())
+                .collect()
+        }
+
+        fn say(&self, say: Say) {
+            let _ = self.say.lock().unwrap().as_ref().unwrap().send(say);
+        }
+    }
+
+    fn bounds((left, top, width, height): (i64, i64, i64, i64)) -> Value {
+        json!({"windowId": 7, "bounds": {"left": left, "top": top, "width": width, "height": height}})
+    }
+
+    /// The window on, over `chrome`, its task running; the directory lives as long as the test.
+    fn rig(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = Sidecar::new("window", chrome.clone());
+        let shared = Arc::new(Shared::new(
+            sidecar,
+            dir.path().join("robinhood-window"),
+            true,
+        ));
+        assert!(shared.start() && !shared.start(), "true once");
+        tokio::spawn(run(shared.clone()));
+        (shared, dir)
+    }
+
+    /// A window stream seated on `shared`, holding AAPL's bars.
+    async fn seated(shared: &Shared) -> (Arc<RhWebStream>, broadcast::Receiver<BarEvent>) {
+        let stream = Arc::new(RhWebStream::window(shared.end()));
+        shared.seat(&stream);
+        let rx = (stream
+            .subscribe_bars(&aapl(), Timeframe::OneMinute, None)
+            .await)
+            .unwrap();
+        (stream, rx)
+    }
+
+    fn aapl() -> Subject {
+        "equity:AAPL".parse().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_url_is_signed_out_and_shows_the_window() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood's window is starting")
+        );
+        sleep(Duration::from_secs(25)).await;
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Sign in to Robinhood in Taji's Chrome window")
+        );
+        let set = chrome.of("Browser.setWindowBounds");
+        assert_eq!(set.first().map(|s| &s.0), Some(&bounds(PARKED)));
+        assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+        assert_eq!(chrome.of("Page.navigate")[0].0, json!({"url": LEGEND}));
+        assert!(chrome.of("Network.enable").is_empty(), "the tap stays off");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_layout_url_turns_the_tap_on_reloads_and_parks() {
+        let chrome = Chrome::at(LAYOUT);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(3)).await;
+        let methods = chrome.methods();
+        let after = |m: &str, from: usize| {
+            from + methods[from..]
+                .iter()
+                .position(|x| x == m)
+                .unwrap_or_else(|| panic!("no {m} in {methods:?}"))
+        };
+        let enable = after("Network.enable", 0);
+        let reload = after("Page.reload", enable);
+        let park = after("Browser.setWindowBounds", reload);
+        assert_eq!(chrome.sent.lock().unwrap()[park]["params"], bounds(PARKED));
+        assert_eq!(
+            chrome.of("Network.enable"),
+            [(json!({"maxPostDataSize": 1}), json!("S1"))]
+        );
+        assert_eq!(chrome.of("Page.reload")[0].1, json!("S1"));
+        assert!(
+            !chrome
+                .of("Browser.setWindowBounds")
+                .contains(&(bounds(SHOWN), Value::Null)),
+            "a signed-in page is never shown"
+        );
+
+        chrome.say(Say::Event(json!({"method": "Target.attachedToTarget", "sessionId": "S1",
+            "params": {"sessionId": "S2", "targetInfo": {"targetId": "W1", "type": "worker", "url": ""}}})));
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            chrome.of("Network.enable").last(),
+            Some(&(json!({"maxPostDataSize": 1}), json!("S2"))),
+            "a child attached once the tap is on is enabled too"
+        );
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood's window is starting")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn chrome_exiting_is_window_closed_and_lapses_the_stream() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        let (stream, mut rx) = seated(&shared).await;
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        assert!(matches!(
+            rx.recv().await,
+            Err(broadcast::error::RecvError::Closed)
+        ));
+        assert_eq!(stream.ended(&aapl()).as_deref(), Some(CLOSED));
+        assert_eq!(stream.wanted_bars(), None);
+        sleep(Duration::from_secs(60)).await;
+        assert_eq!(
+            chrome.starts.load(Ordering::SeqCst),
+            1,
+            "no start without Reopen"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_page_detaching_is_window_closed() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        chrome.say(Say::Event(json!({"method": "Target.detachedFromTarget",
+            "params": {"sessionId": "S1", "targetId": "T1"}})));
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        sleep(Duration::from_secs(30)).await;
+        assert_eq!(
+            shared.down().as_deref(),
+            Some(CLOSED),
+            "no sign-in wait on a closed page"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_minimized_window_is_restored_then_parked() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.state.lock().unwrap() = "minimized".into();
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(
+            chrome.of("Browser.getWindowBounds").first().map(|s| &s.0),
+            Some(&json!({"windowId": 7}))
+        );
+        let set: Vec<Value> = (chrome.of("Browser.setWindowBounds").into_iter())
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(
+            set.get(..2),
+            Some(
+                &[
+                    json!({"windowId": 7, "bounds": {"windowState": "normal"}}),
+                    bounds(PARKED)
+                ][..]
+            ),
+            "{set:?}"
+        );
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood's window is starting"),
+            "not drift"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_crashed_page_is_window_closed_and_reopen_makes_a_new_page() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        chrome.say(Say::Event(
+            json!({"method": "Inspector.targetCrashed", "params": {}, "sessionId": "S1"}),
+        ));
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        shared.reopen();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "the same Chrome");
+        assert_eq!(
+            chrome.of("Target.createTarget").len(),
+            2,
+            "a new page in it"
+        );
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood's window is starting")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reopen_calls_anew_and_starts_again() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        shared.reopen();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.anew.load(Ordering::SeqCst), 1);
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood's window is starting")
+        );
+        assert_eq!(
+            chrome.of("Target.createTarget").len(),
+            2,
+            "a new page in the new Chrome"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_start_is_window_closed_with_the_supervisors_words() {
+        let off = "window is off after its 5th exit in 10 minutes, until you start it again";
+        let chrome = Arc::new(Chrome {
+            refuse: Some(off.into()),
+            ..Chrome::default()
+        });
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            shared.down(),
+            Some(format!("Robinhood's window closed: {off}"))
+        );
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 0);
+    }
+}

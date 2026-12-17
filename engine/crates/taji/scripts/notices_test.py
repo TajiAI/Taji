@@ -84,6 +84,7 @@ class Notices(unittest.TestCase):
         write(t / "gomod/LICENSE", "Redistribution and use in source and binary forms. Neither the name of x.")
         write(t / "gomod/NOTICE", "gomod notice: Example Authors")
         write(t / "goroot/LICENSE", "Go Authors. Redistribution and use in source and binary forms. Neither the name of Google.")
+        write(meta / "window-helper.json", json.dumps(crates("libc", "1.0.0", "MIT")))
         write(meta / "taji-tailscale.go", f"example.com/gomod\tv1.2.3\t{t}/gomod\ngo\tgo1.27.4\t{t}/goroot\n")
         write(meta / "uv.json", json.dumps(uv or crates("tokio", "1.0.0", "MIT")))
         write(meta / "uv-0.13.9/LICENSE-MIT", "Permission is hereby granted, free of charge. Astral.")
@@ -114,7 +115,7 @@ class Notices(unittest.TestCase):
 
     def test_every_executable_and_the_window_is_named(self):
         text = self.run_notices()
-        for want in ["bin/taji-tailscale", "bin/uv", "bin/bun", "bin/taji-mcp.js", "Taji.app (the window)", "(bin/taji)",
+        for want in ["bin/taji-tailscale", "bin/taji-robinhood-window", "bin/uv", "bin/bun", "bin/taji-mcp.js", "Taji.app (the window)", "(bin/taji)",
                      "example.com/gomod v1.2.3", "go1.27.4", "tokio 1.0.0", "uv 0.13.9", "winpkg 1.0.0",
                      "serde 1.0.0"]:
             self.assertIn(want, text)

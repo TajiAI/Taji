@@ -300,6 +300,13 @@ pub struct DataUnlinked {
     pub provider: (),
 }
 
+/// What `link/data/reopen` answers: the provider whose source is starting again.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DataReopened {
+    /// The provider's word.
+    pub reopened: String,
+}
+
 /// What `link/venue/unlink` answers.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct VenueUnlinked {

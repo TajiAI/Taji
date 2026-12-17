@@ -3001,3 +3001,76 @@ fn a_contracts_statistics_are_its_summarys_day_figures() {
     );
     assert_eq!(statistics_feeds(InstrumentClass::Crypto), None);
 }
+
+/// With the window on: keyless, live 1m equity, crypto and front future bars alone, one symbol, no host; a seat on no login is a window
+/// stream, live and kept, whose window starts once, at the first seat; down, with its Reopen, until ready. No hub:
+/// facts are admitted once per id per process, and every other test here admits [`FACTS`].
+#[tokio::test]
+async fn a_windowed_source_seats_keyless_reads_live_equity_bars_and_is_down_until_ready() {
+    use std::sync::atomic::Ordering;
+
+    let launch = Arc::new(crate::tests::Unanswered::default());
+    let dir = tempfile::tempdir().unwrap();
+    let web = RobinhoodWeb::windowed(crate::tests::shared(&launch, dir.path()));
+    let facts = web.facts();
+    assert_eq!(facts.seat, taji_plugin::vendor::Seat::Keyless);
+    assert_eq!(
+        facts.reads,
+        [
+            (InstrumentClass::Equity, DataProduct::Bars, Span::Live),
+            (InstrumentClass::Crypto, DataProduct::Bars, Span::Live),
+            (InstrumentClass::Future, DataProduct::Bars, Span::Live),
+        ]
+    );
+    assert_eq!(facts.capacity, [(DataProduct::Bars, 1)]);
+    assert!(web.hosts().is_empty());
+    let starting = Some("Robinhood's window is starting");
+    assert_eq!(web.down().as_deref(), starting);
+    assert!(web.reopens());
+
+    let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+    for _ in 0..2 {
+        let seated = web.seat(&cx).expect("a seat on no login");
+        assert!(seated.history.is_none() && seated.live.is_some() && seated.kept);
+    }
+    assert!(lock(&web.seated).is_none(), "no login's stream");
+    assert!(web.rate_limits().is_empty() && !web.expired());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        launch.starts.load(Ordering::SeqCst),
+        1,
+        "one window, started at the first seat"
+    );
+    assert_eq!(web.down().as_deref(), starting);
+}
+
+#[test]
+fn the_default_source_is_never_down_and_has_no_reopen() {
+    let web = RobinhoodWeb::default();
+    assert!(std::ptr::eq(web.facts(), &FACTS));
+    assert_eq!(web.down(), None);
+    assert!(!web.reopens());
+}
+
+/// With the window off the source does not reopen, so `link/data/reopen` answers it 409 `not_reopenable`; on, a
+/// reopen lets the window's sidecar start again.
+#[test]
+fn reopen_with_the_window_off_is_409() {
+    use std::sync::atomic::Ordering;
+
+    let launch = Arc::new(crate::tests::Unanswered::default());
+    let off = RobinhoodWeb::default();
+    assert!(!off.reopens());
+    off.reopen();
+
+    let dir = tempfile::tempdir().unwrap();
+    let on = RobinhoodWeb::windowed(crate::tests::shared(&launch, dir.path()));
+    assert!(on.reopens());
+    assert_eq!(launch.anew.load(Ordering::SeqCst), 0);
+    on.reopen();
+    assert_eq!(
+        launch.anew.load(Ordering::SeqCst),
+        1,
+        "an off sidecar may start again"
+    );
+}

@@ -736,6 +736,15 @@ pub trait Source: Any + Send + Sync {
     fn down(&self) -> Option<String> {
         None
     }
+
+    /// Whether it can start again where `down` says why ([`Source::reopen`]).
+    fn reopens(&self) -> bool {
+        false
+    }
+
+    /// It starts again where `down` says why, as `POST /verb/link/data/reopen` asks; only where it
+    /// [`Source::reopens`].
+    fn reopen(&self) {}
 }
 
 /// A plugin buying data inside one of its verb calls on a desk: its id, the

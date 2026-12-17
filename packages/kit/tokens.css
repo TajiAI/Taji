@@ -266,19 +266,19 @@
   --r-place: 12px;  /* the ticket's place button */  --r-seg: 5px;  /* the Order | DOM switch's segment */
   --r-field: 8px;  /* a dialog's field and button */  --r-tab: var(--r-pill);  /* the search's tab, the toolbar's symbol, the left bar's search */
   --r-dialog: 12px;  /* a dialog: a calendar card, the Agent kit's xl */  --r-box: 3px;  /* a settings checkbox and colour chip */  --r-slider: 5px;  /* the colour picker's opacity track */
-  --r-glass: 14px;  /* a float (ui/Float.tsx): menus, popovers, toasts */
-  --r-glass-dialog: 20px;  /* a float: dialogs, the ticket, the conversation, the link sheet */
+  --r-glass: 12px;  /* a float (ui/Float.tsx): menus, popovers, toasts */
+  --r-glass-dialog: 12px;  /* a float: dialogs, the ticket, the conversation, the link sheet */
   --r-glass-row: 8px;  /* a row's box inside a float's menu, inset 6px */
   --r-glass-field: 8px;  /* liquikit's Input (field.tsx), which a CSS-drawn Select well matches */
   --r-button: 11px;  /* the base.css button family, liquikit's Button, a toolbar button's box, a left-bar tab, .select */
-  --r-alert: 26px;  /* an Alert, plain or confirm */
-  --r-plate: 22px;  /* the composer's plate */
-  --r-page-card: 14px;  /* a full-window page's card */
+  --r-alert: 12px;  /* an Alert, plain or confirm */
+  --r-plate: 12px;  /* the composer's plate */
+  --r-page-card: 12px;  /* a full-window page's card */
   --r-showcase: 12px;  /* Connections' showcase card, its outer shell */
   --r-showcase-in: 8px;  /* its inner card, concentric: 12 - the 4px padding */
   --r-page-well: var(--r-chrome);  /* a table's flat well on a glass page (ui/page.css), beside its cards */
   --r-badge: 8px;  /* a red count (the left bar's) */
-  --r-capsule: 20px;  /* the dock's ends */
+  --r-capsule: 20px;  /* a pill: the dock's ends, a chip */
   --r-handle: 8px;  /* the hidden dock's tab, its inner corners */
   --r-composer: 12px;  /* the composer's box */
 

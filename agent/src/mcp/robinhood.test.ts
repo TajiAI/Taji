@@ -26,23 +26,19 @@ test("devToolsPort reads the first line as the port", () => {
   expect(devToolsPort("\n/devtools/browser/abc")).toBeNull();
 });
 
-test("browserPath looks for Chrome, Edge, Chromium, Brave in that order per OS", () => {
+test("browserPath finds Google Chrome alone, per OS", () => {
   const only = (...paths: string[]) => (candidate: string) => paths.includes(candidate);
   const app = (name: string, dir = "/Applications") => `${dir}/${name}.app/Contents/MacOS/${name}`;
   const mac = { HOME: "/Users/you" };
   expect(browserPath("darwin", mac, () => true)).toBe(app("Google Chrome"));
   expect(browserPath("darwin", mac, only(app("Google Chrome", "/Users/you/Applications")))).toBe(app("Google Chrome", "/Users/you/Applications"));
-  expect(browserPath("darwin", mac, only(app("Brave Browser"), app("Microsoft Edge")))).toBe(app("Microsoft Edge"));
-  expect(browserPath("darwin", mac, only(app("Brave Browser"), app("Chromium")))).toBe(app("Chromium"));
-  expect(browserPath("darwin", mac, only(app("Brave Browser")))).toBe(app("Brave Browser"));
+  expect(browserPath("darwin", mac, only(app("Microsoft Edge"), app("Chromium"), app("Brave Browser")))).toBeNull();
   expect(browserPath("darwin", mac, () => false)).toBeNull();
 
   const linux = { PATH: "/usr/local/bin:/usr/bin" };
   expect(browserPath("linux", linux, () => true)).toBe("/usr/local/bin/google-chrome-stable");
-  expect(browserPath("linux", linux, only("/usr/bin/google-chrome", "/usr/bin/chromium"))).toBe("/usr/bin/google-chrome");
-  expect(browserPath("linux", linux, only("/usr/bin/brave-browser", "/usr/bin/microsoft-edge"))).toBe("/usr/bin/microsoft-edge");
-  expect(browserPath("linux", linux, only("/usr/bin/brave-browser", "/usr/bin/chromium-browser"))).toBe("/usr/bin/chromium-browser");
-  expect(browserPath("linux", linux, only("/usr/bin/brave-browser"))).toBe("/usr/bin/brave-browser");
+  expect(browserPath("linux", linux, only("/usr/bin/google-chrome"))).toBe("/usr/bin/google-chrome");
+  expect(browserPath("linux", linux, only("/usr/bin/microsoft-edge", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/brave-browser"))).toBeNull();
   expect(browserPath("linux", linux, () => false)).toBeNull();
 
   const windows = { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)", LOCALAPPDATA: "C:\\Users\\you\\AppData\\Local" };
@@ -51,7 +47,6 @@ test("browserPath looks for Chrome, Edge, Chromium, Brave in that order per OS",
   expect(browserPath("win32", windows, only(local))).toBe(local);
   const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
   const brave = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe";
-  expect(browserPath("win32", windows, only(brave, edge))).toBe(edge);
-  expect(browserPath("win32", windows, only(brave))).toBe(brave);
+  expect(browserPath("win32", windows, only(brave, edge))).toBeNull();
   expect(browserPath("win32", {}, () => true)).toBeNull();
 });

@@ -92,7 +92,7 @@ Process plugins are held to one more. At boot the kernel runs a canary, its own 
 
 `engine/crates/taji/scripts/stage.sh` stages every package from the same tree:
 
-- `bin/`: the kernel `taji`, `bun` and the programs it runs (`taji-mcp.js`, `taji-link.js`, `taji-register.js`, `taji-process.js`, which runs a written TypeScript plugin, with its declarations `taji-process.d.ts`), the Go sidecar `taji-tailscale`, `uv`, on macOS the Touch ID helper `taji-unlock`, and `taji-rustc/`, the `rustc` that compiles a written indicator.
+- `bin/`: the kernel `taji`, `bun` and the programs it runs (`taji-mcp.js`, `taji-link.js`, `taji-register.js`, `taji-process.js`, which runs a written TypeScript plugin, with its declarations `taji-process.d.ts`), the Go sidecar `taji-tailscale`, the Rust sidecar `taji-robinhood-window`, `uv`, on macOS the Touch ID helper `taji-unlock`, and `taji-rustc/`, the `rustc` that compiles a written indicator.
 - `resources/`: the `taji` skill and a `digest` of its files.
 - `python/`: the interpreter the kernel's Python processes run.
 

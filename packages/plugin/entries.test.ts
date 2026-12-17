@@ -53,7 +53,7 @@ const INDEX = [
     "ACCENTS", "ACCENT_KEY", "ACK_MS", "AccountRow", "Act", "Alignment", "ArrowRow", "Ask", "AwaitingOrder", "AwaitingOrders", "BarFrame", "BarRow", "BarsNode", "BarsQuery",
     "BookAccount", "BookFill", "BookLeg", "BookNode", "BookPlaced", "BookPosition", "BookStop", "BookTotals", "Candidate", "ChainBody",
     "ChainQuery", "ChainRow", "ChevronDown", "CommandAt", "Commands", "Coverage", "DEFAULT_ZONE", "DIVIDENDS", "DayQuote", "DelayedChip", "DetailsRow",
-    "DockProps", "Dot", "DraftVerb", "Draw", "Expiry", "Fill", "FrameCommands", "FramePlugin", "FundamentalRow", "Header", "INDICATIVE", "IconAct",
+    "DockProps", "Dot", "DownProvider", "DraftVerb", "Draw", "Expiry", "Fill", "FrameCommands", "FramePlugin", "FundamentalRow", "Header", "INDICATIVE", "IconAct",
     "Item", "Items", "LINKS", "Limit", "LimitsNode", "Link", "LinkNode", "Login", "Logo", "MarkNote", "MenuAt", "Node", "ONE_CLICK_TIP",
     "Page", "Pane", "PaneProps", "Patch", "Plugin", "PnlUnit", "PositionRow", "PositionTotals", "Positions", "Product", "QUOTED", "Quote",
     "RefreshCw", "Refused", "Row", "RowProduct", "RowsBody", "STAGE_LOADING", "SearchRow", "Segment", "Slots", "Stage", "StyleWords",

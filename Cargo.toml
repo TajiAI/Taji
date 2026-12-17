@@ -19,6 +19,7 @@ members = [
     "plugins/robinhood-agentic",
     "plugins/robinhood-reads",
     "plugins/robinhood-web",
+    "plugins/robinhood-web/window-helper",
     "plugins/yahoo",
     "plugins/edgar",
     "plugins/ibkr",

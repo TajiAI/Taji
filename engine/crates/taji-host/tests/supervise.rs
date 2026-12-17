@@ -669,7 +669,7 @@ fn a_low_start_of_no_program_is_refused() {
 /// gone. Unconfined, and under the host's backend; small figures.
 fn a_sidecar_past_its_ceiling_is_ended_with_the_sentence() {
     let ceiling = Ceiling {
-        resident: 64 << 20,
+        footprint: 64 << 20,
         ..Ceiling::SIDECAR
     };
     for backend in legs() {
@@ -717,7 +717,7 @@ fn a_sidecar_past_its_ceiling_is_ended_with_the_sentence() {
 #[cfg(unix)]
 fn a_ceiling_counts_a_descendant_whose_parent_exited() {
     let ceiling = Ceiling {
-        resident: 64 << 20,
+        footprint: 64 << 20,
         ..Ceiling::SIDECAR
     };
     for backend in legs() {

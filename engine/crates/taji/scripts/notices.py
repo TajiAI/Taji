@@ -28,6 +28,7 @@ and each bundled plugin's program and packed ui/index.js, is named by one source
                        its declarations `bin/<binary>.d.ts`, are named as Taji's code alone
   bun-LICENSE.md, bun.version  the shipped `bin/bun` runtime: Bun's licence text at its tag, then its revision and WebKit's
   window.json          the window's main.js metafile, its inputs relative to window/
+  window-helper.json   cargo-about's crates for the sidecar `bin/taji-robinhood-window`
   taji-tailscale.go    `go list -deps` of the sidecar: tab-separated module, version, directory, then the Go toolchain
   uv.json, uv-<version>/  cargo-about's crates for uv, and uv's source tree for its own licences
   checkers/<name>.json, checkers/<name>-<version>/  the same for each Rust checker a write runs (ruff, ty, Biome),
@@ -296,6 +297,7 @@ def main(out, version, inputs, kernel_lock="Cargo.lock"):
                 own.append(f"bin/{meta.stem}.d.ts")
     if (out / "bin/taji-unlock").is_file():
         own.append("bin/taji-unlock")
+    rust_crates(users, inputs / "window-helper.json", "bin/taji-robinhood-window", set())
     bun_notice(users, inputs)
     go_modules(users, inputs / "taji-tailscale.go")
     rust_crates(users, inputs / "uv.json", "bin/uv", carried["bin/uv"])

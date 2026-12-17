@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use taji_plugin::Cx;
+use taji_plugin::vendor::brokerage::InstrumentClass;
 use taji_plugin::vendor::brokerage::capabilities::ProtectionMatrix;
 use taji_plugin::vendor::brokerage::egress::Login;
 use taji_plugin::vendor::venue::{Owns, assert_broker_id};
@@ -58,7 +59,7 @@ pub static FACTS: VenueFacts = VenueFacts {
     link: Some(&LINK),
     offer: Some(&crate::offer::VENUE_OFFER),
     // Built against wiremock; `sent` only off a dated walk.
-    unwalked: true,
+    unwalked: &InstrumentClass::ALL,
     ..VenueFacts::NONE
 };
 
