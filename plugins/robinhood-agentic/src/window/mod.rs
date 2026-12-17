@@ -213,6 +213,11 @@ impl Shared {
         }
     }
 
+    /// Whether the window runs: started and not stopped.
+    pub(crate) fn running(&self) -> bool {
+        locked(&self.task).is_some()
+    }
+
     /// Why the window is down and who acts; `None` while ready, and always with the switch off.
     pub(crate) fn down(&self) -> Option<Downed> {
         let task = locked(&self.task);
