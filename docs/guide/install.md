@@ -111,7 +111,7 @@ On Windows, do [Windows](#windows) first.
    make sidecar
    ```
 
-   Cargo ends with `Finished`. The kernel is `target/debug/taji`, with `taji-tailscale` beside it (`.exe` on Windows), and `taji-unlock` on macOS, the Touch ID helper. A checkout kernel runs its Bun programs from `agent/` on the `bun` on your `PATH`: Bun's own binary, as step 3's `mise activate` puts it there, not a version manager's shim (mise's `shims/bun`), which the kernel refuses.
+   Cargo ends with `Finished`. The kernel is `target/debug/taji`, with `taji-tailscale` and `taji-robinhood-window` beside it (`.exe` on Windows), and `taji-unlock` on macOS, the Touch ID helper. A checkout kernel runs its Bun programs from `agent/` on the `bun` on your `PATH`: Bun's own binary, as step 3's `mise activate` puts it there, not a version manager's shim (mise's `shims/bun`), which the kernel refuses.
 
 ## Run
 
@@ -181,7 +181,7 @@ Compiled scripts are cached in `indicators/cache/` under the state folder. Delet
 2. The Visual Studio workload `Microsoft.VisualStudio.Workload.VCTools` (the MSVC x64 tools and a Windows 11 SDK) comes with the Build Tools command above. LLVM 21 or later needs `C:\Program Files\LLVM\bin` on `PATH`.
 3. `rustup`'s default host is `x86_64-pc-windows-msvc`.
 
-You do not need NASM, CMake or Developer Mode. Build and run as above. The kernel is `taji.exe` in `target/debug/`, with `taji-tailscale.exe` beside it.
+You do not need NASM, CMake or Developer Mode. Build and run as above. The kernel is `taji.exe` in `target/debug/`, with `taji-tailscale.exe` and `taji-robinhood-window.exe` beside it.
 
 ## Linux
 

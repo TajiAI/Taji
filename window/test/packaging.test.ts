@@ -96,12 +96,13 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(() => rmSync(OUT, { recursive: true, force: true }));
 
-test("bin/ holds the kernel, bun, the sidecar and five Bun programs, taji-process with its declarations beside it", () => {
+test("bin/ holds the kernel, bun, the sidecars and five Bun programs, taji-process with its declarations beside it", () => {
   expect(loop("pair", "taji-mcp:")).toEqual(PROGRAMS);
   expect(loop("f", '"taji$EXE"')).toEqual([
     '"taji$EXE"',
     '"bun$EXE"',
     '"taji-tailscale$EXE"',
+    '"taji-robinhood-window$EXE"',
     ...PROGRAMS.map((p) => `${p.split(":")[0]}.js`),
     "taji-process.d.ts",
   ]);

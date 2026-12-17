@@ -1,0 +1,646 @@
+//! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
+//! their live rows, the groups poll's spacing (whether the page is visible), and the latest layouts read.
+//! No I/O and no clock: the caller passes the time and fetches the body asked for.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use serde_json::Value;
+
+use super::cdp::{Event, host_path};
+use crate::dxlink::{self, Flags, Frame, Kind};
+
+/// The `fromTime` of Legend's deep `Candle` add; any other is its windowed load.
+const DEEP: i64 = 10_000_000_000;
+/// Groups-poll times kept.
+const POLLS: usize = 16;
+const POLL_SPAN_MS: u64 = 30_000;
+/// 5.03-5.17 s visible, 6.00 s hidden (R12).
+const VISIBLE_UNDER_MS: u64 = 5_600;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Out {
+    /// One frame's live `=m` rows.
+    Bars(Vec<Value>),
+    Keepalive,
+    /// A deep `Candle` add: the bare symbol and its period.
+    Added {
+        symbol: String,
+        period: String,
+    },
+    /// A finished `/hippo/bw/layouts` read whose body the caller should fetch.
+    WantBody {
+        request_id: String,
+        session: Option<String>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Phase {
+    Snapshot,
+    Live,
+}
+
+#[derive(Default)]
+pub(crate) struct Tap {
+    sockets: HashSet<String>,
+    /// `(requestId, channel, eventSymbol)` of each deep series held.
+    deep: HashMap<(String, u64, String), Phase>,
+    polls: VecDeque<u64>,
+    layout_reads: HashSet<String>,
+    layouts: Option<String>,
+}
+
+impl Tap {
+    pub(crate) fn event(&mut self, ev: &Event, now_ms: u64) -> Vec<Out> {
+        let p = &ev.params;
+        let rid = p["requestId"].as_str().unwrap_or_default();
+        match ev.method.as_str() {
+            "Network.webSocketCreated" => {
+                self.sockets.insert(rid.to_string());
+            }
+            "Network.webSocketClosed" => {
+                self.sockets.remove(rid);
+                self.deep.retain(|(r, _, _), _| r != rid);
+            }
+            "Network.webSocketFrameSent" => {
+                if let Some(frame) = self.text(rid, p) {
+                    return self.sent(rid, &frame);
+                }
+            }
+            "Network.webSocketFrameReceived" => {
+                if let Some(text) = self.text(rid, p) {
+                    return self.received(rid, &text);
+                }
+            }
+            "Network.requestWillBeSent" if p["request"]["method"] == "GET" => {
+                match host_path(p["request"]["url"].as_str().unwrap_or_default()) {
+                    Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/groups") => {
+                        if self.polls.len() == POLLS {
+                            self.polls.pop_front();
+                        }
+                        self.polls.push_back(now_ms);
+                    }
+                    Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/layouts") => {
+                        self.layout_reads.insert(rid.to_string());
+                    }
+                    _ => {}
+                }
+            }
+            "Network.loadingFinished" if self.layout_reads.remove(rid) => {
+                return vec![Out::WantBody {
+                    request_id: rid.to_string(),
+                    session: ev.session.clone(),
+                }];
+            }
+            "Network.loadingFailed" => {
+                self.layout_reads.remove(rid);
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn body(&mut self, body: String) {
+        self.layouts = Some(body);
+    }
+
+    /// The latest `/hippo/bw/layouts` body.
+    pub(crate) fn layouts(&self) -> Option<&str> {
+        self.layouts.as_deref()
+    }
+
+    /// Whether the page is visible by the groups poll's median gap over the last 30 s; `None` with fewer than
+    /// three gaps over 1 s.
+    pub(crate) fn visible(&self, now_ms: u64) -> Option<bool> {
+        let recent: Vec<u64> = self
+            .polls
+            .iter()
+            .copied()
+            .filter(|t| now_ms.saturating_sub(*t) <= POLL_SPAN_MS)
+            .collect();
+        let mut gaps: Vec<u64> = recent
+            .windows(2)
+            .map(|w| w[1].saturating_sub(w[0]))
+            .filter(|gap| *gap > 1_000)
+            .collect();
+        if gaps.len() < 3 {
+            return None;
+        }
+        gaps.sort_unstable();
+        let n = gaps.len();
+        let median = if n % 2 == 1 {
+            gaps[n / 2]
+        } else {
+            u64::midpoint(gaps[n / 2 - 1], gaps[n / 2])
+        };
+        Some(median < VISIBLE_UNDER_MS)
+    }
+
+    /// A known socket's text frame.
+    fn text(&self, rid: &str, p: &Value) -> Option<String> {
+        (self.sockets.contains(rid) && p["response"]["opcode"] == 1)
+            .then(|| p["response"]["payloadData"].as_str().map(str::to_string))
+            .flatten()
+    }
+
+    fn sent(&mut self, rid: &str, text: &str) -> Vec<Out> {
+        let Ok(frame) = serde_json::from_str::<Value>(text) else {
+            return Vec::new();
+        };
+        let Some(channel) = frame["channel"].as_u64() else {
+            return Vec::new();
+        };
+        let on_channel = |(r, c, _): &(String, u64, String)| r == rid && *c == channel;
+        match frame["type"].as_str() {
+            Some("CHANNEL_CANCEL") => self.deep.retain(|key, _| !on_channel(key)),
+            Some("FEED_SUBSCRIPTION") => {
+                if frame["reset"] == true {
+                    self.deep.retain(|key, _| !on_channel(key));
+                }
+                for entry in candles(&frame["remove"]) {
+                    if (entry["fromTime"].is_null() || entry["fromTime"].as_i64() == Some(DEEP))
+                        && let Some(symbol) = entry["symbol"].as_str()
+                    {
+                        self.deep
+                            .remove(&(rid.to_string(), channel, symbol.to_string()));
+                    }
+                }
+                let mut out = Vec::new();
+                for entry in candles(&frame["add"]) {
+                    let (Some(DEEP), Some(symbol)) =
+                        (entry["fromTime"].as_i64(), entry["symbol"].as_str())
+                    else {
+                        continue;
+                    };
+                    self.deep.insert(
+                        (rid.to_string(), channel, symbol.to_string()),
+                        Phase::Snapshot,
+                    );
+                    out.push(Out::Added {
+                        symbol: keyed(symbol.split_once('{').map_or(symbol, |(bare, _)| bare))
+                            .into(),
+                        period: attributes(symbol)
+                            .find_map(|a| a.strip_prefix('='))
+                            .unwrap_or_default()
+                            .into(),
+                    });
+                }
+                return out;
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn received(&mut self, rid: &str, text: &str) -> Vec<Out> {
+        let (channel, rows) = match dxlink::frame(text) {
+            Frame::Keepalive => return vec![Out::Keepalive],
+            Frame::Rows { channel, rows } => (channel, rows),
+            _ => return Vec::new(),
+        };
+        let mut live = Vec::new();
+        for mut row in rows {
+            let Some((Kind::Candle, symbol)) = dxlink::keyed(&row) else {
+                continue;
+            };
+            let Some(phase) = self
+                .deep
+                .get_mut(&(rid.to_string(), channel, symbol.to_string()))
+            else {
+                continue;
+            };
+            let flags = Flags::of(&row);
+            if flags.begins() {
+                *phase = Phase::Snapshot;
+            }
+            if *phase == Phase::Snapshot {
+                if flags.ends() {
+                    *phase = Phase::Live;
+                }
+                // M3 hands history rows to the pending read of their `eventSymbol`.
+                continue;
+            }
+            if attributes(symbol).any(|a| a == "=m") {
+                let rekeyed = match symbol.split_once('{') {
+                    Some((bare, rest)) if keyed(bare) != bare => {
+                        Some(format!("{}{{{rest}", keyed(bare)))
+                    }
+                    _ => None,
+                };
+                if let Some(rekeyed) = rekeyed {
+                    row["eventSymbol"] = rekeyed.into();
+                }
+                live.push(row);
+            }
+        }
+        if live.is_empty() {
+            Vec::new()
+        } else {
+            vec![Out::Bars(live)]
+        }
+    }
+}
+
+/// A bare candle symbol as the window keys it: a future's `/ROOT:EXCH` by its root, `/ROOT`, as its spelling has
+/// no exchange to read; any other as it is.
+fn keyed(bare: &str) -> &str {
+    match bare.split_once(':') {
+        Some((root, _)) if root.starts_with('/') => root,
+        _ => bare,
+    }
+}
+
+/// The `Candle` entries of a subscription list.
+fn candles(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["type"] == "Candle")
+}
+
+/// A candle symbol's attributes, between `{` and `}`.
+fn attributes(symbol: &str) -> impl Iterator<Item = &str> {
+    symbol
+        .split_once('{')
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(list, _)| list)
+        .into_iter()
+        .flat_map(|list| list.split(','))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum At {
+    Layout(String),
+    Login,
+    Other,
+}
+
+/// Where the page is: a Legend layout by its id, the login, or elsewhere.
+pub(crate) fn at(url: &str) -> At {
+    match host_path(url) {
+        Some(("robinhood.com", path)) => {
+            if let Some(rest) = path.strip_prefix("/legend/layout/") {
+                let id = rest.split('/').next().unwrap_or_default();
+                if !id.is_empty() {
+                    return At::Layout(id.to_string());
+                }
+            }
+            if path.contains("/login") {
+                At::Login
+            } else {
+                At::Other
+            }
+        }
+        _ => At::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const SOCKET: &str = "W1";
+    /// Not a `Kind::channel`: Legend's channels are its own.
+    const CH: u64 = 2;
+    const AAPL_M: &str = "AAPL{=m,tho=false,a=m}";
+    const BEGIN: u64 = 0x04;
+    const END: u64 = 0x08;
+
+    fn ev(method: &str, params: Value) -> Event {
+        Event {
+            method: method.into(),
+            params,
+            session: Some("S1".into()),
+        }
+    }
+
+    fn opened() -> Tap {
+        let mut tap = Tap::default();
+        tap.event(
+            &ev(
+                "Network.webSocketCreated",
+                json!({"requestId": SOCKET, "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+            ),
+            0,
+        );
+        tap
+    }
+
+    fn sent(tap: &mut Tap, frame: Value) -> Vec<Out> {
+        tap.event(
+            &ev(
+                "Network.webSocketFrameSent",
+                json!({"requestId": SOCKET, "response": {"opcode": 1, "payloadData": frame.to_string()}}),
+            ),
+            0,
+        )
+    }
+
+    fn received(tap: &mut Tap, rows: Vec<Value>) -> Vec<Out> {
+        let frame = json!({"type": "FEED_DATA", "channel": CH, "data": rows});
+        tap.event(
+            &ev(
+                "Network.webSocketFrameReceived",
+                json!({"requestId": SOCKET, "response": {"opcode": 1, "payloadData": frame.to_string()}}),
+            ),
+            0,
+        )
+    }
+
+    fn candle(symbol: &str, time_ms: i64, flags: u64) -> Value {
+        json!({"close": 1.0, "eventFlags": flags, "eventSymbol": symbol, "eventType": "Candle", "eventTime": 0, "high": 1.0, "impVolatility": "NaN", "low": 1.0, "open": 1.0, "openInterest": "NaN", "time": time_ms, "volume": 100.0, "vwap": 1.0, "sequence": 0, "count": 3})
+    }
+
+    fn add(symbol: &str, from: i64) -> Value {
+        json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "add": [{"type": "Candle", "symbol": symbol, "fromTime": from, "instrumentType": "equity"}]})
+    }
+
+    /// `symbol`'s deep series, its snapshot already ended.
+    fn live(symbol: &str) -> Tap {
+        let mut tap = opened();
+        sent(&mut tap, add(symbol, DEEP));
+        assert!(received(&mut tap, vec![candle(symbol, 0, BEGIN | END)]).is_empty());
+        tap
+    }
+
+    fn bars(out: &[Out]) -> Vec<i64> {
+        out.iter()
+            .flat_map(|o| match o {
+                Out::Bars(rows) => rows.iter().map(|r| r["time"].as_i64().unwrap()).collect(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_windowed_candle_is_dropped() {
+        let mut tap = opened();
+        assert!(sent(&mut tap, add(AAPL_M, 1_700_000_000_000)).is_empty());
+        assert!(received(&mut tap, vec![candle(AAPL_M, 0, BEGIN | END)]).is_empty());
+        assert!(received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty());
+    }
+
+    #[test]
+    fn a_deep_snapshot_is_history_and_its_later_rows_are_live() {
+        let mut tap = opened();
+        assert_eq!(
+            sent(&mut tap, add(AAPL_M, DEEP)),
+            vec![Out::Added {
+                symbol: "AAPL".into(),
+                period: "m".into()
+            }]
+        );
+        assert!(
+            received(
+                &mut tap,
+                vec![
+                    candle(AAPL_M, 0, BEGIN),
+                    candle(AAPL_M, 60_000, 0),
+                    candle(AAPL_M, 120_000, END)
+                ]
+            )
+            .is_empty()
+        );
+        let out = received(
+            &mut tap,
+            vec![candle(AAPL_M, 180_000, 0), candle(AAPL_M, 240_000, 0)],
+        );
+        assert_eq!(out.len(), 1, "one frame's rows are one Bars");
+        assert_eq!(bars(&out), vec![180_000, 240_000]);
+    }
+
+    #[test]
+    fn a_begin_flag_returns_a_series_to_its_snapshot() {
+        let mut tap = live(AAPL_M);
+        assert_eq!(
+            bars(&received(&mut tap, vec![candle(AAPL_M, 60_000, 0)])),
+            [60_000]
+        );
+        assert!(
+            received(
+                &mut tap,
+                vec![candle(AAPL_M, 0, BEGIN), candle(AAPL_M, 60_000, 0)]
+            )
+            .is_empty()
+        );
+        assert!(received(&mut tap, vec![candle(AAPL_M, 120_000, END)]).is_empty());
+        assert_eq!(
+            bars(&received(&mut tap, vec![candle(AAPL_M, 180_000, 0)])),
+            [180_000]
+        );
+    }
+
+    const BTC_M: &str = "BTC/USD:CXBITS{=m,a=m}";
+    const MES_M: &str = "/MES:XCME{=m,tho=false,a=m,cfmc=category}";
+
+    #[test]
+    fn a_crypto_and_a_future_deep_add_confirm_their_window_keys() {
+        let mut tap = opened();
+        assert_eq!(
+            sent(&mut tap, add(BTC_M, DEEP)),
+            vec![Out::Added {
+                symbol: "BTC/USD:CXBITS".into(),
+                period: "m".into()
+            }]
+        );
+        assert_eq!(
+            sent(&mut tap, add(MES_M, DEEP)),
+            vec![Out::Added {
+                symbol: "/MES".into(),
+                period: "m".into()
+            }],
+            "a future is keyed by its root, as the window spells it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_futures_candle_rows_reach_a_root_subscription() {
+        use taji_plugin::vendor::brokerage::traits::LiveStream;
+        use taji_plugin::vendor::brokerage::{BarEvent, Subject};
+        use taji_plugin::vendor::types::Timeframe;
+
+        let (orders, _orders) = tokio::sync::mpsc::unbounded_channel();
+        let stream = crate::RhWebStream::window(crate::WindowEnd {
+            orders,
+            down: std::sync::Arc::default(),
+        });
+        let mes: Subject = "continuous:@MES".parse().unwrap();
+        let mut rx = stream
+            .subscribe_bars(&mes, Timeframe::OneMinute, None)
+            .await
+            .unwrap();
+
+        let mut tap = live(MES_M);
+        for out in received(&mut tap, vec![candle(MES_M, 60_000, 0)]) {
+            if let Out::Bars(rows) = out {
+                stream.deliver(rows);
+            }
+        }
+        match rx.try_recv() {
+            Ok(BarEvent::Live(bar)) => {
+                assert_eq!((bar.symbol.as_str(), bar.bar.time), ("@MES", 60))
+            }
+            other => panic!("no /MES bar: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_five_minute_deep_row_is_never_live() {
+        let five = "AAPL{=5m,tho=false,a=m}";
+        let mut tap = opened();
+        assert_eq!(
+            sent(&mut tap, add(five, DEEP)),
+            vec![Out::Added {
+                symbol: "AAPL".into(),
+                period: "5m".into()
+            }]
+        );
+        received(&mut tap, vec![candle(five, 0, BEGIN | END)]);
+        assert!(received(&mut tap, vec![candle(five, 300_000, 0)]).is_empty());
+    }
+
+    #[test]
+    fn a_remove_reset_or_cancel_ends_a_deep_series() {
+        let gone = |tap: &mut Tap| received(tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty();
+
+        let mut tap = live(AAPL_M);
+        sent(
+            &mut tap,
+            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "remove": [{"type": "Candle", "symbol": AAPL_M, "fromTime": DEEP}]}),
+        );
+        assert!(gone(&mut tap), "a deep remove");
+
+        let mut tap = live(AAPL_M);
+        sent(
+            &mut tap,
+            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "remove": [{"type": "Candle", "symbol": AAPL_M}]}),
+        );
+        assert!(gone(&mut tap), "a remove without fromTime");
+
+        let mut tap = live(AAPL_M);
+        sent(
+            &mut tap,
+            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "remove": [{"type": "Candle", "symbol": AAPL_M, "fromTime": 1_700_000_000_000_i64}]}),
+        );
+        assert!(!gone(&mut tap), "a windowed remove leaves the deep series");
+
+        let mut tap = live(AAPL_M);
+        sent(
+            &mut tap,
+            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "reset": true}),
+        );
+        assert!(gone(&mut tap), "a reset");
+
+        let mut tap = live(AAPL_M);
+        sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH}));
+        assert!(gone(&mut tap), "a cancel");
+
+        let mut tap = live(AAPL_M);
+        sent(
+            &mut tap,
+            json!({"type": "CHANNEL_CANCEL", "channel": CH + 2}),
+        );
+        assert!(!gone(&mut tap), "another channel's cancel");
+    }
+
+    #[test]
+    fn a_closed_socket_forgets_its_series() {
+        let mut tap = live(AAPL_M);
+        tap.event(
+            &ev("Network.webSocketClosed", json!({"requestId": SOCKET})),
+            0,
+        );
+        assert!(received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty());
+        tap.event(
+            &ev(
+                "Network.webSocketCreated",
+                json!({"requestId": SOCKET, "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+            ),
+            0,
+        );
+        assert!(
+            received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty(),
+            "a new socket of the same id holds no series"
+        );
+    }
+
+    fn poll(tap: &mut Tap, method: &str, path: &str, rid: &str, now_ms: u64) -> Vec<Out> {
+        tap.event(
+            &ev(
+                "Network.requestWillBeSent",
+                json!({"requestId": rid, "request": {"url": format!("https://api.robinhood.com{path}"), "method": method}}),
+            ),
+            now_ms,
+        )
+    }
+
+    #[test]
+    fn visibility_reads_the_groups_poll_spacing() {
+        let spaced = |gap: u64, n: u64| {
+            let mut tap = Tap::default();
+            for i in 0..n {
+                poll(&mut tap, "GET", "/hippo/bw/groups/?x=1", "g", i * gap);
+            }
+            (tap, (n - 1) * gap)
+        };
+        let (tap, now) = spaced(5_100, 5);
+        assert_eq!(tap.visible(now), Some(true));
+        let (tap, now) = spaced(6_000, 5);
+        assert_eq!(tap.visible(now), Some(false));
+        let (tap, now) = spaced(5_100, 3);
+        assert_eq!(tap.visible(now), None, "two gaps");
+        let (tap, now) = spaced(5_100, 5);
+        assert_eq!(tap.visible(now + 31_000), None, "older than 30 s");
+
+        let (mut tap, now) = spaced(6_000, 3);
+        poll(&mut tap, "PATCH", "/hippo/bw/groups/", "p", now + 5_100);
+        assert_eq!(tap.visible(now + 5_100), None, "a PATCH is no poll");
+    }
+
+    #[test]
+    fn a_finished_layouts_read_asks_for_its_body() {
+        let mut tap = Tap::default();
+        poll(&mut tap, "GET", "/hippo/bw/layouts/", "L1", 0);
+        poll(&mut tap, "GET", "/hippo/bw/groups/", "G1", 0);
+        let finished = |tap: &mut Tap, rid: &str| {
+            tap.event(&ev("Network.loadingFinished", json!({"requestId": rid})), 0)
+        };
+        assert!(finished(&mut tap, "G1").is_empty());
+        assert_eq!(
+            finished(&mut tap, "L1"),
+            vec![Out::WantBody {
+                request_id: "L1".into(),
+                session: Some("S1".into())
+            }]
+        );
+        assert!(finished(&mut tap, "L1").is_empty(), "asked once");
+        assert_eq!(tap.layouts(), None);
+        tap.body("{\"id\":\"abc\"}".into());
+        assert_eq!(tap.layouts(), Some("{\"id\":\"abc\"}"));
+    }
+
+    #[test]
+    fn the_url_names_the_layout_or_the_login() {
+        let id = "0b8f5c2e-1d2a-4c3b-9e7f-0123456789ab";
+        assert_eq!(
+            at(&format!("https://robinhood.com/legend/layout/{id}?x=1")),
+            At::Layout(id.into())
+        );
+        assert_eq!(
+            at(&format!("https://robinhood.com/legend/layout/{id}/more")),
+            At::Layout(id.into())
+        );
+        assert_eq!(
+            at("https://robinhood.com/login?redirect=/legend"),
+            At::Login
+        );
+        assert_eq!(at("https://robinhood.com/legend/"), At::Other);
+        assert_eq!(
+            at(&format!("https://evil.com/legend/layout/{id}")),
+            At::Other
+        );
+        assert_eq!(at("about:blank"), At::Other);
+    }
+}

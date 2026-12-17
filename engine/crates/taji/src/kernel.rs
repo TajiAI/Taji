@@ -2567,6 +2567,17 @@ impl App {
                     crate::entitlements::link::DataUnlinked { provider: () },
                 ))
             }
+            LinkVerb::DataReopen { provider } => {
+                let hub = self.trading.plane().held();
+                if !hub.is_some_and(|hub| hub.reopen(provider)) {
+                    return Err(Code::NotReopenable);
+                }
+                Ok(crate::wire::to_wire(
+                    crate::entitlements::link::DataReopened {
+                        reopened: provider.wire().to_string(),
+                    },
+                ))
+            }
             LinkVerb::DataBudget { usd } => {
                 crate::data::budget::set_device_at(&taji_persist::state_dir(), usd)
                     .map_err(|_| Code::DataBudget)?;
@@ -17976,6 +17987,107 @@ schema = { type = "object" }
             (422, &json!("not_linked"), Value::Null),
             "{answer}"
         );
+    }
+
+    static REOPENS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "reopens-src",
+        ..taji_plugin::vendor::Facts::NONE
+    };
+    static STAYS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "stays-src",
+        ..taji_plugin::vendor::Facts::NONE
+    };
+
+    /// A source that reopens where `reopened` counts each reopen, else one that does not.
+    struct Reopens {
+        facts: &'static taji_plugin::vendor::Facts,
+        reopened: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    }
+
+    #[taji_plugin::async_trait]
+    impl taji_plugin::vendor::Source for Reopens {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            self.facts
+        }
+
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
+            None
+        }
+
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<Value, taji_plugin::vendor::VendorError> {
+            Err(taji_plugin::vendor::VendorError::Vendor("unused".into()))
+        }
+
+        fn reopens(&self) -> bool {
+            self.reopened.is_some()
+        }
+
+        fn reopen(&self) {
+            if let Some(reopened) = &self.reopened {
+                reopened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// `link/data/reopen` starts the named provider's source again, 200 `DataReopened`; a word no provider holds is 400
+    /// `bad_ask`, and a source that does not reopen 409 `not_reopenable`, neither reopened.
+    #[test]
+    fn reopen_reopens_the_named_providers_source() {
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let mut rig = app_fixture::app(desks);
+        let reopened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sources: Vec<std::sync::Arc<dyn taji_plugin::vendor::Source>> = vec![
+            std::sync::Arc::new(Reopens {
+                facts: &REOPENS,
+                reopened: Some(reopened.clone()),
+            }),
+            std::sync::Arc::new(Reopens {
+                facts: &STAYS,
+                reopened: None,
+            }),
+        ];
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            sources,
+            rig.app.tokio_handle.clone(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        rig.app.trading.hold(hub);
+        let mut posted = |provider: &str| {
+            let body = json!({ "provider": provider });
+            let reply = rig
+                .app
+                .answer_wire(&ask("POST", "/verb/link/data/reopen", &body))
+                .settled();
+            let answer: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
+            (reply.status, answer)
+        };
+        assert_eq!(
+            posted("reopens-src"),
+            (200, json!({ "reopened": "reopens-src" }))
+        );
+        assert_eq!(reopened.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (status, answer) = posted("no-such-src");
+        assert_eq!(
+            (status, &answer["error"]),
+            (400, &json!("bad_ask")),
+            "{answer}"
+        );
+        let (status, answer) = posted("stays-src");
+        assert_eq!(
+            (status, &answer["error"]),
+            (409, &json!("not_reopenable")),
+            "{answer}"
+        );
+        assert_eq!(reopened.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// A settings switch off the loop and the loop's own changes share the

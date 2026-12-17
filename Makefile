@@ -70,9 +70,10 @@ check:
 unlock:
 	mkdir -p $(OUT) && xcrun swiftc -O -target arm64-apple-macos26.0 engine/crates/taji/unlock/taji-unlock.swift -o $(OUT)/taji-unlock
 
-## The Tailscale sidecar the kernel's supervisor starts from the kernel's directory (OUT, default cargo's target dir/debug); go.mod's `go` line is the floor an older go downloads
+## The Tailscale and Robinhood window sidecars the kernel's supervisor starts from the kernel's directory (OUT, default cargo's target dir/debug); go.mod's `go` line is the floor an older go downloads
 sidecar:
 	mkdir -p $(OUT) && cd plugins/tailscale/sidecar && CGO_ENABLED=0 go build -trimpath -o $(abspath $(OUT))/taji-tailscale$(EXE_SUFFIX) .
+	CARGO_TARGET_DIR=$(abspath $(OUT)/..) cargo build --locked -p taji-robinhood-window
 
 ## TypeScript tests (TEST_ARGS to bun, e.g. --changed=<rev>), then the clip encode through Pillow
 test:

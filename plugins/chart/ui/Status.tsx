@@ -11,6 +11,7 @@ import { Moon, Sunrise } from "@taji/kit/ui/glyphs";
 import { hoursOf, marketAt, nowPath, tradingHours, type CalendarNode, type DayLine, type Market, type MarketEvent } from "./sessions";
 import type { Cls } from "@taji/kit/chart/instrument";
 import { useNode, type Segment } from "@taji/plugin";
+import Act from "@taji/kit/ui/Act";
 import { feedLines } from "@taji/kit/chart/feed";
 import Float from "@taji/kit/ui/Float";
 import { named } from "@taji/kit/link/forms";
@@ -18,7 +19,7 @@ import { lateLine } from "@taji/kit/ui/DelayedChip";
 import type { Delay } from "@taji/kit/state/quote";
 
 export type Chip = Market | "delay" | "problem" | "down" | "sim";
-export type Section = { chip: Chip | null; title: string; lines: string[]; bold?: string; day?: DayLine };
+export type Section = { chip: Chip | null; title: string; lines: string[]; bold?: string; day?: DayLine; act?: { label: string; run: () => void } };
 
 /** The card's words per market state: the session's name, then what trades in it. */
 const MARKET: Record<Market, [title: string, line: string]> = {
@@ -64,7 +65,7 @@ function spanLines({ segments, gaps, at }: { segments: Segment[]; gaps: [number,
  * a class with no hours), the feed's liveness word, `late` a delayed feed's lag in words (`15 minutes`),
  * `why` the plan behind it, `feed` its provider's name and `tick` when it last
  * ticked, in words; `day` the market's timeline, `venue` the overnight venue
- * the quotes name (the `via BOATS`), null when they name none.
+ * the quotes name (the `via BOATS`), null when they name none; `down` each provider the kernel says is down, after the data.
  */
 export function statusOf(o: {
   market: ReturnType<typeof marketAt> | null;
@@ -86,10 +87,15 @@ export function statusOf(o: {
   /** The bars' `segments` (who supplied each stretch) and `gaps` (spans no source vouches for), `at` stamping a time;
    *  given only where the rate-limit card, which draws them, renders nothing (Legend.tsx). */
   spans?: { segments: Segment[]; gaps: [number, number][]; at: (t: number) => string };
+  /** Each down provider: its name, the kernel's reason, and its Reopen, null where it has none. */
+  down?: { name: string; reason: string; reopen: (() => void) | null }[];
 }): Section[] {
   // Simulated bars are not a market: no session to state.
   if (o.simulated) return [{ chip: "sim", title: "Simulated by Taji", lines: ["Simulated bars Taji generated, not a market. Nothing here can be sent."] }];
   const sections: Section[] = [];
+  const down = (o.down ?? []).map(
+    ({ name, reason, reopen }): Section => ({ chip: "down", title: `${name}: feed broken`, lines: [`${reason}.`], act: reopen ? { label: "Reopen", run: reopen } : undefined }),
+  );
   if (o.market) {
     const { market, event, at } = o.market;
     const [title, line] = MARKET[market];
@@ -105,7 +111,7 @@ export function statusOf(o: {
   }
   if (o.quoteDelay)
     sections.push({ chip: "delay", title: "Quote is delayed", lines: [lateLine(o.quoteDelay), `To get real-time data for ${o.symbol}, link a real-time source in Connections.`] });
-  if (!o.liveness && !o.error) return sections;
+  if (!o.liveness && !o.error) return [...sections, ...down];
   const from = o.feed ?? "the feed";
   // A feed that is not live names its provider and why, in the kernel's words.
   const why = o.error ? feedLines(o.error, o.code, o.symbol) : [`Bars from ${from}.`];
@@ -126,7 +132,7 @@ export function statusOf(o: {
           : { chip: o.liveness === "stale" ? "problem" : "down", title: o.liveness ? sentence(o.liveness) : "No data", lines: why };
   if (o.spans) data.lines.push(...spanLines(o.spans));
   if (o.tick) data.lines.push(`Last update at ${o.tick}`);
-  return [...sections, data];
+  return [...sections, data, ...down];
 }
 
 /** A chip: the market's sun, sunrise or moon, else its letter. */
@@ -206,6 +212,11 @@ export function StatusCard({ sections }: { sections: Section[] }) {
               {one.bold && <b>{one.bold}</b>}
             </p>
             {one.day && <Timeline day={one.day} />}
+            {one.act && (
+              <Act className="lg-fault-act" eid="pane.legend.reopen" onClick={one.act.run}>
+                {one.act.label}
+              </Act>
+            )}
           </div>
         </div>
       ))}

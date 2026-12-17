@@ -1465,7 +1465,7 @@ fn a_child_past_its_ceiling_tells_its_breach() {
     let gate = taji_host::sandbox::probe(false);
     let gated = gate.clone();
     let ceiling = Ceiling {
-        resident: 50 << 20,
+        footprint: 50 << 20,
         cpu: None,
     };
     let children = taji_host::child::Children::new(

@@ -301,6 +301,7 @@ export interface paths {
     "/verb/link/accounts/{handle}/approve": {};
     "/verb/link/data/budget": {};
     "/verb/link/data/link": {};
+    "/verb/link/data/reopen": {};
     "/verb/link/data/unlink": {};
     "/verb/link/plugin/oauth": {};
     "/verb/link/prefer": {};
@@ -3343,7 +3344,7 @@ export interface components {
         /** The side a `touches` close is judged on. */
         Closes: ("below" | "above");
         /** A refusal's code: one condition, answered with one status. */
-        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_installed" | "not_live" | "not_open" | "not_running" | "not_sealed" | "not_sighted" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
+        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
         /** One key of a product's row objects. */
         ColumnDecl: {
             /** One sentence on what the column holds. */
@@ -3936,6 +3937,11 @@ export interface components {
          * Account reads (fills, balances, watchlists, alerts) are not data products.
          */
         DataProduct: (("bars" | "trades" | "quotes" | "depth" | "chains" | "corporate_actions" | "news" | "screener" | "fundamentals" | "earnings") | "filings" | "filing_sections" | "insider_trades" | "holdings" | "ownership_stakes" | "executive_comp" | "search" | "statistics" | "imbalance" | "status" | "instrument" | "details" | "series" | "economic" | "ipos" | "index_daily" | "constituents" | "option_flow" | components["schemas"]["ProductSlot"]);
+        /** What `link/data/reopen` answers: the provider whose source is starting again. */
+        DataReopened: {
+            /** The provider's word. */
+            reopened: string;
+        };
         /** The data provider whose key, or plugin sign-in, leaves the vault. */
         DataSource: {
             /** The provider's wire word, as `link/data/link` takes it. */
@@ -4327,6 +4333,15 @@ export interface components {
         };
         /** A Desk's documents by name, every file under its `documents/` including ones added by hand. */
         Documents: components["schemas"]["DocumentRow"][];
+        /** A provider whose feed is down, as a bars `status` names it. */
+        DownProvider: {
+            /** The provider's word. */
+            provider: string;
+            /** Why it is down, the provider's words. */
+            reason: string;
+            /** Whether `POST /verb/link/data/reopen` `{provider}` starts it again. */
+            reopen: boolean;
+        };
         /** The staged draft's fields written onto it, naming the `rev` the editor read. */
         DraftEdit: {
             /** A reprice walk on a limit without pairs or `replaces`, as `orders/<class>/place` takes it. */
@@ -8221,6 +8236,8 @@ export interface components {
             code: (string | null);
             /** How many seconds late a `delayed` feed's rows arrive; `null` unless `delayed`. */
             delay_s: (number | null);
+            /** A bars stream's: each linked provider reading the class's bars whose feed is down, in the hub's order; absent on a tick stream's. */
+            down?: components["schemas"]["DownProvider"][];
             /** A bars stream's: the rate limits the series spends, every login's of each provider that answered it; absent on a tick stream's. */
             draws?: components["schemas"]["Draw"][];
             /** A refused load's, a refused symbol's or a lapsed upstream's reason, the hub's words; `null` while none. */
@@ -11580,6 +11597,11 @@ export interface components {
             text: string;
             /** Whether anything was cut. */
             truncated: boolean;
+        };
+        /** The data provider whose source starts again. */
+        Reopening: {
+            /** The provider's wire word, as a bars status's `down` names it. */
+            provider: string;
         };
         /**
          * The Trigger: Once only, or Every time (at most once a minute

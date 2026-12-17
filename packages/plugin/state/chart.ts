@@ -5,7 +5,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { Session } from "@taji/kit/state/item";
 import type { WireSpec } from "@taji/kit/chart/instrument";
 import { decimalNumber } from "@taji/kit/state/arrow";
-import { feedBars, feedStyled, getBars, styleQuery, type BarFrame, type BarStatus, type Candidate, type Draw, type Segment, type StyledFrame, type StyleWords } from "./bars";
+import { feedBars, feedStyled, getBars, styleQuery, type BarFrame, type BarStatus, type Candidate, type DownProvider, type Draw, type Segment, type StyledFrame, type StyleWords } from "./bars";
 import { schedule } from "./frame";
 import { useNode } from "./store";
 import type { Row } from "@taji/kit/chart/row";
@@ -26,6 +26,8 @@ export type BarsNode = {
   gaps?: [number, number][];
   draws?: Draw[];
   providers?: Candidate[];
+  /** Each provider reading the class's bars whose feed is down. */
+  down?: DownProvider[];
   /** Where older history ends, the status frame's `older`; null while it may go on. */
   older?: "none" | "refused" | null;
   older_error?: string | null;
@@ -85,6 +87,7 @@ function publish(pair: Pair): void {
     gaps: status?.gaps ?? [],
     draws: status?.draws ?? [],
     providers: status?.providers ?? [],
+    down: status?.down ?? [],
     older: status?.older === "none" || status?.older === "refused" ? status.older : null,
     older_error: status?.older_error ?? null,
     session: (status?.session as Session | null | undefined) ?? null,

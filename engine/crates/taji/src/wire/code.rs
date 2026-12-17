@@ -237,6 +237,7 @@ codes! {
         NotInstalled = "not_installed",
         NotLive = "not_live",
         NotOpen = "not_open",
+        NotReopenable = "not_reopenable",
         NotRunning = "not_running",
         NotSealed = "not_sealed",
         NotSighted = "not_sighted",

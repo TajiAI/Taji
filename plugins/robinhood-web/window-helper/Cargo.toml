@@ -1,0 +1,21 @@
+[package]
+name = "taji-robinhood-window"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "robinhood-web's sidecar: starts Chrome on a fixed DevTools port and relays its messages as lines on stdin and stdout."
+
+[dependencies]
+futures-util.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process", "rt"] }
+# Not the workspace's: a loopback `ws://` needs no TLS.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

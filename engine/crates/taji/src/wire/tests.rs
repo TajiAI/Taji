@@ -12043,6 +12043,9 @@ impl TestApp {
                         self.databento = Value::Null;
                         super::to_wire(link::DataUnlinked { provider: () })
                     }
+                    LinkVerb::DataReopen { provider } => super::to_wire(link::DataReopened {
+                        reopened: provider.wire().to_string(),
+                    }),
                     LinkVerb::DataBudget { usd } => {
                         crate::data::budget::set_device_at(self.dir.path(), usd)
                             .map_err(|_| link_word(Code::DataBudget))?;
@@ -16434,6 +16437,7 @@ fn the_vault_account_data_and_preference_verbs_refuse_an_unknown_member() {
             r#"{"provider":"massive","key":"k-9f3a"}"#,
         ),
         ("/verb/link/data/unlink", r#"{"provider":"massive"}"#),
+        ("/verb/link/data/reopen", r#"{"provider":"massive"}"#),
         ("/verb/link/prefer", r#"{"kind":"routing","value":"auto"}"#),
         ("/verb/link/account/alias", alias.as_str()),
         (approvals.as_str(), r#"{"on":true}"#),
@@ -27743,6 +27747,7 @@ fn a_parked_link_or_agent_act_answers_awaiting() {
         ("link/venue/redetect", "{}"),
         ("link/data/link", r#"{"provider":"fred","key":"k"}"#),
         ("link/data/unlink", r#"{"provider":"fred"}"#),
+        ("link/data/reopen", r#"{"provider":"fred"}"#),
         ("link/account/alias", r#"{"id":"a","alias":"b"}"#),
         ("agent/detect", "{}"),
         ("agent/connect", r#"{"platforms":["claude-code"]}"#),

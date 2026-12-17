@@ -148,6 +148,14 @@ pub fn bars_cap(p: ProviderId) -> Option<&'static ProviderCap> {
     facts(p)?.bars_cap
 }
 
+/// How many symbols `p` streams `product` of at once ([`Facts::capacity`]), `None` uncapped.
+#[must_use]
+pub fn capacity(p: ProviderId, product: DataProduct) -> Option<usize> {
+    (facts(p)?.capacity.iter())
+        .find(|(q, _)| *q == product)
+        .map(|(_, n)| *n)
+}
+
 /// What `p`'s vendor offers ([`Facts::offer`]); `None` for a provider whose source declares none.
 #[must_use]
 pub fn offer(p: ProviderId) -> Option<&'static Offer> {

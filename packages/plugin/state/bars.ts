@@ -32,6 +32,8 @@ export type Segment = components["schemas"]["Segment"];
 export type Draw = components["schemas"]["Draw"];
 /** One of the hub's ranked candidates for a series: `serves` false with the hub's refusal word as `reason`. */
 export type Candidate = components["schemas"]["ProviderCandidate"];
+/** A provider whose feed is down: its reason, and whether `link/data/reopen` starts it again. */
+export type DownProvider = components["schemas"]["DownProvider"];
 
 /** A subscription's `status` frame: where its bars come from and how fresh. */
 export type BarStatus = Omit<components["schemas"]["NumberedStatus"], "type" | "id" | "symbol" | "seq" | "liveness" | "prev_close" | "code"> & {

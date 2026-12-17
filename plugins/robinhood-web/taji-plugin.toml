@@ -7,6 +7,10 @@ mark = { file = "ui/mark.svg" }
 [[sources]]
 id = "robinhood-web"
 
+[[sidecars]]
+name = "window"
+run = ["taji-robinhood-window"]
+
 [[link]]
 form = "robinhood-web"
 kind = "start"
@@ -14,12 +18,12 @@ group = "Data providers"
 title = "Robinhood Web"
 lede = "Sign in on Robinhood's page in your browser; your Agentic link is untouched."
 next = "Sign in to Robinhood in your browser"
-risk = "Uses Robinhood's web API; not officially supported by Robinhood. It can stop without notice."
+risk = "Uses Robinhood's web API; not officially supported by Robinhood. It can stop without notice. With the window on, Robinhood's own telemetry sees a Chrome window driven by keys."
 act = "Sign in"
 waiting = "Waiting for browser sign-in"
-brief = { why = "Live quotes, prints and bars pushed as Robinhood's own web app reads them, ahead of Agentic's poll.", reads = "Taji reads market data only.", never = "Taji never places, cancels or reads an order, and never reads your account; your password and MFA stay in your browser.", need = "Google Chrome, Microsoft Edge, Chromium or Brave: you sign in on Robinhood's page, and Taji keeps the session token." }
+brief = { why = "Live quotes, prints and bars pushed as Robinhood's own web app reads them, ahead of Agentic's poll.", reads = "Taji reads market data only.", never = "Taji never places, cancels or reads an order, or reads your account. With the window on (TAJI_ROBINHOOD_WINDOW=1), it drives a signed-in Legend page with plain keys and named chart clicks, and reads only the market data that page receives. Your password and MFA stay in your browser.", need = "Google Chrome only: you sign in on Robinhood's page, and Taji keeps the session token." }
 steps = [
-  { id = "chrome", title = "Have a browser ready", say = "Install Google Chrome, Microsoft Edge, Chromium or Brave on this device.\nMake sure it opens a normal browser window." },
+  { id = "chrome", title = "Have Google Chrome ready", say = "Install Google Chrome on this device; no other browser works.\nMake sure it opens a normal browser window." },
 ]
 sources = [
   ["Robinhood web app", "https://robinhood.com/"],

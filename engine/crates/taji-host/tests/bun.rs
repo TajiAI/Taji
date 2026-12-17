@@ -532,7 +532,7 @@ fn the_childs_environment_holds_no_path() {
 
 /// Small figures: the suite allocates no 2 GiB, and a spin trips it in seconds.
 const SMALL: Ceiling = Ceiling {
-    resident: 256 << 20,
+    footprint: 256 << 20,
     cpu: Some(CpuWindow {
         s: 2,
         window: Duration::from_secs(30),
