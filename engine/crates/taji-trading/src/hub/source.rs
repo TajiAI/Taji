@@ -273,22 +273,40 @@ impl Hub {
         candidates(g, class, &self.held(g, Span::History, class))
     }
 
-    /// Each product `provider` streams under a symbol cap: the most symbols of
-    /// one class it holds open, and the cap.
-    pub(crate) fn slots(&self, provider: ProviderId) -> Vec<(DataProduct, usize, usize)> {
-        [DataProduct::Bars, DataProduct::Quotes, DataProduct::Depth]
-            .into_iter()
-            .filter_map(|product| {
-                let cap = super::plugin::capacity(provider, product)?;
-                let used = (InstrumentClass::ALL.iter())
-                    .map(|class| {
-                        (self.streaming(*class, product).get(&provider)).map_or(0, BTreeSet::len)
-                    })
+    /// Each product `provider` streams under a symbol cap, with the most
+    /// symbols of one class it holds open and the cap: a product's row over the
+    /// classes without a cap of their own (`None`), then one per class with one.
+    pub(crate) fn slots(
+        &self,
+        provider: ProviderId,
+    ) -> Vec<(DataProduct, Option<InstrumentClass>, usize, usize)> {
+        let Some(facts) = super::plugin::facts(provider) else {
+            return Vec::new();
+        };
+        let used = |class: InstrumentClass, product| {
+            (self.streaming(class, product).get(&provider)).map_or(0, BTreeSet::len)
+        };
+        let mut slots = Vec::new();
+        for product in [
+            DataProduct::Bars,
+            DataProduct::Quotes,
+            DataProduct::Trades,
+            DataProduct::Depth,
+        ] {
+            let classed = (facts.class_capacity.iter()).filter(|(_, q, _)| *q == product);
+            if let Some(&(_, cap)) = facts.capacity.iter().find(|(q, _)| *q == product) {
+                let most = (InstrumentClass::ALL.iter())
+                    .filter(|class| !classed.clone().any(|(c, _, _)| c == *class))
+                    .map(|class| used(*class, product))
                     .max()
                     .unwrap_or(0);
-                Some((product, used, cap))
-            })
-            .collect()
+                slots.push((product, None, most, cap));
+            }
+            slots.extend(
+                classed.map(|&(class, _, cap)| (product, Some(class), used(class, product), cap)),
+            );
+        }
+        slots
     }
 }
 
@@ -911,7 +929,7 @@ fn why_not_live(
         return Some(why);
     }
     // A full provider is passed over for a new symbol, so it overflows to the next ranked one.
-    if let Some(cap) = super::plugin::capacity(p, product) {
+    if let Some(cap) = super::plugin::capacity(p, class, product) {
         let streamed = held.streaming.get(&p);
         let in_use = streamed.map_or(0, BTreeSet::len);
         // Joining a symbol already streamed takes no slot.
@@ -2970,6 +2988,40 @@ mod tests {
                 format!("streams {cap} symbols at once, {} in use", cap - 1)
             )]
         );
+    }
+
+    /// A class's own cap is spent apart from its product's: a second future
+    /// bars symbol passes a cap of one over, a second equity one takes a slot of 75.
+    #[test]
+    fn a_class_capacity_overrides_the_products() {
+        static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+            id: "class-capped",
+            reads: &[
+                (Equity, DataProduct::Bars, Span::Live),
+                (Future, DataProduct::Bars, Span::Live),
+            ],
+            capacity: &[(DataProduct::Bars, 75)],
+            class_capacity: &[(Future, DataProduct::Bars, 1)],
+            ..taji_plugin::vendor::Facts::NONE
+        };
+        crate::hub::plugin::admit(&[&FACTS]).expect("admitted");
+        let capped = ProviderId::register(FACTS.id).expect("an id");
+        let next = taji_tradestation::provider();
+        let subject = |symbol: &str| symbol.parse::<Subject>().expect(symbol);
+        let holding = |symbol: &str| Held {
+            streaming: HashMap::from([(capped, BTreeSet::from([subject(symbol).key()]))]),
+            ..held(&[capped, next])
+        };
+        let order = |symbol: &str, class, held: &Held| {
+            let g = Get {
+                symbols: vec![subject(symbol)],
+                ..live(DataProduct::Bars, "")
+            };
+            streamed(&g, class, &Policy::default(), held).expect("served")
+        };
+        assert!(!order("future:ESH27", Future, &holding("future:ESZ26")).contains(&capped));
+        assert!(order("equity:MSFT", Equity, &holding("equity:AAPL")).contains(&capped));
+        assert!(order("future:ESZ26", Future, &holding("future:ESZ26")).contains(&capped));
     }
 
     /// A tick stream ranks as bars do, not in linked order.

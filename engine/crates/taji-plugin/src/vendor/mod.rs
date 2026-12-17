@@ -151,6 +151,10 @@ pub struct Facts {
     pub permits: usize,
     /// How many symbols it streams of a product at once; absent is uncapped.
     pub capacity: &'static [(DataProduct, usize)],
+    /// How many symbols of a class it streams of a product at once, over `capacity` for that class.
+    pub class_capacity: &'static [(InstrumentClass, DataProduct, usize)],
+    /// Its settings below the provider ([`SourceOption`]).
+    pub options: &'static [SourceOption],
     /// Whether it bills per ask.
     pub metered: bool,
     /// Whether a read asks its grants first: a class or product they refuse
@@ -305,6 +309,8 @@ impl Facts {
         formats: &[],
         permits: SOCKETS,
         capacity: &[],
+        class_capacity: &[],
+        options: &[],
         metered: false,
         grants_first: false,
         stores_none: false,
@@ -497,6 +503,28 @@ pub struct Downed {
     pub state: DownState,
     /// Why, in the source's words.
     pub reason: String,
+}
+
+/// A setting below a provider, stored as `data.<id>.<key>` ([`Source::option`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceOption {
+    /// Its key.
+    pub key: &'static str,
+    /// Its name to the person.
+    pub label: &'static str,
+    /// What it adds, in one line.
+    pub caption: &'static str,
+    /// The products only it serves.
+    pub products: &'static [(InstrumentClass, DataProduct)],
+}
+
+/// How an option that is on fares ([`Source::option_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptionState {
+    /// It cannot serve, and who acts.
+    Down(Downed),
+    /// It serves; a health sentence.
+    Note(String),
 }
 
 /// Who acts on a [`Downed`] source: nobody yet, the person signing in, the source on its own, or the person reopening.
@@ -788,6 +816,14 @@ pub trait Source: Any + Send + Sync {
     /// seat and unseat and each time its data is switched, a repeat included; called under the
     /// hub's seating lock, so it only sets a flag, spawns or aborts.
     fn switch(&self, _cx: &Cx, _on: bool) {}
+
+    /// Whether its option `key` ([`Facts::options`]) is on, told as [`Source::switch`] is.
+    fn option(&self, _cx: &Cx, _key: &str, _on: bool) {}
+
+    /// How its option `key` fares while on; `None` where it says nothing.
+    fn option_state(&self, _key: &str) -> Option<OptionState> {
+        None
+    }
 }
 
 /// A plugin buying data inside one of its verb calls on a desk: its id, the

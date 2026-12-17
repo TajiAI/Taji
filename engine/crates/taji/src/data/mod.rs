@@ -1288,7 +1288,8 @@ impl Sub {
     /// would refuse the next symbol a chart switches to.
     fn capped(&self) -> bool {
         matches!(self.feed, Some(Feed::Held(p, _) | Feed::Dialing(p))
-            if hub::capacity(p, DataProduct::Bars).is_some())
+            if self.key.symbol.class()
+                .is_some_and(|class| hub::capacity(p, class, DataProduct::Bars).is_some()))
     }
 
     /// `key`'s subscription for `listeners`, its series' task started, its

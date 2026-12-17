@@ -27322,3 +27322,44 @@ async fn data_off_tells_nothing_to_a_provider_it_does_not_toggle() {
     hub.data_off(Vec::new());
     assert_eq!(source.told(), [true]);
 }
+
+/// A class with its own cap reports its own row beside its product's.
+#[tokio::test(flavor = "multi_thread")]
+async fn slots_name_a_class_row() {
+    static FACTS: plugin::Facts = plugin::Facts {
+        reads: &[
+            (
+                InstrumentClass::Equity,
+                DataProduct::Bars,
+                products::Span::Live,
+            ),
+            (
+                InstrumentClass::Future,
+                DataProduct::Bars,
+                products::Span::Live,
+            ),
+        ],
+        capacity: &[(DataProduct::Bars, 75)],
+        class_capacity: &[(InstrumentClass::Future, DataProduct::Bars, 1)],
+        ..streamed("toy-class-capped")
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, _make, p) = swapped_in(dir.path(), &FACTS);
+    let policy = Policy {
+        provider: Some(p),
+        ..Policy::default()
+    };
+    let _bars = hub.stream(&future("ESZ26"), &policy).expect("streamed");
+    let streams: Vec<(String, u32, Option<u32>)> = (crate::arms::rate_limits(Some(&hub)).iter())
+        .filter(|row| row.provider == p)
+        .flat_map(|row| &row.limits)
+        .map(|spend| (spend.name.clone(), spend.used, spend.quota))
+        .collect();
+    assert_eq!(
+        streams,
+        [
+            ("bars_streams".to_string(), 0, Some(75)),
+            ("future_bars_streams".to_string(), 1, Some(1)),
+        ]
+    );
+}
