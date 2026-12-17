@@ -161,6 +161,14 @@ const PLUGIN_IDS: [&str; 27] = [
     "yahoo",
 ];
 
+/// What the plugin's own build seats, as the kernel's registry reads it.
+fn robinhood_web_facts() -> &'static taji_plugin::vendor::Facts {
+    use taji_plugin::Plugin as _;
+    let mut build = taji_plugin::Build::new(taji_plugin::Post::new(|_| {}));
+    taji_robinhood_web::Plugin.build(&mut build);
+    (build.sources[0])().facts()
+}
+
 /// The harness's default switches off every source the build seats on no key,
 /// so a keyless source added later reaches no test's network: this table is
 /// every source the build seats (`Ties.seat`), and the keyless among it are the
@@ -179,7 +187,7 @@ fn the_harness_switches_off_every_keyless_source() {
         &taji_fred::source::FACTS,
         &taji_databento::source::FACTS,
         &taji_robinhood::source::FACTS,
-        &taji_robinhood_web::source::FACTS,
+        robinhood_web_facts(),
         &taji_schwab::source::FACTS,
         &taji_yahoo::source::FACTS,
         &taji_edgar::source::FACTS,
