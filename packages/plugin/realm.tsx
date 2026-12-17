@@ -17,8 +17,20 @@ export function Realm({ children }: { children: ReactNode }) {
   );
 }
 
-/** A click's focus draws no ring, nor the focus a closing menu hands back after one (`base.css`, the one focus rule). */
+/** A click's focus draws no ring, nor the focus a closing menu hands back after one (`base.css`, the one focus rule):
+ *  `html[data-input="pointer"]` from a pointer press to a key, and `data-pointer-focus` on what is focused meanwhile,
+ *  which the ring rule keys on, since a rule keyed on the root alone restyles the whole document at each switch. */
 export function watchInput(): void {
-  addEventListener("pointerdown", () => (document.documentElement.dataset.input = "pointer"), true);
-  addEventListener("keydown", () => delete document.documentElement.dataset.input, true);
+  const root = document.documentElement;
+  const mark = (el: EventTarget | null, on: boolean) => el instanceof Element && el.toggleAttribute("data-pointer-focus", on);
+  addEventListener("pointerdown", () => {
+    root.dataset.input = "pointer";
+    mark(document.activeElement, true);
+  }, true);
+  addEventListener("focusin", (event) => mark(event.target, root.dataset.input === "pointer"), true);
+  addEventListener("focusout", (event) => mark(event.target, false), true);
+  addEventListener("keydown", () => {
+    delete root.dataset.input;
+    mark(document.activeElement, false);
+  }, true);
 }

@@ -13,7 +13,7 @@ import { MotionConfig } from "motion/react";
 import { StrictMode, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "../sheets";
-import { boot, connect, Contained } from "@taji/plugin/host";
+import { boot, connect, Contained, watchInput } from "@taji/plugin/host";
 import { setBrokerageMarks } from "@taji/kit/book/AccountFace";
 import Failed from "../failed";
 import { MARKS } from "../marks";
@@ -27,8 +27,7 @@ const asked = { form: query.get("form") ?? "", target: query.get("target"), agai
 const view = (window as unknown as { taji?: { close?: unknown; ready?: () => Promise<void> } }).taji;
 const inView = typeof view?.close === "function";
 if (inView) document.documentElement.classList.add("sheet-view");
-addEventListener("pointerdown", () => (document.documentElement.dataset.input = "pointer"), true);
-addEventListener("keydown", () => delete document.documentElement.dataset.input, true);
+watchInput();
 
 /** Tells the window the view's page has drawn, after its children's own effects (a field's focus) have run. */
 function Drawn({ children }: { children: ReactNode }) {

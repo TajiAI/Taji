@@ -52,7 +52,7 @@
 # row's chart, `ui/walk/frame/written.ts` in Taji's window measures chart pan, typing in the symbol search and the
 # ticket (its open and a quantity edit) on the desk as it is (A), then with six `taji.table` panes over their products
 # (B), A and B taking turns three rounds each, each measure's p95 over B's rounds within the larger of 10% and 2 ms of
-# its p95 over A's, and on Linux two display frames more (M8 Done 4); its close quits
+# its p95 over A's, and on Linux or an adapter with no `timestamp-query` (GitHub's macOS VMs) two display frames more (M8 Done 4); its close quits
 # Taji, which boots again;
 # `shader budget`: on the item row's chart (pyfeed's bars, the outsider's
 # `outsider.levels` rows, a ladder each UTC midnight and live) with

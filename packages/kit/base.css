@@ -27,14 +27,14 @@ body{
    laid out as the row lays its own children; the row's other acts sit beside it */
 :where(ul.rows){margin:0;padding:0;list-style:none}
 .row-go{display:flex;flex-direction:inherit;align-items:inherit;justify-content:inherit;gap:inherit;min-width:0;padding:0;text-align:inherit;cursor:inherit}
-/* One focus rule: pointer focus draws nothing (`html[data-input]` is main.tsx's, for the focus a click's menu close hands back);
+/* One focus rule: pointer focus draws nothing (`[data-pointer-focus]` is `watchInput`'s, for the focus a click's menu close hands back);
    a keyboard's is a soft ring on the focused control itself, offset 0 so it keeps the control's own corners, never a wrapper;
    a field shows its focus as its border moving (--rim-focus, a well's; --ink-3, a bordered field's), no ring;
    a menu row's keyboard focus is an inset ring (.tb-item) */
 :focus:not(:focus-visible){outline:none}
 :focus-visible{outline:3px solid var(--focus-ring);outline-offset:1px}
 :is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select,[contenteditable]):focus-visible{outline:none}
-html[data-input="pointer"] :focus-visible:not(.float){outline:none!important}
+[data-pointer-focus]:focus-visible:not(.float){outline:none!important}
 
 /* ───────────────────── type roles ───────────────────── */
 .t-label{font-size:var(--fs-micro);font-weight:600;
