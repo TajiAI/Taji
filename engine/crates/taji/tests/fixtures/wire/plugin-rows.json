@@ -1,5 +1,6 @@
 {
   "alpaca": {
+    "card": null,
     "id": "alpaca",
     "layers": [],
     "name": "Alpaca",
@@ -7,6 +8,7 @@
     "version": "0.1.0"
   },
   "bitstamp": {
+    "card": null,
     "id": "bitstamp",
     "layers": [],
     "name": "Bitstamp",
@@ -14,6 +16,7 @@
     "version": "0.1.0"
   },
   "cboe-daily": {
+    "card": null,
     "id": "cboe-daily",
     "layers": [],
     "name": "Cboe",
@@ -21,6 +24,7 @@
     "version": "0.1.0"
   },
   "coinbase": {
+    "card": null,
     "id": "coinbase",
     "layers": [],
     "name": "Coinbase",
@@ -28,6 +32,7 @@
     "version": "0.1.0"
   },
   "databento": {
+    "card": null,
     "id": "databento",
     "layers": [],
     "name": "Databento",
@@ -35,6 +40,7 @@
     "version": "0.1.0"
   },
   "discord": {
+    "card": null,
     "id": "discord",
     "layers": [],
     "name": "Discord",
@@ -42,6 +48,7 @@
     "version": "0.1.0"
   },
   "echo": {
+    "card": null,
     "id": "echo",
     "layers": [],
     "name": "Echo",
@@ -49,6 +56,7 @@
     "version": "0.1.0"
   },
   "edgar": {
+    "card": null,
     "id": "edgar",
     "layers": [],
     "name": "SEC EDGAR",
@@ -56,6 +64,7 @@
     "version": "0.1.0"
   },
   "fred": {
+    "card": null,
     "id": "fred",
     "layers": [],
     "name": "FRED",
@@ -63,6 +72,7 @@
     "version": "0.1.0"
   },
   "gemini": {
+    "card": null,
     "id": "gemini",
     "layers": [],
     "name": "Gemini",
@@ -70,6 +80,7 @@
     "version": "0.1.0"
   },
   "gexfeed": {
+    "card": null,
     "id": "gexfeed",
     "layers": [],
     "name": "Gexfeed",
@@ -77,6 +88,7 @@
     "version": "0.1.0"
   },
   "hello": {
+    "card": null,
     "id": "hello",
     "layers": [],
     "name": "Hello",
@@ -84,6 +96,7 @@
     "version": "0.1.0"
   },
   "ibkr": {
+    "card": null,
     "id": "ibkr",
     "layers": [],
     "name": "Interactive Brokers",
@@ -91,6 +104,7 @@
     "version": "0.1.0"
   },
   "imessage": {
+    "card": null,
     "id": "imessage",
     "layers": [],
     "name": "iMessage",
@@ -98,6 +112,7 @@
     "version": "0.1.0"
   },
   "indicators": {
+    "card": null,
     "id": "indicators",
     "layers": [],
     "name": "Indicators",
@@ -105,6 +120,7 @@
     "version": "0.1.0"
   },
   "keyed": {
+    "card": null,
     "id": "keyed",
     "layers": [],
     "name": "Keyed",
@@ -135,6 +151,7 @@
     "version": "0.1.0"
   },
   "kraken": {
+    "card": null,
     "id": "kraken",
     "layers": [],
     "name": "Kraken",
@@ -142,6 +159,7 @@
     "version": "0.1.0"
   },
   "massive": {
+    "card": null,
     "id": "massive",
     "layers": [],
     "name": "Massive",
@@ -149,6 +167,7 @@
     "version": "0.1.0"
   },
   "openai": {
+    "card": null,
     "id": "openai",
     "layers": [],
     "name": "OpenAI",
@@ -156,6 +175,7 @@
     "version": "0.1.0"
   },
   "outsider": {
+    "card": null,
     "id": "outsider",
     "layers": [],
     "name": "Outsider",
@@ -192,6 +212,7 @@
     "version": "0.1.0"
   },
   "probe": {
+    "card": null,
     "id": "probe",
     "layers": [],
     "name": "Probe",
@@ -199,6 +220,7 @@
     "version": "0.1.0"
   },
   "pyecho": {
+    "card": null,
     "id": "pyecho",
     "layers": [],
     "name": "Python echo",
@@ -206,6 +228,7 @@
     "version": "0.1.0"
   },
   "pyfeed": {
+    "card": null,
     "id": "pyfeed",
     "layers": [],
     "name": "Pyfeed",
@@ -213,6 +236,7 @@
     "version": "0.1.0"
   },
   "pyvendor": {
+    "card": null,
     "id": "pyvendor",
     "layers": [],
     "name": "Pyvendor",
@@ -243,6 +267,7 @@
     "version": "0.1.0"
   },
   "robinhood-agentic": {
+    "card": null,
     "id": "robinhood-agentic",
     "layers": [],
     "name": "Robinhood Agentic",
@@ -250,6 +275,7 @@
     "version": "0.1.0"
   },
   "robinhood-web": {
+    "card": null,
     "id": "robinhood-web",
     "layers": [],
     "name": "Robinhood Web",
@@ -257,6 +283,7 @@
     "version": "0.1.0"
   },
   "samplefeed": {
+    "card": null,
     "id": "samplefeed",
     "layers": [],
     "name": "Samplefeed",
@@ -264,6 +291,7 @@
     "version": "0.1.0"
   },
   "schwab": {
+    "card": null,
     "id": "schwab",
     "layers": [],
     "name": "Schwab",
@@ -271,6 +299,7 @@
     "version": "0.1.0"
   },
   "slack": {
+    "card": null,
     "id": "slack",
     "layers": [],
     "name": "Slack",
@@ -278,6 +307,7 @@
     "version": "0.1.0"
   },
   "ssga": {
+    "card": null,
     "id": "ssga",
     "layers": [],
     "name": "SSGA",
@@ -285,6 +315,7 @@
     "version": "0.1.0"
   },
   "tailscale": {
+    "card": null,
     "id": "tailscale",
     "layers": [],
     "name": "Tailscale",
@@ -292,6 +323,7 @@
     "version": "0.1.0"
   },
   "taji-darkpool": {
+    "card": null,
     "id": "taji-darkpool",
     "layers": [
       {
@@ -471,6 +503,7 @@
     "version": "0.1.0"
   },
   "taji-gex": {
+    "card": null,
     "id": "taji-gex",
     "layers": [
       {
@@ -1128,6 +1161,7 @@
     "version": "0.1.0"
   },
   "taji-orderflow": {
+    "card": null,
     "id": "taji-orderflow",
     "layers": [
       {
@@ -3118,6 +3152,7 @@
     "version": "0.1.0"
   },
   "taji-sectors": {
+    "card": null,
     "id": "taji-sectors",
     "layers": [],
     "name": "Sector heatmap",
@@ -3125,6 +3160,7 @@
     "version": "0.1.0"
   },
   "tradestation": {
+    "card": null,
     "id": "tradestation",
     "layers": [],
     "name": "TradeStation",
@@ -3132,6 +3168,7 @@
     "version": "0.1.0"
   },
   "tradovate": {
+    "card": null,
     "id": "tradovate",
     "layers": [],
     "name": "Tradovate",
@@ -3139,6 +3176,7 @@
     "version": "0.1.0"
   },
   "unusual-whales": {
+    "card": null,
     "id": "unusual-whales",
     "layers": [],
     "name": "Unusual Whales",
@@ -3146,6 +3184,7 @@
     "version": "0.1.0"
   },
   "webhook": {
+    "card": null,
     "id": "webhook",
     "layers": [],
     "name": "Webhook",
@@ -3153,6 +3192,7 @@
     "version": "0.1.0"
   },
   "yahoo": {
+    "card": null,
     "id": "yahoo",
     "layers": [],
     "name": "Yahoo Finance",

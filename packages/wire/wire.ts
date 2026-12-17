@@ -9619,6 +9619,8 @@ export interface components {
          * refused.
          */
         Plugin: {
+            /** Its manifest's `[card]`; `null` without one. */
+            card: (components["schemas"]["PluginCard"] | null);
             /** The paths it claims. */
             claims: string[];
             /** What you consent to, on a plugin shipped with this build that runs from boot and waits for your consent (`reason` `consent`); once seated on your consent, the consent you gave; `null` on any other. */
@@ -9700,6 +9702,20 @@ export interface components {
             id: string;
             /** What every pull naming it cost, in USD, a decimal string. */
             spent_usd: string;
+        };
+        /**
+         * What a plugin gives and needs, in a few words each, as its manifest's
+         * `[card]` says.
+         */
+        PluginCard: {
+            /** What it costs; `null` unsaid. */
+            cost: (string | null);
+            /** Its market data's timeliness in the vendor's own words; `null` unsaid. */
+            feed: (string | null);
+            /** What linking it needs; `null` unsaid. */
+            needs: (string | null);
+            /** What it gives. */
+            value: string;
         };
         /** Files to check as a write of them would, storing nothing. */
         PluginCheck: {
