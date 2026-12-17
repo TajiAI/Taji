@@ -10,7 +10,8 @@
 //! A `lock` wins over an unlock, by password or device, runs at once over a
 //! device enrol (whose write then answers `locked`) or a proof (which answers
 //! `locked`) and waits for a mint or a rekey. `vault/{unlock_device,enroll_device}` hold the slot the same way
-//! while the device asks.
+//! while the device asks, and so does a live `venue/{link,start}` while the
+//! device proves the person is there, before its link takes the link lock.
 
 use crate::wire::Code;
 use std::sync::{Mutex, mpsc};
@@ -98,20 +99,33 @@ pub fn stage(what: &str) {
 impl Linking {
     /// Takes the lock, answering the receiver the caller blocks on; the link
     /// already holding it otherwise.
-    #[allow(
-        clippy::unnecessary_unwrap,
-        reason = "an `if let` borrow returned early would outlive the `in_flight` write below"
-    )]
     pub fn begin(
         &mut self,
         verb: &str,
         record: &str,
         url: Option<String>,
     ) -> Result<mpsc::Receiver<Reply>, &InFlight> {
+        let (answer, pending) = mpsc::sync_channel(1);
+        self.begin_answering(verb, record, url, answer)?;
+        Ok(pending)
+    }
+
+    /// [`Self::begin`] for a caller already blocked on `answer`: a live link
+    /// the device proved first.
+    #[allow(
+        clippy::unnecessary_unwrap,
+        reason = "an `if let` borrow returned early would outlive the `in_flight` write below"
+    )]
+    pub fn begin_answering(
+        &mut self,
+        verb: &str,
+        record: &str,
+        url: Option<String>,
+        answer: mpsc::SyncSender<Reply>,
+    ) -> Result<(), &InFlight> {
         if self.in_flight.is_some() {
             return Err(self.in_flight.as_ref().expect("held"));
         }
-        let (answer, pending) = mpsc::sync_channel(1);
         *STARTED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -124,7 +138,7 @@ impl Linking {
             since_utc: now(),
             answer,
         });
-        Ok(pending)
+        Ok(())
     }
 
     #[must_use]
@@ -331,6 +345,12 @@ impl Deriving {
     pub fn answer(self, reply: Reply) {
         let _ = self.answer.try_send(reply);
     }
+
+    /// The blocked caller's sender, for the link a device proof let through.
+    #[must_use]
+    pub fn into_answer(self) -> mpsc::SyncSender<Reply> {
+        self.answer
+    }
 }
 
 #[derive(Default)]
@@ -383,16 +403,21 @@ impl Vaulting {
 
     /// A lock posted while this derives. Over an unlock it wins: marked, so
     /// the vault the unlock opens is dropped when it lands, and `None`, the
-    /// lock running now. Over a device enrol or a proof it runs now, marked
-    /// too: the enrol answers `locked` whether or not its write landed first,
-    /// the proof whatever it found. Over a
+    /// lock running now. Over a device enrol or a proof, a link's included, it
+    /// runs now, marked too: the enrol answers `locked` whether or not its
+    /// write landed first, the proof whatever it found. Over a
     /// mint or a rekey it waits, ordered after the land as it was behind the
     /// inline verb: the receiver its caller blocks on. `None` when idle.
     pub fn lock(&mut self) -> Option<mpsc::Receiver<Reply>> {
         let held = self.in_flight.as_mut()?;
         if matches!(
             held.verb,
-            "vault/unlock" | "vault/unlock_device" | "vault/enroll_device" | "vault/prove"
+            "vault/unlock"
+                | "vault/unlock_device"
+                | "vault/enroll_device"
+                | "vault/prove"
+                | "venue/link"
+                | "venue/start"
         ) {
             held.locked = true;
             return None;
