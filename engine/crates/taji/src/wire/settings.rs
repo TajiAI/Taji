@@ -102,6 +102,17 @@ impl Settings {
         providers
     }
 
+    /// Every option a provider declares ([`taji_trading::hub::declared_options`])
+    /// whose `data.<p>.<key>` is `true`, as `(p, key)`.
+    #[must_use]
+    pub fn options_on(&self) -> Vec<(ProviderId, &'static str)> {
+        let map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        (taji_trading::hub::declared_options().into_iter())
+            .filter(|(p, option)| map.get(&option_key(*p, option.key)) == Some(&Value::Bool(true)))
+            .map(|(p, option)| (p, option.key))
+            .collect()
+    }
+
     /// Whether the recorder is off: `recorder_off` is `true`; any other
     /// value, or none, leaves it on.
     #[must_use]
@@ -343,6 +354,15 @@ pub fn data_off(state: &Path) -> Vec<ProviderId> {
     }
 }
 
+/// The options the settings in `state` switch on, read as [`data_off`] reads them.
+#[must_use]
+pub fn options_on(state: &Path) -> Vec<(ProviderId, &'static str)> {
+    match Settings::current().filter(|s| s.path == state.join(FILE)) {
+        Some(installed) => installed.options_on(),
+        None => Settings::load(state).options_on(),
+    }
+}
+
 /// Whether the settings in `state` switch the recorder off, read as
 /// [`data_off`] reads them.
 #[must_use]
@@ -388,13 +408,22 @@ const NOT_THE_AGENTS: [&str; 7] = [
     crate::report::SETTING,
 ];
 
-/// Whether `body`, a `ui/settings/set`'s, sets a key in [`NOT_THE_AGENTS`],
-/// read as `Settings::set` reads it.
+/// Whether `body`, a `ui/settings/set`'s, sets a key in [`NOT_THE_AGENTS`] or
+/// a provider's declared option, read as `Settings::set` reads it.
 #[must_use]
 pub fn not_the_agents(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|body| {
-        (body.get("key").and_then(Value::as_str)).is_some_and(|key| NOT_THE_AGENTS.contains(&key))
+        (body.get("key").and_then(Value::as_str)).is_some_and(|key| {
+            NOT_THE_AGENTS.contains(&key)
+                || (taji_trading::hub::declared_options().into_iter())
+                    .any(|(p, option)| key == option_key(p, option.key))
+        })
     })
+}
+
+/// The setting that switches `p`'s option `key`.
+fn option_key(p: ProviderId, key: &str) -> String {
+    format!("data.{}.{key}", p.wire())
 }
 
 /// Whether `reply`, a `ui/settings/set`'s, set a `data.<provider>` key.
@@ -485,7 +514,7 @@ pub fn intercept(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #[test]
     fn the_agent_waits_on_each_key_that_is_the_users_to_set_and_no_other() {
         let set = |key: &str| {
@@ -936,15 +965,20 @@ mod tests {
 
     /// A keyless source whose data is off until switched on, recording each
     /// [`taji_plugin::vendor::Source::switch`] it is told.
-    struct OptIn(&'static taji_plugin::vendor::Facts, Mutex<Vec<bool>>);
+    /// A source that records each switch and option call it is told.
+    pub(crate) struct OptIn(
+        &'static taji_plugin::vendor::Facts,
+        Mutex<Vec<bool>>,
+        Mutex<Vec<(String, bool)>>,
+    );
 
     impl OptIn {
         /// `facts`' source, registered on vendors of its own.
-        fn registered(
+        pub(crate) fn registered(
             facts: &'static taji_plugin::vendor::Facts,
         ) -> (std::sync::Arc<Self>, taji_trading::hub::Vendors) {
             let _vendors = crate::wire::fixture::composed();
-            let source = std::sync::Arc::new(Self(facts, Mutex::default()));
+            let source = std::sync::Arc::new(Self(facts, Mutex::default(), Mutex::default()));
             let made = source.clone();
             let mut vendors = taji_trading::hub::Vendors::default();
             vendors
@@ -959,6 +993,10 @@ mod tests {
 
         fn told(&self) -> Vec<bool> {
             self.1.lock().unwrap().clone()
+        }
+
+        fn options(&self) -> Vec<(String, bool)> {
+            self.2.lock().unwrap().clone()
         }
     }
 
@@ -990,6 +1028,10 @@ mod tests {
 
         fn switch(&self, _: &taji_plugin::Cx, on: bool) {
             self.1.lock().unwrap().push(on);
+        }
+
+        fn option(&self, _: &taji_plugin::Cx, key: &str, on: bool) {
+            self.2.lock().unwrap().push((key.into(), on));
         }
     }
 
@@ -1060,6 +1102,60 @@ mod tests {
         assert_eq!(reply.status, 200);
         hub.data_off(data_off(hub.state_dir()));
         assert_eq!(source.told().last(), Some(&true), "{:?}", source.told());
+    }
+
+    /// A declared option is told off at seat with its key unset, on once it is
+    /// set, off while its provider's data is off and on again with it.
+    #[test]
+    fn an_options_switch_follows_its_key_and_the_data_switch() {
+        static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+            id: "option-toy",
+            options: &[taji_plugin::vendor::SourceOption {
+                key: "window",
+                label: "Window",
+                caption: "A window.",
+                products: &[],
+            }],
+            ..taji_plugin::vendor::Facts::NONE
+        };
+        let (source, vendors) = OptIn::registered(&FACTS);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let prepared = crate::trading::bridge::prepare(
+            &[],
+            rt.handle(),
+            dir.path().to_path_buf(),
+            None,
+            None,
+            (Vec::new(), Vec::new()),
+            &vendors,
+        );
+        let hub = prepared.config.carry.expect("a hub").hub;
+        crate::trading::switch_data(&hub);
+        let seated = source.options();
+        assert!(!seated.is_empty(), "the seat tells it");
+        assert!(
+            seated.iter().all(|told| *told == ("window".into(), false)),
+            "{seated:?}"
+        );
+        let settings = Settings::load(dir.path());
+        for (key, value, on) in [
+            ("data.option-toy.window", true, true),
+            ("data.option-toy", false, false),
+            ("data.option-toy", true, true),
+        ] {
+            let set = post(json!({"key": key, "value": value}));
+            let reply =
+                intercept(&set, &settings, &Stamper::booted(), &Default::default()).unwrap();
+            assert_eq!(reply.status, 200);
+            crate::trading::switch_data(&hub);
+            assert_eq!(
+                source.options().last(),
+                Some(&("window".into(), on)),
+                "{key} {value}: {:?}",
+                source.options()
+            );
+        }
     }
 
     #[test]
