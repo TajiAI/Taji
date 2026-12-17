@@ -138,7 +138,7 @@ pub static BUILD: Ties = Ties {
         (
             DataProduct::News,
             None,
-            &["alpaca", "massive", "ibkr", "robinhood-web", "yahoo"],
+            &["alpaca", "massive", "ibkr", "yahoo"],
         ),
         (
             DataProduct::CorporateActions,
@@ -164,7 +164,6 @@ pub static BUILD: Ties = Ties {
                 "massive",
                 "unusual-whales",
                 "tradestation",
-                "robinhood-web",
                 "yahoo",
             ],
         ),
@@ -176,13 +175,7 @@ pub static BUILD: Ties = Ties {
         (
             DataProduct::Fundamentals,
             None,
-            &[
-                "edgar",
-                "massive",
-                "robinhood-agentic",
-                "robinhood-web",
-                "yahoo",
-            ],
+            &["edgar", "massive", "robinhood-agentic", "yahoo"],
         ),
         (
             DataProduct::Status,
@@ -200,7 +193,6 @@ pub static BUILD: Ties = Ties {
                 "tradovate",
                 "alpaca",
                 "robinhood-agentic",
-                "robinhood-web",
             ],
         ),
         (
@@ -208,7 +200,6 @@ pub static BUILD: Ties = Ties {
             Some(InstrumentClass::Crypto),
             &[
                 "robinhood-agentic",
-                "robinhood-web",
                 "massive",
                 "ibkr",
                 "alpaca",
@@ -240,20 +231,13 @@ pub static BUILD: Ties = Ties {
                     "ibkr",
                     "massive",
                     "robinhood-agentic",
-                    "robinhood-web",
                     "yahoo",
                 ],
             ),
             (
                 Equity,
                 "profile",
-                &[
-                    "robinhood-agentic",
-                    "robinhood-web",
-                    "massive",
-                    "ibkr",
-                    "yahoo",
-                ],
+                &["robinhood-agentic", "massive", "ibkr", "yahoo"],
             ),
             (
                 Equity,
@@ -265,7 +249,6 @@ pub static BUILD: Ties = Ties {
                     "schwab",
                     "massive",
                     "robinhood-agentic",
-                    "robinhood-web",
                     "yahoo",
                 ],
             ),
@@ -274,7 +257,6 @@ pub static BUILD: Ties = Ties {
                 "stats",
                 &[
                     "robinhood-agentic",
-                    "robinhood-web",
                     "schwab",
                     "massive",
                     "tradestation",
@@ -313,7 +295,6 @@ pub static BUILD: Ties = Ties {
                 &[
                     "alpaca",
                     "robinhood-agentic",
-                    "robinhood-web",
                     "ibkr",
                     "massive",
                     "tradestation",
@@ -329,7 +310,6 @@ pub static BUILD: Ties = Ties {
                     "ibkr",
                     "massive",
                     "robinhood-agentic",
-                    "robinhood-web",
                     "tradestation",
                     "yahoo",
                 ],

@@ -13702,10 +13702,21 @@
           "reopen": {
             "description": "Whether `POST /verb/link/data/reopen` `{provider}` starts it again.",
             "type": "boolean"
+          },
+          "state": {
+            "description": "Who acts: `starting` (nobody yet), `sign_in` (the person signs in), `retrying` (the provider, on its own) or `stopped` (the person reopens).",
+            "enum": [
+              "starting",
+              "sign_in",
+              "retrying",
+              "stopped"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "provider",
+          "state",
           "reason",
           "reopen"
         ],
@@ -50349,7 +50360,7 @@
   "info": {
     "description": "The kernel's one interface: HTTP and WebSockets on `127.0.0.1`, used by the window, the MCP bridge, `taji ui` and scripts. Send `x-taji-token` on every request, read from `wire-token` in the state directory, where `wire-port` holds the port. Conventions, scopes, refusals and feeds: [Wire](https://docs.taji.is/reference/wire/).",
     "title": "Taji wire",
-    "version": "0.10.0"
+    "version": "0.11.0"
   },
   "openapi": "3.1.1",
   "paths": {
@@ -52004,7 +52015,6 @@
           "only": {
             "expiry": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "from": [
@@ -52012,17 +52022,14 @@
             ],
             "right": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "strike_max": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "strike_min": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "to": [
@@ -55445,7 +55452,6 @@
               "edgar",
               "massive",
               "robinhood-agentic",
-              "robinhood-web",
               "yahoo"
             ]
           },
@@ -66775,7 +66781,11 @@
                     },
                     "fred": null,
                     "massive": null,
-                    "robinhood-web": null,
+                    "robinhood-web": {
+                      "enabled": false,
+                      "expired": false,
+                      "tier": null
+                    },
                     "unusual-whales": null
                   },
                   "data_budget": null,

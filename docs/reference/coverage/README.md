@@ -48,7 +48,7 @@ Every provider against every class and data product in one grid: `docs/reference
 | tradestation | sent | sent | sent | sent | sent | sent | sent |
 | databento | sent | sent | sent | sent | — | sent | not measured |
 | robinhood-agentic | sent | sent | — | sent | sent | — | — |
-| robinhood-web | sent | sent | sent | sent | sent | not measured | not measured |
+| robinhood-web | sent | offered | sent | offered | sent | not measured | not measured |
 | massive | sent | sent | sent | sent | sent | — | sent |
 | unusual-whales | sent | offered | offered | sent | not measured | not measured | not measured |
 | ibkr | sent | sent | sent | sent | sent | sent | sent |

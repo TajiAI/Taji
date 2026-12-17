@@ -4347,6 +4347,8 @@ export interface components {
             reason: string;
             /** Whether `POST /verb/link/data/reopen` `{provider}` starts it again. */
             reopen: boolean;
+            /** Who acts: `starting` (nobody yet), `sign_in` (the person signs in), `retrying` (the provider, on its own) or `stopped` (the person reopens). */
+            state: ("starting" | "sign_in" | "retrying" | "stopped");
         };
         /** The staged draft's fields written onto it, naming the `rev` the editor read. */
         DraftEdit: {

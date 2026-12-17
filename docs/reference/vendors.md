@@ -32,7 +32,6 @@ Every vendor plugin, a manifest with `about` and `[[sources]]` or `[[link]]`, ag
 | [Databento](../../plugins/databento/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/databento/ARCHITECTURE.md) | yes | [databento.md](coverage/databento.md) | `tests/live.rs` | brand list | yes | yes | — |
 | [FRED](../../plugins/fred/README.md) | key | drawn | [ARCHITECTURE.md](../../plugins/fred/ARCHITECTURE.md) | yes | [fred.md](coverage/fred.md) | `tests/live.rs` | own line | — | yes | — |
 | [Massive](../../plugins/massive/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/massive/ARCHITECTURE.md) | yes | [massive.md](coverage/massive.md) | `tests/live.rs` | brand list | yes | yes | — |
-| [Robinhood Web](../../plugins/robinhood-web/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/robinhood-web/ARCHITECTURE.md) | yes | [robinhood-web.md](coverage/robinhood-web.md) | `tests/live.rs` | brand list | yes | as Robinhood Agentic | — |
 | [Unusual Whales](../../plugins/unusual-whales/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/unusual-whales/ARCHITECTURE.md) | yes | [unusual-whales.md](coverage/unusual-whales.md) | `tests/live.rs` | brand list | yes | yes | — |
 
 ## Data, no key
@@ -44,6 +43,7 @@ Every vendor plugin, a manifest with `about` and `[[sources]]` or `[[link]]`, ag
 | [Coinbase](../../plugins/coinbase/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/coinbase/ARCHITECTURE.md) | yes | [coinbase.md](coverage/coinbase.md) | `tests/live.rs` | brand list | yes | yes | yes |
 | [SEC EDGAR](../../plugins/edgar/README.md) | none | drawn | [ARCHITECTURE.md](../../plugins/edgar/ARCHITECTURE.md) | yes | [edgar.md](coverage/edgar.md) | `tests/live.rs` | own line | — | yes | yes |
 | [Kraken](../../plugins/kraken/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/kraken/ARCHITECTURE.md) | yes | [kraken.md](coverage/kraken.md) | `tests/live.rs` | brand list | yes | yes | yes |
+| [Robinhood Web](../../plugins/robinhood-web/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/robinhood-web/ARCHITECTURE.md) | yes | [robinhood-web.md](coverage/robinhood-web.md) | missing | brand list | yes | as Robinhood Agentic | yes |
 | [SSGA](../../plugins/ssga/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/ssga/ARCHITECTURE.md) | yes | [ssga.md](coverage/ssga.md) | `tests/live.rs` | brand list | yes | yes | yes |
 | [Yahoo Finance](../../plugins/yahoo/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/yahoo/ARCHITECTURE.md) | yes | [yahoo.md](coverage/yahoo.md) | `tests/live.rs` | brand list | yes | yes | yes |
 
