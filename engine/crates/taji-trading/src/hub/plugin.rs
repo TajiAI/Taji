@@ -16,8 +16,8 @@ use taji_brokerage::egress::Login;
 use taji_brokerage::{DataProduct, InstrumentClass, Lane, ProviderId};
 pub use taji_plugin::Cx;
 pub use taji_plugin::vendor::{
-    Admission, Auth, Bind, BindError, BookScope, Bound, Facts, Make, Plan, Row, Seat, Seated,
-    Source, VenueArm,
+    Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, Plan, Row, Seat,
+    Seated, Source, VenueArm,
 };
 use taji_plugin::vendor::{BarsParse, Buyer, Gate, Host, VendorError, Warm, WorkerAsk};
 #[cfg(test)]

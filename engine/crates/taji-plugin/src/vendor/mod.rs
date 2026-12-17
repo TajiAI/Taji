@@ -490,6 +490,41 @@ pub struct AccountRow<'a> {
     pub record: &'a str,
 }
 
+/// Why a source serves nothing now ([`Source::down`]): who acts, and the source's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downed {
+    /// Who acts.
+    pub state: DownState,
+    /// Why, in the source's words.
+    pub reason: String,
+}
+
+/// Who acts on a [`Downed`] source: nobody yet, the person signing in, the source on its own, or the person reopening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownState {
+    /// It is starting.
+    Starting,
+    /// It waits for the person's sign-in.
+    SignIn,
+    /// It tries again on its own.
+    Retrying,
+    /// It waits for a reopen or a restart.
+    Stopped,
+}
+
+impl DownState {
+    /// Its wire word.
+    #[must_use]
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::SignIn => "sign_in",
+            Self::Retrying => "retrying",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
 /// One data vendor's side of the hub: what it declares ([`Facts`]), what it seats and reads.
 #[async_trait::async_trait]
 pub trait Source: Any + Send + Sync {
@@ -735,8 +770,8 @@ pub trait Source: Any + Send + Sync {
         None
     }
 
-    /// Why it serves nothing until restarted or re-enabled; routing passes it over unpinned.
-    fn down(&self) -> Option<String> {
+    /// Why it serves nothing now, and who acts; routing passes it over unpinned.
+    fn down(&self) -> Option<Downed> {
         None
     }
 

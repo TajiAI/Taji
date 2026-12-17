@@ -107,9 +107,11 @@ impl Hub {
             .into_iter()
             .filter_map(|provider| {
                 let source = sources.iter().find(|s| s.facts().id == provider.wire())?;
+                let downed = source.down()?;
                 Some(Down {
                     provider,
-                    reason: source.down()?,
+                    state: downed.state,
+                    reason: downed.reason,
                     reopen: source.reopens(),
                 })
             })
@@ -167,7 +169,7 @@ impl Hub {
             .iter()
             .filter_map(|&p| {
                 let source = sources.iter().find(|s| s.facts().id == p.wire())?;
-                Some((p, source.down()?))
+                Some((p, source.down()?.reason))
             })
             .collect();
         Held {
@@ -221,7 +223,9 @@ impl Hub {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Down {
     pub provider: ProviderId,
-    /// Its `Source::down`.
+    /// Who acts: its `Source::down`'s state.
+    pub state: super::plugin::DownState,
+    /// Its `Source::down`'s words.
     pub reason: String,
     /// Its `Source::reopens`: `POST /verb/link/data/reopen` starts it again.
     pub reopen: bool,
@@ -3688,8 +3692,11 @@ mod tests {
             Err(VendorError::Vendor("unused".into()))
         }
 
-        fn down(&self) -> Option<String> {
-            self.down.map(str::to_string)
+        fn down(&self) -> Option<taji_plugin::vendor::Downed> {
+            self.down.map(|reason| taji_plugin::vendor::Downed {
+                state: crate::hub::plugin::DownState::Stopped,
+                reason: reason.into(),
+            })
         }
 
         fn reopens(&self) -> bool {
@@ -3816,6 +3823,7 @@ mod tests {
             hub.down(Equity),
             [Down {
                 provider: bars_down,
+                state: crate::hub::plugin::DownState::Stopped,
                 reason: why.into(),
                 reopen: true,
             }]
@@ -3871,6 +3879,7 @@ mod tests {
         downs.sort_by_key(|down| down.provider.wire());
         let down = |provider, reason: &str| Down {
             provider,
+            state: crate::hub::plugin::DownState::Stopped,
             reason: reason.into(),
             reopen: false,
         };
@@ -3914,8 +3923,11 @@ mod tests {
             Err(VendorError::Vendor("unused".into()))
         }
 
-        fn down(&self) -> Option<String> {
-            Some("closed".into())
+        fn down(&self) -> Option<taji_plugin::vendor::Downed> {
+            Some(taji_plugin::vendor::Downed {
+                state: crate::hub::plugin::DownState::Stopped,
+                reason: "closed".into(),
+            })
         }
 
         fn reopens(&self) -> bool {

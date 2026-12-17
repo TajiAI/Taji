@@ -3045,10 +3045,10 @@ async fn a_windowed_source_seats_keyless_reads_live_equity_bars_and_runs_while_s
     web.switch(&cx, true);
     web.switch(&cx, true);
     let starting = Some("Robinhood's window is starting");
-    assert_eq!(web.down().as_deref(), starting);
+    assert_eq!(web.down().map(|down| down.reason).as_deref(), starting);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(launch.starts.load(Ordering::SeqCst), 1, "one window");
-    assert_eq!(web.down().as_deref(), starting);
+    assert_eq!(web.down().map(|down| down.reason).as_deref(), starting);
     web.switch(&cx, false);
     assert_eq!(web.down(), None);
 }

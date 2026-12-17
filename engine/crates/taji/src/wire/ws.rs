@@ -1602,6 +1602,9 @@ pub struct ProviderCandidate {
 pub struct DownProvider {
     /// The provider's word.
     provider: &'static str,
+    /// Who acts: `starting` (nobody yet), `sign_in` (the person signs in), `retrying` (the provider, on its own) or `stopped` (the person reopens).
+    #[schemars(extend("enum" = ["starting", "sign_in", "retrying", "stopped"]))]
+    state: &'static str,
     /// Why it is down, the provider's words.
     reason: String,
     /// Whether `POST /verb/link/data/reopen` `{provider}` starts it again.
@@ -2229,6 +2232,7 @@ pub(super) fn sourced(
 pub(super) fn down(one: &taji_trading::hub::source::Down) -> DownProvider {
     DownProvider {
         provider: one.provider.wire(),
+        state: one.state.wire(),
         reason: one.reason.clone(),
         reopen: one.reopen,
     }
@@ -9942,6 +9946,7 @@ mod tests {
     fn a_bars_status_carries_each_down_provider() {
         let row = |provider, reopen| taji_trading::hub::source::Down {
             provider,
+            state: taji_plugin::vendor::DownState::Retrying,
             reason: "its window closed".into(),
             reopen,
         };
@@ -9961,8 +9966,8 @@ mod tests {
         assert_eq!(
             bars["down"],
             json!([
-                {"provider": "alpaca", "reason": "its window closed", "reopen": true},
-                {"provider": "tradestation", "reason": "its window closed", "reopen": false},
+                {"provider": "alpaca", "state": "retrying", "reason": "its window closed", "reopen": true},
+                {"provider": "tradestation", "state": "retrying", "reason": "its window closed", "reopen": false},
             ])
         );
         assert!(
@@ -11568,5 +11573,20 @@ mod tests {
         });
         let _socket = dial_at(addr, "/ws/market", None).unwrap();
         assert!(heard.recv_timeout(HANG).unwrap());
+    }
+
+    /// A down provider on the wire says who acts, as its source's state words it.
+    #[test]
+    fn a_down_provider_carries_its_state() {
+        let one = taji_trading::hub::source::Down {
+            provider: ProviderId::register("down-wire").unwrap(),
+            state: taji_plugin::vendor::DownState::SignIn,
+            reason: "Sign in".into(),
+            reopen: true,
+        };
+        assert_eq!(
+            serde_json::to_value(down(&one)).unwrap(),
+            json!({"provider": "down-wire", "state": "sign_in", "reason": "Sign in", "reopen": true})
+        );
     }
 }

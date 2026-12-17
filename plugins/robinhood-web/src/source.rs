@@ -912,7 +912,7 @@ impl Source for RobinhoodWeb {
         self.client().is_ok_and(|client| client.spent())
     }
 
-    fn down(&self) -> Option<String> {
+    fn down(&self) -> Option<plugin::Downed> {
         self.window.as_ref().and_then(|window| window.down())
     }
 

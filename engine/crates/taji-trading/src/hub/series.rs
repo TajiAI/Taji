@@ -3668,10 +3668,13 @@ mod tests {
             Ok(serde_json::Value::Null)
         }
 
-        fn down(&self) -> Option<String> {
+        fn down(&self) -> Option<taji_plugin::vendor::Downed> {
             self.0
                 .load(Ordering::Relaxed)
-                .then(|| "the window is starting".into())
+                .then(|| taji_plugin::vendor::Downed {
+                    state: taji_plugin::vendor::DownState::Starting,
+                    reason: "the window is starting".into(),
+                })
         }
     }
 
