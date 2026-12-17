@@ -31,6 +31,17 @@ export function rowAct(run: (() => void) | undefined): { tabIndex?: 0; onKeyDown
   };
 }
 
+/** A roving list's next index for `key` from `at` among `count` rows: ↑/↓ a step, stopping at the ends; Home/End the
+ *  first and the last; null for any other key. */
+export function rove(key: string, at: number, count: number): number | null {
+  if (count === 0) return null;
+  if (key === "ArrowDown") return Math.min(at + 1, count - 1);
+  if (key === "ArrowUp") return Math.max(at - 1, 0);
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  return null;
+}
+
 export type Keys = {
   /** Bare `1`–`9` or `,` (`typeToChange`) typed on a chart's plot: the focused chart's interval box, opened with the key. */
   interval: (key: string) => void;

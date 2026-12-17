@@ -54,24 +54,20 @@ test("opening a provider moves focus to its page's heading; closing it returns f
     ),
   );
 
-  const alpacaRow = () => host!.querySelector<HTMLElement>('[data-eid="prov.alpaca"]')!;
+  // The row's open spans it; Link or a state sits above it.
+  const alpacaRow = () => host!.querySelector<HTMLElement>('[data-eid="prov.alpaca.open"]')!;
   alpacaRow().focus();
   await act(async () => alpacaRow().click());
   const alpacaH2 = host.querySelector<HTMLElement>('[data-eid="prov.page.alpaca"] h2');
   expect(alpacaH2).not.toBeNull();
   expect(document.activeElement === alpacaH2).toBe(true);
-
-  // Switching directly to another linked provider moves focus to its heading.
-  const yahooRow = () => host!.querySelector<HTMLElement>('[data-eid="prov.yahoo"]')!;
-  await act(async () => yahooRow().click());
-  const yahooH2 = host.querySelector<HTMLElement>('[data-eid="prov.page.yahoo"] h2');
-  expect(yahooH2).not.toBeNull();
-  expect(document.activeElement === yahooH2).toBe(true);
+  // The page stands in place of the cards.
+  expect(host.querySelector('[data-eid="cx.brokerages"]')).toBeNull();
 
   // Closing via Back returns focus to the row that opened it.
   await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.page.back"]')!.click());
-  expect(host.querySelector('[data-eid="prov.page.yahoo"]')).toBeNull();
-  expect(document.activeElement === yahooRow()).toBe(true);
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).toBeNull();
+  expect(document.activeElement === alpacaRow()).toBe(true);
 
   // Re-open Alpaca and close via Escape: returns focus to Alpaca's row.
   await act(async () => alpacaRow().click());
@@ -86,17 +82,20 @@ test("opening a provider moves focus to its page's heading; closing it returns f
   window.removeEventListener("keydown", keymap);
   expect(windowSaw.slice(-2)).toEqual([true, false]);
 
-  // A linked provider's switch anchor is not a focusable Tab stop; the switch inside it is.
-  const anchor = host.querySelector<HTMLElement>('[data-eid="prov.alpaca"] .prov-sw-anchor');
-  expect(anchor).not.toBeNull();
-  expect(anchor!.getAttribute("tabindex")).toBeNull();
-  expect(host.querySelector<HTMLElement>('[data-eid="prov.alpaca.link"]')?.getAttribute("role")).toBe("switch");
+  // An unlinked row opens its page too: its Link in its form's words, what linking adds, and its Coverage.
+  expect(host.querySelector('[data-eid="prov.schwab.link"]')).not.toBeNull();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.schwab.open"]')!.click());
+  const schwab = host.querySelector<HTMLElement>('[data-eid="prov.page.schwab"]')!;
+  expect(schwab.querySelector('[data-eid="prov.page.status"]')!.textContent).toBe("Not linked");
+  expect(schwab.querySelector('[data-eid="prov.page.link.schwab"]')).not.toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.adds"]')).not.toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.classes"]')).not.toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.unlink"]')).toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.use"]')).toBeNull();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.page.back"]')!.click());
 });
 
-const HELD = { off: false, bytes: 48_300_000, rows: [{ product: "chains", symbol: "equity:SPY", provider: "alpaca", refused: null, rows: 61_240, since: "2026-09-02", words: {} }] };
-
-/** Connections mounted over the fixtures and a recorder read, at `columns` grid columns. */
-async function mountWith(columns: string) {
+test("Compare coverage opens the matrix in place of the cards; Back and Escape close it, focus back on the act", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
   activeClient = client;
   client.setQueryData(["read", "link/forms"], forms);
@@ -104,16 +103,6 @@ async function mountWith(columns: string) {
   client.setQueryData(["read", "data/coverage"], coverage);
   client.setQueryData(["read", "data/coverage/equity"], equity);
   client.setQueryData(["read", "data/panels"], panels);
-  client.setQueryData(["read", "recorder"], HELD);
-  const real = window.getComputedStyle.bind(window);
-  window.getComputedStyle = ((el: Element, pseudo?: string | null) => {
-    const style = real(el, pseudo);
-    return el.classList.contains("grid") ? new Proxy(style, { get: (to, key) => (key === "gridTemplateColumns" ? columns : Reflect.get(to, key)) }) : style;
-  }) as typeof window.getComputedStyle;
-  const scrolled: Element[] = [];
-  Element.prototype.scrollIntoView = function (this: Element) {
-    scrolled.push(this);
-  };
   host = document.body.appendChild(document.createElement("div"));
   mounted = createRoot(host);
   await act(async () =>
@@ -123,115 +112,169 @@ async function mountWith(columns: string) {
       </QueryClientProvider>,
     ),
   );
-  return { scrolled, restore: () => (window.getComputedStyle = real) };
-}
+  const find = (eid: string) => host!.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
+  expect(find("compare")).toBeNull();
+  await act(async () => find("prov.compare")!.click());
+  expect(find("compare")).not.toBeNull();
+  // Its heading takes focus, as a provider's page's does: never the body.
+  expect(document.activeElement === find("compare.title")).toBe(true);
+  expect(find("data.equity")).not.toBeNull();
+  await act(async () => find("compare.back")!.click());
+  expect(find("compare")).toBeNull();
+  expect(document.activeElement === find("prov.compare")).toBe(true);
 
-for (const [eid, page] of [["recorder", "recorder.page"], ["vault", "vault.page"]] as const) {
-  test(`at one column, picking ${eid} scrolls its page into view and focuses its Back; Back returns focus to the row`, async () => {
-    const { scrolled, restore } = await mountWith("400px");
-    const row = () => host!.querySelector<HTMLElement>(`[data-eid="${eid}.row"]`)!;
-    row().focus();
-    await act(async () => row().click());
-    expect(host!.querySelector(`[data-eid="${page}"]`)).not.toBeNull();
-    expect(scrolled.some((el) => el.classList.contains("morph"))).toBe(true);
-    expect(document.activeElement === host!.querySelector(`[data-eid="${page}.back"]`)).toBe(true);
-    await act(async () => host!.querySelector<HTMLElement>(`[data-eid="${page}.back"]`)!.click());
-    expect(host!.querySelector(`[data-eid="${page}"]`)).toBeNull();
-    expect(document.activeElement === row()).toBe(true);
-    restore();
-  });
-}
-
-test("at two columns, picking the recorder neither scrolls nor moves focus to its Back", async () => {
-  const { scrolled, restore } = await mountWith("320px 800px");
-  await act(async () => host!.querySelector<HTMLElement>('[data-eid="recorder.row"]')!.click());
-  expect(host!.querySelector('[data-eid="recorder.page"]')).not.toBeNull();
-  expect(scrolled).toHaveLength(0);
-  expect(document.activeElement === host!.querySelector('[data-eid="recorder.page.back"]')).toBe(false);
-  restore();
+  await act(async () => find("prov.compare")!.click());
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })));
+  expect(find("compare")).toBeNull();
+  expect(document.activeElement === find("prov.compare")).toBe(true);
 });
 
-test("the recorder's row list is no scroll region, however its box measures", async () => {
-  const wide = Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth");
-  Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get: () => 600 });
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 400 });
-  try {
-    const { restore } = await mountWith("320px 800px");
-    expect(host!.querySelector('[data-eid="recorder.list"] .tbl')).not.toBeNull();
-    expect(host!.querySelector('[data-eid="recorder.list"] .tbl')!.hasAttribute("tabindex")).toBe(false);
-    restore();
-  } finally {
-    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
-    delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
-    if (wide) Object.defineProperty(Element.prototype, "scrollWidth", wide);
-  }
-});
-
-test("the tape's field adds an entry on Enter and Esc clears it, a chip's remove drops one, each sending the whole list; days clamp at 1, an emptied field sends none", async () => {
-  const { RecorderPage } = await import("./Recorder");
-  const { hold } = await import("@taji/plugin/state/settings");
-  const sent: { key: string; value: unknown }[] = [];
-  const real = globalThis.fetch;
-  const node = { ...HELD, tape_bytes: 0, tape_days: 30 };
-  globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (String(url).endsWith("/verb/ui/settings/set")) sent.push(JSON.parse(String(init!.body)));
-    return Response.json(String(url).includes("/read/recorder") ? node : {});
-  }) as unknown as typeof fetch;
-  hold("recorder_tape", ["equity:SPY", "SPY?"]);
+test("each entry lands on the cards: a provider's page left open does not come back when Connections is entered again", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
   activeClient = client;
-  client.setQueryData(["read", "recorder"], node);
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/coverage/equity"], equity);
+  client.setQueryData(["read", "data/panels"], panels);
   host = document.body.appendChild(document.createElement("div"));
-  mounted = createRoot(host);
-  try {
+  const enter = async () => {
+    mounted = createRoot(host!);
     await act(async () =>
       mounted!.render(
         <QueryClientProvider client={client}>
-          <RecorderPage onBack={() => {}} />
+          <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
         </QueryClientProvider>,
       ),
     );
-    const find = <T extends Element = HTMLElement>(eid: string) => host!.querySelector<T>(`[data-eid="${eid}"]`)!;
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    const type = async (field: HTMLInputElement, text: string) =>
-      act(async () => {
-        set.call(field, text);
-        field.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-    const key = async (field: HTMLElement, name: string) => act(async () => void field.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })));
-    const add = find<HTMLInputElement>("recorder.tape.add");
+  };
+  await enter();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.alpaca.open"]')!.click());
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).not.toBeNull();
+  // Account › Settings, then Account › Connections: the view unmounts and mounts again.
+  await act(async () => mounted!.unmount());
+  await new Promise((tick) => setTimeout(tick));
+  await enter();
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).toBeNull();
+  expect(host.querySelector('[data-eid="cx.brokerages"]')).not.toBeNull();
+});
 
-    await type(add, " equity:QQQ ");
-    await key(add, "Enter");
-    expect(sent).toEqual([{ key: "recorder_tape", value: ["equity:SPY", "SPY?", "equity:QQQ"] }]);
-    expect(add.value).toBe("");
-    expect([...host.querySelectorAll(".rec-chip-name")].map((one) => one.textContent)).toEqual(["equity:SPY", "SPY?", "equity:QQQ"]);
+test("a page the address names survives StrictMode's dev unmount and remount", async () => {
+  const { StrictMode } = await import("react");
+  const { pick } = await import("./Page");
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/panels"], panels);
+  pick({ kind: "provider", key: "alpaca" });
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <StrictMode>
+        <QueryClientProvider client={client}>
+          <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+        </QueryClientProvider>
+      </StrictMode>,
+    ),
+  );
+  await new Promise((tick) => setTimeout(tick));
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).not.toBeNull();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.page.back"]')!.click());
+});
 
-    await type(add, "equity:IWM");
-    await key(add, "Escape");
-    expect(add.value).toBe("");
-    expect(sent).toHaveLength(1);
+test("arrow keys rove a card's rows: one tab stop per card, ↑/↓ and Home/End move it, a row's acts stay a Tab away", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/panels"], panels);
+  const channel = (id: string, name: string) => ({ id, name, fields: [], inbound: true, state: "unlinked", error: null, qr: null, code: null, pair: null, owner: null, last_sent_utc: null });
+  client.setQueryData(["read", "channels"], [channel("discord", "Discord"), channel("slack", "Slack"), channel("webhook", "Webhook")]);
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <QueryClientProvider client={client}>
+        <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  const card = (eid: string) => host!.querySelector<HTMLElement>(`[data-eid="${eid}"]`)!;
+  const rows = (eid: string) => [...card(eid).querySelectorAll<HTMLElement>(".cx-rows > .cx-row")];
+  /** A row's stop: its open, or its one act where it opens no page (a channel's). */
+  const stop = (row: HTMLElement) => row.querySelector<HTMLElement>(".cx-open") ?? row.querySelector<HTMLElement>("button")!;
+  const tabbable = (eid: string) => [...card(eid).querySelectorAll<HTMLElement>(".cx-rows button, .cx-rows [tabindex]")].filter((el) => el.tabIndex >= 0);
+  const press = async (key: string) =>
+    act(async () => void (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
 
-    await act(async () => host!.querySelectorAll<HTMLElement>('[data-eid="recorder.tape.remove"]')[1]!.click());
-    expect(sent[1]).toEqual({ key: "recorder_tape", value: ["equity:SPY", "equity:QQQ"] });
-
-    const days = find<HTMLInputElement>("recorder.tape.days");
-    expect(days.value).toBe("30");
-    await type(days, "0");
-    await key(days, "Enter");
-    expect(sent[2]).toEqual({ key: "recorder_tape_days", value: 1 });
-    await type(days, "7");
-    await act(async () => void days.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(sent[3]).toEqual({ key: "recorder_tape_days", value: 7 });
-    await type(days, "");
-    await key(days, "Enter");
-    expect(sent).toHaveLength(4);
-    expect(days.value).toBe("30");
-  } finally {
-    globalThis.fetch = real;
-    await act(async () => {
-      hold("recorder_tape", null);
-      hold("recorder_tape_days", null);
-    });
+  for (const eid of ["cx.brokerages", "cx.data", "cx.channels"]) {
+    const all = rows(eid);
+    expect(all.length).toBeGreaterThan(2);
+    // One row in the tab order: the first's stop and its acts; every other row's controls are -1.
+    expect(tabbable(eid).every((el) => all[0]!.contains(el))).toBe(true);
+    expect(stop(all[0]!).tabIndex).toBe(0);
+    stop(all[0]!).focus();
+    await press("ArrowDown");
+    expect(document.activeElement === stop(all[1]!)).toBe(true);
+    expect(tabbable(eid).every((el) => all[1]!.contains(el))).toBe(true);
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(stop(all[0]!));
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(stop(all[0]!));
+    await press("End");
+    expect(document.activeElement).toBe(stop(all.at(-1)!));
+    await press("Home");
+    expect(document.activeElement).toBe(stop(all[0]!));
   }
+  // From an act inside a row (Brokerages' Link) ↓ goes on to the next row's stop.
+  const broker = rows("cx.brokerages");
+  const linkAct = broker.find((row) => row.querySelector(".cx-trail button"))!;
+  const at = broker.indexOf(linkAct);
+  stop(linkAct).focus();
+  linkAct.querySelector<HTMLElement>(".cx-trail button")!.focus();
+  expect(linkAct.querySelector<HTMLElement>(".cx-trail button")!.tabIndex).toBe(0);
+  if (at < broker.length - 1) {
+    await press("ArrowDown");
+    expect(document.activeElement).toBe(stop(broker[at + 1]!));
+  }
+});
+
+test("a row's Delayed chip is the kernel's delays: late on every class it serves, Delayed; on some, those classes", async () => {
+  const { FRESHNESS } = await import("../../mock/fixtures");
+  const { setProviders } = await import("@taji/kit/link/forms");
+  // The window names providers off `plugins` (`followPlugins`).
+  setProviders(root.plugins as Parameters<typeof setProviders>[0]);
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/panels"], panels);
+  client.setQueryData(["read", "data/freshness"], FRESHNESS);
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <QueryClientProvider client={client}>
+        <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="cx.data.free.show"]')!.click());
+  const chip = (key: string) => host!.querySelector<HTMLElement>(`[data-eid="prov.${key}.delayed"]`);
+  // Yahoo: equities live, futures 600 s.
+  expect(chip("yahoo")!.textContent).toBe("D· Futures 10m");
+  expect(chip("yahoo")!.dataset.tip).toBe("Delayed data: Yahoo Finance is 10 min delayed on futures");
+  // Alpaca: equities 900 s, crypto live.
+  expect(chip("alpaca")!.textContent).toBe("D· Equities 15m");
+  // Late on every class it serves: Delayed.
+  client.setQueryData(["read", "data/freshness"], { ...FRESHNESS, delays: { ...FRESHNESS.delays, yahoo: [{ class: "equity", lag_s: 900 }, { class: "future", lag_s: 600 }] } });
+  await act(async () => new Promise((tick) => setTimeout(tick)));
+  expect(chip("yahoo")!.textContent).toBe("D· Delayed 10m");
+  // Absent from `delays`: no chip.
+  expect(chip("databento")).toBeNull();
 });

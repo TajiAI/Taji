@@ -18,6 +18,10 @@ test("a chip with its word is named by the word; its dot alone is an image named
   expect(whole).not.toContain("tabindex");
   // Who, where no delay is stated.
   expect(renderToStaticMarkup(<DelayedChip eid="d" delay={{ provider: "yahoo", delay_s: null }} short />)).toContain('aria-label="Delayed data from yahoo"');
+  // Late on some classes only: the chip names them, its tip says where.
+  const some = renderToStaticMarkup(<DelayedChip eid="d" delay={late} on="Futures" />);
+  expect(some).toContain('data-tip="Delayed data: yahoo is 10 min delayed on futures"');
+  expect(some).toContain('<span class="mk-chip" data-chip="delay" aria-hidden="true">D</span>· Futures 10m');
   expect(renderToStaticMarkup(<OffChip eid="o" lapsed why="feed lapsed" />)).not.toContain("aria-label");
   expect(renderToStaticMarkup(<OffChip eid="o" lapsed why="feed lapsed" short />)).toContain('role="img" aria-label="Disconnected: feed lapsed"');
   expect(renderToStaticMarkup(<MarkChip note={{ chip: "delayed", letter: "D", words: "Delayed mark" }} />)).toContain('role="img" aria-label="Delayed mark"');

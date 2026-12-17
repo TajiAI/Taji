@@ -1,0 +1,28 @@
+/* The Settings page: one column, max 720px, an h1 then one grouped card, a hairline between its settings. Its rows wear page.css's shared
+   rules (`:is(.connections,.settings)`); below 900px of page width the page tier's type steps down, as Connections'. */
+.settings{
+  container:settings-w/inline-size;position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-width:0;min-height:0;overflow:hidden;
+  background:var(--surface-1);color:var(--ink);font:400 var(--fs-page-body)/var(--lh-page) var(--sans)}
+.settings-main{min-height:0;overflow:auto;padding:clamp(var(--sp-16),calc(12.3vh - 63px),var(--sp-48)) clamp(var(--sp-16),2.5vw,var(--sp-32))}
+.settings-page{display:flex;flex-direction:column;gap:var(--sp-32);max-width:720px;margin:0 auto}
+.settings h1{margin:0;font-size:var(--fs-page-title);font-weight:500;letter-spacing:-0.02em;line-height:1.25}
+.settings .settings-card{padding:0 var(--sp-24)}
+.settings-grp{padding-block:var(--sp-8)}
+.settings-grp+.settings-grp{border-top:1px solid var(--line)}
+.settings .settings-grp-title{margin:var(--sp-8) 0 0;font-size:var(--fs-page-caption);font-weight:600;color:var(--ink-2)}
+/* a one-row section's h2 is its row's name (Vault, Recorder): the name's look, no heading margin */
+.settings h2.prov-name{margin:0}
+/* a section whose part draws nothing (Voice with no voice provider served, the Recorder pending) is not drawn */
+.settings-grp:has(>.settings-grp-body:empty){display:none}
+/* every row starts at the card's inset: Open Taji at login and Voice's rows drop the 8px their lists keep */
+.settings [data-eid="login.settings"]{margin-top:0;padding-top:0;border-top:0}
+.settings [data-eid="recorder.list"]{border-top:0}
+.settings .settings-grp .vc-row{padding-inline:0}
+.settings .settings-grp .arms :is(td:first-child,th[scope="colgroup"]){padding-left:0}
+.settings .settings-grp .arms td:last-child{padding-right:0}
+.settings .settings-grp .arms tr.pick:hover>td{background:none}
+.settings .settings-grp .hint{margin:0 0 var(--sp-8)}
+@container settings-w (width <= 900px){
+  .settings>*{--fs-page-title:24px;--fs-page-body:15px;font-size:var(--fs-page-body)}
+  .settings .settings-main{padding:var(--sp-24) var(--sp-16)}
+}

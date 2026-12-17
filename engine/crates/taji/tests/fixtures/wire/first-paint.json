@@ -320,20 +320,14 @@
       "[data-eid=\"page.title\"]"
     ],
     "forbidden_texts": [
-      "0 linked",
-      "Nothing linked yet",
-      "no provider here offers data",
-      "no provider here takes orders",
+      "0 free sources",
       "—"
     ],
     "frame_selectors": [
       "[data-eid=\"connections.head\"]",
       "[data-eid=\"page.title\"]",
-      "[data-eid=\"vault.list\"]",
-      "[data-eid=\"prov.list\"]",
-      "[data-eid=\"tabs\"]",
-      "[data-eid=\"view.flip\"]",
-      ".morph-content"
+      "[data-eid=\"cx.brokerages\"]",
+      "[data-eid=\"cx.data\"]"
     ],
     "hop2_paths": [
       "data/coverage/"
@@ -341,7 +335,8 @@
     "hover": null,
     "id": "connections",
     "pending_selectors": [
-      "[data-eid=\"cap.equity.frame\"]"
+      "[data-eid=\"cx.brokerages\"] .cx-rows[data-pending]",
+      "[data-eid=\"cx.data\"] .cx-rows[data-pending]"
     ],
     "press": [],
     "refuse": [],
@@ -352,6 +347,36 @@
     "scene": "connections",
     "settings": {},
     "shot": "connections-stalled",
+    "whole": false
+  },
+  {
+    "door": [
+      "desks$",
+      "link$"
+    ],
+    "file": "ui/src/settings/Page.tsx",
+    "filled": [],
+    "forbidden_texts": [
+      "—"
+    ],
+    "frame_selectors": [
+      "[data-eid=\"settings.head\"]",
+      "[data-eid=\"page.title\"]",
+      "[data-eid=\"vault.list\"]"
+    ],
+    "hop2_paths": [],
+    "hover": null,
+    "id": "settings",
+    "pending_selectors": [],
+    "press": [],
+    "refuse": [],
+    "refused": [],
+    "refused_by": [],
+    "root": null,
+    "root_eid": "settings",
+    "scene": "settings",
+    "settings": {},
+    "shot": "settings-stalled",
     "whole": false
   },
   {

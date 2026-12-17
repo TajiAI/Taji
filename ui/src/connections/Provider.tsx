@@ -1,8 +1,7 @@
-// A linked provider's page: its accounts, stages, sign-in, plan, routing, what
-// it covers, and Unlink. Every value is `link` or `data/coverage`; every act a
-// verb the wire lists, or the link sheet for anything that takes a secret.
+// A provider's page. Linked: its accounts, stages, sign-in, plan, routing, what it covers, its Coverage and Unlink.
+// Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
+// `data/coverage`; every act a verb the wire lists, or the link sheet for anything that takes a secret.
 import { createColumnHelper } from "@tanstack/react-table";
-import { ArrowLeft } from "lucide-react";
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { isFree, refusal, type FormsNode } from "../link/forms";
 import type { FlowsNode } from "../link/flows";
@@ -13,18 +12,27 @@ import { type AccountRow, type LinkNode, act, invalidate, useDisplayTz, useNode,
 import { hold } from "@taji/plugin/window";
 import Table, { features } from "@taji/kit/table/Table";
 import { Popover } from "@base-ui/react/popover";
+import { Tabs } from "@base-ui/react/tabs";
+import { Button } from "@taji/kit/liquikit/button";
+import Flip from "@taji/kit/ui/Flip";
+import TabBar from "@taji/kit/ui/TabBar";
+import type { FreshRow } from "@taji/kit/connections/fresh";
+import type { Coverage as ClassCoverage } from "../data/model";
+import { ClassPanel, VIEWS, type View } from "./Matrix";
 import Switch from "@taji/kit/ui/Switch";
 import { useWakeOptIn } from "../agent/wakeOptIn";
 import LiveMark from "@taji/kit/ui/LiveMark";
 import SaidLine, { type SaidValue, useSaid } from "@taji/kit/ui/Said";
 import { markOf } from "@taji/kit/book/AccountFace";
 import Pick from "./Pick";
+import { Back } from "./Back";
 import RowConfirm from "./Confirm";
 import RowState, { HandRow } from "./RowState";
 import type { components } from "@taji/wire";
 import {
   accountsOf,
   aboutOf,
+  addsLine,
   strategyActs,
   strategyPath,
   classesOf,
@@ -36,8 +44,11 @@ import {
   spaced,
   stagesOf,
   type Strategy,
+  type Cap,
   type CoverageNode,
   type PanelsNode,
+  type PluginKind,
+  type ProviderRow,
 } from "./model";
 import { enter } from "@taji/kit/shell/keys";
 import Act, { actClass } from "@taji/kit/ui/Act";
@@ -85,32 +96,31 @@ function Section({ label, eid, children }: { label: string; eid: string; childre
   );
 }
 
-export function Back({ onBack, eid }: { onBack: () => void; eid: string }) {
-  return (
-    <button type="button" className="pback" data-eid={eid} onClick={onBack}>
-      <ArrowLeft size={16} strokeWidth={1.75} />
-      Back
-    </button>
-  );
-}
-
+/** `row`: the provider's row; `cls`, the class its Coverage opens on where it has that class (the address's `class=`). */
 export default function ProviderPage({
-  provider: key,
-  kind,
+  row,
   link,
   node,
   panels,
+  rows,
+  all,
+  fresh,
+  plugins,
+  cls,
   onBack,
-  onMatrix,
 }: {
-  provider: string;
-  kind: "venue" | "data";
+  row: ProviderRow;
   link: LinkNode | undefined;
   node: CoverageNode;
   panels: PanelsNode;
+  rows: ProviderRow[];
+  all: Cap[];
+  fresh: FreshRow[];
+  plugins: PluginKind[];
+  cls: string;
   onBack: () => void;
-  onMatrix: (key: string) => void;
 }) {
+  const { key, kind, linked } = row;
   const zone = useDisplayTz();
   const name = named(key);
   const data = kind === "data";
@@ -126,6 +136,7 @@ export default function ProviderPage({
   const classes = classesOf(node, key);
   const covers = panelRows(panels, node, key);
   const about = aboutOf(panels, key);
+  const adds = linked ? null : addsLine(node, link, forms, plugins, key);
   const on = dataOn(link, key);
   const rawTier = venue?.tier ?? link?.data?.[key]?.tier;
   const tier = typeof rawTier === "string" ? (TIER[rawTier] ?? rawTier) : undefined;
@@ -188,9 +199,11 @@ export default function ProviderPage({
           </p>
         )}
         <span className="ppage-cap" data-eid="prov.page.status">
-          {linking ? `Linking ${linking.record}…` : status}
+          {linking ? `Linking ${linking.record}…` : linked ? status : "Not linked"}
         </span>
         {env && <span className="ppage-cap">Set in the environment; Taji cannot change it here</span>}
+        {!linked && <LinkActs row={row} forms={forms} flows={flows} />}
+        {linked && (
         <div className="ppage-use">
           <Switch
             on={on}
@@ -199,7 +212,6 @@ export default function ProviderPage({
             eid="prov.page.use"
             disabled={linking ? `Linking ${linking.record}…` : undefined}
             onValueChange={(next) => {
-              // The page opens on a linked row only (`Page.tsx`'s `page`).
               void switchData(key, next, true);
             }}
           />
@@ -207,15 +219,21 @@ export default function ProviderPage({
             {on ? null : `Off. Taji reads nothing from ${name}${data ? "." : "; your account stays linked."}`}
           </SaidLine>
         </div>
+        )}
       </div>
       {/* Outside the fieldset: a scroll region inside a disabled one is no tab stop, so the table holds its own acts. */}
-      {!data && (
+      {!data && linked && (
         <Section label="Accounts" eid="prov.page.accounts">
           <Accounts rows={accounts} held={linking ? `Linking ${linking.record}…` : undefined} />
         </Section>
       )}
       <fieldset className="ppage-acts" disabled={linking !== null}>
-        {!data && stages.length === 2 && (
+        {!linked && adds && (
+          <Section label="What linking adds" eid="prov.page.adds">
+            <p className="psec-cap">{adds}</p>
+          </Section>
+        )}
+        {!data && linked && stages.length === 2 && (
           <Section label="Stages" eid="prov.page.stages">
             <div className="vrows">
               {stages.map(({ env: stage, sealed }) => {
@@ -260,7 +278,7 @@ export default function ProviderPage({
             </div>
           </Section>
         )}
-        {(typeof rawTier === "string" || (!data && !rawTier)) && (
+        {linked && (typeof rawTier === "string" || (!data && !rawTier)) && (
           <Section label="Plan" eid="prov.page.plan">
             <div className="vrows">
               <div className="vr">
@@ -309,7 +327,7 @@ export default function ProviderPage({
             </p>
           </Section>
         )}
-        {served.length > 0 && (
+        {linked && served.length > 0 && (
           <Section label="Data" eid="prov.page.data">
             <div className="vrows">
               {served.map((one) => (
@@ -348,13 +366,13 @@ export default function ProviderPage({
               </div>
             ))}
           </div>
-          {classes.length > 0 && (
-            <Act className="vr-act psec-act" eid="prov.page.matrix" onClick={() => onMatrix(key)}>
-              Show on the matrix
-            </Act>
-          )}
         </Section>
-        {!env && !keyless(key, forms) && (
+        {classes.length > 0 && (
+          <Section label="Coverage" eid="prov.page.classes">
+            <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
+          </Section>
+        )}
+        {linked && !env && !keyless(key, forms) && (
           <div className="punlink">
             <Popover.Root open={unlinking} onOpenChange={setUnlinking}>
               <Popover.Trigger className={actClass("danger", "vr-act")} data-eid="prov.page.unlink">
@@ -380,6 +398,67 @@ export default function ProviderPage({
         </a>
       </p>
     </div>
+  );
+}
+
+/** An unlinked provider's door: a Link per served stage in its form's words, or the agent's pill while a flow is handed. */
+function LinkActs({ row, forms, flows }: { row: ProviderRow; forms: FormsNode["forms"]; flows: FlowsNode | undefined }) {
+  const staged = stagesOf(undefined, row.key, forms);
+  const doors = staged.length ? staged.map(({ env }) => formFor(row.key, env, forms)) : row.form ? [row.form] : [];
+  if (doors.length === 0) return null;
+  return (
+    <div className="ppage-link" data-eid="prov.page.link">
+      {doors.map((form) => {
+        const flow = flows?.[form];
+        return flow?.hand ? (
+          <HandRow key={form} flow={flow} />
+        ) : (
+          <Button key={form} variant="prominent" size="small" data-eid={`prov.page.link.${form}`} data-form={form} disabled={row.unseated !== null} onClick={() => openLink(form)}>
+            {forms.find((one) => one.form === form)?.act ?? "Link"}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One class's Orders or Data sheet, this provider's column alone, under a bar of the classes it trades or serves. */
+function ProviderCoverage(props: {
+  row: ProviderRow;
+  node: CoverageNode;
+  classes: { cls: string; name: string; trades: boolean; serves: boolean }[];
+  first: string;
+  all: Cap[];
+  rows: ProviderRow[];
+  fresh: FreshRow[];
+  panels: PanelsNode;
+}) {
+  const { row, node, classes, first, all, rows, fresh, panels } = props;
+  const [cls, setCls] = useState(classes.some((one) => one.cls === first) ? first : classes[0]!.cls);
+  const trades = classes.find((one) => one.cls === cls)?.trades ?? false;
+  const [view, setView] = useState<View>(row.kind === "venue" && trades ? "orders" : "data");
+  const cov = useNode<ClassCoverage>(`data/coverage/${cls}`);
+  return (
+    <Tabs.Root className="pcov" value={cls} onValueChange={(next) => setCls(next as string)}>
+      <div className="pcov-head">
+        <TabBar value={cls} label={`${named(row.key)}'s classes`} eid="prov.page.tabs" tabs={classes.map((one) => ({ value: one.cls, name: one.name, eid: `prov.page.tab.${one.cls}` }))} />
+        <Flip faces={VIEWS} value={view} onValueChange={setView} eid="prov.page.view" />
+      </div>
+      <Tabs.Panel value={cls} data-eid={`prov.page.cov.${cls}`}>
+        <ClassPanel
+          node={node}
+          cls={cls}
+          all={all}
+          rows={rows}
+          provider={row.key}
+          cov={cov.data}
+          refused={cov.data === undefined ? cov.error : null}
+          fresh={fresh}
+          view={view}
+          panels={panels}
+        />
+      </Tabs.Panel>
+    </Tabs.Root>
   );
 }
 

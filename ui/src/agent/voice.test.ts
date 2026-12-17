@@ -420,10 +420,10 @@ test("an ended before ready never asks for the microphone", async () => {
   const ws = FakeSocket.last;
   const before = asked.length;
   ws.frame({ type: "hello", seq: 0 });
-  ws.frame({ type: "ended", seq: 1, reason: "not_linked", say: "Link a voice provider in Connections." });
+  ws.frame({ type: "ended", seq: 1, reason: "not_linked", say: "Link a voice provider in Settings." });
   await tick();
   expect(asked.length).toBe(before);
-  expect(ended).toEqual([{ reason: "not_linked", say: "Link a voice provider in Connections." }]);
+  expect(ended).toEqual([{ reason: "not_linked", say: "Link a voice provider in Settings." }]);
   expect(ws.closed).toBe(true);
 });
 

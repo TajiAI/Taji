@@ -39,7 +39,7 @@ import type { Flow, FlowAt, FlowStep, FlowsNode } from "../../src/link/flows";
 import type { Coverage } from "../../src/data/model";
 import type { Ended, Role, Status } from "../../src/agent/voiceState";
 import type { CardOrder } from "../../src/agent/transcript";
-import type { FreshRow } from "@taji/kit/connections/fresh";
+import type { Freshness } from "@taji/kit/connections/fresh";
 import { COVERAGE, FRESHNESS } from "../fixtures";
 import { clockOf, fold, GLOBEX, RTH, type Hours } from "./fold";
 import { barsPath, chainPath, earningsAnswer, economicAnswer, plain, type DayJson, type Quarter } from "@taji/plugin/test/data";
@@ -348,12 +348,17 @@ function linkedLanes(cov: Coverage): Coverage {
   };
 }
 
-function linkedFresh(rows: FreshRow[]): FreshRow[] {
-  return rows.flatMap((row) => {
-    const sources = row.sources.filter((s) => LINKED.includes(s.source));
-    const best = [...sources].sort((a, b) => a.lag_s - b.lag_s)[0];
-    return best ? [{ ...row, sources, freshest: { source: best.source, lag_s: best.lag_s } }] : [];
-  });
+/** `data/freshness` over the linked sources: the keyed ones, and keyless Yahoo, which serves unlinked. */
+function linkedFresh({ rows, delays }: Freshness): Freshness {
+  const serving = [...LINKED, "yahoo"];
+  return {
+    rows: rows.flatMap((row) => {
+      const sources = row.sources.filter((s) => serving.includes(s.source));
+      const best = [...sources].sort((a, b) => a.lag_s - b.lag_s)[0];
+      return best ? [{ ...row, sources, freshest: { source: best.source, lag_s: best.lag_s } }] : [];
+    }),
+    delays: Object.fromEntries(Object.entries(delays).filter(([source]) => serving.includes(source))),
+  };
 }
 
 /** `get/details` on `symbol` as the kernel answers it: one flat row, every column the details schema holds (`kernel.ts`
@@ -381,7 +386,7 @@ export const BASE: Tree = {
     { market_cap: "3000000000000", pe: "30.0", float: "15000000000", avg_volume_30d: "50000000", dividend_yield: "0.5", next_earnings: "2026-10-29" },
   ),
   ...Object.fromEntries(CLASSES.map((c) => [`data/coverage/${c.id}`, linkedLanes(COVERAGE[c.id]!)])),
-  "data/freshness": { rows: linkedFresh(FRESHNESS.rows) },
+  "data/freshness": linkedFresh(FRESHNESS),
   "data/liveness": { state: "none", last_tick_utc: null, upstreams: [] },
   [`desk/${DESK}/watches`]: [],
   // Quit reads the exits Taji holds once an account is bound: none held.
@@ -4281,6 +4286,12 @@ const remoteTree = (patch: Partial<RemoteNode> = {}): Tree => ({
   remote: { state: "unset", via: "Tailscale", error: null, host: null, owner: null, expires_utc: null, open: null, devices: [], ...patch } satisfies RemoteNode,
 });
 /** `GET /read/recorder`: three chains read at each close, one off Databento, and a product no linked provider streams; the store at 48.3 MB. */
+/** `GET /read/voice`: OpenAI linked, Gemini not. */
+const VOICE_ROWS = [
+  { id: "openai", name: "OpenAI", fields: ["key"], state: "linked", error: null, voices: [{ id: "marin", name: "Marin", tone: "Recommended by OpenAI" }] },
+  { id: "gemini", name: "Gemini", fields: ["key"], state: "unlinked", error: null, voices: [{ id: "Kore", name: "Kore", tone: "Firm" }] },
+];
+
 const RECORDER: RecordingsNode = {
   off: false,
   bytes: 48_300_000,
@@ -4827,18 +4838,20 @@ const NOTHING_LINKED: Tree = {
 const DOCK_SHOWN = { "taji.dock.hide": false };
 
 export const SCENES: Scene[] = [
-  { id: "connections", title: "Connections: the vault row, Alpaca and Databento linked, the rest available, five channels to link", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
-  { id: "connections-narrow", title: "Connections at 800: one column below 900px", url: "?view=connections", tree: CONNECTIONS, width: 800, height: 1900 },
+  { id: "connections", title: "Connections: the headline, Brokerages with Alpaca linked on paper and delayed 15m, Market data with Databento linked and 7 free sources on", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-narrow", title: "Connections at 800: the cards in one column below 840px", url: "?view=connections", tree: CONNECTIONS, width: 800, height: 1900 },
+  { id: "connections-1440-full", title: "Connections, the whole page: the headline, the Your agent hero, then Brokerages, Market data, Channels and Your phone, each with its picture", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 2200 },
+  { id: "connections-free-shown", title: "Connections with Market data's free sources shown: each keyless row, On or Off its sub", url: "?view=connections", tree: CONNECTIONS, height: 1900, click: { at: '[data-eid="cx.data.free.show"]' } },
   {
     id: "connections-channels",
-    title: "Connections' Channels: Discord sent at 14:02, Slack not paired, the webhook's send refused, iMessage never sent",
+    title: "Connections › Channels: Discord sent at 14:02 with Unlink, Slack not paired with Pair, the webhook's send refused, iMessage never sent; an alert arriving, a sample",
     url: "?view=connections",
     tree: CHANNELS_LINKED,
     height: 1900,
   },
   {
     id: "connections-channels-locked",
-    title: "Connections' Channels after a restart, the vault locked: Discord, Slack and the webhook Vault locked, iMessage linked",
+    title: "Connections › Channels after a restart, the vault locked: Discord, Slack and the webhook Vault locked, iMessage linked with Unlink",
     url: "?view=connections",
     tree: {
       ...CONNECTIONS,
@@ -4851,44 +4864,41 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-channel-unlink",
-    title: "Connections' Channels: Discord's switch flipped off, the unlink confirm open, Keep focused",
+    title: "Connections › Channels: Discord's Unlink pressed, the unlink confirm open, Keep focused",
     url: "?view=connections",
     tree: CHANNELS_LINKED,
     height: 1900,
-    click: { at: '[data-eid="chan.discord.link"]' },
+    click: { at: '[data-eid="channel.discord.unlink"]' },
   },
-  { id: "connections-channels-narrow", title: "Connections' Channels at 940: the card in the one column", url: "?view=connections", tree: CHANNELS_LINKED, width: 940, height: 1900 },
+  { id: "connections-channels-narrow", title: "Connections › Channels at 940: the cards in one column", url: "?view=connections", tree: CHANNELS_LINKED, width: 940, height: 1900 },
   {
-    id: "connections-voice",
-    title: "Connections' Voice under Channels: OpenAI linked, Turn voice on in the composer; Gemini unlinked, Talk to your agent and hear it answer; the hint: the microphone is open while voice is on",
-    url: "?view=connections",
+    id: "settings-voice",
+    title: "Settings › Voice: OpenAI linked, Turn voice on in the composer; Gemini unlinked, Talk to your agent and hear it answer; the hint: the microphone is open while voice is on",
+    url: "?view=settings",
     tree: {
       ...CONNECTIONS,
-      voice: [
-        { id: "openai", name: "OpenAI", fields: ["key"], state: "linked", error: null, voices: [{ id: "marin", name: "Marin", tone: "Recommended by OpenAI" }] },
-        { id: "gemini", name: "Gemini", fields: ["key"], state: "unlinked", error: null, voices: [{ id: "Kore", name: "Kore", tone: "Firm" }] },
-      ],
+      voice: VOICE_ROWS,
     },
     height: 1900,
   },
-  { id: "connections-remote", title: "Remote Control, the Vault card's second row, never set up: Use Taji from your phone, the switch off, no •••", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 1900 },
+  { id: "connections-remote", title: "Connections › Your phone, never set up: Remote Control Not set up with Set up, the phone glyph over Scan here once Remote Control is on", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 1900 },
   {
     id: "connections-remote-on",
-    title: "Remote Control on, two phones paired: iPhone · 14:02, ••• and the switch on",
+    title: "Connections › Your phone, Remote Control on with two phones paired: On · its host and •••, the QR of its host's /app/",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
   },
   {
     id: "connections-remote-off",
-    title: "Remote Control off, the sign-in and phones kept: 2 phones paired, the switch off",
+    title: "Connections › Your phone, Remote Control off with the sign-in and phones kept: Off and •••, the phone glyph",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "off", devices: [IPHONE, PIXEL] }) },
     height: 1900,
   },
   {
     id: "connections-remote-menu",
-    title: "Remote Control's ••• open below the row, end-aligned: iPhone (seen 14:02, Synced) and Pixel 9 each with Forget and its sessions each with Sign out, then Pair a phone and Sign out of Tailscale",
+    title: "Connections › Your phone, Remote Control's ••• open below the row, end-aligned: iPhone (seen 14:02, Synced) and Pixel 9 each with Forget and its sessions each with Sign out, then Turn off, Pair a phone and Sign out of Tailscale",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
@@ -4896,7 +4906,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-sessions",
-    title: "Remote Control's ••• open: under iPhone a Home Screen app (internet, 203.0.113.24) and a Safari tab (tailnet), under Pixel 9 a Chrome tab, each with since, seen and Sign out",
+    title: "Connections › Your phone, Remote Control's ••• open: under iPhone a Home Screen app (internet, 203.0.113.24) and a Safari tab (tailnet), under Pixel 9 a Chrome tab, each with since, seen and Sign out",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
@@ -4904,7 +4914,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-sign-out",
-    title: "Remote Control's ••• then the iPhone Safari tab's Sign out pressed: its confirm open, Sign out Safari on iPhone?, Keep focused",
+    title: "Connections › Your phone, Remote Control's ••• then the iPhone Safari tab's Sign out pressed: its confirm open, Sign out Safari on iPhone?, Keep focused",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
@@ -4913,14 +4923,14 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-expiring",
-    title: "Remote Control nine days before Tailscale's key expiry: Signs out Oct 9, uncoloured; ••• adds Turn off key expiry",
+    title: "Connections › Your phone, nine days before Tailscale's key expiry: Signs out Oct 9, uncoloured; ••• adds Turn off key expiry",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, expires_utc: Date.UTC(2026, 9, 9, 16, 30) / 1000 }) },
     height: 1900,
   },
   {
     id: "connections-remote-reconnecting",
-    title: "Remote Control while its sidecar starts again: Reconnecting in amber, the switch on; ••• opens on why, then the phones",
+    title: "Connections › Your phone while Remote Control's sidecar starts again: Reconnecting, uncoloured; ••• opens on why, then the phones",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "reconnecting", error: `Tailscale: ${TS_HOST} stopped answering from the internet` }) },
     height: 1900,
@@ -4928,15 +4938,15 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-error",
-    title: "Remote Control signed out: Signed out behind the alert mark, the switch off",
+    title: "Connections › Your phone, Remote Control signed out: Signed out behind the alert mark, and •••",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "off", error: SIGNED_OUT }) },
     height: 1900,
   },
-  { id: "connections-agent-apps", title: "Your agent apps under Voice: Claude Code connected, Cursor set up for another copy of Taji, Codex not connected, each unconnected one with Connect", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-agent-apps", title: "Connections › Your agent: Claude Code connected, Cursor set up for another copy of Taji, Codex not connected, each unconnected one with Connect; the sample desk named for Claude Code", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
   {
     id: "connections-agent-apps-connected",
-    title: "Codex's Connect pressed: Connected: start a new session in Codex, its Connect gone",
+    title: "Connections › Your agent, Codex's Connect pressed: Connected: start a new session in Codex, its Connect gone",
     url: "?view=connections",
     tree: CONNECTIONS,
     answers: { "agent/connect": { status: 200, body: { ...AGENT_APPS, platforms: AGENT_APPS.platforms!.map((one) => (one.id === "codex" ? { ...one, command: AGENT_APPS.bridge, registered: true, current: true } : one)) } } },
@@ -4945,7 +4955,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-agent-apps-refused",
-    title: "Codex's Connect pressed from a copy Taji cannot stay in: the kernel's sentence behind the alert mark, Connect kept",
+    title: "Connections › Your agent, Codex's Connect pressed from a copy Taji cannot stay in: the kernel's sentence behind the alert mark, Connect kept",
     url: "?view=connections",
     tree: CONNECTIONS,
     answers: { "agent/connect": { status: 409, body: { error: "move_first", reason: "drag Taji to Applications, then open it from there" } } },
@@ -4953,99 +4963,82 @@ export const SCENES: Scene[] = [
     click: { at: '[data-eid="agentapp.codex.connect"]' },
   },
   {
-    id: "connections-recorder",
-    title: "The Recorder, the Vault card's third row: 3 recording · 1 not served · 48.3 MB store, the switch on; its page beside it, the store's size and each item held",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder",
+    title: "Settings › Recorder's page: 3 recording · 1 not served · 48.3 MB store, the switch on, the store's size and each item held",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER },
     height: 900,
   },
   {
-    id: "connections-recorder-narrow",
-    title: "The Recorder's page at 900 wide, one column: the page is scrolled into view with its Back focused, not left below the cards",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-narrow",
+    title: "Settings › Recorder's page at 900 wide: Back, the switch and the items, nothing cut",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER },
     width: 900,
     height: 700,
   },
   {
-    id: "connections-recorder-off",
-    title: "The Recorder off: the row reads Off, and its page lists what is held under Off. What is held is kept.",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-off",
+    title: "Settings › Recorder off: its page lists what is held under Off. What is held is kept.",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER },
     settings: { recorder_off: true },
     height: 900,
   },
   {
-    id: "connections-recorder-tape",
-    title: "The Recorder's Tape: SPY held off Alpaca, QQQ refused as billed, SPY? not an item, AAPL waiting, 14 days kept; the tape rows in the table under it",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-tape",
+    title: "Settings › Recorder's Tape: SPY held off Alpaca, QQQ refused as billed, SPY? not an item, AAPL waiting, 14 days kept; the tape rows in the table under it",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER_TAPE },
     settings: { recorder_tape: ["equity:SPY", "equity:QQQ", "SPY?", "equity:AAPL"], recorder_tape_days: 14 },
     height: 1100,
   },
   {
-    id: "connections-recorder-refused",
-    title: "The Recorder's page with a long refusal reason wrapping in its cell, and a product's words after its title",
-    url: "?view=connections&recorder=1",
+    id: "settings-recorder-refused",
+    title: "Settings › Recorder's page with a long refusal reason wrapping in its cell, and a product's words after its title",
+    url: "?view=settings&recorder=1",
     tree: { ...CONNECTIONS, recorder: RECORDER_REFUSED },
     height: 900,
   },
-  { id: "connections-provider-tip", title: "Connections: Alpaca's logo hovered, its liquid-glass tip", url: "?view=connections", tree: CONNECTIONS, height: 900, hover: '[data-eid="prov.alpaca.logo"]' },
-  { id: "connections-head-tip", title: "Connections: the Data matrix's Alpaca head hovered, the same tip under it", url: "?view=connections", tree: CONNECTIONS, height: 1500, hover: '[data-eid="head.alpaca"]' },
-  { id: "connections-unlink", title: "Connections: Alpaca's switch flipped off, the unlink confirm open", url: "?view=connections", tree: CONNECTIONS, height: 900, click: { at: '[data-eid="prov.alpaca.link"]' } },
-  { id: "connections-provider-tip-opaque", title: "Connections: Alpaca's tip under reduced transparency, solid", url: "?view=connections", tree: CONNECTIONS, height: 900, hover: '[data-eid="prov.alpaca.logo"]' },
+  { id: "connections-head-tip", title: "Connections › Compare coverage: the Data matrix's Alpaca head hovered, its tip under it", url: "?view=connections&compare=1", tree: CONNECTIONS, height: 1500, hover: '[data-eid="head.alpaca"]' },
   {
     id: "connections-nothing-linked",
-    title: "Connections with nothing linked: Link your first provider, a tile per provider (logo, name, Link) under Brokerages and Data only, the keyless ones as cards with no Link under Already on, Compare under it",
+    title: "Connections with nothing linked: every brokerage row says Link, Market data's rows Link, the free line under them",
     url: "?view=connections",
     tree: NOTHING_LINKED,
     height: 1400,
   },
   {
     id: "connections-agent-linking",
-    title: "Connections with nothing linked and Claude Code linking Alpaca past its account step: Alpaca's card reads Claude Code · Working, a spin",
+    title: "Connections with nothing linked and Claude Code linking Alpaca past its account step: Alpaca's row reads Claude Code · Working, a spin",
     url: "?view=connections",
     tree: { ...NOTHING_LINKED, flows: alpacaFlow(1, { plugin: "alpaca", at: { step: "keys", word: null, say: null, detail: null, until_utc: null }, hand: { session: "s1", agent: "claude", name: "Claude Code", state: "working", why: null, last: { text: "Browsing", at_utc: 0 }, flow: "alpaca-paper" } }) },
     height: 1400,
   },
   {
-    id: "connections-first-tip",
-    title: "Connections with nothing linked: Alpaca's name hovered, its tip under it",
-    url: "?view=connections",
-    tree: NOTHING_LINKED,
-    height: 900,
-    hover: '[data-eid="first.alpaca.name"]',
-  },
-  {
-    id: "connections-first-narrow",
-    title: "Connections with nothing linked at 520 wide: the tiles in one column, nothing cut",
-    url: "?view=connections",
-    tree: NOTHING_LINKED,
-    width: 520,
-    height: 1900,
-  },
-  {
     id: "connections-agent-your-turn",
-    title: "Connections with nothing linked and Claude Code waiting on you at Alpaca's keys: Alpaca's card reads Claude Code · Waiting on you, its dot gold",
+    title: "Connections with nothing linked and Claude Code waiting on you at Alpaca's keys: Alpaca's row reads Claude Code · Waiting on you, its dot gold",
     url: "?view=connections",
     tree: { ...NOTHING_LINKED, flows: alpacaFlow(1, { plugin: "alpaca", at: { step: "keys", word: null, say: null, detail: null, until_utc: null }, hand: { session: "s1", agent: "claude", name: "Claude Code", state: "needs_you", why: "Paste your paper keys", last: null, flow: "alpaca-paper" } }) },
     height: 1400,
   },
   {
     id: "connections-first-ask",
-    title: "Connections with nothing linked and Claude Code installed: the title row ends in Claude Code and Ask, and the foot keeps only the simulator line",
+    title: "Connections with nothing linked and Claude Code installed: the Brokerages card's title row ends in Claude Code and Ask",
     url: "?view=connections",
     tree: { ...NOTHING_LINKED, "agent/adapters": AGENT_ON, flows: flows("first", "Link your first provider", [], { prompt: FIRST_PROMPT }) },
     height: 1400,
   },
   {
     id: "connections-first-asked",
-    title: "Claude Code handed the first link and asking which provider: the head reads Claude Code · Waiting on you, its dot gold, where Ask stood; every card still offers Link",
+    title: "Claude Code handed the first link and asking which provider: the Brokerages card's act reads Claude Code · Waiting on you, its dot gold, where Ask stood; every row still offers Link",
     url: "?view=connections",
     tree: { ...NOTHING_LINKED, "agent/adapters": AGENT_ON, flows: flows("first", "Link your first provider", [], { prompt: FIRST_PROMPT, hand: { session: "s1", agent: "claude", name: "Claude Code", state: "needs_you", why: "Which provider first?", last: null, flow: "first" } }) },
     height: 1400,
   },
-  { id: "connections-alpaca", title: "Alpaca's page: a paper account, its stages, plan, routing, coverage", url: "?view=connections&provider=alpaca", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-alpaca", title: "Connections › Alpaca's page: a paper account, its stages, plan, routing, what it gives and its Coverage on equities' Orders", url: "?view=connections&provider=alpaca", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-alpaca-coverage", title: "Connections › Alpaca's page opened on options: its Coverage tab on Options, Alpaca's column alone", url: "?view=connections&provider=alpaca&class=option", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-schwab", title: "Connections › Schwab's page, unlinked: Not linked, its Link, what linking adds and its Coverage", url: "?view=connections&provider=schwab", tree: CONNECTIONS, height: 1400 },
   {
     id: "connections-alpaca-live",
     title: "Alpaca's page with a live row: Auto-route Off, a ceiling over one seat, routing on three faces",
@@ -5099,22 +5092,22 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-alpaca-connecting",
-    title: "Alpaca's page right after an unlock: its paper row connecting, the dot still under reduced motion",
-    url: "?view=connections&provider=alpaca",
+    title: "Connections right after an unlock: Alpaca's row Connecting, the dot still under reduced motion",
+    url: "?view=connections",
     height: 1900,
     tree: { ...CONNECTIONS, link: linked({ accounts: [connecting(clone(ROWS[0]!)), connecting(PAPER_ROW)] }) },
   },
   {
     id: "connections-ibkr-failed",
-    title: "IBKR's page, its paper row failed on a Read-Only Gateway: why, when it retries, Find the Gateway again",
-    url: "?view=connections&provider=ibkr",
+    title: "Connections with IBKR's paper row failed on a Read-Only Gateway: IBKR's row Failed",
+    url: "?view=connections",
     height: 1900,
     tree: IBKR_FAILED,
   },
   {
     id: "connections-locked",
-    title: "Alpaca's page after a restart, the vault locked: both rows Vault locked, each with Unlock",
-    url: "?view=connections&provider=alpaca",
+    title: "Connections after a restart, the vault locked: Alpaca's row Vault locked",
+    url: "?view=connections",
     height: 1900,
     tree: {
       ...CONNECTIONS,
@@ -5172,21 +5165,22 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-alpaca-data-off",
-    title: "Alpaca's page, its data switched off: the account still linked and tradable",
-    url: "?view=connections&provider=alpaca",
+    title: "Connections with Alpaca's data switched off: its row Data off, the account still linked",
+    url: "?view=connections",
     tree: { ...CONNECTIONS, link: linked({ data: dataOff("alpaca") }) },
     height: 1900,
   },
   {
     id: "connections-provider-off",
-    title: "Connections with Yahoo linked and its data off: its row dimmed, its switch off",
+    title: "Connections with Yahoo linked and its data off, the free sources shown: Yahoo's row Off",
     url: "?view=connections",
     tree: { ...CONNECTIONS, "data/coverage": coverageLinked(["yahoo"]), link: linked({ data: dataOff("yahoo") }) },
     height: 900,
+    click: { at: '[data-eid="cx.data.free.show"]' },
   },
   {
     id: "connections-yahoo-unseated",
-    title: "Connections with Yahoo not running: its row shows Not running with the reason",
+    title: "Connections with Yahoo not running, the free sources shown: Yahoo's row Not running, the reason its sub",
     url: "?view=connections",
     tree: {
       ...CONNECTIONS,
@@ -5200,15 +5194,15 @@ export const SCENES: Scene[] = [
       },
     },
     height: 900,
+    click: { at: '[data-eid="cx.data.free.show"]' },
   },
   {
     id: "connections-env-switch",
-    title: "Alpaca's key set in the environment: its switch still, the reason a tooltip on hover",
+    title: "Alpaca's key set in the environment: its row's sub ends Set in the environment",
     url: "?view=connections",
     tree: { ...CONNECTIONS, link: linked({ venues: { alpaca: { ...ALPACA, source: "env" } } }) },
-    hover: '[data-eid="prov.alpaca.link"]',
   },
-  { id: "connections-databento", title: "Databento's page: plan, data routing and coverage per class", url: "?view=connections&provider=databento", tree: CONNECTIONS },
+  { id: "connections-databento", title: "Connections › Databento's page: plan, data routing, and its Coverage per class on Data", url: "?view=connections&provider=databento", tree: CONNECTIONS },
   {
     id: "connections-databento-pinned",
     title: "Databento's page, equities pinned to Databento",
@@ -5221,26 +5215,31 @@ export const SCENES: Scene[] = [
     url: "?view=connections&provider=alpaca",
     tree: { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: "2026-09-30T19:44:00Z" } }) },
   },
-  { id: "connections-vault", title: "The vault's page, unlocked: the 12-hour lock on", url: "?view=connections&vault=1", tree: CONNECTIONS },
+  { id: "settings", title: "Settings: Vault, Recorder, Startup (Open Taji at login, in Taji's window) and Voice (OpenAI linked, Gemini not), each under its h2, one column", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, height: 1200 },
+  { id: "settings-narrow", title: "Settings at 800: the four sections in one column, nothing cut", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, width: 800, height: 1200 },
+  { id: "settings-vault", title: "Settings › Vault's page, unlocked: the 12-hour lock on", url: "?view=settings&vault=1", tree: CONNECTIONS },
   {
-    id: "connections-vault-device",
-    title: "The vault's page, unlocked with no Touch ID slot yet: its row, Turn on",
-    url: "?view=connections&vault=1",
+    id: "settings-vault-device",
+    title: "Settings › Vault's page, unlocked with no Touch ID slot yet: its row, Turn on",
+    url: "?view=settings&vault=1",
     tree: { ...CONNECTIONS, link: linked({ vault: { state: "unlocked", locks_at: NOW + 8 * 60 * 60, ttl_hours: 12, device: NO_SLOT } }) },
   },
   {
-    id: "connections-vault-locked",
-    title: "The vault's page, locked: Unlock",
-    url: "?view=connections&vault=1",
+    id: "settings-vault-locked",
+    title: "Settings › Vault's page, locked: Unlock",
+    url: "?view=settings&vault=1",
     tree: { ...CONNECTIONS, link: linked({ vault: { state: "locked", locks_at: null, ttl_hours: 12, device: SLOT } }) },
     // A locked vault opens the unlock sheet once at boot; closed, the page shows.
     press: ["Close"],
   },
-  { id: "connections-vault-forget", title: "The vault's Forget everything pressed: the link sheet's Forget everything pane opens at the page's edge, Cancel focused", url: "?view=connections&vault=1", tree: CONNECTIONS, press: ["Forget everything"] },
-  { id: "connections-vault-narrow", title: "The vault's page at 940: the list above the page", url: "?view=connections&vault=1", tree: CONNECTIONS, width: 940 },
+  { id: "settings-vault-forget", title: "Settings › Vault's Forget everything pressed: the link sheet's Forget everything pane opens at the page's edge, Cancel focused", url: "?view=settings&vault=1", tree: CONNECTIONS, press: ["Forget everything"] },
+  { id: "settings-vault-narrow", title: "Settings › Vault's page at 940: Back and the page, nothing cut", url: "?view=settings&vault=1", tree: CONNECTIONS, width: 940 },
+  { id: "connections-compare", title: "Connections › Compare coverage: Back, the class bar, Equities' data sheet, each column head a mark over its name", url: "?view=connections&compare=1", tree: CONNECTIONS, height: 1500 },
+  { id: "connections-compare-options", title: "Connections › Compare coverage on Options: Alpaca and Databento linked, each column named", url: "?view=connections&compare=1&class=option", tree: CONNECTIONS, height: 1500 },
+  { id: "connections-compare-narrow", title: "Connections › Compare coverage at 800: the matrix scrolls sideways under its row names, N more → for the hidden columns", url: "?view=connections&compare=1", tree: CONNECTIONS, width: 800, height: 1500 },
   { id: "connections-options", title: "Connections, Options: Alpaca and Databento linked", url: "?view=connections&class=option", tree: CONNECTIONS },
   { id: "connections-futures", title: "Connections, Futures: nothing linked trades futures", url: "?view=connections&class=future", tree: CONNECTIONS },
-  { id: "connections-ibkr", title: "Connections, Futures filtered on IBKR, not linked", url: "?view=connections&class=future&provider=ibkr", tree: CONNECTIONS },
+  { id: "connections-ibkr", title: "Connections asked for IBKR on Futures, IBKR not linked: no page for it yet, the cards", url: "?view=connections&class=future&provider=ibkr", tree: CONNECTIONS },
   { id: "connections-agent", title: "Connections with the agent lens open", url: "?view=connections&agent=1", tree: CONNECTIONS },
   { id: "first", title: "A first run: the hero and Get started, a plain primary button", url: "", tree: keylessFirst() },
   { id: "first-960", title: "The first run's hero at 960×640, whole and unscrolled", url: "", tree: keylessFirst(), width: 960, height: 640 },
@@ -6075,7 +6074,7 @@ export const SCENES: Scene[] = [
   {
     id: "phone-vault-page",
     title: "The vault's page on the phone: the 12-hour lock and New backup password, no Touch ID row",
-    url: "?view=connections&vault=1",
+    url: "?view=settings&vault=1",
     tree: { ...CONNECTIONS, link: linked({ vault: { state: "unlocked", locks_at: NOW + 8 * 60 * 60, ttl_hours: 12, device: SLOT } }) },
     width: 390,
     height: 844,
@@ -6083,8 +6082,6 @@ export const SCENES: Scene[] = [
     phone: { booted: true },
     // The Home Screen card, shown once per phone, goes first.
     press: ["Not now"],
-    // Under 720px the page sits below the vault's row and the list: its title is hovered to scroll it into view.
-    hover: '[data-eid="vault.page.state"]',
   },
   {
     id: "phone-plugins-install",
@@ -6403,8 +6400,8 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-tab-press",
-    title: "Connections: Equities held, the class bar's glass lifted into clear glass",
-    url: "?view=connections",
+    title: "Connections › Compare coverage: Equities held, the class bar's glass lifted into clear glass",
+    url: "?view=connections&compare=1",
     tree: CONNECTIONS,
     height: 1300,
     drag: ['[data-eid="tab.equity"]', [0, 0]],
@@ -11435,7 +11432,7 @@ SCENES.push(
   {
     id: "voice-unlinked",
     title: "Voice turned on with no provider linked: the kernel's sentence in the box, Open Connections and Dismiss; the toggle unpressed",
-    ...voicing([["ended", { reason: "not_linked", say: "Link a voice provider in Connections." }]], [], { state: "unlinked" }),
+    ...voicing([["ended", { reason: "not_linked", say: "Link a voice provider in Settings." }]], [], { state: "unlinked" }),
     ...VOICE_ON,
   },
   {
@@ -14221,15 +14218,8 @@ const FIRST_LINK: Tree = {
 };
 SCENES.push(
   {
-    id: "connections-nothing-linked-compare",
-    title: "Connections with nothing linked, Compare pressed: the list, its line naming the agent and taji-link, the matrix all rings",
-    url: "?view=connections",
-    tree: FIRST_LINK,
-    press: ["Compare what each offers"],
-  },
-  {
     id: "connections-nothing-linked-class",
-    title: "Connections asked for Options with nothing linked: the matrix on Options, not the first link's cards",
+    title: "Connections asked for Options with nothing linked: Compare coverage on Options, every mark a ring",
     url: "?view=connections&class=option",
     tree: FIRST_LINK,
   },
@@ -14392,9 +14382,12 @@ SCENES.push(
 );
 // Connections at 960×640 with the Watchlist open, the page's column narrower than the class tabs: the tabs
 // scroll sideways inside their column, as the ticket's kinds do (`.tk-tabs`), and every tab is reachable.
-SCENES.push({ id: "connections-narrow-tabs", title: "Connections at 960×640 with the Watchlist open: the class tabs scroll inside their column", url: "?view=connections", tree: CONNECTIONS, width: 960, height: 640 });
+SCENES.push({ id: "connections-narrow-tabs", title: "Connections › Compare coverage at 960×640 with the Watchlist open: the class tabs scroll inside their column", url: "?view=connections&compare=1", tree: CONNECTIONS, width: 960, height: 640 });
 // Connections' open with what its providers offer still on its way: `data/coverage` and every class's sheet held.
 SCENES.push({ id: "connections-stalled", title: "Connections while what its providers offer is still on its way: data/coverage and every class's sheet held", url: "?view=connections", tree: CONNECTIONS, height: 900, stall: { "data/coverage": Infinity } });
+// Settings open with its own reads still on their way (the Shell's `link`, its door, answered): the head and the vault's
+// row drawn, the Recorder and Voice waiting.
+SCENES.push({ id: "settings-stalled", title: "Settings while the recorder and voice reads are still on their way: the head and the vault's row, nothing guessed", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER }, height: 1200, stall: { recorder: Infinity, voice: Infinity } });
 // Live frames on the pane's pair (three ticks of the forming bar, a fill, then the next bar): no rebuild,
 // and the Table view and the fill's marker follow them.
 SCENES.push({
@@ -16491,7 +16484,7 @@ SCENES.push(
 SCENES.push(
   { id: "look-mac-dialog", title: "The Mac look's plain Alert: the welcome's Forget everything pressed, Cancel focused", url: "?view=first", tree: lockedWelcome(), press: ["Forgot the password? Forget everything"] },
   { id: "look-mac-confirm", title: "The Mac look's order confirm (`.confirm`): the chart's staged AMD buy sent with One-click trading off", url: "?view=desk", tree: bookTicketScene(SCHWAB), book: SCHWAB, replies: ROUTE(SCHWAB), press: ["Send buy order"] },
-  { id: "look-mac-connections", title: "The Mac look's Connections page: the vault row, Alpaca and Databento linked, the rest available", url: "?view=connections", tree: CONNECTIONS },
+  { id: "look-mac-connections", title: "The Mac look's Connections page: Remote Control's card, Alpaca and Databento linked, the rest available", url: "?view=connections", tree: CONNECTIONS },
 );
 
 // The window's composer (`shell/Prompt.tsx`) at the canvas's foot, the conversation hidden: Hiding on, its orb's press

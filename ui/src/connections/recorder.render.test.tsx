@@ -12,13 +12,13 @@ import { bytesOf, recorderLine, type RecordingsNode } from "./model";
 
 // The page reads its address at import; a server render has none.
 const held = globalThis.location;
-let Connections: typeof import("./Page").default;
+let Settings: typeof import("../settings/Page").default;
 let Recorder: typeof import("./Recorder");
 beforeAll(async () => {
   Object.assign(globalThis, { location: { search: "", hash: "" } });
   // The shell fills the provider names off `plugins`; a server render has no shell.
   setProviders(root.plugins);
-  Connections = (await import("./Page")).default;
+  Settings = (await import("../settings/Page")).default;
   Recorder = await import("./Recorder");
 });
 afterAll(() => void Object.assign(globalThis, { location: held }));
@@ -51,7 +51,7 @@ function shown(node: ReactNode, recorder?: RecordingsNode, refused?: Error) {
   return renderToStaticMarkup(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
 
-const page = (recorder?: RecordingsNode, refused?: Error) => shown(<Connections link={linked as unknown as LinkNode} onAgent={() => {}} />, recorder, refused);
+const page = (recorder?: RecordingsNode, refused?: Error) => shown(<Settings link={linked as unknown as LinkNode} />, recorder, refused);
 
 test("the byte count reads in its largest decimal unit", () => {
   expect(bytesOf(0)).toBe("0 B");
@@ -74,9 +74,9 @@ test("the row's caption counts what records and what is not served, and names th
   expect(recorderLine(OFF)).toBe("Off");
 });
 
-test("the Vault card carries the Recorder row, its caption and its switch on", () => {
+test("Settings' Recorder section carries the Recorder row, its caption and its switch on", () => {
   const markup = page(HELD);
-  const card = markup.slice(markup.indexOf('data-eid="vault.list"'), markup.indexOf('data-eid="prov.list"'));
+  const card = markup.slice(markup.indexOf('data-eid="settings.recorder"'), markup.indexOf('data-eid="settings.voice"'));
   expect(card).toContain('data-eid="recorder.row"');
   expect(card).toContain(">Recorder<");
   expect(card).toContain("1 recording · 1 not served · 48.3 MB store");
@@ -144,7 +144,7 @@ test("a refused item's reason wraps in its cell and takes keyboard focus", () =>
 });
 
 test("a reason's word wider than the column breaks inside the cell rather than clip", async () => {
-  expect(await Bun.file(new URL("./page.css", import.meta.url)).text()).toContain(".connections .rec-none{color:var(--ink-2);overflow-wrap:anywhere}");
+  expect(await Bun.file(new URL("./page.css", import.meta.url)).text()).toContain(":is(.connections,.settings) .rec-none{color:var(--ink-2);overflow-wrap:anywhere}");
 });
 
 test("the word beside the page's switch says whether it records", () => {

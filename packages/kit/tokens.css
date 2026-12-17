@@ -274,6 +274,8 @@
   --r-alert: 12px;  /* an Alert, plain or confirm */
   --r-plate: 12px;  /* the composer's plate */
   --r-page-card: 12px;  /* a full-window page's card */
+  --r-showcase: 12px;  /* Connections' showcase card, its outer shell */
+  --r-showcase-in: 8px;  /* its inner card, concentric: 12 - the 4px padding */
   --r-page-well: var(--r-chrome);  /* a table's flat well on a glass page (ui/page.css), beside its cards */
   --r-badge: 8px;  /* a red count (the left bar's) */
   --r-capsule: 20px;  /* a pill: the dock's ends, a chip */

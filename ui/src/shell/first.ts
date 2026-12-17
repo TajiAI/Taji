@@ -25,12 +25,13 @@ export function nextStep(steps: Step[], at: Step): Step | "desk" {
 }
 
 /** The window's own doors, as `Shell` reads them at open. */
-export type Doors = { first: boolean; connections: boolean; accounts: boolean; catalog: boolean };
+export type Doors = { first: boolean; connections: boolean; settings: boolean; accounts: boolean; catalog: boolean };
 
 /** The view the window opens on. On a first run the welcome holds the window. */
 export function opening(doors: Doors): View {
   if (doors.first) return "first";
   if (doors.connections) return "connections";
+  if (doors.settings) return "settings";
   if (doors.accounts) return "accounts";
   return doors.catalog ? "catalog" : "desk";
 }

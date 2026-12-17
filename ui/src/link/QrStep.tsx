@@ -3,8 +3,9 @@ import { useMemo } from "react";
 
 const QUIET = 4;
 
-/** A QR as one path of unit squares over a white plate; `how` is the line above it, none where the step's head says it. */
-export default function QrStep({ qr, how }: { qr: string; how?: string }) {
+/** A QR as one path of unit squares over a white plate; `how` is the line above it, none where the step's head says it;
+ *  `label` its name where the place can say what it opens. */
+export default function QrStep({ qr, how, label = "QR code to scan with your phone" }: { qr: string; how?: string; label?: string }) {
   const { n, d } = useMemo(() => {
     const { size, data } = QRCode.create(qr, { errorCorrectionLevel: "M" }).modules;
     let d = "";
@@ -24,7 +25,7 @@ export default function QrStep({ qr, how }: { qr: string; how?: string }) {
         className="ls-qr"
         data-eid="link.sheet.qr"
         role="img"
-        aria-label="QR code to scan with your phone"
+        aria-label={label}
         viewBox={`0 0 ${n} ${n}`}
         shapeRendering="crispEdges"
       >
