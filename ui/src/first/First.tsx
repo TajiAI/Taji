@@ -1,5 +1,5 @@
 // A first run's whole window: the welcome, then Connections with no shell around it (where the Agent may dock beside
-// the link sheet), until the user continues to the charts. On an unsealed vault the welcome is the page's hero and Get
+// the link sheet) in two steps, the agent apps then a few providers, until the user continues to the charts. On an unsealed vault the welcome is the page's hero and Get
 // started: it asks nothing, so it is not the sheet's view, and the vault is sealed at the first Link. On a locked one it
 // is the sheet's view, `form=welcome` (`ui/src/sheet/Welcome.tsx`), unlocking over the empty stage drawn here; a view
 // that failed to open or closed with the vault still locked leaves one line here and Retry. A browser tab, which has no
@@ -8,7 +8,8 @@ import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 
 import Agent from "../agent/Agent";
 import Chat from "../agent/Chat";
 import { agentWindow, onAskedOut } from "../agent/popout";
-import { providers, type CoverageNode, type PluginKind } from "../connections/model";
+import { linkedByUser, providers, type CoverageNode, type PluginKind } from "../connections/model";
+import TermsLink from "../connections/Terms";
 import { vaultOf, type FormsNode } from "../link/forms";
 import { bridge, standBeside, useLinkOpen, useView, welcomeUp, welcoming } from "../link/Sheet";
 import { Button } from "@taji/kit/liquikit/button";
@@ -16,7 +17,7 @@ import type { DeskRow } from "@taji/kit/shell/layout";
 import Mark from "@taji/kit/shell/Mark";
 import Tip from "@taji/kit/shell/Tip";
 import { QuitButton } from "../shell/Quit";
-import { boardFoot } from "../shell/first";
+import { boardFoot, boardGo } from "../shell/first";
 import { keep, type LinkNode, useNode } from "@taji/plugin";
 import { Art, Lead } from "./Hero";
 
@@ -60,10 +61,14 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
   const coverage = useNode<CoverageNode>("data/coverage");
   const forms = useNode<FormsNode>("link/forms").data?.forms;
   const plugins = useNode<PluginKind[]>("plugins").data;
-  const on = (coverage.data && forms && plugins ? providers(coverage.data, link, forms, plugins) : []).filter((row) => row.form === null && row.linked && row.on);
-  const terms = on.flatMap((row) => plugins?.find((one) => one.id === row.key)?.terms ?? []);
+  const rows = coverage.data && forms && plugins ? providers(coverage.data, link, forms, plugins) : [];
   const real = link?.accounts.find((row) => row.brokerage !== "sim")?.brokerage ?? Object.keys(link?.venues ?? {})[0];
-  const foot = boardFoot(real, on.map((row) => row.label), terms);
+  const foot = boardFoot(real, rows.some((row) => row.form === null && row.linked && row.on));
+  // The agent step, until passed; a build with no `taji-register` (`platforms` null) has none.
+  const apps = useNode<{ platforms: { current: boolean }[] | null }>("agent").data;
+  const [passed, setPassed] = useState(false);
+  const step = passed || (apps !== undefined && apps.platforms === null) ? "link" : "agent";
+  const connected = step === "agent" ? !!apps?.platforms?.some((row) => row.current) : !!real || linkedByUser(rows) > 0;
   const floor = useNode("ui").data?.floor ?? null;
 
   const deskId = useNode<DeskRow[]>("desks").data?.find((desk) => desk.active)?.id ?? null;
@@ -172,7 +177,7 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
         )}
         <div className="first-stage first-board">
           <Suspense fallback={null}>
-            <Connections link={link} board onAgent={popOut} />
+            <Connections link={link} board step={step} onAgent={popOut} />
           </Suspense>
           {floor !== null && (
             <p className="first-floor" data-eid="first.floor">
@@ -183,17 +188,20 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
               . Until then Taji refuses those; nothing runs unconfined.
             </p>
           )}
-          {/* Nothing on at all, the board's cards say what to do; the foot speaks once a link or a keyless provider is on. */}
-          {foot !== null && (
-            <div className="first-next">
-              <span className="first-status" data-eid="first.status">
-                {foot}
-              </span>
-              <Button variant="prominent" data-eid="first.continue" onClick={onContinue}>
-                Continue to Taji
-              </Button>
-            </div>
-          )}
+          <div className="first-next">
+            <span className="first-status">
+              {foot !== null && <span data-eid="first.status">{foot}</span>}
+              <TermsLink eid="first.terms" />
+            </span>
+            {step === "agent" && (
+              <button type="button" className="text-btn first-skip" data-eid="first.skip" onClick={onContinue}>
+                Skip for now
+              </button>
+            )}
+            <Button variant="prominent" data-eid="first.continue" onClick={step === "agent" ? () => setPassed(true) : onContinue}>
+              {boardGo(step, connected)}
+            </Button>
+          </div>
         </div>
       </div>
       {showingAgent && (

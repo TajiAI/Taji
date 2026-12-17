@@ -1,7 +1,7 @@
 // Connections' agent apps: each platform `GET /read/agent` lists, with Connect, which posts `agent/connect` for that one and
 // says the kernel's answer on its row until the next press. Mounting posts `agent/detect` once, so an app installed since Taji started is listed. Nothing where this build has no `taji-register` (`platforms` null).
 import { createColumnHelper } from "@tanstack/react-table";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import type { components } from "@taji/wire";
 import { invalidate, useNode, verb } from "@taji/plugin";
 import Act from "@taji/kit/ui/Act";
@@ -44,14 +44,22 @@ const columns = col.columns([
   }),
 ]);
 
-/** `head`: a step's title and line over the card, drawn only where the card is. */
-export default function AgentApps({ head }: { head?: ReactNode }) {
+/** The apps a person most likely has, after any already set up: the order a short list keeps. */
+const LIKELY = ["claude-code", "codex", "cursor", "claude-desktop"];
+const rank = (row: Platform) => (row.current ? -2 : row.registered ? -1 : LIKELY.includes(row.id) ? LIKELY.indexOf(row.id) : LIKELY.length);
+
+/** `few`: the rows shown, set-up and likely apps first, the rest behind More apps. */
+export default function AgentApps({ few }: { few?: number }) {
   const read = useNode<{ platforms: Platform[] | null }>("agent");
   const [said, setSaid] = useState<Record<string, Said>>({});
   const [busy, setBusy] = useState(false);
+  const [all, setAll] = useState(false);
   useEffect(() => void verb("agent/detect", {}).then(() => invalidate("agent")), []);
-  const platforms = read.data?.platforms;
-  if (!read.error && !platforms) return null;
+  const found = read.data?.platforms;
+  if (!read.error && !found) return null;
+  const ordered = few === undefined ? (found ?? []) : (found ?? []).toSorted((a, b) => rank(a) - rank(b));
+  const platforms = all || few === undefined ? ordered : ordered.slice(0, few);
+  const more = ordered.length > platforms.length;
   const connect = async (row: Platform) => {
     setBusy(true);
     setSaid(({ [row.id]: _, ...rest }) => rest);
@@ -62,26 +70,23 @@ export default function AgentApps({ head }: { head?: ReactNode }) {
     setSaid((was) => ({ ...was, [row.id]: next }));
     await invalidate("agent");
   };
-  const card = (
+  return (
     <Card>
       <div className="arms" data-eid="agentapps.list">
         <Table
           columns={columns}
-          rows={(platforms ?? []).map((row) => ({ row, said: said[row.id], busy, connect: (one: Platform) => void connect(one) }))}
+          rows={platforms.map((row) => ({ row, said: said[row.id], busy, connect: (one: Platform) => void connect(one) }))}
           rowKey={(one) => one.row.id}
           empty={read.error ? `Taji could not read your agent apps: ${read.error.message}` : "Taji found no agent app on this device."}
           group={() => "Your agent apps"}
           rowProps={({ row }) => ({ className: "prov", "data-eid": `agentapp.${row.id}` })}
         />
       </div>
+      {more && (
+        <Act className="vr-act" eid="agentapps.more" onClick={() => setAll(true)}>
+          More apps
+        </Act>
+      )}
     </Card>
-  );
-  return head ? (
-    <section className="agent-step" data-eid="agentapps.step">
-      {head}
-      {card}
-    </section>
-  ) : (
-    card
   );
 }

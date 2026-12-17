@@ -14,7 +14,7 @@ const { queryClient } = await import("@taji/plugin/window");
 // The welcome's art draws on a canvas 2D context, which no test DOM has.
 mock.module("../art/exchange", () => ({ mountExchange: () => ({ dispose() {} }) }));
 // The board's Connections reads half the kernel; this file is about the stage around it.
-mock.module("../connections/Page", () => ({ default: () => createElement("i", { "data-eid": "test.board" }) }));
+mock.module("../connections/Page", () => ({ default: ({ step }: { step: string }) => createElement("i", { "data-eid": "test.board", "data-step": step }) }));
 mock.module("../agent/Agent", () => ({ default: ({ at }: { at: string }) => createElement("div", { "data-eid": "test.agent", "data-at": at }) }));
 const { default: First, dockWidth } = await import("./First");
 const { default: LinkSheet, closeLink, openLink } = await import("../link/Sheet");
@@ -84,6 +84,7 @@ beforeEach(() => {
   queryClient.clear();
   document.body.innerHTML = "";
   closeLink();
+  continued = 0;
 });
 afterEach(async () => {
   await act(async () => root?.unmount());
@@ -91,11 +92,12 @@ afterEach(async () => {
 });
 
 /** The first run as `Shell.tsx` draws it: the stage, and the sheet beside it. */
+let continued = 0;
 async function draw(link: LinkNode) {
   root ??= createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () =>
     root!.render(
-      createElement(QueryClientProvider, { client: queryClient }, createElement(Fragment, null, createElement(First, { link, onContinue: () => {} }), createElement(LinkSheet, { link, first: true }))),
+      createElement(QueryClientProvider, { client: queryClient }, createElement(Fragment, null, createElement(First, { link, onContinue: () => void continued++ }), createElement(LinkSheet, { link, first: true }))),
     ),
   );
   await turn();
@@ -246,4 +248,29 @@ test("a Windows machine below the sandbox's floor is told on the board, with not
   await act(async () => queryClient.setQueryData(["read", "ui"], { display_tz: "America/New_York", stage: "paper", floor: null }));
   await turn();
   expect(find("first.floor")).toBeNull();
+});
+
+test("the board goes one step at a time: the agent step offers Skip for now and Continue without connecting, which moves to the link step, whose act enters Taji", async () => {
+  await draw(vault("unlocked"));
+  expect(find("test.board")?.dataset.step).toBe("agent");
+  expect(find("first.skip")?.textContent).toBe("Skip for now");
+  expect(find("first.continue")?.textContent).toBe("Continue without connecting");
+  await act(async () => find("first.continue")!.click());
+  expect(continued).toBe(0);
+  expect(find("test.board")?.dataset.step).toBe("link");
+  expect(find("first.skip")).toBeNull();
+  expect(find("first.continue")?.textContent).toBe("Continue without connecting");
+  await act(async () => find("first.continue")!.click());
+  expect(continued).toBe(1);
+});
+
+test("Skip for now enters Taji; an agent app connected makes the act Continue; a build with no agent apps starts on the link step", async () => {
+  queryClient.setQueryData(["read", "agent"], { platforms: [{ id: "codex", name: "Codex", current: true, registered: true }] });
+  await draw(vault("unlocked"));
+  expect(find("first.continue")?.textContent).toBe("Continue");
+  await act(async () => find("first.skip")!.click());
+  expect(continued).toBe(1);
+  await act(async () => queryClient.setQueryData(["read", "agent"], { platforms: null }));
+  await turn();
+  expect(find("test.board")?.dataset.step).toBe("link");
 });

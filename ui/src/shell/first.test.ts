@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
-import { boardFoot, continueWelcome, firstRun, heldRefusal, opening, WELCOMED, type Doors } from "./first";
+import { boardFoot, boardGo, continueWelcome, firstRun, heldRefusal, opening, WELCOMED, type Doors } from "./first";
 import type { DeskRow } from "@taji/kit/shell/layout";
 import { keep, setting, type LinkNode } from "@taji/plugin";
 
@@ -44,17 +44,23 @@ test("the welcome is the opening view on a first run, else the doors in order", 
   expect(opening(doors())).toBe("desk");
 });
 
-test("the board's foot: a keyless provider on continues, nothing on hides it, a brokerage keeps its line", () => {
-  expect(boardFoot(undefined, ["SEC EDGAR", "Yahoo Finance"], [])).toBe("SEC EDGAR and Yahoo Finance on, no key needed.");
-  expect(boardFoot(undefined, [], [])).toBeNull();
-  expect(boardFoot("alpaca", ["Yahoo Finance"], [])).toBe("Alpaca linked.");
+test("the board's foot: one quiet line, a brokerage linked over free public data, nothing with nothing on", () => {
+  expect(boardFoot(undefined, true)).toBe("Free public data is on.");
+  expect(boardFoot(undefined, false)).toBeNull();
+  expect(boardFoot("alpaca", true)).toBe("Alpaca linked.");
 });
 
-test("the board's foot says the terms a keyless provider on declares, as its plugin row serves them", () => {
-  const terms = (root.plugins as { id: string; terms?: string }[]).find((row) => row.id === "yahoo")?.terms;
-  expect(terms).toContain("Yahoo's terms");
-  expect(boardFoot(undefined, ["SEC EDGAR", "Yahoo Finance"], [terms!])).toBe(`SEC EDGAR and Yahoo Finance on, no key needed. ${terms}`);
-  expect(boardFoot("alpaca", ["Yahoo Finance"], [terms!])).toBe(`Alpaca linked. ${terms}`);
+test("the foot carries no vendor's terms: they are the Terms page's alone", () => {
+  const terms = (root.plugins as { id: string; terms?: string }[]).flatMap((row) => row.terms ?? []);
+  expect(terms.length).toBeGreaterThan(0);
+  for (const line of [boardFoot(undefined, true), boardFoot("alpaca", true)]) for (const text of terms) expect(line).not.toContain(text);
+});
+
+test("the board's act says when it goes on without connecting", () => {
+  expect(boardGo("agent", false)).toBe("Continue without connecting");
+  expect(boardGo("agent", true)).toBe("Continue");
+  expect(boardGo("link", false)).toBe("Continue without connecting");
+  expect(boardGo("link", true)).toBe("Continue to Taji");
 });
 
 test("a refusal holds through a mount's reread, which empties the read's error, until an answer lands", () => {

@@ -173,8 +173,8 @@ test("a re-link button reads the form's redo; a sign-in due shows from refresh_b
   expect(pageOf("alpaca", "venue", own({ method: "oauth", refresh_by_utc: 1788000000, relink: true }))).toContain("sign in again");
 });
 
-/** The first link's board over `link/forms` narrowed to `plugins`: nothing linked, so the cards are the page. */
-function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean, voice: object[] = []) {
+/** The first link's cards over `link/forms` narrowed to `plugins`: nothing linked, so the cards are the page; on the first run's `board`, its few picks. */
+function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean, voice: object[] = [], board = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   client.setQueryData(["read", "voice"], voice);
   client.setQueryData(["read", "link/forms"], { forms: forms.forms.filter(keep) });
@@ -184,16 +184,27 @@ function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean, voice
   const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode;
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <Connections link={none} board onAgent={() => {}} />
+      <Connections link={none} board={board} onAgent={() => {}} />
     </QueryClientProvider>,
   );
 }
 
-test("the board's paper hint shows only over a paper-offering board, every form card is a name and one Link button under two groups, the keyless ones one line", () => {
-  const live = firstBoard((one) => one.env === "live");
+test("the first run's link step: three picks, paper first where offered, and See all; the vault, channels and voice stay on the full page", () => {
+  const board = firstBoard(() => true, [{ id: "openai", name: "OpenAI", state: "unlinked", error: null, fields: ["api_key"] }]);
+  expect(board).toContain('data-eid="page.title"');
+  expect(board).toContain("Link a data source or broker");
+  expect([...board.matchAll(/<button[^>]*data-form="[^"]*"[^>]*>/g)].map((one) => one[0].match(/data-form="([^"]*)"/)![1])).toEqual(["alpaca-paper", "ibkr-paper", "robinhood-agentic"]);
+  expect(board).toContain('data-eid="first.compare"');
+  expect(board).toContain(">See all<");
+  for (const eid of ["vault.list", "remote.list", "recorder.list", "voice.list", "agentapps.list", "first.brokerages", "first.on", "connections.sum", "connections.terms"]) expect(board).not.toContain(`data-eid="${eid}"`);
+  expect(board).not.toContain("simulator");
+});
+
+test("the paper hint shows only over a paper-offering board, every form card is a name and one Link button under two groups, the keyless ones one line", () => {
+  const live = firstBoard((one) => one.env === "live", [], false);
   expect(live).toContain('data-eid="first.link"');
   expect(live).not.toContain("Start on paper");
-  const all = firstBoard(() => true);
+  const all = firstBoard(() => true, [], false);
   expect(all).toContain("Start on paper where you can. Your keys stay sealed in your vault on this device.");
 
   // one Link button per form card, paper where offered, no Paper/Live buttons, no live-only tag.
@@ -244,7 +255,7 @@ test("the board's paper hint shows only over a paper-offering board, every form 
   const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode;
   const fresh = renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <Connections link={none} board onAgent={() => {}} />
+      <Connections link={none} onAgent={() => {}} />
     </QueryClientProvider>,
   );
   expect(fresh).toContain('data-eid="first.on"');
@@ -254,6 +265,13 @@ test("the board's paper hint shows only over a paper-offering board, every form 
   expect(fresh).not.toContain('aria-label="Link SEC EDGAR"');
   expect(fresh).not.toContain('aria-label="Link Yahoo Finance"');
   expect(fresh.indexOf('data-eid="first.on"')).toBeLessThan(fresh.indexOf('data-eid="first.compare"'));
+});
+
+test("the head says in plain words what is linked and what is free, one link opens the data terms, and no terms text draws on the page", () => {
+  const markup = shown({ "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } });
+  expect(markup).toMatch(/data-eid="connections.sum">\d+ linked · \d+ free data sources on</);
+  expect(markup).toContain('data-eid="connections.terms"');
+  for (const row of root.plugins as { terms?: string }[]) if (row.terms) expect(markup.replaceAll("&#x27;", "'")).not.toContain(row.terms);
 });
 
 test("no empty state tells a user to run `taji-link`", () => {
@@ -450,15 +468,14 @@ test("the board's title row ends in the agent's face and Ask on the first flow, 
   expect(head(asking)).toContain("Claude Code");
   expect(head(asking)).toContain('data-eid="first.agent.ask"');
   expect(head(asking)).not.toContain('data-eid="hand.first"');
-  expect(foot(asking)).toContain("Taji&#x27;s own simulator is always yours.");
-  expect(foot(asking)).not.toContain("ask your agent");
+  expect(asking).not.toContain('data-eid="first.route"');
 
   const asked = boardWith({ first: { ...prompted, hand: { session: "s1", agent: "claude", name: "Claude Code", state: "asking", why: null, last: null, flow: "first" } } }, agents);
   expect(head(asked)).toContain('data-eid="hand.first"');
   expect(head(asked)).toContain('data-state="asking"');
   expect(head(asked)).toContain("Claude Code · Needs approval");
   expect(head(asked)).not.toContain('data-eid="first.agent.ask"');
-  expect(foot(asked)).not.toContain("ask your agent");
+  expect(asked).not.toContain('data-eid="first.route"');
 
   // Passed: the pill stands on the picked card, the head draws nothing, and the foot names the agent again.
   const passed = boardWith({ first: prompted, "alpaca-paper": handed("alpaca", "alpaca-paper", "working", "Claude Code") }, agents);
@@ -514,9 +531,9 @@ test("the Vault card's rows, the Vault, Remote Control and the Recorder, draw no
 });
 
 // The composer's "Link a voice provider in Connections." opens a page that lists the voice providers even with nothing linked.
-test("the first link's board lists the voice providers beside the channels", () => {
+test("the first link's page lists the voice providers beside the channels", () => {
   const openai = { id: "openai", name: "OpenAI", state: "unlinked", error: null, fields: ["api_key"] };
-  const board = firstBoard(() => true, [openai]);
+  const board = firstBoard(() => true, [openai], false);
   expect(board).toContain('data-eid="voice.list"');
   expect(board.indexOf('class="fl-chan"')).toBeLessThan(board.indexOf('data-eid="voice.list"'));
 });

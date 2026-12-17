@@ -10,13 +10,16 @@ export function firstRun(desks: DeskRow[], link: LinkNode, welcomed = false): bo
   return !welcomed && desks.length <= 1 && link.accounts.every((row) => row.brokerage === "sim") && Object.keys(link.venues).length === 0;
 }
 
-/** The words on the board's foot, or null while Continue stays hidden: a brokerage or venue the user linked, else the keyless providers on; then the vendor terms those keyless providers declare. */
-export function boardFoot(real: string | undefined, keyless: string[], terms: string[]): string | null {
-  if (!real && keyless.length === 0) return null;
-  const line = real
-    ? `${real[0]!.toUpperCase()}${real.slice(1)} linked.`
-    : `${new Intl.ListFormat("en", { type: "conjunction" }).format(keyless)} on, no key needed.`;
-  return [line, ...terms].join(" ");
+/** The board's one quiet line, or null with nothing on: a brokerage or venue the user linked, else that free public data is on. */
+export function boardFoot(real: string | undefined, keylessOn: boolean): string | null {
+  if (real) return `${real[0]!.toUpperCase()}${real.slice(1)} linked.`;
+  return keylessOn ? "Free public data is on." : null;
+}
+
+/** The board's primary act: on to the next step, or into Taji; "without connecting" while its step has nothing connected. */
+export function boardGo(step: "agent" | "link", connected: boolean): string {
+  if (!connected) return "Continue without connecting";
+  return step === "agent" ? "Continue" : "Continue to Taji";
 }
 
 /** The window's own doors, as `Shell` reads them at open. */
