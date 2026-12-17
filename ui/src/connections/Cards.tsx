@@ -1,6 +1,8 @@
-// Connections' showcase cards: `ShowCard`, the nested shell each card wears, and the Brokerages and Market data cards,
-// their provider rows in the kernel's order, each row's trailing slot the first state of its table that holds (spec
-// "Provider row states"), all off `link`, `link/forms`, `flows`, `data/freshness`, `data/panels` and the root `plugins`.
+// Connections' showcase cards: `ShowCard`, the nested shell each card wears; the Your agent hero (AgentApps.tsx's rows
+// beside the sample desk); Brokerages and Market data, their provider rows in the kernel's order, each row's trailing
+// slot the first state of its table that holds (spec "Provider row states"), off `link`, `link/forms`, `flows`,
+// `data/freshness`, `data/panels` and the root `plugins`; Channels (Channels.tsx's rows) and Your phone (Remote.tsx's).
+// Each ends in its picture (Pictures.tsx).
 import { useEffect, useState, type ReactNode } from "react";
 import { useNode, type LinkNode } from "@taji/plugin";
 import { rowsState } from "@taji/plugin/window";
@@ -12,7 +14,14 @@ import { delayOf, type FreshRow } from "@taji/kit/connections/fresh";
 import { openLink } from "../link/Sheet";
 import Ask, { useAgents } from "../link/Ask";
 import { handedOf, type FlowsNode, type Hand } from "../link/flows";
-import type { LinkForm } from "../link/forms";
+import type { FormsNode, LinkForm } from "../link/forms";
+import { useCompact } from "@taji/kit/shell/compact";
+import Preview from "../first/Preview";
+import AgentApps from "./AgentApps";
+import { useConnectedApp, type Platform } from "./apps";
+import Channels, { useChannels } from "./Channels";
+import Remote, { type RemoteNode } from "./Remote";
+import { Alert, Feeds, PhonePicture, Positions } from "./Pictures";
 import { aboutOf, accountsOf, formFor, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
 import RowState, { HandRow } from "./RowState";
 import Row, { ProviderLogo } from "./Row";
@@ -24,20 +33,66 @@ export type Carded = PluginKind & { name?: string; card?: Card | null };
 const NAMED = 3;
 
 /** A card: the outer shell, then the inner card holding the title row (its `h2` and the optional act), `say`, the rows
- *  and the picture. */
-export function ShowCard({ eid, title, say, act, children, picture }: { eid: string; title: string; say: ReactNode; act?: ReactNode; children: ReactNode; picture?: ReactNode }) {
+ *  and the picture, which bleeds to the inner card's sides and foot. `wide` spans the bento's two columns; `beside` sets
+ *  the picture to the right of the rest (the hero), under it in one column. */
+export function ShowCard(props: { eid: string; title: string; say: ReactNode; act?: ReactNode; children: ReactNode; picture?: ReactNode; wide?: boolean; beside?: boolean }) {
+  const { eid, title, say, act, children, picture, wide, beside } = props;
   return (
-    <section className="show" data-eid={eid}>
+    <section className={["show", wide && "wide", beside && "beside"].filter(Boolean).join(" ")} data-eid={eid}>
       <div className="show-in">
-        <div className="show-head">
-          <h2>{title}</h2>
-          {act}
+        <div className="show-main">
+          <div className="show-head">
+            <h2>{title}</h2>
+            {act}
+          </div>
+          {say}
+          {children}
         </div>
-        {say}
-        {children}
         {picture}
       </div>
     </section>
+  );
+}
+
+/** The hero: the user's agent apps, and the sample desk named for the first connected one; not drawn where this build
+ *  lists no platform (`agent` with no `taji-register`), nor its picture on a phone, so the rows come first. */
+export function AgentCard() {
+  const platforms = useNode<{ platforms: Platform[] | null }>("agent").data?.platforms;
+  const connected = useConnectedApp();
+  const compact = useCompact() !== null;
+  if (platforms === null) return null;
+  return (
+    <ShowCard
+      eid="cx.agent"
+      title="Your agent"
+      wide
+      beside
+      say={<p className="show-say">Your agent reads your desk and trades through Taji. Live orders wait for your yes.</p>}
+      picture={compact ? undefined : <Preview name={connected?.name ?? null} />}
+    >
+      <AgentApps />
+    </ShowCard>
+  );
+}
+
+export function ChannelsCard() {
+  if (useChannels() === null) return null;
+  return (
+    <ShowCard eid="cx.channels" title="Channels" say={<p className="show-say">Alerts reach you; your agent answers. No order is approved.</p>} picture={<Alert />}>
+      <Channels />
+    </ShowCard>
+  );
+}
+
+/** Your phone: nothing while the build seats no remote form or `read/remote` has not answered, as its row. */
+export function PhoneCard() {
+  const form = useNode<FormsNode>("link/forms").data?.forms.find((one) => one.post?.route === "remote/link");
+  const read = useNode<RemoteNode>(form ? "remote" : null);
+  if (!form || (!read.data && !read.error)) return null;
+  return (
+    <ShowCard eid="cx.phone" title="Your phone" say={<p className="show-say">Your desk on your phone, behind its passkey.</p>} picture={<PhonePicture node={read.data} />}>
+      <Remote />
+    </ShowCard>
   );
 }
 
@@ -166,7 +221,8 @@ function useAgentAct(onAgent: () => void, say: (text: string) => void): ReactNod
   );
 }
 
-export function Brokerages({ data, onAgent }: { data: CardsData; onAgent: () => void }) {
+/** `wide` where no hero is drawn: Brokerages takes its row. */
+export function Brokerages({ data, onAgent, wide }: { data: CardsData; onAgent: () => void; wide?: boolean }) {
   const [said, say] = useSaid();
   const act = useAgentAct(onAgent, say);
   const some = (data.rows ?? []).filter((row) => row.kind === "venue" && row.form !== null);
@@ -174,6 +230,8 @@ export function Brokerages({ data, onAgent }: { data: CardsData; onAgent: () => 
     <ShowCard
       eid="cx.brokerages"
       title="Brokerages"
+      wide={wide}
+      picture={<Positions />}
       act={act && <span className="show-act">{act}</span>}
       say={
         <Said as="p" className="show-say" said={said}>
@@ -198,6 +256,7 @@ export function MarketData({ data, onCompare }: { data: CardsData; onCompare: ()
     <ShowCard
       eid="cx.data"
       title="Market data"
+      picture={<Feeds />}
       act={
         <Button variant="glass" size="small" className="show-act" data-eid="prov.compare" onClick={onCompare}>
           Compare coverage

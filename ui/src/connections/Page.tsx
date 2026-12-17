@@ -1,5 +1,5 @@
-// Connections: a showcase of everything Taji reaches. A headline, then a bento of cards (Cards.tsx): Brokerages and Market
-// data, their rows each a provider; Channels, your agent apps and your phone under them. A linked provider's page, or
+// Connections: a showcase of everything Taji reaches. A headline, then a bento of cards (Cards.tsx): the Your agent hero,
+// then Brokerages and Market data, their rows each a provider, Channels and Your phone. A linked provider's page, or
 // the coverage matrix (`Compare`, Matrix.tsx) behind Market data's Compare coverage act, opens in place of the cards,
 // with Back and Esc. This device's settings are Settings' (ui/src/settings). Every figure is `data/coverage` and `link`;
 // the page holds only the pick, the class and the lens, and takes no secret.
@@ -12,14 +12,10 @@ import { useLinkOpen } from "../link/Sheet";
 import { useNode, type LinkNode } from "@taji/plugin";
 import { onPhone } from "@taji/plugin/host";
 import { is } from "@taji/kit/shell/keymap";
-import Card from "@taji/kit/ui/Card";
 import { caps as capsOf, CLASSES, providers, type CoverageNode, type PanelsNode, type Picked } from "./model";
-import Channels from "./Channels";
-import AgentApps from "./AgentApps";
-import Remote from "./Remote";
 import ProviderPage from "./Provider";
 import { Compare } from "./Matrix";
-import { Brokerages, MarketData, type Carded, type CardsData } from "./Cards";
+import { AgentCard, Brokerages, ChannelsCard, MarketData, PhoneCard, type Carded, type CardsData } from "./Cards";
 import TermsLink from "./Terms";
 import { useSheetClear } from "./clear";
 import "./page.css";
@@ -60,6 +56,8 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const formsRead = useNode<FormsNode>("link/forms");
   const forms = formsRead.data?.forms;
   const plugins = useNode<Carded[]>("plugins").data;
+  // The hero is drawn unless this build lists no agent platform; then Brokerages takes its row.
+  const hero = useNode<{ platforms: unknown[] | null }>("agent").data?.platforms !== null;
   // A refused forms read leaves no row a door: each card and class panel says why, never its frame.
   const formsRefused = formsRead.error && !forms ? formsRead.error : null;
   // The rows are in hand once the offer, the link forms (each row's door) and the plugin rows (their order and kind) all are.
@@ -162,15 +160,11 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
                 </h1>
               </div>
               <div className="bento">
-                <Brokerages data={cards} onAgent={onAgent} />
+                <AgentCard />
+                <Brokerages data={cards} onAgent={onAgent} wide={!hero} />
                 <MarketData data={cards} onCompare={() => pick({ kind: "compare" })} />
-              </div>
-              <div className="cx-more">
-                <Card>
-                  <Remote />
-                </Card>
-                <Channels />
-                <AgentApps />
+                <ChannelsCard />
+                <PhoneCard />
               </div>
               <p className="cx-foot" data-eid="connections.foot">
                 Taji's own simulator is always yours. · <TermsLink eid="connections.terms" />

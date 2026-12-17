@@ -43,7 +43,7 @@ function RecorderSwitch({ node }: { node: RecordingsNode }) {
 
 const rowCol = createColumnHelper<typeof features, RecordingsNode>();
 const rowColumns = rowCol.columns([
-  rowCol.display({ id: "name", header: "", cell: (c) => <RowName mark={null} name="Recorder" eid="recorder" caption={recorderLine(c.row.original)} /> }),
+  rowCol.display({ id: "name", header: "", cell: (c) => <RowName name="Recorder" eid="recorder" caption={recorderLine(c.row.original)} /> }),
   rowCol.display({ id: "switch", header: "", cell: (c) => <RecorderSwitch node={c.row.original} /> }),
 ]);
 

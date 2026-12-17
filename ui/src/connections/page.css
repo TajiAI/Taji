@@ -23,18 +23,13 @@
 :is(.connections,.settings) .prov-name{display:inline-flex;align-items:center;gap:var(--sp-6);font-size:var(--fs-table);font-weight:500}
 /* one box for every mark, so the names start at one x; the widest mark is 22px at its height */
 :is(.connections,.settings) .prov-logo{width:22px;flex:none;object-fit:contain}
-.connections .prov :is(.prov-logo,.prov-mark){width:36px;justify-content:center}
-/* a list row is the logo, then the name over its caption */
-.connections .prov .prov-name{gap:var(--sp-12)}
 /* the left column is as wide as its widest card's content (auto layout); a row's name takes the slack, so its control sits at the right edge */
 :is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"],.arms) .tbl table{table-layout:auto}
 /* the list never scrolls, so nothing clips the switch's lens when pressed (it overhangs its box) */
 :is(.connections,.settings) :is(.arms,[data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) .tbl{overflow:visible;mask-image:none;animation:none}
 :is(.connections,.settings) :is(.arms,[data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) td{overflow:visible}
 /* a channel's caption (an arm's error among them) wraps under its name, never widening the column */
-:is(.connections,.settings) .arms .prov-cap{width:0;min-width:100%;padding-left:calc(36px + var(--sp-12))}
-/* a row drawn with no logo (Voice, Your agent apps) starts its caption under its name */
-:is(.connections,.settings) .arms .prov-id:not(:has(.prov-logo,.prov-mark)) .prov-cap{padding-left:0}
+:is(.connections,.settings) .arms .prov-cap{width:0;min-width:100%}
 /* "Vault locked" is wider than a switch: the trailing cell keeps every control at the right edge */
 :is(.connections,.settings) .arms td:last-child{text-align:right}
 /* The Vault and providers cards: a 24 px pane with 24 px of padding, no head and no
@@ -112,10 +107,48 @@
 .connections .connections-head h1{font-size:var(--fs-heading);font-weight:500;letter-spacing:-0.01em}
 
 /* The bento: two columns of showcase cards, one below 840px (the last block). */
-.connections .bento{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}
+.connections .bento{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:stretch}
 /* A card: the outer shell, then the inner card concentric with it (12 - 4). */
 .connections .show{padding:var(--sp-4);border:1px solid var(--line);border-radius:var(--r-showcase);background:var(--surface-2);min-width:0}
-.connections .show-in{display:flex;flex-direction:column;padding:var(--sp-24);border-radius:var(--r-showcase-in);background:var(--surface-card);overflow:hidden}
+/* the inner card one step darker than its shell (the reference's surface-1 in surface-3), so the two read as nested */
+.connections .show-in{display:flex;flex-direction:column;height:100%;padding:var(--sp-24);border-radius:var(--r-showcase-in);background:var(--surface-1);overflow:hidden}
+.connections .show.wide{grid-column:1/-1}
+.connections .show-main{display:flex;flex-direction:column;min-width:0}
+.connections .show:not(.beside) .show-main{padding-bottom:var(--sp-24)}
+/* the hero: copy and rows left, the sample desk right */
+.connections .show.beside .show-in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--sp-32);align-items:start}
+.connections .show.beside .fa-mini{max-height:none}
+/* a card's picture: under its rows, bled to the inner card's sides and foot, its Sample chip at its top left */
+.connections .show:not(.beside) .cx-pic{display:flex;flex-direction:column;gap:var(--sp-12);max-height:200px;margin:auto calc(-1 * var(--sp-24)) calc(-1 * var(--sp-24));padding:var(--sp-16) var(--sp-24);border-top:1px solid var(--line);background:var(--surface-card);overflow:hidden}
+.connections .cx-pic figcaption{display:flex;font-size:var(--fs-dense);color:var(--ink-2)}
+.connections .cx-pic-body{min-height:0}
+/* Positions: three sample rows, a figure's tabular digits */
+.connections .cx-pos-row{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto 9ch;align-items:center;gap:var(--sp-8);min-height:36px;font-size:var(--fs-table-2)}
+.connections .cx-pos-row+.cx-pos-row{border-top:1px solid var(--hair-glass)}
+.connections .cx-pos-sym{color:var(--ink)}
+.connections .cx-pos-qty{color:var(--ink-2);text-align:right}
+.connections .cx-pos-pnl{text-align:right;font-variant-numeric:tabular-nums}
+.connections .cx-pos-pnl.up{color:var(--up-list)}
+.connections .cx-pos-pnl.down{color:var(--down)}
+/* Feeds: the same bars twice, the delayed source's and the real-time one's */
+.connections .cx-feeds{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-12)}
+.connections .cx-strip{display:flex;flex-direction:column;gap:var(--sp-6);min-width:0}
+/* the source over its chip, so a half-width strip never runs them together */
+.connections .cx-strip-head{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-4);font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
+.connections .cx-strip svg{width:100%;height:80px}
+.connections .cx-strip .up{fill:var(--up);stroke:var(--up);vector-effect:non-scaling-stroke}
+.connections .cx-strip .down{fill:var(--down);stroke:var(--down);vector-effect:non-scaling-stroke}
+.connections .cx-rt{display:inline-flex;align-items:center;gap:var(--sp-4)}
+.connections .cx-rt-dot{width:6px;height:6px;border-radius:50%;background:var(--up)}
+/* Alert: one message as a phone shows it */
+.connections .cx-alert{display:flex;align-items:flex-start;gap:var(--sp-12);max-width:320px;padding:var(--sp-12);border-radius:var(--r-card);background:var(--menu-bg);box-shadow:var(--card-edge);font-size:var(--fs-table-2)}
+.connections .cx-alert-words{display:flex;flex-direction:column;gap:var(--sp-2);min-width:0}
+.connections .cx-alert-head{display:flex;justify-content:space-between;gap:var(--sp-12);color:var(--ink-2)}
+.connections .cx-alert-head b{font-weight:600;color:var(--ink)}
+/* Your phone: the door's QR, or the phone glyph over where it will be */
+.connections .show:not(.beside) .cx-phone{align-items:center;justify-content:center;padding-bottom:var(--sp-16);color:var(--ink-2)}
+.connections .cx-phone .ls-qr{width:144px;height:144px;margin:0}
+.connections .cx-phone figcaption{font-size:var(--fs-table-2)}
 .connections .show-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12);min-height:30px}
 .connections .show-head h2{margin:0;font-size:var(--fs-page-line);font-weight:600}
 .connections .show-act{flex:none}
@@ -150,10 +183,13 @@
 .connections .cx-free{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);margin:0;padding-top:var(--sp-12);border-top:1px solid var(--line);font-size:var(--fs-table-2);color:var(--ink-2)}
 .connections .cx-show{flex:none;font:inherit;color:var(--ink-2)}
 .connections .cx-show:hover{color:var(--ink);text-decoration:underline}
-/* Remote Control, Channels and your agent apps, under the cards for now */
-.connections .cx-more{display:flex;flex-direction:column;gap:var(--sp-16);margin-top:20px}
 .connections .cx-foot{margin:var(--sp-32) 0 0;text-align:center;font-size:var(--fs-page-caption);color:var(--ink-2)}
 .connections .cx-foot .terms-link{color:var(--ink-2)}
+/* on the phone (compact.ts's queries) the Terms link and Show take a 44px touch box, their words where they were */
+@media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){
+  .connections .cx-foot .terms-link{display:inline-flex;align-items:center;min-height:44px;vertical-align:middle}
+  .connections .cx-show{min-width:44px;min-height:44px}
+}
 
 /* the class bar, and Orders | Data beside it on the right */
 .connections .class-none{margin:0 0 var(--sp-32);color:var(--ink-2)}
@@ -273,6 +309,9 @@
   .connections>*{--fs-page-title:24px;--fs-page-body:15px;font-size:var(--fs-page-body)}
   .connections .connections-main{padding:var(--sp-24) var(--sp-16)}
   .connections .bento{grid-template-columns:minmax(0,1fr)}
+  .connections .show.beside .show-in{grid-template-columns:minmax(0,1fr)}
+  /* under its rows the sample desk keeps a picture's size, not the column's */
+  .connections .show.beside .fa-preview{width:min(100%,480px)}
   .connections .tabs{margin-bottom:var(--sp-24)}
 }
 /* the recorder's tape: one chip an entry, its state beside its name */

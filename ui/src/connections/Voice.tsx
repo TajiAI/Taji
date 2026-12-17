@@ -34,7 +34,7 @@ const columns = col.columns([
     header: "",
     cell: (c) => {
       const { row } = c.row.original;
-      return <RowName mark={null} name={row.name} eid={`voice.${row.id}`} caption={CAPTION[row.state]} error={row.state === "linked" ? row.error : null} />;
+      return <RowName name={row.name} eid={`voice.${row.id}`} caption={CAPTION[row.state]} error={row.state === "linked" ? row.error : null} />;
     },
   }),
   col.display({

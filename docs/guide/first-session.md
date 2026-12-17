@@ -229,7 +229,7 @@ Your agent stages and places the order on the same account the ticket uses, and 
 
 ## 5. Your vault
 
-You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Connections**, click **Settings** on the **Vault** row, then **New backup password**.
+You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Settings**, click **Manage** on the **Vault** row, then **New backup password**.
 
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 

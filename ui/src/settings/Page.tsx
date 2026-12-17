@@ -108,7 +108,7 @@ function Group({ eid, children }: { eid: string; children: ReactNode }) {
 
 type VaultRow = { line: string; state: string | undefined };
 const vaultCol = createColumnHelper<typeof features, VaultRow>();
-/** The vault's one row: its state, then Settings (the row's own pick) or Seal. */
+/** The vault's one row: its state, then Manage (the row's own pick) or Seal. */
 const vaultColumns = vaultCol.columns([
   vaultCol.display({
     id: "name",
@@ -129,7 +129,7 @@ const vaultColumns = vaultCol.columns([
     cell: (c) =>
       c.row.original.state === "unlocked" || c.row.original.state === "locked" ? (
         <Button variant="glass" size="small" data-eid="vault.settings">
-          Settings
+          Manage
         </Button>
       ) : (
         <Button

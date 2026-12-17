@@ -59,6 +59,7 @@ test("the page is Settings' one card, its groups in order and untitled, Startup 
   for (const eid of sections) expect(card.contains(find(eid!))).toBe(true);
   expect(host!.querySelector("h2")).toBeNull();
   expect(find("settings.vault")!.querySelector('[data-eid="vault.row"]')).not.toBeNull();
+  expect(find("vault.settings")!.textContent).toBe("Manage");
   expect(find("settings.recorder")!.querySelector('[data-eid="recorder.row"]')).not.toBeNull();
 });
 

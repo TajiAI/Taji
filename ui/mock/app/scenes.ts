@@ -4822,17 +4822,18 @@ const DOCK_SHOWN = { "taji.dock.hide": false };
 export const SCENES: Scene[] = [
   { id: "connections", title: "Connections: the headline, Brokerages with Alpaca linked on paper and delayed 15m, Market data with Databento linked and 7 free sources on", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
   { id: "connections-narrow", title: "Connections at 800: the cards in one column below 840px", url: "?view=connections", tree: CONNECTIONS, width: 800, height: 1900 },
+  { id: "connections-1440-full", title: "Connections, the whole page: the headline, the Your agent hero, then Brokerages, Market data, Channels and Your phone, each with its picture", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 2200 },
   { id: "connections-free-shown", title: "Connections with Market data's free sources shown: each keyless row, On or Off its sub", url: "?view=connections", tree: CONNECTIONS, height: 1900, click: { at: '[data-eid="cx.data.free.show"]' } },
   {
     id: "connections-channels",
-    title: "Connections' Channels: Discord sent at 14:02, Slack not paired, the webhook's send refused, iMessage never sent",
+    title: "Connections › Channels: Discord sent at 14:02 with Unlink, Slack not paired with Pair, the webhook's send refused, iMessage never sent; an alert arriving, a sample",
     url: "?view=connections",
     tree: CHANNELS_LINKED,
     height: 1900,
   },
   {
     id: "connections-channels-locked",
-    title: "Connections' Channels after a restart, the vault locked: Discord, Slack and the webhook Vault locked, iMessage linked",
+    title: "Connections › Channels after a restart, the vault locked: Discord, Slack and the webhook Vault locked, iMessage linked with Unlink",
     url: "?view=connections",
     tree: {
       ...CONNECTIONS,
@@ -4845,13 +4846,13 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-channel-unlink",
-    title: "Connections' Channels: Discord's switch flipped off, the unlink confirm open, Keep focused",
+    title: "Connections › Channels: Discord's Unlink pressed, the unlink confirm open, Keep focused",
     url: "?view=connections",
     tree: CHANNELS_LINKED,
     height: 1900,
-    click: { at: '[data-eid="chan.discord.link"]' },
+    click: { at: '[data-eid="channel.discord.unlink"]' },
   },
-  { id: "connections-channels-narrow", title: "Connections' Channels at 940: the card in the one column", url: "?view=connections", tree: CHANNELS_LINKED, width: 940, height: 1900 },
+  { id: "connections-channels-narrow", title: "Connections › Channels at 940: the cards in one column", url: "?view=connections", tree: CHANNELS_LINKED, width: 940, height: 1900 },
   {
     id: "settings-voice",
     title: "Settings › Voice: OpenAI linked, Turn voice on in the composer; Gemini unlinked, Talk to your agent and hear it answer; the hint: the microphone is open while voice is on",
@@ -4865,24 +4866,24 @@ export const SCENES: Scene[] = [
     },
     height: 1900,
   },
-  { id: "connections-remote", title: "Remote Control, its own card above the providers, never set up: Use Taji from your phone, the switch off, no •••", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 1900 },
+  { id: "connections-remote", title: "Connections › Your phone, never set up: Remote Control Not set up with Set up, the phone glyph over Scan here once Remote Control is on", url: "?view=connections", tree: { ...CONNECTIONS, ...remoteTree() }, height: 1900 },
   {
     id: "connections-remote-on",
-    title: "Remote Control on, two phones paired: iPhone · 14:02, ••• and the switch on",
+    title: "Connections › Your phone, Remote Control on with two phones paired: On · its host and •••, the QR of its host's /app/",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
   },
   {
     id: "connections-remote-off",
-    title: "Remote Control off, the sign-in and phones kept: 2 phones paired, the switch off",
+    title: "Connections › Your phone, Remote Control off with the sign-in and phones kept: Off and •••, the phone glyph",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "off", devices: [IPHONE, PIXEL] }) },
     height: 1900,
   },
   {
     id: "connections-remote-menu",
-    title: "Remote Control's ••• open below the row, end-aligned: iPhone (seen 14:02, Synced) and Pixel 9 each with Forget and its sessions each with Sign out, then Pair a phone and Sign out of Tailscale",
+    title: "Connections › Your phone, Remote Control's ••• open below the row, end-aligned: iPhone (seen 14:02, Synced) and Pixel 9 each with Forget and its sessions each with Sign out, then Turn off, Pair a phone and Sign out of Tailscale",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
@@ -4890,7 +4891,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-sessions",
-    title: "Remote Control's ••• open: under iPhone a Home Screen app (internet, 203.0.113.24) and a Safari tab (tailnet), under Pixel 9 a Chrome tab, each with since, seen and Sign out",
+    title: "Connections › Your phone, Remote Control's ••• open: under iPhone a Home Screen app (internet, 203.0.113.24) and a Safari tab (tailnet), under Pixel 9 a Chrome tab, each with since, seen and Sign out",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
@@ -4898,7 +4899,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-sign-out",
-    title: "Remote Control's ••• then the iPhone Safari tab's Sign out pressed: its confirm open, Sign out Safari on iPhone?, Keep focused",
+    title: "Connections › Your phone, Remote Control's ••• then the iPhone Safari tab's Sign out pressed: its confirm open, Sign out Safari on iPhone?, Keep focused",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, devices: [IPHONE, PIXEL] }) },
     height: 1900,
@@ -4907,14 +4908,14 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-expiring",
-    title: "Remote Control nine days before Tailscale's key expiry: Signs out Oct 9, uncoloured; ••• adds Turn off key expiry",
+    title: "Connections › Your phone, nine days before Tailscale's key expiry: Signs out Oct 9, uncoloured; ••• adds Turn off key expiry",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, expires_utc: Date.UTC(2026, 9, 9, 16, 30) / 1000 }) },
     height: 1900,
   },
   {
     id: "connections-remote-reconnecting",
-    title: "Remote Control while its sidecar starts again: Reconnecting in amber, the switch on; ••• opens on why, then the phones",
+    title: "Connections › Your phone while Remote Control's sidecar starts again: Reconnecting, uncoloured; ••• opens on why, then the phones",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "reconnecting", error: `Tailscale: ${TS_HOST} stopped answering from the internet` }) },
     height: 1900,
@@ -4922,15 +4923,15 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-remote-error",
-    title: "Remote Control signed out: Signed out behind the alert mark, the switch off",
+    title: "Connections › Your phone, Remote Control signed out: Signed out behind the alert mark, and •••",
     url: "?view=connections",
     tree: { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "off", error: SIGNED_OUT }) },
     height: 1900,
   },
-  { id: "connections-agent-apps", title: "Your agent apps under Channels: Claude Code connected, Cursor set up for another copy of Taji, Codex not connected, each unconnected one with Connect", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-agent-apps", title: "Connections › Your agent: Claude Code connected, Cursor set up for another copy of Taji, Codex not connected, each unconnected one with Connect; the sample desk named for Claude Code", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
   {
     id: "connections-agent-apps-connected",
-    title: "Codex's Connect pressed: Connected: start a new session in Codex, its Connect gone",
+    title: "Connections › Your agent, Codex's Connect pressed: Connected: start a new session in Codex, its Connect gone",
     url: "?view=connections",
     tree: CONNECTIONS,
     answers: { "agent/connect": { status: 200, body: { ...AGENT_APPS, platforms: AGENT_APPS.platforms!.map((one) => (one.id === "codex" ? { ...one, command: AGENT_APPS.bridge, registered: true, current: true } : one)) } } },
@@ -4939,7 +4940,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-agent-apps-refused",
-    title: "Codex's Connect pressed from a copy Taji cannot stay in: the kernel's sentence behind the alert mark, Connect kept",
+    title: "Connections › Your agent, Codex's Connect pressed from a copy Taji cannot stay in: the kernel's sentence behind the alert mark, Connect kept",
     url: "?view=connections",
     tree: CONNECTIONS,
     answers: { "agent/connect": { status: 409, body: { error: "move_first", reason: "drag Taji to Applications, then open it from there" } } },
@@ -6056,7 +6057,7 @@ export const SCENES: Scene[] = [
   {
     id: "phone-vault-page",
     title: "The vault's page on the phone: the 12-hour lock and New backup password, no Touch ID row",
-    url: "?view=connections&vault=1",
+    url: "?view=settings&vault=1",
     tree: { ...CONNECTIONS, link: linked({ vault: { state: "unlocked", locks_at: NOW + 8 * 60 * 60, ttl_hours: 12, device: SLOT } }) },
     width: 390,
     height: 844,
@@ -6064,8 +6065,6 @@ export const SCENES: Scene[] = [
     phone: { booted: true },
     // The Home Screen card, shown once per phone, goes first.
     press: ["Not now"],
-    // Under 720px the page sits below the vault's row and the list: its title is hovered to scroll it into view.
-    hover: '[data-eid="vault.page.state"]',
   },
   {
     id: "phone-plugins-install",

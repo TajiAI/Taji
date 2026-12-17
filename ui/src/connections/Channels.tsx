@@ -1,16 +1,14 @@
-// Connections' Channels: every messaging arm `GET /read/channels` lists, as provider rows. Linking is the link sheet's
-// (each channel's served form, seated on `channels/link`); the switch unlinks. The page takes no secret.
-import { createColumnHelper } from "@tanstack/react-table";
+// Connections' Channels: every messaging arm `GET /read/channels` lists, as rows. Linking is the link sheet's (each
+// channel's served form, seated on `channels/link`); Unlink asks first. The page takes no secret. `RowName` is the name
+// cell of Settings' table rows (the Recorder, Voice).
 import { CircleAlert } from "lucide-react";
 import { useDisplayTz, useNode } from "@taji/plugin";
-import Switch from "@taji/kit/ui/Switch";
-import Table, { features } from "@taji/kit/table/Table";
-import Card from "@taji/kit/ui/Card";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { Button } from "@taji/kit/liquikit/button";
 import type { FormsNode, LinkForm } from "../link/forms";
 import type { FlowsNode } from "../link/flows";
-import { openLink, unlockAgain } from "../link/Sheet";
-import { OffSwitch } from "./Confirm";
+import { openLink } from "../link/Sheet";
+import { UnlinkAct } from "./Confirm";
+import Row, { ProviderLogo } from "./Row";
 import RowState, { HandRow } from "./RowState";
 
 export type ChannelRow = {
@@ -43,7 +41,7 @@ export function stamp(utc: number, zone: string): string {
 /** A row's line under its name; `zone` is the display zone. */
 export function caption(row: ChannelRow, zone: string): string {
   if (row.state === "locked") return "Unlock your vault to send";
-  if (row.state === "pairing") return "Not paired: click for a new code";
+  if (row.state === "pairing") return "Not paired: Pair for a new code";
   if (row.state === "unlinked") {
     if (!row.inbound) return "Alerts only";
     return "Alerts, and your agent from your phone";
@@ -59,20 +57,13 @@ export const doorOf = (route: string, key: keyof NonNullable<LinkForm["post"]>["
 
 type Shown = { row: ChannelRow; door: string | null; zone: string };
 
-/** A list shows a mark at 1.2x its matrix-head height (20 to 24 px): the providers' and the channels'. */
-export const LIST_LOGO = 1.2;
-
-/** A list row's name cell: its mark (an empty box keeps a row whose mark is missing in line; `null` draws none), its
- *  name, and under it the bound owner (when set) and the caption, or `error` behind the alert mark, or `warn` behind it uncoloured. */
-export function RowName({ mark, name, eid, caption, error, warn, owner }: { mark: string | null; name: string; eid: string; caption: string; error?: string | null; warn?: string | null; owner?: string | null }) {
-  const logo = mark === null ? undefined : markOf(mark);
+/** A table row's name cell: its name, and under it the bound owner (when set) and the caption, or `error` behind the alert
+ *  mark, or `warn` behind it uncoloured. */
+export function RowName({ name, eid, caption, error, warn, owner }: { name: string; eid: string; caption: string; error?: string | null; warn?: string | null; owner?: string | null }) {
   const alert = error || warn;
   return (
     <span className="prov-id">
-      <span className="prov-name">
-        {mark !== null && (logo ? <img className="prov-logo" src={logo.src} style={{ height: logo.height * LIST_LOGO }} alt="" data-eid={`${eid}.logo`} /> : <span className="prov-mark" />)}
-        {name}
-      </span>
+      <span className="prov-name">{name}</span>
       {owner && (
         <span className="prov-cap" data-eid={`${eid}.owner`}>
           Bound to {owner}
@@ -92,84 +83,82 @@ export function RowName({ mark, name, eid, caption, error, warn, owner }: { mark
   );
 }
 
-const col = createColumnHelper<typeof features, Shown>();
-const columns = col.columns([
-  col.display({
-    id: "name",
-    header: "",
-    cell: (c) => {
-      const { row, zone } = c.row.original;
-      return <RowName mark={row.id} name={row.name} eid={`chan.${row.id}`} caption={caption(row, zone)} error={row.state === "linked" ? row.error : null} owner={row.state === "linked" ? row.owner : null} />;
-    },
-  }),
-  col.display({
-    id: "link",
-    header: "",
-    cell: (c) => <ChannelLink {...c.row.original} />,
-  }),
-]);
-
-/** The Channels card and its hint; nothing while the build has no arm or the link forms have not answered. */
-export default function Channels() {
+/** The channels as rows with their doors: null while the build has no arm or the link forms have not answered. */
+export function useChannels(): { rows: Shown[]; error: Error | null } | null {
   const read = useNode<ChannelRow[]>("channels");
   const forms = useNode<FormsNode>("link/forms").data?.forms;
   const zone = useDisplayTz();
   if (!forms) return null;
-  const rows = (read.data ?? [])
-    .map((row) => ({ row, door: doorOf("channels/link", "channel", row.id, forms), zone }));
+  const rows = (read.data ?? []).map((row) => ({ row, door: doorOf("channels/link", "channel", row.id, forms), zone }));
   if (!read.error && rows.length === 0) return null;
+  return { rows, error: read.error };
+}
+
+/** The channels' rows, Channels' card's (Cards.tsx); nothing where `useChannels` is null. */
+export default function Channels() {
+  const list = useChannels();
+  if (list === null) return null;
+  if (list.error && list.rows.length === 0) return <p className="cx-refused">Taji could not read its channels: {list.error.message}</p>;
   return (
-    <>
-      <Card>
-        <div className="arms" data-eid="chan.list">
-          <Table
-            columns={columns}
-            rows={rows}
-            rowKey={(one) => one.row.id}
-            empty={read.error ? `Taji could not read its channels: ${read.error.message}` : ""}
-            group={() => "Channels"}
-            onRow={({ row, door }) => (row.state === "locked" ? unlockAgain() : openLink(door!))}
-            picks={({ row, door }) => row.state === "locked" || door !== null}
-            rowProps={({ row }) => ({ className: "prov", "data-eid": `chan.${row.id}` })}
+    <div className="cx-rows" data-eid="chan.list">
+      {list.rows.map((shown) => {
+        const { row, zone } = shown;
+        const linked = row.state === "linked";
+        const owner = linked ? row.owner : null;
+        const error = linked ? row.error : null;
+        return (
+          <Row
+            key={row.id}
+            eid={`chan.${row.id}`}
+            logo={<ProviderLogo provider={row.id} />}
+            name={row.name}
+            sub={
+              <>
+                {owner && <span data-eid={`chan.${row.id}.owner`}>Bound to {owner} · </span>}
+                <span data-eid={`chan.${row.id}.state`}>
+                  {error ? (
+                    <span className="mark failed">
+                      <CircleAlert size={16} strokeWidth={1.75} aria-hidden />
+                      {error}
+                    </span>
+                  ) : (
+                    caption(row, zone)
+                  )}
+                </span>
+              </>
+            }
+            trailing={<ChannelAct {...shown} />}
           />
-        </div>
-      </Card>
-      <div className="hint" data-eid="chan.hint">
-        An alert goes to every linked channel.
-      </div>
-    </>
+        );
+      })}
+    </div>
   );
 }
 
-function ChannelLink(shown: Shown) {
+/** A row's one act: Link (Pair while its pairing waits), or Unlink once linked; the vault's lock or an agent's hand-off
+ *  stands in its place. */
+function ChannelAct({ row, door }: Shown) {
   const flows = useNode<FlowsNode>("flows").data;
-  if (shown.row.state === "locked") return <RowState state="locked" />;
-  const flow = shown.door ? flows?.[shown.door] : undefined;
+  if (row.state === "locked") return <RowState state="locked" />;
+  const flow = door ? flows?.[door] : undefined;
   if (flow?.hand) return <HandRow flow={flow} />;
-  return <ChannelSwitch {...shown} />;
-}
-
-function ChannelSwitch({ row, door }: Shown) {
-  const eid = `chan.${row.id}.link`;
-  // A click on the switch is not a pick of the row.
-  const keep = { onClick: (event: { stopPropagation: () => void }) => event.stopPropagation() };
+  if (row.state === "linked")
+    return (
+      <UnlinkAct
+        eid={`channel.${row.id}.unlink`}
+        label={`Unlink ${row.name}`}
+        title={`Unlink ${row.name}?`}
+        words={row.fields.length > 0 ? "Its key leaves your vault." : "Taji stops sending to it."}
+        act="Unlink"
+        ask="chan.unlink"
+        route="channels/unlink"
+        body={{ channel: row.id }}
+        node="channels"
+      />
+    );
   return (
-    <span className="prov-sw" {...keep}>
-      {row.state === "unlinked" ? (
-        <Switch eid={eid} label={`Link ${row.name}`} on={false} disabled={door ? undefined : ""} onValueChange={(next) => next && door && openLink(door)} />
-      ) : (
-        <OffSwitch
-          eid={eid}
-          label={`Unlink ${row.name}`}
-          title={`Unlink ${row.name}?`}
-          words={row.fields.length > 0 ? "Its key leaves your vault." : "Taji stops sending to it."}
-          act="Unlink"
-          ask="chan.unlink"
-          route="channels/unlink"
-          body={{ channel: row.id }}
-          node="channels"
-        />
-      )}
-    </span>
+    <Button variant="glass" size="small" data-eid={`chan.${row.id}.link`} aria-label={`${row.state === "pairing" ? "Pair" : "Link"} ${row.name}`} disabled={!door} onClick={() => door && openLink(door)}>
+      {row.state === "pairing" ? "Pair" : "Link"}
+    </Button>
   );
 }

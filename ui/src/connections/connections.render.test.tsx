@@ -11,6 +11,7 @@ import panels from "../../../engine/crates/taji/tests/fixtures/wire/data-panels.
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 import type { LinkNode } from "@taji/plugin";
 import type { ChannelRow } from "./Channels";
+import type { RemoteNode } from "./Remote";
 import type { Flow, FlowsNode, Hand } from "../link/flows";
 import { named } from "@taji/kit/link/forms";
 
@@ -321,7 +322,7 @@ test("an unlinked channel's caption says what it gives", () => {
 });
 
 test("a pairing, locked or failed channel's caption says so", () => {
-  expect(caption(arm({ state: "pairing" }), ET)).toBe("Not paired: click for a new code");
+  expect(caption(arm({ state: "pairing" }), ET)).toBe("Not paired: Pair for a new code");
   expect(caption(arm({ state: "locked" }), ET)).toBe("Unlock your vault to send");
   expect(caption(arm({ state: "linked", error: "the URL answered 404 Not Found", last_sent_utc: 1 }), ET)).toBe("the URL answered 404 Not Found");
 });
@@ -485,4 +486,57 @@ test("the Vault's, Remote Control's and the Recorder's rows draw no box on hover
   const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
   expect(css).toContain(':is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) .tbl tbody tr:is(:hover,[aria-current="true"]){background:none}');
   expect(css).toContain(':is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="recorder.list"]) .tbl tbody tr[aria-current="true"] td:first-child::before{content:"";position:absolute;left:calc(-1 * var(--sp-12));top:var(--sp-12);bottom:var(--sp-12);width:2px;border-radius:var(--r-pill);background:var(--accent)}');
+});
+
+test("a channel row's one act is Link, Pair while its pairing waits, or Unlink once linked; never a switch", async () => {
+  const Channels = (await import("./Channels")).default;
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "channels"], [
+    arm({ id: "discord", name: "Discord", state: "linked" }),
+    arm({ id: "slack", name: "Slack", state: "pairing" }),
+    arm({ id: "webhook", name: "Webhook", inbound: false }),
+  ]);
+  const markup = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <Channels />
+    </QueryClientProvider>,
+  );
+  expect(markup).not.toContain('role="switch"');
+  expect(markup).toContain('data-eid="channel.discord.unlink"');
+  expect(markup).not.toContain('data-eid="chan.discord.link"');
+  expect(markup).toContain('aria-label="Pair Slack"');
+  expect(markup).toContain('aria-label="Link Webhook"');
+});
+
+test("the hero holds your agent apps beside the sample desk; with no platform list it is not drawn and Brokerages takes its row", () => {
+  const reads = { "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } };
+  const hero = shown({ ...reads, agent: { data: root.agent } }, true, false);
+  const card = hero.slice(hero.indexOf('data-eid="cx.agent"'), hero.indexOf('data-eid="cx.brokerages"'));
+  expect(card).toContain('data-eid="agentapps.list"');
+  expect(card).toContain('data-eid="first.agents.preview"');
+  expect(hero.indexOf('data-eid="cx.agent"')).toBeLessThan(hero.indexOf('data-eid="cx.brokerages"'));
+  expect(hero).toContain('<section class="show" data-eid="cx.brokerages">');
+  const none = shown({ ...reads, agent: { data: { ...root.agent, platforms: null } } }, true, false);
+  expect(none).not.toContain('data-eid="cx.agent"');
+  expect(none).toContain('<section class="show wide" data-eid="cx.brokerages">');
+});
+
+test("each provider card ends in its picture marked Sample, drawn hidden from assistive tech", () => {
+  const markup = shown({ "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } }, true, false);
+  for (const eid of ["cx.brokerages.picture", "cx.data.picture"]) {
+    const pic = markup.slice(markup.indexOf(`data-eid="${eid}"`), markup.indexOf("</figure>", markup.indexOf(`data-eid="${eid}"`)));
+    expect(pic).toContain('<span class="fa-chip">Sample</span>');
+    expect(pic).toContain('aria-hidden="true"');
+  }
+});
+
+test("Your phone's picture is the QR of its host's door while Remote Control is on, else the phone glyph and where the QR will be", async () => {
+  const { PhonePicture } = await import("./Pictures");
+  const node: RemoteNode = { state: "on", via: "Tailscale", error: null, host: "taji.tail-test.ts.net", owner: null, expires_utc: null, open: null, devices: [] };
+  const on = renderToStaticMarkup(<PhonePicture node={node} />);
+  expect(on).toContain('data-eid="link.sheet.qr"');
+  const off = renderToStaticMarkup(<PhonePicture node={{ ...node, state: "off" }} />);
+  expect(off).not.toContain("link.sheet.qr");
+  expect(off).toContain("Scan here once Remote Control is on.");
 });
