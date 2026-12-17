@@ -1,13 +1,13 @@
 {
   "date": "2026-12-04",
-  "commit": "59f869c0e3fbe7d517ee9f65c5437bba8d845aef",
+  "commit": "38e30712727585d9d1550183362436997dffdb9c",
   "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "calls.json": "e263a58d31c89de16e9b70ae33fccba5f44df3d6188a4c742d7187b8ea2c2803",
     "pack": "7b822cd0f685c6f08e2cf4ce8cf5f80b4c578e4d95990f5fe012ca66d501439a",
     "setup.sh": "c34e2d375ec0be58cd5d956fa17d326d61d50621313f3caa041d250d54cefe1e",
     "strategy/.gitignore": "b53ee26e6ff1da219b0563333a76d2c9ec19eec713d6ee54e11a1edacb0e9f3d",
-    "strategy/Cargo.lock": "e1e3f1d30e424158f30bd30699b5e1f14d535b089e65a06bd1cebd6ec195de6e",
+    "strategy/Cargo.lock": "382e59ec12fab9740b8d2815c829128c6ed322726fa8a8b9032f1c36fb6fc639",
     "strategy/Cargo.toml": "242c7596ef8befc7e6debc990600d295293df5355b760893ba22b319c9e8d525",
     "strategy/fixtures/bars.jsonl": "5bbccbde8763e2c465d2854e2b0f8df9c9aea0a6aae16c45fbbbf50aeac0ef06",
     "strategy/src/bin/scheduled-buy.rs": "825ea93e5c7dd0ba4dffaf3dfe99629de8759490f33debd29bb270df5e347574",

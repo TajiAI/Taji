@@ -290,6 +290,7 @@ pub struct Quote {
     pub ts_init: i64,
     pub provider: Option<String>,
     pub delayed: Option<bool>,
+    pub delay_s: Option<i32>,
     pub halted: Option<bool>,
     pub session: Option<String>,
     pub bid: Option<Decimal>,
@@ -323,6 +324,7 @@ pub struct Trade {
     pub exchange: Option<String>,
     pub conditions: Vec<String>,
     pub delayed: Option<bool>,
+    pub delay_s: Option<i32>,
     pub aggressor: Option<String>,
     /// The kernel's side: 1 buyer-initiated, -1 seller-initiated; null where nothing decides.
     pub side: Option<i64>,
@@ -384,6 +386,7 @@ pub struct Chain {
     pub listed: bool,
     pub tradable: Option<bool>,
     pub ts: Option<i64>,
+    pub last_ts: Option<i64>,
     pub ticks: Option<Vec<Tick>>,
     pub spread_ticks: Option<Vec<Tick>>,
     pub last_trade_at: Option<i64>,
