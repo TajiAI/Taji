@@ -98,8 +98,8 @@ cboe-daily = { workspace = true }
 taji-massive = { workspace = true }
 taji-fred = { workspace = true }
 taji-databento = { workspace = true }
-# A web-session source's `at` and `on`, and its default source on a closed loopback port.
-taji-robinhood-web = { workspace = true, features = ["test-endpoint"] }
+# A keyless crypto book, one part of a composite.
+taji-kraken = { workspace = true }
 taji-yahoo = { workspace = true, features = ["test-support"] }
 taji-edgar = { workspace = true }
 # `fake`, and an OAuth source's `at` and `over`.

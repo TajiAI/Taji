@@ -58,7 +58,7 @@ static ADMITTED: LazyLock<RwLock<Vec<&'static Facts>>> = LazyLock::new(|| {
         #[cfg(test)]
         &taji_yahoo::source::FACTS,
         #[cfg(test)]
-        &taji_robinhood_web::source::FACTS,
+        &taji_kraken::source::FACTS,
         #[cfg(test)]
         &taji_schwab::source::FACTS,
         #[cfg(test)]
@@ -698,10 +698,7 @@ mod tests {
         let chains: Vec<_> = (builtin.iter().map(|source| source.facts()))
             .filter(|facts| facts.reads.contains(&live))
             .collect();
-        assert!(
-            chains.len() >= 3,
-            "TradeStation, IBKR and robinhood-web stream chains"
-        );
+        assert!(chains.len() >= 2, "TradeStation and IBKR stream chains");
         for facts in chains {
             for word in ["expiry", "right", "strike_min", "strike_max"] {
                 assert!(

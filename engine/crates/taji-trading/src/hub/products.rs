@@ -4311,9 +4311,8 @@ mod tests {
     }
 
     /// Past the regular session, Alpaca serves bars and trades `24h` and
-    /// extended, Robinhood agentic bars both, Robinhood web bars and trades
-    /// both, TradeStation and Databento extended bars, and no other
-    /// provider any.
+    /// extended, Robinhood agentic bars both, TradeStation and Databento
+    /// extended bars, and no other provider any.
     #[test]
     fn a_session_is_served_by_the_tapes_that_carry_it() {
         use EquitySession::{Extended, H24};
@@ -4348,23 +4347,6 @@ mod tests {
             None,
             H24
         ));
-        let web = |product, session| {
-            let live = Span::Live;
-            why_not(
-                taji_robinhood_web::provider(),
-                Equity,
-                product,
-                None,
-                session,
-                live,
-                &[],
-            )
-            .is_none()
-        };
-        assert!(web(DataProduct::Bars, Extended));
-        assert!(web(DataProduct::Trades, Extended));
-        assert!(web(DataProduct::Bars, H24));
-        assert!(web(DataProduct::Trades, H24));
 
         let mut daily = ask(DataProduct::Bars, Some(SATURDAY - DAY), Some(SATURDAY));
         daily.words.insert("timeframe".into(), "D".into());
@@ -6931,7 +6913,6 @@ mod tests {
             taji_tradestation::provider(),
             taji_databento::provider(),
             taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
             taji_massive::provider(),
             taji_ibkr::provider(),
             taji_schwab::provider(),

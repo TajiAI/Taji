@@ -245,20 +245,28 @@ pub(crate) async fn composite(hub: Weak<Hub>, ask: TickAsk, tx: TickTx) {
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-    use taji_brokerage::traits::LiveStream;
+    use arrow::array::{Array, AsArray, RecordBatch};
+    use rust_decimal::Decimal;
+    use taji_brokerage::reference::depth;
     use taji_brokerage::{DataProduct, EquitySession, Policy, ProviderId, ReadError, StreamAsk};
+    use taji_brokerage::{Update, traits::LiveStream};
 
-    use super::super::{Feed, TickTx};
+    use super::super::{Feed, TickEvent, TickTx};
     use crate::hub::Hub;
-    use crate::hub::tests::FakeStream;
+    use crate::hub::tests::{FakeStream, settle};
 
     /// Each open's provider and sender, in order.
     type Opens = Arc<Mutex<Vec<(ProviderId, TickTx)>>>;
 
     /// The crypto book providers the test hub routes, in no asserted order.
-    fn venues() -> [ProviderId; 2] {
-        [taji_alpaca::provider(), taji_ibkr::provider()]
+    fn venues() -> [ProviderId; 3] {
+        [
+            taji_alpaca::provider(),
+            taji_kraken::provider(),
+            taji_ibkr::provider(),
+        ]
     }
 
     /// A hub linked to `providers` whose every source upstream is a task
@@ -302,6 +310,174 @@ mod tests {
         hub.stream(&ask(item), &policy)
     }
 
+    /// A composite of BTC/USD, once its three parts opened, and the parts in routing order.
+    async fn three(hub: &Arc<Hub>, opens: &Opens) -> (Feed, Vec<ProviderId>) {
+        let feed = open(hub, "crypto:BTC/USD").expect("served");
+        settle("every part opened", || opens.lock().unwrap().len() == 3).await;
+        let order = opens.lock().unwrap().iter().map(|(p, _)| *p).collect();
+        (feed, order)
+    }
+
+    fn tx(opens: &Opens, provider: ProviderId) -> TickTx {
+        (opens.lock().unwrap().iter().rev())
+            .find(|(p, _)| *p == provider)
+            .map(|(_, tx)| tx.clone())
+            .expect("the part opened")
+    }
+
+    /// `provider`'s book of `(side, price, size)`, as it sends it.
+    fn send(opens: &Opens, provider: ProviderId, rows: &[(&str, i64, i64)]) {
+        let rows: Vec<depth::Row> = (rows.iter().enumerate())
+            .map(|(level, &(side, price, size))| depth::Row {
+                symbol: "BTC/USD".into(),
+                ts_event: 1,
+                ts_init: 1,
+                side: Some(side.into()),
+                level: level as i64,
+                price: Some(Decimal::from(price)),
+                size: Some(Decimal::from(size)),
+                ..Default::default()
+            })
+            .collect();
+        let book = depth::to_batch(&rows).expect("depth rows");
+        let _ = tx(opens, provider).send(TickEvent::Batch(book));
+    }
+
+    async fn sleep(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+
+    fn frames(feed: &mut Feed) -> Vec<RecordBatch> {
+        (feed.drain().into_iter())
+            .filter_map(|update| match update {
+                Update::Batch { batch, .. } => Some(batch),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn strings(b: &RecordBatch, column: &str) -> Vec<Option<String>> {
+        let c = b
+            .column_by_name(column)
+            .expect("a column")
+            .as_string::<i32>();
+        (0..b.num_rows())
+            .map(|i| c.is_valid(i).then(|| c.value(i).to_owned()))
+            .collect()
+    }
+
+    /// A frame's `(side, price, size, feed)` rows.
+    fn rows(b: &RecordBatch) -> Vec<(String, Decimal, Decimal, Option<String>)> {
+        let dec = |name: &str, i| {
+            let c = b.column_by_name(name).expect("a column");
+            taji_brokerage::read::dec_at(c.as_any().downcast_ref().expect("decimal"), i)
+                .expect("set")
+        };
+        let (side, feed) = (strings(b, "side"), strings(b, "feed"));
+        (0..b.num_rows())
+            .map(|i| {
+                let side = side[i].clone().expect("a side");
+                (side, dec("price", i), dec("size", i), feed[i].clone())
+            })
+            .collect()
+    }
+
+    /// A frame's `venues` and `missing`, the same on every row.
+    fn named(b: &RecordBatch) -> (Option<String>, Option<String>) {
+        let (venues, missing) = (strings(b, "venues"), strings(b, "missing"));
+        assert!(venues.iter().all(|v| *v == venues[0]), "{venues:?}");
+        assert!(missing.iter().all(|m| *m == missing[0]), "{missing:?}");
+        (venues[0].clone(), missing[0].clone())
+    }
+
+    fn ids(of: &[ProviderId]) -> Option<String> {
+        Some(of.iter().map(|p| p.wire()).collect::<Vec<_>>().join(","))
+    }
+
+    fn row(
+        side: &str,
+        price: i64,
+        size: i64,
+        feed: Option<&str>,
+    ) -> (String, Decimal, Decimal, Option<String>) {
+        (
+            side.into(),
+            Decimal::from(price),
+            Decimal::from(size),
+            feed.map(Into::into),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_parts_sum_into_one_frame_naming_them() {
+        let (hub, opens) = faked(&venues());
+        let (mut feed, order) = three(&hub, &opens).await;
+        assert_eq!(feed.provider(), ProviderId::COMPOSITE);
+        send(&opens, order[0], &[("bid", 100, 1), ("ask", 101, 1)]);
+        send(&opens, order[1], &[("bid", 100, 2)]);
+        send(&opens, order[2], &[("bid", 99, 1), ("ask", 101, 3)]);
+        sleep(150).await;
+        let last = frames(&mut feed).pop().expect("a frame");
+        assert_eq!(
+            rows(&last),
+            [
+                row("bid", 100, 3, None),
+                row("bid", 99, 1, None),
+                row("ask", 101, 4, None)
+            ]
+        );
+        assert_eq!(named(&last), (ids(&order), None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_part_leaves_the_frame_named_missing_while_a_stale_one_stays() {
+        let (hub, opens) = faked(&venues());
+        let (mut feed, order) = three(&hub, &opens).await;
+        send(&opens, order[0], &[("bid", 100, 1)]);
+        send(&opens, order[1], &[("bid", 100, 2)]);
+        send(&opens, order[2], &[("bid", 98, 5)]);
+        let hear = |at, of: &[ProviderId]| of.iter().for_each(|p| tx(&opens, *p).hear(at));
+        hear(1, &order);
+        for at in 2..=8 {
+            sleep(1_000).await;
+            hear(at, &order[..2]);
+        }
+        let stale = frames(&mut feed).pop().expect("a frame");
+        assert_eq!(
+            rows(&stale),
+            [row("bid", 100, 3, None), row("bid", 98, 5, Some("stale"))],
+            "a stale part stays in, its rows stale"
+        );
+        assert_eq!(named(&stale), (ids(&order), None));
+        for at in 9..=18 {
+            sleep(1_000).await;
+            hear(at, &order[..2]);
+        }
+        let lost = frames(&mut feed).pop().expect("a frame");
+        assert_eq!(rows(&lost), [row("bid", 100, 3, None)]);
+        assert_eq!(named(&lost), (ids(&order[..2]), ids(&order[2..])));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_part_lost_frames_every_held_book_lost() {
+        let (hub, opens) = faked(&venues());
+        let (mut feed, order) = three(&hub, &opens).await;
+        send(&opens, order[0], &[("bid", 100, 1)]);
+        send(&opens, order[1], &[("bid", 100, 2)]);
+        send(&opens, order[2], &[("ask", 101, 5)]);
+        order.iter().for_each(|p| tx(&opens, *p).hear(1));
+        sleep(17_000).await;
+        let lost = frames(&mut feed).pop().expect("a frame");
+        assert_eq!(
+            rows(&lost),
+            [
+                row("bid", 100, 3, Some("lost")),
+                row("ask", 101, 5, Some("lost"))
+            ]
+        );
+        assert_eq!(named(&lost), (ids(&order), None));
+    }
+
     #[tokio::test]
     async fn a_composite_of_another_class_than_crypto_is_a_bad_ask() {
         let (hub, opens) = faked(&venues());
@@ -310,5 +486,113 @@ mod tests {
                 if reason == "composite: a crypto book's word; providers of one equity book share venues"),
         );
         assert!(opens.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_part_ended_lapses_the_composite() {
+        let (hub, opens) = faked(&venues());
+        let (mut feed, order) = three(&hub, &opens).await;
+        send(&opens, order[0], &[("bid", 100, 1)]);
+        let lapsed = |updates: &[Update]| {
+            (updates.iter()).find_map(|u| match u {
+                Update::Lapsed { reason, .. } => Some(reason.clone()),
+                _ => None,
+            })
+        };
+        for p in &order[1..] {
+            let _ = tx(&opens, *p).send(TickEvent::Lapsed("closed".into()));
+        }
+        sleep(500).await;
+        let heard = feed.drain();
+        assert_eq!(lapsed(&heard), None, "one part left");
+        let last = (heard.iter().rev())
+            .find_map(|u| match u {
+                Update::Batch { batch, .. } => Some(named(batch)),
+                _ => None,
+            })
+            .expect("a frame");
+        assert_eq!(
+            last,
+            (ids(&order[..1]), ids(&order[1..])),
+            "ended parts are missing"
+        );
+        let _ = tx(&opens, order[0]).send(TickEvent::Lapsed("closed".into()));
+        sleep(500).await;
+        assert_eq!(
+            lapsed(&feed.drain()).as_deref(),
+            Some("every venue's book ended")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_consumer_joins_the_one_upstream_and_hears_the_last_frame() {
+        let (hub, opens) = faked(&venues());
+        let (mut first, order) = three(&hub, &opens).await;
+        send(&opens, order[0], &[("bid", 100, 1)]);
+        sleep(2_100).await;
+        assert_eq!(frames(&mut first).len(), 1);
+        let mut second = open(&hub, "crypto:BTC/USD").expect("served");
+        sleep(150).await;
+        let joined = frames(&mut second);
+        assert_eq!(joined.len(), 1, "the last frame, on the next tick");
+        assert_eq!(rows(&joined[0]), [row("bid", 100, 1, None)]);
+        assert_eq!(opens.lock().unwrap().len(), 3, "no part opened twice");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_one_frame_each_100_ms() {
+        let (hub, opens) = faked(&venues());
+        let (mut feed, order) = three(&hub, &opens).await;
+        send(&opens, order[1], &[]);
+        send(&opens, order[2], &[]);
+        for size in 1..=100 {
+            send(&opens, order[0], &[("bid", 100, size)]);
+            sleep(10).await;
+        }
+        let sent = frames(&mut feed);
+        assert!(
+            (9..=11).contains(&sent.len()),
+            "{} frames in 1 s",
+            sent.len()
+        );
+        assert_eq!(rows(sent.last().unwrap()), [row("bid", 100, 100, None)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staggered_parts_gather_before_the_first_frame() {
+        let (hub, opens) = faked(&venues());
+        let (mut feed, order) = three(&hub, &opens).await;
+        send(&opens, order[0], &[("bid", 100, 1)]);
+        sleep(250).await;
+        assert!(
+            frames(&mut feed).is_empty(),
+            "no partial frame while other parts have not yet answered"
+        );
+        send(&opens, order[1], &[("bid", 100, 2)]);
+        sleep(250).await;
+        assert!(frames(&mut feed).is_empty());
+        send(&opens, order[2], &[("ask", 101, 4)]);
+        sleep(150).await;
+        let sent = frames(&mut feed);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            rows(&sent[0]),
+            [row("bid", 100, 3, None), row("ask", 101, 4, None)]
+        );
+        assert_eq!(named(&sent[0]), (ids(&order), None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_part_is_named_missing_once_gather_elapses() {
+        let (hub, opens) = faked(&venues());
+        let (mut feed, order) = three(&hub, &opens).await;
+        send(&opens, order[0], &[("bid", 100, 1)]);
+        send(&opens, order[1], &[("bid", 100, 2)]);
+        sleep(500).await;
+        assert!(frames(&mut feed).is_empty());
+        sleep(1_700).await;
+        let last = frames(&mut feed).pop().expect("framed once gather elapsed");
+        assert_eq!(rows(&last), [row("bid", 100, 3, None)]);
+        assert_eq!(named(&last), (ids(&order[..2]), ids(&order[2..])));
     }
 }

@@ -200,8 +200,6 @@ impl Vendors {
             #[cfg(test)]
             made(taji_yahoo::source::Yahoo::default),
             #[cfg(test)]
-            made(taji_robinhood_web::source::RobinhoodWeb::default),
-            #[cfg(test)]
             made(taji_schwab::source::Schwab::default),
             #[cfg(test)]
             made(taji_robinhood::source::RobinhoodAgentic::default),
