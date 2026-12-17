@@ -1270,7 +1270,7 @@ const BROKERAGE_NAMES = [
   "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money",
   "Databento API key: a paid bars provider, priced per request against the data budget",
   "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time",
-  "Robinhood web sign-in: live quotes, prints, 1m bars and the book off your own Robinhood login in your browser; market data only",
+  "Robinhood Legend window: live 1m bars (equities, crypto, futures) in Taji's own Chrome, after one sign-in; history, quotes and options come from your other providers",
   "Nothing yet — show me around",
 ];
 const PICKER = {

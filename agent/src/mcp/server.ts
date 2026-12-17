@@ -70,7 +70,7 @@ const BROKERAGES: [string, string][] = [
   ["schwab", "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money"],
   ["databento", "Databento API key: a paid bars provider, priced per request against the data budget"],
   ["massive", "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time"],
-  ["robinhood_web", "Robinhood web sign-in: live quotes, prints, 1m bars and the book off your own Robinhood login in your browser; market data only"],
+  ["robinhood_web", "Robinhood Legend window: live 1m bars (equities, crypto, futures) in Taji's own Chrome, after one sign-in; history, quotes and options come from your other providers"],
   ["none", "Nothing yet — show me around"],
 ];
 /** What each pick means, one line: the tool call to make, and what the user does there. */
@@ -121,7 +121,8 @@ const CONSEQUENCES: Record<string, string> = {
   robinhood_web:
     'Call `commit {route: "verb/ui/settings/set", body: {key: "data.robinhood-web", value: true}}` (the user can use the switch on ' +
     "Connections instead). Taji then opens its own Chrome on Robinhood's login and the user signs in there; the password and MFA stay in " +
-    "the browser and nothing comes back here. It reads market data only. It is on while `read/ui/settings` holds `data.robinhood-web: true`.",
+    "the browser and nothing comes back here. Tell the user before turning it on: a Chrome window appears. It serves live 1m bars only, " +
+    "for now. It is on while `read/ui/settings` holds `data.robinhood-web: true`.",
   none: "Nothing linked. Taji runs on its own data until you link something.",
 };
 
