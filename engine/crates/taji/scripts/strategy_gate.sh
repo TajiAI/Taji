@@ -9,14 +9,16 @@
 # `local` token and mints a throwaway vault: only an installed package proposes. Rows: `propose` (both rows answer a
 # key and a digest and read `proposed`); `arm_local` (the form read, another digest 409 `consent`, its own arms);
 # `trade` (the store-only read the child's bars start with answers as of now; the armed child's market buy of FAKE
-# fills once, and a restarted child buys nothing more);
+# fills once, and a child killed and restarted buys nothing more, its row still armed);
 # `halt_keeps_child` (your halt holds the row, its child running; your resume arms it); `quit_parks` (the quit sends
-# the child `park` before it ends); `crash_five` (five kills of the child hold its row `crashed` with no sixth start;
-# your resume starts it, while your own drafts stage and place, their latency printed); `swap` (a snapshot changed
+# the child `park` before it ends); `swap` (a snapshot changed
 # after arming is not started, the row held `program_changed`); `edit` (an armed `row.json` edited while Taji is
 # closed fails its check at the next unlock, its child never started); `restore` (a disarmed row's `row.json` and
 # `snapshot/` put back while Taji is closed arm nothing at the next unlock).
-# Two rows run below the wire, where a booted `taji_sim` cannot show them: `halt_fires_exit` (its sim prices nothing, so
+# Rows run below the wire where a booted kernel cannot show them, or only by waiting out the restart backoff:
+# `crash_held` (an armed child's fifth exit in ten minutes, its 1, 2, 4 and 8 s backoffs on paused time, holds its row
+# `crashed` with no sixth start), `crash_resume` (your resume starts it again), `crash_listed` (the row listed `held`
+# `crashed`, and the resume route's answer); `halt_fires_exit` (its sim prices nothing, so
 # no stop it holds fires: the trading root's own test holds a seat, prints through its stop and sees the position
 # closed) and `park` (no wire call drops its trading root: the kernel's own test changes a credential, the lane is told
 # `park`, refused 409 `parked`, then `seated`). `door` prints what the door's checks add to a place (budget: p99 1 ms),
@@ -37,7 +39,7 @@ check() { # <ok?> <what>
 }
 verdict() { echo; echo "VERDICT: $([ "$FAILED" = 0 ] && echo PASS || echo "FAIL ($FAILED)")"; exit "$FAILED"; }
 
-ROWS="propose arm_local trade halt_keeps_child quit_parks crash_five swap edit restore"
+ROWS="propose arm_local trade halt_keeps_child quit_parks swap edit restore"
 
 (cd "$ROOT" && cargo build -p taji-open --example headless > "$GATE/build.log" 2>&1)
 ok=$?
@@ -58,12 +60,14 @@ below() { # <row> <crate> <test> [flag]
   check $ok "$1 ($2 $3)"
   [ $ok = 0 ] || tail -30 "$GATE/$1.log"
 }
+below crash_held taji strategies::armed::heavy_children::five_exits_in_ten_minutes_hold_the_row
+below crash_resume taji strategies::armed::heavy_children::resume_starts_an_off_child_again
+below crash_listed taji strategies::halt::tests::a_resume_lifts_crashed_through_the_route
 below halt_fires_exit taji-trading exits::tests::a_requested_halt_still_fires_a_held_stop
 below park taji trading::tests::a_credential_change_parks_and_reseats
 below door taji-trading strategy::tests::the_doors_checks_per_place --ignored
 [ "$FAILED" = 0 ] || sed -n '/^failures:$/,/^test result/p' "$GATE/test.log"
 
 echo
-grep '^crash_five drafts:' "$GATE/test.log" || echo "crash_five drafts: not measured (the row failed first)"
 grep '^door checks per place:' "$GATE/door.log" || echo "door checks per place: not measured"
 verdict
