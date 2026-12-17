@@ -22,7 +22,7 @@ import { useConnectedApp, type Platform } from "./apps";
 import Channels, { useChannels } from "./Channels";
 import Remote, { type RemoteNode } from "./Remote";
 import { Alert, Feeds, PhonePicture, Positions } from "./Pictures";
-import { aboutOf, accountsOf, CLASSES, formFor, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
+import { aboutOf, accountsOf, brokerages, CLASSES, doorOf, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
 import RowState, { HandRow } from "./RowState";
 import Row, { ProviderLogo, RowList } from "./Row";
 import { refusedLine } from "./Matrix";
@@ -156,7 +156,7 @@ function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsDat
       </>
     ) : null;
 
-  const form = stages.length ? formFor(row.key, stages[0]!.env, forms) : row.form;
+  const form = doorOf(link, row, forms);
   const trailing = row.unseated ? (
     <RowState state="not_running" />
   ) : hand ? (
@@ -232,7 +232,7 @@ function useAgentAct(onAgent: () => void, say: (text: string) => void): ReactNod
 export function Brokerages({ data, onAgent, wide }: { data: CardsData; onAgent: () => void; wide?: boolean }) {
   const [said, say] = useSaid();
   const act = useAgentAct(onAgent, say);
-  const some = (data.rows ?? []).filter((row) => row.kind === "venue" && row.form !== null);
+  const some = brokerages(data.rows ?? []);
   return (
     <ShowCard
       eid="cx.brokerages"
