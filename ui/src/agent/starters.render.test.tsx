@@ -1,0 +1,89 @@
+// An empty desk's composer offers first prompts: a press sends its title as a typed question would; with no agent
+// installed it offers Connections instead; a desk that has chats offers none.
+import { registerDom, until } from "@taji/kit/test/dom";
+import { afterEach, expect, mock, test } from "bun:test";
+
+registerDom("http://localhost/app/");
+
+const host = await import("@taji/plugin/host");
+mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: () => {} }));
+const views: string[] = [];
+const shell = await import("@taji/plugin/window");
+mock.module("@taji/plugin/window", () => ({ ...shell, openView: (view: string) => views.push(view) }));
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { default: Chat } = await import("./Chat");
+const { ComposerOver } = await import("./composer");
+
+const posted: { path: string; body: Record<string, unknown> }[] = [];
+const fake = (async (url: string, init?: RequestInit) => {
+  if (!String(url).includes("/verb/")) return new Promise<Response>(() => {});
+  const path = String(url).split("/verb/")[1]!;
+  const body = JSON.parse(String(init?.body ?? "{}"));
+  posted.push({ path, body });
+  if (path === "agent/start") return new Response(JSON.stringify({ session: "s1", agent: "claude", config: [] }), { status: 200 });
+  return new Response("{}", { status: 200 });
+}) as unknown as typeof fetch;
+globalThis.fetch = fake;
+window.fetch = fake;
+
+const claude = (installed: boolean) => [{ id: "claude", name: "Claude Code", installed, why: installed ? null : "Install Claude Code", last: installed }];
+const sim = { brokerage: "sim" };
+
+const mount = document.body.appendChild(document.createElement("div"));
+const root = createRoot(mount);
+
+async function draw({ installed = true, chats = [] as unknown[], accounts = [sim] as unknown[] } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["read", "agent/adapters"], claude(installed));
+  client.setQueryData(["read", "agent/chats/d"], chats);
+  client.setQueryData(["read", "link"], { accounts, venues: {} });
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <Chat deskId="d">
+          <ComposerOver />
+        </Chat>
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+const titles = () => [...mount.querySelectorAll('[data-eid="agent.starters"] b')].map((one) => one.textContent);
+const press = (eid: string) => act(async () => mount.querySelector<HTMLButtonElement>(`[data-eid="agent.starter.${eid}"]`)!.click());
+
+afterEach(async () => {
+  await act(async () => root.render(null));
+  posted.length = 0;
+  views.length = 0;
+});
+
+test("an empty desk offers the three starters, and a press sends its title as the chat's first prompt", async () => {
+  await draw();
+  expect(titles()).toEqual(["Link my broker", "Paper-buy 1 SPY", "Build me a pane"]);
+  await press("buy");
+  await until(() => posted.some((one) => one.path === "agent/prompt"));
+  const agent = posted.filter((one) => one.path.startsWith("agent/"));
+  expect(agent.map((one) => one.path)).toEqual(["agent/start", "agent/prompt"]);
+  expect(agent[1]!.body).toMatchObject({ session: "s1", text: "Paper-buy 1 SPY" });
+});
+
+test("a linked non-sim account drops Link my broker", async () => {
+  await draw({ accounts: [sim, { brokerage: "alpaca" }] });
+  expect(titles()).toEqual(["Paper-buy 1 SPY", "Build me a pane"]);
+});
+
+test("with no agent installed the rows open Connections and send nothing", async () => {
+  await draw({ installed: false });
+  expect(titles()).toEqual(["Connect an agent", "Link a brokerage"]);
+  await press("connect");
+  await press("brokerage");
+  expect(views).toEqual(["connections", "connections"]);
+  expect(posted).toEqual([]);
+});
+
+test("a desk that already has a chat offers no starters", async () => {
+  await draw({ chats: [{ session: "s0", agent: "claude", title: "Earlier", at: null, pinned: false }] });
+  expect(mount.querySelector('[data-eid="agent.starters"]')).toBeNull();
+});

@@ -5,7 +5,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { ComposerPrimitive, SimpleImageAttachmentAdapter, useAui, useAuiState, type Attachment, type CompleteAttachment, type DirectiveFormatter, type TriggerAdapter, type TriggerItem } from "@assistant-ui/react";
-import { Camera, Paperclip, Plus, Reply, X } from "lucide-react";
+import { Camera, ChevronRight, LayoutGrid, Link2, Paperclip, Plus, Reply, X, Zap } from "lucide-react";
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PropsWithChildren } from "react";
 import { ComposerAttachments } from "@/components/assistant-ui/elements/attachment.aui";
 import { MessageQueue } from "@/components/assistant-ui/elements/message-queue";
@@ -15,8 +15,8 @@ import { useLayer } from "@taji/kit/ui/Sheet";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { intervalWord } from "@taji/kit/chart/interval";
-import { getProduct, items as slotItems, read, searchQuery, say, setSymbol, useNode, verb, type Item, type Pane } from "@taji/plugin";
-import { send } from "@taji/plugin/window";
+import { getProduct, items as slotItems, read, searchQuery, say, setSymbol, useNode, verb, type Item, type LinkNode, type Pane } from "@taji/plugin";
+import { openView, send } from "@taji/plugin/window";
 import { bindShell, panes, useRegistry } from "@taji/plugin/host";
 import { said as sentence } from "@taji/kit/trade/refusal";
 import { letterOf, mac } from "@taji/kit/shell/keymap";
@@ -32,6 +32,8 @@ import { VoiceBar, VoiceDock } from "./VoiceBar";
 import { tokens, type Command, type Option, type Picture, type Queued, type Usage } from "./transcript";
 import { ModelPicker, ModePicker, modeRows, nextMode, type Config, type Sets } from "./Options";
 import type { ChatState, Chip, Offer } from "./Chat";
+import { chatsOf, type Chat } from "./chats";
+import FlowCard from "./FlowCard";
 
 /** The kernel's cap on a question's mentions; `Chat.tsx` holds their sizes'. */
 export const MENTIONS_MAX = 5;
@@ -476,12 +478,56 @@ function Reading() {
   ) : null;
 }
 
-/** Over the composer's queue and chips: a run's progress, the playbook questions, how a voice session ended, what its call said, then the waiting questions. */
+/** The first prompts an empty desk offers: `agent` an agent is installed, `broker` a non-sim account is linked. */
+const Starting = createContext<{ shown: boolean; agent: boolean; broker: boolean; ask: (words: string) => void }>({ shown: false, agent: false, broker: false, ask: () => {} });
+
+type Start = { eid: string; Icon: typeof Plus; title: string; sub: string; press?: () => void };
+
+/** A desk with no chats yet: three first prompts, each sent as if typed; with no agent installed, where to get one and where to link a brokerage. */
+function Starters() {
+  const { agent, broker, ask } = useContext(Starting);
+  const rows: Start[] = agent
+    ? [
+        ...(broker ? [] : [{ eid: "broker", Icon: Link2, title: "Link my broker", sub: "Trade your real account from this chart" }]),
+        { eid: "buy", Icon: Zap, title: "Paper-buy 1 SPY", sub: "Try an order. No money moves" },
+        { eid: "pane", Icon: LayoutGrid, title: "Build me a pane", sub: "Anything you can describe" },
+      ]
+    : [
+        { eid: "connect", Icon: Plus, title: "Connect an agent", sub: "It charts, builds and trades here with you", press: () => openView("connections") },
+        { eid: "brokerage", Icon: Link2, title: "Link a brokerage", sub: "Trade your real account from this chart", press: () => openView("connections") },
+      ];
+  return (
+    <ul className="cp-starters" data-eid="agent.starters" aria-label="First prompts">
+      {rows.map(({ eid, Icon, title, sub, press }) => (
+        <li key={eid}>
+          <button type="button" className="cp-starter" data-eid={`agent.starter.${eid}`} onClick={press ?? (() => ask(title))}>
+            <span className="cp-starter-icon" aria-hidden="true">
+              <Icon size={16} strokeWidth={1.75} />
+            </span>
+            <span className="cp-starter-words">
+              <b>{title}</b>
+              <span>{sub}</span>
+            </span>
+            <ChevronRight className="cp-starter-go" size={16} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The open chat's session, whose hand-off the link card shows. */
+const Open = createContext<string | null>(null);
+
+/** Over the composer's queue and chips: the link card of the open chat's hand-off, a run's progress, the first prompts on an empty desk or else the playbook questions, how a voice session ended, what its call said, then the waiting questions. */
 export function ComposerOver() {
+  const { shown } = useContext(Starting);
+  const session = useContext(Open);
   return (
     <>
+      <FlowCard session={session} />
       <Reading />
-      <PlaybookOffers />
+      {shown ? <Starters /> : <PlaybookOffers />}
       <VoiceNotice />
       <VoiceCard />
       <QueueRows />
@@ -735,6 +781,18 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
   const usage = chat.usage;
   const beside = useMemo(() => ({ config, onSet: (sets: Sets) => void latest.current.setOptions(sets), usage: usage ?? null }), [config, usage]);
   const offered = { offers, run: runOffer, reading };
+  const deskChats = useNode<Chat[]>(deskId && chatsOf(deskId)).data;
+  const broker = useNode<LinkNode>("link").data?.accounts.some((row) => row.brokerage !== "sim") ?? false;
+  const starting = {
+    shown: deskChats?.length === 0 && chat.items.length === 0 && state.agents !== null,
+    agent: state.agents?.some((one) => one.installed) ?? false,
+    broker,
+    // As typed and sent with Enter: a question with no chat open starts one (`Chat.tsx` `ask`).
+    ask: (words: string) => {
+      runtime.thread.composer.setText(words);
+      runtime.thread.composer.send();
+    },
+  };
 
   return (
     <Mentions.Provider value={mentions}>
@@ -742,12 +800,16 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
         <Attach.Provider value={attach}>
           <Waiting.Provider value={waiting}>
             <Offered.Provider value={offered}>
-              <Beside.Provider value={beside}>
-                <VoiceLayer desk={deskId}>
-                  {children}
-                  <VoiceDock />
-                </VoiceLayer>
-              </Beside.Provider>
+              <Starting.Provider value={starting}>
+                <Open.Provider value={state.session}>
+                  <Beside.Provider value={beside}>
+                    <VoiceLayer desk={deskId}>
+                      {children}
+                      <VoiceDock />
+                    </VoiceLayer>
+                  </Beside.Provider>
+                </Open.Provider>
+              </Starting.Provider>
             </Offered.Provider>
           </Waiting.Provider>
         </Attach.Provider>

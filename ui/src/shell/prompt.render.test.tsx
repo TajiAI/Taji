@@ -70,6 +70,8 @@ const LAYOUTS = [
 let adapters = [{ id: "claude", name: "Claude Code", installed: true, why: null as string | null, last: true }];
 /** Reads the kernel serves, by `/read/` path. */
 const served = new Map<string, unknown>();
+/** A desk's past chat: its empty box offers playbooks, not the first prompts. */
+const PAST = [{ session: "s0", agent: "claude", title: "Earlier", at: null, pinned: false }];
 /** The kernel's refusals by path, each taken once. */
 const refusals = new Map<string, { status: number; body: unknown }>();
 
@@ -103,7 +105,7 @@ async function frame(
   globalThis.fetch = fake;
   window.fetch = fake;
   client.setQueryData(["read", "agent/adapters"], adapters);
-  client.setQueryData(["read", "agent/chats/d"], []);
+  client.setQueryData(["read", "agent/chats/d"], served.get("agent/chats/d") ?? []);
   client.setQueryData(["read", "desk/d/layout"], CHART);
   await act(async () => {
     keep("taji.agent", agentAt);
@@ -718,6 +720,7 @@ test("the empty box offers the playbooks the chart's symbol fills, agent linked 
   adapters = [{ id: "claude", name: "Claude Code", installed: false, why: "Install Claude Code", last: false }];
   served.set("desk/d/chart/1/view", { symbol: "equity:AAPL" });
   served.set("desk/d/playbooks", PLAYBOOKS);
+  served.set("agent/chats/d", PAST);
   // The canvas measured, so the answers draw over it.
   const measured = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 1200, bottom: 800, width: 1200, height: 800, toJSON: () => ({}) });
@@ -755,6 +758,7 @@ test("with no agent linked a refused pick says the kernel's words and offers the
   adapters = [{ id: "claude", name: "Claude Code", installed: false, why: "Install Claude Code", last: false }];
   served.set("desk/d/chart/1/view", { symbol: "equity:AAPL" });
   served.set("desk/d/playbooks", PLAYBOOKS);
+  served.set("agent/chats/d", PAST);
   refusals.set("desk/d/playbooks/gap-day/run", { status: 409, body: { error: "busy", reason: "A playbook is already reading on this desk" } });
   try {
     await frame("", async ({ verbs, settle }) => {
@@ -787,6 +791,7 @@ test("with no agent linked, a box pointed at a product pane offers Is this real?
   adapters = [{ id: "claude", name: "Claude Code", installed: false, why: "Install Claude Code", last: false }];
   served.set("desk/d/chart/1/view", { symbol: "equity:AAPL" });
   served.set("desk/d/playbooks", PLAYBOOKS);
+  served.set("agent/chats/d", PAST);
   try {
     await frame("", async ({ verbs, settle }) => {
       await act(async () => client.setQueryData(["read", "desk/d/layout"], signalled(1)));
@@ -830,6 +835,7 @@ test("a playbook is offered on the chart's item by what its params declare they 
     { id: "needs-more", question: "Needs more?", params: { ticker: { about: null, default: null, fills: "symbol" }, report: { about: null, default: null } } },
   ].map((one) => ({ ...one, origin: "taji", needs: [], readiness: [] }));
   served.set("desk/d/playbooks", rows);
+  served.set("agent/chats/d", PAST);
   try {
     await frame("", async ({ verbs, settle }) => {
       await act(async () => client.setQueryData(["read", "desk/d/playbooks"], rows));
@@ -853,6 +859,7 @@ test("with no agent linked, an offer the kernel refuses says the refusal on the 
   served.set("desk/d/chart/1/view", { symbol: "equity:AAPL" });
   const rows = [{ id: "by-ticker", question: "Ticker question?", params: { ticker: { about: null, default: null, fills: "symbol" } }, origin: "taji", needs: [], readiness: [] }];
   served.set("desk/d/playbooks", rows);
+  served.set("agent/chats/d", PAST);
   try {
     await frame("", async ({ settle }) => {
       await act(async () => client.setQueryData(["read", "desk/d/playbooks"], rows));
@@ -882,6 +889,7 @@ test("with no agent linked, Is this real? is offered on a chip naming a horizont
   const view = { symbol: "equity:AAPL", timeframe: "5m", session: "regular" };
   served.set("desk/d/chart/1/view", view);
   served.set("desk/d/playbooks", PLAYBOOKS);
+  served.set("agent/chats/d", PAST);
   const bare = { ...AAPL, panes: [{ paneId: 1, kind: "chart", symbol: "AAPL", timeframe: "5m" }] } as unknown as LayoutNode;
   /** The posted `when`, as the kernel's `the_windows_drawn_line_signal_is_events_and_runs_is_this_real` reads it. */
   const posted = (verb: { body: unknown } | undefined) => JSON.stringify((verb?.body as { params: { when: unknown } } | undefined)?.params.when);
