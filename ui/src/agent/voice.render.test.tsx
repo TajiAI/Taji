@@ -385,7 +385,7 @@ test("the ring sounds every 2 s from the first second while connecting, and stop
 
 test("each end draws its sentence and its act, and Dismiss clears it", async () => {
   const ends: [Ended, string, string][] = [
-    [{ reason: "not_linked", say: "Link a voice provider in Connections." }, "Open Settings", "view settings"],
+    [{ reason: "not_linked", say: "Link a voice provider in Settings." }, "Open Settings", "view settings"],
     [{ reason: "vault_locked", say: "The vault is locked: unlock it in Taji's window." }, "Unlock", "unlock"],
     [{ reason: "no_agent", say: "Taji could not open the conversation." }, "Turn voice on", "open"],
     [{ reason: "replaced", say: "Voice moved to another Taji window." }, "Turn voice on", "open"],

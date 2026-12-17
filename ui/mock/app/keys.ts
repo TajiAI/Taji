@@ -1,5 +1,5 @@
 // Keyboard reach, focus ring, Esc/return, and activation checks on the production build over the fake kernel:
-// drives `frame`, `connections`, and `desk-book` with the keyboard only (no pointer for keyboard checks, plus pointer
+// drives `frame`, `connections`, `connections-compare` and `desk-book` with the keyboard only (no pointer for keyboard checks, plus pointer
 // focus suppression under `html[data-input="pointer"]`), and writes `<out dir>/keys.tsv` with one row per check
 // (`scene`, `check`, `status`, `detail`). Exit code is the FAIL count.
 //
@@ -12,7 +12,7 @@ import { HANG_MS, loaded, play, quiet, screenOf } from "./play";
 import { serveProd } from "./prod";
 import { NOW, SCENES, type Scene } from "./scenes";
 
-const REACH_SCENES = ["frame", "connections", "desk-book"] as const;
+const REACH_SCENES = ["frame", "connections", "connections-compare", "desk-book"] as const;
 const MAX_TABS = 400;
 
 export type Row = { scene: string; check: string; status: "PASS" | "FAIL"; detail: string };
@@ -124,8 +124,6 @@ const IN_PAGE_HELPERS = () => {
     if (el.closest(".prompt")) return "prompt";
     if (el.closest('[data-eid="side"]')) return "side";
     if (el.closest(".fr-top")) return "toolbar";
-    if (el.closest('[data-eid="connections"] .providers')) return "connections-providers";
-    if (el.closest('[data-eid="connections"] .classes')) return "connections-classes";
     if (el.closest('[data-eid="connections"]')) return "connections";
     if (el.closest(".fr-center")) return "center";
     return "other";
@@ -225,7 +223,8 @@ async function runReachAndRing(page: Page, sceneId: string): Promise<ReachData> 
             tag: el.tagName.toLowerCase(),
             role: el.getAttribute("role"),
             region: regionOf(el),
-            group: el.closest("[data-pane-id]")?.getAttribute("data-pane-id") ?? null,
+            // a pane, or a showcase card of the bento: each read top to bottom on its own
+            group: el.closest("[data-pane-id]")?.getAttribute("data-pane-id") ?? el.closest(".show")?.getAttribute("data-eid") ?? null,
             overlay: el.closest(".chart") !== null,
             top,
             left,
@@ -291,7 +290,7 @@ async function runReachAndRing(page: Page, sceneId: string): Promise<ReachData> 
 
       const regions: [string, string[]][] = [
         ["toolbar", [".fr-top"]],
-        ["open", ['[data-eid="trading"]', ...(sceneId === "connections" ? ['[data-eid="connections"] .connections-page'] : [])]],
+        ["open", ['[data-eid="trading"]', ...(sceneId.startsWith("connections") ? ['[data-eid="connections"] .connections-page'] : [])]],
       ];
 
       const selector = [
@@ -402,8 +401,6 @@ const REGION_RANK: Record<string, number> = {
   toolbar: 1,
   center: 3,
   connections: 3,
-  "connections-providers": 3,
-  "connections-classes": 4,
   prompt: 9,
   other: 9,
 };
@@ -438,8 +435,9 @@ export function checkReadingOrder(visited: (Pick<VisitedControl, "eid" | "region
 async function checkPointerFocusDrawsNone(page: Page, sceneId: string): Promise<{ pass: boolean; detail: string }> {
   // Drive solely with the pointer so `html[data-input="pointer"]` stays set (a keydown deletes `data-input`).
   // On desk scenes, open the interval menu by click then click its checked radio item so the menu closes and hands
-  // focus back to `w.1.interval` while `data-input="pointer"` is active.
-  const targetSelector = sceneId === "connections" ? '[data-eid="view.flip"]' : '[data-eid="w.1.interval"]';
+  // focus back to `w.1.interval` while `data-input="pointer"` is active. Connections' cards and Compare each click a
+  // control that stays: the free line's Show, Compare's Orders | Data.
+  const targetSelector = ({ connections: '[data-eid="cx.data.free.show"]', "connections-compare": '[data-eid="view.flip"]' } as Record<string, string>)[sceneId] ?? '[data-eid="w.1.interval"]';
   const target = page.locator(targetSelector).first();
   if ((await target.count()) === 0) return { pass: false, detail: `no pointer test target ${targetSelector}` };
 
@@ -447,7 +445,7 @@ async function checkPointerFocusDrawsNone(page: Page, sceneId: string): Promise<
   if (!box) return { pass: false, detail: `${targetSelector} has no boundingBox` };
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await settle(page);
-  if (sceneId !== "connections") {
+  if (!sceneId.startsWith("connections")) {
     const checked = page.locator('[data-eid="w.1.interval.menu"] [role="menuitemradio"][aria-checked="true"]').first();
     if ((await checked.count()) > 0) {
       const itemBox = await checked.boundingBox();
@@ -639,9 +637,9 @@ async function checkActivate(browser: Browser, base: string): Promise<Row[]> {
     }
   }
 
-  // 3. Arrow keys move within a tab list (Connections class tabs).
+  // 3. Arrow keys move within a tab list (Compare's class tabs).
   {
-    const page = await openScene(browser, base, "connections");
+    const page = await openScene(browser, base, "connections-compare");
     try {
       await page.evaluate(() => {
         delete document.documentElement.dataset.input;
@@ -661,7 +659,7 @@ async function checkActivate(browser: Browser, base: string): Promise<Row[]> {
       }));
       const ok = afterRight.focused !== "tab.equity" && afterRight.focused !== "none" && afterLeft.focused === "tab.equity";
       rows.push({
-        scene: "connections",
+        scene: "connections-compare",
         check: "activate:tablist-arrows",
         status: ok ? "PASS" : "FAIL",
         detail: `ArrowRight->${afterRight.focused}(selected:${afterRight.selected}), ArrowLeft->${afterLeft.focused}(selected:${afterLeft.selected})`,

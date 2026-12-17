@@ -54,24 +54,20 @@ test("opening a provider moves focus to its page's heading; closing it returns f
     ),
   );
 
-  const alpacaRow = () => host!.querySelector<HTMLElement>('[data-eid="prov.alpaca"]')!;
+  // The row's open spans it; Link or a state sits above it.
+  const alpacaRow = () => host!.querySelector<HTMLElement>('[data-eid="prov.alpaca.open"]')!;
   alpacaRow().focus();
   await act(async () => alpacaRow().click());
   const alpacaH2 = host.querySelector<HTMLElement>('[data-eid="prov.page.alpaca"] h2');
   expect(alpacaH2).not.toBeNull();
   expect(document.activeElement === alpacaH2).toBe(true);
-
-  // Switching directly to another linked provider moves focus to its heading.
-  const yahooRow = () => host!.querySelector<HTMLElement>('[data-eid="prov.yahoo"]')!;
-  await act(async () => yahooRow().click());
-  const yahooH2 = host.querySelector<HTMLElement>('[data-eid="prov.page.yahoo"] h2');
-  expect(yahooH2).not.toBeNull();
-  expect(document.activeElement === yahooH2).toBe(true);
+  // The page stands in place of the cards.
+  expect(host.querySelector('[data-eid="cx.brokerages"]')).toBeNull();
 
   // Closing via Back returns focus to the row that opened it.
   await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.page.back"]')!.click());
-  expect(host.querySelector('[data-eid="prov.page.yahoo"]')).toBeNull();
-  expect(document.activeElement === yahooRow()).toBe(true);
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).toBeNull();
+  expect(document.activeElement === alpacaRow()).toBe(true);
 
   // Re-open Alpaca and close via Escape: returns focus to Alpaca's row.
   await act(async () => alpacaRow().click());
@@ -86,14 +82,12 @@ test("opening a provider moves focus to its page's heading; closing it returns f
   window.removeEventListener("keydown", keymap);
   expect(windowSaw.slice(-2)).toEqual([true, false]);
 
-  // A linked provider's switch anchor is not a focusable Tab stop; the switch inside it is.
-  const anchor = host.querySelector<HTMLElement>('[data-eid="prov.alpaca"] .prov-sw-anchor');
-  expect(anchor).not.toBeNull();
-  expect(anchor!.getAttribute("tabindex")).toBeNull();
-  expect(host.querySelector<HTMLElement>('[data-eid="prov.alpaca.link"]')?.getAttribute("role")).toBe("switch");
+  // An unlinked row has no page yet: its Link is its one act.
+  expect(host.querySelector('[data-eid="prov.schwab.open"]')).toBeNull();
+  expect(host.querySelector('[data-eid="prov.schwab.link"]')).not.toBeNull();
 });
 
-test("Compare coverage opens the matrix in the right column; Back and Escape close it, focus back on the act", async () => {
+test("Compare coverage opens the matrix in place of the cards; Back and Escape close it, focus back on the act", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
   activeClient = client;
   client.setQueryData(["read", "link/forms"], forms);

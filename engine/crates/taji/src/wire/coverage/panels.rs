@@ -598,15 +598,20 @@ pub const FIRST_PAINT: &[FirstPaint] = &[
         refuse: &["^trading/book"],
         ..paint("accounts", "accounts/Page.tsx", "accounts", "accounts")
     },
-    // The matrix is Compare's, behind its act: the page's own frame is its head, the provider list and that act.
+    // The matrix is Compare's, behind Market data's act: the page's own frame is its headline and the two cards, their
+    // rows' frame empty while the offer, the link forms and the plugin rows pend.
     FirstPaint {
         frame_selectors: &[
             r#"[data-eid="connections.head"]"#,
             r#"[data-eid="page.title"]"#,
-            r#"[data-eid="prov.list"]"#,
-            r#"[data-eid="prov.compare"]"#,
+            r#"[data-eid="cx.brokerages"]"#,
+            r#"[data-eid="cx.data"]"#,
         ],
-        forbidden_texts: &["0 linked", "Nothing linked yet", DASH],
+        pending_selectors: &[
+            r#"[data-eid="cx.brokerages"] .cx-rows[data-pending]"#,
+            r#"[data-eid="cx.data"] .cx-rows[data-pending]"#,
+        ],
+        forbidden_texts: &["0 free sources", DASH],
         hop2_paths: &["data/coverage/"],
         shot: Some("connections-stalled"),
         filled: &[r#"[data-eid="page.title"]"#],

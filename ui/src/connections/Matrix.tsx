@@ -8,6 +8,7 @@ import type { FreshRow } from "@taji/kit/connections/fresh";
 import { isFree } from "../link/forms";
 import { named } from "@taji/kit/link/forms";
 import Mark from "@taji/kit/shell/Mark";
+import { tipKeys } from "@taji/kit/shell/keymap";
 import { openLink } from "../link/Sheet";
 import { Refused, useNode } from "@taji/plugin";
 import { refusalLine } from "@taji/kit/trade/refusal";
@@ -92,7 +93,7 @@ export function Compare(props: {
         <h2 className="flip-title">
           <Flip faces={VIEWS} value={view} onValueChange={setView} eid="view.flip" />
         </h2>
-        <button type="button" className="node" onClick={onLens} data-eid={`connections.${cls}.${view}.node`}>
+        <button type="button" className="node" onClick={onLens} data-eid={`connections.${cls}.${view}.node`} {...tipKeys("agentLens")}>
           As your agent reads it
         </button>
       </div>

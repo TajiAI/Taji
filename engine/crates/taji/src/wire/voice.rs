@@ -2067,7 +2067,7 @@ impl Voices {
         let Some(arm) = arm.filter(|arm| held.slots[arm.id()].linked) else {
             return Err(End(
                 "not_linked",
-                "Link a voice provider in Connections.".into(),
+                "Link a voice provider in Settings.".into(),
             ));
         };
         match &held.slots[arm.id()].secret {
@@ -4100,7 +4100,7 @@ mod tests {
             ends(&unlinked.voices),
             (
                 json!("not_linked"),
-                json!("Link a voice provider in Connections.")
+                json!("Link a voice provider in Settings.")
             )
         );
         let rig = linked(&arm);

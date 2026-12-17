@@ -128,6 +128,7 @@ export const SHORTCUTS = {
   voice: { keys: "⌘ ⇧ V", label: "Voice on or off", group: "Agent", via: "route" },
   voiceMic: { keys: "⌥ M", label: "Mute or unmute the microphone", group: "Agent", via: "local" },
   voiceSound: { keys: "⌥ ⇧ M", label: "Mute or unmute the voice", group: "Agent", via: "local" },
+  agentLens: { keys: "⌘ ⇧ A", label: "Show what your agent reads", group: "Agent", via: "local" },
 
   // pointer gestures
   cloneDrag: { keys: "⌘ Drag", label: "Clone the drawing", group: "Drawing", via: "gesture" },

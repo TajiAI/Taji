@@ -1,5 +1,5 @@
-// Settings: this device's settings, apart from Connections. The vault's row (its page in place), the Recorder's row (its
-// page in place), Open Taji at login where the window can, and Voice. Every figure is the kernel's (`link`, `recorder`,
+// Settings: this device's settings, apart from Connections, in one grouped card: the vault's row (its page in place), the
+// Recorder's row (its page in place), Open Taji at login where the window can, and Voice. Every figure is the kernel's (`link`, `recorder`,
 // the voice reads); the page holds only which page is open.
 import { createColumnHelper } from "@tanstack/react-table";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -64,8 +64,8 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
             <RecorderPage onBack={back} />
           ) : (
             <>
-              <Section eid="settings.vault" title="Vault">
-                <Card>
+              <Card className="settings-card">
+                <Group eid="settings.vault">
                   <div data-eid="vault.list">
                     <Table
                       columns={vaultColumns}
@@ -76,23 +76,19 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
                       rowProps={() => ({ "data-eid": "vault.row" })}
                     />
                   </div>
-                </Card>
-              </Section>
-              <Section eid="settings.recorder" title="Recorder">
-                <Card>
+                </Group>
+                <Group eid="settings.recorder">
                   <RecorderRow selected={false} onPick={() => show("recorder")} />
-                </Card>
-              </Section>
-              {canOpenAtLogin() && (
-                <Section eid="settings.startup" title="Startup">
-                  <Card>
+                </Group>
+                {canOpenAtLogin() && (
+                  <Group eid="settings.startup">
                     <OpenAtLogin />
-                  </Card>
-                </Section>
-              )}
-              <Section eid="settings.voice" title="Voice">
-                <Voice />
-              </Section>
+                  </Group>
+                )}
+                <Group eid="settings.voice">
+                  <Voice />
+                </Group>
+              </Card>
             </>
           )}
         </div>
@@ -101,12 +97,12 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
   );
 }
 
-function Section({ eid, title, children }: { eid: string; title: string; children: ReactNode }) {
+/** One setting's rows in the page's one card, a hairline above it; each row names itself, so the group draws no title. */
+function Group({ eid, children }: { eid: string; children: ReactNode }) {
   return (
-    <section className="settings-sec" data-eid={eid}>
-      <h2>{title}</h2>
+    <div className="settings-grp" data-eid={eid}>
       {children}
-    </section>
+    </div>
   );
 }
 
