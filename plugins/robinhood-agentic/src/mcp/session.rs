@@ -9,7 +9,7 @@
 //! | Response encoding | `text/event-stream` on EVERY response including `initialize` |
 //! | Handshake | `initialize` -> capture the `Mcp-Session-Id` header (optional: absent since 2026-10-21, echoed only when issued) -> `notifications/initialized` (EMPTY body) -> `tools/call` |
 //! | Window | `[start_time, end_time)`, honored exactly; daily bars stamped UTC midnight |
-//! | Caps | 10 symbols/call (11 refused loudly); 5,000 bars/symbol/call |
+//! | Caps | 75 symbols/call (76 refused loudly, 2026-12-17); 5,000 bars/symbol/call |
 //! | OHLC | STRINGS at 6dp; `volume` an integer; `interpolated` ABSENT when false |
 //! | Price basis | `adjustment_type="split"` is split **+ spin-off** — see `DataCall::arguments` |
 //! | Dropped symbols | `data.not_found` on a mixed batch; a bad symbol ALONE errors `API error 404 {"missing_instruments":[..]}` or `API error 400 {"inactive_instruments":[..]}` |

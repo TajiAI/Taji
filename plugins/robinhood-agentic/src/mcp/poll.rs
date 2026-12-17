@@ -20,7 +20,7 @@
 //! (`plugins/robinhood-agentic/README.md`).
 //!
 //! An option contract's 1m bar is `get_option_historicals` `minute` for every
-//! held contract (at most the tool's 10) in one call ([`option_step`]), and its
+//! held contract (at most the tool's [`MAX_IDS_PER_CALL`]) in one call ([`option_step`]), and its
 //! quote `get_option_quotes` for every held contract in one, each on the odd
 //! ticks in the regular session, so options add at most 2 calls/s to the
 //! rest. The contract resolves to its venue id once per subscription.
@@ -45,7 +45,9 @@ use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe, px};
 use tokio::sync::{broadcast, watch};
 
 use crate::mcp::calls::{Bounds, RawSeries};
-use crate::mcp::{MAX_SYMBOLS_PER_BOOK, MAX_SYMBOLS_PER_CALL, MAX_SYMBOLS_PER_QUOTE};
+use crate::mcp::{
+    MAX_IDS_PER_CALL, MAX_SYMBOLS_PER_BOOK, MAX_SYMBOLS_PER_CALL, MAX_SYMBOLS_PER_QUOTE,
+};
 
 /// One fetch's answer, boxed so a fake stands in for the session.
 pub type Fetched<T> = Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Send>>;
@@ -1027,7 +1029,7 @@ impl RhPoller {
         symbol: String,
     ) -> Result<broadcast::Receiver<BarEvent>, BrokerageError> {
         let resolve = self.resolve_index.clone();
-        self.hold_by_id(symbol, &resolve, MAX_SYMBOLS_PER_CALL, "indexes", |held| {
+        self.hold_by_id(symbol, &resolve, MAX_IDS_PER_CALL, "indexes", |held| {
             &mut held.indexes
         })
         .await
@@ -1042,7 +1044,7 @@ impl RhPoller {
         self.hold_by_id(
             symbol,
             &resolve,
-            MAX_SYMBOLS_PER_CALL,
+            MAX_IDS_PER_CALL,
             "option contracts",
             |held| &mut held.option_bars,
         )
@@ -1062,7 +1064,7 @@ impl RhPoller {
         self.hold_by_id(
             symbol.to_string(),
             &resolve,
-            MAX_SYMBOLS_PER_CALL,
+            MAX_IDS_PER_CALL,
             "index quotes",
             |held| &mut held.index_quotes,
         )
@@ -1600,10 +1602,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ten_symbols_cost_one_call_a_tick_and_the_eleventh_is_refused() {
+    async fn the_capped_symbols_cost_one_call_a_tick_and_one_more_is_refused() {
         let (poller, fake) = poller(|_| Ok(Vec::new()), true);
         let mut held = Vec::new();
-        for symbol in names(10) {
+        for symbol in names(MAX_SYMBOLS_PER_CALL) {
             held.push(
                 poller
                     .subscribe_bars(&it(&format!("equity:{symbol}")), Timeframe::OneMinute, None)
@@ -1611,17 +1613,23 @@ mod tests {
                     .expect("held"),
             );
         }
-        let eleventh = poller
-            .subscribe_bars(&it("equity:S10"), Timeframe::OneMinute, None)
+        let over = poller
+            .subscribe_bars(
+                &it(&format!("equity:S{MAX_SYMBOLS_PER_CALL}")),
+                Timeframe::OneMinute,
+                None,
+            )
             .await;
         assert!(
-            matches!(&eleventh, Err(BrokerageError::Provider(why)) if why == "robinhood-agentic streams at most 10 symbols"),
-            "{eleventh:?}"
+            matches!(&over, Err(BrokerageError::Provider(why)) if *why == format!("robinhood-agentic streams at most {MAX_SYMBOLS_PER_CALL} symbols")),
+            "{over:?}"
         );
         tokio::time::sleep(Duration::from_millis(1_750)).await;
         let calls = calls(&fake);
         assert_eq!(calls.len(), 4, "one call per tick at 0, 0.5, 1 and 1.5 s");
-        assert!(calls.iter().all(|call| *call == names(10)), "{calls:?}");
+        let mut all = names(MAX_SYMBOLS_PER_CALL);
+        all.sort();
+        assert!(calls.iter().all(|call| *call == all), "{calls:?}");
     }
 
     #[tokio::test(start_paused = true)]

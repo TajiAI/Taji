@@ -1860,15 +1860,15 @@ mod tests {
             "zero symbols"
         );
 
-        let eleven: Vec<String> = (0..11).map(|i| format!("SYM{i}")).collect();
-        let e = HistoricalsRequest::new(&eleven, window.0, window.1, Interval::Day)
-            .expect_err("11 symbols is refused by the vendor at max 10");
-        assert!(e.contains("10"), "{e}");
+        let over: Vec<String> = (0..76).map(|i| format!("SYM{i}")).collect();
+        let e = HistoricalsRequest::new(&over, window.0, window.1, Interval::Day)
+            .expect_err("76 symbols is refused by the vendor at max 75");
+        assert!(e.contains("75"), "{e}");
 
-        let ten: Vec<String> = eleven[..10].to_vec();
+        let cap: Vec<String> = over[..75].to_vec();
         assert!(
-            HistoricalsRequest::new(&ten, window.0, window.1, Interval::Day).is_ok(),
-            "10 is the cap"
+            HistoricalsRequest::new(&cap, window.0, window.1, Interval::Day).is_ok(),
+            "75 is the cap"
         );
 
         let e = HistoricalsRequest::new(&syms(&["AAPL"]), window.1, window.0, Interval::Day)
@@ -1980,13 +1980,13 @@ mod tests {
         // A cap refusal is OUR arithmetic being wrong. Classifying it as "does not
         // exist" would delete ten real symbols from a population over a batching bug.
         let v = is_error(
-            "too many symbols for get_equity_historicals (max 10, got 11); split your request \
+            "too many symbols for get_equity_historicals (max 75, got 76); split your request \
              into smaller batches",
         );
         match decode_historicals(&v, &syms(&["AAPL"])) {
             Err(McpError::Vendor(text)) => {
                 assert!(
-                    text.contains("max 10"),
+                    text.contains("max 75"),
                     "the vendor's own words name the fix: {text}"
                 );
             }
@@ -2043,7 +2043,7 @@ mod tests {
             })
         };
 
-        let cap = "too many symbols for get_equity_historicals (max 10, got 11); split your \
+        let cap = "too many symbols for get_equity_historicals (max 75, got 76); split your \
                    request into smaller batches";
         assert!(matches!(
             decode_historicals(&is_error(cap), &syms(&["AAPL"])),

@@ -95,14 +95,14 @@ Adapter: built · paper credential record: no · live: yes
 | all_shares | — | — | — | — | not measured | — |
 | cross_expiry | — | — | — | — | not measured | — |
 | short | — | — | offered | — | not measured | — |
-| multi_leg | — | — | — | — | not measured | — |
+| multi_leg | — | — | offered | — | not measured | — |
 
-- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-11-19 · protection native_pair · fees 0/0/0/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
-- future: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · protection unverified · fees not measured
-- option: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · protection unverified · fees 0/0/0.5/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
-- crypto: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · protection unverified · fees not measured
+- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-12-17 · protection native_pair · fees 0/0/0/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
+- future: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees not measured
+- option: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees 0/0/0.5/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
+- crypto: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees not measured
 - future_option: not measured · protection unverified · fees not measured
-- forex: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · fees not measured
+- forex: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · fees not measured
 
 ## Data
 

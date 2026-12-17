@@ -1,7 +1,7 @@
 //! `RhAgenticBars` — the Agentic credential as a history provider.
 //!
 //! One symbol per ask on [`HistoricalData::get_bars`]; the population plane
-//! asks [`HistoricalData::get_bars_many`], which sends the 10 names
+//! asks [`HistoricalData::get_bars_many`], which sends the 75 names
 //! `get_equity_historicals` takes in ONE call — the cap this file's
 //! [`HistoricalData::batch`] states. An OCC contract reads
 //! `get_option_historicals` and a `$`-index `get_index_historicals`, one symbol
@@ -338,7 +338,7 @@ impl RhAgenticBars {
 }
 
 impl HistoricalData for RhAgenticBars {
-    /// The vendor's own cap: eleven names in one call is refused loudly.
+    /// The vendor's own cap: 76 names in one call is refused loudly.
     fn batch(&self) -> usize {
         crate::mcp::MAX_SYMBOLS_PER_CALL
     }

@@ -153,10 +153,14 @@ pub const MAX_SYMBOLS_PER_QUOTE: usize = 20;
 /// The vendor's own cap on symbols per `get_equity_price_book` call.
 pub const MAX_SYMBOLS_PER_BOOK: usize = 4;
 
-/// The vendor's own cap on symbols per `get_equity_historicals` call — 11 is
-/// refused loudly with
-/// `too many symbols for get_equity_historicals (max 10, got 11)`.
-pub const MAX_SYMBOLS_PER_CALL: usize = 10;
+/// The vendor's own cap on symbols per `get_equity_historicals` call with an
+/// interval: 76 is refused loudly with
+/// `too many symbols for get_equity_historicals (max 75, got 76)` (2026-12-17).
+pub const MAX_SYMBOLS_PER_CALL: usize = 75;
+
+/// The cap `get_option_historicals` and `get_index_historicals` state on ids per
+/// call; Taji holds index quotes to it too.
+pub const MAX_IDS_PER_CALL: usize = 10;
 
 /// Refresh the access token when it expires within this.
 ///

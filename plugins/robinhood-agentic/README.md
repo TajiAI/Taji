@@ -122,11 +122,11 @@ The account budget, 5 calls a second for accounts, portfolio, positions, orders 
 | Class | Offered | Multi-leg | Source URL | As of |
 |---|---|---|---|---|
 | Equity | yes | — | robinhood.com/us/en/agentic-trading/ | 2026-09-22 |
-| Option | yes | no | `place_option_order` refused a 2-leg spread its review accepted: "multi-leg option orders are not available through this tool yet" | 2026-11-19 |
+| Option | yes | yes | `place_option_order`'s description: 1 to 4 legs, opening more than one at option level 3 on a margin or limited-margin account. Not walked | 2026-12-17 |
 | Future | — | — | the vendor's `tools/list` names no futures tool | 2026-09-23 |
 | Crypto | yes | — | robinhood.com/us/en/agentic-trading/ | 2026-09-22 |
 
-Multi-leg was refused by `place_option_order` (2026-11-19); the review accepts 2- and 4-leg previews (`OPTION_NOT_ENOUGH_SHARES_FOR_COLLATERAL` on a defined-risk spread) at any price. The tool's description now offers 2 to 4 legs at option level 3 on a margin or limited-margin account, and none on a cash one (2026-12-17); the Agentic account is cash, so Taji still refuses multi-leg. Not re-walked.
+`place_option_order` refused a 2-leg spread its review accepted on 2026-11-19: "multi-leg option orders are not available through this tool yet". The review accepts 2- and 4-leg previews (`OPTION_NOT_ENOUGH_SHARES_FOR_COLLATERAL` on a defined-risk spread) at any price. The tool's description of 2026-12-17 offers 2 to 4 legs at option level 3 on a margin or limited-margin account, and none on a cash or retirement one. Taji sends a spread as one order of its legs, the net as `price` with its `direction`. No spread has been placed live since.
 
 An equity bracket is no one Robinhood order: its entry goes as a plain `place_equity_order`, and once the entry is done Taji places its pair as one `place_advanced_order` OCO over the whole shares filled. Not yet walked live.
 
