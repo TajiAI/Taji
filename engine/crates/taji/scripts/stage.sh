@@ -5,7 +5,7 @@ set -euo pipefail
 #   <dir>/bin/        the kernel, `bun` and the programs it runs (`taji-mcp.js`,
 #                     `taji-link.js`, `taji-register.js`,
 #                     `taji-process.js` with its declarations `taji-process.d.ts`),
-#                     the Go sidecar `taji-tailscale` (`.exe` on Windows), on mac the Touch ID helper `taji-unlock`, and
+#                     the sidecars `taji-tailscale` (Go) and `taji-robinhood-window` (`.exe` on Windows), on mac the Touch ID helper `taji-unlock`, and
 #                     `taji-rustc/`, the compiler of a written indicator: `rustc`, its
 #                     driver, LLVM and `rust-lld` from the toolchain rust-toolchain.toml pins
 #                     for the package's host, and the std-less wasm32 sysroot and the SDK's rlibs
@@ -32,7 +32,7 @@ set -euo pipefail
 # (glibc 2.39 floor: Debian 13, Ubuntu 24.04 and later); `windows` cross-builds
 # from Linux or a Mac through cargo-xwin (`cargo install cargo-xwin`, clang-cl
 # 19 or later beside it, the MSVC STL's floor: `brew install llvm lld`, found off PATH, or LLVM's release tarball on
-# Linux). The mac arm signs `taji`, `bun`, `taji-tailscale`, `taji-unlock`, `taji-rustc/`'s binaries and the plugins' programs ad-hoc.
+# Linux). The mac arm signs `taji`, `bun`, `taji-tailscale`, `taji-robinhood-window`, `taji-unlock`, `taji-rustc/`'s binaries and the plugins' programs ad-hoc.
 # The kernel is built with TAJI_UPDATE_URL set to GitHub's latest-release API
 # (`taji::update`), the page its update notice asks, unless the caller sets
 # TAJI_UPDATE_URL (even empty); a source build has none.
@@ -96,7 +96,7 @@ check() { # <staged dir>
         fi
     done
     # A clean Windows has no VC++ redistributable: a PE names each DLL it imports in plain bytes.
-    for f in "$1"/bin/taji.exe "$1"/bin/taji-tailscale.exe "$1"/plugins/*/*.exe; do
+    for f in "$1"/bin/taji.exe "$1"/bin/taji-tailscale.exe "$1"/bin/taji-robinhood-window.exe "$1"/plugins/*/*.exe; do
         [[ -f $f ]] || continue
         ! LC_ALL=C grep -aiqE '(vcruntime|msvcp)[0-9_a-z]*\.dll' "$f" ||
             { echo "stage.sh check: ${f#"$1"/} imports the VC++ redistributable" >&2; missing=1; }
@@ -281,6 +281,8 @@ else
 fi
 "${CARGO[@]}" "${KERNEL[@]}"
 cp "$OUTDIR/$KERNEL_BIN$EXE" "$DIR/bin/taji$EXE"
+"${CARGO[@]}" -p taji-robinhood-window
+cp "$OUTDIR/taji-robinhood-window$EXE" "$DIR/bin/"
 # The compiler bundle `taji-script`'s rustc.rs finds beside the kernel (M7i decision 4), from the pinned toolchain for the
 # package's host, whichever host stages it: rustc, its driver, LLVM (linked into the driver on Windows) and rust-lld.
 case $OS in
@@ -365,7 +367,7 @@ esac
 if [[ $OS == mac ]]; then
     xcrun swiftc -O -target arm64-apple-macos26.0 engine/crates/taji/unlock/taji-unlock.swift -o "$DIR/bin/taji-unlock"
 fi
-for f in "taji$EXE" "bun$EXE" "taji-tailscale$EXE" taji-mcp.js taji-link.js taji-register.js \
+for f in "taji$EXE" "bun$EXE" "taji-tailscale$EXE" "taji-robinhood-window$EXE" taji-mcp.js taji-link.js taji-register.js \
     taji-process.js taji-process.d.ts; do
     [[ -s "$DIR/bin/$f" ]] || { echo "bin/$f is missing or empty: its build failed" >&2; exit 1; }
 done
@@ -373,10 +375,10 @@ if [[ $OS == mac ]]; then
     # Bun's own entitlements and hardened runtime kept: under seatbelt, JIT memory without allow-jit is refused and a
     # `[process.bun]` plugin dies before its hello.
     codesign --force -s - --preserve-metadata=entitlements,flags "$DIR/bin/bun"
-    for bin in taji taji-tailscale taji-unlock; do
+    for bin in taji taji-tailscale taji-robinhood-window taji-unlock; do
         codesign --force -s - "$DIR/bin/$bin"
     done
-    for bin in taji bun taji-tailscale taji-unlock; do
+    for bin in taji bun taji-tailscale taji-robinhood-window taji-unlock; do
         codesign --verify --strict "$DIR/bin/$bin"
     done
     [[ $(codesign -d --entitlements - "$DIR/bin/bun" 2> /dev/null) == *com.apple.security.cs.allow-jit* ]] ||
@@ -405,6 +407,7 @@ for d in "$DIR"/plugins/*/; do
     [[ ! -f plugins/$id/Cargo.toml ]] ||
         cargo about generate --format json -c about.toml -m "plugins/$id/Cargo.toml" --locked --fail -o "$META/plugin-$id.json"
 done
+cargo about generate --format json -c about.toml -m plugins/robinhood-web/window-helper/Cargo.toml --locked --fail -o "$META/window-helper.json"
 # uv's own crates: python.sh left its source in $META.
 cargo about generate --format json -c about.toml -m "$META"/uv-*/crates/uv/Cargo.toml --locked --fail -o "$META/uv.json"
 # The checkers' crates, off their release sources (PyPI's sdists trim the workspace, which --locked refuses): each laid in

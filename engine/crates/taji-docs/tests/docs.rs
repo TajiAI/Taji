@@ -609,6 +609,8 @@ const NOT_CONFIGURATION: &[&str] = &[
     "TAJI_RATE_LIMITED",
     // taji-host's registry lib test re-execs itself as a dead kernel under it.
     "TAJI_REGISTRY_DEAD_KERNEL",
+    // taji-robinhood-window's test stands a script in for Chrome with it.
+    "TAJI_ROBINHOOD_CHROME",
     "TAJI_SCRIPT_BARE_PROBE",
     // taji-open's build.rs stamp of the sources, read at compile time by the headless example and suite.
     "TAJI_SOURCES",

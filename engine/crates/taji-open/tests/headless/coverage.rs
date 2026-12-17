@@ -64,6 +64,13 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "link/data/unlink",
         Why::Elsewhere("taji-open --test heavy_signs_in"),
     ),
+    // No source this kernel holds reopens: Robinhood Web's does only under `TAJI_ROBINHOOD_WINDOW=1`.
+    (
+        "link/data/reopen",
+        Why::Elsewhere(
+            "taji --lib kernel::lazy_root_tests::reopen_reopens_the_named_providers_source",
+        ),
+    ),
     (
         "link/plugin/oauth",
         Why::Elsewhere("taji-open --test heavy_signs_in"),

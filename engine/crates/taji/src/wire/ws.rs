@@ -1570,6 +1570,10 @@ pub struct Sourcing {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pin: Option<Option<&'static str>>,
+    /// A bars stream's: each linked provider reading the class's bars whose feed is down, in the hub's order; absent on a tick stream's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<DownProvider>")]
+    down: Option<Vec<DownProvider>>,
     /// A spread's tick status: whether its provider streams it as one instrument; else absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
@@ -1591,6 +1595,17 @@ pub struct ProviderCandidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     reason: Option<&'static str>,
+}
+
+/// A provider whose feed is down, as a bars `status` names it.
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct DownProvider {
+    /// The provider's word.
+    provider: &'static str,
+    /// Why it is down, the provider's words.
+    reason: String,
+    /// Whether `POST /verb/link/data/reopen` `{provider}` starts it again.
+    reopen: bool,
 }
 
 /// A refusal: of a subscription, which ends, or of a `get`.
@@ -2161,6 +2176,7 @@ pub(crate) fn status(record: &Provenance) -> Sourcing {
         draws: None,
         providers: None,
         pin: None,
+        down: None,
         native: None,
     }
 }
@@ -2174,31 +2190,47 @@ pub(super) struct Sourced {
 impl Sourced {
     /// [`status`] with `draws` (the scopes each provider that answered
     /// spends, as `link/rate_limits` names them), `providers` (the hub's
-    /// candidates for the key) and `pin`.
+    /// candidates for the key), `down` (the hub's down providers of the
+    /// key's class) and `pin`.
     fn status(&self, record: &Provenance) -> Sourcing {
         let hub = self.hub.as_deref();
+        let class = self.key.symbol.class();
         sourced(
             status(record),
-            super::limits::draws(hub, &record.spent, "bars", self.key.symbol.class()),
+            super::limits::draws(hub, &record.spent, "bars", class),
             hub.map(|hub| candidates(hub, &self.key))
+                .unwrap_or_default(),
+            hub.zip(class)
+                .map(|(hub, class)| hub.down(class).iter().map(down).collect())
                 .unwrap_or_default(),
             self.key.provider,
         )
     }
 }
 
-/// A bars `status` with its `draws`, `providers` and `pin`.
+/// A bars `status` with its `draws`, `providers`, `down` and `pin`.
 pub(super) fn sourced(
     status: Sourcing,
     draws: Vec<super::limits::Draw>,
     providers: Vec<ProviderCandidate>,
+    down: Vec<DownProvider>,
     pin: Option<ProviderId>,
 ) -> Sourcing {
     Sourcing {
         draws: Some(draws),
         providers: Some(providers),
         pin: Some(pin.map(ProviderId::wire)),
+        down: Some(down),
         ..status
+    }
+}
+
+/// `one` as a status names it.
+pub(super) fn down(one: &taji_trading::hub::source::Down) -> DownProvider {
+    DownProvider {
+        provider: one.provider.wire(),
+        reason: one.reason.clone(),
+        reopen: one.reopen,
     }
 }
 
@@ -9901,6 +9933,42 @@ mod tests {
             drawn.iter().all(|row| ["tradestation", "alpaca"]
                 .contains(&row["provider"].as_str().unwrap_or_default())),
             "{status}"
+        );
+    }
+
+    /// A bars status carries each down provider as the hub names it,
+    /// `reopen` false where the provider does not reopen.
+    #[test]
+    fn a_bars_status_carries_each_down_provider() {
+        let row = |provider, reopen| taji_trading::hub::source::Down {
+            provider,
+            reason: "its window closed".into(),
+            reopen,
+        };
+        let bars = to_wire(sourced(
+            status(&Provenance::default()),
+            Vec::new(),
+            Vec::new(),
+            [
+                row(taji_alpaca::provider(), true),
+                row(taji_tradestation::provider(), false),
+            ]
+            .iter()
+            .map(down)
+            .collect(),
+            None,
+        ));
+        assert_eq!(
+            bars["down"],
+            json!([
+                {"provider": "alpaca", "reason": "its window closed", "reopen": true},
+                {"provider": "tradestation", "reason": "its window closed", "reopen": false},
+            ])
+        );
+        assert!(
+            to_wire(status(&Provenance::default()))
+                .get("down")
+                .is_none()
         );
     }
 

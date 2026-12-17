@@ -277,6 +277,7 @@ test("a status frame fills the load's facts, and alone shows a pane with no rows
     gaps: [],
     draws: [],
     providers: [],
+    down: [],
     session: "regular",
     adjusted: true,
     prev_close: null,

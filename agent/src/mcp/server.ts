@@ -120,7 +120,7 @@ const CONSEQUENCES: Record<string, string> = {
     "never comes back here. Then `wait` on `link` to hear the link land.",
   robinhood_web:
     "Call `ui_open` with form `robinhood-web`. The user clicks Sign in on Taji's link sheet, Taji opens their own " +
-    "browser (Chrome, Edge, Chromium or Brave) on Robinhood's login, and they sign in there; the password and MFA stay in the browser and nothing " +
+    "Google Chrome (the only browser it supports) on Robinhood's login, and they sign in there; the password and MFA stay in the browser and nothing " +
     "comes back here. It reads market data only. Then `wait` on `link` to hear the link land.",
   none: "Nothing linked. Taji runs on its own data until you link something.",
 };

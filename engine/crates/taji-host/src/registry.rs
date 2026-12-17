@@ -654,7 +654,7 @@ mod tests {
             dir.path().join("run"),
         );
         runs.ceiling = Ceiling {
-            resident: 1024,
+            footprint: 1024,
             cpu: None,
         };
         let ran = guarded(run(

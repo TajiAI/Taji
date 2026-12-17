@@ -29,6 +29,7 @@ pub mod client;
 pub mod dxlink;
 mod offer;
 pub mod source;
+mod window;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -58,8 +59,18 @@ impl taji_plugin::Plugin for Plugin {
         taji_plugin::Manifest::parse(include_str!("../taji-plugin.toml"))
     }
 
+    /// The window's sidecar is registered with the switch off too, as the manifest declares it.
     fn build(&self, b: &mut taji_plugin::Build) {
-        b.source(source::RobinhoodWeb::default);
+        let on = std::env::var_os("TAJI_ROBINHOOD_WINDOW").is_some_and(|v| v == "1");
+        let dir = taji_plugin::state_dir().join("robinhood-window");
+        let window = Arc::new(window::Shared::new(b.sidecar("window"), dir, on));
+        b.source(move || {
+            if window.on() {
+                source::RobinhoodWeb::windowed(window.clone())
+            } else {
+                source::RobinhoodWeb::default()
+            }
+        });
         b.mark(include_bytes!("../ui/mark.svg").as_slice());
     }
 }
@@ -201,7 +212,7 @@ fn this_minute_ms() -> i64 {
     taji_plugin::clock::now().as_second().div_euclid(60) * 60_000
 }
 
-enum Control {
+pub(crate) enum Control {
     Add(Vec<Entry>),
     Remove(Vec<Entry>),
 }
@@ -304,16 +315,24 @@ impl State {
     }
 
     /// `entries` added at the vendor: on the running session, else on one
-    /// dialled now, which sends what is held once up.
+    /// dialled now, which sends what is held once up. A window's session is
+    /// its orders alone, which the window task reads.
     fn add(&mut self, inner: &Arc<Inner>, entries: Vec<Entry>) {
-        match &self.session {
-            Some(_) => self.order(Control::Add(entries)),
-            None => {
+        if self.session.is_some() {
+            self.order(Control::Add(entries));
+            return;
+        }
+        let id = self.next;
+        self.next += 1;
+        match &inner.transport {
+            Transport::Socket(_) => {
                 let (control, orders) = mpsc::unbounded_channel();
-                let id = self.next;
-                self.next += 1;
                 self.session = Some((id, control));
                 tokio::spawn(session_loop(inner.clone(), id, orders));
+            }
+            Transport::Window(end) => {
+                self.session = Some((id, end.orders.clone()));
+                self.order(Control::Add(entries));
             }
         }
     }
@@ -346,8 +365,22 @@ fn refusal(why: &Lost) -> BrokerageError {
     }
 }
 
-struct Inner {
-    client: Arc<WebClient>,
+/// The window task's end of a window stream: where its subscriptions are
+/// ordered, and why the window is down while it is.
+pub(crate) struct WindowEnd {
+    pub orders: mpsc::UnboundedSender<Control>,
+    pub down: Arc<Mutex<Option<String>>>,
+}
+
+/// What carries a stream: its own md socket over a login, or the Legend
+/// window, which has no login.
+enum Transport {
+    Socket(Arc<WebClient>),
+    Window(WindowEnd),
+}
+
+pub(crate) struct Inner {
+    transport: Transport,
     /// Every subscription under ONE lock: whether one is new and whether the
     /// socket runs is one decision.
     state: Mutex<State>,
@@ -373,17 +406,29 @@ impl RhWebStream {
     /// The socket over `client`; nothing dials until the first subscription.
     #[must_use]
     pub fn new(client: Arc<WebClient>) -> Self {
+        Self::over(Transport::Socket(client))
+    }
+
+    fn windowed(&self) -> bool {
+        matches!(self.0.transport, Transport::Window(_))
+    }
+
+    fn over(transport: Transport) -> Self {
         Self(Arc::new(Inner {
-            client,
+            transport,
             state: Mutex::default(),
             status: broadcast::channel(16).0,
             keepalive: broadcast::channel(16).0,
         }))
     }
 
+    /// The socket's client; a window stream has none.
     #[must_use]
-    pub fn client(&self) -> &Arc<WebClient> {
-        &self.0.client
+    pub fn client(&self) -> Option<&Arc<WebClient>> {
+        match &self.0.transport {
+            Transport::Socket(client) => Some(client),
+            Transport::Window(_) => None,
+        }
     }
 
     /// The `stream` row: the distinct symbols the socket carries now. Robinhood
@@ -403,7 +448,8 @@ impl RhWebStream {
     /// `BTC/USD:CXBITS`, `/MNQZ26:XCME`), off its typed form alone, and the
     /// series its candles are asked as. A future's names its exchange, held
     /// once [`WebClient::futures_product`] read its root; a front continuous
-    /// is its root's series (`/MNQ:XCME`), as the web app charts it.
+    /// is its root's series (`/MNQ:XCME`), as the web app charts it, and
+    /// `/MNQ` through the window, which charts no dated contract.
     ///
     /// # Errors
     /// [`BrokerageError::Unsupported`] for an item with no spelling, a later
@@ -412,7 +458,12 @@ impl RhWebStream {
         let none =
             || BrokerageError::Unsupported(format!("robinhood-web has no md spelling for {item}"));
         let exchange = |root: &str| {
-            self.0.client.exchange_of(root).ok_or_else(|| {
+            let client = self.client().ok_or_else(|| {
+                BrokerageError::Unsupported(
+                    "robinhood-web's window charts a future's front continuous alone".into(),
+                )
+            })?;
+            client.exchange_of(root).ok_or_else(|| {
                 BrokerageError::Unsupported(format!(
                     "robinhood-web: read /{root}'s instrument first"
                 ))
@@ -427,6 +478,10 @@ impl RhWebStream {
                     )));
                 }
                 let root = future_root(spelling).ok_or_else(none)?;
+                // The window has no client to read the exchange; its tap keys Legend's `/ROOT:EXCH` rows by root.
+                if self.windowed() {
+                    return Ok((format!("/{root}"), Series::FuturesRoot));
+                }
                 return Ok((format!("/{root}:{}", exchange(root)?), Series::FuturesRoot));
             }
             _ => return Err(none()),
@@ -479,8 +534,8 @@ impl RhWebStream {
     /// # Errors
     /// As [`Self::spell`], and a root no product names.
     async fn spelled(&self, item: &Subject) -> Result<(String, Series), BrokerageError> {
-        if let Some(root) = root_of(item) {
-            self.0.client.futures_product(root).await?;
+        if let (Some(root), Some(client)) = (root_of(item), self.client()) {
+            client.futures_product(root).await?;
         }
         self.spell(item)
     }
@@ -514,6 +569,11 @@ impl RhWebStream {
         &self,
         asks: &[(Feed, &Subject)],
     ) -> Result<Vec<broadcast::Receiver<Tick>>, BrokerageError> {
+        if self.windowed() {
+            return Err(BrokerageError::Unsupported(
+                "robinhood-web's window streams 1m bars alone".into(),
+            ));
+        }
         let mut subs = Vec::with_capacity(asks.len());
         for &(feed, item) in asks {
             if feed == Feed::Bars {
@@ -558,6 +618,29 @@ impl RhWebStream {
         let mut state = locked(&self.0.state);
         if let Some(why) = &state.ended {
             return Err(refusal(why));
+        }
+        if self.windowed() {
+            // A bars sub no consumer holds is not the window's one symbol: let it go first, as `prune` would.
+            let idle: Vec<Sub> = (state.subs.iter())
+                .filter(|(held, h)| held.feed == Feed::Bars && !h.fan.held())
+                .filter(|(held, _)| subs.iter().all(|(sub, ..)| sub != *held))
+                .map(|(held, _)| held.clone())
+                .collect();
+            let removed: Vec<Entry> = (idle.iter())
+                .filter_map(|sub| state.subs.remove(sub))
+                .flat_map(|held| held.entries)
+                .collect();
+            if !removed.is_empty() {
+                state.remove(removed);
+            }
+        }
+        let other = |sub: &Sub| {
+            (state.subs.keys()).any(|held| held.feed == Feed::Bars && held.symbol != sub.symbol)
+        };
+        if self.windowed() && subs.iter().any(|(sub, ..)| other(sub)) {
+            return Err(BrokerageError::Provider(
+                "robinhood-web's window streams one symbol at a time".into(),
+            ));
         }
         let mut rxs = Vec::with_capacity(subs.len());
         let mut added = Vec::new();
@@ -650,6 +733,11 @@ impl RhWebStream {
         (start, end): (i64, i64),
         now: bool,
     ) -> Result<OptionStats, BrokerageError> {
+        if self.windowed() {
+            return Err(BrokerageError::Unsupported(
+                "robinhood-web's window reads no option statistics".into(),
+            ));
+        }
         let (symbol, series) = self.spelled(item).await?;
         let daily = history_entry((&symbol, series), Timeframe::Daily, start)?;
         let optstat = now.then(|| Entry::optstat(&symbol));
@@ -698,6 +786,58 @@ impl RhWebStream {
     }
 }
 
+impl RhWebStream {
+    /// The stream the window task at `end` carries.
+    pub(crate) fn window(end: WindowEnd) -> Self {
+        Self::over(Transport::Window(end))
+    }
+
+    /// The one bars symbol held, which the window's chart should show.
+    pub(crate) fn wanted_bars(&self) -> Option<String> {
+        (locked(&self.0.state).subs.keys())
+            .find(|sub| sub.feed == Feed::Bars)
+            .map(|sub| sub.symbol.clone())
+    }
+
+    /// The running session's id, `None` while none runs.
+    fn running(&self) -> Option<u64> {
+        locked(&self.0.state).session.as_ref().map(|(id, _)| *id)
+    }
+
+    /// The window's live 1m `Candle` rows to their bars consumers.
+    pub(crate) fn deliver(&self, rows: Vec<Value>) {
+        if let Some(id) = self.running() {
+            route(&self.0, id, Kind::Candle, rows);
+        }
+    }
+
+    /// The window heard the md socket's keepalive.
+    pub(crate) fn beat(&self) {
+        let _ = self.0.keepalive.send(());
+    }
+
+    /// The window is up.
+    pub(crate) fn up(&self) {
+        let _ = self.0.status.send(StreamStatus::Connected);
+    }
+
+    /// The subscriptions no consumer holds let go, as a socket's sweep does.
+    pub(crate) fn sweep(&self) {
+        if let Some(id) = self.running() {
+            prune(&self.0, id);
+        }
+    }
+
+    /// Every subscription drops and the session clears, but the stream is not
+    /// ended: a closed window comes back, and a later subscription opens.
+    pub(crate) fn lapse(&self) {
+        let mut state = locked(&self.0.state);
+        state.subs.clear();
+        state.session = None;
+        let _ = self.0.status.send(StreamStatus::Disconnected);
+    }
+}
+
 enum Rx {
     Ticks(broadcast::Receiver<Tick>),
     Bars(broadcast::Receiver<BarEvent>),
@@ -731,6 +871,19 @@ fn history_entry(
     })
 }
 
+/// Whether the window streams `item`'s bars: an equity of 1-5 letters A-Z, a crypto pair or a future, of which
+/// [`RhWebStream::spell`] takes a USD pair and a front continuous alone.
+fn window_bars(item: &Subject) -> bool {
+    match item {
+        Subject::Instrument(Instrument::Equity { symbol }) => {
+            (1..=5).contains(&symbol.len()) && symbol.bytes().all(|b| b.is_ascii_uppercase())
+        }
+        Subject::Instrument(Instrument::Crypto { .. } | Instrument::Future { .. })
+        | Subject::Continuous { .. } => true,
+        _ => false,
+    }
+}
+
 /// The root whose `futures_product` a dated or front continuous future's
 /// spelling needs read first; a later rank is refused unread.
 fn root_of(item: &Subject) -> Option<&str> {
@@ -755,6 +908,11 @@ impl LiveStream for RhWebStream {
             if timeframe != Timeframe::OneMinute {
                 return Err(BrokerageError::Provider(format!(
                     "robinhood-web streams 1m bars only, not {timeframe}"
+                )));
+            }
+            if self.windowed() && !window_bars(&item) {
+                return Err(BrokerageError::Unsupported(format!(
+                    "robinhood-web's window streams an equity's, a crypto's or a future's bars, not {item}'s"
                 )));
             }
             let (symbol, series) = self.spelled(&item).await?;
@@ -786,8 +944,15 @@ impl LiveStream for RhWebStream {
         Some(self.0.status.subscribe())
     }
 
+    /// A window stream not ended answers why its window is down.
     fn ended(&self, _item: &Subject) -> Option<String> {
-        locked(&self.0.state).ended.as_ref().map(Lost::to_string)
+        if let Some(why) = &locked(&self.0.state).ended {
+            return Some(why.to_string());
+        }
+        match &self.0.transport {
+            Transport::Window(end) => locked(&end.down).clone(),
+            Transport::Socket(_) => None,
+        }
     }
 
     fn keepalive_rx(&self) -> Option<broadcast::Receiver<()>> {
@@ -824,6 +989,11 @@ impl HistoricalData for RhWebStream {
     ) -> BoxFut<'_, Vec<OHLCV>> {
         let item = item.clone();
         Box::pin(async move {
+            if self.windowed() {
+                return Err(BrokerageError::Unsupported(
+                    "robinhood-web's window serves no history".into(),
+                ));
+            }
             let spelled = self.spelled(&item).await?;
             answer(self.history(spelled, timeframe, (start, end)), timeframe).await
         })
@@ -1006,9 +1176,12 @@ async fn run(
     id: u64,
     orders: &mut mpsc::UnboundedReceiver<Control>,
 ) -> Result<(), Lost> {
+    let Transport::Socket(client) = &inner.transport else {
+        unreachable!("only a socket stream runs a session");
+    };
     // Released when this connection ends, before any redial.
-    let _socket = (inner.client.open_socket()).map_err(|full| Lost::Again(full.to_string()))?;
-    let mut conn = Conn::open(&inner.client).await?;
+    let _socket = (client.open_socket()).map_err(|full| Lost::Again(full.to_string()))?;
+    let mut conn = Conn::open(client).await?;
     // The held set is the truth: whatever was queued while down is in it.
     loop {
         match orders.try_recv() {
@@ -1042,18 +1215,16 @@ async fn run(
                 Some(Control::Remove(entries)) => subscribe(&mut conn, &[], &entries, false).await?,
             },
             frame = conn.next() => match frame? {
-                Frame::Rows { channel, rows } => {
-                    if matches!(Kind::on(channel), Some(Kind::History | Kind::Configuration)) {
-                        snapshot(inner, id, rows);
-                    } else {
-                        route(inner, id, channel, rows);
-                    }
-                }
+                Frame::Rows { channel, rows } => match Kind::on(channel) {
+                    Some(Kind::History | Kind::Configuration) => snapshot(inner, id, rows),
+                    Some(kind) => route(inner, id, kind, rows),
+                    None => {}
+                },
                 Frame::Keepalive => {
                     let _ = inner.keepalive.send(());
                 }
                 Frame::Authorized(false) => {
-                    inner.client.forget_stream_token().await;
+                    client.forget_stream_token().await;
                     return Err(Lost::Again("robinhood-web: the md socket's token lapsed".into()));
                 }
                 Frame::Closed(channel) => {
@@ -1062,7 +1233,7 @@ async fn run(
                     )));
                 }
                 Frame::Error { channel: 0, words } => {
-                    inner.client.forget_stream_token().await;
+                    client.forget_stream_token().await;
                     return Err(Lost::Again(words));
                 }
                 Frame::Error { channel, words } => {
@@ -1222,14 +1393,11 @@ fn snapshot(inner: &Inner, id: u64, rows: Vec<Value>) {
     }
 }
 
-/// Each row to the subscription its channel and `eventSymbol` name: a
+/// Each row to the subscription its kind and `eventSymbol` name: a
 /// candle as its forming bar unless older than the newest sent, a newer
 /// minute's first after the last row held closed; every other row
 /// as itself, one [`Tick::Rows`] per symbol.
-fn route(inner: &Inner, id: u64, channel: u64, rows: Vec<Value>) {
-    let Some(kind) = Kind::on(channel) else {
-        return;
-    };
+fn route(inner: &Inner, id: u64, kind: Kind, rows: Vec<Value>) {
     let feed = match kind {
         Kind::Quote => Feed::Quotes,
         Kind::Trade | Kind::TradeEth => Feed::Trades,

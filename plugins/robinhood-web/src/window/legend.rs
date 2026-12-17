@@ -1,0 +1,1130 @@
+//! Steering Legend through the client: controls found by role and accessible name, each click checked against a
+//! closed list and hit-tested first, keys from a closed set, fixed delays. It reads no URL and no file; the caller
+//! checks the layout and the page's visibility (off the tap) and confirms a steer through the tap.
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::time::{Instant, sleep};
+
+use super::cdp::{Cdp, CdpError, Method};
+
+const ROLES: &[&str] = &["button", "menuitem", "textbox", "dialog", "alertdialog"];
+const NEVER: &[&str] = &[
+    "buy",
+    "sell",
+    "order",
+    "trade",
+    "ladder",
+    "position",
+    "account",
+    "auto-send",
+    "delete",
+];
+const BUTTONS: &[&str] = &[OPEN_PRESETS, START_FROM_SCRATCH, ADD_CHART, SELECT_INTERVAL];
+pub(crate) const OPEN_PRESETS: &str = "Open preset layouts popover";
+const START_FROM_SCRATCH: &str = "Start from scratch";
+const ADD_CHART: &str = "Add chart";
+const SELECT_INTERVAL: &str = "Select an Interval";
+const ONE_MINUTE: &str = "1 minute";
+const SEARCH: &str = "Search symbols";
+pub(crate) const ROW: &str = "the symbol's row";
+pub(crate) const VISIBLE: &str = "a visible page";
+const UNLINKED: &str = "Secondary Foreground";
+/// The link menu's no-link entry (R14 n15).
+const UNLINK: &str = "Secondary Foreground Unlinked";
+const LINKS: &[&str] = &[
+    UNLINKED, "Blue", "Orange", "Pink", "Purple", "Green", "Yellow",
+];
+
+const HIT_TRIES: usize = 20;
+const HIT_GAP: Duration = Duration::from_millis(150);
+const REREAD: Duration = Duration::from_millis(300);
+
+#[derive(Clone)]
+pub(crate) struct Node {
+    pub role: String,
+    pub name: String,
+    pub backend: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Miss {
+    NotThere(&'static str),
+    Covered,
+    Zoomed,
+    Dialog,
+    Refused,
+    Cdp(CdpError),
+}
+
+impl From<CdpError> for Miss {
+    fn from(e: CdpError) -> Self {
+        Miss::Cdp(e)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Key {
+    Enter,
+    Escape,
+    SelectAll,
+}
+
+pub(crate) struct Page<'a> {
+    pub cdp: &'a Cdp,
+    pub session: &'a str,
+}
+
+fn is_dialog(n: &Node) -> bool {
+    matches!(n.role.as_str(), "dialog" | "alertdialog")
+}
+
+fn named<'n>(role: &'n str, name: &'n str) -> impl Fn(&Node) -> bool + 'n {
+    move |n| n.role == role && n.name == name
+}
+
+fn ticker(name: &str) -> bool {
+    (1..=16).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "./:^-".contains(c))
+}
+
+/// Each chart's (link, symbol) button pair, in tree order: a symbol button directly follows, among buttons, one
+/// named for a link colour.
+pub(crate) fn symbol_buttons(nodes: &[Node]) -> Vec<(&Node, &Node)> {
+    let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
+    b.windows(2)
+        .filter(|w| LINKS.contains(&w[0].name.as_str()) && ticker(&w[1].name))
+        .map(|w| (w[0], w[1]))
+        .collect()
+}
+
+/// Whether `n` may be clicked: on the closed list and off the never list.
+pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
+    let lower = n.name.to_lowercase();
+    if NEVER.iter().any(|w| lower.contains(w)) {
+        return false;
+    }
+    match n.role.as_str() {
+        "button" => {
+            BUTTONS.contains(&n.name.as_str())
+                || symbol_buttons(nodes)
+                    .iter()
+                    .any(|(_, s)| s.backend == n.backend)
+                || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
+                || n.name == UNLINK
+        }
+        "menuitem" => n.name == ONE_MINUTE || n.name == UNLINK,
+        _ => false,
+    }
+}
+
+/// The chart's link and symbol buttons, unless the tree holds no chart or more than one.
+pub(crate) fn symbol_button(nodes: &[Node]) -> Result<(&Node, &Node), Miss> {
+    match symbol_buttons(nodes)[..] {
+        [one] => Ok(one),
+        _ => Err(Miss::NotThere("exactly one chart symbol button")),
+    }
+}
+
+/// The third check before a steer: one chart, unlinked, and no dialog.
+pub(crate) fn check(nodes: &[Node]) -> Result<(), Miss> {
+    let (link, _) = symbol_button(nodes)?;
+    if link.name != UNLINKED {
+        return Err(Miss::NotThere("an unlinked chart"));
+    }
+    if nodes.iter().any(is_dialog) {
+        return Err(Miss::Dialog);
+    }
+    Ok(())
+}
+
+/// `(key, code, windowsVirtualKeyCode)` of a character that may be typed: never one that needs Shift.
+fn key_for(c: char) -> Option<(String, String, i64)> {
+    let (code, vk) = match c {
+        'a'..='z' => (
+            format!("Key{}", c.to_ascii_uppercase()),
+            c.to_ascii_uppercase() as i64,
+        ),
+        '0'..='9' => (format!("Digit{c}"), c as i64),
+        '/' => ("Slash".into(), 191),
+        '.' => ("Period".into(), 190),
+        ' ' => ("Space".into(), 32),
+        _ => return None,
+    };
+    Some((c.to_string(), code, vk))
+}
+
+/// Whether a chart whose symbol button reads `shown` shows `want`: a pair's button reads its base (`BTC` of
+/// `BTC/USD:CXBITS`); a future's its front contract (`/MESH27`: the root, a month code, two year digits), which shows
+/// the root (`/MES`).
+pub(crate) fn shows(shown: &str, want: &str) -> bool {
+    if shown == want || shown == searched(want) {
+        return true;
+    }
+    let Some(month) = shown.strip_prefix(want).filter(|_| want.starts_with('/')) else {
+        return false;
+    };
+    let b = month.as_bytes();
+    b.len() == 3 && b"FGHJKMNQUVXZ".contains(&b[0]) && b[1..].iter().all(u8::is_ascii_digit)
+}
+
+/// What Legend's search is typed and lists a symbol's row by: a pair's base (`BTC` of `BTC/USD:CXBITS`), else the
+/// symbol (`AAPL`, `/MES`).
+fn searched(sym: &str) -> &str {
+    match sym.split_once('/') {
+        Some((base, _)) if !base.is_empty() => base,
+        _ => sym,
+    }
+}
+
+impl Page<'_> {
+    async fn call(&self, m: Method, params: Value) -> Result<Value, Miss> {
+        Ok(self.cdp.call(m, params, Some(self.session)).await?)
+    }
+
+    /// The tree's controls: nodes with a DOM node and one of the roles steering reads.
+    pub(crate) async fn nodes(&self) -> Result<Vec<Node>, Miss> {
+        let t = self
+            .call(Method::AccessibilityGetFullAxTree, json!({}))
+            .await?;
+        Ok(t["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|n| n["ignored"] != true)
+            .filter_map(|n| {
+                let role = n["role"]["value"].as_str().filter(|r| ROLES.contains(r))?;
+                Some(Node {
+                    role: role.to_string(),
+                    name: n["name"]["value"].as_str().unwrap_or_default().to_string(),
+                    backend: n["backendDOMNodeId"].as_i64()?,
+                })
+            })
+            .collect())
+    }
+
+    async fn subtree(&self, backend: i64) -> Result<HashSet<i64>, Miss> {
+        let d = self
+            .call(
+                Method::DomDescribeNode,
+                json!({"backendNodeId": backend, "depth": -1}),
+            )
+            .await?;
+        let mut ids = HashSet::new();
+        let mut stack = vec![&d["node"]];
+        while let Some(x) = stack.pop() {
+            if let Some(id) = x["backendNodeId"].as_i64() {
+                ids.insert(id);
+            }
+            stack.extend(x["children"].as_array().into_iter().flatten());
+        }
+        Ok(ids)
+    }
+
+    /// Whether `hit` is inside a node of the tree whose role is `tooltip`.
+    async fn in_tooltip(&self, hit: i64) -> Result<bool, Miss> {
+        let t = self
+            .call(Method::AccessibilityGetFullAxTree, json!({}))
+            .await?;
+        let tips: Vec<i64> = t["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|n| n["role"]["value"] == "tooltip")
+            .filter_map(|n| n["backendDOMNodeId"].as_i64())
+            .collect();
+        for tip in tips {
+            if self.subtree(tip).await?.contains(&hit) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Clicks `n` at its border quad's centre once a hit test there lands inside it; refuses an unlisted name
+    /// before any call, and a zoomed or scaled page. A hover tooltip over it is moved off once, by the mouse to the
+    /// viewport's bottom-right corner.
+    pub(crate) async fn press(&self, n: &Node, nodes: &[Node]) -> Result<(), Miss> {
+        if !clickable(n, nodes) {
+            return Err(Miss::Refused);
+        }
+        let mut at = None;
+        let mut moved = false;
+        for i in 0..HIT_TRIES {
+            if i > 0 {
+                sleep(HIT_GAP).await;
+            }
+            let model = self
+                .call(Method::DomGetBoxModel, json!({"backendNodeId": n.backend}))
+                .await?;
+            let q: Vec<f64> = model["model"]["border"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .collect();
+            if q.len() != 8 {
+                return Err(Miss::NotThere("a box for the control"));
+            }
+            let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
+            let v = &m["cssVisualViewport"];
+            if v["scale"].as_f64() != Some(1.0) || v["zoom"].as_f64().is_some_and(|z| z != 1.0) {
+                return Err(Miss::Zoomed);
+            }
+            let inside = self.subtree(n.backend).await?;
+            let x = (q[0] + q[2]) / 2.0;
+            let y = (q[1] + q[3] + q[5] + q[7]) / 4.0;
+            let hit = self
+                .call(
+                    Method::DomGetNodeForLocation,
+                    json!({
+                        "x": (x + v["pageX"].as_f64().unwrap_or(0.0)).round() as i64,
+                        "y": (y + v["pageY"].as_f64().unwrap_or(0.0)).round() as i64,
+                        "includeUserAgentShadowDOM": false,
+                        "ignorePointerEventsNone": false,
+                    }),
+                )
+                .await?;
+            let hit = hit["backendNodeId"].as_i64();
+            if hit.is_some_and(|h| inside.contains(&h)) {
+                at = Some((x, y));
+                break;
+            }
+            if !moved
+                && let (Some(h), Some(w), Some(ht)) =
+                    (hit, v["clientWidth"].as_f64(), v["clientHeight"].as_f64())
+                && self.in_tooltip(h).await?
+            {
+                moved = true;
+                self.call(
+                    Method::InputDispatchMouseEvent,
+                    json!({"type": "mouseMoved", "x": w - 1.0, "y": ht - 1.0}),
+                )
+                .await?;
+            }
+        }
+        let (x, y) = at.ok_or(Miss::Covered)?;
+        self.call(
+            Method::InputDispatchMouseEvent,
+            json!({"type": "mouseMoved", "x": x, "y": y}),
+        )
+        .await?;
+        sleep(Duration::from_millis(100)).await;
+        self.call(
+            Method::InputDispatchMouseEvent,
+            json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1}),
+        )
+        .await?;
+        sleep(Duration::from_millis(80)).await;
+        self.call(
+            Method::InputDispatchMouseEvent,
+            json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn stroke(&self, down: Value, up: Value) -> Result<(), Miss> {
+        self.call(Method::InputDispatchKeyEvent, down).await?;
+        sleep(Duration::from_millis(60)).await;
+        self.call(Method::InputDispatchKeyEvent, up).await?;
+        sleep(Duration::from_millis(120)).await;
+        Ok(())
+    }
+
+    pub(crate) async fn key(&self, k: Key) -> Result<(), Miss> {
+        let (key, code, vk) = match k {
+            Key::Enter => ("Enter", "Enter", 13),
+            Key::Escape => ("Escape", "Escape", 27),
+            Key::SelectAll => ("a", "KeyA", 65),
+        };
+        let up = json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": 0});
+        let mut down = up.clone();
+        match k {
+            Key::Enter => {
+                down["type"] = json!("keyDown");
+                down["text"] = json!("\r");
+                down["unmodifiedText"] = json!("\r");
+            }
+            Key::Escape => down["type"] = json!("rawKeyDown"),
+            Key::SelectAll => {
+                down["type"] = json!("rawKeyDown");
+                down["modifiers"] = json!(if cfg!(target_os = "macos") { 4 } else { 2 });
+                down["commands"] = json!(["selectAll"]);
+            }
+        }
+        self.stroke(down, up).await
+    }
+
+    /// Types `text` a character at a time; refuses, before any call, a character outside lowercase letters,
+    /// digits, `/`, `.` and space.
+    pub(crate) async fn type_text(&self, text: &str) -> Result<(), Miss> {
+        let keys = text.chars().map(key_for).collect::<Option<Vec<_>>>();
+        for (key, code, vk) in keys.ok_or(Miss::Refused)? {
+            let up = json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": 0});
+            let mut down = up.clone();
+            down["type"] = json!("keyDown");
+            down["text"] = json!(key);
+            down["unmodifiedText"] = json!(key);
+            self.stroke(down, up).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn escape(&self) -> Result<(), Miss> {
+        self.key(Key::Escape).await
+    }
+
+    /// Re-reads the tree every 300 ms until `pick` names a node: `Dialog` if one shows while it does not,
+    /// `NotThere(what)` after `within`.
+    pub(crate) async fn wait_for(
+        &self,
+        what: &'static str,
+        pick: impl Fn(&Node) -> bool,
+        within: Duration,
+    ) -> Result<(Node, Vec<Node>), Miss> {
+        let nodes = self.until(what, |ns| ns.iter().any(&pick), within).await?;
+        let n = nodes
+            .iter()
+            .find(|n| pick(n))
+            .cloned()
+            .ok_or(Miss::NotThere(what))?;
+        Ok((n, nodes))
+    }
+
+    /// The tree, reread until `done` holds of it, a dialog opens or `within` passes.
+    async fn until(
+        &self,
+        what: &'static str,
+        done: impl Fn(&[Node]) -> bool,
+        within: Duration,
+    ) -> Result<Vec<Node>, Miss> {
+        let end = Instant::now() + within;
+        loop {
+            let nodes = self.nodes().await?;
+            if done(&nodes) {
+                return Ok(nodes);
+            }
+            if nodes.iter().any(is_dialog) {
+                return Err(Miss::Dialog);
+            }
+            if Instant::now() >= end {
+                return Err(Miss::NotThere(what));
+            }
+            sleep(REREAD).await;
+        }
+    }
+
+    /// Runs `f`, pressing Escape if it misses: the step after a click.
+    async fn or_escape<T>(&self, f: impl Future<Output = Result<T, Miss>>) -> Result<T, Miss> {
+        let r = f.await;
+        if r.is_err() {
+            let _ = self.escape().await;
+        }
+        r
+    }
+
+    /// Presses `n`, then waits for the next control, escaping if it does not show.
+    async fn press_to(
+        &self,
+        n: &Node,
+        nodes: &[Node],
+        what: &'static str,
+        pick: impl Fn(&Node) -> bool,
+        within: Duration,
+    ) -> Result<(Node, Vec<Node>), Miss> {
+        self.press(n, nodes).await?;
+        self.or_escape(self.wait_for(what, pick, within)).await
+    }
+
+    /// The page once a layout has drawn: a chart's symbol button, or `Add chart` in an empty layout. A layout
+    /// navigated to draws its charts after its URL changes.
+    pub(crate) async fn settled(&self) -> Result<Vec<Node>, Miss> {
+        let add = named("button", ADD_CHART);
+        self.until(
+            "a chart or Add chart",
+            |ns| !symbol_buttons(ns).is_empty() || ns.iter().any(&add),
+            Duration::from_secs(20),
+        )
+        .await
+    }
+
+    /// The tree once Taji's one chart is unlinked: a new chart can come up in a link colour (R14 n15), and linked
+    /// it would move, and be moved by, the user's widgets of that colour.
+    pub(crate) async fn unlinked(&self) -> Result<Vec<Node>, Miss> {
+        let ns = self.nodes().await?;
+        let (link, _) = symbol_button(&ns)?;
+        if link.name == UNLINKED {
+            return Ok(ns);
+        }
+        let link = link.clone();
+        let unlink =
+            |n: &Node| n.name == UNLINK && matches!(n.role.as_str(), "button" | "menuitem");
+        let (item, ns) = self
+            .press_to(&link, &ns, UNLINK, unlink, Duration::from_secs(3))
+            .await?;
+        self.press(&item, &ns).await?;
+        self.or_escape(self.until(
+            "an unlinked chart",
+            |ns| symbol_button(ns).is_ok_and(|(l, _)| l.name == UNLINKED),
+            Duration::from_secs(3),
+        ))
+        .await
+    }
+
+    /// Opens the preset layouts and presses `Start from scratch`; the caller reads the new layout's id.
+    pub(crate) async fn begin_layout(&self) -> Result<(), Miss> {
+        let (open, ns) = self
+            .wait_for(
+                OPEN_PRESETS,
+                named("button", OPEN_PRESETS),
+                Duration::from_secs(20),
+            )
+            .await?;
+        let (scratch, ns) = self
+            .press_to(
+                &open,
+                &ns,
+                START_FROM_SCRATCH,
+                named("button", START_FROM_SCRATCH),
+                Duration::from_secs(8),
+            )
+            .await?;
+        self.press(&scratch, &ns).await
+    }
+
+    /// Adds a chart on 1 minute to the layout in front.
+    pub(crate) async fn add_chart(&self) -> Result<(), Miss> {
+        let (add, ns) = self
+            .wait_for(
+                ADD_CHART,
+                named("button", ADD_CHART),
+                Duration::from_secs(10),
+            )
+            .await?;
+        let (interval, ns) = self
+            .press_to(
+                &add,
+                &ns,
+                SELECT_INTERVAL,
+                named("button", SELECT_INTERVAL),
+                Duration::from_secs(8),
+            )
+            .await?;
+        let (minute, ns) = self
+            .press_to(
+                &interval,
+                &ns,
+                ONE_MINUTE,
+                named("menuitem", ONE_MINUTE),
+                Duration::from_secs(8),
+            )
+            .await?;
+        self.press(&minute, &ns).await?;
+        self.or_escape(async {
+            sleep(Duration::from_millis(800)).await;
+            match self.nodes().await?.iter().any(is_dialog) {
+                true => Err(Miss::Dialog),
+                false => Ok(()),
+            }
+        })
+        .await
+    }
+
+    /// Switches the one unlinked chart to `sym`, up to Enter: pressed only once Legend lists the symbol's row and
+    /// `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
+    pub(crate) async fn steer(&self, sym: &str, visible: impl Fn() -> bool) -> Result<(), Miss> {
+        let searched = searched(sym);
+        let typed = searched.to_ascii_lowercase();
+        if typed.is_empty() || !typed.chars().all(|c| key_for(c).is_some()) {
+            return Err(Miss::Refused);
+        }
+        let upper = searched.to_ascii_uppercase();
+        let ns = self.unlinked().await?;
+        check(&ns)?;
+        let (_, button) = symbol_button(&ns)?;
+        self.press(button, &ns).await?;
+        self.or_escape(async {
+            self.wait_for(SEARCH, named("textbox", SEARCH), Duration::from_secs(3))
+                .await?;
+            self.key(Key::SelectAll).await?;
+            self.type_text(&typed).await?;
+            let prefix = format!("{upper} ");
+            self.wait_for(
+                ROW,
+                |n| n.role == "menuitem" && (n.name == upper || n.name.starts_with(&prefix)),
+                Duration::from_secs(3),
+            )
+            .await?;
+            if !visible() {
+                return Err(Miss::NotThere(VISIBLE));
+            }
+            Ok(())
+        })
+        .await?;
+        self.key(Key::Enter).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    const LINK: i64 = 10;
+    const SYMBOL: i64 = 11;
+    /// A node inside every control's subtree: the hit test's answer when the control is on top.
+    const INNER: i64 = 1000;
+    /// A hover tooltip, and the node inside it a hit test answers when it covers a control.
+    const TIP: i64 = 20;
+    const TIP_INNER: i64 = 2000;
+
+    fn node(role: &str, name: &str, backend: i64) -> Node {
+        Node {
+            role: role.into(),
+            name: name.into(),
+            backend,
+        }
+    }
+
+    /// A future's button reads its front contract (`/MESH27`: the root, a month code, two year digits), which shows
+    /// the root Taji streams, so the window does not steer to it; another root or a malformed month does not.
+    #[test]
+    fn a_futures_button_shows_its_root() {
+        assert!(shows("/MESH27", "/MES"));
+        assert!(shows("/ESZ26", "/ES"));
+        assert!(shows("AAPL", "AAPL"));
+        assert!(!shows("/MESH27", "/ES"));
+        assert!(!shows("/MESH2", "/MES"));
+        assert!(!shows("/MESA27", "/MES"));
+        assert!(!shows("/MESH27X", "/MES"));
+        assert!(!shows("AAPLH27", "AAPL"));
+    }
+
+    #[test]
+    fn a_crypto_button_shows_its_pair() {
+        assert!(shows("BTC", "BTC/USD:CXBITS"));
+        assert!(!shows("ETH", "BTC/USD:CXBITS"));
+        assert!(!shows("BTC", "BTCX/USD:CXBITS"));
+    }
+
+    fn chart(link: &str, sym: &str) -> Vec<Node> {
+        vec![node("button", link, LINK), node("button", sym, SYMBOL)]
+    }
+
+    fn tree(nodes: &[Node]) -> Value {
+        json!({"nodes": nodes.iter().map(|n| json!({
+            "nodeId": n.backend.to_string(), "ignored": false, "backendDOMNodeId": n.backend,
+            "role": {"type": "role", "value": n.role}, "name": {"type": "computedString", "value": n.name},
+        })).collect::<Vec<_>>()})
+    }
+
+    /// The tree the page shows, given every message sent so far.
+    type Tree = dyn Fn(&[Value]) -> Vec<Node> + Send;
+
+    /// The node under the pointer, given every message sent so far.
+    type Hit = dyn Fn(&[Value]) -> i64 + Send;
+
+    /// What the page answers, given every message sent so far: the tree, and the node under the pointer.
+    struct Look {
+        tree: Box<Tree>,
+        hit: Box<Hit>,
+        viewport: Value,
+    }
+
+    impl Look {
+        fn of(tree: impl Fn(&[Value]) -> Vec<Node> + Send + 'static) -> Self {
+            Look {
+                tree: Box::new(tree),
+                hit: Box::new(|_| INNER),
+                viewport: json!({"pageX": 0, "pageY": 5, "scale": 1, "clientWidth": 800, "clientHeight": 600}),
+            }
+        }
+    }
+
+    type Log = Arc<Mutex<Vec<(Instant, Value)>>>;
+
+    /// A client with session `S1`, on a peer answering by method; the log holds what was sent after the session.
+    async fn rig(look: Look) -> (Cdp, Log) {
+        let (out, mut rx) = mpsc::channel::<String>(16);
+        let (tx, inp) = mpsc::channel(16);
+        let (cdp, _ev) = Cdp::new(out, inp);
+        let log: Log = Arc::default();
+        let seen = log.clone();
+        tokio::spawn(async move {
+            let _ev = _ev;
+            while let Some(line) = rx.recv().await {
+                let m: Value = serde_json::from_str(&line).unwrap();
+                let p = &m["params"];
+                let result = match m["method"].as_str().unwrap() {
+                    "Target.createTarget" => json!({"targetId": "T1"}),
+                    "Target.attachToTarget" => json!({"sessionId": "S1"}),
+                    method => {
+                        let mut l = seen.lock().unwrap();
+                        l.push((Instant::now(), m.clone()));
+                        let sent: Vec<Value> = l.iter().map(|(_, v)| v.clone()).collect();
+                        match method {
+                            "Accessibility.getFullAXTree" => tree(&(look.tree)(&sent)),
+                            "DOM.getBoxModel" => {
+                                json!({"model": {"border": [10, 20, 30, 20, 30, 40, 10, 40]}})
+                            }
+                            "Page.getLayoutMetrics" => {
+                                json!({"cssVisualViewport": look.viewport})
+                            }
+                            "DOM.describeNode" => {
+                                let child = if p["backendNodeId"] == TIP {
+                                    TIP_INNER
+                                } else {
+                                    INNER
+                                };
+                                json!({"node": {"backendNodeId": p["backendNodeId"],
+                                "children": [{"backendNodeId": child}]}})
+                            }
+                            "DOM.getNodeForLocation" => {
+                                json!({"backendNodeId": (look.hit)(&sent)})
+                            }
+                            _ => json!({}),
+                        }
+                    }
+                };
+                tx.send(json!({"id": m["id"], "result": result}).to_string())
+                    .await
+                    .unwrap();
+            }
+        });
+        cdp.call(
+            Method::TargetCreateTarget,
+            json!({"url": "about:blank"}),
+            None,
+        )
+        .await
+        .unwrap();
+        cdp.call(
+            Method::TargetAttachToTarget,
+            json!({"targetId": "T1"}),
+            None,
+        )
+        .await
+        .unwrap();
+        (cdp, log)
+    }
+
+    fn methods(log: &Log) -> Vec<String> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .map(|(_, m)| m["method"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn of(log: &Log, method: &str) -> Vec<Value> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, m)| m["method"] == method)
+            .map(|(_, m)| m["params"].clone())
+            .collect()
+    }
+
+    /// The `(type, key)` of each key event sent.
+    fn keys(log: &Log) -> Vec<(String, String)> {
+        of(log, "Input.dispatchKeyEvent")
+            .iter()
+            .map(|p| {
+                (
+                    p["type"].as_str().unwrap().into(),
+                    p["key"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    }
+
+    fn page(cdp: &Cdp) -> Page<'_> {
+        Page { cdp, session: "S1" }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_never_name_is_refused_before_any_call() {
+        let (cdp, log) = rig(Look::of(|_| Vec::new())).await;
+        let p = page(&cdp);
+        for name in [
+            "Buy",
+            "Sell AAPL",
+            "Place order",
+            "Trade",
+            "Ladder",
+            "Positions",
+            "Account",
+            "Auto-send",
+            "Delete layout",
+        ] {
+            let n = node("button", name, 5);
+            assert_eq!(
+                p.press(&n, std::slice::from_ref(&n)).await,
+                Err(Miss::Refused),
+                "{name}"
+            );
+        }
+        // A ticker that reads as a never word, in a symbol button's place.
+        let ns = chart(UNLINKED, "TRADE");
+        assert_eq!(p.press(&ns[1], &ns).await, Err(Miss::Refused));
+        assert!(methods(&log).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_off_list_name_is_refused() {
+        let (cdp, log) = rig(Look::of(|_| Vec::new())).await;
+        let p = page(&cdp);
+        for n in [
+            node("button", "Rename layout", 5),
+            node("button", "1 minute", 5),
+            node("menuitem", "5 minutes", 5),
+            node("textbox", SEARCH, 5),
+            node("button", "add chart", 5),
+            node("button", "AAPL", 5),
+        ] {
+            assert_eq!(
+                p.press(&n, std::slice::from_ref(&n)).await,
+                Err(Miss::Refused)
+            );
+        }
+        assert!(methods(&log).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_covered_node_is_not_clicked() {
+        let mut look = Look::of(|_| Vec::new());
+        look.hit = Box::new(|_| 77);
+        let (cdp, log) = rig(look).await;
+        let n = node("button", ADD_CHART, 5);
+        assert_eq!(
+            page(&cdp).press(&n, std::slice::from_ref(&n)).await,
+            Err(Miss::Covered)
+        );
+        assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
+    }
+
+    /// A press whose hit test lands in a hover tooltip until the mouse moves to the viewport's corner.
+    fn tooltip_until_moved() -> Look {
+        let mut look = Look::of(|_| vec![node("tooltip", "Change symbol", TIP)]);
+        look.hit = Box::new(|sent| {
+            let moved = sent.iter().any(|m| {
+                m["method"] == "Input.dispatchMouseEvent" && m["params"]["type"] == "mouseMoved"
+            });
+            if moved { INNER } else { TIP_INNER }
+        });
+        look
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tooltip_over_a_control_is_moved_off_then_the_control_pressed() {
+        let (cdp, log) = rig(tooltip_until_moved()).await;
+        let n = node("button", ADD_CHART, 5);
+        page(&cdp)
+            .press(&n, std::slice::from_ref(&n))
+            .await
+            .unwrap();
+        assert_eq!(of(&log, "DOM.getNodeForLocation").len(), 2);
+        assert_eq!(
+            of(&log, "Input.dispatchMouseEvent"),
+            [
+                json!({"type": "mouseMoved", "x": 799.0, "y": 599.0}),
+                json!({"type": "mouseMoved", "x": 20.0, "y": 30.0}),
+                json!({"type": "mousePressed", "x": 20.0, "y": 30.0, "button": "left", "buttons": 1, "clickCount": 1}),
+                json!({"type": "mouseReleased", "x": 20.0, "y": 30.0, "button": "left", "buttons": 0, "clickCount": 1}),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tooltip_that_stays_or_a_cover_that_is_not_one_is_covered() {
+        // A tooltip in the tree, but the cover is another node: no move.
+        let mut look = tooltip_until_moved();
+        look.hit = Box::new(|_| 77);
+        let (cdp, log) = rig(look).await;
+        let n = node("button", ADD_CHART, 5);
+        assert_eq!(
+            page(&cdp).press(&n, std::slice::from_ref(&n)).await,
+            Err(Miss::Covered)
+        );
+        assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
+
+        // A tooltip that stays: one move, then no press.
+        let mut look = tooltip_until_moved();
+        look.hit = Box::new(|_| TIP_INNER);
+        let (cdp, log) = rig(look).await;
+        assert_eq!(
+            page(&cdp).press(&n, std::slice::from_ref(&n)).await,
+            Err(Miss::Covered)
+        );
+        assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
+        assert_eq!(
+            of(&log, "Input.dispatchMouseEvent"),
+            [json!({"type": "mouseMoved", "x": 799.0, "y": 599.0})]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_zoomed_page_is_not_clicked() {
+        for viewport in [
+            json!({"pageX": 0, "pageY": 0, "scale": 1, "zoom": 1.25}),
+            json!({"pageX": 0, "pageY": 0, "scale": 2}),
+        ] {
+            let mut look = Look::of(|_| Vec::new());
+            look.viewport = viewport;
+            let (cdp, log) = rig(look).await;
+            let n = node("button", ADD_CHART, 5);
+            assert_eq!(
+                page(&cdp).press(&n, std::slice::from_ref(&n)).await,
+                Err(Miss::Zoomed)
+            );
+            assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_click_is_moved_pressed_released_at_the_quads_centre() {
+        let (cdp, log) = rig(Look::of(|_| Vec::new())).await;
+        let n = node("button", ADD_CHART, 5);
+        page(&cdp)
+            .press(&n, std::slice::from_ref(&n))
+            .await
+            .unwrap();
+        assert_eq!(
+            methods(&log),
+            [
+                "DOM.getBoxModel",
+                "Page.getLayoutMetrics",
+                "DOM.describeNode",
+                "DOM.getNodeForLocation",
+                "Input.dispatchMouseEvent",
+                "Input.dispatchMouseEvent",
+                "Input.dispatchMouseEvent",
+            ]
+        );
+        let hit = &of(&log, "DOM.getNodeForLocation")[0];
+        assert_eq!((&hit["x"], &hit["y"]), (&json!(20), &json!(35)));
+        assert_eq!(of(&log, "DOM.describeNode")[0]["depth"], -1);
+        assert_eq!(
+            of(&log, "Input.dispatchMouseEvent"),
+            [
+                json!({"type": "mouseMoved", "x": 20.0, "y": 30.0}),
+                json!({"type": "mousePressed", "x": 20.0, "y": 30.0, "button": "left", "buttons": 1, "clickCount": 1}),
+                json!({"type": "mouseReleased", "x": 20.0, "y": 30.0, "button": "left", "buttons": 0, "clickCount": 1}),
+            ]
+        );
+        let at: Vec<Instant> = log.lock().unwrap()[4..].iter().map(|(t, _)| *t).collect();
+        assert_eq!(at[1] - at[0], Duration::from_millis(100));
+        assert_eq!(at[2] - at[1], Duration::from_millis(80));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn select_all_passes_the_clients_key_rule() {
+        let (cdp, log) = rig(Look::of(|_| Vec::new())).await;
+        page(&cdp).key(Key::SelectAll).await.unwrap();
+        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
+        assert_eq!(
+            of(&log, "Input.dispatchKeyEvent"),
+            [
+                json!({"type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65,
+                       "modifiers": select_all, "commands": ["selectAll"]}),
+                json!({"type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 0}),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_symbol_button_follows_its_link_button() {
+        let mut ns = vec![
+            node("button", "AAPL", 1),
+            node("textbox", "Blue", 2),
+            node("button", "MSFT", 3),
+        ];
+        ns.extend(chart("Orange", "SPY"));
+        assert!(!clickable(&ns[0], &ns));
+        assert!(!clickable(&ns[2], &ns));
+        let (link, sym) = symbol_button(&ns).unwrap();
+        assert_eq!((link.backend, sym.backend), (LINK, SYMBOL));
+        assert!(clickable(sym, &ns));
+        assert!(clickable(link, &ns));
+        ns.extend([node("button", "Blue", 20), node("button", "QQQ", 21)]);
+        assert!(!clickable(&ns[3], &ns));
+        let lower = chart(UNLINKED, "spy");
+        assert!(symbol_button(&lower).is_err());
+    }
+
+    #[test]
+    fn two_symbol_buttons_or_a_linked_one_fail_the_check() {
+        assert_eq!(check(&chart(UNLINKED, "SPY")), Ok(()));
+        let mut two = chart(UNLINKED, "SPY");
+        two.extend([node("button", UNLINKED, 20), node("button", "QQQ", 21)]);
+        assert!(check(&two).is_err());
+        assert!(check(&[]).is_err());
+        assert!(check(&chart("Blue", "SPY")).is_err());
+        let mut dialog = chart(UNLINKED, "SPY");
+        dialog.push(node("alertdialog", "", 30));
+        assert_eq!(check(&dialog), Err(Miss::Dialog));
+    }
+
+    /// The chart; the search once the symbol button is pressed; the row once a character is typed, if `row`.
+    fn search(row: bool) -> Look {
+        listing(row.then_some("AAPL Apple"))
+    }
+
+    /// As [`search`], listing `row` once a character is typed.
+    fn listing(row: Option<&'static str>) -> Look {
+        Look::of(move |sent| {
+            let mut ns = chart(UNLINKED, "SPY");
+            let pressed = sent.iter().any(|m| m["params"]["type"] == "mousePressed");
+            let typed = sent.iter().any(|m| m["params"]["type"] == "keyDown");
+            if pressed {
+                ns.push(node("textbox", SEARCH, 40));
+            }
+            if let (true, Some(row)) = (typed, row) {
+                ns.push(node("menuitem", row, 41));
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steer_presses_enter_only_with_the_row_listed_and_the_page_visible() {
+        let typed: Vec<(String, String)> = ["rawKeyDown", "keyUp"]
+            .iter()
+            .map(|t| (t.to_string(), "a".to_string()))
+            .chain("aapl".chars().flat_map(|c| {
+                [
+                    ("keyDown".to_string(), c.to_string()),
+                    ("keyUp".to_string(), c.to_string()),
+                ]
+            }))
+            .collect();
+        let then = |k: &str| {
+            let mut v = typed.clone();
+            v.push((
+                if k == "Enter" {
+                    "keyDown"
+                } else {
+                    "rawKeyDown"
+                }
+                .into(),
+                k.into(),
+            ));
+            v.push(("keyUp".into(), k.into()));
+            v
+        };
+
+        let (cdp, log) = rig(search(false)).await;
+        let r = page(&cdp).steer("AAPL", || true).await;
+        assert_eq!(r, Err(Miss::NotThere("the symbol's row")));
+        assert_eq!(keys(&log), then("Escape"));
+
+        let (cdp, log) = rig(search(true)).await;
+        let r = page(&cdp).steer("AAPL", || false).await;
+        assert_eq!(r, Err(Miss::NotThere("a visible page")));
+        assert_eq!(keys(&log), then("Escape"));
+
+        let (cdp, log) = rig(search(true)).await;
+        page(&cdp).steer("AAPL", || true).await.unwrap();
+        assert_eq!(keys(&log), then("Enter"));
+        let enter = of(&log, "Input.dispatchKeyEvent")[typed.len()].clone();
+        assert_eq!(enter["text"], "\r");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_crypto_and_a_future_steer_type_what_legend_searches() {
+        for (want, typed, row) in [
+            ("BTC/USD:CXBITS", "btc", "BTC Bitcoin"),
+            ("/MES", "/mes", "/MES Micro E-mini S&P 500"),
+        ] {
+            let (cdp, log) = rig(listing(Some(row))).await;
+            page(&cdp).steer(want, || true).await.unwrap();
+            let downs: String = keys(&log)
+                .into_iter()
+                .filter(|(t, _)| t == "keyDown")
+                .map(|(_, k)| k)
+                .filter(|k| k != "Enter")
+                .collect();
+            assert_eq!(downs, typed, "{want}");
+            assert_eq!(keys(&log).last().unwrap().1, "Enter", "{want}");
+        }
+        let (cdp, _) = rig(listing(Some("BTCUSD Bitcoin USD"))).await;
+        assert_eq!(
+            page(&cdp).steer("BTC/USD:CXBITS", || true).await,
+            Err(Miss::NotThere(ROW)),
+            "only the base's own row"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_linked_chart_is_unlinked_before_a_steer() {
+        let (cdp, log) = rig(Look::of(|sent| {
+            match sent
+                .iter()
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count()
+            {
+                0 => chart("Green", "MSFT"),
+                1 => {
+                    let mut ns = chart("Green", "MSFT");
+                    ns.push(node("menuitem", UNLINK, 9));
+                    ns
+                }
+                _ => chart(UNLINKED, "MSFT"),
+            }
+        }))
+        .await;
+        let ns = page(&cdp).unlinked().await.unwrap();
+        assert_eq!(check(&ns), Ok(()));
+        assert_eq!(of(&log, "Input.dispatchMouseEvent").len(), 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_layout_is_read_once_its_chart_has_drawn() {
+        let (cdp, _) = rig(Look::of(|sent| {
+            let reads = sent
+                .iter()
+                .filter(|m| m["method"] == "Accessibility.getFullAXTree")
+                .count();
+            if reads < 3 {
+                Vec::new()
+            } else {
+                chart(UNLINKED, "SPY")
+            }
+        }))
+        .await;
+        let nodes = page(&cdp).settled().await.unwrap();
+        assert_eq!(symbol_buttons(&nodes).len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialog_after_a_click_is_escaped_and_reported() {
+        let (cdp, log) = rig(Look::of(|sent| {
+            let mut ns = vec![node("button", ADD_CHART, 5)];
+            if sent.iter().any(|m| m["params"]["type"] == "mousePressed") {
+                ns.push(node("dialog", "", 6));
+            }
+            ns
+        }))
+        .await;
+        assert_eq!(page(&cdp).add_chart().await, Err(Miss::Dialog));
+        assert_eq!(of(&log, "Input.dispatchMouseEvent").len(), 3);
+        assert_eq!(
+            keys(&log),
+            [
+                ("rawKeyDown".to_string(), "Escape".to_string()),
+                ("keyUp".to_string(), "Escape".to_string())
+            ]
+        );
+    }
+}

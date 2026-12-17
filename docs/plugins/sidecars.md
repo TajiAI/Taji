@@ -33,7 +33,7 @@ Both are programs of the plugin's own package, started, logged, grouped and ende
 | Reads and writes | reads its package (with `runtime = "bun"`, also Taji's Bun) and writes its plugin's `data` and `tmp`; not its process's other reads, such as its children's directories or its runtime | reads its package and its own directory, writes its own directory; more only as its ask names |
 | Its variables | its process's `HOME`, `TMPDIR` and `TAJI_PLUGIN`, never `TAJI_RELAY` or `TAJI_SITE` | `HOME` and `TMPDIR` its own directory, `PATH` `/usr/bin:/bin`, `TAJI_PLUGIN` and the names its ask sets, never `TAJI_RELAY` or `TAJI_SITE` |
 | Its network | a proxy of its own to its plugin's hosts | none, or with `net: "parent"` a proxy of its own to its plugin's hosts |
-| Its memory | 2 GiB resident over its process tree | 4 GiB resident over its tree, and its plugin's children 8 GiB together, the newest ended first past it |
+| Its memory | 4 GiB of physical footprint over its process tree | 4 GiB of physical footprint over its tree, and its plugin's children 8 GiB together, the newest ended first past it |
 | Its priority | its process's | lowered (`nice` 10 on Linux and macOS) |
 | Its log | `<state dir>/plugins/<id>/run/sidecar-<name>.log` | `<state dir>/plugins/<id>/run/child-<k>.log`, its stdout and stderr both |
 
@@ -377,7 +377,7 @@ Every id the package's own `plugins/` directory holds, the four features include
 ## What does the sandbox not bound?
 
 - **CPU and disk.** No helper has a CPU limit, and no plugin a disk limit.
-- **Memory outside its tree.** Each ceiling counts resident memory over the program's process tree. Memory held in a memfd or a file on a tmpfs, `/tmp` and `/dev/shm` included, is not counted.
+- **Memory outside its tree.** Each ceiling counts the physical footprint of the program's process tree: on macOS each process's own, on Linux its proportional share (`Pss`), on Windows its private bytes, so a file each process maps counts once at most. Memory held in a memfd or a file on a tmpfs, `/tmp` and `/dev/shm` included, is not counted.
 - **A key.** A sidecar or a child gets no relay, so a plugin that signs in reaches its hosts from its helpers without its key.
 - **A shut sandbox.** On a host whose sandbox does not hold, no process plugin starts, so none of its helpers. On Windows a child ask answers `503 sandbox` until its sandbox has been probed there.
 

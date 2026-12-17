@@ -5,6 +5,9 @@
 //! `robinhood-web` record, a `{key: refresh token, secret: device token}`
 //! pair the host admits as its login ([`Source::captured`]); a rotated refresh
 //! token is sealed into that login, and kept by the host, before it is used.
+//! With `TAJI_ROBINHOOD_WINDOW=1` it serves through Robinhood's window instead,
+//! on no record: live 1m bars of an equity, a crypto pair or a future's front
+//! continuous alone (`WINDOW_FACTS`), down while the window is not ready.
 //!
 //! A live option chain is one expiry's contracts, listed as a chain read lists
 //! them ([`WebChain`]), each a row its own `Quote`, `Trade`, `Greeks` and
@@ -80,6 +83,7 @@ use tokio::sync::{broadcast, watch};
 use crate::client::HOSTS;
 use crate::client::{FUTURES_CONTRACTS, FUTURES_PRODUCTS, WebClient};
 use crate::dxlink::{Flags, Kind, keyed};
+use crate::window::Shared;
 use crate::{Feed, RhWebStream, Tick, provider};
 
 const READS: &[(InstrumentClass, DataProduct, Span)] = &[
@@ -614,6 +618,19 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     ..plugin::Facts::NONE
 };
 
+/// [`FACTS`] with the window on: keyless, since the sign-in lives in Chrome's profile, and live 1m equity bars
+/// alone, one symbol at a time, so the hub sends a second symbol to the next provider before it asks.
+static WINDOW_FACTS: plugin::Facts = plugin::Facts {
+    seat: taji_plugin::vendor::Seat::Keyless,
+    reads: &[
+        (InstrumentClass::Equity, DataProduct::Bars, Span::Live),
+        (InstrumentClass::Crypto, DataProduct::Bars, Span::Live),
+        (InstrumentClass::Future, DataProduct::Bars, Span::Live),
+    ],
+    capacity: &[(DataProduct::Bars, 1)],
+    ..FACTS
+};
+
 /// What its mapper reads of a `product` body: an `instrument`, `search`,
 /// `news` or `statistics` body itself, else agentic's frames off the same
 /// bodies.
@@ -650,6 +667,8 @@ pub struct RobinhoodWeb {
     /// The client a link's sign-in proved through, the next seat's on its
     /// login.
     proved: Mutex<Option<Arc<WebClient>>>,
+    /// Robinhood's window, with `TAJI_ROBINHOOD_WINDOW=1`: the source seats its stream in place of a login's.
+    window: Option<Arc<Shared>>,
     /// The client a test seats in place of the record's.
     #[cfg(any(test, feature = "test-endpoint"))]
     held: Option<Arc<WebClient>>,
@@ -659,6 +678,14 @@ pub struct RobinhoodWeb {
 }
 
 impl RobinhoodWeb {
+    /// A web served through `window`, on no login.
+    pub(crate) fn windowed(window: Arc<Shared>) -> Self {
+        Self {
+            window: Some(window),
+            ..Self::default()
+        }
+    }
+
     /// A web whose seat is `client`, whatever the vault holds. Tests only.
     #[cfg(any(test, feature = "test-endpoint"))]
     pub fn on(client: WebClient) -> Self {
@@ -734,16 +761,20 @@ impl RobinhoodWeb {
     /// The seated sign-in's client.
     ///
     /// # Errors
-    /// As [`Self::stream`].
+    /// As [`Self::stream`], and for a window stream, which has none.
     fn client(&self) -> Result<Arc<WebClient>, VendorError> {
-        self.stream().map(|stream| stream.client().clone())
+        (self.stream()?.client().cloned()).ok_or(VendorError::NoStoredCredentials)
     }
 }
 
 #[taji_plugin::async_trait]
 impl Source for RobinhoodWeb {
     fn facts(&self) -> &'static plugin::Facts {
-        &FACTS
+        if self.window.is_some() {
+            &WINDOW_FACTS
+        } else {
+            &FACTS
+        }
     }
 
     /// Its bodies read at once as agentic's three tool frames.
@@ -757,8 +788,21 @@ impl Source for RobinhoodWeb {
 
     /// One stream over the client a link proved, else over the login the
     /// host admitted; the one it replaces ends and every upstream on it
-    /// lapses. No login, nothing.
+    /// lapses. No login, nothing. With the window on, a window stream, the window started at the first seat so
+    /// `down` holds before the hub first picks; nothing lands in `seated`, so no budget or expiry is read.
     fn seat(&self, cx: &Cx) -> Option<Seated> {
+        if let Some(window) = &self.window {
+            let stream = Arc::new(RhWebStream::window(window.end()));
+            window.seat(&stream);
+            if window.start() {
+                cx.spawn(crate::window::run(window.clone()));
+            }
+            return Some(Seated {
+                history: None,
+                live: Some(stream),
+                kept: true,
+            });
+        }
         let stream = (self.seat_client(cx)).map(|client| Arc::new(RhWebStream::new(client)));
         let held = std::mem::replace(&mut *lock(&self.seated), stream.clone());
         if let Some(held) = held {
@@ -771,7 +815,9 @@ impl Source for RobinhoodWeb {
         // seat would race `GET /instruments/?symbol=SPY` into `source::tests::rest`.
         #[cfg(not(test))]
         cx.keep_warm(&stream, crate::client::WARM_EVERY, |s| async move {
-            s.client().warm().await
+            if let Some(client) = s.client() {
+                client.warm().await;
+            }
         });
         Some(Seated {
             history: Some(stream.clone()),
@@ -780,8 +826,12 @@ impl Source for RobinhoodWeb {
         })
     }
 
-    /// The hosts its login reaches: the vendor's; in a test, its bases'.
+    /// The hosts its login reaches: the vendor's; in a test, its bases'. None with the window on: Chrome
+    /// dials Robinhood, Taji does not.
     fn hosts(&self) -> Vec<String> {
+        if self.window.is_some() {
+            return Vec::new();
+        }
         #[cfg(any(test, feature = "test-endpoint"))]
         {
             let (rest, md) = self.bases();
@@ -853,7 +903,9 @@ impl Source for RobinhoodWeb {
         let Ok(stream) = self.stream() else {
             return Vec::new();
         };
-        let client = stream.client();
+        let Some(client) = stream.client() else {
+            return Vec::new();
+        };
         let mut limits = client.spend();
         limits.push(stream.spend());
         vec![(client.login().label().to_owned(), limits)]
@@ -861,6 +913,21 @@ impl Source for RobinhoodWeb {
 
     fn expired(&self) -> bool {
         self.client().is_ok_and(|client| client.spent())
+    }
+
+    fn down(&self) -> Option<String> {
+        self.window.as_ref().and_then(|window| window.down())
+    }
+
+    fn reopens(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// The window's sidecar may start again, and its task runs the page again, or a new Chrome.
+    fn reopen(&self) {
+        if let Some(window) = &self.window {
+            window.reopen();
+        }
     }
 }
 
@@ -923,9 +990,10 @@ fn open_ticks(
     tx: TickTx,
 ) -> Result<tokio::task::AbortHandle, VendorError> {
     if (ask.class, ask.product) == (InstrumentClass::Option, DataProduct::Chains) {
-        let (stream, chain_cx, ask) = (web.stream()?, cx.clone(), ask.clone());
+        let (stream, client) = (web.stream()?, web.client()?);
+        let (chain_cx, ask) = (cx.clone(), ask.clone());
         return Ok(cx.spawn(async move {
-            let _ = tx.send(live_chain(&stream, &chain_cx, &ask, &tx).await);
+            let _ = tx.send(live_chain((&stream, &client), &chain_cx, &ask, &tx).await);
         }));
     }
     if ask.product == DataProduct::Statistics {
@@ -1017,7 +1085,9 @@ impl Sizes {
 /// `symbol`'s [`Sizes`] read every [`SIZES_EVERY`] into `tx` until its relay
 /// ends; a read that fails states none, so no size outlives its read.
 async fn poll_sizes(stream: Arc<RhWebStream>, symbol: String, tx: watch::Sender<Sizes>) {
-    let client = stream.client();
+    let Some(client) = stream.client() else {
+        return;
+    };
     let mut every = tokio::time::interval(SIZES_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while !tx.is_closed() {
@@ -1050,9 +1120,14 @@ const CHAIN_FEEDS: [Feed; 4] = [Feed::Quotes, Feed::Trades, Feed::Greeks, Feed::
 /// `ask`'s live chain until it ends: its contracts ([`live_contracts`]), each
 /// one [`ChainRow`] its [`CHAIN_FEEDS`]' rows update ([`fold`]), sent whole on
 /// each update.
-async fn live_chain(stream: &RhWebStream, cx: &Cx, ask: &TickAsk, tx: &TickTx) -> TickEvent {
+async fn live_chain(
+    (stream, client): (&RhWebStream, &WebClient),
+    cx: &Cx,
+    ask: &TickAsk,
+    tx: &TickTx,
+) -> TickEvent {
     use broadcast::error::RecvError;
-    let rows = match live_contracts(stream.client(), ask).await {
+    let rows = match live_contracts(client, ask).await {
         Ok(rows) => rows,
         Err(end) => return *end,
     };

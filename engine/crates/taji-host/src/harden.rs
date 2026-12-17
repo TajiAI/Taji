@@ -210,7 +210,7 @@ mod heavy_tests {
         let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
         // `ceiling` samples trees' memory through `sysinfo`, this process's own too.
-        assert!(crate::ceiling::Trees::new().resident([std::process::id()]) > 0);
+        assert!(crate::ceiling::Trees::new().footprint([std::process::id()]) > 0);
         assert!(std::fs::read_to_string("/proc/self/stat").is_ok());
         assert!(std::fs::read_dir("/proc/self/fd").is_ok());
         // The cost, as measured: its own environment and IO counters are closed to it.

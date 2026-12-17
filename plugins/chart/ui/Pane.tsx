@@ -3731,6 +3731,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         gaps={bars.data?.gaps ?? []}
         draws={bars.data?.draws ?? []}
         providers={bars.data?.providers ?? []}
+        down={bars.data?.down ?? []}
         pin={pin ?? null}
         rows={rows}
         ha={haRows}

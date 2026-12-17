@@ -15,7 +15,7 @@ import type { FreshRow } from "@taji/kit/connections/fresh";
 import { named as providerName } from "@taji/kit/link/forms";
 import { asOfIn, clockIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
-import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versions, type Candidate, type DayQuote, type Draw, type Segment, type Row, setView } from "@taji/plugin";
+import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versions, type Candidate, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
 import { openView, sayLine, send } from "@taji/plugin/window";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
@@ -86,6 +86,8 @@ type LegendProps = {
   draws: Draw[];
   providers: Candidate[];
   pin: string | null;
+  /** Its status's `down`: each provider whose feed is down, and whether it reopens. */
+  down?: DownProvider[];
   rows: Row[];
   /** The Heikin Ashi bars of `rows` while the pane draws them, else null. */
   ha: Candle[] | null;
@@ -147,6 +149,7 @@ export default function Legend({
   draws,
   providers,
   pin,
+  down = [],
   rows,
   ha,
   style,
@@ -230,7 +233,7 @@ export default function Legend({
   // No quotes row names its overnight venue (Alpaca's quotes are SIP's; BOATS feeds only its overnight bars): claim none.
   // The rate-limit card shows who served the bars whenever there is a source; the status card says it only without one.
   const carded = source !== null;
-  const sections = statusOf({ market, day, venue: null, now, liveness, simulated, late: late && remaining(delay!), why, feed, symbol: symbol ?? "", tick: ticked === null ? null : asOf(ticked), error, code, quoteDelay, spans: carded ? undefined : { segments, gaps, at: asOf } });
+  const sections = statusOf({ market, day, venue: null, now, liveness, simulated, late: late && remaining(delay!), why, feed, symbol: symbol ?? "", tick: ticked === null ? null : asOf(ticked), error, code, quoteDelay, spans: carded ? undefined : { segments, gaps, at: asOf }, down: down.map(downRow) });
   const view = useNode<{ profile?: boolean }>(`${chart}/view`).data;
   const profile = view?.profile ?? false;
   /** The volume band's bindings: their rows read volumes, not prices. */
@@ -757,6 +760,18 @@ export function indicatorTableProps({ name, item, timeframe }: { name: string; i
 
 /** A faulted Desk custom's card acts: the chip Fix puts on the agent's draft, at `path`, and the table Show as table opens. */
 type Custom = { desk: string; path: string; chip: { indicator: string; chart: string; binding: string; fault: Fault }; table: TableProps | null };
+
+/** A down provider as the status card reads it: its name, its reason, and its Reopen where the kernel says it reopens. */
+const downRow = ({ provider, reason, reopen }: DownProvider) => ({
+  name: providerName(provider),
+  reason,
+  reopen: reopen
+    ? async () => {
+        const answer = await verb("link/data/reopen", { provider });
+        if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+      }
+    : null,
+});
 
 /** Show as table: `table` opened as a provisional answer on `desk`, floating beside the chart; a refusal said. */
 const openTable = async (desk: string, table: TableProps) => {

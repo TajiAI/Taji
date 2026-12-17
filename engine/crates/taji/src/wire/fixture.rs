@@ -1522,6 +1522,7 @@ fn market_status() -> Value {
         super::ws::status(&record),
         super::limits::drawn(&logins, &record.spent, "bars", key.symbol.class()),
         providers.iter().map(super::ws::candidate).collect(),
+        Vec::new(),
         None,
     );
     super::to_wire(super::ws::addressed(status, "b1", key.symbol().to_string()))
