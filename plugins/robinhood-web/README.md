@@ -1,6 +1,6 @@
 # Robinhood Web
 
-Live 1-minute bars of an equity, a crypto pair and a future, read from Robinhood's Legend page in a Chrome window Taji keeps for you. It is off until you turn it on, it places no order, and Taji sends Robinhood no request of its own. Not officially supported by Robinhood; it can stop without notice.
+Live 1-minute bars of an equity, a crypto pair and a future, read from Robinhood's Legend page in a Chrome window Taji keeps for you. It is off until you turn it on, it places no order, and Taji sends Robinhood no request of its own. It is not officially supported by Robinhood and can stop without notice.
 
 ## What you get
 
