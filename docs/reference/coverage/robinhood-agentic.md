@@ -10,10 +10,10 @@ Adapter: built · paper credential record: no · live: yes
 
 | Order | equity | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|
-| market | offered | — | offered | offered | not measured | — |
-| limit | offered | — | offered | offered | not measured | — |
-| stop | offered | — | offered | offered | not measured | — |
-| stop_limit | offered | — | offered | offered | not measured | — |
+| market | offered | — | sent | offered | not measured | — |
+| limit | offered | — | sent | offered | not measured | — |
+| stop | offered | — | sent | offered | not measured | — |
+| stop_limit | offered | — | sent | offered | not measured | — |
 | trailing_stop | — | — | — | — | not measured | — |
 | moc | — | — | — | — | not measured | — |
 | moo | — | — | — | — | not measured | — |
@@ -29,8 +29,8 @@ Adapter: built · paper credential record: no · live: yes
 | auction | — | — | — | — | not measured | — |
 | vol | — | — | — | — | not measured | — |
 | multi_bracket | — | — | — | — | not measured | — |
-| day | offered | — | offered | offered | not measured | — |
-| gtc | offered | — | offered | offered | not measured | — |
+| day | offered | — | sent | offered | not measured | — |
+| gtc | offered | — | sent | offered | not measured | — |
 | gtd | — | — | — | — | not measured | — |
 | ioc | — | — | — | — | not measured | — |
 | fok | — | — | — | — | not measured | — |
@@ -40,9 +40,9 @@ Adapter: built · paper credential record: no · live: yes
 | end_of_week | — | — | — | — | not measured | — |
 | end_of_month | — | — | — | — | not measured | — |
 | next_end_of_month | — | — | — | — | not measured | — |
-| regular | offered | — | offered | — | not measured | — |
+| regular | offered | — | sent | — | not measured | — |
 | extended | offered | — | — | — | not measured | — |
-| 24h | offered | — | offered | — | not measured | — |
+| 24h | offered | — | sent | — | not measured | — |
 | pre | — | — | — | — | not measured | — |
 | post | — | — | — | — | not measured | — |
 | notional | offered | — | — | offered | not measured | — |
@@ -94,15 +94,15 @@ Adapter: built · paper credential record: no · live: yes
 | limit_link | — | — | — | — | not measured | — |
 | all_shares | — | — | — | — | not measured | — |
 | cross_expiry | — | — | — | — | not measured | — |
-| short | — | — | offered | — | not measured | — |
-| multi_leg | — | — | — | — | not measured | — |
+| short | — | — | sent | — | not measured | — |
+| multi_leg | — | — | sent | — | not measured | — |
 
-- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-11-19 · protection native_pair · fees 0/0/0/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
-- future: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · protection unverified · fees not measured
-- option: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · protection unverified · fees 0/0/0.5/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
-- crypto: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · protection unverified · fees not measured
+- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-12-17 · protection native_pair · fees 0/0/0/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
+- future: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees not measured
+- option: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees 0/0/0.5/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
+- crypto: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees not measured
 - future_option: not measured · protection unverified · fees not measured
-- forex: not measured · offered off `the vendor's tools/list` as of 2026-11-19 · fees not measured
+- forex: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · fees not measured
 
 ## Data
 

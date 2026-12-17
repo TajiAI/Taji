@@ -9,7 +9,7 @@
 //! | Response encoding | `text/event-stream` on EVERY response including `initialize` |
 //! | Handshake | `initialize` -> capture the `Mcp-Session-Id` header (optional: absent since 2026-10-21, echoed only when issued) -> `notifications/initialized` (EMPTY body) -> `tools/call` |
 //! | Window | `[start_time, end_time)`, honored exactly; daily bars stamped UTC midnight |
-//! | Caps | 10 symbols/call (11 refused loudly); 5,000 bars/symbol/call |
+//! | Caps | 75 symbols/call (76 refused loudly, 2026-12-17); 5,000 bars/symbol/call |
 //! | OHLC | STRINGS at 6dp; `volume` an integer; `interpolated` ABSENT when false |
 //! | Price basis | `adjustment_type="split"` is split **+ spin-off** — see `DataCall::arguments` |
 //! | Dropped symbols | `data.not_found` on a mixed batch; a bad symbol ALONE errors `API error 404 {"missing_instruments":[..]}` or `API error 400 {"inactive_instruments":[..]}` |
@@ -328,6 +328,7 @@ impl McpSession {
             let value = self
                 .dispatch(&DataCall::EquityPositions {
                     account: account.clone(),
+                    nonzero: None,
                     cursor: cursor.clone(),
                 })
                 .await?;
@@ -353,11 +354,10 @@ impl McpSession {
         &self,
         account: &AccountRef,
         order_id: Option<&str>,
-        state: Option<&str>,
         symbol: Option<&str>,
         created_at_gte: Option<&str>,
     ) -> Result<Vec<RawOrder>, McpError> {
-        self.orders_as(Kind::Read, account, order_id, state, symbol, created_at_gte)
+        self.orders_as(Kind::Read, account, order_id, symbol, created_at_gte)
             .await
     }
 
@@ -372,7 +372,7 @@ impl McpSession {
         account: &AccountRef,
         symbol: &str,
     ) -> Result<Vec<RawOrder>, McpError> {
-        self.orders_as(Kind::Write, account, None, None, Some(symbol), None)
+        self.orders_as(Kind::Write, account, None, Some(symbol), None)
             .await
     }
 
@@ -398,7 +398,6 @@ impl McpSession {
         kind: Kind,
         account: &AccountRef,
         order_id: Option<&str>,
-        state: Option<&str>,
         symbol: Option<&str>,
         created_at_gte: Option<&str>,
     ) -> Result<Vec<RawOrder>, McpError> {
@@ -410,9 +409,11 @@ impl McpSession {
                     &DataCall::EquityOrders {
                         account: account.clone(),
                         order_id: order_id.map(str::to_string),
-                        state: state.map(str::to_string),
+                        states: None,
                         state_group: None,
                         symbol: symbol.map(str::to_string),
+                        side: None,
+                        limit: None,
                         created_at_gte: created_at_gte.map(str::to_string),
                         updated_at_gte: None,
                         placed_agent: None,
@@ -1137,14 +1138,17 @@ pub(crate) mod tests {
             DataCall::Portfolio(acct()),
             DataCall::EquityPositions {
                 account: acct(),
+                nonzero: None,
                 cursor: None,
             },
             DataCall::EquityOrders {
                 account: acct(),
                 order_id: None,
-                state: None,
+                states: None,
                 state_group: None,
                 symbol: None,
+                side: None,
+                limit: None,
                 created_at_gte: None,
                 updated_at_gte: None,
                 placed_agent: None,
@@ -1721,8 +1725,8 @@ pub(crate) mod tests {
         ));
         let acct = book();
         let (a, b) = tokio::join!(
-            session.orders(&acct, None, None, None, None),
-            session.orders(&acct, None, None, None, None),
+            session.orders(&acct, None, None, None),
+            session.orders(&acct, None, None, None),
         );
         a.expect("first read succeeds after refresh");
         b.expect("concurrent read reuses the refreshed token");
@@ -1751,7 +1755,7 @@ pub(crate) mod tests {
         mount_calls(&dead, wiremock::ResponseTemplate::new(401)).await;
         let dead_session = session_primed(dead.uri(), std::time::Duration::from_secs(5));
         let err = dead_session
-            .orders(&book(), None, None, None, None)
+            .orders(&book(), None, None, None)
             .await
             .expect_err("second 401 is Auth");
         assert!(matches!(err, McpError::Auth(_)), "{err:?}");
@@ -1964,7 +1968,7 @@ pub(crate) mod tests {
         };
         assert_eq!(held.budget, "rh-agentic-data");
         session
-            .orders(&book(), None, None, None, None)
+            .orders(&book(), None, None, None)
             .await
             .expect("the account budget is its own");
         assert_eq!(calls_seen(&server).await.len(), 17);
@@ -1982,14 +1986,14 @@ pub(crate) mod tests {
         let began = tokio::time::Instant::now();
         for _ in 0..5 {
             session
-                .orders(&book(), None, None, None, None)
+                .orders(&book(), None, None, None)
                 .await
                 .expect("the mock answers");
         }
         let sixth = tokio::spawn({
             let session = session.clone();
             async move {
-                session.orders(&book(), None, None, None, None).await?;
+                session.orders(&book(), None, None, None).await?;
                 Ok::<_, McpError>(began.elapsed())
             }
         });
