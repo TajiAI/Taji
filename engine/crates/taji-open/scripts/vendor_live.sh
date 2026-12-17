@@ -142,8 +142,6 @@ leg ibkr taji-ibkr live \
 # Reads only. Signs in.
 leg robinhood-agentic taji-open robinhood_agentic_live \
   equity_extended_1h_4h equity_24h_1h_4h equity_regular_hours_refuse
-# Reads only. Signs in: the captured web sign-in (`bun`, Chrome).
-leg robinhood-web taji-robinhood-web live equity_bars equity_quotes
 # Demo host, reads only: tests/tiers_live.rs and tests/chain_live.rs.
 leg tradovate taji-tradovate tiers_live native_tiers_on_tajis_grid
 leg tradovate taji-tradovate chain_live the_demo_chain_of_es_front_month_carries_its_contracts
