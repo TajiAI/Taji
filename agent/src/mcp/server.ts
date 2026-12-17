@@ -119,9 +119,9 @@ const CONSEQUENCES: Record<string, string> = {
     "Call `ui_open` with form `massive`. The user pastes the API key in Taji's own window; it " +
     "never comes back here. Then `wait` on `link` to hear the link land.",
   robinhood_web:
-    "Call `ui_open` with form `robinhood-web`. The user clicks Sign in on Taji's link sheet, Taji opens their own " +
-    "Google Chrome (the only browser it supports) on Robinhood's login, and they sign in there; the password and MFA stay in the browser and nothing " +
-    "comes back here. It reads market data only. Then `wait` on `link` to hear the link land.",
+    'Call `commit {route: "verb/ui/settings/set", body: {key: "data.robinhood-web", value: true}}` (the user can use the switch on ' +
+    "Connections instead). Taji then opens its own Chrome on Robinhood's login and the user signs in there; the password and MFA stay in " +
+    "the browser and nothing comes back here. It reads market data only. It is on while `read/ui/settings` holds `data.robinhood-web: true`.",
   none: "Nothing linked. Taji runs on its own data until you link something.",
 };
 
@@ -203,7 +203,6 @@ export function createTajiServer(opts: Options): Server {
     if (ibkr?.sealed?.live) linked.add("ibkr_live");
     if (link.data?.databento) linked.add("databento");
     if (link.data?.massive) linked.add("massive");
-    if (link.data?.["robinhood-web"]) linked.add("robinhood_web");
     const brokerages = BROKERAGES.filter(([value]) => !linked.has(value));
 
     const listed = [

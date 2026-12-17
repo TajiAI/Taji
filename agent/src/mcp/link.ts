@@ -6,7 +6,7 @@
 // bridge; it holds nothing.
 //
 //   taji link [alpaca-paper | tradestation-sim | databento | massive | alpaca-live
-//             | robinhood-agentic | robinhood-web | ibkr-paper | ibkr-live | schwab
+//             | robinhood-agentic | ibkr-paper | ibkr-live | schwab
 //             | tradovate-demo | tradovate-live | remote | openai | gemini | alias | approve <handle> on|off]
 //
 // Bare in a terminal it is the whole of setup: it boots Taji if nothing answers
@@ -22,10 +22,6 @@
 // posts the venue's word and blocks for the consent screen, as the link
 // sheet's Connect and the agent's `commit` of `link/venue/start` do.
 // A data form (databento, massive) seals a bars provider's key and links no venue.
-// `robinhood-web` is a data form with no field: it opens the user's own browser
-// on Robinhood's login and takes the token pair off the page's own
-// `oauth2/token` exchange, so the password and the MFA stay between the user
-// and Robinhood. It reads market data alone, never an order or an account.
 // `alpaca-live` seals a funded account's key under its own record and mints its
 // account row.
 // `ibkr-paper` and `ibkr-live` take no field: Taji finds the IB Gateway running
@@ -72,8 +68,7 @@ export type Credential =
   | { venue: string; env: "paper" | "live"; method: "login"; fields: typeof LOGIN }
   | { venue: string; method: "oauth"; fields: ["API key", "API secret"]; callback?: true; live?: true }
   | { venue: string; method: "agentic"; env: "live"; fields: [] }
-  | { provider: string; method: "data"; fields: ["API key"] }
-  | { provider: string; method: "chrome"; fields: [] };
+  | { provider: string; method: "data"; fields: ["API key"] };
 
 /** A login form's fields, in the order a terminal asks and the body names them. */
 const LOGIN = ["Username", "Password", "API key id (cid)", "API secret"] as const;
@@ -86,7 +81,6 @@ export const FORMS: Record<string, Credential> = {
   "alpaca-live": { venue: "alpaca", env: "live", fields: ["API key", "API secret"] },
   // Live only: the venue has no paper account.
   "robinhood-agentic": { venue: "robinhood-agentic", method: "agentic", env: "live", fields: [] },
-  "robinhood-web": { provider: "robinhood-web", method: "chrome", fields: [] },
   "ibkr-paper": { venue: "ibkr", env: "paper", method: "gateway", fields: [] },
   "ibkr-live": { venue: "ibkr", env: "live", method: "gateway", fields: [] },
   // Live only: Schwab has no paper.
@@ -525,14 +519,9 @@ async function linkForm(taji: Wire, credential: Credential, state: string): Prom
     settle = resolve;
   });
   const login = "method" in credential && credential.method === "login";
-  // Chrome opens only once the vault will take what it captures, and the pair
-  // goes straight into the post, never to a file. The dynamic import keeps
-  // `playwright-core` off every other path.
-  const chrome = "method" in credential && credential.method === "chrome";
-  const pair = chrome ? await (await import("./robinhood")).robinhoodPair(console.log) : undefined;
   const verdict =
     "provider" in credential
-      ? await dataLink(taji, credential, pair ?? { key: first })
+      ? await dataLink(taji, credential, { key: first })
       : // The one verb that runs the grant end to end — the same one the link
         // sheet's Connect and the agent's `commit` post.
         agentic
@@ -571,7 +560,7 @@ async function linkForm(taji: Wire, credential: Credential, state: string): Prom
   if (!verdict.ok) throw new Exit(1, `link: ${verdict.err}\n${refusal(credential, verdict.err, verdict.reason)}`);
 
   if ("provider" in credential) {
-    console.log(chrome ? "✓ Robinhood web sign-in sealed in the vault" : `✓ ${venueName(credential.provider)} key sealed in the vault`);
+    console.log(`✓ ${venueName(credential.provider)} key sealed in the vault`);
     return;
   }
   // The 200 names its rows `connecting` while the boot it started binds them: each is printed as the node says it
@@ -595,7 +584,7 @@ async function linkForm(taji: Wire, credential: Credential, state: string): Prom
 }
 
 /**
- * A data key posted, with the device token beside it for `robinhood-web`; a
+ * A data key posted; a
  * metered provider first waits on the device's data budget, which only Taji's
  * window takes, then the key is posted again.
  */
