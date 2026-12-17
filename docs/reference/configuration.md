@@ -279,16 +279,6 @@ Default: `15000`.
 TAJI_OUTCOME_WAIT_MS=30000 taji mcp
 ```
 
-### `TAJI_ROBINHOOD_WINDOW`
-
-`1` serves Robinhood Web's live 1m bars of an equity, a crypto pair or a future's front contract, one symbol at a time, through Taji's own Chrome window on `<state dir>/robinhood-window/profile`, where you sign in to Robinhood yourself, in place of the sign-in its link captured. Read once at boot.
-
-Default: unset: Robinhood Web reads through its link's sign-in.
-
-```sh
-TAJI_ROBINHOOD_WINDOW=1 TAJI_HEADLESS=1 taji
-```
-
 ## Set for a process plugin
 
 The kernel sets three variables for a process plugin and reads none of them. The plugin's environment is these, `HOME` and `TMPDIR` in its own directories, and the proxy variables; of the kernel's, only a debug kernel's `TAJI_CLOCK` ([`taji-plugin/1`](../plugins/protocol.md#the-process) lists each).
