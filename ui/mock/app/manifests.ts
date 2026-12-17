@@ -61,5 +61,3 @@ export function pluginRow(id: string, pick: { layers?: string[]; products?: stri
 /** Layer `id` (`<plugin id>.<word>`) as its manifest declares it. */
 export const layerDecl = (id: string): LayerDecl => pluginRow(id.slice(0, id.indexOf(".")), { layers: [id] }).layers[0]!;
 
-/** `rows` (`GET /read/plugins` rows) each with its manifest's `card`, as the kernel serves it from the in-tree manifest. */
-export const carded = <T extends { id: string }>(rows: T[]) => rows.map((row) => ({ ...row, card: PARSED[row.id]?.card ?? null }));

@@ -19,7 +19,7 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
  * its `data`, where a provider switched off reads `{enabled: false}`; a coverage row's `fills` by product) may be, and
  * is held to the fixture only under the names the fixture has. A plugin row's `ui`, an installed window half's, and its
  * `sandbox`, a process plugin's, are held nowhere: the fixture's kernel composes the built-in plugins, none with either
- * (`ui`'s keys: `plugin.rs` `ui_row`); nor its `card`, which `GET /read/plugins` serves and `GET /`'s summary leaves out.
+ * (`ui`'s keys: `plugin.rs` `ui_row`).
  */
 const KINDS = new WeakMap<unknown[], Map<string, unknown>>();
 const MISMATCHES: string[] = [];
@@ -27,9 +27,9 @@ const MISMATCHES: string[] = [];
 function sameShape(mock: unknown, wire: unknown, at: string) {
   if (Array.isArray(mock) && Array.isArray(wire)) {
     // A row of a kind the fixture holds (a watchlist's section among its symbols, a crypto row, a provider's class row) is
-    // held to that kind's row: the same keys, class and provider, so a Yahoo option row is not held to Alpaca's depths; a plugin row's `ui`, `sandbox` and `card` are no part of its kind.
+    // held to that kind's row: the same keys, class and provider, so a Yahoo option row is not held to Alpaca's depths; a plugin row's `ui` and `sandbox` are no part of its kind.
     const kind = (one: unknown) =>
-      isObject(one) ? `${Object.keys(one).filter((key) => key !== "ui" && key !== "sandbox" && key !== "card").sort().join()}:${String(one.class)}:${String(one.provider)}` : "";
+      isObject(one) ? `${Object.keys(one).filter((key) => key !== "ui" && key !== "sandbox").sort().join()}:${String(one.class)}:${String(one.provider)}` : "";
     if (wire.length === 0) return;
     // Each kind's first row, indexed once: a scan per row was quadratic on a chain's or a series' thousands of rows.
     let first = KINDS.get(wire);
@@ -48,7 +48,7 @@ function sameShape(mock: unknown, wire: unknown, at: string) {
     for (const name of Object.keys(wire)) sameShape(mock[name], wire[name], `${at}.${name}`);
     return;
   }
-  const keys = Object.keys(mock).filter((key) => !((key === "ui" || key === "sandbox" || key === "card") && /:plugins\[\d+\]$/.test(at))).sort().join();
+  const keys = Object.keys(mock).filter((key) => !((key === "ui" || key === "sandbox") && /:plugins\[\d+\]$/.test(at))).sort().join();
   const wireKeys = Object.keys(wire).sort().join();
   // Collected, then held once: an expect per node was most of this test's time.
   if (keys !== wireKeys) MISMATCHES.push(`${at}: ${keys} | the kernel's: ${wireKeys}`);
