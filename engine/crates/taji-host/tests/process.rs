@@ -47,7 +47,11 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "child") {
         child(args.get(2).map_or("", String::as_str));
     }
-    let tests: [(&str, fn()); 129] = [
+    let tests: [(&str, fn()); 130] = [
+        (
+            "two_writers_never_split_a_row",
+            two_writers_never_split_a_row,
+        ),
         (
             "a_call_answers_and_every_line_validates",
             a_call_answers_and_every_line_validates,
@@ -541,6 +545,39 @@ fn main() {
     common::run(&tests);
 }
 
+/// Two processes appending to one `lines` file, as a recycled child and the
+/// one it replaces do, leave every row whole.
+fn two_writers_never_split_a_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lines");
+    let line = "x".repeat(200);
+    std::thread::scope(|s| {
+        for dir in ["in", "out"] {
+            s.spawn(|| (0..2000).for_each(|_| record_row(&path, dir, &line)));
+        }
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 4000);
+    for row in text.lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        assert_eq!(row["line"], line.as_str());
+    }
+}
+
+/// Appends `{dir, line}` to `path` as one write: `writeln!` on a `File`
+/// writes a row in pieces, and a second process appending between them (an
+/// old child and its recycled successor) splits the row.
+fn record_row(path: &Path, dir: &str, line: &str) {
+    let row = format!("{}\n", json!({ "dir": dir, "line": line }));
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(row.as_bytes())
+        .unwrap();
+}
+
 /// The child: `echo` answers each call with its pid and args; `hang` leaves
 /// its first call unanswered; `crash` exits on its first call; `badhello`
 /// opens with another protocol's hello; `chatty` says a line that is not
@@ -585,12 +622,7 @@ fn child(mode: &str) -> ! {
     let lines = std::env::var("HOME").map(|home| PathBuf::from(home).join("lines"));
     let record = |dir: &str, line: &str| {
         if let Ok(path) = &lines {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .unwrap();
-            writeln!(f, "{}", json!({ "dir": dir, "line": line })).unwrap();
+            record_row(path, dir, line);
         }
     };
     let mut out = std::io::stdout();
@@ -2772,12 +2804,7 @@ impl Out {
     }
 
     fn record(&self, dir: &str, line: &str) {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.home.join("lines"))
-            .unwrap();
-        writeln!(f, "{}", json!({ "dir": dir, "line": line })).unwrap();
+        record_row(&self.home.join("lines"), dir, line);
     }
 
     fn append(&self, file: &str, line: &str) {
