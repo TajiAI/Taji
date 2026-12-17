@@ -262,9 +262,10 @@ jobs:
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo test --locked --no-run
         working-directory: substrate/taji-sdk
-      # The doc tests' dependencies, which no build above fetched.
+      # The doc tests' dependencies, which no build above fetched, and the SDK's own workspace, which taji-script's
+      # build script builds for wasm.
       - if: needs.changes.outputs.code == 'true'
-        run: cargo fetch --locked
+        run: cargo fetch --locked && (cd substrate/taji-sdk && cargo fetch --locked)
       # The sidecars example's, which sidecar_gate.sh builds offline: its own workspace.
       - if: needs.changes.outputs.gates == 'true'
         run: cargo fetch --locked
