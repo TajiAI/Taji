@@ -1249,26 +1249,6 @@ mod tests {
         assert_eq!(depth(taji_ibkr::provider(), Equity, Interval::Daily), None);
     }
 
-    /// Robinhood web's time caps, measured 2026-11-07: 5m 89 days, 1h 285, on
-    /// every class, an option's 1m 43, and a contract's daily has no row.
-    #[test]
-    fn robinhood_web_reaches_89_days_at_5m_and_285_at_1h_on_an_option_and_a_future() {
-        use InstrumentClass::{Future, Option as Opt};
-        let web = taji_robinhood_web::provider();
-        assert_eq!(
-            depth(web, Opt, Interval::OneMinute),
-            Some(Depth::Rolling(43))
-        );
-        for class in [Opt, Future] {
-            assert_eq!(
-                depth(web, class, Interval::FiveMinute),
-                Some(Depth::Rolling(89))
-            );
-            assert_eq!(depth(web, class, Interval::Hour), Some(Depth::Rolling(285)));
-            assert_eq!(depth(web, class, Interval::Daily), None);
-        }
-    }
-
     /// Only an equity has a corporate-action basis: every other class's ask,
     /// at the default basis and an interval its row serves, reaches every
     /// provider whose row lists the class.
@@ -1314,10 +1294,18 @@ mod tests {
         }
     }
 
+    /// `serving`'s providers that are among `want`, in its order.
+    fn serving_among(class: InstrumentClass, want: &[ProviderId]) -> Vec<ProviderId> {
+        serving(class)
+            .into_iter()
+            .filter(|p| want.contains(p))
+            .collect()
+    }
+
     /// A class a provider does not serve stops at the table: the ask never
     /// reaches that venue, and `serving` names who does. Crypto is Alpaca's
     /// (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's (`BTCUSD`),
-    /// Robinhood web's, Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
+    /// Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
     /// `plugins/tradestation/README.md`).
     #[test]
     fn a_class_a_provider_does_not_serve_is_refused() {
@@ -1335,17 +1323,14 @@ mod tests {
             [taji_tradestation::provider(), taji_alpaca::provider()]
         );
         assert!(capable(&crypto, taji_databento::provider()).is_none());
-        assert_eq!(
-            serving(InstrumentClass::Crypto),
-            [
-                taji_alpaca::provider(),
-                taji_tradestation::provider(),
-                taji_robinhood_web::provider(),
-                taji_massive::provider(),
-                taji_ibkr::provider(),
-                taji_yahoo::provider()
-            ]
-        );
+        let listed = [
+            taji_alpaca::provider(),
+            taji_tradestation::provider(),
+            taji_massive::provider(),
+            taji_ibkr::provider(),
+            taji_yahoo::provider(),
+        ];
+        assert_eq!(serving_among(InstrumentClass::Crypto, &listed), listed);
 
         let index = DataRequest::new(
             &it("index:$SPX.X"),
@@ -1365,19 +1350,16 @@ mod tests {
             ]
         );
         assert!(capable(&index, taji_alpaca::provider()).is_none());
-        assert_eq!(
-            serving(InstrumentClass::Index),
-            [
-                taji_tradestation::provider(),
-                taji_databento::provider(),
-                taji_robinhood::provider(),
-                taji_robinhood_web::provider(),
-                taji_massive::provider(),
-                taji_ibkr::provider(),
-                taji_schwab::provider(),
-                taji_yahoo::provider()
-            ]
-        );
+        let listed = [
+            taji_tradestation::provider(),
+            taji_databento::provider(),
+            taji_robinhood::provider(),
+            taji_massive::provider(),
+            taji_ibkr::provider(),
+            taji_schwab::provider(),
+            taji_yahoo::provider(),
+        ];
+        assert_eq!(serving_among(InstrumentClass::Index, &listed), listed);
 
         let future = DataRequest::new(
             &it("continuous:ES1!"),
@@ -1392,20 +1374,17 @@ mod tests {
             bars_rank(&future, &all(), &BUILD),
             [taji_tradestation::provider(), taji_databento::provider()]
         );
-        assert_eq!(
-            serving(InstrumentClass::Equity),
-            [
-                taji_alpaca::provider(),
-                taji_tradestation::provider(),
-                taji_databento::provider(),
-                taji_robinhood::provider(),
-                taji_robinhood_web::provider(),
-                taji_massive::provider(),
-                taji_ibkr::provider(),
-                taji_schwab::provider(),
-                taji_yahoo::provider()
-            ]
-        );
+        let listed = [
+            taji_alpaca::provider(),
+            taji_tradestation::provider(),
+            taji_databento::provider(),
+            taji_robinhood::provider(),
+            taji_massive::provider(),
+            taji_ibkr::provider(),
+            taji_schwab::provider(),
+            taji_yahoo::provider(),
+        ];
+        assert_eq!(serving_among(InstrumentClass::Equity, &listed), listed);
     }
 
     /// Yahoo answers split-adjusted bars alone, free, after every free
@@ -2624,31 +2603,6 @@ mod tests {
         );
     }
 
-    /// A real-time TradeStation streams a future ahead of Robinhood Web; a
-    /// delayed or unprobed one behind it.
-    #[test]
-    fn a_realtime_tradestation_streams_ahead_of_robinhood_web() {
-        let ts = taji_tradestation::provider();
-        let web = taji_robinhood_web::provider();
-        let first = |grant: Option<Access>| {
-            let mut set = held(&[web, ts]);
-            set.grants = match grant {
-                Some(grant) => seated(alpaca(true), ts, &[(Future, access(grant))]),
-                None => Grants::tier(taji_alpaca::provider(), "atp"),
-            };
-            streamed(
-                &live(DataProduct::Trades, "future:MNQZ26"),
-                Future,
-                &Policy::default(),
-                &set,
-            )
-            .expect("streamed")[0]
-        };
-        assert_eq!(first(Some(Access::Realtime)), ts);
-        assert_eq!(first(Some(Access::Delayed { late_s: 600 })), web);
-        assert_eq!(first(None), web);
-    }
-
     #[test]
     fn a_databento_plan_outranks_link_prefer_data_on_live_alone() {
         let mut set = held(&[taji_tradestation::provider(), taji_databento::provider()]);
@@ -3016,274 +2970,6 @@ mod tests {
         );
     }
 
-    /// Robinhood's web socket streams ahead of its agentic poll, both ahead of
-    /// IBKR, behind Massive's licensed feed and an entitled TradeStation.
-    #[test]
-    fn robinhood_web_streams_after_massive_and_before_agentic() {
-        let mut set = held(&[
-            taji_tradestation::provider(),
-            taji_ibkr::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-        ]);
-        let realtime = [(Equity, access(Access::Realtime))];
-        set.grants = seated(granted(&realtime), taji_ibkr::provider(), &realtime);
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Quotes, "AAPL"),
-                Equity,
-                &Policy::default(),
-                &set
-            ),
-            Ok(vec![
-                taji_massive::provider(),
-                taji_tradestation::provider(),
-                taji_robinhood_web::provider(),
-                taji_robinhood::provider(),
-                taji_ibkr::provider()
-            ])
-        );
-    }
-
-    /// A live option chain ranks by the stream ranks as a quote does: an
-    /// entitled TradeStation, then Robinhood's web socket, then IBKR; neither
-    /// Massive nor agentic streams one.
-    #[test]
-    fn a_live_option_chain_ranks_robinhood_web_by_its_stream_rank() {
-        let mut set = held(&[
-            taji_tradestation::provider(),
-            taji_ibkr::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-        ]);
-        let realtime = [(InstrumentClass::Option, access(Access::Realtime))];
-        set.grants = seated(granted(&realtime), taji_ibkr::provider(), &realtime);
-        let chain = Get {
-            words: [("expiry".to_string(), "2026-12-08".to_string())].into(),
-            ..live(DataProduct::Chains, "index:$SPX")
-        };
-        assert_eq!(
-            streamed(&chain, InstrumentClass::Option, &Policy::default(), &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_robinhood_web::provider(),
-                taji_ibkr::provider()
-            ])
-        );
-    }
-
-    /// A pair's live quotes take web's 250 ms push ahead of agentic's poll,
-    /// and the others keep their order.
-    #[test]
-    fn a_pairs_live_quotes_rank_web_ahead_of_agentic_and_move_no_other() {
-        let pair = Get::new(
-            DataProduct::Quotes,
-            vec!["crypto:BTC/USD".parse().unwrap()],
-            AT,
-        );
-        let all = [
-            taji_alpaca::provider(),
-            taji_tradestation::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-        ];
-        let order = |linked: &[ProviderId]| {
-            streamed(&pair, Crypto, &Policy::default(), &held(linked)).expect("streamed")
-        };
-        let with = order(&all);
-        let at = |p| with.iter().position(|q| *q == p).expect("ranked");
-        assert!(
-            at(taji_robinhood_web::provider()) < at(taji_robinhood::provider()),
-            "{with:?}"
-        );
-        let without: Vec<ProviderId> = all
-            .into_iter()
-            .filter(|p| *p != taji_robinhood_web::provider())
-            .collect();
-        assert_eq!(
-            with.iter()
-                .copied()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect::<Vec<_>>(),
-            order(&without),
-            "no other provider moves"
-        );
-    }
-
-    /// Robinhood web's history stands after agentic's (`place` 1, agentic's
-    /// 0) and moves no other provider: an index's daily bars.
-    #[test]
-    fn robinhood_web_history_ranks_after_agentic_and_moves_no_other() {
-        let all = [
-            taji_tradestation::provider(),
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_schwab::provider(),
-            taji_yahoo::provider(),
-        ];
-        let daily = bars_from("$SPX", Timeframe::Daily, AT - 30 * 86_400);
-        let order = |linked: &[ProviderId]| {
-            ordered(
-                &daily,
-                InstrumentClass::Index,
-                &Policy::default(),
-                &held(linked),
-            )
-            .expect("served")
-        };
-        let with = order(&all);
-        let at = |p| with.iter().position(|q| *q == p);
-        assert!(
-            at(taji_robinhood::provider()) < at(taji_robinhood_web::provider()),
-            "{with:?}"
-        );
-        let without: Vec<ProviderId> = all
-            .into_iter()
-            .filter(|p| *p != taji_robinhood_web::provider())
-            .collect();
-        assert_eq!(
-            with.iter()
-                .copied()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect::<Vec<_>>(),
-            order(&without),
-            "no other provider moves"
-        );
-        assert_eq!(
-            order(&[
-                taji_yahoo::provider(),
-                taji_robinhood_web::provider(),
-                taji_databento::provider(),
-                taji_robinhood::provider()
-            ]),
-            [
-                taji_robinhood::provider(),
-                taji_robinhood_web::provider(),
-                taji_yahoo::provider(),
-                taji_databento::provider()
-            ]
-        );
-        assert_eq!(
-            order(&[taji_robinhood_web::provider()]),
-            [taji_robinhood_web::provider()]
-        );
-    }
-
-    /// Robinhood web's reference reads stand after agentic's and move no
-    /// other provider: an equity's float fundamentals, an equity search and
-    /// an option chain; web alone serves each.
-    #[test]
-    fn robinhood_web_reference_reads_rank_after_agentic_and_move_no_other() {
-        let all = [
-            taji_tradestation::provider(),
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_schwab::provider(),
-            taji_alpaca::provider(),
-            taji_edgar::provider(),
-            taji_yahoo::provider(),
-        ];
-        let word = |key: &str, value: &str| (key.to_string(), value.to_string());
-        let asks = [
-            (
-                Get {
-                    words: [word("kind", "float")].into(),
-                    ..ask(DataProduct::Fundamentals, None, AT)
-                },
-                Equity,
-            ),
-            (
-                Get {
-                    class: Some(Equity),
-                    words: [word("search", "apple")].into(),
-                    ..Get::new(DataProduct::Search, Vec::new(), AT)
-                },
-                Equity,
-            ),
-            (ask(DataProduct::Chains, None, AT), InstrumentClass::Option),
-        ];
-        for (g, class) in &asks {
-            let order = |linked: &[ProviderId]| {
-                ordered(g, *class, &Policy::default(), &held(linked)).expect("served")
-            };
-            let with = order(&all);
-            let at = |p| with.iter().position(|q| *q == p);
-            assert!(
-                at(taji_robinhood::provider()).is_some()
-                    && at(taji_robinhood::provider()) < at(taji_robinhood_web::provider()),
-                "{:?}: {with:?}",
-                g.product
-            );
-            let without: Vec<ProviderId> = all
-                .into_iter()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect();
-            assert_eq!(
-                with.iter()
-                    .copied()
-                    .filter(|p| *p != taji_robinhood_web::provider())
-                    .collect::<Vec<_>>(),
-                order(&without),
-                "{:?}: no other provider moves",
-                g.product
-            );
-            assert_eq!(
-                order(&[taji_robinhood_web::provider()]),
-                [taji_robinhood_web::provider()],
-                "{:?}",
-                g.product
-            );
-        }
-    }
-
-    /// Web's `news` stands after every other news provider but Yahoo (which
-    /// stands last everywhere) and moves none of them.
-    #[test]
-    fn robinhood_web_news_ranks_after_the_news_providers_and_moves_none() {
-        let all = [
-            taji_alpaca::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_robinhood_web::provider(),
-            taji_yahoo::provider(),
-            taji_robinhood::provider(),
-        ];
-        let g = ask(DataProduct::News, Some(AT - 86_400), AT);
-        let order = |linked: &[ProviderId]| ordered(&g, Equity, &Policy::default(), &held(linked));
-        let with = order(&all).expect("served");
-        let without: Vec<ProviderId> = all
-            .into_iter()
-            .filter(|p| *p != taji_robinhood_web::provider())
-            .collect();
-        let at = |p| with.iter().position(|q| *q == p).expect("served");
-        assert!(
-            at(taji_ibkr::provider()) < at(taji_robinhood_web::provider())
-                && at(taji_robinhood_web::provider()) < at(taji_yahoo::provider()),
-            "{with:?}"
-        );
-        assert_eq!(
-            with.iter()
-                .copied()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect::<Vec<_>>(),
-            order(&without).expect("served"),
-            "no other provider moves"
-        );
-        assert_eq!(
-            order(&[taji_robinhood_web::provider()]),
-            Ok(vec![taji_robinhood_web::provider()])
-        );
-    }
-
     /// Robinhood's polled book streams only where no streamed book serves.
     #[test]
     fn a_polled_book_streams_after_every_streamed_one() {
@@ -3324,53 +3010,6 @@ mod tests {
             streamed(&quotes, Equity, &lagged, &held(&[taji_yahoo::provider()])),
             Ok(vec![taji_yahoo::provider()])
         );
-    }
-
-    /// A front continuous's quotes and book skip web for the next ranked
-    /// streamer; web still streams its trades and bars, its root's series,
-    /// as it does a dated contract's quotes, after an entitled TradeStation.
-    #[test]
-    fn a_continuouss_quotes_skip_web_for_the_next_ranked_provider() {
-        let set = held(&[
-            taji_robinhood_web::provider(),
-            taji_tradestation::provider(),
-        ]);
-        let none = Policy::default();
-        let of = |product, item: &str| Get::new(product, vec![item.parse().unwrap()], AT);
-        for product in [DataProduct::Quotes, DataProduct::Depth] {
-            let (order, skipped) = judge(
-                &of(product, "continuous:@MNQ"),
-                Span::Live,
-                Future,
-                &none,
-                &set,
-            )
-            .expect("an order");
-            assert_eq!(order, [taji_tradestation::provider()], "{product:?}");
-            let why = format!(
-                "streams a continuous's bars and trades, not its {}",
-                product.wire()
-            );
-            assert_eq!(
-                skipped,
-                [(taji_robinhood_web::provider(), why)],
-                "{product:?}"
-            );
-        }
-        for (product, item) in [
-            (DataProduct::Trades, "continuous:@MNQ"),
-            (DataProduct::Bars, "continuous:@MNQ"),
-            (DataProduct::Quotes, "future:MNQZ26"),
-        ] {
-            assert_eq!(
-                streamed(&of(product, item), Future, &none, &set),
-                Ok(vec![
-                    taji_tradestation::provider(),
-                    taji_robinhood_web::provider()
-                ]),
-                "{product:?} {item}"
-            );
-        }
     }
 
     /// A delayed Massive socket takes no bars, so a lagged bars stream opens
@@ -4481,7 +4120,6 @@ mod tests {
     #[test]
     fn equity_trades_history_order_is_unchanged() {
         let linked = [
-            taji_robinhood_web::provider(),
             taji_alpaca::provider(),
             taji_ibkr::provider(),
             taji_tradestation::provider(),

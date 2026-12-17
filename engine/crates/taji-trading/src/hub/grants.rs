@@ -558,11 +558,11 @@ mod tests {
         );
         assert_eq!(grants.access(taji_massive::provider(), Future, None), None);
         assert_eq!(
-            grants.access(taji_robinhood_web::provider(), Equity, Some(Bars)),
+            grants.access(taji_robinhood::provider(), Equity, Some(Bars)),
             Some(Access::Realtime)
         );
         assert_eq!(
-            grants.grant(taji_robinhood_web::provider(), Equity),
+            grants.grant(taji_robinhood::provider(), Equity),
             None,
             "no plan modelled"
         );
@@ -916,7 +916,7 @@ mod tests {
         assert_eq!(
             rank(
                 &grants,
-                taji_robinhood_web::provider(),
+                taji_robinhood::provider(),
                 Equity,
                 Quotes,
                 Span::Live
