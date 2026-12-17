@@ -5175,7 +5175,8 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
     #[cfg(unix)]
     #[test]
     fn a_compiled_in_plugins_sidecar_row_reaches_its_launcher() {
-        let run = format!("taji-test-echo-{}", std::process::id());
+        // Ending in `-echo`: Ubuntu 26.04's echo is a multicall binary that dispatches on its own name, prefix allowed.
+        let run = format!("taji-test-{}-echo", std::process::id());
         let link = Beside(taji_bun::exe().with_file_name(&run));
         let _ = std::fs::remove_file(&link.0);
         std::os::unix::fs::symlink("/bin/echo", &link.0).unwrap();
