@@ -1366,6 +1366,24 @@ test("a scene with an unseated source answers 501 not_served with its reason on 
   }
 });
 
+test("a chain the scene holds none for: the seeded SPY and QQQ's synthetic rows, an unseated source's 501 not_served", async () => {
+  const { tableFromIPC } = await import("apache-arrow");
+  const { chainFromArrow } = await import("@taji/plugin/state/data");
+  install(scene({}));
+  for (const symbol of ["SPY", "QQQ"]) {
+    const answer = await mock.fetch(`http://mock/get/chains?symbols=equity:${symbol}&strikes=0`);
+    expect(answer.status).toBe(200);
+    const body = chainFromArrow(tableFromIPC(new Uint8Array(await answer.arrayBuffer())), `equity:${symbol}`);
+    expect(body.expiries.length).toBeGreaterThan(0);
+    expect(Number(body.spot)).toBeGreaterThan(0);
+  }
+  const reason = "yahoo is not running: no Python: empty";
+  install(scene({ id: "unseated-chain", tree: { ui: { stage: "paper" }, "data/coverage": { classes: ["equity"], data: [{ provider: "yahoo", class: "equity", linked: false, unseated: reason }], execution: [] } } }));
+  const answer = await mock.fetch("http://mock/get/chains?symbols=equity:SPY&strikes=0");
+  expect(answer.status).toBe(501);
+  expect(await answer.json()).toMatchObject({ error: "not_served", product: "chains", reason });
+});
+
 test("agent/start in the fake kernel answers the kernel contract", async () => {
   install(scene({ id: "agent-start-contract" }));
   const post = async (body: unknown) => {
