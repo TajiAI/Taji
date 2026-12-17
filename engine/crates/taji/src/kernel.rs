@@ -1280,7 +1280,10 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // the desks directory holds.
     let desks = Desks::empty();
 
-    trading.plane().frame(changes.clone());
+    // The nodes `/ws/live` frames carry whole, filled by the loop only while
+    // the wire listens.
+    let carried = crate::wire::ws::Carried::default();
+    trading.plane().frame(changes.clone(), carried.clone());
 
     // A joined read's candidate landing behind it frames `get/<product>`, so
     // the window refetches it. The seated hub is taken again each second: a
@@ -1326,8 +1329,6 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // boot. Unset means no listener.
     // The sockets' indicator streams; with no wire, nothing joins them.
     let mut indicator_sinks = std::sync::Arc::new(crate::indicators::Sinks::default());
-    // The nodes `/ws/live` frames carry whole, filled by the loop only while
-    // the wire listens.
     let mut small = None;
     let mut installed_settings = kept;
     let recorded = crate::recorder::Listing::default();
@@ -1345,7 +1346,6 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         // every re-seat of the root.
         let plane = trading.plane();
         let wire_changes = changes.clone();
-        let carried = crate::wire::ws::Carried::default();
         small = Some(carried.clone());
         let wire_small = carried.clone();
         let state = taji_persist::state_dir();

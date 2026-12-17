@@ -409,14 +409,16 @@ const NOT_THE_AGENTS: [&str; 7] = [
 ];
 
 /// Whether `body`, a `ui/settings/set`'s, sets a key in [`NOT_THE_AGENTS`] or
-/// a provider's declared option, read as `Settings::set` reads it.
+/// a provider's option (`data.<provider>.<key>`), declared yet or not, read as
+/// `Settings::set` reads it.
 #[must_use]
 pub fn not_the_agents(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|body| {
         (body.get("key").and_then(Value::as_str)).is_some_and(|key| {
             NOT_THE_AGENTS.contains(&key)
-                || (taji_trading::hub::declared_options().into_iter())
-                    .any(|(p, option)| key == option_key(p, option.key))
+                || key
+                    .strip_prefix("data.")
+                    .is_some_and(|rest| rest.split('.').count() == 2)
         })
     })
 }
@@ -514,7 +516,7 @@ pub fn intercept(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     #[test]
     fn the_agent_waits_on_each_key_that_is_the_users_to_set_and_no_other() {
         let set = |key: &str| {
@@ -524,6 +526,16 @@ pub(super) mod tests {
         assert!(set("taji.open_at_login") && set("taji.agent.wakes"));
         assert!(set("update_url") && set("report_url"));
         assert!(!set("taji.dock.edge"));
+    }
+
+    /// An option key parks before any source declaring it is admitted; the provider's own switch does not.
+    #[test]
+    fn an_agents_set_of_any_provider_option_parks() {
+        let set = |key: &str| {
+            super::not_the_agents(json!({"key": key, "value": true}).to_string().as_bytes())
+        };
+        assert!(set("data.x.window"));
+        assert!(!set("data.x"));
     }
 
     use super::*;
@@ -966,7 +978,7 @@ pub(super) mod tests {
     /// A keyless source whose data is off until switched on, recording each
     /// [`taji_plugin::vendor::Source::switch`] it is told.
     /// A source that records each switch and option call it is told.
-    pub(crate) struct OptIn(
+    struct OptIn(
         &'static taji_plugin::vendor::Facts,
         Mutex<Vec<bool>>,
         Mutex<Vec<(String, bool)>>,
@@ -974,7 +986,7 @@ pub(super) mod tests {
 
     impl OptIn {
         /// `facts`' source, registered on vendors of its own.
-        pub(crate) fn registered(
+        fn registered(
             facts: &'static taji_plugin::vendor::Facts,
         ) -> (std::sync::Arc<Self>, taji_trading::hub::Vendors) {
             let _vendors = crate::wire::fixture::composed();
