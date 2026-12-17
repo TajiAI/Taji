@@ -5143,13 +5143,14 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
     /// A compiled-in plugin of the one `[[sidecars]]` row `helper`, whose
     /// program is `run`, keeping the `Sidecar` its build is handed.
     struct Helper {
+        /// The manifest's `run` array, as TOML items.
         run: String,
         sidecar: Arc<Mutex<Option<taji_plugin::launch::Sidecar>>>,
     }
     impl Plugin for Helper {
         fn manifest(&self) -> Manifest {
             Manifest::parse(&format!(
-                "id = \"helper\"\nname = \"Helper\"\nversion = \"0.1.0\"\n\n[[sidecars]]\nname = \"helper\"\nrun = [\"{}\"]\n",
+                "id = \"helper\"\nname = \"Helper\"\nversion = \"0.1.0\"\n\n[[sidecars]]\nname = \"helper\"\nrun = [{}]\n",
                 self.run
             ))
         }
@@ -5158,7 +5159,7 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
         }
     }
 
-    /// A link to the system's `echo` beside this test's binary, gone at drop.
+    /// A link to the system's `sh` beside this test's binary, gone at drop.
     #[cfg(unix)]
     struct Beside(std::path::PathBuf);
     #[cfg(unix)]
@@ -5169,17 +5170,18 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
     }
 
     /// The registry hands a compiled-in plugin the kernel's launcher: its
-    /// row runs the program beside the kernel's binary, here a link to
-    /// `echo` (this binary itself is too large to load again in good time
-    /// on macOS), its log under the registry's state dir.
+    /// row runs the program beside the kernel's binary, here a link to `sh`
+    /// echoing its argument (this binary itself is too large to load again in
+    /// good time on macOS; Ubuntu's `echo` answers to its own name alone), its
+    /// log under the registry's state dir.
     #[cfg(unix)]
     #[test]
     fn a_compiled_in_plugins_sidecar_row_reaches_its_launcher() {
-        // Ending in `-echo`: Ubuntu 26.04's echo is a multicall binary that dispatches on its own name, prefix allowed.
-        let run = format!("taji-test-{}-echo", std::process::id());
-        let link = Beside(taji_bun::exe().with_file_name(&run));
+        let name = format!("taji-test-{}", std::process::id());
+        let link = Beside(taji_bun::exe().with_file_name(&name));
         let _ = std::fs::remove_file(&link.0);
-        std::os::unix::fs::symlink("/bin/echo", &link.0).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", &link.0).unwrap();
+        let run = format!("\"{name}\", \"-c\", 'echo \"$0\"'");
         let (wake, _) = crate::data::wake_lanes();
         let state = tempfile::tempdir().unwrap();
         let mut registry = Registry::new(&wake, Some(state.path()));
@@ -5220,7 +5222,7 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
         let mut registry = Registry::new(&wake, None);
         let sidecar = Arc::default();
         let helper = Helper {
-            run: "absent".into(),
+            run: "\"absent\"".into(),
             sidecar: Arc::clone(&sidecar),
         };
         registry.add(Arc::new(helper), &wake, None);

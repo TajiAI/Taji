@@ -516,7 +516,8 @@ jobs:
       # Windows' D:/… form, which bash and the kernel both read.
       - id: staged
         run: |
-          tar -xf "$RUNNER_TEMP/stage-windows.tar" -C "$RUNNER_TEMP"
+          # Git Bash's GNU tar reads `D:\…` as a remote host, so it is given no drive path.
+          cd "$RUNNER_TEMP" && tar -xf stage-windows.tar
           echo "STAGE=$(cygpath -m "$RUNNER_TEMP")/stage" >> "$GITHUB_ENV"
       # Each gate runs whatever an earlier one said: one run names every failure.
       - run: bash engine/crates/taji/scripts/rust_gate.sh "$STAGE"
