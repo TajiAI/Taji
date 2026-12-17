@@ -105,7 +105,7 @@ pub use get::{
 };
 pub use plugin::{
     bars_cap, book_scope, capacity, capped, declared_options, home as plugin_home, offer, opt_in,
-    sampled, seat, seats,
+    options, sampled, seat, seats,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};

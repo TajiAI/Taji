@@ -16,12 +16,10 @@ use taji_brokerage::egress::Login;
 use taji_brokerage::{DataProduct, InstrumentClass, Lane, ProviderId};
 pub use taji_plugin::Cx;
 pub use taji_plugin::vendor::{
-    Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, Plan, Row, Seat,
-    Seated, Source, VenueArm,
+    Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, OptionState, Plan,
+    Row, Seat, Seated, Source, SourceOption, VenueArm,
 };
-use taji_plugin::vendor::{
-    BarsParse, Buyer, Gate, Host, SourceOption, VendorError, Warm, WorkerAsk,
-};
+use taji_plugin::vendor::{BarsParse, Buyer, Gate, Host, VendorError, Warm, WorkerAsk};
 #[cfg(test)]
 pub use taji_plugin::vendor::{Rows, Words};
 use taji_python::Worker;
@@ -201,6 +199,12 @@ pub fn declared_options() -> Vec<(ProviderId, &'static SourceOption)> {
         .filter_map(|facts| Some((ProviderId::from_wire(facts.id)?, facts.options)))
         .flat_map(|(p, options)| options.iter().map(move |option| (p, option)))
         .collect()
+}
+
+/// `p`'s options ([`Facts::options`]); none for a provider no source declares.
+#[must_use]
+pub fn options(p: ProviderId) -> &'static [SourceOption] {
+    facts(p).map_or(&[], |f| f.options)
 }
 
 /// Every provider with a source and what it is seated on, in table order.
