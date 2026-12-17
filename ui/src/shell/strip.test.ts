@@ -9,6 +9,11 @@ test("link and link/vault read bound accounts and held sources over every one li
   for (const path of ["link", "link/vault"]) expect(said(path, reads({ link }))).toBe("connected 4 of 6");
 });
 
+test("a source an account is bound through counts once: one Robinhood account is 1 of 1", () => {
+  const link = { accounts: [{ state: "bound", brokerage: "robinhood" }], data: { robinhood: { enabled: true } } };
+  expect(said("link", reads({ link }))).toBe("connected 1 of 1");
+});
+
 test("data/hub, data/liveness and link/data read live upstreams over all", () => {
   const liveness = { upstreams: [{ state: "live" }, { state: "dialing" }, { state: "live" }, { state: "lapsed" }] };
   for (const path of ["data/hub", "data/liveness", "link/data"]) expect(said(path, reads({ "data/liveness": liveness }))).toBe("2 of 4 feeds live");

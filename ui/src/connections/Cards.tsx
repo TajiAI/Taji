@@ -125,7 +125,7 @@ function Rows({ data, some }: { data: CardsData; some: ProviderRow[] }) {
   );
 }
 
-function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsData; keyless?: boolean }) {
+function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
   const { link, forms, plugins, panels, fresh, delays } = data;
   const flows = useNode<FlowsNode>("flows").data;
   const [said, say] = useSaid();
@@ -143,7 +143,7 @@ function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsDat
     : late.map((one) => CLASSES.find((c) => c.id === one.class)?.name ?? one.class).join(", ");
   const env = link?.venues?.[row.key]?.source === "env";
 
-  const about = row.unseated ?? (keyless ? (row.on ? "On" : "Off") : (card?.value ?? (panels ? aboutOf(panels, row.key) : "")));
+  const about = row.unseated ?? (card?.value ?? (panels ? aboutOf(panels, row.key) : ""));
   const sub = env ? [about, "Set in the environment"].filter(Boolean).join(" · ") : about;
   const sealed = stages.filter((stage) => stage.sealed).map((stage) => (stage.env === "paper" ? "Paper" : "Live"));
   const words = row.linked ? sealed : [card?.cost, card?.needs, card?.feed].filter((one): one is string => !!one);
@@ -329,7 +329,7 @@ export function MarketData({ data, onCompare }: { data: CardsData; onCompare: ()
           {shown && (
             <RowList eid="cx.data.free.list">
               {free.map((row) => (
-                <ProviderLine key={row.key} row={row} data={data} keyless />
+                <ProviderLine key={row.key} row={row} data={data} />
               ))}
             </RowList>
           )}
