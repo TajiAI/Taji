@@ -117,3 +117,4 @@ An entry that cannot apply does nothing and shows as an error on its row in the 
 | Agent | `voice` | ⌘ ⇧ V | Voice on or off | yes |
 | Agent | `voiceMic` | ⌥ M | Mute or unmute the microphone | no: Its list owns its keys |
 | Agent | `voiceSound` | ⌥ ⇧ M | Mute or unmute the voice | no: Its list owns its keys |
+| Agent | `agentLens` | ⌘ ⇧ A | Show what your agent reads | no: Its list owns its keys |
