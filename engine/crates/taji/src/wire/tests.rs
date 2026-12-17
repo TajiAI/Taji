@@ -19927,7 +19927,10 @@ fn freshness_is_every_linked_live_path() {
         "Basic plan; a paid plan is as it happens"
     );
     assert_eq!(sources[1]["how"], "poll");
-    assert_eq!(sources[1]["symbols_at_once"], 10);
+    assert_eq!(
+        sources[1]["symbols_at_once"],
+        taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL
+    );
 
     let paid = super::to_wire(coverage::freshness(
         Some(InstrumentClass::Equity),
