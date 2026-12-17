@@ -10143,6 +10143,8 @@ export interface components {
          * index the agent can read whole.
          */
         PluginSummary: {
+            /** Its manifest's `[card]`; `null` without one. */
+            card: (components["schemas"]["PluginCard"] | null);
             /** The paths it claims. */
             claims: string[];
             /** What you consent to, on a plugin shipped with this build that waits for your consent; once seated on it, the consent you gave; `null` on any other. */

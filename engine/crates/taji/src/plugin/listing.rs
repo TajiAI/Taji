@@ -180,6 +180,8 @@ pub struct PluginSummary<'a> {
     pub terms: Option<&'a str>,
     pub kind: PluginKind,
     pub mark: Option<&'a PluginMark>,
+    /// Its manifest's `[card]`; `null` without one.
+    pub card: Option<&'a PluginCard>,
     pub source: PluginSource,
     /// Who published it, on an installed one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -290,6 +292,7 @@ impl<'a> From<&'a Plugin> for PluginSummary<'a> {
             terms: p.terms.as_deref(),
             kind: p.kind,
             mark: p.mark.as_ref(),
+            card: p.card.as_ref(),
             source: p.source,
             publisher: p.publisher.as_deref(),
             sandbox: p.sandbox.as_deref(),

@@ -33086,6 +33086,17 @@
       "PluginSummary": {
         "description": "A row of `GET /`'s `plugins`: its plugin row less each pane kind's\n`props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an\nindex the agent can read whole.",
         "properties": {
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCard"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its manifest's `[card]`; `null` without one."
+          },
           "claims": {
             "description": "The paths it claims.",
             "items": {
@@ -33271,6 +33282,7 @@
           "free",
           "kind",
           "mark",
+          "card",
           "source",
           "enabled",
           "reason",

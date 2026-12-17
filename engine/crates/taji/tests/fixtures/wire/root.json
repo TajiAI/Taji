@@ -245,6 +245,12 @@
   },
   "plugins": [
     {
+      "card": {
+        "cost": "Free",
+        "feed": "Real-time IEX",
+        "needs": "Email signup",
+        "value": "Free paper trading, stocks to crypto"
+      },
       "claims": [
         "alpaca"
       ],
@@ -279,6 +285,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Funded account",
+        "feed": "Real-time",
+        "needs": "API key",
+        "value": "Stocks, options, futures"
+      },
       "claims": [
         "tradestation"
       ],
@@ -313,6 +325,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free",
+        "feed": "Real-time",
+        "needs": "Robinhood sign-in",
+        "value": "Agentic Trading account"
+      },
       "claims": [
         "robinhood-agentic"
       ],
@@ -347,6 +365,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "robinhood-web"
       ],
@@ -381,6 +400,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Funded IBKR Pro account",
+        "feed": "Your data plan",
+        "needs": "IB Gateway",
+        "value": "Global stocks, options, futures"
+      },
       "claims": [
         "ibkr"
       ],
@@ -415,6 +440,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free",
+        "feed": "Real-time",
+        "needs": "Schwab API app",
+        "value": "Your Schwab account, weekly sign-in"
+      },
       "claims": [
         "schwab"
       ],
@@ -449,6 +480,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "API add-on",
+        "feed": "No market data",
+        "needs": "Tradovate login",
+        "value": "Futures, demo and live"
+      },
       "claims": [
         "tradovate"
       ],
@@ -483,6 +520,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "$125 credit, then per use",
+        "feed": "Live on a paid plan",
+        "needs": "API key",
+        "value": "Exchange-grade futures, options, stocks"
+      },
       "claims": [
         "databento"
       ],
@@ -517,6 +560,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free tier or plan",
+        "feed": "End of day on free",
+        "needs": "API key",
+        "value": "Stocks, options, crypto from one key"
+      },
       "claims": [
         "massive"
       ],
@@ -551,6 +600,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Paid API plan",
+        "feed": "Real-time",
+        "needs": "API token",
+        "value": "Options flow and dark pool prints"
+      },
       "claims": [
         "unusual-whales"
       ],
@@ -585,6 +640,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "edgar"
       ],
@@ -619,6 +675,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free",
+        "feed": "On each release",
+        "needs": "Free API key",
+        "value": "The economic calendar"
+      },
       "claims": [
         "fred"
       ],
@@ -653,6 +715,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "cboe-daily"
       ],
@@ -687,6 +750,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "ssga"
       ],
@@ -722,6 +786,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "coinbase"
       ],
@@ -756,6 +821,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "kraken"
       ],
@@ -791,6 +857,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "bitstamp"
       ],
@@ -825,6 +892,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "yahoo"
       ],
@@ -860,6 +928,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "discord"
       ],
@@ -894,6 +963,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [],
       "consent": null,
       "data_budget": "0",
@@ -924,6 +994,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "gemini"
       ],
@@ -958,6 +1029,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "imessage"
       ],
@@ -992,6 +1064,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [],
       "consent": null,
       "data_budget": "0",
@@ -1132,6 +1205,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "openai"
       ],
@@ -1166,6 +1240,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "slack"
       ],
@@ -1200,6 +1275,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "taji"
       ],
@@ -1620,6 +1696,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "webhook"
       ],
