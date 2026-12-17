@@ -24,7 +24,7 @@ claude mcp add -s user taji -e TAJI_WIRE=7780 -- \
   /opt/Taji/resources/bin/taji mcp
 ```
 
-Or open **Connections** in Taji and press **Connect** beside your app: it registers Taji and installs Taji's skill there. On Taji's first run, the **Agents** step lists the apps it found with the likeliest ticked; one **Connect** press does the same for every app ticked.
+Or open **Connections** and press **Connect** beside your app under **Your agent**: it registers Taji and installs Taji's skill there. On Taji's first run, the **Agents** step lists the apps it found with the likeliest ticked; one **Connect** press does the same for every app ticked.
 
 ## 2. Restart your agent
 
@@ -94,7 +94,7 @@ With the window closed, Taji in the tray still starts the turn; an approval wait
 
 ## Talk to it
 
-Speak to the agent instead of typing: [Talk to your agent](../ai/voice.md). Link [OpenAI](../../plugins/openai/README.md) or [Gemini](../../plugins/gemini/README.md) in Connections › Voice first.
+Speak to the agent instead of typing: [Talk to your agent](../ai/voice.md). Link [OpenAI](../../plugins/openai/README.md) or [Gemini](../../plugins/gemini/README.md) in Settings › Voice first.
 
 `GET /read/voice` lists each voice provider with its `state` (`unlinked` until you link its key) and its voices, the recommended one first.
 

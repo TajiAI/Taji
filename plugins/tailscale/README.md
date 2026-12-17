@@ -8,7 +8,7 @@ You need a free Tailscale account (signing in with Google, Apple, Microsoft or G
 
 ## Link
 
-The form is `tailscale`. Start it from Remote Control, the Vault card's second row on the Connections page, from a terminal with `taji link remote`, or ask your agent to (`ui_open` with `form: "tailscale"`). Its steps and the words it refuses with are the plugin's manifest, `taji-plugin.toml`; the last step, pairing your phone by its QR, is Taji's own. The address step took from 6 s to over five minutes (measured 2026-11-22); Taji gives up at ten. Once linked, the switch serves at once, and off stops serving while keeping the sign-in and your phones.
+The form is `tailscale`. Start it from **Your phone** on the Connections page, from a terminal with `taji link remote`, or ask your agent to (`ui_open` with `form: "tailscale"`). Its steps and the words it refuses with are the plugin's manifest, `taji-plugin.toml`; the last step, pairing your phone by its QR, is Taji's own. The address step took from 6 s to over five minutes (measured 2026-11-22); Taji gives up at ten. Once linked, the switch serves at once, and off stops serving while keeping the sign-in and your phones.
 
 ## Use
 

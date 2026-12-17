@@ -394,7 +394,7 @@ An ended order's Status is the venue's word: Filled, Cancelled, Expired or Rejec
 
 Your own click in Taji's window is never held. An order sent by your agent, or by a script with the wire token, waits for your approval while its account's Agent approvals is on (by default on a live account, off on paper accounts and `taji_sim`), and always when it names no account. So, while approvals are on, does your agent's cancel or disarm that strips an exit over shares you hold. Your agent's reprice or cancel of an order Taji did not place always waits.
 
-1. Open Connections, then the venue's page. Its accounts table has an Agent approvals switch per account and, on a live account, an Auto-route switch (off by default: an order with no account never routes to that account).
+1. Open Connections, then click the venue's row. Its accounts table has an Agent approvals switch per account and, on a live account, an Auto-route switch (off by default: an order with no account never routes to that account).
 2. Turn Agent approvals off, and confirm, to send its orders at once. Only Taji's own window turns them off. While the vault is locked, every venue account reads on.
 
 ```mermaid
