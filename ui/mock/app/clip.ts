@@ -78,8 +78,11 @@ async function load(id: string, chat?: [string, unknown][], into = context) {
   await loaded(page);
   await play(page, scene);
   border ||= await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--line").trim());
-  // A cut loses the pointer modality its predecessor's presses set (`sheet/main.tsx`); without it the page's focus draws a ring.
-  await page.evaluate(() => (document.documentElement.dataset.input = "pointer"));
+  // A cut loses the pointer modality its predecessor's presses set (`watchInput`); without it the page's focus draws a ring.
+  await page.evaluate(() => {
+    document.documentElement.dataset.input = "pointer";
+    document.activeElement?.toggleAttribute("data-pointer-focus", true);
+  });
   if (!scene.touch) await page.mouse.move(...at);
 }
 
