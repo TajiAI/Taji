@@ -32,6 +32,8 @@ export const toggleShortcuts = () => put(!open);
 
 const GROUPS: Group[] = ["Window", "Layout", "Chart", "Drawing", "Trading", "Watchlist", "Agent"];
 const KEYS = "taji.keys";
+/** What the sheet opens on: the keys most worth knowing; a search, "Changed" or Show all lists every row. */
+const COMMON = new Set<ShortcutId>(["prompt", "search", "symbol", "interval", "indicators", "alert", "ticket", "bar", "splitRight", "shortcuts"]);
 
 /** The groups holding an action whose words take `query` (and, given `only`, one of whose rows it keeps), each action once
  *  with each row's live chord ("Change interval": 1–9 or ,); a row the user cleared has null. */
@@ -93,6 +95,7 @@ export default function ShortcutSheet() {
 function Sheet() {
   const [query, setQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
+  const [all, setAll] = useState(false);
   const [recording, setRecording] = useState<ShortcutId | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const [said, say] = useSaid();
@@ -102,7 +105,8 @@ function Sheet() {
   const entries = useMemo(() => entriesOf(kept), [kept]);
   const ids = Object.keys(entries);
   const filtered = onlyChanged && ids.length > 0;
-  const found = useMemo(() => sections(query, filtered ? (id) => Object.hasOwn(entries, id) : undefined, held), [query, filtered, entries, held]);
+  const brief = !all && !filtered && !query.trim();
+  const found = useMemo(() => sections(query, filtered ? (id) => Object.hasOwn(entries, id) : brief ? (id) => COMMON.has(id) : undefined, held), [query, filtered, brief, entries, held]);
   const errors = broken();
   const stray = ids.filter((id) => !Object.hasOwn(SHORTCUTS, id));
 
@@ -280,6 +284,11 @@ function Sheet() {
             </ul>
           </section>
         ))}
+        {brief && (
+          <Act eid="shortcuts.all" onClick={() => setAll(true)}>
+            Show all
+          </Act>
+        )}
         {found.length === 0 && query.trim() && <p className="kss-none">No shortcut matches “{query.trim()}”</p>}
         {stray.length > 0 && (
           <ul className="kss-stray">

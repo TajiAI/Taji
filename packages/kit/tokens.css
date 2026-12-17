@@ -32,8 +32,8 @@
 
   /* 4.5:1 on what they rest on (tokens.test.ts) */
   --ink:   #e5e6e8;
-  --ink-2: #9f9fa3;  /* labels, column heads: 4.5:1 on the hover and pressed fills too */
-  --ink-3: #66676b;  /* hints, disabled; never the only carrier of a fact */
+  --ink-2: #b4b4b8;  /* body and secondary text, column heads: ~9:1 on --ground, 4.5:1 on the hover and pressed fills too */
+  --ink-3: #808185;  /* hints, disabled: 4.5:1 on the panels; never the only carrier of a fact */
   --ink-on:    #f2f2f2;  /* a menu's current row, inverted, its words --ground */
   --ink-on-2:  #5c5c5c;  /* that row's secondary words: ~6:1 on --ink-on */
   --ink-day:   #000000;  /* a picked calendar day's number on --ink-on */

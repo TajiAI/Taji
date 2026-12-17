@@ -34,8 +34,8 @@ An entry that cannot apply does nothing and shows as an error on its row in the 
 | Layout | `chartNext` | F6 | Next chart | yes |
 | Layout | `chartPrev` | ⇧ F6 | Previous chart | yes |
 | Layout | `showTable` | ⌘ ⌥ G | Show the pane's stored rows as a table, or its fault | yes |
-| Layout | `revert` | ⌘ ⌥ R | Revert the focused written tool (a pane's, a custom's or a playbook's) to its newest older version that runs | yes |
-| Layout | `versions` | ⌘ ⌥ V | Open the focused written tool's versions | yes |
+| Layout | `revert` | ⌘ ⌥ R | Go back to the previous working version of the focused pane | yes |
+| Layout | `versions` | ⌘ ⌥ V | Open the focused pane's versions | yes |
 | Layout | `keep` | ⌘ S | Keep the answer on the desk | yes |
 | Layout | `layoutMenu` | ↓ | Open the tab's menu | no: Its list owns its keys |
 | Layout | `maximizeDouble` | Double click | Maximize the pane | no: A pointer gesture |

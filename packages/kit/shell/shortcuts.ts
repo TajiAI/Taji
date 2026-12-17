@@ -47,10 +47,10 @@ export const SHORTCUTS = {
 
   // keys.ts route: the focused pane's Ask
   askPane: { keys: "⌘ ⇧ K", label: "Ask the agent about the pane", group: "Window", via: "route" },
-  // keys.ts route: the focused written tool's (ui/src/shell/Frame.tsx writtenTarget; versions, its trigger)
+  // keys.ts route: the focused pane's written tool's (ui/src/shell/Frame.tsx writtenTarget; versions, its trigger)
   showTable: { keys: "⌘ ⌥ G", label: "Show the pane's stored rows as a table, or its fault", group: "Layout", via: "route" },
-  revert: { keys: "⌘ ⌥ R", label: "Revert the focused written tool (a pane's, a custom's or a playbook's) to its newest older version that runs", group: "Layout", via: "route" },
-  versions: { keys: "⌘ ⌥ V", label: "Open the focused written tool's versions", group: "Layout", via: "route" },
+  revert: { keys: "⌘ ⌥ R", label: "Go back to the previous working version of the focused pane", group: "Layout", via: "route" },
+  versions: { keys: "⌘ ⌥ V", label: "Open the focused pane's versions", group: "Layout", via: "route" },
 
   // keys.ts route: the answers (ui/src/shell/Answers.tsx)
   keep: { keys: "⌘ S", label: "Keep the answer on the desk", group: "Layout", via: "route" },
