@@ -19111,8 +19111,8 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     );
     let data = body["data"].as_array().expect("source rows");
     let execution = body["execution"].as_array().expect("venue rows");
-    // Eighteen data providers and six venues, each over the seven classes.
-    assert_eq!((data.len(), execution.len()), (126, 42), "{body}");
+    // Seventeen data providers and six venues, each over the seven classes.
+    assert_eq!((data.len(), execution.len()), (119, 42), "{body}");
     assert!(
         data.iter()
             .chain(execution)
