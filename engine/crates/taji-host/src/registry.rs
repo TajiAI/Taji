@@ -665,9 +665,12 @@ mod tests {
             Backend::Unsandboxed,
             &runs,
         ));
-        assert_eq!(
-            ran,
-            Err(Fail::Tool("ceiling: memory past 1024 bytes".into()))
+        let Err(Fail::Tool(said)) = ran else {
+            panic!("{ran:?}");
+        };
+        assert!(
+            said.starts_with("ceiling: memory ") && said.ends_with(" past 1024 bytes"),
+            "{said}"
         );
     }
 

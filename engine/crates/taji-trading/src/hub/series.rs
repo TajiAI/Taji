@@ -153,6 +153,30 @@ pub struct Series {
     /// The end of the session a daily series' bar runs in.
     ends: Option<i64>,
     out: VecDeque<SeriesEvent>,
+    /// What the seed's failures have said, so a repeat is not said again.
+    seeding: SeedLog,
+}
+
+/// The seed's log line: said when its reason differs from the last said, and
+/// once more when a seed succeeds after one.
+#[derive(Default)]
+struct SeedLog {
+    said: Option<String>,
+}
+
+impl SeedLog {
+    /// The line to log for a seed that `failed` with a reason, or succeeded.
+    fn note(&mut self, failed: Option<String>) -> Option<String> {
+        match failed {
+            Some(why) if self.said.as_ref() == Some(&why) => None,
+            Some(why) => {
+                let line = format!("no seed minutes: {why}");
+                self.said = Some(why);
+                Some(line)
+            }
+            None => self.said.take().map(|_| "seed minutes read again".into()),
+        }
+    }
 }
 
 impl Hub {
@@ -204,6 +228,7 @@ impl Hub {
             held: None,
             ends: None,
             out: VecDeque::new(),
+            seeding: SeedLog::default(),
         }
     }
 }
@@ -1005,6 +1030,9 @@ impl Series {
         // To `now`, not through its second, as [`Self::first`].
         let mut minutes = match self.read(self.base(), open, now, &policy).await {
             Ok(read) => {
+                if let Some(line) = self.seeding.note(None) {
+                    log::info!("series {}: {line}", self.ask.symbol);
+                }
                 let width = self.base().seconds();
                 level.tip = Some(read.bars.last().map_or(open, |last| last.time + width));
                 level.provider = read.provider.or(provider);
@@ -1015,7 +1043,9 @@ impl Series {
                 read.bars
             }
             Err(e) => {
-                log::info!("series {}: no seed minutes: {e:?}", self.ask.symbol);
+                if let Some(line) = self.seeding.note(Some(format!("{e:?}"))) {
+                    log::info!("series {}: {line}", self.ask.symbol);
+                }
                 Vec::new()
             }
         };
@@ -1751,6 +1781,22 @@ pub(super) fn refusal(miss: &Miss, product: DataProduct, item: &Subject) -> Read
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_seed_failing_the_same_way_ten_times_logs_once() {
+        let mut log = SeedLog::default();
+        let said: Vec<String> = (0..10)
+            .filter_map(|_| log.note(Some("no provider".into())))
+            .collect();
+        assert_eq!(
+            said,
+            ["no provider"].map(|w| format!("no seed minutes: {w}"))
+        );
+        let other = log.note(Some("timed out".into()));
+        assert_eq!(other.as_deref(), Some("no seed minutes: timed out"));
+        assert_eq!(log.note(None).as_deref(), Some("seed minutes read again"));
+        assert_eq!(log.note(None), None);
+    }
+
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
     use std::time::Duration;
