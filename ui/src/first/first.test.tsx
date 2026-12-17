@@ -180,7 +180,7 @@ test("the steps one at a time: Agents' Not now, Vault's form in the view until i
   expect(find("test.board")).not.toBeNull();
   await act(async () => find("first.continue")!.click());
   expect(steps()[3]).toBe("Plugins:now");
-  expect([...document.querySelectorAll('[data-eid="first.plugins"] li')].map((row) => row.textContent)).toEqual(["Order flow", "GEX", "Sector heatmap"]);
+  expect([...document.querySelectorAll<HTMLElement>('li[data-eid^="first.plugin."]')].map((row) => row.dataset.eid)).toEqual(["first.plugin.taji-orderflow", "first.plugin.taji-gex", "first.plugin.taji-sectors"]);
   expect(find("first.continue")?.textContent).toBe("Open my desk");
   expect(continued).toBe(0);
   await act(async () => find("first.continue")!.click());

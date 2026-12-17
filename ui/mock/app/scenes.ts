@@ -53,7 +53,7 @@ import { APPS_OFFERS, APPS_ROWS, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
 import { SPY_SMILE, statsHistory, statsPanes, statsStrip } from "./optstats";
 import { heatBars, heatDepth, heatPrints, HEAT_PLUGIN, type HeatSpec } from "./heat";
-import { layerDecl, pluginRow } from "./manifests";
+import { carded, layerDecl, pluginRow } from "./manifests";
 import { siteScenes } from "./site";
 import type { FilmState } from "./site/film/state";
 import { siteLevelsScenes } from "./siteLevels";
@@ -4698,21 +4698,26 @@ const TICKET_CRYPTO_UNITS: Tree = {
   [`trading/${PAPER}/draft`]: { ...(TICKET_CRYPTO[`trading/${PAPER}/draft`] as DraftNode), qty: "2000", notional: null },
 };
 
+/** A first run's plugin rows: the fixture's and the four built-ins its Plugins step shows, each with its manifest's card. */
+const FIRST_PLUGINS = [...carded(root.plugins), ...["taji-orderflow", "taji-gex", "taji-darkpool", "taji-sectors"].map((id) => pluginRow(id))];
 /** The welcome on a fresh device: no desk, no venue, an unsealed vault. */
 export const firstRun = (device: { kind: "touchid" | null; enrolled: false; bound: boolean } = NO_SLOT): Tree => ({
   ...BASE,
+  plugins: FIRST_PLUGINS,
   desks: [],
   link: { ...clone(unlocked), vault: { state: "unsealed", locks_at: null, ttl_hours: 12, device } },
 });
 /** The welcome on a used kernel whose vault locked: Alpaca linked, a Touch ID slot. */
 const lockedWelcome = (): Tree => ({
   ...CONNECTIONS,
+  plugins: FIRST_PLUGINS,
   link: linked({ vault: { state: "locked", locks_at: null, ttl_hours: 12, device: SLOT } }),
 });
 const WHEEL = "01994f5c-8f00-7000-8000-00000000d1b2";
 /** The welcome's board once Alpaca paper is linked, over the one desk Taji opens on. */
 const linkedWelcome = (): Tree => ({
   ...CONNECTIONS,
+  plugins: FIRST_PLUGINS,
   link: linked({ vault: { state: "unlocked", locks_at: NOW + 8 * 60, ttl_hours: 12, device: SLOT } }),
   desks: [{ id: DESK, name: null, created_at: NOW, last_active: NOW, active: true, notes: 0 }],
 });
