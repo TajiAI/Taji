@@ -542,8 +542,8 @@ export function Switcher() {
 }
 
 /** Where the surface is: the main window's conversation (floating, or over its `agent` pane), the phone's (its sheet),
- *  its own window (`popout.ts`), or the first run's board, which fills its own box and has no head acts. */
-export type Surface = "float" | "sheet" | "window" | "board";
+ *  or its own window (`popout.ts`). */
+export type Surface = "float" | "sheet" | "window";
 
 export default function Agent({
   at,
@@ -554,9 +554,9 @@ export default function Agent({
   shown = true,
 }: {
   at: Surface;
-  /** In its own window: the main page has a place for it (a desk, or the first run's board). */
+  /** In its own window: the main page has a place for it (a desk). */
   canDock?: boolean;
-  /** Pop out (`"window"`), and in its own window Dock (`"float"`); the board has neither. */
+  /** Pop out (`"window"`), and in its own window Dock (`"float"`). */
   onAt?: (at: "float" | "window") => void;
   /** Its own `✕`: hides the float or the sheet, or closes its own window. */
   onClose?: () => void;
@@ -611,7 +611,7 @@ export default function Agent({
 
   // Read whatever the phase: Place as pane drags over its tree.
   const layout = useNode<LayoutNode>(deskId && `desk/${deskId}/layout`).data;
-  // The approvals tile docks here while the main window's surface is drawn; the board's and the OS window's never take it.
+  // The approvals tile docks here while the main window's surface is drawn; the OS window's never takes it.
   const gates = useRef<HTMLDivElement>(null);
   const drawn = (floating || sheet) && shown;
   // Esc closes the floating picker; in a live chat it cancels the turn instead (`panelKeys`).
@@ -644,7 +644,7 @@ export default function Agent({
       {!placed && !sheet && (
         <header className="cp-head" data-drag={floating || undefined}>
           <h2 className="cp-name">{phase.at === "pick" ? "AI Agent" : <Quiet agent={phase.agent} name={name(phase.agent)} />}</h2>
-          {at !== "board" && <Switcher />}
+          <Switcher />
           {floating && deskId && (
             <button
               type="button"
@@ -672,11 +672,9 @@ export default function Agent({
               <AppWindow size={16} strokeWidth={1.75} />
             </button>
           )}
-          {at !== "board" && (
-            <button type="button" className="cp-btn" data-eid="agent.close" aria-label="Close AI Agent" onClick={onClose}>
-              <X size={16} strokeWidth={1.75} />
-            </button>
-          )}
+          <button type="button" className="cp-btn" data-eid="agent.close" aria-label="Close AI Agent" onClick={onClose}>
+            <X size={16} strokeWidth={1.75} />
+          </button>
         </header>
       )}
       {sheet && waits && (

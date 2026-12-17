@@ -63,14 +63,6 @@ export const welcomeUp = (up: boolean) => {
   welcome = up;
   for (const wake of waiting) wake();
 };
-/** Width in px of the first run's docked Agent beside the sheet (0 when none). */
-let beside = 0;
-export const standBeside = (px: number) => {
-  if (beside === px) return;
-  beside = px;
-  for (const wake of waiting) wake();
-};
-export const useBeside = (): number => useSyncExternalStore(subscribe, () => beside, () => beside);
 /** Whether the welcome's view holds the first run's stage: while the vault is locked or unread, and until the view has closed itself. */
 export const welcoming = (link: LinkNode | undefined, up: boolean) => link === undefined || vaultOf(link) === "locked" || up;
 /** Whether the sheet covers the right of the window, for what draws under it. */
@@ -94,7 +86,6 @@ export const bridge = (): Bridge | undefined => (window as unknown as { taji?: {
 export default function LinkSheet({ link, first }: { link: LinkNode | undefined; first: boolean | null }) {
   const asked = useOpenForm();
   const up = useSyncExternalStore(subscribe, () => welcome);
-  const besidePx = useBeside();
   // The window opens nothing over the welcome (`window/src/sheet.ts`): an ask heard while it holds the stage waits, the
   // last one only, and no pane is drawn for it that the welcome's close would close.
   const held = first === true && bridge() !== undefined && welcoming(link, up);
@@ -126,13 +117,10 @@ export default function LinkSheet({ link, first }: { link: LinkNode | undefined;
   }
 
   return (
-    // Beside a docked Agent the sheet is used with it, so the page stays unhidden and a press outside closes nothing; while a hand-off runs, an outside press likewise leaves the sheet open.
-    <Dialog.Root open={form !== null} onOpenChange={(now) => !now && closeLink()} modal={besidePx === 0} disablePointerDismissal={besidePx > 0 || handed}>
+    // While a hand-off runs, an outside press leaves the sheet open.
+    <Dialog.Root open={form !== null} onOpenChange={(now) => !now && closeLink()} disablePointerDismissal={handed}>
       <Dialog.Portal>
-        <Dialog.Backdrop
-          className="sheet-scrim"
-          style={besidePx > 0 ? { right: `calc(${besidePx}px + 420px + 3 * var(--frame-gap))` } : undefined}
-        />
+        <Dialog.Backdrop className="sheet-scrim" />
         {shown !== null && <Slot form={form} again={unlocking} />}
       </Dialog.Portal>
     </Dialog.Root>

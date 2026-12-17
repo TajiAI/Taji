@@ -1,7 +1,7 @@
 // The Agent's own window in Taji's app (`window/src/preload.ts` `agent`); a browser tab has none.
 import type { ChatAsk } from "./chats";
 
-export type DockAt = "desk" | "board";
+export type DockAt = "desk";
 
 /** Where the main window keeps the conversation (`taji.agent`): hidden, floating, or in its own window. */
 export type AgentAt = "" | "float" | "window";
@@ -11,7 +11,7 @@ export type AgentWindow = {
   close(dock: boolean): Promise<void>;
   on(back: (docked: boolean) => void): () => void;
   out(back: () => void): () => void;
-  /** The main page says where it can take the Agent (`"desk"`, `"board"`, or `null`). */
+  /** The main page says where it can take the Agent (`"desk"` or `null`). */
   docks(at: DockAt | null): Promise<void>;
   /** Calls `heard` with where the main page can take the Agent, now and on each change; the returned function stops it. */
   canDock(heard: (at: DockAt | null) => void): () => void;

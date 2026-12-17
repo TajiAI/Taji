@@ -32,12 +32,6 @@
 /* a Windows machine below the sandbox's floor: what it lacks, over the foot and apart from it */
 .first-floor{flex:none;margin:0;padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-12);text-align:right;font-size:var(--fs-table);color:var(--guard)}
 .first-floor a{color:inherit}
-.first[data-agent] .first-floor{margin-right:calc(var(--first-agent-w) + var(--frame-gap))}
-/* the Agent docked on the board: left of the link sheet's pane, or at the right edge once it closes */
-.first-agent{position:fixed;z-index:20;top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap));right:var(--frame-gap);bottom:var(--frame-gap);width:var(--first-agent-w);display:flex}
-.first-agent[data-sheet="true"]{right:calc(420px + 2 * var(--frame-gap))}
-.first-agent>.agent{flex:1;border-radius:var(--r-glass-dialog)}
-.first[data-agent] .first-next{margin-right:calc(var(--first-agent-w) + var(--frame-gap))}
 
 /* The hero: title and purpose left, the entry right, the exchange full width
    beneath, given what height is left; its own tokens on the warm palette. Fits 960×640 unscrolled: the title scales off the stage (cqh). */

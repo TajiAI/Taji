@@ -114,7 +114,7 @@ test("the panel head names the picked agent with its mark, and AI Agent over Con
       root.render(
         <QueryClientProvider client={client}>
           <Chat deskId="d1">
-            <Agent at="board" />
+            <Agent at="window" canDock={false} />
           </Chat>
         </QueryClientProvider>,
       ),

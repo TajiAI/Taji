@@ -13,7 +13,7 @@ import type { FreshRow } from "@taji/kit/connections/fresh";
 import { isFree, type FormsNode } from "../link/forms";
 import { named } from "@taji/kit/link/forms";
 import Mark from "@taji/kit/shell/Mark";
-import { openLink, useBeside, useLinkOpen } from "../link/Sheet";
+import { openLink, useLinkOpen } from "../link/Sheet";
 import Ask, { useAgents } from "../link/Ask";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Button } from "@taji/kit/liquikit/button";
@@ -170,14 +170,13 @@ export default function Connections({ link, board = false, step = "link", onAgen
   const morph = useMorph(stage, stageContent, stageCanvas, ready, page === null && !picked);
   const columns = useMemo(() => providerColumns(link, node.data, panels.data), [link, node.data, panels.data]);
 
-  // The sheet's (and docked Agent's) clearance comes off the page's content; a phone's sheet docks to the foot instead.
+  // The sheet's clearance comes off the page's content; a phone's sheet docks to the foot instead.
   const sheet = useLinkOpen() && !onPhone();
-  const beside = useBeside();
   const [clear, setClear] = useState<number | null>(null);
   useLayoutEffect(() => {
     const box = main.current;
     if (!box) return;
-    const occupied = beside > 0 ? (sheet ? SHEET_CLEAR : 32) + beside + 6 : sheet ? SHEET_CLEAR : null;
+    const occupied = sheet ? SHEET_CLEAR : null;
     const measure = () => {
       setClear(occupied !== null ? Math.max(32, box.getBoundingClientRect().right - (window.innerWidth - occupied)) : null);
     };
@@ -195,7 +194,7 @@ export default function Connections({ link, board = false, step = "link", onAgen
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", measure);
     };
-  }, [sheet, beside]);
+  }, [sheet]);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {

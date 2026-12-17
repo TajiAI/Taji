@@ -47,13 +47,13 @@ contextBridge.exposeInMainWorld("taji", {
       ipcRenderer.on("agent.out", listener);
       return () => void ipcRenderer.off("agent.out", listener);
     },
-    /** The main page says where it can take the Agent (`"desk"`, `"board"`, or `null`). */
-    docks: (at: "desk" | "board" | null): Promise<void> => ipcRenderer.invoke("agent.docks", at),
+    /** The main page says where it can take the Agent (`"desk"` or `null`). */
+    docks: (at: "desk" | null): Promise<void> => ipcRenderer.invoke("agent.docks", at),
     /** Calls `heard` with where the main page can take the Agent, now and on each change; the returned function stops it. */
-    canDock: (heard: (at: "desk" | "board" | null) => void) => {
-      const listener = (_e: IpcRendererEvent, at: "desk" | "board" | null) => heard(at);
+    canDock: (heard: (at: "desk" | null) => void) => {
+      const listener = (_e: IpcRendererEvent, at: "desk" | null) => heard(at);
       ipcRenderer.on("agent.docks", listener);
-      void ipcRenderer.invoke("agent.canDock").then((at: "desk" | "board" | null) => heard(at));
+      void ipcRenderer.invoke("agent.canDock").then((at: "desk" | null) => heard(at));
       return () => void ipcRenderer.off("agent.docks", listener);
     },
     /** Opens or fronts the Agent window and hands it `ask` to start. */

@@ -1,5 +1,5 @@
 /* The AI Agent's own chrome around assistant-ui's kit (`kit.css`): a 50px head, the picker, and the note; the kit's
-   thread keeps the chat to a readable measure. Glass everywhere but its pane: in its own window and on the board the
+   thread keeps the chat to a readable measure. Glass everywhere but its pane: in its own window the
    frame's (frame.css), floating Taji glass under it (Agent.tsx `Card`); the kit's backgrounds go clear so the glass
    shows, and the composer's box is solid (--composer). */
 .agent{display:flex;flex-direction:column;min-width:0;min-height:0;

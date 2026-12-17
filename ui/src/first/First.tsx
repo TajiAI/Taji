@@ -1,21 +1,16 @@
-// A first run's whole window: the welcome, then Connections with no shell around it (where the Agent may dock beside
-// the link sheet) in two steps, the agent apps then a few providers, until the user continues to the charts. On an unsealed vault the welcome is the page's hero and Get
+// A first run's whole window: the welcome, then Connections with no shell around it in two steps, the agent apps then a few providers, until the user continues to the charts. On an unsealed vault the welcome is the page's hero and Get
 // started: it asks nothing, so it is not the sheet's view, and the vault is sealed at the first Link. On a locked one it
 // is the sheet's view, `form=welcome` (`ui/src/sheet/Welcome.tsx`), unlocking over the empty stage drawn here; a view
 // that failed to open or closed with the vault still locked leaves one line here and Retry. A browser tab, which has no
 // view, draws the hero and, locked, says where to unlock.
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
-import Agent from "../agent/Agent";
-import Chat from "../agent/Chat";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { agentWindow, onAskedOut } from "../agent/popout";
 import { linkedByUser, providers, type CoverageNode, type PluginKind } from "../connections/model";
 import TermsLink from "../connections/Terms";
 import { vaultOf, type FormsNode } from "../link/forms";
-import { bridge, standBeside, useLinkOpen, useView, welcomeUp, welcoming } from "../link/Sheet";
+import { bridge, useLinkOpen, useView, welcomeUp, welcoming } from "../link/Sheet";
 import { Button } from "@taji/kit/liquikit/button";
-import type { DeskRow } from "@taji/kit/shell/layout";
 import Mark from "@taji/kit/shell/Mark";
-import Tip from "@taji/kit/shell/Tip";
 import { QuitButton } from "../shell/Quit";
 import { boardFoot, boardGo } from "../shell/first";
 import { keep, type LinkNode, useNode } from "@taji/plugin";
@@ -29,12 +24,6 @@ const Connections = lazy(() => import("../connections/Page"));
 
 /** A browser tab has no view to unlock in. */
 const UNAVAILABLE = "Unlock your vault in Taji's window.";
-
-/** The narrowest window whose board takes the Agent back from its own window. */
-const DOCK_LEAST = 800;
-
-/** Width of the Agent on the board, 30% of the window's, clamped to 360–480 px. */
-export const dockWidth = (windowWidth: number): number => Math.min(480, Math.max(360, Math.round(0.3 * windowWidth)));
 
 export default function First({ link, onContinue }: { link: LinkNode | undefined; onContinue: () => void }) {
   const vault = vaultOf(link);
@@ -71,41 +60,16 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
   const connected = step === "agent" ? !!apps?.platforms?.some((row) => row.current) : !!real || linkedByUser(rows) > 0;
   const floor = useNode("ui").data?.floor ?? null;
 
-  const deskId = useNode<DeskRow[]>("desks").data?.find((desk) => desk.active)?.id ?? null;
   const sheetOpen = useLinkOpen();
   useEffect(() => {
     if (sheetOpen) setEntered(true);
   }, [sheetOpen]);
-  // A server render (the tests' renderToString) has no window to measure: 0, so nothing docks.
-  const [width, setWidth] = useState(() => (typeof innerWidth === "number" ? innerWidth : 0));
-  useEffect(() => {
-    const sized = () => setWidth(innerWidth);
-    addEventListener("resize", sized);
-    return () => removeEventListener("resize", sized);
-  }, []);
-  const canDock = agentWindow() !== undefined && stage === "board" && width >= DOCK_LEAST;
-  const [docked, setDocked] = useState(false);
-  const dockedNow = useRef(docked);
-  dockedNow.current = docked;
-
+  // The sheet's Ask and the board's open the Agent's own window.
+  const popOut = () => void agentWindow()?.open();
   useEffect(() => {
     const popout = agentWindow();
     if (!popout) return;
-    void popout.docks(canDock ? "board" : null);
-    return () => void popout.docks(null);
-  }, [canDock]);
-
-  // The sheet's Ask and the board's: the Agent's window, unless it is already docked here.
-  const popOut = () => {
-    if (!dockedNow.current) void agentWindow()?.open();
-  };
-  useEffect(() => {
-    const popout = agentWindow();
-    if (!popout) return;
-    const offOn = popout.on((back) => {
-      setDocked(back);
-      keep("taji.agent", back ? "float" : "");
-    });
+    const offOn = popout.on((back) => keep("taji.agent", back ? "float" : ""));
     const offOut = onAskedOut(popout, popOut);
     return () => {
       offOn();
@@ -113,27 +77,11 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
     };
   }, []);
 
-  useEffect(() => {
-    if (!docked || canDock) return;
-    void agentWindow()?.open();
-    setDocked(false);
-    keep("taji.agent", "window");
-  }, [docked, canDock]);
-
-  const showingAgent = docked && canDock;
-  const agentWidth = showingAgent ? dockWidth(width) : 0;
-  useEffect(() => {
-    standBeside(agentWidth);
-    return () => standBeside(0);
-  }, [agentWidth]);
-
   return (
     <div
       className={warm ? "first warm" : "first"}
       data-eid="first"
       data-stage={stage}
-      data-agent={showingAgent ? "open" : undefined}
-      style={showingAgent ? ({ "--first-agent-w": `${agentWidth}px` } as CSSProperties) : undefined}
     >
       <header className="first-top" data-eid="first.top">
         <span className="wordmark" data-eid="first.top.wordmark">
@@ -204,16 +152,6 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
           </div>
         </div>
       </div>
-      {showingAgent && (
-        <>
-          <div className="first-agent" data-eid="first.agent" data-sheet={sheetOpen}>
-            <Chat deskId={deskId}>
-              <Agent at="board" />
-            </Chat>
-          </div>
-          <Tip />
-        </>
-      )}
     </div>
   );
 }
