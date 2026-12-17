@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
-import { boardFoot, continueWelcome, firstRun, heldRefusal, opening, WELCOMED, type Doors } from "./first";
+import { continueWelcome, firstRun, heldRefusal, nextStep, opening, stepsFor, WELCOMED, type Doors } from "./first";
 import type { DeskRow } from "@taji/kit/shell/layout";
 import { keep, setting, type LinkNode } from "@taji/plugin";
 
@@ -44,17 +44,20 @@ test("the welcome is the opening view on a first run, else the doors in order", 
   expect(opening(doors())).toBe("desk");
 });
 
-test("the board's foot: a keyless provider on continues, nothing on hides it, a brokerage keeps its line", () => {
-  expect(boardFoot(undefined, ["SEC EDGAR", "Yahoo Finance"], [])).toBe("SEC EDGAR and Yahoo Finance on, no key needed.");
-  expect(boardFoot(undefined, [], [])).toBeNull();
-  expect(boardFoot("alpaca", ["Yahoo Finance"], [])).toBe("Alpaca linked.");
+test("the steps: agents only where Taji registers apps, the seal only on an unsealed vault, then accounts and plugins", () => {
+  expect(stepsFor({ platforms: true, unsealed: true })).toEqual(["agents", "seal", "accounts", "plugins"]);
+  expect(stepsFor({ platforms: false, unsealed: true })).toEqual(["seal", "accounts", "plugins"]);
+  expect(stepsFor({ platforms: true, unsealed: false })).toEqual(["agents", "accounts", "plugins"]);
+  expect(stepsFor({ platforms: false, unsealed: false })).toEqual(["accounts", "plugins"]);
 });
 
-test("the board's foot says the terms a keyless provider on declares, as its plugin row serves them", () => {
-  const terms = (root.plugins as { id: string; terms?: string }[]).find((row) => row.id === "yahoo")?.terms;
-  expect(terms).toContain("Yahoo's terms");
-  expect(boardFoot(undefined, ["SEC EDGAR", "Yahoo Finance"], [terms!])).toBe(`SEC EDGAR and Yahoo Finance on, no key needed. ${terms}`);
-  expect(boardFoot("alpaca", ["Yahoo Finance"], [terms!])).toBe(`Alpaca linked. ${terms}`);
+test("each step leads to the next, the last to the desk", () => {
+  const steps = stepsFor({ platforms: true, unsealed: true });
+  expect(nextStep(steps, "agents")).toBe("seal");
+  expect(nextStep(steps, "seal")).toBe("accounts");
+  expect(nextStep(steps, "accounts")).toBe("plugins");
+  expect(nextStep(steps, "plugins")).toBe("desk");
+  expect(nextStep(stepsFor({ platforms: true, unsealed: false }), "agents")).toBe("accounts");
 });
 
 test("a refusal holds through a mount's reread, which empties the read's error, until an answer lands", () => {

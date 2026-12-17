@@ -336,7 +336,7 @@ test("the ticket's side prices tip the time the vendor dated the quote, and dim 
     const mark = () => host.querySelector<HTMLElement>('[data-eid="tk.delayed"]');
     expect(mark()).toBeNull();
     await act(async () => socket().frame({ type: "status", id: streamId(), symbol: "AAPL", provider: "massive", liveness: "delayed", delay_s: 900 }));
-    expect([mark()?.textContent, mark()?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["DDelayed 15 min", "Delayed data: massive is 15 min delayed", true]);
+    expect([mark()?.textContent, mark()?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["D· Delayed 15m", "Delayed data: massive is 15 min delayed", true]);
     // In the head, the symbol's next word, where its tip is reached: not laid over the Sell and Buy halves.
     expect(mark()?.parentElement?.dataset.eid).toBe("tk.head");
     expect(mark()?.previousElementSibling?.getAttribute("data-eid")).toBe("tk.symbol");

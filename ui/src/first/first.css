@@ -24,18 +24,83 @@
 /* where the welcome's view stood, once it did not stay up: one line and Retry, centred */
 .first-retry{height:100%;display:grid;place-content:center;justify-items:center;gap:var(--sp-16);font-size:var(--fs-page-body);color:var(--ink-2)}
 .first-retry p{margin:0}
-.first-board>.connections{flex:1}
 .first-next{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:var(--sp-16);padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-24)}
-.first-status{font-size:var(--fs-table);line-height:36px;color:var(--ink-2)}
+/* the step's quiet line, then its act */
+.first-status{flex:1;display:flex;gap:var(--sp-8);font-size:var(--fs-table);line-height:36px;color:var(--ink-2)}
+/* the steps beside Quit: a bar over each name, gold up to the current one */
+.first-right{display:flex;align-items:center;gap:var(--sp-24)}
+.first-progress{display:flex;align-items:center;gap:var(--sp-16);margin:0;padding:0;list-style:none;color:var(--ink-3);font-size:var(--fs-dense)}
+.first-progress li{display:flex;align-items:center;gap:7px}
+.first-progress li::before{content:"";width:22px;height:3px;border-radius:var(--r-mark);background:var(--surface-3);transition:background var(--dur-2)}
+.first-progress li[data-state="done"]{color:var(--ink-2)}
+.first-progress li[data-state="done"]::before{background:color-mix(in srgb,var(--accent) 55%,transparent)}
+.first-progress li[data-state="now"]{color:var(--ink)}
+.first-progress li[data-state="now"]::before{background:var(--accent)}
+/* the Vault step: the whole stage, the sheet's seal in the view over it */
+.first-seal{flex:1;min-height:0}
+/* the Plugins step: its head, four cards whose art takes the height left, the agent's card, its foot; one viewport */
+.first-plugins{flex:1;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(14px,2.4vh,22px);width:min(1200px,100%);margin:0 auto;padding:clamp(18px,3.2vh,32px) clamp(24px,4vw,64px) clamp(16px,2.6vh,28px)}
+.first-plugins h1{margin:0;font-size:var(--fs-page-title);line-height:38px;font-weight:600;letter-spacing:-.02em}
+.first-plugins .first-lede{margin:10px 0 0;font-size:var(--fs-page-line);line-height:1.5;color:var(--ink-2)}
+.first-plugins .first-next{padding:0}
+.first-plug-grid{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:14px;min-height:0}
+.first-plug-grid ul{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:minmax(0,1fr) auto;gap:14px;min-height:0;margin:0;padding:0;list-style:none}
+.first-plug{grid-row:span 2;display:grid;grid-template-rows:subgrid;row-gap:12px;min-height:0;padding:10px 10px 14px;border-radius:var(--r-chrome);background:var(--surface-card);box-shadow:var(--card-edge),inset 0 0 0 1px var(--hair-glass)}
+.first-plug b{display:flex;align-items:center;gap:8px;padding:0 4px;font-size:var(--fs-ui);font-weight:600}
+.first-plug p{margin:4px 0 0;padding:0 4px;color:var(--ink-2);font-size:var(--fs-body);line-height:18px}
+.first-plug-chip{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500;white-space:nowrap}
+.first-plug-art{position:relative;min-height:0;overflow:hidden;border-radius:var(--r-control);background:var(--gutter)}
+.first-plug-art>svg,.first-plug-art>.art-map{position:absolute;inset:0;width:100%;height:100%}
+.first-plug-art .art-up{fill:var(--up)}
+.first-plug-art .art-down{fill:var(--down)}
+.first-plug-art .art-mark{stroke:var(--accent)}
+.first-plug-art .art-axis{stroke:var(--line-strong)}
+.first-plug-art .art-price{stroke:var(--price-line)}
+.first-plug-art .art-print{fill:var(--accent-iris);fill-opacity:.26;stroke:var(--accent-iris);stroke-opacity:.7}
+.art-map i{position:absolute;box-sizing:border-box;overflow:hidden;padding:5px 6px;border:1px solid var(--gutter);border-radius:var(--r-chip);font:600 var(--fs-micro)/1.25 var(--sans);font-style:normal;color:var(--ink)}
+.art-map i span{display:block;font-weight:400;font-size:var(--fs-fav);opacity:.75}
+/* the agent writes more: its words, then the ask typed and the pane made */
+.first-plug-write{display:grid;grid-template-columns:auto minmax(0,300px) minmax(0,1fr);align-items:center;gap:18px;padding:12px 16px;border-radius:var(--r-chrome);background:var(--surface-card);box-shadow:var(--card-edge),inset 0 0 0 1px color-mix(in srgb,var(--accent) 35%,transparent)}
+.first-plug-write b{font-size:var(--fs-ui);font-weight:600}
+.first-plug-sub{display:block;color:var(--ink-2);font-size:var(--fs-body);line-height:18px}
+.first-plug-icon{width:36px;height:36px;border-radius:var(--r-control);display:grid;place-items:center;background:var(--accent-soft);color:var(--accent)}
+.first-plug-run{display:flex;align-items:center;gap:12px;min-width:0}
+.first-plug-demo{flex:1;min-width:0;height:36px;display:flex;align-items:center;padding:0 12px;border-radius:var(--r-control);background:var(--composer);box-shadow:var(--rim-well);font-size:var(--fs-body);white-space:nowrap;overflow:hidden}
+.first-plug-ph{color:var(--ink-3)}
+.first-plug-caret{display:inline-block;width:1px;height:13px;margin-left:1px;background:var(--accent)}
+.first-plug-made{display:flex;align-items:center;gap:7px;color:var(--up-list);font-size:var(--fs-dense);white-space:nowrap;opacity:0;transition:opacity var(--dur-slow)}
+.first-plug-made[data-on="true"]{opacity:1}
+@media (prefers-reduced-motion:reduce){.first-plug-made{transition:none}}
+/* the Accounts step: head, two panels side by side to 1024 wide, each scrolling its own list, then the foot */
+.first-accounts{flex:1;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(var(--sp-12),2.4vh,var(--sp-24));width:min(1200px,100%);margin:0 auto;padding:clamp(var(--sp-16),3.2vh,var(--sp-32)) clamp(var(--sp-16),4vw,64px) 0}
+.first-accounts h1{margin:0;font-size:var(--fs-page-title);font-weight:500;letter-spacing:-0.01em}
+.acc-lede{margin:var(--sp-8) 0 0;color:var(--ink-2);font-size:var(--fs-page-line)}
+.acc-panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-16);min-height:0;align-items:start}
+.acc-panel{max-height:100%;overflow:auto;padding:6px;border-radius:var(--r-chrome);background:var(--surface-card);box-shadow:var(--card-edge),inset 0 0 0 1px var(--hair-glass)}
+.acc-panel ul{margin:0;padding:0;list-style:none}
+.acc-ph{display:flex;align-items:baseline;gap:10px;margin:0;padding:8px 10px 6px;font-size:var(--fs-dense);font-weight:400;color:var(--ink-2)}
+.acc-ph b{font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
+.acc-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:var(--sp-12);align-items:center;min-height:56px;padding:6px 10px;border-radius:var(--r-menu)}
+.acc-mark{display:grid;place-items:center}
+.acc-mark img{max-width:28px;object-fit:contain}
+.acc-line{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:var(--sp-8)}
+.acc-name{font-size:var(--fs-ui);font-weight:500}
+.acc-value{color:var(--ink-2);font-size:var(--fs-dense)}
+/* chips wrap, never clip */
+.acc-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.acc-chip{display:inline-flex;align-items:center;min-height:19px;padding:0 6px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500}
+.acc-chip.live{background:var(--tag-live);color:var(--money)}
+.acc-linked{color:var(--yours);font-size:var(--fs-table-2)}
+.acc-free{display:flex;align-items:center;gap:var(--sp-8);margin:0;padding:9px 10px 7px;border-top:1px solid var(--hair-glass);color:var(--ink-2);font-size:var(--fs-dense)}
+.acc-free+.acc-free{border-top:0;padding-top:2px}
+.first-accounts .first-next{padding:0 0 var(--sp-24)}
+@media (max-width:1023px){
+  .acc-panels{grid-template-columns:minmax(0,1fr);overflow:auto}
+  .acc-panel{max-height:none;overflow:visible}
+}
 /* a Windows machine below the sandbox's floor: what it lacks, over the foot and apart from it */
 .first-floor{flex:none;margin:0;padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-12);text-align:right;font-size:var(--fs-table);color:var(--guard)}
 .first-floor a{color:inherit}
-.first[data-agent] .first-floor{margin-right:calc(var(--first-agent-w) + var(--frame-gap))}
-/* the Agent docked on the board: left of the link sheet's pane, or at the right edge once it closes */
-.first-agent{position:fixed;z-index:20;top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap));right:var(--frame-gap);bottom:var(--frame-gap);width:var(--first-agent-w);display:flex}
-.first-agent[data-sheet="true"]{right:calc(420px + 2 * var(--frame-gap))}
-.first-agent>.agent{flex:1;border-radius:var(--r-glass-dialog)}
-.first[data-agent] .first-next{margin-right:calc(var(--first-agent-w) + var(--frame-gap))}
 
 /* The hero: title and purpose left, the entry right, the exchange full width
    beneath, given what height is left; its own tokens on the warm palette. Fits 960×640 unscrolled: the title scales off the stage (cqh). */
@@ -82,3 +147,4 @@
   .welcome .hero-art{aspect-ratio:1.6 / 1}
 }
 .welcome .vault-saved{margin-top:var(--sp-8)}
+@media (forced-colors:active){.first-plug,.first-plug-write,.first-plug-demo,.acc-panel{outline:1px solid CanvasText;outline-offset:-1px}}

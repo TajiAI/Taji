@@ -16751,12 +16751,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: option statistics from Cboe"
+          "sentence": "Ready: option statistics from Cboe",
+          "short": "Ready · Cboe"
         },
         {
           "class": "future",
@@ -16767,7 +16769,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on futures: no provider serves it"
+          "sentence": "Needs option statistics on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -16778,7 +16781,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on options: no provider serves it"
+          "sentence": "Needs option statistics on options: no provider serves it",
+          "short": "Not available"
         }
       ],
       "schema": {
@@ -17219,12 +17223,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: option statistics from Cboe"
+          "sentence": "Ready: option statistics from Cboe",
+          "short": "Ready · Cboe"
         },
         {
           "class": "future",
@@ -17235,7 +17241,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on futures: no provider serves it"
+          "sentence": "Needs option statistics on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -17246,7 +17253,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on options: no provider serves it"
+          "sentence": "Needs option statistics on options: no provider serves it",
+          "short": "Not available"
         }
       ],
       "schema": {
@@ -17609,12 +17617,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: option statistics from Cboe"
+          "sentence": "Ready: option statistics from Cboe",
+          "short": "Ready · Cboe"
         },
         {
           "class": "future",
@@ -17625,7 +17635,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on futures: no provider serves it"
+          "sentence": "Needs option statistics on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -17636,7 +17647,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on options: no provider serves it"
+          "sentence": "Needs option statistics on options: no provider serves it",
+          "short": "Not available"
         }
       ],
       "schema": {
@@ -30753,7 +30765,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers, Robinhood Web or Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers, Robinhood Web or Unusual Whales",
+          "short": "Needs a source · Alpaca, Interactive Brokers +2"
         },
         {
           "class": "index",
@@ -30766,7 +30779,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on indexes: link Robinhood Web"
+          "sentence": "Needs option statistics on indexes: link Robinhood Web",
+          "short": "Needs a source · Robinhood Web"
         },
         {
           "class": "future",
@@ -30777,7 +30791,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on futures: no provider serves it"
+          "sentence": "Needs option statistics on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -30788,7 +30803,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on options: no provider serves it"
+          "sentence": "Needs option statistics on options: no provider serves it",
+          "short": "Not available"
         }
       ],
       "schema": {
@@ -50087,12 +50103,14 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -50166,22 +50184,26 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -50281,22 +50303,26 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -50354,27 +50380,32 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -50389,12 +50420,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation"
+          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation",
+          "short": "Needs a source · Databento, Interactive Brokers +1"
         },
         {
           "class": "forex",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "title": "Chart",
@@ -50453,7 +50486,8 @@
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Robinhood Web, Schwab or TradeStation"
+          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Robinhood Web, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Robinhood Agentic +3"
         },
         {
           "class": "index",
@@ -50464,7 +50498,8 @@
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on indexes: no provider serves it"
+          "sentence": "Needs order book on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
@@ -50479,7 +50514,8 @@
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on futures: link Interactive Brokers, Robinhood Web or TradeStation"
+          "sentence": "Needs order book on futures: link Interactive Brokers, Robinhood Web or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
         },
         {
           "class": "option",
@@ -50502,12 +50538,14 @@
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca, Massive or Robinhood Web"
+          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca, Massive or Robinhood Web",
+          "short": "Needs a source · Schwab, TradeStation +3"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: order book from Bitstamp, Coinbase or Kraken; trades from Bitstamp, Coinbase, Kraken or Yahoo Finance"
+          "sentence": "Ready: order book from Bitstamp, Coinbase or Kraken; trades from Bitstamp, Coinbase, Kraken or Yahoo Finance",
+          "short": "Ready · Bitstamp, Coinbase +2"
         }
       ],
       "title": "Ladder",
@@ -50549,27 +50587,32 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -50584,7 +50627,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation"
+          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Schwab +1"
         },
         {
           "class": "forex",
@@ -50597,7 +50641,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive"
+          "sentence": "Needs quotes on forex: link Massive",
+          "short": "Needs a source · Massive"
         }
       ],
       "title": "Watchlist",
@@ -50623,7 +50668,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: instrument details and news from Yahoo Finance"
+          "sentence": "Ready: instrument details and news from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
@@ -50634,7 +50680,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on indexes: no provider serves it"
+          "sentence": "Needs news on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
@@ -50645,7 +50692,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on futures: no provider serves it"
+          "sentence": "Needs news on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -50665,7 +50713,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs instrument details on options: link Interactive Brokers, Massive or TradeStation; Needs news on options: no provider serves it"
+          "sentence": "Needs instrument details on options: link Interactive Brokers, Massive or TradeStation; Needs news on options: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "crypto",
@@ -50676,7 +50725,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on crypto: no provider serves it"
+          "sentence": "Needs news on crypto: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future_option",
@@ -50695,7 +50745,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs instrument details on future options: link Interactive Brokers or TradeStation; Needs news on future options: no provider serves it"
+          "sentence": "Needs instrument details on future options: link Interactive Brokers or TradeStation; Needs news on future options: no provider serves it",
+          "short": "Not available"
         }
       ],
       "title": "Details and news",
@@ -50744,12 +50795,14 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: option chains from Yahoo Finance"
+          "sentence": "Ready: option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: option chains from Yahoo Finance"
+          "sentence": "Ready: option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
@@ -50764,12 +50817,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate"
+          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate",
+          "short": "Needs a source · Interactive Brokers, TradeStation +1"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: option chains from Yahoo Finance"
+          "sentence": "Ready: option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -50784,7 +50839,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate"
+          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate",
+          "short": "Needs a source · Interactive Brokers, TradeStation +1"
         }
       ],
       "title": "Option chain",
@@ -50811,27 +50867,32 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -50846,7 +50907,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation"
+          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Schwab +1"
         },
         {
           "class": "forex",
@@ -50859,7 +50921,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive"
+          "sentence": "Needs quotes on forex: link Massive",
+          "short": "Needs a source · Massive"
         }
       ],
       "title": "Order ticket",
@@ -50890,27 +50953,32 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -50925,12 +50993,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation"
+          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation",
+          "short": "Needs a source · Databento, Interactive Brokers +1"
         },
         {
           "class": "forex",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "title": "Data table",
@@ -50956,7 +51026,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: news and instrument details from Yahoo Finance"
+          "sentence": "Ready: news and instrument details from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
@@ -50967,7 +51038,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on indexes: no provider serves it"
+          "sentence": "Needs news on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
@@ -50978,7 +51050,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on futures: no provider serves it"
+          "sentence": "Needs news on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -50998,7 +51071,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on options: no provider serves it; Needs instrument details on options: link Interactive Brokers, Massive or TradeStation"
+          "sentence": "Needs news on options: no provider serves it; Needs instrument details on options: link Interactive Brokers, Massive or TradeStation",
+          "short": "Not available"
         },
         {
           "class": "crypto",
@@ -51009,7 +51083,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on crypto: no provider serves it"
+          "sentence": "Needs news on crypto: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future_option",
@@ -51028,7 +51103,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs news on future options: no provider serves it; Needs instrument details on future options: link Interactive Brokers or TradeStation"
+          "sentence": "Needs news on future options: no provider serves it; Needs instrument details on future options: link Interactive Brokers or TradeStation",
+          "short": "Not available"
         }
       ],
       "title": "News",
@@ -51058,7 +51134,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: fundamentals from SEC EDGAR or Yahoo Finance; executive pay from SEC EDGAR; instrument details from Yahoo Finance"
+          "sentence": "Ready: fundamentals from SEC EDGAR or Yahoo Finance; executive pay from SEC EDGAR; instrument details from Yahoo Finance",
+          "short": "Ready · SEC EDGAR, Yahoo Finance"
         },
         {
           "class": "index",
@@ -51074,7 +51151,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs fundamentals on indexes: no provider serves it; Needs executive pay on indexes: no provider serves it"
+          "sentence": "Needs fundamentals on indexes: no provider serves it; Needs executive pay on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
@@ -51090,7 +51168,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs fundamentals on futures: no provider serves it; Needs executive pay on futures: no provider serves it"
+          "sentence": "Needs fundamentals on futures: no provider serves it; Needs executive pay on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -51115,7 +51194,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs fundamentals on options: no provider serves it; Needs executive pay on options: no provider serves it; Needs instrument details on options: link Interactive Brokers, Massive or TradeStation"
+          "sentence": "Needs fundamentals on options: no provider serves it; Needs executive pay on options: no provider serves it; Needs instrument details on options: link Interactive Brokers, Massive or TradeStation",
+          "short": "Not available"
         },
         {
           "class": "crypto",
@@ -51131,7 +51211,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs fundamentals on crypto: no provider serves it; Needs executive pay on crypto: no provider serves it"
+          "sentence": "Needs fundamentals on crypto: no provider serves it; Needs executive pay on crypto: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future_option",
@@ -51155,7 +51236,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs fundamentals on future options: no provider serves it; Needs executive pay on future options: no provider serves it; Needs instrument details on future options: link Interactive Brokers or TradeStation"
+          "sentence": "Needs fundamentals on future options: no provider serves it; Needs executive pay on future options: no provider serves it; Needs instrument details on future options: link Interactive Brokers or TradeStation",
+          "short": "Not available"
         }
       ],
       "title": "Financials",
@@ -51193,7 +51275,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: SEC filings, 13F holdings, ownership stakes and insider trades from SEC EDGAR; instrument details from Yahoo Finance"
+          "sentence": "Ready: SEC filings, 13F holdings, ownership stakes and insider trades from SEC EDGAR; instrument details from Yahoo Finance",
+          "short": "Ready · SEC EDGAR, Yahoo Finance"
         },
         {
           "class": "index",
@@ -51219,7 +51302,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs SEC filings on indexes: no provider serves it; Needs 13F holdings on indexes: no provider serves it; Needs ownership stakes on indexes: no provider serves it; Needs insider trades on indexes: no provider serves it"
+          "sentence": "Needs SEC filings on indexes: no provider serves it; Needs 13F holdings on indexes: no provider serves it; Needs ownership stakes on indexes: no provider serves it; Needs insider trades on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
@@ -51245,7 +51329,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs SEC filings on futures: no provider serves it; Needs 13F holdings on futures: no provider serves it; Needs ownership stakes on futures: no provider serves it; Needs insider trades on futures: no provider serves it"
+          "sentence": "Needs SEC filings on futures: no provider serves it; Needs 13F holdings on futures: no provider serves it; Needs ownership stakes on futures: no provider serves it; Needs insider trades on futures: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "option",
@@ -51280,7 +51365,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs SEC filings on options: no provider serves it; Needs 13F holdings on options: no provider serves it; Needs ownership stakes on options: no provider serves it; Needs insider trades on options: no provider serves it; Needs instrument details on options: link Interactive Brokers, Massive or TradeStation"
+          "sentence": "Needs SEC filings on options: no provider serves it; Needs 13F holdings on options: no provider serves it; Needs ownership stakes on options: no provider serves it; Needs insider trades on options: no provider serves it; Needs instrument details on options: link Interactive Brokers, Massive or TradeStation",
+          "short": "Not available"
         },
         {
           "class": "crypto",
@@ -51306,7 +51392,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs SEC filings on crypto: no provider serves it; Needs 13F holdings on crypto: no provider serves it; Needs ownership stakes on crypto: no provider serves it; Needs insider trades on crypto: no provider serves it"
+          "sentence": "Needs SEC filings on crypto: no provider serves it; Needs 13F holdings on crypto: no provider serves it; Needs ownership stakes on crypto: no provider serves it; Needs insider trades on crypto: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future_option",
@@ -51340,7 +51427,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs SEC filings on future options: no provider serves it; Needs 13F holdings on future options: no provider serves it; Needs ownership stakes on future options: no provider serves it; Needs insider trades on future options: no provider serves it; Needs instrument details on future options: link Interactive Brokers or TradeStation"
+          "sentence": "Needs SEC filings on future options: no provider serves it; Needs 13F holdings on future options: no provider serves it; Needs ownership stakes on future options: no provider serves it; Needs insider trades on future options: no provider serves it; Needs instrument details on future options: link Interactive Brokers or TradeStation",
+          "short": "Not available"
         }
       ],
       "title": "Filings",
@@ -51374,7 +51462,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: earnings, corporate actions, IPOs and economic calendar from Yahoo Finance"
+          "sentence": "Ready: earnings, corporate actions, IPOs and economic calendar from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -51482,7 +51571,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: screener from Yahoo Finance"
+          "sentence": "Ready: screener from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
@@ -51496,7 +51586,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs screener on indexes: link Interactive Brokers or Massive"
+          "sentence": "Needs screener on indexes: link Interactive Brokers or Massive",
+          "short": "Needs a source · Interactive Brokers, Massive"
         },
         {
           "class": "future",
@@ -51509,7 +51600,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs screener on futures: link Massive"
+          "sentence": "Needs screener on futures: link Massive",
+          "short": "Needs a source · Massive"
         },
         {
           "class": "crypto",
@@ -51523,7 +51615,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs screener on crypto: link Alpaca or Massive"
+          "sentence": "Needs screener on crypto: link Alpaca or Massive",
+          "short": "Needs a source · Alpaca, Massive"
         }
       ],
       "title": "Screener",
@@ -51541,7 +51634,7 @@
       "uses": []
     },
     {
-      "about": "",
+      "about": "A data product's rows, or a stored table, in the columns you pick.",
       "forkable": false,
       "id": "taji.table",
       "kind": "pane",
@@ -51771,7 +51864,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "",
+      "about": "A study's odds, or a product's latest row, as a card.",
       "forkable": false,
       "id": "taji.card",
       "kind": "pane",
@@ -51913,7 +52006,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "",
+      "about": "A product's latest values drawn as bars by price.",
       "forkable": false,
       "id": "taji.profile",
       "kind": "pane",
@@ -52149,7 +52242,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "",
+      "about": "A chart's key levels and how far price is from each.",
       "forkable": false,
       "id": "taji.levels",
       "kind": "pane",
@@ -52284,7 +52377,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "OHLCV bars of each item at a `timeframe`, over a span or a tail.",
+      "about": "Open, high, low, close and volume, bar by bar.",
       "columns": [
         {
           "name": "symbol",
@@ -52378,27 +52471,32 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -52413,12 +52511,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation"
+          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation",
+          "short": "Needs a source · Databento, Interactive Brokers +1"
         },
         {
           "class": "forex",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -52536,7 +52636,7 @@
       "uses": []
     },
     {
-      "about": "each item's prints over a span of an hour at most, or live with `hold`.",
+      "about": "Every trade printed, with its price, size and time.",
       "columns": [
         {
           "name": "symbol",
@@ -52641,7 +52741,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs trades on equities: link Alpaca, Databento, Interactive Brokers or Massive"
+          "sentence": "Needs trades on equities: link Alpaca, Databento, Interactive Brokers or Massive",
+          "short": "Needs a source · Alpaca, Databento +2"
         },
         {
           "class": "future",
@@ -52656,7 +52757,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs trades on futures: link Databento, Interactive Brokers or Massive"
+          "sentence": "Needs trades on futures: link Databento, Interactive Brokers or Massive",
+          "short": "Needs a source · Databento, Interactive Brokers +1"
         },
         {
           "class": "option",
@@ -52672,12 +52774,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs trades on options: link Alpaca, Databento, Interactive Brokers or Massive"
+          "sentence": "Needs trades on options: link Alpaca, Databento, Interactive Brokers or Massive",
+          "short": "Needs a source · Alpaca, Databento +2"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: trades from Coinbase or Kraken"
+          "sentence": "Ready: trades from Coinbase or Kraken",
+          "short": "Ready · Coinbase, Kraken"
         }
       ],
       "schema": {
@@ -52791,7 +52895,7 @@
       "uses": []
     },
     {
-      "about": "each item's quote now, over a span, or live with `hold`.",
+      "about": "The latest bid, ask and last price.",
       "columns": [
         {
           "name": "symbol",
@@ -52963,27 +53067,32 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: quotes from Yahoo Finance"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -52998,7 +53107,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation"
+          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Schwab +1"
         },
         {
           "class": "forex",
@@ -53011,7 +53121,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive"
+          "sentence": "Needs quotes on forex: link Massive",
+          "short": "Needs a source · Massive"
         }
       ],
       "schema": {
@@ -53124,7 +53235,7 @@
       "uses": []
     },
     {
-      "about": "each item's order book, its levels by side, on the `taji_brokerage::reference` `depth` schema, read through (never stored by a read).",
+      "about": "Bid and ask sizes at each price.",
       "columns": [
         {
           "name": "symbol",
@@ -53256,7 +53367,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs order book on equities: link Robinhood Agentic"
+          "sentence": "Needs order book on equities: link Robinhood Agentic",
+          "short": "Needs a source · Robinhood Agentic"
         },
         {
           "class": "crypto",
@@ -53269,7 +53381,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs order book on crypto: link Alpaca"
+          "sentence": "Needs order book on crypto: link Alpaca",
+          "short": "Needs a source · Alpaca"
         }
       ],
       "schema": {
@@ -53392,7 +53505,7 @@
       "uses": []
     },
     {
-      "about": "an underlying's option chain: each contract's quote and figures in the window its words pick.",
+      "about": "Every option on an underlying by expiry and strike, with its quote.",
       "columns": [
         {
           "name": "underlying",
@@ -53756,12 +53869,14 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: option chains from Yahoo Finance"
+          "sentence": "Ready: option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: option chains from Yahoo Finance"
+          "sentence": "Ready: option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
@@ -53776,12 +53891,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate"
+          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate",
+          "short": "Needs a source · Interactive Brokers, TradeStation +1"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: option chains from Yahoo Finance"
+          "sentence": "Ready: option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -53796,7 +53913,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate"
+          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate",
+          "short": "Needs a source · Interactive Brokers, TradeStation +1"
         }
       ],
       "schema": {
@@ -53948,7 +54066,7 @@
       "uses": []
     },
     {
-      "about": "splits, dividends and other corporate actions, by symbol or the market's.",
+      "about": "Splits, dividends and other corporate actions.",
       "columns": [
         {
           "name": "id",
@@ -54072,7 +54190,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: corporate actions from Yahoo Finance"
+          "sentence": "Ready: corporate actions from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -54156,7 +54275,7 @@
       "uses": []
     },
     {
-      "about": "news stories, by symbol or the market's.",
+      "about": "News stories for a symbol or the whole market.",
       "columns": [
         {
           "name": "id",
@@ -54250,7 +54369,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: news from Yahoo Finance"
+          "sentence": "Ready: news from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -54334,7 +54454,7 @@
       "uses": []
     },
     {
-      "about": "the movers and scans of a class: one row per symbol a list ranks (`limit` a top-N, never `clamped`).",
+      "about": "The day's top movers and ready-made scans.",
       "columns": [
         {
           "name": "rank",
@@ -54416,7 +54536,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: screener from Yahoo Finance"
+          "sentence": "Ready: screener from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
@@ -54430,7 +54551,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs screener on indexes: link Interactive Brokers or Massive"
+          "sentence": "Needs screener on indexes: link Interactive Brokers or Massive",
+          "short": "Needs a source · Interactive Brokers, Massive"
         },
         {
           "class": "future",
@@ -54443,7 +54565,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs screener on futures: link Massive"
+          "sentence": "Needs screener on futures: link Massive",
+          "short": "Needs a source · Massive"
         },
         {
           "class": "crypto",
@@ -54457,7 +54580,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs screener on crypto: link Alpaca or Massive"
+          "sentence": "Needs screener on crypto: link Alpaca or Massive",
+          "short": "Needs a source · Alpaca, Massive"
         }
       ],
       "schema": {
@@ -54569,7 +54693,7 @@
       "uses": []
     },
     {
-      "about": "a company's fundamentals: one `kind` of table.",
+      "about": "A company's financial statements and key ratios.",
       "columns": [
         {
           "name": "symbol",
@@ -54675,7 +54799,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: fundamentals from SEC EDGAR or Yahoo Finance"
+          "sentence": "Ready: fundamentals from SEC EDGAR or Yahoo Finance",
+          "short": "Ready · SEC EDGAR, Yahoo Finance"
         }
       ],
       "schema": {
@@ -54743,7 +54868,7 @@
       "uses": []
     },
     {
-      "about": "earnings dates and results, by symbol or the market's.",
+      "about": "Earnings dates and results.",
       "columns": [
         {
           "name": "symbol",
@@ -54885,7 +55010,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: earnings from Yahoo Finance"
+          "sentence": "Ready: earnings from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -54969,7 +55095,7 @@
       "uses": []
     },
     {
-      "about": "a filer's SEC filings index: one row per accession.",
+      "about": "Every SEC filing a company made.",
       "columns": [
         {
           "name": "accession",
@@ -55093,7 +55219,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: SEC filings from SEC EDGAR"
+          "sentence": "Ready: SEC filings from SEC EDGAR",
+          "short": "Ready · SEC EDGAR"
         }
       ],
       "schema": {
@@ -55191,7 +55318,7 @@
       "uses": []
     },
     {
-      "about": "one filing's sections and text, and what changed from the filer's prior filing of the form: one row per section, by `accession`, with `section`.",
+      "about": "A filing's sections and text, and what changed since the last one.",
       "columns": [
         {
           "name": "accession",
@@ -55267,7 +55394,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: filing sections from SEC EDGAR"
+          "sentence": "Ready: filing sections from SEC EDGAR",
+          "short": "Ready · SEC EDGAR"
         }
       ],
       "schema": {
@@ -55335,7 +55463,7 @@
       "uses": []
     },
     {
-      "about": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+      "about": "Buys and sales by a company's officers, directors and large holders.",
       "columns": [
         {
           "name": "accession",
@@ -55531,7 +55659,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: insider trades from SEC EDGAR"
+          "sentence": "Ready: insider trades from SEC EDGAR",
+          "short": "Ready · SEC EDGAR"
         }
       ],
       "schema": {
@@ -55629,7 +55758,7 @@
       "uses": []
     },
     {
-      "about": "13F-HR holdings: one row per position of a filer's quarter.",
+      "about": "What each fund held at quarter end, from its 13F filings.",
       "columns": [
         {
           "name": "accession",
@@ -55765,7 +55894,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: 13F holdings from SEC EDGAR"
+          "sentence": "Ready: 13F holdings from SEC EDGAR",
+          "short": "Ready · SEC EDGAR"
         }
       ],
       "schema": {
@@ -55846,7 +55976,7 @@
       "uses": []
     },
     {
-      "about": "Schedule 13D and 13G stakes: one row per reporting person.",
+      "about": "Stakes of 5% or more, from Schedule 13D and 13G filings.",
       "columns": [
         {
           "name": "accession",
@@ -55976,7 +56106,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: ownership stakes from SEC EDGAR"
+          "sentence": "Ready: ownership stakes from SEC EDGAR",
+          "short": "Ready · SEC EDGAR"
         }
       ],
       "schema": {
@@ -56062,7 +56193,7 @@
       "uses": []
     },
     {
-      "about": "the proxy statement's summary compensation table: one row per executive and fiscal year.",
+      "about": "What a company paid its top executives each year.",
       "columns": [
         {
           "name": "accession",
@@ -56168,7 +56299,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: executive pay from SEC EDGAR"
+          "sentence": "Ready: executive pay from SEC EDGAR",
+          "short": "Ready · SEC EDGAR"
         }
       ],
       "schema": {
@@ -56246,7 +56378,7 @@
       "uses": []
     },
     {
-      "about": "symbols and roots by text, else the members of a symbol list or of whole exchanges, or a future root's dated contracts.",
+      "about": "Find symbols by name, ticker or exchange.",
       "columns": [
         {
           "name": "symbol",
@@ -56346,17 +56478,20 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: symbol search from Yahoo Finance"
+          "sentence": "Ready: symbol search from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: symbol search from Yahoo Finance"
+          "sentence": "Ready: symbol search from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: symbol search from Yahoo Finance"
+          "sentence": "Ready: symbol search from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
@@ -56370,12 +56505,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs symbol search on options: link Interactive Brokers or Massive"
+          "sentence": "Needs symbol search on options: link Interactive Brokers or Massive",
+          "short": "Needs a source · Interactive Brokers, Massive"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: symbol search from Yahoo Finance"
+          "sentence": "Ready: symbol search from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -56388,7 +56525,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs symbol search on future options: link TradeStation"
+          "sentence": "Needs symbol search on future options: link TradeStation",
+          "short": "Needs a source · TradeStation"
         }
       ],
       "schema": {
@@ -56514,7 +56652,7 @@
       "uses": []
     },
     {
-      "about": "a venue's published statistics: settlement, open interest, session high and low, auction prints (a point `statistics`' `limit` a top-N, never `clamped`).",
+      "about": "Open interest, settlement prices and other figures an exchange publishes.",
       "columns": [
         {
           "name": "symbol",
@@ -56616,22 +56754,26 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood Web, TradeStation or Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood Web, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +5"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: option statistics from Cboe"
+          "sentence": "Ready: option statistics from Cboe",
+          "short": "Ready · Cboe"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: option statistics from Yahoo Finance"
+          "sentence": "Ready: option statistics from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: option statistics from Yahoo Finance"
+          "sentence": "Ready: option statistics from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -56728,7 +56870,7 @@
       "uses": []
     },
     {
-      "about": "the auction imbalance a venue publishes before an open or close.",
+      "about": "Shares waiting to trade at the opening or closing auction.",
       "columns": [
         {
           "name": "symbol",
@@ -56812,7 +56954,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs auction imbalance on equities: link Databento"
+          "sentence": "Needs auction imbalance on equities: link Databento",
+          "short": "Needs a source · Databento"
         }
       ],
       "schema": {
@@ -56903,7 +57046,7 @@
       "uses": []
     },
     {
-      "about": "each item's trading state as the venue publishes it: halts, pauses, resumptions (a point `status`' `limit` a top-N, never `clamped`)",
+      "about": "Halts, pauses and resumptions as the exchange announces them.",
       "columns": [
         {
           "name": "symbol",
@@ -56981,7 +57124,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs trading status on equities: link Interactive Brokers"
+          "sentence": "Needs trading status on equities: link Interactive Brokers",
+          "short": "Needs a source · Interactive Brokers"
         },
         {
           "class": "future",
@@ -56994,7 +57138,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs trading status on futures: link Massive"
+          "sentence": "Needs trading status on futures: link Massive",
+          "short": "Needs a source · Massive"
         }
       ],
       "schema": {
@@ -57085,7 +57230,7 @@
       "uses": []
     },
     {
-      "about": "what one instrument allows an order: tick, point value, quantity step and minimum, tradability, halt (`limit` a top-N, never `clamped`).",
+      "about": "Order rules for a symbol: tick size, point value and minimum quantity.",
       "columns": [
         {
           "name": "symbol",
@@ -57281,17 +57426,20 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: instrument rules from Yahoo Finance"
+          "sentence": "Ready: instrument rules from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: instrument rules from Yahoo Finance"
+          "sentence": "Ready: instrument rules from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: instrument rules from Yahoo Finance"
+          "sentence": "Ready: instrument rules from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
@@ -57308,12 +57456,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs instrument rules on options: link Alpaca, Interactive Brokers, Massive, Robinhood Web or TradeStation"
+          "sentence": "Needs instrument rules on options: link Alpaca, Interactive Brokers, Massive, Robinhood Web or TradeStation",
+          "short": "Needs a source · Alpaca, Interactive Brokers +3"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: instrument rules from Yahoo Finance"
+          "sentence": "Ready: instrument rules from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -57327,7 +57477,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs instrument rules on future options: link Interactive Brokers or TradeStation"
+          "sentence": "Needs instrument rules on future options: link Interactive Brokers or TradeStation",
+          "short": "Needs a source · Interactive Brokers, TradeStation"
         }
       ],
       "schema": {
@@ -57409,7 +57560,7 @@
       "uses": []
     },
     {
-      "about": "one instrument's identity, profile, contract and key statistics, off the linked sources' `instrument` and `fundamentals`.",
+      "about": "A symbol's profile, contract terms and key statistics.",
       "columns": [
         {
           "name": "symbol",
@@ -57749,17 +57900,20 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: instrument details from Yahoo Finance"
+          "sentence": "Ready: instrument details from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: instrument details from Yahoo Finance"
+          "sentence": "Ready: instrument details from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: instrument details from Yahoo Finance"
+          "sentence": "Ready: instrument details from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
@@ -57774,12 +57928,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs instrument details on options: link Interactive Brokers, Massive or TradeStation"
+          "sentence": "Needs instrument details on options: link Interactive Brokers, Massive or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Massive +1"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: instrument details from Yahoo Finance"
+          "sentence": "Ready: instrument details from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -57793,7 +57949,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs instrument details on future options: link Interactive Brokers or TradeStation"
+          "sentence": "Needs instrument details on future options: link Interactive Brokers or TradeStation",
+          "short": "Needs a source · Interactive Brokers, TradeStation"
         }
       ],
       "schema": {
@@ -57857,7 +58014,7 @@
       "uses": []
     },
     {
-      "about": "the daily SPX, VIX, VIX1D and VVIX history: one row per index and day.",
+      "about": "Daily history of SPX, VIX, VIX1D and VVIX.",
       "columns": [
         {
           "name": "symbol",
@@ -57915,7 +58072,8 @@
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: daily index history from Cboe"
+          "sentence": "Ready: daily index history from Cboe",
+          "short": "Ready · Cboe"
         }
       ],
       "schema": {
@@ -57994,7 +58152,7 @@
       "uses": []
     },
     {
-      "about": "an index's members: one row per member, largest `weight` first, then by symbol.",
+      "about": "An index's members and their weights.",
       "columns": [
         {
           "name": "symbol",
@@ -58076,7 +58234,8 @@
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: index members from SSGA"
+          "sentence": "Ready: index members from SSGA",
+          "short": "Ready · SSGA"
         }
       ],
       "schema": {
@@ -58133,7 +58292,7 @@
       "uses": []
     },
     {
-      "about": "an underlying's option prints over a span of an hour at most, or live with `hold`, each with the consolidated quote standing at it.",
+      "about": "Option trades on an underlying, each with the quote at the time.",
       "columns": [
         {
           "name": "symbol",
@@ -58272,7 +58431,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option flow on options: link Massive or Unusual Whales"
+          "sentence": "Needs option flow on options: link Massive or Unusual Whales",
+          "short": "Needs a source · Massive, Unusual Whales"
         },
         {
           "class": "index",
@@ -58286,7 +58446,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option flow on options: link Massive or Unusual Whales"
+          "sentence": "Needs option flow on options: link Massive or Unusual Whales",
+          "short": "Needs a source · Massive, Unusual Whales"
         },
         {
           "class": "option",
@@ -58300,7 +58461,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option flow on options: link Massive or Unusual Whales"
+          "sentence": "Needs option flow on options: link Massive or Unusual Whales",
+          "short": "Needs a source · Massive, Unusual Whales"
         }
       ],
       "schema": {
@@ -58391,7 +58553,7 @@
       "uses": []
     },
     {
-      "about": "the calendar source's economic calendar dated in `[from, to)` (`from` and `to` read as `get/earnings` reads them, both required, a span of at most 31 New York …",
+      "about": "Economic releases like CPI and jobs, by date.",
       "columns": null,
       "id": "economic",
       "kind": "product",
@@ -58450,7 +58612,7 @@
       "uses": []
     },
     {
-      "about": "registered tables (`verb/data/register`), each a `series:<table>[@<n>]` item (the newest version, else `n`; another kind, or `names`, 400), as `series_schema` …",
+      "about": "Tables you or your agent registered, read like any other data.",
       "columns": null,
       "id": "series",
       "kind": "product",
@@ -58499,7 +58661,7 @@
       "uses": []
     },
     {
-      "about": "The market's IPOs listing in `[from, to)` (both required, read as `get/earnings` reads them, 31 days at most; `class` 400), as `ipos` rows by listing day, unpi…",
+      "about": "Upcoming and recent IPOs by listing day.",
       "columns": null,
       "id": "ipos",
       "kind": "product",
@@ -58546,7 +58708,7 @@
       "uses": []
     },
     {
-      "about": "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels.",
+      "about": "Each regular session's opening gap and the prior session's, week's, month's and swing levels.",
       "columns": [
         {
           "name": "ts_utc",
@@ -58653,12 +58815,14 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -58719,7 +58883,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path.",
+      "about": "A path study's price bands and past paths, one row per bar from today's entry.",
       "columns": [
         {
           "name": "ts_utc",
@@ -58796,22 +58960,26 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -58918,7 +59086,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -58981,7 +59150,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars and earnings from Yahoo Finance"
+          "sentence": "Ready: bars and earnings from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -59057,7 +59227,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: earnings, bars, instrument details and option chains from Yahoo Finance"
+          "sentence": "Ready: earnings, bars, instrument details and option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
@@ -59068,22 +59239,26 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs index members on indexes: no provider serves it"
+          "sentence": "Needs index members on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -59098,12 +59273,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation"
+          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation",
+          "short": "Needs a source · Databento, Interactive Brokers +1"
         },
         {
           "class": "forex",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -59170,7 +59347,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars and economic calendar from Yahoo Finance"
+          "sentence": "Ready: bars and economic calendar from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -59239,7 +59417,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -59308,12 +59487,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs taji-gex.levels on equities: no provider serves it"
+          "sentence": "Needs taji-gex.levels on equities: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -59411,7 +59592,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs taji-orderflow.delta on crypto: no provider serves it"
+          "sentence": "Needs taji-orderflow.delta on crypto: no provider serves it",
+          "short": "Not available"
         }
       ],
       "schema": {
@@ -59437,7 +59619,7 @@
       "uses": []
     },
     {
-      "about": "When implied volatility was where it is now, did the stock move more than the options priced?",
+      "about": "At today's implied volatility, did the stock move more than its options priced?",
       "desk": false,
       "id": "premium",
       "kind": "playbook",
@@ -59479,7 +59661,8 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood Web, TradeStation or Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood Web, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +5"
         }
       ],
       "schema": {
@@ -59534,7 +59717,8 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: fundamentals from SEC EDGAR or Yahoo Finance; bars from Yahoo Finance"
+          "sentence": "Ready: fundamentals from SEC EDGAR or Yahoo Finance; bars from Yahoo Finance",
+          "short": "Ready · SEC EDGAR, Yahoo Finance"
         },
         {
           "class": "index",
@@ -59545,22 +59729,26 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs index members on indexes: no provider serves it"
+          "sentence": "Needs index members on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -59575,12 +59763,14 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation"
+          "sentence": "Needs bars on future options: link Databento, Interactive Brokers or TradeStation",
+          "short": "Needs a source · Databento, Interactive Brokers +1"
         },
         {
           "class": "forex",
           "missing": [],
-          "sentence": "Ready: bars from Yahoo Finance"
+          "sentence": "Ready: bars from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {

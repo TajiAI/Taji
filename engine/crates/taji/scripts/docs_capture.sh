@@ -17,7 +17,7 @@
 #   its rows read once their count stops growing, the newest 10 kept as `<name>.json` (a page shows it
 #   whole) or, with a `rows.jq` beside it, what that jq filter makes of all the rows (an array, oldest
 #   first), the pane photographed (`shot.png`).
-# - `calls.json`: an ordered list of `{name?, method, route, body?, until?, at?, meta?, shot?, wait?, jq?}` (without a `name` the answer is no output),
+# - `calls.json`: an ordered list of `{name?, method, route, body?, until?, at?, meta?, shot?, clean?, wait?, jq?}` (without a `name` the answer is no output),
 #   `{name, stream, body?, take}` or `{name, fixture}`; each answer is `<name>.json` (Arrow as records;
 #   with `meta: true`, `{metadata, rows}`, the schema's metadata beside them), `until` a jq filter the
 #   call is repeated for, a second apart up to 60 s, until it is true of that answer, `at` (`"{pin+62}"`) the instant
@@ -33,7 +33,7 @@
 #   longer text is text), `{"$file": "<path>"}` in a body is that file's text (the path is relative to the
 #   example directory, and the file is a source of the capture, whatever directory it is in), and a
 #   `shot` photographs, after them all, the desk's chart pane when `true`, else the pane its ref names
-#   (`"{pane.pane_ids[0]}"`).
+#   (`"{pane.pane_ids[0]}"`); `clean: true` beside it shoots that pane as `ui/walk/shot.ts` says of `clean`.
 # - `setup.sh`, when present, runs in the example directory after boot with `STATE`, `PORT`, `TOKEN`
 #   and the kernel's `TAJI_STATE_DIR`, `TAJI_STORE_DIR`, `TAJI_HOME` and `TAJI_WIRE` set, `KERNEL` the
 #   `taji` binary, `TAJI_PYTHON` the Python directory (run `"$TAJI_PYTHON/python"`, not a bare `python3`), and `REGISTRY_KEY` the private key whose public half the kernel holds as `TAJI_REGISTRY_KEY`, made
@@ -471,6 +471,7 @@ capture() (
 
   shot=0
   pane=""
+  clean=""
   if [ $kind = indicator ]; then
     name=$(basename "${rs[0]}" .rs)
     jq -n --arg name "$name" --rawfile source "${rs[0]}" '{name: $name, source: $source}' > "$WORK/write.json"
@@ -549,6 +550,7 @@ capture() (
       done
       echo "$name: $method $route ${answer%% *}${until:+ after $tries tries}"
       echo "$call" | jq -e '.shot == true' > /dev/null && shot=1
+      echo "$call" | jq -e '.clean == true' > /dev/null && clean=clean
       if echo "$call" | jq -e '.shot | type == "string"' > /dev/null; then
         pane=$(help fill "$WORK/out" "$DESK" route "$(echo "$call" | jq -r .shot)" 2>&1) || fail "$name: shot $pane"
         shot=1
@@ -559,7 +561,7 @@ capture() (
   if [ $shot = 1 ]; then
     [ -n "$pane" ] || pane=$(curl -s "${auth[@]}" "localhost:$PORT/read/desk/$DESK/layout" | jq -r '.chart_pane_id // empty')
     [ -n "$pane" ] || fail "the desk has no chart pane to photograph"
-    (cd "$ROOT/ui" && TAJI_WIRE=$PORT TAJI_STATE_DIR=$STATE TAJI_BIN=$KERNEL bun walk/shot.ts "http://127.0.0.1:$PORT" "$TOKEN" "$WORK/out/shot.png" "$pane") || fail "no shot"
+    (cd "$ROOT/ui" && TAJI_WIRE=$PORT TAJI_STATE_DIR=$STATE TAJI_BIN=$KERNEL bun walk/shot.ts "http://127.0.0.1:$PORT" "$TOKEN" "$WORK/out/shot.png" "$pane" $clean) || fail "no shot"
   fi
   # Last: a later call's ref reads the answer itself, not what its filter makes of it.
   if [ $kind = calls ]; then

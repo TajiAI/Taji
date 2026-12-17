@@ -367,23 +367,33 @@ function figuresOf(members: Cells) {
   return { volume: volume > 0 ? volume : null, delta: volume > 0 ? now : null, max_delta: max, min_delta: min };
 }
 
-/** The rows an `every` stream frames for a pushed batch: the newest slice `forming`, but a `marks` one is withheld until a later row closes it. */
-function pushed(rows: Cells, grid: Grid, shape: string, sums: ReadonlySet<string>, figured: boolean): Cells {
-  const slices = foldRows(rows, grid, shape, sums, figured);
-  if (shape === "marks") return slices.filter((row) => instantOf(row) !== instantOf(slices.at(-1)!));
-  return slices.map((row, i, all) => (i === all.length - 1 ? { ...row, forming: true } : row));
+/** A plugin product's open stream: its fold, and for a `marks` one the rows of its newest slice, held until a later row closes it. */
+type ProductStream = { product: string; grid: Grid | null; shape: string | undefined; sums: ReadonlySet<string>; figured: boolean; open: Cells };
+
+/** The rows an `every` stream frames for a pushed batch: the newest slice `forming`, but a `marks` one held in `stream.open`
+ *  and framed with the batch whose later row closes it. */
+function pushed(rows: Cells, grid: Grid, shape: string, stream: ProductStream): Cells {
+  if (shape !== "marks") return foldRows(rows, grid, shape, stream.sums, stream.figured).map((row, i, all) => (i === all.length - 1 ? { ...row, forming: true } : row));
+  const all = [...stream.open, ...rows];
+  const start = (row: Record<string, unknown>) => grid(instantOf(row))?.[0];
+  const newest = Math.max(...all.map((row) => start(row) ?? -Infinity));
+  stream.open = all.filter((row) => start(row) === newest);
+  return foldRows(all.filter((row) => start(row) !== newest), grid, shape, stream.sums, stream.figured);
 }
 
 /** `status` the stream status a plugin product's stream frames before its rows, as a bars node's `liveness` and `delay_s` state its feed's; none frames none. */
 type Held = { rows?: Cells; heat?: HeatSpec; status?: { liveness: string; delay_s?: number | null } };
 type Make = (spec: HeatSpec, from: number, to: number) => Cells;
-/** A plugin product's rows for `[from, to)` seconds: a `heat` node's made by `make`, else its own `ts_utc` in range. */
-const heldRows = (held: Held, make: Make, from: number | null, to: number | null): Cells =>
-  held.heat ? make(held.heat, from ?? held.heat.from, to ?? held.heat.to) : (held.rows ?? []).filter((row) => (from === null || Number(row.ts_utc) >= from) && (to === null || Number(row.ts_utc) < to));
+/** A plugin product's rows for `[from, to)` seconds: a `heat` node's made by `make`, then its own (`__product`'s past a `heat` node's span) by `ts_utc`. */
+const heldRows = (held: Held, make: Make, from: number | null, to: number | null): Cells => [
+  ...(held.heat ? make(held.heat, from ?? held.heat.from, to ?? held.heat.to) : []),
+  ...(held.rows ?? []).filter((row) => (from === null || Number(row.ts_utc) >= from) && (to === null || Number(row.ts_utc) < to)),
+];
 
 /** Whether a row starts at or after `ms`, scanning a `heat` node's recorded span in doubling pieces. */
 function rowFrom(held: Held, make: Make, ms: number): boolean {
-  if (!held.heat) return heldRows(held, make, null, null).some((row) => instantOf(row) >= ms);
+  if (held.rows?.some((row) => instantOf(row) >= ms)) return true;
+  if (!held.heat) return false;
   for (let a = Math.floor(ms / 1000), step = 60; a < held.heat.to; a += step, step *= 2) if (make(held.heat, a, Math.min(a + step, held.heat.to)).some((row) => instantOf(row) >= ms)) return true;
   return false;
 }
@@ -580,7 +590,7 @@ class LiveSocket {
   /** Its `depth` and `trades` subscriptions, by the client's id: the product and the symbol asked, a depth's fold (`ticks`, `levels`). */
   readonly tapes = new Map<string, { product: string; symbol: string; fold: URLSearchParams }>();
   /** Its plugin-product subscriptions, by the client's id: the product and the grid its ask folds on, none for the rows as they are. */
-  readonly products = new Map<string, { product: string; grid: Grid | null; shape: string | undefined; sums: ReadonlySet<string>; figured: boolean }>();
+  readonly products = new Map<string, ProductStream>();
   private seq = 0;
   private readonly live: boolean;
   private beat: ReturnType<typeof setInterval> | null = null;
@@ -1648,12 +1658,12 @@ export function install(scene: Scene): () => void {
       const fold = foldOf(ask.product, shape, (word) => ((ask as Record<string, unknown>)[word] ?? null) === null ? null : String((ask as Record<string, unknown>)[word]), true);
       if (typeof fold === "string") return market.frame([{ type: "error", id: ask.id, status: 400, error: { error: "bad_ask", reason: fold } }]);
       const grid = fold === null ? null : fold.grid === "session" ? sessionGrid(classOfItem(ask.symbols?.[0] ?? ""), ask.session ?? null) : utcGrid(fold.ms!);
-      market.products.set(ask.id, { product: ask.product, grid, shape, sums: sumsOf(scene.tree, ask.product), figured: figuredOf(scene.tree, ask.product) });
+      market.products.set(ask.id, { product: ask.product, grid, shape, sums: sumsOf(scene.tree, ask.product), figured: figuredOf(scene.tree, ask.product), open: [] });
       if (held.status) market.frame([{ type: "status", id: ask.id, symbol: textOfItem(ask.symbols?.[0] ?? ""), provider: null, delay_s: null, error: null, ...held.status }]);
       // With `every` or `timeframe`, the open slice alone, seeded by the read of `[its start, now + 1)` where now is past the newest row; it stays `forming`.
       if (grid) {
         // A row in no slice (outside its session) opens none.
-        const newest = held.heat ? held.heat.to - 1 : held.rows.reduce((max, row) => (grid(Number(row.ts_utc) * 1000) ? Math.max(max, Number(row.ts_utc)) : max), 0);
+        const newest = held.rows.reduce((max, row) => (grid(Number(row.ts_utc) * 1000) ? Math.max(max, Number(row.ts_utc)) : max), held.heat ? held.heat.to - 1 : 0);
         const start = grid(newest * 1000)?.[0] ?? 0;
         const words = new URLSearchParams({ symbols: (ask.symbols ?? []).join(","), ...(ask.every !== undefined && { every: String(ask.every) }), ...(ask.grid !== undefined && { grid: ask.grid }), ...(ask.session !== undefined && { session: ask.session }), ...(shape && ask.timeframe !== undefined && { timeframe: ask.timeframe }), from: String(Math.floor(start / 1000)) });
         const answer = cellsRead(scene.tree, ask.product, words, false)!;
@@ -1848,10 +1858,12 @@ export function install(scene: Scene): () => void {
   };
   mock.__voice = (say) => saying?.([say]);
   mock.__product = (product, rows) => {
+    // Held, as the kernel's store holds what it served: a later read (a layer's window moved on) serves them too.
+    (node(scene.tree, `get/${product}`) as Held | undefined)?.rows?.push(...rows);
     for (const market of markets)
       for (const [id, one] of market.products) {
         if (one.product !== product) continue;
-        const sent = one.grid === null ? rows : one.shape ? pushed(rows, one.grid, one.shape, one.sums, one.figured) : [];
+        const sent = one.grid === null ? rows : one.shape ? pushed(rows, one.grid, one.shape, one) : [];
         if (sent.length === 0) continue;
         market.frame([{ type: "rows", id, history: false }], [ipcOf(sent)]);
       }
@@ -2975,12 +2987,14 @@ export function install(scene: Scene): () => void {
       if (scene.answers && at in scene.answers) {
         const answer = scene.answers[at]!;
         if (answer.after) await new Promise((wake) => setTimeout(wake, answer.after));
+        // A connect's 200 is the registration the kernel then reads back, as `GET /read/agent`.
+        if (at === "agent/connect" && answer.status === 200) scene.tree.agent = answer.body;
         return json(answer.status, answer.body);
       }
-      // A seal or an unlock opens the vault, as the kernel's do; a seal answers the password it sealed under, and enrols the
+      // A seal or an unlock opens the vault, as the kernel's do; a seal answers the password it minted, and enrols the
       // device's slot when it asked the device.
       if (link && (at === "link/vault/mint" || at === "link/vault/unlock" || at === "link/vault/unlock_device")) {
-        const { password = "MOCK1-MOCK2-MOCK3-MOCK4", device } = (body ?? {}) as { password?: string; device?: true };
+        const { password = "MOCK1-MOCK2-MOCK3-MOCK4", device } = (body ?? {}) as { password?: string; device?: boolean };
         const slot = (link as unknown as LinkNode).vault.device;
         const enrolled = at === "link/vault/mint" ? device === true : slot?.enrolled;
         scene.tree.link = { ...link, vault: { ...link.vault, state: "unlocked", ...(slot && { device: { ...slot, enrolled } }) } };

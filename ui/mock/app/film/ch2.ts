@@ -1,7 +1,7 @@
 // Chapter 2, "Bring any data", on the storyboard's clock: What My Desk reads opened as the product's Plan sheet (`#reads=`),
 // its rows' providers read as the feeds open, Flow's Link provider pressed, Unusual Whales picked and its link sheet opened, its
 // done screen held as the link lands and Flow's prints arrive top-down, the sheet closed, Robinhood's Connect pressed and its
-// link sheet's done screen shown, the Plan closed, the takeaway. The kernel strip reads what each moves: the agent's focus
+// link sheet's done screen shown, the Plan closed, the takeaway. The readout reads what each moves: the agent's focus
 // logged, the feeds opening, Unusual Whales and Robinhood linked.
 import { type Scene, SCENES } from "../scenes";
 import { CH1, CH2, feeds, LINKED_ANSWER, RH, readsLink, said, UW } from "../site";

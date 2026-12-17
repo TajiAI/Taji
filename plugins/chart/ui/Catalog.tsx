@@ -255,7 +255,7 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
       <Dialog.Trigger render={trigger} />
       <Dialog.Portal>
         <Dialog.Popup className="sheet ix" data-eid="indicators" render={(props) => <Float {...props} corner="--r-glass-dialog" drag />}>
-          <Head title="Indicators, metrics, and strategies" eid="indicators.close" />
+          <Head title="Add an indicator" eid="indicators.close" />
           <Said className="said-unseen" said={said} />
           <label className="ix-well">
             <Search size={28} strokeWidth={1.5} absoluteStrokeWidth />
@@ -346,7 +346,7 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
                           className="ix-row"
                           data-name={name}
                           data-ready={ready?.state}
-                          aria-label={[row.title, plugin, row.badge?.text, sentence].filter(Boolean).join(" ")}
+                          aria-label={[row.title, plugin, row.badge?.tested && row.badge.text, sentence].filter(Boolean).join(" ")}
                           aria-description={said || undefined}
                           data-tip={tip}
                           aria-selected={at === lit}
@@ -373,8 +373,9 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
                               </span>
                               {plugin && " "}
                               {plugin && <span className="plug-badge">{plugin}</span>}
-                              {row.badge && " "}
-                              <Badge badge={row.badge} />
+                              {/* Untested is every row's default: only a study's verdict is worth a mark. */}
+                              {row.badge?.tested && " "}
+                              <Badge badge={row.badge?.tested ? row.badge : null} />
                             </span>
                             {sentence && " "}
                             {sentence && <span className="ix-need">{sentence}</span>}

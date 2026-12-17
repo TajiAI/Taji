@@ -277,6 +277,9 @@ pub enum Derive {
     },
     /// Open the vault through its device slot: one prompt.
     UnlockDevice,
+    /// The person at the device before a live link: one prompt on the device
+    /// slot, the vault it opens dropped, nothing written.
+    ProveDevice,
     /// Replace `open`'s device slot with one the device enrols now: the
     /// backup `password` proven first, then one prompt, then the write.
     EnrollDevice {
@@ -308,6 +311,7 @@ pub enum Derived {
     Enrolled(Result<(), Code>),
     Rekeyed(Result<(), UnlockError>),
     Proven(Result<(), UnlockError>),
+    DeviceProven(Result<(), Code>),
 }
 
 /// Redacted: a minted password rides inside a derived-`Debug` event.
@@ -319,6 +323,7 @@ impl std::fmt::Debug for Derived {
             Self::Enrolled(_) => "Derived::Enrolled(<redacted>)",
             Self::Rekeyed(_) => "Derived::Rekeyed(<redacted>)",
             Self::Proven(_) => "Derived::Proven(<redacted>)",
+            Self::DeviceProven(_) => "Derived::DeviceProven(<redacted>)",
         })
     }
 }
@@ -344,6 +349,14 @@ impl Derive {
             ),
             Self::Unlock { password } => Derived::Unlocked(unlock_vault_at(dir, &password)),
             Self::UnlockDevice => Derived::Unlocked(unlock_device_at(dir)),
+            Self::ProveDevice => {
+                Derived::DeviceProven(unlock_device_at(dir).map(|vault| vault.lock()).map_err(
+                    |err| match err {
+                        UnlockError::Device(word) => word,
+                        _ => Code::Vault,
+                    },
+                ))
+            }
             Self::EnrollDevice { open, password } => Derived::Enrolled(enroll_device_at(
                 dir,
                 open,
@@ -372,6 +385,7 @@ impl Derive {
         match self {
             Self::Mint { .. } => Derived::Minted(Err(Code::Vault)),
             Self::Unlock { .. } | Self::UnlockDevice => Derived::Unlocked(Err(UnlockError::Vault)),
+            Self::ProveDevice => Derived::DeviceProven(Err(Code::Vault)),
             Self::EnrollDevice { .. } => Derived::Enrolled(Err(Code::Vault)),
             Self::Rekey { .. } => Derived::Rekeyed(Err(UnlockError::Vault)),
             Self::Prove { .. } => Derived::Proven(Err(UnlockError::Vault)),

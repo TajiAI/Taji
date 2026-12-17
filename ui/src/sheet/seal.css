@@ -1,0 +1,30 @@
+/* The first run's Vault step (`Seal.tsx`): one centred column over the page's stage, the device's ring, the title, the
+   lede, one primary act and the facts under it; the backup password takes the ring's sealed state. */
+.seal{position:fixed;inset:0;display:grid;place-items:center;overflow:auto;padding:var(--sp-24);color:var(--ink);font:400 var(--fs-page-caption)/var(--lh-page) var(--sans)}
+.seal-col{width:min(440px,100%);text-align:center}
+.seal-ring{position:relative;display:grid;place-items:center;width:92px;height:92px;margin:0 auto 22px;color:var(--accent)}
+.seal-ring svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
+.seal-ring circle{fill:none;stroke-width:2}
+.seal-ring .bg{stroke:var(--line)}
+.seal-ring .fg{stroke:var(--accent);stroke-dasharray:283;stroke-dashoffset:283;stroke-linecap:round;transition:stroke-dashoffset var(--dur-heard) var(--ease-out)}
+.seal-ring[data-sealed] .fg{stroke-dashoffset:0}
+.seal-ring>svg:last-child{position:static;width:38px;height:38px;stroke-width:1.4;transform:none}
+.seal h1{margin:0;font-size:var(--fs-page-title);line-height:38px;font-weight:600;letter-spacing:-.02em}
+.seal-lede{margin:10px 0 0;font-size:var(--fs-page-line);line-height:1.5;color:var(--ink-2);text-wrap:balance}
+.seal-acts{display:grid;justify-items:center;gap:6px;margin-top:26px}
+.seal-acts .glass-ui-button{width:auto;min-width:240px}
+.seal-acts .glass-ui-button__label{justify-content:center}
+.seal-acts .glass-ui-button__label svg{width:18px;height:18px;stroke-width:1.75}
+.seal-said{margin:4px 0 0;font-size:var(--fs-dense);color:var(--danger)}
+.seal-said:empty{display:none}
+.seal-facts{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 18px;margin:22px 0 0;padding:0;list-style:none;font-size:var(--fs-dense);color:var(--ink-2)}
+.seal-facts li{display:flex;align-items:center;gap:6px}
+.seal-facts svg{width:13px;height:13px;stroke-width:1.75}
+.seal-note{margin:var(--sp-12) 0 0;font-size:var(--fs-dense);color:var(--ink-3);text-wrap:balance}
+/* the password in its well with Copy, then I saved it, primary, under it */
+.seal .vault-saved{margin-top:22px}
+.seal .vs-acts{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:26px var(--sp-8);align-items:center;padding:0}
+.seal .vs-pw{grid-column:1;min-height:52px;padding:var(--sp-8) var(--sp-16);background:var(--well);box-shadow:var(--rim-well);font-size:var(--fs-page-line);text-align:left}
+.seal .vs-copy{grid-column:2;padding:0 var(--sp-12)}
+.seal .vs-go{grid-column:1 / -1;justify-self:center;min-width:240px;height:44px;font-size:var(--fs-page-line)}
+@media (prefers-reduced-motion:reduce){.seal-ring .fg{transition:none}}

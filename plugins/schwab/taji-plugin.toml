@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "Your Schwab brokerage account, reached through your own Trader API app: orders and market data."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Your Schwab account, weekly sign-in"
+cost = "Free"
+needs = "Schwab API app"
+feed = "Real-time"
+
 [[sources]]
 id = "schwab"
 

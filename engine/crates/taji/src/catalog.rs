@@ -468,7 +468,12 @@ impl Parts<'_> {
                 ..owned(
                     seated,
                     &m.id,
-                    row(decl.kind.clone(), Kind::Pane, &decl.label, ""),
+                    row(
+                        decl.kind.clone(),
+                        Kind::Pane,
+                        &decl.label,
+                        decl.description.as_deref().unwrap_or_default(),
+                    ),
                 )
             })
         });
@@ -499,7 +504,7 @@ impl Parts<'_> {
                     product.wire().to_owned(),
                     Kind::Product,
                     &titled(words::of(product)),
-                    &route.summary,
+                    about(product),
                 )
             })
         });
@@ -870,6 +875,54 @@ fn owned(seated: &Seated, plugin: &str, row: CatalogRow) -> CatalogRow {
     }
 }
 
+/// A core product as the catalog tells a person what it is; its route's
+/// summary is the agent's.
+const fn about(product: DataProduct) -> &'static str {
+    match product {
+        DataProduct::Bars => "Open, high, low, close and volume, bar by bar.",
+        DataProduct::Trades => "Every trade printed, with its price, size and time.",
+        DataProduct::Quotes => "The latest bid, ask and last price.",
+        DataProduct::Depth => "Bid and ask sizes at each price.",
+        DataProduct::Chains => {
+            "Every option on an underlying by expiry and strike, with its quote."
+        }
+        DataProduct::CorporateActions => "Splits, dividends and other corporate actions.",
+        DataProduct::News => "News stories for a symbol or the whole market.",
+        DataProduct::Screener => "The day's top movers and ready-made scans.",
+        DataProduct::Fundamentals => "A company's financial statements and key ratios.",
+        DataProduct::Earnings => "Earnings dates and results.",
+        DataProduct::Filings => "Every SEC filing a company made.",
+        DataProduct::FilingSections => {
+            "A filing's sections and text, and what changed since the last one."
+        }
+        DataProduct::InsiderTrades => {
+            "Buys and sales by a company's officers, directors and large holders."
+        }
+        DataProduct::Holdings => "What each fund held at quarter end, from its 13F filings.",
+        DataProduct::OwnershipStakes => "Stakes of 5% or more, from Schedule 13D and 13G filings.",
+        DataProduct::ExecutiveComp => "What a company paid its top executives each year.",
+        DataProduct::Search => "Find symbols by name, ticker or exchange.",
+        DataProduct::Statistics => {
+            "Open interest, settlement prices and other figures an exchange publishes."
+        }
+        DataProduct::Imbalance => "Shares waiting to trade at the opening or closing auction.",
+        DataProduct::Status => "Halts, pauses and resumptions as the exchange announces them.",
+        DataProduct::Instrument => {
+            "Order rules for a symbol: tick size, point value and minimum quantity."
+        }
+        DataProduct::Details => "A symbol's profile, contract terms and key statistics.",
+        DataProduct::Series => "Tables you or your agent registered, read like any other data.",
+        DataProduct::Economic => "Economic releases like CPI and jobs, by date.",
+        DataProduct::Ipos => "Upcoming and recent IPOs by listing day.",
+        DataProduct::IndexDaily => "Daily history of SPX, VIX, VIX1D and VVIX.",
+        DataProduct::Constituents => "An index's members and their weights.",
+        DataProduct::OptionFlow => {
+            "Option trades on an underlying, each with the quote at the time."
+        }
+        DataProduct::Registered(_) => "",
+    }
+}
+
 /// The core pane kinds as `kind` spells them, comma-separated.
 #[must_use]
 pub fn core_kinds() -> String {
@@ -1049,6 +1102,23 @@ pub fn core_pane(kind: &PaneKindRecord) -> Option<CorePane> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A core pane's or product's line is one plain sentence a person reads in a list.
+    #[test]
+    fn each_core_line_is_one_short_plain_sentence() {
+        let lines = (CORE_PANES
+            .iter()
+            .map(|kind| core_pane(kind).expect("core").about))
+        .chain((DataProduct::ALL.into_iter().chain(UNCLASSED)).map(about));
+        for line in lines {
+            assert!(
+                line.starts_with(char::is_uppercase) && line.ends_with('.'),
+                "{line}"
+            );
+            assert!(line.split_whitespace().count() <= 15, "{line}");
+            assert!(!line.contains('`') && !line.contains("::"), "{line}");
+        }
+    }
 
     #[test]
     fn a_desk_customs_row_id_is_its_bare_name() {
@@ -1472,6 +1542,7 @@ mod tests {
                 "class": "equity",
                 "missing": [{"product": "statistics", "providers": ["toy"], "span": "history"}],
                 "sentence": "Needs option statistics on equities: link Toy",
+                "short": "Needs a source · Toy",
             }])
         );
         assert_eq!(readiness("hv@1"), json!([]));

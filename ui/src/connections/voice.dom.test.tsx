@@ -87,7 +87,7 @@ async function shown(rows: object[], settings: Record<string, unknown> = {}) {
         <VoiceLayer desk="d1">
           <Call />
         </VoiceLayer>
-        <Voice board={false} />
+        <Voice />
       </QueryClientProvider>,
     ),
   );

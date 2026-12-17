@@ -1,8 +1,6 @@
 # Cookbook
 
-The cookbook has 12 recipes in five groups: indicators, which draw on a chart; your agent, which drives Taji over MCP; the wire, which reads your own Taji from a script; plugins, which add a data source; and advanced, which chart what a plugin computes. Each is a short task with everything it needs to run: its full source, the picture it draws on a chart, the real output Taji gave when it was captured, and what to change to make it yours.
-
-A recipe page has the same sections each time: a title that says what it does, one sentence, a "You need" line, the source in one fence, the picture and the kernel's answers, numbered notes on each line that matters, `## Change it` with two or three variations as small diffs, and `## Next`. Read the source and the notes first, then run it with your [connected agent](../guide/agent.md) or by hand.
+Each recipe is a short task with its full source, the picture it draws, the output Taji gave when it was captured, and what to change to make it yours. Run one with your [connected agent](../guide/agent.md) or by hand.
 
 ```mermaid
 flowchart LR

@@ -150,6 +150,11 @@ fn a_bound_product_and_a_listed_chain_are_recorded_with_no_window() {
         .to_string();
     json(
         "POST",
+        &format!("/verb/desk/{desk}/watchlist/clear"),
+        &json!({}),
+    );
+    json(
+        "POST",
         &format!("/verb/desk/{desk}/watchlist/add"),
         &json!({ "symbol": "equity:FAKE" }),
     );

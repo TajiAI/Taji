@@ -1,6 +1,6 @@
 // Chapter 5, "Understand your edge", on the storyboard's clock: from chapter 4's tested desk, the four history panes entering
 // while the agent compares days, the nearest days' replays lit, the takeaway, its ask on the two terms pressed and answered on
-// the desk, that answer's own ask pressed, the recount. The kernel strip reads the study's run: done again as the split lands,
+// the desk, that answer's own ask pressed, the recount. The readout reads the study's run: done again as the split lands,
 // running once the recount is asked.
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { SCENES } from "../scenes";

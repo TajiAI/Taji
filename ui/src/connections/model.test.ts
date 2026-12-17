@@ -121,9 +121,9 @@ const FLOW: PluginKind = {
   id: "taji-orderflow",
   kind: "data",
   layers: [
-    { label: "Liquidity", readiness: [{ class: "equity", sentence: "", missing: [need("depth", ["ibkr", "schwab"])] }, { class: "crypto", sentence: "", missing: [need("depth", ["alpaca"])] }] },
-    { label: "Prints", readiness: [{ class: "equity", sentence: "", missing: [] }] },
-    { label: "Both", readiness: [{ class: "equity", sentence: "", missing: [need("depth", ["schwab"]), need("trades", ["massive"])] }] },
+    { label: "Liquidity", readiness: [{ class: "equity", sentence: "", short: "", missing: [need("depth", ["ibkr", "schwab"])] }, { class: "crypto", sentence: "", short: "", missing: [need("depth", ["alpaca"])] }] },
+    { label: "Prints", readiness: [{ class: "equity", sentence: "", short: "", missing: [] }] },
+    { label: "Both", readiness: [{ class: "equity", sentence: "", short: "", missing: [need("depth", ["schwab"]), need("trades", ["massive"])] }] },
   ],
 };
 
@@ -131,7 +131,7 @@ test("readies inverts readiness: the layers and panes on a class whose every mis
   expect(readies([FLOW, { ...FLOW, id: "off", enabled: false }], "schwab", "equity")).toEqual(["Liquidity"]);
   expect(readies([FLOW], "massive", "equity")).toEqual([]);
   expect(readies([FLOW], "schwab", "future")).toEqual([]);
-  const sectors: PluginKind = { id: "taji-sectors", kind: "data", ui: { panes: [{ label: "Sector heatmap", readiness: [{ class: "index", sentence: "", missing: [{ product: "constituents", span: "now", providers: ["ssga"] }] }] }] } };
+  const sectors: PluginKind = { id: "taji-sectors", kind: "data", ui: { panes: [{ label: "Sector heatmap", readiness: [{ class: "index", sentence: "", short: "", missing: [{ product: "constituents", span: "now", providers: ["ssga"] }] }] }] } };
   expect(readies([sectors], "ssga", "index")).toEqual(["Sector heatmap"]);
 });
 

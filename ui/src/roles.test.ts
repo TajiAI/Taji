@@ -43,6 +43,7 @@ const SINGLE_CURRENT = new Set([
   "watchlist/ui/Watchlists.tsx",
   "table/Table.tsx",
   "link/Steps.tsx",
+  "first/Progress.tsx",
   "agent/takeaway/Proposal.tsx",
 ]);
 

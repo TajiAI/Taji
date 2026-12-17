@@ -2387,6 +2387,7 @@ fn watch_columns() {
         let (code, said) = kernel.json("POST", &path, &body.to_string());
         assert_eq!(code, 200, "{verb}: {said}");
     };
+    verb("clear", json!({}));
     for symbol in listed {
         verb("add", json!({"symbol": symbol}));
     }

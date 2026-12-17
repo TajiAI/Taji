@@ -38,13 +38,13 @@ async function check(name: string, scene: string, run: (page: Page) => Promise<s
 await check("the seal goes through the link sheet's view at the first Link", "link-unsealed", async (page) => {
   const view = page.frameLocator("iframe.mock-sheet");
   await view.getByRole("button", { name: "Continue" }).click();
-  await view.getByRole("button", { name: "Seal your vault with Touch ID" }).click();
+  await view.getByRole("button", { name: "Seal with Touch ID" }).click();
   const shown = await view.locator('[data-eid="link.sheet.saved.password"]').innerText();
   if (await pageHolds(page, shown)) return "the page holds the password or a password field";
-  if ((await vaultOf(page)) !== "unsealed") return "the vault sealed before I saved it";
+  if ((await vaultOf(page)) !== "unlocked") return "the vault did not open on the seal";
   await view.getByRole("button", { name: "I saved it" }).click();
   await view.locator('[data-eid="link.sheet.key"]').waitFor();
-  return (await vaultOf(page)) === "unlocked" ? null : "the vault did not open";
+  return null;
 });
 
 await check("Forget takes no click the moment the view moves, and takes one once it has stood", "connections-vault", async (page) => {

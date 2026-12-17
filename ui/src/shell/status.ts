@@ -5,7 +5,8 @@ import type { AccountRow, Dot } from "@taji/plugin";
 
 export type Feed = "none" | "live" | "dialing" | "lapsed";
 
-const WORD: Record<AccountRow["state"], string> = { bound: "bound", connecting: "connecting", locked: "vault locked", failed: "failed", unbound: "unbound" };
+const WORD: Record<AccountRow["state"], string> = { bound: "linked", connecting: "connecting", locked: "vault locked", failed: "failed", unbound: "not linked" };
+const FEED: Record<Feed, string> = { none: "No live feed", live: "Live feed", dialing: "Feed connecting", lapsed: "Feed reconnecting" };
 
 export type Said = { dot: Dot; word: string; lines: string[] };
 
@@ -19,5 +20,6 @@ export function status(at: { venue: string; state: AccountRow["state"]; feed: Fe
         ? "live"
         : "closed";
   const word = at.open ? "connected" : "reconnecting";
-  return { dot, word, lines: [`${sentence(at.venue)} · ${WORD[at.state]}`, `Feed · ${at.feed}`, `Taji · ${word}`] };
+  const venue = at.venue !== "sim" ? `${sentence(at.venue)} · ${WORD[at.state]}` : at.state === "bound" ? "Paper account" : `Paper account · ${WORD[at.state]}`;
+  return { dot, word, lines: [venue, FEED[at.feed], `Taji ${word}`] };
 }

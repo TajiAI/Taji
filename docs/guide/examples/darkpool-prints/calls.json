@@ -1,0 +1,10 @@
+[
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/set_timeframe", "body": {"timeframe": "10s"}},
+  {"name": "bound", "method": "GET", "route": "/read/desk/{desk}/chart/indicators"},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-darkpool.prints\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-darkpool.levels\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/add_indicator", "body": {"definition": "taji-darkpool.prints", "params": {"min_usd": 100000}}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/add_indicator", "body": {"definition": "taji-darkpool.levels", "params": {"min_usd": 100000}}},
+  {"name": "prints", "at": "{pin+620}", "method": "GET", "route": "/get/taji-darkpool.prints?symbols=equity:DARK&min_usd=100000&from={pin+60}&to={pin+540}", "until": "length >= 9"},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/set_visible_range", "body": {"from": "{pin+60}", "to": "{pin+540}"}, "shot": true, "clean": true}
+]

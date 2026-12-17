@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "Market data from Massive, formerly Polygon.io: bars, quotes, trades and more for stocks, options, futures, indexes and crypto."
 mark = { file = "ui/mark.png" }
 
+[card]
+value = "Stocks, options, crypto from one key"
+cost = "Free tier or plan"
+needs = "API key"
+feed = "End of day on free"
+
 [[sources]]
 id = "massive"
 

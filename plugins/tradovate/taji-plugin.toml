@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "A futures broker: trade futures through your own Tradovate account and API key."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Futures, demo and live"
+cost = "API add-on"
+needs = "Tradovate login"
+feed = "No market data"
+
 [[sources]]
 id = "tradovate"
 

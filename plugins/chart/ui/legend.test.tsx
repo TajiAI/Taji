@@ -171,7 +171,12 @@ test("in session a feed that streams nothing says so in words beside the sun, as
   expect(legend("alpaca", "live").named).toBe("Market open · Alpaca");
   expect(legend("yahoo", "historical", { now: TICK + 30 * H }).shown).toBeNull();
   expect(legend("alpaca", "live").shown).toBeNull();
-  expect(legend("alpaca", "delayed", { delay: 900 }).shown).toBeNull();
+});
+
+test("a delayed feed says its delay in words beside the D, drawn at any hour", () => {
+  expect(legend("alpaca", "delayed", { delay: 900 }).shown).toBe("Delayed 15m");
+  expect(legend("alpaca", "delayed", { delay: 900, now: TICK + 30 * H }).shown).toBe("Delayed 15m");
+  expect(legend("alpaca", "delayed", { delay: 900 }).named).toBe("Delayed 15m · Market open · Data is delayed");
 });
 
 test("the card says the session's next event and the feed's lag and last tick; no `as of` line under the legend", () => {
@@ -440,7 +445,7 @@ test("a layer's row draws the D with its minutes while its newest frame is delay
   const layer = { id: "a", plugin: "taji-gex", model: null, error: null, dropped: 0, note: null, raster: null };
   const pills = (more: { delay: number | null; newest: number | null }) => rowOf(indicated([row], undefined, [{ ...layer, ...more }]), "RSI");
   const late = pills({ delay: 900, newest: null });
-  expect(late).toContain('<span class="chip delayed" data-eid="pane.legend.delay" data-tip="Delayed data: 15 min delayed" data-tip-tap="true"><span class="mk-chip" data-chip="delay" aria-hidden="true">D</span>Delayed 15 min</span>');
+  expect(late).toContain('<span class="chip delayed" data-eid="pane.legend.delay" data-tip="Delayed data: 15 min delayed" data-tip-tap="true"><span class="mk-chip" data-chip="delay" aria-hidden="true">D</span>· Delayed 15m</span>');
   expect(late).not.toContain("lg-pill");
   expect(late).not.toContain("pane.legend.stale");
   const stale = pills({ delay: null, newest: TICK - 600 });

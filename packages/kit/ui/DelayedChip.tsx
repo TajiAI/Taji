@@ -22,7 +22,7 @@ export function lateLine(delay?: Delay): string {
 }
 
 /** The one mark of data the kernel says is delayed (a quote, its row, the chart's bars): the orange `D` the legend's
- *  status pill draws, its sentence as its tip and name, shown too by a tap (a finger has no hover); with `Delayed 10 min`
+ *  status pill draws, its sentence as its tip and name, shown too by a tap (a finger has no hover); with `· Delayed 10m`
  *  beside it, or `short` the letter alone, which a keyboard reaches to show its tip. */
 export default function DelayedChip({ eid, delay, short }: { eid: string; delay?: Delay; short?: boolean }) {
   const words = delayedWords(delay);
@@ -32,7 +32,7 @@ export default function DelayedChip({ eid, delay, short }: { eid: string; delay?
       <span className="mk-chip" data-chip="delay" aria-hidden="true">
         D
       </span>
-      {short ? null : min === null ? "Delayed" : `Delayed ${min} min`}
+      {short ? null : min === null ? "· Delayed" : `· Delayed ${min}m`}
     </span>
   );
 }

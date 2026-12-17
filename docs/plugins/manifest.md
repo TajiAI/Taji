@@ -27,7 +27,7 @@ Schema type `Manifest`.
 | `desk_records` | bool | `false` | the kernel keeps a folder for each desk at `<state>/plugins/<id>/data/desks/<desk id>/`, made at seat and when a desk is made or restored, removed when a desk is deleted and with the plugin's home at its uninstall; a desk snapshot does not carry it |
 | `notices` | bool | `false` | an event row it adds may be shown as a notice in Taji's window under its `id`, at most one every 30 s |
 | `taji` | string | see below | the semver range of the contract's version (`">=0.4, <0.5"`); required of a process plugin and of one with `[ui]`; parsed and unused in a compiled-in plugin without `[ui]` |
-| `kernel`, `grants`, `process`, `sidecars`, `link`, `sources`, `sign_in`, `orders`, `products`, `ui`, `mark` | tables | none | each below |
+| `kernel`, `grants`, `process`, `sidecars`, `link`, `sources`, `sign_in`, `orders`, `products`, `ui`, `mark`, `card` | tables | none | each below |
 
 ```toml
 id = "acme"
@@ -52,6 +52,25 @@ A compiled-in plugin hands the bytes to `Build::mark`, held to the manifest as `
 [mark]
 file = "ui/acme.svg"
 optical = 1.1
+```
+
+## `[card]`
+
+Schema type `Card`. What the plugin gives and needs, in a few words each, as a picker shows it; served as its `GET /read/plugins` row's `card`. A blank or over-long word refuses the manifest, naming `card.<key>`.
+
+| Key | Type | Required, default | Rule |
+|---|---|---|---|
+| `value` | string | required | what it gives, 1 to 48 characters |
+| `cost` | string | none | what it costs, 1 to 28 characters |
+| `needs` | string | none | what linking it needs, 1 to 28 characters |
+| `feed` | string | none | its market data's timeliness in the vendor's own words, 1 to 28 characters; drawn as a plain chip, never as Taji's delayed mark |
+
+```toml
+[card]
+value = "Free paper trading, stocks to crypto"
+cost = "Free"
+needs = "Email signup"
+feed = "Real-time"
 ```
 
 ## `[[kernel.verbs]]`
@@ -519,6 +538,7 @@ Schema types `Ui`, `UiPane`, `UiItem` and `UiLayer`. The window half: panes and 
 |---|---|---|---|
 | `kind` | string | required | the pane kind's word |
 | `label` | string | required | the name the window shows |
+| `description` | string | none | what the pane shows, one sentence of at most 200 characters, no control character: the catalog's line under its label |
 | `reads` | string list | none | the `GET` routes the pane draws as the wire's route table spells them (`/get/bars`, `/read/desk/<id>/layout`), unique, `^/[^\s?#]+$`. `GET /read/desk/<id>/layout` carries them per pane; install refuses 400 `reads` unless the table or the plugin's own products (`/get/<id>.<name>`) hold each |
 | `icon` | string | none | the dock's and the gallery's glyph: `ui/<name>.svg` or `.png` |
 | `page` | bool | `false` | the left bar opens the pane on the active desk under its own icon and label, as it opens Taji's own views, and a phone shows none; more than 4 of a plugin's panes is refused. Installing asks your consent to each with the line `Adds “<label>” to Taji's left bar as a page.`; a plugin your agent writes adds its pages with no consent asked, as it starts with none ([P6](../architecture/constraints.md#p6-installing-a-plugin-is-your-act-a-plugin-your-agent-writes-starts-named-and-you-stop-it)) |

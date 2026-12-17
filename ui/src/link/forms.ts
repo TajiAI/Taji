@@ -1,9 +1,9 @@
 // What the link sheet shows and what it posts, as pure functions of the `link` node and the served forms
 // (`GET /read/link/forms`, `entitlements/forms.rs`): the sheet itself holds only the typed values and the phase of a post.
 import type { LinkNode } from "@taji/plugin";
-import { onPhone } from "@taji/plugin/host";
 import { provider, type Form } from "@taji/kit/link/forms";
 import type { components } from "@taji/wire";
+import { devicePlace } from "./device";
 
 type Schemas = components["schemas"];
 /** What a form posts: its fixed arguments, the typed fields joined (named as the plugin declares them). */
@@ -44,26 +44,27 @@ const LOCKS = "after a restart and, unless you turn it off, 12 hours after you u
 /** The open vault's lede while its 12-hour lock is off. */
 export const LOCK_OFF = "The vault locks after a restart.";
 
-/** The vault's own steps: title, lede, the footer's truth, the act (` with <device>` added where one asks), and what done says. */
-export const vaultCopy = (): Record<
-  Exclude<Step, "provider">,
-  { title: string; lede: string; foot: string; act: string; busy: string; done: string }
-> => {
-  const where = onPhone() ? "your device" : "this device";
+/** The vault's own steps: title, lede, the footer's truth, the act (`by` with ` with <device>` where one asks), and what
+ *  done says; `saved` the backup password the seal minted, shown once, `by` the device it sealed with. */
+export const vaultCopy = (link: LinkNode | undefined) => {
+  const place = devicePlace(link);
   return {
     mint: {
-      title: `Seal a vault on ${where}`,
-      lede: `Your brokerage keys are sealed on ${where}, sent only to the vendor they belong to, and never pass through your agent. It locks ${LOCKS}.`,
-      foot: "A backup password, shown once, always opens it.",
-      act: "Seal your vault",
+      title: "Seal your vault",
+      lede: `Every key you link is encrypted on ${place}. Only you can open it.`,
+      facts: [`Never leaves ${place}`, "Never sent to your agent"],
+      foot: null,
+      act: "Seal vault",
+      by: "Seal",
       busy: "Sealing…",
-      done: "The vault is sealed.",
+      done: null,
     },
     unlock: {
       title: "Unlock the vault",
       lede: `The vault locks ${LOCKS}. Your backup password always opens it.`,
       foot: "A lost backup password means a new vault and re-linked keys.",
       act: "Unlock",
+      by: "Unlock",
       busy: "Unlocking…",
       done: "The vault is unlocked.",
     },
@@ -72,9 +73,15 @@ export const vaultCopy = (): Record<
       lede: `The vault locks ${LOCKS}.`,
       foot: "Taji cannot recover the backup password.",
       act: "New backup password",
+      by: "New backup password",
       busy: "Changing…",
       done: "The backup password is changed.",
     },
+    saved: (by: string | null) => ({
+      title: "Save your backup password",
+      lede: `Shown once. It opens your vault ${by === null ? "every time" : `without ${by}`}.`,
+      fact: "Taji cannot recover it",
+    }),
   };
 };
 
@@ -119,6 +126,15 @@ export function refusal(status: number, body: unknown): string {
   if (typeof reason === "string" && reason !== "") return reason[0]!.toUpperCase() + reason.slice(1);
   if (typeof word === "string" && word !== "") return word[0]!.toUpperCase() + word.slice(1);
   return `HTTP ${status}`;
+}
+
+/** A live link's refusal by `device`, which the kernel asks before it dials or seals anything; null for a word that is not the device's. */
+export function deviceRefused(body: unknown, device: string): string | null {
+  const word = (body as { error?: unknown } | null)?.error;
+  if (word === "cancelled") return `${device} was cancelled. Nothing was linked.`;
+  if (word === "device_unavailable") return `${device} isn't available now. Try again.`;
+  if (word === "device_invalid") return `${device} changed on this device. Turn it on again in the vault, then try again.`;
+  return null;
 }
 
 /** A link verb's refusal: a tagged 409 `{error, reason, record}` is the flow's `at` to say, on its step (null here);

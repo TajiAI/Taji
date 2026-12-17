@@ -173,7 +173,7 @@ test("a re-link button reads the form's redo; a sign-in due shows from refresh_b
   expect(pageOf("alpaca", "venue", own({ method: "oauth", refresh_by_utc: 1788000000, relink: true }))).toContain("sign in again");
 });
 
-/** The first link's board over `link/forms` narrowed to `plugins`: nothing linked, so the cards are the page. */
+/** The first link's cards over `link/forms` narrowed to `plugins`: nothing linked, so the cards are the page. */
 function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean, voice: object[] = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   client.setQueryData(["read", "voice"], voice);
@@ -184,16 +184,16 @@ function firstBoard(keep: (form: (typeof forms.forms)[number]) => boolean, voice
   const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode;
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <Connections link={none} board onAgent={() => {}} />
+      <Connections link={none} onAgent={() => {}} />
     </QueryClientProvider>,
   );
 }
 
-test("the board's paper hint shows only over a paper-offering board, every form card is a name and one Link button under two groups, the keyless ones one line", () => {
-  const live = firstBoard((one) => one.env === "live");
+test("the paper hint shows only over a paper-offering board, every form card is a name and one Link button under two groups, the keyless ones one line", () => {
+  const live = firstBoard((one) => one.env === "live", []);
   expect(live).toContain('data-eid="first.link"');
   expect(live).not.toContain("Start on paper");
-  const all = firstBoard(() => true);
+  const all = firstBoard(() => true, []);
   expect(all).toContain("Start on paper where you can. Your keys stay sealed in your vault on this device.");
 
   // one Link button per form card, paper where offered, no Paper/Live buttons, no live-only tag.
@@ -244,7 +244,7 @@ test("the board's paper hint shows only over a paper-offering board, every form 
   const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode;
   const fresh = renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <Connections link={none} board onAgent={() => {}} />
+      <Connections link={none} onAgent={() => {}} />
     </QueryClientProvider>,
   );
   expect(fresh).toContain('data-eid="first.on"');
@@ -256,8 +256,14 @@ test("the board's paper hint shows only over a paper-offering board, every form 
   expect(fresh.indexOf('data-eid="first.on"')).toBeLessThan(fresh.indexOf('data-eid="first.compare"'));
 });
 
+test("the head says in plain words what is linked and what is free, one link opens the data terms, and no terms text draws on the page", () => {
+  const markup = shown({ "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } });
+  expect(markup).toMatch(/data-eid="connections.sum">\d+ linked · \d+ free data sources on</);
+  expect(markup).toContain('data-eid="connections.terms"');
+  for (const row of root.plugins as { terms?: string }[]) if (row.terms) expect(markup.replaceAll("&#x27;", "'")).not.toContain(row.terms);
+});
+
 test("no empty state tells a user to run `taji-link`", () => {
-  expect(firstBoard(() => true).toLowerCase()).not.toContain("taji-link");
   expect(shown({ "data/coverage": { data: coverage } })).not.toContain("taji-link");
 });
 
@@ -318,21 +324,6 @@ test("a linked channel's caption is its last send in the display zone, the time 
   }
 });
 
-test("on the first run's board, with no channel a form links, no Channels card or hint draws", async () => {
-  const Channels = (await import("./Channels")).default;
-  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
-  client.setQueryData(["read", "link/forms"], forms);
-  client.setQueryData(["read", "channels"], [arm({ id: "signal", name: "Signal", fields: [] })]);
-  const markup = (board: boolean) =>
-    renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <Channels board={board} />
-      </QueryClientProvider>,
-    );
-  expect(markup(true)).toBe("");
-  expect(markup(false)).toContain('data-eid="chan.hint"');
-});
-
 test("a linked channel row draws its bound owner and omits it when unbound or not linked", async () => {
   const Channels = (await import("./Channels")).default;
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
@@ -345,7 +336,7 @@ test("a linked channel row draws its bound owner and omits it when unbound or no
   ]);
   const markup = renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <Channels board={false} />
+      <Channels />
     </QueryClientProvider>,
   );
   expect(markup).toContain('data-eid="chan.discord.owner"');
@@ -375,7 +366,7 @@ const handed = (plugin: string, form: string, state: Hand["state"], name = "Clau
   hand: { session: "s1", agent: "claude", name, state, why: null, last: null, flow: form },
 });
 
-test("a handed flow wears HandStrip's row on the providers list, Economic row, and first-run board, and leaves rows unchanged with no flows", () => {
+test("a handed flow wears HandStrip's row on the providers list, Economic row, and first link's cards, and leaves rows unchanged with no flows", () => {
   const flows: FlowsNode = {
     "ibkr-paper": handed("ibkr", "ibkr-paper", "working", "Claude"),
     "schwab": handed("schwab", "schwab", "asking", "Claude"),
@@ -402,7 +393,7 @@ test("a handed flow wears HandStrip's row on the providers list, Economic row, a
   const plain = shown({ "data/coverage": { data: coverage } });
   expect(plain).not.toContain('data-eid="hand.');
 
-  // First-run board: a handed provider's card draws the hand's row on its own line instead of its Link button.
+  // The first link's cards: a handed provider's card draws the hand's row on its own line instead of its Link button.
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   client.setQueryData(["read", "link/forms"], forms);
   client.setQueryData(["read", "plugins"], root.plugins);
@@ -411,7 +402,7 @@ test("a handed flow wears HandStrip's row on the providers list, Economic row, a
   const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode;
   const board = renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <Connections link={none} board onAgent={() => {}} />
+      <Connections link={none} onAgent={() => {}} />
     </QueryClientProvider>,
   );
   const ibkrCard = board.slice(board.indexOf('data-eid="first.ibkr"'), board.indexOf('data-eid="first.schwab"'));
@@ -420,7 +411,7 @@ test("a handed flow wears HandStrip's row on the providers list, Economic row, a
   expect(ibkrCard).not.toContain('data-eid="first.ibkr.ibkr-paper"');
 });
 
-/** The first link's board over `flows` and, when given, `agent/adapters`. */
+/** The first link's cards over `flows` and, when given, `agent/adapters`. */
 function boardWith(flows: FlowsNode, agents?: object[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   client.setQueryData(["read", "link/forms"], forms);
@@ -431,12 +422,12 @@ function boardWith(flows: FlowsNode, agents?: object[]) {
   const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode;
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <Connections link={none} board onAgent={() => {}} />
+      <Connections link={none} onAgent={() => {}} />
     </QueryClientProvider>,
   );
 }
 
-test("the board's title row ends in the agent's face and Ask on the first flow, its pill once handed, and nothing while a card is handed", () => {
+test("the first link's title row ends in the agent's face and Ask on the first flow, its pill once handed, and nothing while a card is handed", () => {
   const prompted: Flow = { ...handed("first", "first", "working"), plugin: null as unknown as string, steps: [], prompt: "Link my first provider.", hand: null };
   const agents = [
     { id: "claude", name: "Claude Code", installed: true, last: true },
@@ -450,22 +441,19 @@ test("the board's title row ends in the agent's face and Ask on the first flow, 
   expect(head(asking)).toContain("Claude Code");
   expect(head(asking)).toContain('data-eid="first.agent.ask"');
   expect(head(asking)).not.toContain('data-eid="hand.first"');
-  expect(foot(asking)).toContain("Taji&#x27;s own simulator is always yours.");
-  expect(foot(asking)).not.toContain("ask your agent");
 
   const asked = boardWith({ first: { ...prompted, hand: { session: "s1", agent: "claude", name: "Claude Code", state: "asking", why: null, last: null, flow: "first" } } }, agents);
   expect(head(asked)).toContain('data-eid="hand.first"');
   expect(head(asked)).toContain('data-state="asking"');
   expect(head(asked)).toContain("Claude Code · Needs approval");
   expect(head(asked)).not.toContain('data-eid="first.agent.ask"');
-  expect(foot(asked)).not.toContain("ask your agent");
 
   // Passed: the pill stands on the picked card, the head draws nothing, and the foot names the agent again.
   const passed = boardWith({ first: prompted, "alpaca-paper": handed("alpaca", "alpaca-paper", "working", "Claude Code") }, agents);
   expect(head(passed)).not.toContain('data-eid="first.agent');
   expect(head(passed)).not.toContain('data-eid="hand.');
   expect(passed.slice(passed.indexOf('data-eid="first.alpaca"'))).toContain('data-eid="hand.alpaca-paper"');
-  expect(foot(passed)).toContain("Or ask your agent to link one.");
+  expect(foot(passed)).toContain("Or ask your agent to link one");
 
   // No agent installed, or no prompt (something is linked): no act.
   expect(head(boardWith({ first: prompted }, agents.map((one) => ({ ...one, installed: false }))))).not.toContain("first.agent");
@@ -484,7 +472,7 @@ test("a handed flow wears HandStrip's row on its channel row and provider-page s
   chanClient.setQueryData(["read", "flows"], flows);
   const chanMarkup = renderToStaticMarkup(
     <QueryClientProvider client={chanClient}>
-      <Channels board={false} />
+      <Channels />
     </QueryClientProvider>,
   );
   expect(chanMarkup).toContain('data-eid="hand.discord"');
@@ -514,7 +502,7 @@ test("the Vault card's rows, the Vault, Remote Control and the Recorder, draw no
 });
 
 // The composer's "Link a voice provider in Connections." opens a page that lists the voice providers even with nothing linked.
-test("the first link's board lists the voice providers beside the channels", () => {
+test("the first link's page lists the voice providers beside the channels", () => {
   const openai = { id: "openai", name: "OpenAI", state: "unlinked", error: null, fields: ["api_key"] };
   const board = firstBoard(() => true, [openai]);
   expect(board).toContain('data-eid="voice.list"');

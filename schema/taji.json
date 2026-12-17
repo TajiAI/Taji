@@ -38,6 +38,9 @@
         "mark": {
           "$ref": "#/$defs/Mark"
         },
+        "card": {
+          "$ref": "#/$defs/Card"
+        },
         "claims": {
           "description": "The paths it claims: a route's or a node's leading segments, or those of the tail under desk/{desk}/; a noun the kernel serves is entered only by a longer path under it (link/<id>). Absent, [id].",
           "type": "array",
@@ -1847,6 +1850,12 @@
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
           "description": "Shown by the host; no control character."
         },
+        "description": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "What the pane shows, one sentence: the catalog's line under its label; no control character."
+        },
         "reads": {
           "description": "The GET routes the pane draws, as the wire's route table spells them (/get/bars, /read/desk/<id>/layout): GET /read/desk/<id>/layout carries them per pane. Install refuses one that is no catalog GET and none of the plugin's own products.",
           "type": "array",
@@ -2075,6 +2084,44 @@
       },
       "required": [
         "file"
+      ],
+      "additionalProperties": false
+    },
+    "Card": {
+      "description": "What a plugin gives and needs, in a few words each, as a picker shows it; served as its GET /read/plugins row's card. A blank or over-long word is refused.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "\\S",
+          "description": "What it gives."
+        },
+        "cost": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "pattern": "\\S",
+          "description": "What it costs."
+        },
+        "needs": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "pattern": "\\S",
+          "description": "What linking it needs."
+        },
+        "feed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28,
+          "pattern": "\\S",
+          "description": "Its market data's timeliness in the vendor's own words."
+        }
+      },
+      "required": [
+        "value"
       ],
       "additionalProperties": false
     },

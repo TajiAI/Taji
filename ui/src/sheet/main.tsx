@@ -2,8 +2,8 @@
 // token, which posts the verbs that put a secret in, make, type or void the backup password, or widen what Taji may
 // reach (`wire/routes.rs`). No plugin code runs in this realm: nothing here registers one or imports a plugin's path
 // (`ui/src/boundaries.test.ts`): the realm rule holds for this entry; on a phone the page draws the same forms itself
-// (`sheet/Forms.tsx`, loaded by `link/Sheet.tsx`). In Taji's window it is a view over the page's pane, or over the first run's welcome
-// stage for `form=welcome` (`window/src/sheet.ts`), whose preload names `taji.close` and `taji.ready`: the view shows
+// (`sheet/Forms.tsx`, loaded by `link/Sheet.tsx`). In Taji's window it is a view over the page's pane, or over the first run's stage
+// for `form=welcome` and `form=seal` (`window/src/sheet.ts`), whose preload names `taji.close` and `taji.ready`: the view shows
 // and takes the keys only once its form has drawn on its first reads. Alone (a tab, a walk, a scene) it draws a pane of
 // its own. `&gl=1` draws on WebGL, read by `boot()` as the page's entry reads it.
 import { queryClient } from "@taji/plugin/window";

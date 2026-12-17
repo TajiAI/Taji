@@ -10,13 +10,18 @@ export function firstRun(desks: DeskRow[], link: LinkNode, welcomed = false): bo
   return !welcomed && desks.length <= 1 && link.accounts.every((row) => row.brokerage === "sim") && Object.keys(link.venues).length === 0;
 }
 
-/** The words on the board's foot, or null while Continue stays hidden: a brokerage or venue the user linked, else the keyless providers on; then the vendor terms those keyless providers declare. */
-export function boardFoot(real: string | undefined, keyless: string[], terms: string[]): string | null {
-  if (!real && keyless.length === 0) return null;
-  const line = real
-    ? `${real[0]!.toUpperCase()}${real.slice(1)} linked.`
-    : `${new Intl.ListFormat("en", { type: "conjunction" }).format(keyless)} on, no key needed.`;
-  return [line, ...terms].join(" ");
+/** A first run's steps after the welcome, in order. */
+export type Step = "agents" | "seal" | "accounts" | "plugins";
+
+/** The steps a first run lists, fixed at its entry: the agent apps only where Taji can register them (`platforms` not
+ *  null), the vault's seal only on an unsealed vault. */
+export function stepsFor({ platforms, unsealed }: { platforms: boolean; unsealed: boolean }): Step[] {
+  return [...(platforms ? (["agents"] as const) : []), ...(unsealed ? (["seal"] as const) : []), "accounts", "plugins"];
+}
+
+/** The step after `at`, or the desk after the last. */
+export function nextStep(steps: Step[], at: Step): Step | "desk" {
+  return steps[steps.indexOf(at) + 1] ?? "desk";
 }
 
 /** The window's own doors, as `Shell` reads them at open. */

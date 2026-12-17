@@ -674,7 +674,7 @@ export function siteScenes(kit: SiteKit): Scene[] {
     now: NOW,
     ...WINDOW,
     // The left bar closed for the desk's room; the float closed, its chat kept; the agent's acts unannounced (Sounds' Who),
-    // as the working card and the kernel strip already say them.
+    // as the working card and the readout already say them.
     settings: { "taji.bar": "closed", "taji.agent": "", "taji.agent.adapter": "claude", "taji.sounds": { who: { agent: false } } },
     answers: { "agent/start": kit.start },
   };
@@ -713,7 +713,7 @@ export function siteScenes(kit: SiteKit): Scene[] {
     },
     {
       id: "site-desk-built",
-      title: "The landing film's desk, built: NQZ26's chart over its footprint, the ladder, Flow not connected over the ticket, each pane badged with its tool, the kernel strip lit on figures reading 'new desk'",
+      title: "The landing film's desk, built: NQZ26's chart over its footprint, the ladder, Flow not connected over the ticket, each pane badged with its tool",
       ...agent,
       tree: { ...desk(false), ...linkFlows(false, false), [`desk/${DESK}/takeaway`]: BUILT, events: { seq: 1, rows: [] } },
       chats: { [DESK]: { session, frames: turn(session) } },
@@ -721,7 +721,7 @@ export function siteScenes(kit: SiteKit): Scene[] {
     },
     {
       id: "site-desk-working",
-      title: "The landing film's desk, being built: the agent's thread above the orb, its last status working, the kernel strip lit on figures reading 'new desk'",
+      title: "The landing film's desk, being built: the agent's thread above the orb, its last status working, the readout saying 'new desk'",
       ...agent,
       tree: { ...desk(false), ...linkFlows(false, false), events: { seq: 1, rows: [] } },
       chats: { [DESK]: { session, frames: [asked(session), s.plan(CH1, true)] } },

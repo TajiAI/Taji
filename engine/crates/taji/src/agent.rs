@@ -304,7 +304,7 @@ pub const ADAPTERS: [Adapter; 6] = [
     },
     Adapter {
         id: "grok",
-        name: "Grok",
+        name: "Grok Build",
         command: &["grok", "agent", "stdio"],
         package: None,
         cli: "grok",
@@ -9161,7 +9161,7 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
         assert!(
             body["edit"]
                 .as_str()
-                .is_some_and(|why| why.contains("Grok cannot fork")),
+                .is_some_and(|why| why.contains("Grok Build cannot fork")),
             "{body}"
         );
         let (_, mut frames) = agent.frames("k1").unwrap();

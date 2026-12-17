@@ -13,7 +13,7 @@ import type { FreshRow } from "@taji/kit/connections/fresh";
 import { isFree, type FormsNode } from "../link/forms";
 import { named } from "@taji/kit/link/forms";
 import Mark from "@taji/kit/shell/Mark";
-import { openLink, useBeside, useLinkOpen } from "../link/Sheet";
+import { openLink, useLinkOpen } from "../link/Sheet";
 import Ask, { useAgents } from "../link/Ask";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Button } from "@taji/kit/liquikit/button";
@@ -66,6 +66,7 @@ import ProviderTip from "./ProviderTip";
 import { handedOf, type FlowsNode, type Hand } from "../link/flows";
 import RowState, { HandRow } from "./RowState";
 import VaultPage, { useVaultLine } from "./VaultPage";
+import TermsLink from "./Terms";
 import "./page.css";
 import Act from "@taji/kit/ui/Act";
 import { openedQuery } from "../shell/asked";
@@ -89,11 +90,8 @@ const listen = (wake: () => void) => {
   return () => void heard.delete(wake);
 };
 
-/**
- * `board`: the first run's stage, where the agent is what the welcome just connected and no terminal is named.
- * `onAgent`: the host's act that shows the Agent's chat, the one the sheet's Ask ends in.
- */
-export default function Connections({ link, board = false, onAgent }: { link: LinkNode | undefined; board?: boolean; onAgent: () => void }) {
+/** `onAgent`: the host's act that shows the Agent's chat, the one the sheet's Ask ends in. */
+export default function Connections({ link, onAgent }: { link: LinkNode | undefined; onAgent: () => void }) {
   const node = useNode<CoverageNode>("data/coverage");
   const panels = useNode<PanelsNode>("data/panels");
   const fresh = useNode<{ rows: FreshRow[] }>("data/freshness");
@@ -159,14 +157,13 @@ export default function Connections({ link, board = false, onAgent }: { link: Li
   const morph = useMorph(stage, stageContent, stageCanvas, ready, page === null && !picked);
   const columns = useMemo(() => providerColumns(link, node.data, panels.data), [link, node.data, panels.data]);
 
-  // The sheet's (and docked Agent's) clearance comes off the page's content; a phone's sheet docks to the foot instead.
+  // The sheet's clearance comes off the page's content; a phone's sheet docks to the foot instead.
   const sheet = useLinkOpen() && !onPhone();
-  const beside = useBeside();
   const [clear, setClear] = useState<number | null>(null);
   useLayoutEffect(() => {
     const box = main.current;
     if (!box) return;
-    const occupied = beside > 0 ? (sheet ? SHEET_CLEAR : 32) + beside + 6 : sheet ? SHEET_CLEAR : null;
+    const occupied = sheet ? SHEET_CLEAR : null;
     const measure = () => {
       setClear(occupied !== null ? Math.max(32, box.getBoundingClientRect().right - (window.innerWidth - occupied)) : null);
     };
@@ -184,7 +181,7 @@ export default function Connections({ link, board = false, onAgent }: { link: Li
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", measure);
     };
-  }, [sheet, beside]);
+  }, [sheet]);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -287,7 +284,12 @@ export default function Connections({ link, board = false, onAgent }: { link: Li
         <div className="connections-page">
           <div className="connections-head" data-eid="connections.head">
             <h1 tabIndex={-1} data-eid="page.title">Connections</h1>
-            <span className="sum">{offered && `${linkedCount} linked${freeOn ? ` · ${freeOn} free on` : ""}`}</span>
+            {offered && (
+              <span className="sum" data-eid="connections.sum">
+                {[linkedCount > 0 && `${linkedCount} linked`, freeOn > 0 && `${freeOn} free data ${freeOn === 1 ? "source" : "sources"} on`].filter(Boolean).join(" · ")}
+              </span>
+            )}
+            <TermsLink eid="connections.terms" />
           </div>
           {!first && (
             <p className="purpose" data-eid="page.purpose">
@@ -295,20 +297,14 @@ export default function Connections({ link, board = false, onAgent }: { link: Li
             </p>
           )}
           {first ? (
-            <FirstLink node={offered!} panels={panels.data} link={link} rows={rows} vault={vaultList} board={board} onAgent={onAgent} onCompare={() => setCompare(true)} />
+            <FirstLink node={offered!} panels={panels.data} link={link} rows={rows} vault={vaultList} onAgent={onAgent} onCompare={() => setCompare(true)} />
           ) : (
           <div className="grid">
             <section className="providers">
               {vaultList}
               {linkedByUser(rows) === 0 && offered && (
                 <p className="none-linked" data-eid="prov.none">
-                  {board ? (
-                    "Nothing linked yet. Link one below, or ask your agent to."
-                  ) : (
-                    <>
-                      Nothing linked yet. Link one below, ask your agent to, or run <code className="code">taji-link</code> in a terminal.
-                    </>
-                  )}
+                  Nothing linked yet. Link one below, ask your agent to, or run <code className="code">taji-link</code> in a terminal.
                 </p>
               )}
               <Card>
@@ -333,8 +329,8 @@ export default function Connections({ link, board = false, onAgent }: { link: Li
               <div className="hint" data-eid="prov.hint">
                 Taji's own simulator is always yours.
               </div>
-              <Channels board={board} />
-              <Voice board={board} />
+              <Channels />
+              <Voice />
               <AgentApps />
             </section>
             <Tabs.Root
@@ -798,13 +794,13 @@ function ProviderLink({ row, state, env }: { row: ProviderRow; state: AccountRow
 }
 
 /**
- * With nothing linked: on the first run's board, Connect your agent first; then a glass tile per provider (Brokerages, Data only, Already on), each the logo, the name (its tip
- * says what it trades and serves) and one Link, none on a keyless one; then the routes besides the window.
- * Compare shows the page's list and matrix. The title row ends in the agent's act on the kernel's `first` flow: Ask
- * while it serves a prompt and nothing is handed, its pill once handed.
+ * With nothing linked: a glass tile per provider (Brokerages, Data only, Already on), each the logo, the name (its tip
+ * says what it trades and serves) and one Link, none on a keyless one; then the routes besides the window. Compare shows
+ * the page's list and matrix. The title row ends in
+ * the agent's act on the kernel's `first` flow: Ask while it serves a prompt and nothing is handed, its pill once handed.
  */
-function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; link: LinkNode | undefined; rows: ProviderRow[]; vault: ReactNode; board: boolean; onAgent: () => void; onCompare: () => void }) {
-  const { node, panels, link, rows, vault, board, onAgent, onCompare } = props;
+function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; link: LinkNode | undefined; rows: ProviderRow[]; vault: ReactNode; onAgent: () => void; onCompare: () => void }) {
+  const { node, panels, link, rows, vault, onAgent, onCompare } = props;
   const served = useNode<FormsNode>("link/forms").data?.forms ?? [];
   const flows = useNode<FlowsNode>("flows").data;
   const first = flows?.first;
@@ -816,7 +812,7 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
   useEffect(() => {
     if (anyHanded) hold(null);
   }, [anyHanded]);
-  // One pill on the board: a hand-off on any form's flow stands on its card, so the head draws nothing.
+  // One pill: a hand-off on any form's flow stands on its card, so the head draws nothing.
   const act = first?.hand ? (
     <HandRow flow={first} onPress={onAgent} />
   ) : !first || anyHanded ? null : held ? (
@@ -877,16 +873,6 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
   ].filter((group) => group.some.length > 0);
   return (
     <div className="first-link" data-eid="first.link">
-      {board && (
-        <AgentApps
-          head={
-            <div className="agent-step-head">
-              <h2 className="fl-title">Connect your agent</h2>
-              <p className="fl-sub">The agent app you already use (Claude Code, Codex, Cursor and others) reads and acts in Taji. On a live account, every order it sends waits for your approval.</p>
-            </div>
-          }
-        />
-      )}
       <div className="fl-vault">{vault}</div>
       <div className="fl-head">
         <h2 className="fl-title">Link your first provider</h2>
@@ -908,15 +894,13 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
         Compare what each offers
       </Button>
       <div className="fl-chan">
-        <Channels board={board} />
-        <Voice board={board} />
-        {!board && <AgentApps />}
+        <Channels />
+        <Voice />
+        <AgentApps />
       </div>
       <p className="hint" data-eid="first.route">
         {act ? (
           "Taji's own simulator is always yours."
-        ) : board ? (
-          "Or ask your agent to link one. Taji's own simulator is always yours."
         ) : (
           <>
             Or ask your agent to link one, or run <code className="code">taji-link</code> in a terminal. Taji's own simulator is always yours.

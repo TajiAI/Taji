@@ -32,7 +32,7 @@ import { TaskCard, type TaskCardState } from "@/components/assistant-ui/elements
 import { PermissionReach } from "@/components/assistant-ui/elements/permission-grant";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { keep, say, setting, useNode, type LinkNode } from "@taji/plugin";
+import { keep, say, setting, useNode, useOverlay, type LinkNode } from "@taji/plugin";
 import { downLine, useLink } from "@taji/kit/state/link";
 import { BidiNote, showBidi } from "@taji/kit/ui/bidi";
 import { AccountFace } from "@taji/kit/book/AccountFace";
@@ -55,7 +55,7 @@ import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Unserved } from "@taji/plugin";
 import { Quiet } from "./HandStrip";
 import { agentWindow } from "./popout";
-import { useChat } from "./Chat";
+import { useChat, type Agent as Offer } from "./Chat";
 import { PaneCard } from "./cards";
 import { useChats } from "./chats";
 import { floatAt, keepPosition, keptPosition, publishGates, showAgent, usePlacedPane, useSlot, type Point } from "./place";
@@ -474,6 +474,45 @@ const SteerUI = makeAssistantDataUI<Steer>({
   ),
 });
 
+/** No agent chosen (`ensure` starts a chosen one): one sentence, Connect on the first installed agent, the rest behind Other apps. */
+function Pick({ agents, error, start }: { agents: Offer[] | null; error: Error | null; start: (id: string) => void }) {
+  const [more, setMore] = useState(false);
+  const first = agents?.find((one) => one.installed);
+  const rest = agents?.filter((one) => one !== first) ?? [];
+  const listed = more || !first;
+  return (
+    <>
+      <p className="cp-welcome-t">Connect an AI app to ask about this chart.</p>
+      {!agents && error && <Unserved label="The agent list" error={error} eid="agent.agents.refused" />}
+      {first && (
+        <Act variant="safe" eid={`agent.agent.${first.id}`} onClick={() => start(first.id)}>
+          Connect {first.name}
+        </Act>
+      )}
+      {!listed && rest.length > 0 && (
+        <Act eid="agent.more" onClick={() => setMore(true)}>
+          Other apps
+        </Act>
+      )}
+      {listed &&
+        rest.map((agent) => (
+          <button key={agent.id} type="button" className="cp-chip" data-eid={`agent.agent.${agent.id}`} disabled={!agent.installed} onClick={() => start(agent.id)}>
+            <Sparkle size={16} strokeWidth={1.75} />
+            {agent.name}
+          </button>
+        ))}
+      {listed &&
+        rest
+          .filter((agent) => agent.why)
+          .map((agent) => (
+            <p key={agent.id} className="cp-why">
+              {agent.why}
+            </p>
+          ))}
+    </>
+  );
+}
+
 /** The desk's chats under the current one's title, the history list on Taji glass: a pick reopens one, New chat starts one. */
 export function Switcher() {
   const { deskId, session, phase, history, showHistory, rowActions } = useChat();
@@ -503,8 +542,8 @@ export function Switcher() {
 }
 
 /** Where the surface is: the main window's conversation (floating, or over its `agent` pane), the phone's (its sheet),
- *  its own window (`popout.ts`), or the first run's board, which fills its own box and has no head acts. */
-export type Surface = "float" | "sheet" | "window" | "board";
+ *  or its own window (`popout.ts`). */
+export type Surface = "float" | "sheet" | "window";
 
 export default function Agent({
   at,
@@ -515,9 +554,9 @@ export default function Agent({
   shown = true,
 }: {
   at: Surface;
-  /** In its own window: the main page has a place for it (a desk, or the first run's board). */
+  /** In its own window: the main page has a place for it (a desk). */
   canDock?: boolean;
-  /** Pop out (`"window"`), and in its own window Dock (`"float"`); the board has neither. */
+  /** Pop out (`"window"`), and in its own window Dock (`"float"`). */
   onAt?: (at: "float" | "window") => void;
   /** Its own `✕`: hides the float or the sheet, or closes its own window. */
   onClose?: () => void;
@@ -572,9 +611,11 @@ export default function Agent({
 
   // Read whatever the phase: Place as pane drags over its tree.
   const layout = useNode<LayoutNode>(deskId && `desk/${deskId}/layout`).data;
-  // The approvals tile docks here while the main window's surface is drawn; the board's and the OS window's never take it.
+  // The approvals tile docks here while the main window's surface is drawn; the OS window's never takes it.
   const gates = useRef<HTMLDivElement>(null);
   const drawn = (floating || sheet) && shown;
+  // Esc closes the floating picker; in a live chat it cancels the turn instead (`panelKeys`).
+  useOverlay(() => onClose?.(), floating && shown && !placed && phase.at === "pick");
   useLayoutEffect(() => {
     if (!drawn) return;
     publishGates(gates.current);
@@ -603,7 +644,7 @@ export default function Agent({
       {!placed && !sheet && (
         <header className="cp-head" data-drag={floating || undefined}>
           <h2 className="cp-name">{phase.at === "pick" ? "AI Agent" : <Quiet agent={phase.agent} name={name(phase.agent)} />}</h2>
-          {at !== "board" && <Switcher />}
+          <Switcher />
           {floating && deskId && (
             <button
               type="button"
@@ -631,11 +672,9 @@ export default function Agent({
               <AppWindow size={16} strokeWidth={1.75} />
             </button>
           )}
-          {at !== "board" && (
-            <button type="button" className="cp-btn" data-eid="agent.close" aria-label="Close AI Agent" onClick={onClose}>
-              <X size={16} strokeWidth={1.75} />
-            </button>
-          )}
+          <button type="button" className="cp-btn" data-eid="agent.close" aria-label="Close AI Agent" onClick={onClose}>
+            <X size={16} strokeWidth={1.75} />
+          </button>
         </header>
       )}
       {sheet && waits && (
@@ -687,25 +726,7 @@ export default function Agent({
             </>
           ) : (
             <div className="cp-welcome" data-eid={`agent.${phase.at === "pick" ? "picker" : phase.at}`}>
-              {phase.at === "pick" && (
-                <>
-                  <p className="cp-welcome-t">Which agent should help?</p>
-                  {!agents && agentsError && <Unserved label="The agent list" error={agentsError} eid="agent.agents.refused" />}
-                  {agents?.map((agent) => (
-                    <button key={agent.id} type="button" className="cp-chip" data-eid={`agent.agent.${agent.id}`} disabled={!agent.installed} onClick={() => void start(agent.id)}>
-                      <Sparkle size={16} strokeWidth={1.75} />
-                      {agent.name}
-                    </button>
-                  ))}
-                  {agents
-                    ?.filter((agent) => agent.why)
-                    .map((agent) => (
-                      <p key={agent.id} className="cp-why">
-                        {agent.why}
-                      </p>
-                    ))}
-                </>
-              )}
+              {phase.at === "pick" && <Pick agents={agents} error={agentsError} start={(id) => void start(id)} />}
               {phase.at === "starting" && (
                 <>
                   <p className="cp-welcome-t">

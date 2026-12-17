@@ -86,7 +86,7 @@ export default function Head({ deskId, paneId, active }: PaneProps) {
         <SymbolSearch chart={chart} item={null} compare open={comparing ? { key: "", n: 1 } : null} onClose={() => askCompare(null)} />
         <Intervals eid={`${at}.interval`} chart={chart} timeframe={timeframe} disabled={false} onRefusal={say} />
         <StyleMenu eid={`${at}.style`} chart={chart} style={view?.style ?? null} />
-        <Catalog chart={chart} trigger={<Labelled eid={`${at}.indicators`} icon={<G.Indicators />} label="Indicators" tip="Indicators, metrics, and strategies" keys="indicators" here={active} />} />
+        <Catalog chart={chart} trigger={<Labelled eid={`${at}.indicators`} icon={<G.Indicators />} label="Indicators" tip="Add an indicator" keys="indicators" here={active} />} />
         <IndicatorMenus eid={`${at}.favorites`} chart={chart} symbol={item} timeframe={timeframe} onRefusal={say} />
         <Labelled eid={`${at}.alert`} icon={<G.Alert />} label="Alert" tip="Create alert" keys="alert" here={active} onClick={() => apiOf(chart)?.alert()} />
         <Item className="tb-btn" data-eid={`${at}.undo`} aria-label="Undo" data-tip="Undo" data-tip-side="bottom" {...tipKeys("undo")} disabled={!offered(undoable, false)} onClick={() => void undoChart(deskId, false)}>

@@ -28,7 +28,7 @@ Install Taji, take a first session to a chart, and connect your agent.
 
 The deepest way to fit Taji to your workflow, and how everything beyond its core is built: add a backend, panes, chart layers or indicators of your own, and publish them from a registry you sign.
 
-- [Plugins](plugins/README.md): what a plugin is, which kind you need, how one runs beside the kernel, and every plugin Taji ships.
+- [Build plugins](plugins/README.md): what a plugin is, which kind you need, how one runs beside the kernel, and every plugin Taji ships.
 
 ### Build
 

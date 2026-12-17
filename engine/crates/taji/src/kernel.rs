@@ -37,6 +37,15 @@ use data::{DataMessage, UserEvent};
 type Ceremony = (String, CeremonyWork);
 type CeremonyWork = std::pin::Pin<Box<dyn std::future::Future<Output = CeremonyOutcome> + Send>>;
 
+/// A live link held while the device proves the person is there: what
+/// `link_ceremony` begins once the proof lands.
+struct Proving {
+    record: String,
+    work: CeremonyWork,
+    url: Option<String>,
+    bound: Duration,
+}
+
 /// Wall clock in Unix seconds.
 fn now_utc_secs() -> i64 {
     taji_types::clock::system_now()
@@ -243,6 +252,13 @@ const PREFETCH_LEAD_BARS: usize = 3 * PREFETCH_CHUNK_BARS;
 /// The most deep-history chunks one wire `set_visible_range` may load before
 /// it is answered `range_unavailable`.
 const WIRE_RANGE_CHUNKS: u8 = 8;
+/// What the Desk a fresh boot lays lists, in order.
+const FIRST_WATCHLIST: [&str; 4] = [
+    "equity:SPY",
+    "equity:QQQ",
+    "crypto:BTC/USD",
+    "crypto:ETH/USD",
+];
 
 /// What the window says a pane shows: the bars its plot holds in its default
 /// frame (`set_width`, kept with the pane's view; 0 until a window says), and
@@ -1550,6 +1566,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         link_slots: crate::entitlements::LinkSlots::default(),
         linking: crate::entitlements::linking::Linking::default(),
         vaulting: crate::entitlements::linking::Vaulting::default(),
+        proving: None,
         link_memo: std::cell::RefCell::default(),
         ticket_memo: std::cell::RefCell::default(),
         bar_handles: std::cell::RefCell::default(),
@@ -2100,6 +2117,8 @@ struct App {
     /// The vault verb deriving on a blocking thread, its blocked caller and
     /// the token its `UserEvent::VaultDerived` must still hold to land.
     vaulting: crate::entitlements::linking::Vaulting,
+    /// The live link whose device proof holds `vaulting`.
+    proving: Option<Proving>,
     /// `link`'s disk half ([`crate::entitlements::link::Skeleton`]), `None`
     /// until a read fills it; [`Self::linked`] overlays the live half on it.
     /// The memo is only as correct as its dirty set: every writer of a
@@ -2345,9 +2364,19 @@ impl App {
 
     /// A ceremony verb: take the lock, run the ceremony bounded, and answer the
     /// pending reply the connection thread blocks on until the commit sends
-    /// the verdict. A refusal before the ceremony is the answer at once.
+    /// the verdict. A refusal before the ceremony is the answer at once. A
+    /// live `venue/{link,start}` on a vault with a device slot asks the device
+    /// first ([`Self::link_proven`]), so every caller, the window, an approved
+    /// agent and `taji link`, meets the same proof.
     fn link_ceremony(&mut self, verb: LinkVerb) -> crate::wire::Reply {
         use crate::entitlements::linking::{PROBE, SIGN_IN};
+        let live = match &verb {
+            LinkVerb::Venue { env, .. } => *env == taji_trading::Env::Live,
+            LinkVerb::VenueStart { venue } => {
+                crate::entitlements::record_env(*venue) == taji_trading::Env::Live
+            }
+            _ => false,
+        };
         let started = match verb {
             LinkVerb::Venue { venue, env, typed } => {
                 let auth = self.plugins.vendors().auth(venue.wire());
@@ -2389,10 +2418,63 @@ impl App {
             Ok(started) => started,
             Err(code) => return crate::wire::Reply::refusal(code, code),
         };
+        if live && vault::device_at(&vault::dir()) {
+            let derive = crate::entitlements::vault::Derive::ProveDevice;
+            return match self.derive_off_loop(name, derive, crate::entitlements::vault::Derive::run)
+            {
+                Ok(pending) => {
+                    self.proving = Some(Proving {
+                        record,
+                        work,
+                        url,
+                        bound,
+                    });
+                    crate::wire::Reply::later(pending)
+                }
+                Err(refused) => refused,
+            };
+        }
         let pending = match self.linking.begin(name, &record, url.clone()) {
             Ok(pending) => pending,
             Err(_) => return self.linking.refusal().expect("the lock is held"),
         };
+        self.run_ceremony(work, url, bound);
+        crate::wire::Reply::later(pending)
+    }
+
+    /// A live link's device proof landed: its link begins on the caller the
+    /// proof held, its bound counted from now. Refused, or the vault closed
+    /// while the device asked, nothing is dialed or sealed.
+    fn link_proven(
+        &mut self,
+        held: crate::entitlements::linking::Deriving,
+        proven: Result<(), Code>,
+    ) {
+        let Proving {
+            record,
+            work,
+            url,
+            bound,
+        } = self.proving.take().expect("a proof holds its link");
+        let refused = match proven {
+            Err(code) => Some(code),
+            Ok(()) if vault::state() != VaultState::Unlocked => Some(Code::Vault),
+            Ok(()) => None,
+        };
+        if let Some(code) = refused {
+            held.answer(link_refusal(code));
+            return;
+        }
+        let verb = held.verb;
+        // No link begins while the proof holds the vault slot.
+        self.linking
+            .begin_answering(verb, &record, url.clone(), held.into_answer())
+            .expect("no link in flight");
+        self.run_ceremony(work, url, bound);
+    }
+
+    /// The ceremony the link lock now holds, run bounded off the loop.
+    fn run_ceremony(&mut self, work: CeremonyWork, url: Option<String>, bound: Duration) {
         if let Some(url) = url {
             crate::opener::open(&url);
             crate::entitlements::linking::stage("browser opened");
@@ -2405,7 +2487,6 @@ impl App {
                     .unwrap_or(CeremonyOutcome::Failed(Code::Timeout));
                 let _ = proxy.send_event(UserEvent::LinkCeremonyResult { outcome, token });
             });
-        crate::wire::Reply::later(pending)
     }
 
     /// `link/venue/cancel`: the ceremony in flight ends `cancelled`, its
@@ -2799,11 +2880,21 @@ impl App {
             ),
             other => unreachable!("not a derive: {other:?}"),
         };
+        self.derive_off_loop(name, derive, run)
+            .map_or_else(|refused| refused, crate::wire::Reply::later)
+    }
+
+    /// `derive` run by `run` on a blocking thread holding the vault slot as
+    /// `name`: the receiver its caller blocks on, 409 `vault_busy` while
+    /// another holds it.
+    fn derive_off_loop(
+        &mut self,
+        name: &'static str,
+        derive: crate::entitlements::vault::Derive,
+        run: fn(crate::entitlements::vault::Derive, &std::path::Path) -> vault::Derived,
+    ) -> Result<std::sync::mpsc::Receiver<crate::wire::Reply>, crate::wire::Reply> {
         let dir = vault::dir();
-        let (token, pending) = match self.vaulting.begin(name, dir.clone()) {
-            Ok(begun) => begun,
-            Err(refused) => return refused,
-        };
+        let (token, pending) = self.vaulting.begin(name, dir.clone())?;
         let proxy = self.wake.clone();
         self.tokio_handle.spawn_blocking(move || {
             let failed = derive.failed();
@@ -2813,7 +2904,7 @@ impl App {
                     .unwrap_or(failed);
             let _ = proxy.send_event(UserEvent::VaultDerived { derived, token });
         });
-        crate::wire::Reply::later(pending)
+        Ok(pending)
     }
 
     /// A derive's outcome, while its token holds the slot: what it opened
@@ -2827,6 +2918,10 @@ impl App {
         let Some(mut held) = self.vaulting.settle(token) else {
             log::debug!("vault derive token={token} not in flight — dropped");
             return;
+        };
+        let derived = match derived {
+            Derived::DeviceProven(proven) => return self.link_proven(held, proven),
+            derived => derived,
         };
         let landed = Instant::now();
         self.dirty_link();
@@ -2871,6 +2966,7 @@ impl App {
             Derived::Enrolled(_) if held.locked => Err(Code::Locked),
             Derived::Enrolled(enrolled) => enrolled.map(|()| standing()),
             Derived::Proven(_) if held.locked => Err(Code::Locked),
+            Derived::DeviceProven(_) => unreachable!("a link's proof lands on link_proven"),
             Derived::Rekeyed(done) | Derived::Proven(done) => {
                 done.map(|()| standing()).map_err(|err| match err {
                     UnlockError::NotSealed => Code::Unsealed,
@@ -6280,7 +6376,7 @@ impl App {
             let desks = std::mem::take(&mut self.loaded_desks);
             self.restore_desks(desks, active_id, chart_w, chart_h);
         } else if std::env::var_os("TAJI_SNAPSHOT").is_none()
-            && let Err(e) = self.found_desk(None, None, crate::wire::Founded::Plain, false)
+            && let Err(e) = self.first_desk()
         {
             let why = String::from_utf8_lossy(&e.body);
             log::warn!("boot: the first desk was not laid ({}: {why})", e.status);
@@ -7288,6 +7384,25 @@ impl App {
         let founding = self.founding(name, instructions, founded, dry)?;
         let checked = founding.check(crate::recipe::check);
         self.founded(founding, checked)
+    }
+
+    /// The Desk a fresh boot lays: a plain one listing [`FIRST_WATCHLIST`].
+    fn first_desk(&mut self) -> Result<(), crate::wire::Reply> {
+        let founded = self.found_desk(None, None, crate::wire::Founded::Plain, false)?;
+        let Some(desk) = founded.desk.and_then(|id| id.parse::<DeskId>().ok()) else {
+            return Ok(());
+        };
+        let row = self.desks.get_mut(desk).ok_or_else(|| no_desk(desk))?;
+        for symbol in FIRST_WATCHLIST {
+            let edit = crate::watchlist::Edit::Add {
+                row: crate::watchlist::listed(symbol)?,
+                at: None,
+                list: None,
+            };
+            crate::watchlist::apply(&mut row.watchlist, &mut row.watchlists, edit)?;
+        }
+        self.changed(&format!("desk/{desk}/watchlist"));
+        Ok(())
     }
 
     /// `desks/new` as [`Self::found_desk`], its recipe's check (each custom
@@ -12048,13 +12163,28 @@ mod link_venue_tests {
 
     impl Open {
         fn new() -> Self {
+            Self::sealed(None)
+        }
+
+        /// Sealed with a device slot too: credential `id`, salt `[7; 32]`,
+        /// secret `[9; 32]`.
+        #[cfg(target_os = "macos")]
+        fn with_device() -> Self {
+            Self::sealed(Some(vault::DeviceSlot {
+                credential_id: b"id".to_vec(),
+                salt: [7; 32],
+                secret: zeroize::Zeroizing::new([9; 32]),
+            }))
+        }
+
+        fn sealed(device: Option<vault::DeviceSlot>) -> Self {
             let session = vault::SESSION_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             vault::lock_session();
             let dir = tempfile::tempdir().expect("a state dir");
             vault::set_test_dir(Some(dir.path()));
-            vault::seal_at(dir.path(), None, Some("toy-first-sealed"), None).expect("sealed");
+            vault::seal_at(dir.path(), None, Some("toy-first-sealed"), device).expect("sealed");
             Self {
                 _dir: dir,
                 _session: session,
@@ -12230,16 +12360,22 @@ mod link_venue_tests {
         assert_eq!(status, 200, "{body}");
     }
 
-    /// A venue that denies the login answers `link/venue/link` 409 with its
-    /// own words, nothing sealed.
-    #[test]
-    fn a_denied_link_answers_409_with_the_venues_words() {
-        let _vault = Open::new();
+    /// A rig whose plugins are the stand-ins.
+    fn stand_in_rig() -> app_fixture::Rig {
         let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let mut rig = app_fixture::app(desks);
         let mut registry = crate::plugin::Registry::default();
         registry.add(Arc::new(StandIns), &rig.app.wake, None);
         rig.app.plugins = Arc::new(registry);
+        rig
+    }
+
+    /// A venue that denies the login answers `link/venue/link` 409 with its
+    /// own words, nothing sealed.
+    #[test]
+    fn a_denied_link_answers_409_with_the_venues_words() {
+        let _vault = Open::new();
+        let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-denied", "key": "toy", "secret": "first"});
         let ask = app_fixture::ask("POST", "/verb/link/venue/link", &body);
         let reply = rig.app.answer_wire(&ask);
@@ -12256,6 +12392,134 @@ mod link_venue_tests {
         let id = taji_secrets::ProviderId::new("toy-denied").expect("an id");
         let vault = vault::session().expect("open");
         assert!(vault.read(&id).expect("read").is_none(), "nothing sealed");
+    }
+
+    /// The device as a stub `taji-unlock` running `answer` on every ask, each
+    /// ask counted; the binary's own helper again when dropped. Made under
+    /// [`Open`]'s session lock.
+    #[cfg(target_os = "macos")]
+    struct Device(tempfile::TempDir);
+
+    #[cfg(target_os = "macos")]
+    impl Device {
+        /// [`Open::with_device`]'s secret.
+        const TOUCH: &str =
+            "printf '%s\\n' 0909090909090909090909090909090909090909090909090909090909090909";
+
+        fn answering(answer: &str) -> Self {
+            use crate::entitlements::device;
+            let dir = tempfile::tempdir().expect("a helper dir");
+            let asks = dir.path().join("asks");
+            let body = format!("echo >> '{}'\n{answer}", asks.display());
+            device::set_test_helper(Some(&device::stub_helper(dir.path(), &body)), device::ASK);
+            Self(dir)
+        }
+
+        fn asks(&self) -> usize {
+            std::fs::read_to_string(self.0.path().join("asks"))
+                .map_or(0, |asks| asks.lines().count())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Device {
+        fn drop(&mut self) {
+            use crate::entitlements::device;
+            device::set_test_helper(None, device::ASK);
+        }
+    }
+
+    /// `link/venue/link` of `body`, settled while the loop passes.
+    #[cfg(target_os = "macos")]
+    fn linked(rig: &mut app_fixture::Rig, body: &Value) -> (u16, Value) {
+        let ask = app_fixture::ask("POST", "/verb/link/venue/link", body);
+        let reply = rig.app.answer_wire(&ask);
+        let asker = std::thread::spawn(move || {
+            let reply = reply.settled();
+            let body = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+            (reply.status, body)
+        });
+        super::vault_derive_tests::drive(rig, asker)
+    }
+
+    /// Whether `record` holds a sealed credential.
+    #[cfg(target_os = "macos")]
+    fn sealed(record: &str) -> bool {
+        let id = taji_secrets::ProviderId::new(record).expect("an id");
+        let vault = vault::session().expect("open");
+        vault.read(&id).expect("read").is_some()
+    }
+
+    #[cfg(target_os = "macos")]
+    const LIVE: &str = "toy-key-live";
+
+    /// A live link on a vault with a device slot asks the device once, then
+    /// links and seals the live record.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_venue_link_asks_the_device_once_then_links() {
+        let _vault = Open::with_device();
+        let device = Device::answering(Device::TOUCH);
+        let mut rig = stand_in_rig();
+        let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
+        let (status, answered) = linked(&mut rig, &body);
+        assert_eq!(status, 200, "{answered}");
+        assert_eq!(answered["record"], json!(LIVE));
+        assert_eq!(device.asks(), 1);
+        assert!(sealed(LIVE));
+        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+    }
+
+    /// A dismissed ask answers 409 `cancelled`: no ceremony ran, so nothing
+    /// was dialed, and nothing is sealed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_venue_link_the_device_cancels_dials_and_seals_nothing() {
+        let _vault = Open::with_device();
+        let device = Device::answering("exit 2");
+        let mut rig = stand_in_rig();
+        let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
+        let (status, answered) = linked(&mut rig, &body);
+        assert_eq!(
+            (status, &answered["error"]),
+            (409, &json!("cancelled")),
+            "{answered}"
+        );
+        assert_eq!(device.asks(), 1);
+        assert_eq!(
+            rig.app.linking.node().1["verb"],
+            Value::Null,
+            "no ceremony ran"
+        );
+        assert!(!sealed(LIVE));
+        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+    }
+
+    /// A paper link never asks the device.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_paper_venue_link_never_asks_the_device() {
+        let _vault = Open::with_device();
+        let device = Device::answering(Device::TOUCH);
+        let mut rig = stand_in_rig();
+        let body = json!({"venue": "toy-key", "key": "toy", "secret": "first"});
+        let (status, answered) = linked(&mut rig, &body);
+        assert_eq!(status, 200, "{answered}");
+        assert_eq!(device.asks(), 0);
+    }
+
+    /// With no device slot a live link asks nothing and links.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_venue_link_with_no_device_slot_asks_nothing() {
+        let _vault = Open::new();
+        let device = Device::answering(Device::TOUCH);
+        let mut rig = stand_in_rig();
+        let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
+        let (status, answered) = linked(&mut rig, &body);
+        assert_eq!(status, 200, "{answered}");
+        assert_eq!(device.asks(), 0);
+        assert!(sealed(LIVE));
     }
 
     /// A key venue re-detects on the pair sealed under its first record,
@@ -12823,6 +13087,7 @@ pub(crate) mod app_fixture {
             link_slots: crate::entitlements::LinkSlots::default(),
             linking: crate::entitlements::linking::Linking::default(),
             vaulting: crate::entitlements::linking::Vaulting::default(),
+            proving: None,
             link_memo: std::cell::RefCell::default(),
             ticket_memo: std::cell::RefCell::default(),
             bar_handles: std::cell::RefCell::default(),
@@ -15974,6 +16239,21 @@ schema = { type = "object" }
             reply.status,
             serde_json::from_slice(&reply.body).expect("json"),
         )
+    }
+
+    /// A fresh boot's Desk lists the first watchlist; a `desks/new` one lists nothing.
+    #[test]
+    fn the_first_desk_lists_the_first_watchlist() {
+        let mut rig = app_fixture::app(Desks::empty());
+        rig.app.first_desk().expect("the first Desk");
+        let listed = |rig: &app_fixture::Rig| -> Vec<String> {
+            let desk = rig.app.desks.active().expect("an active Desk");
+            desk.watchlist.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(listed(&rig), FIRST_WATCHLIST);
+        let plain = crate::wire::Founded::Plain;
+        (rig.app.found_desk(None, None, plain, false)).expect("a plain Desk");
+        assert_eq!(listed(&rig), Vec::<String>::new());
     }
 
     /// A Desk with no directory is in the registry's set: its verbs answer.

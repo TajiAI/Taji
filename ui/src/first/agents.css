@@ -1,0 +1,45 @@
+/* The Agents step: the apps to tick on the left, the sample desk on the right, centred across; their top fixed off the
+   stage's middle, so a list that changes height after Connect moves no title. Fits 1024×700 unscrolled, a long list
+   scrolling in its card. */
+.first-agents{flex:1;min-height:0;display:grid;grid-template-columns:minmax(300px,410px) minmax(0,580px);gap:clamp(var(--sp-32),5vw,72px);align-items:start;justify-content:center;padding:max(var(--sp-24),calc(50cqh - 240px)) clamp(var(--sp-24),4vw,64px) var(--sp-32)}
+.fa-pick{display:flex;flex-direction:column;min-height:0;max-height:100%}
+.fa-pick h1{margin:0;font-size:var(--fs-page-title);line-height:38px;font-weight:600;letter-spacing:-0.02em}
+.fa-lead{margin:10px 0 0;font-size:var(--fs-page-line);line-height:1.5;color:var(--ink-2)}
+.fa-said{margin:var(--sp-12) 0 0;font-size:var(--fs-page-caption);color:var(--danger)}
+.fa-list{margin:22px 0 0;padding:6px;list-style:none;min-height:0;overflow:auto;border-radius:var(--r-chrome);background:var(--surface-card);box-shadow:var(--rim-well)}
+.fa-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;column-gap:12px;width:100%;min-height:50px;padding:0 10px;border-radius:var(--r-menu);font:inherit;color:inherit;text-align:left;background:none;border:0;cursor:pointer}
+.fa-row:hover{background:var(--well-hover)}
+.fa-row input{margin:0;width:18px;height:18px;accent-color:var(--accent)}
+.fa-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-control);background:var(--well);box-shadow:var(--rim-well);color:var(--ink-2)}
+.fa-mark img{width:18px;height:18px;object-fit:contain}
+.fa-mark svg{width:16px;height:16px;stroke-width:1.75}
+.fa-words{display:flex;flex-direction:column;min-width:0;line-height:17px}
+.fa-name{font-weight:500}
+.fa-cap{font-size:var(--fs-dense);color:var(--ink-2)}
+/* a pressed row: its mark, its name and its answer under it */
+.fa-list>li.fa-row{grid-template-columns:32px minmax(0,1fr);cursor:default}
+.fa-list>li.fa-row:hover{background:none}
+.fa-state{display:flex;align-items:center;gap:7px;font-size:var(--fs-dense);color:var(--ink-2)}
+.fa-state.ok{color:var(--up-list)}
+.fa-state.no{color:var(--danger);white-space:pre-line;max-width:24em}
+.fa-more{color:var(--ink-2)}
+.fa-chev{width:16px;height:16px}
+.fa-note{padding:10px;font-size:var(--fs-dense);color:var(--ink-2)}
+.fa-acts{margin-top:18px;display:grid;gap:6px;justify-items:center}
+.fa-skip{padding:6px 8px;font-size:var(--fs-ui)}
+/* the sample desk: a chart, and the composer centred under it with the ask being typed */
+.fa-preview{margin:0;min-width:0}
+.fa-preview figcaption{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:var(--fs-dense);color:var(--ink-2)}
+.fa-chip{padding:1px 6px;border-radius:var(--r-chip);background:var(--well);box-shadow:var(--rim-well)}
+.fa-mini{display:grid;grid-template-rows:minmax(0,1fr) 40px;aspect-ratio:16 / 10.4;max-height:calc(100cqh - 120px);width:100%;padding:5px;gap:5px;border-radius:var(--r-chrome);background:var(--gutter);box-shadow:var(--glass-shadow);overflow:hidden}
+.fa-chart{position:relative;min-height:0;border-radius:var(--r-control);background:var(--surface-1);overflow:hidden}
+.fa-sym{position:absolute;left:10px;top:7px;font-size:var(--fs-micro);color:var(--ink-2)}
+.fa-chart svg{position:absolute;inset:22px 0 0;width:100%;height:calc(100% - 22px)}
+.fa-chart .up{fill:var(--up);stroke:var(--up);vector-effect:non-scaling-stroke}
+.fa-chart .down{fill:var(--down);stroke:var(--down);vector-effect:non-scaling-stroke}
+.fa-composer{justify-self:center;align-self:center;width:64%;height:28px;display:flex;align-items:center;padding:0 10px;border-radius:var(--r-control);background:var(--composer);box-shadow:var(--rim-well);font-size:var(--fs-caption);white-space:nowrap;overflow:hidden}
+.fa-caret{display:inline-block;width:1px;height:13px;margin-left:1px;background:var(--accent);animation:fa-blink var(--dur-blink) steps(1) infinite}
+@keyframes fa-blink{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.fa-caret{animation:none}.first-agents .spin{animation:none}}
+@media (max-width:900px){.first-agents{grid-template-columns:minmax(0,1fr)}.fa-preview{display:none}}
+@media (forced-colors:active){.fa-list,.fa-mark,.fa-chip,.fa-mini,.fa-composer{outline:1px solid CanvasText;outline-offset:-1px}}

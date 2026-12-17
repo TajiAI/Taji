@@ -81,6 +81,12 @@ test("an answered list fills the frame: its name, its acts live, a row per symbo
   expect(markup).not.toContain('data-eid="watchlist.refused"');
 });
 
+test("an empty list says how to fill it, with Add symbol, in a row's cell", () => {
+  const markup = render(client({ node: { ...fixture, rows: [] } }));
+  expect(markup).toMatch(/<div class="wl-empty" role="row" data-eid="watchlist.empty"><div role="gridcell"><p>Add a symbol to follow it.<\/p><button[^>]*>Add symbol<\/button>/);
+  expect(render(client({ node: fixture }))).not.toContain("watchlist.empty");
+});
+
 test("the list menu's trigger is named Watchlists, then the list's name it shows (WCAG 2.5.3)", () => {
   const markup = render(client({ node: fixture }));
   expect(markup).toMatch(new RegExp(`data-eid="watchlist\\.lists" aria-label="Watchlists, ${fixture.name}"[^>]*><span class="wl-title select-v">${fixture.name}</span>`));

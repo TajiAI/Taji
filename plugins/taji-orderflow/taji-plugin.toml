@@ -4,6 +4,9 @@ version = "0.1.0"
 taji = ">=0.4, <0.5"
 skill = ["SKILL.md"]
 
+[card]
+value = "Book heatmap, footprint and delta."
+
 [process]
 run = ["taji-orderflow"]
 call_timeout_s = 120

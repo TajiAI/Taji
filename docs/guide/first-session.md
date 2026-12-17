@@ -10,18 +10,21 @@ Install the app ([Install Taji](app.md)), or build it from source ([Build from s
 
 The window opens on the welcome. Click **Get started**.
 
-- The kernel, `taji`, has started on your machine: one process that owns your desks, accounts, orders and market data. The window is one of its clients.
-- On first boot it made `taji_sim`, a simulated broker inside the kernel for equities, options, futures and crypto, with no key and no vendor.
+- Taji's kernel, `taji`, is now running on your machine. It owns your desks, accounts, orders and market data; the window is one of its clients.
+- It made `taji_sim`, a simulated broker for equities, options, futures and crypto, with no key.
 
 ## 2. Open the chart
 
-The board opens on **Connect your agent**: Your agent apps lists each agent app Taji finds on this device, with **Connect** beside each ([Connect your agent](agent.md)); with none found it says so. Under it, **Link your first provider** lists what you can link. Its foot names the keyless sources that are on, ending `on, no key needed.`, then Yahoo's terms: they do not permit automated access, which is how Taji reads Yahoo Finance. Click **Continue to Taji**.
+Past the welcome, Taji walks four steps, listed at the top of the window: **Agents** connects your AI apps, **Vault** seals the vault that will hold your keys, **Accounts** links brokerages and data vendors, and **Plugins** shows the four that come built in. Click **Not now** on Agents, seal the vault and save the backup password it shows once, click **Skip for now** on Accounts, since free public data is already on, then **Open my desk**. You can connect your agent later ([Connect your agent](agent.md)).
 
-The desk opens on a daily chart of `equity:SPY` from Yahoo Finance. The picture below was captured on a made-up series, so its prices and its source tag differ from yours:
+The desk opens on a daily chart of `equity:SPY` from Yahoo Finance. The picture below was captured on a made-up series, so its prices and source tag differ from yours:
 
 ![A daily candlestick chart of a made-up SPY series with volume, labelled CSV source](examples/first-chart/shot.png)
 
-The chart draws bars the kernel serves. Its newest five, as the kernel answers `GET /get/bars?symbols=equity:SPY&timeframe=D&limit=5`:
+The chart draws bars the kernel serves, here its newest five from `GET /get/bars?symbols=equity:SPY&timeframe=D&limit=5`.
+
+<details>
+<summary>What the kernel answered</summary>
 
 ```json file="examples/first-chart/bars.json" title="bars.json"
 [
@@ -103,6 +106,8 @@ The chart draws bars the kernel serves. Its newest five, as the kernel answers `
 ]
 ```
 
+</details>
+
 *Captured 2026-12-04 on a headless kernel reading a made-up daily series for SPY: your chart shows the market on your date.*
 
 - With no key, the kernel reads these data sources:
@@ -117,13 +122,19 @@ The chart draws bars the kernel serves. Its newest five, as the kernel answers `
   | Kraken | A coin's live order book, to 1,000 levels, and trades | `ws.kraken.com` |
   | Bitstamp | A coin's live orders one by one, and trades | `ws.bitstamp.net`, `www.bitstamp.net` |
 
-- Yahoo Finance is contacted at boot; the others only when a read or a live stream asks. Uncached symbol logos come from `logos.taji.is` (`TAJI_LOGO_URL=` turns them off). To turn a source off, set `{"data.<id>": false}` in `<state dir>/settings.json` ([Configuration](../reference/configuration.md), [Security](../architecture/security.md)).
+- Yahoo Finance is contacted at boot; the others only when a read or a live stream asks. Symbol logos come from `logos.taji.is` (`TAJI_LOGO_URL=` turns them off).
+- To turn a source off, set `{"data.<id>": false}` in `<state dir>/settings.json` ([Configuration](../reference/configuration.md), [Security](../architecture/security.md)).
 
 ## 3. Place a simulated order
 
 Press `⇧T` anywhere outside a text field. The ticket opens on the chart's symbol, on a market buy, and the book chip in the top bar names the account it goes to, `taji_sim`. Set **Shares** to 1 and press **Buy**.
 
-The ticket stages the order as the account's draft, then places that draft by its revision. The kernel's answers:
+**Positions and orders** shows the order **Filled**.
+
+<details>
+<summary>What the kernel answered</summary>
+
+The ticket stages the order as the account's draft, then places that draft by its revision:
 
 ```json file="examples/first-session/stage.json" title="stage.json"
 {
@@ -139,7 +150,7 @@ The ticket stages the order as the account's draft, then places that draft by it
 }
 ```
 
-**Positions and orders** shows the order. It is the newest row of `GET /read/trading/taji_sim/orders?limit=1`:
+The order is the newest row of `GET /read/trading/taji_sim/orders?limit=1`:
 
 ```json file="examples/first-session/order.json" title="order.json"
 {
@@ -197,10 +208,11 @@ The ticket stages the order as the account's draft, then places that draft by it
 }
 ```
 
+</details>
+
 *Captured 2026-12-04 on a headless kernel.*
 
 - A market buy fills at the ask standing when it arrives, else at the first print after it ([Orders](../architecture/orders.md)).
-- The capture read the order once it filled: `state` `Filled`, `filled_qty` `1`, at the ask. **Positions and orders** shows it **Filled**.
 - Placed while the market is closed, it stays **Working** and fills on the first price of the next session.
 - No money moves: `taji_sim` is a simulator ([Trade](trading.md)).
 
@@ -210,14 +222,14 @@ Press `⌘K` and type:
 
 > Buy 1 share of SPY on `taji_sim` at market, then tell me its state and, once it fills, the price and why.
 
-Your agent stages and places the order over MCP on the same account draft the ticket uses, and the window shows its work as it goes.
+Your agent stages and places the order on the same account the ticket uses, and the window shows its work as it goes.
 
 - The order is not held for your approval, because **Agent approvals** is off on `taji_sim` ([Trade](trading.md)).
 - The same prompt works from your own agent app once it is connected ([Connect your agent](agent.md)).
 
-## 5. Seal your vault
+## 5. Your vault
 
-Open **Connections**, click the **Vault** row, and click **Seal your vault** (**Seal your vault with Touch ID** on a Mac that has it, **Seal your vault with Windows Hello** on Windows 11 24H2 or later that has it). Copy the backup password, which Taji shows once and cannot recover, and click **I saved it**.
+You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Connections**, click **Settings** on the **Vault** row, then **New backup password**.
 
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 
@@ -228,7 +240,7 @@ The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Applica
 
 - **The chart stays empty.** The kernel reads Yahoo Finance over the network. Check your connection, and that `data.yahoo` is not `false` in `<state dir>/settings.json`.
 - **The order stays Working.** The market is closed, or no price has reached `taji_sim` since you placed it. It fills on the first price that arrives.
-- **`touchid: unbound on this build …` or `hello: unbound on this build …` in `<state dir>/taji.log`.** This build's Touch ID or Windows Hello slot is not bound to Taji's signature. Sealing with either still works, and the sheet says what it guards against: someone else using this device or a copied disk, not other software running as you. Your backup password always opens the vault.
+- **`touchid: unbound on this build …` or `hello: unbound on this build …` in `<state dir>/taji.log`.** This build's Touch ID or Windows Hello slot is not bound to Taji's signature. Sealing with either still works, and the Vault step says what it guards against: someone else using this device or a copied disk, not other software running as you. Your backup password always opens the vault.
 
 ## Next
 

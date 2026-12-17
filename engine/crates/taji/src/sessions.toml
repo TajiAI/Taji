@@ -16,7 +16,7 @@ reads = [
 
 [[products]]
 name = "sessions"
-description = "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels."
+description = "Each regular session's opening gap and the prior session's, week's, month's and swing levels."
 shape = "values"
 needs = [{ product = "bars", span = "history" }]
 model = "Prior, week and month levels from the session bars before the session (an equity's D bars, a future's regular 30m bars), swings a high or low beyond the 5 sessions each side, ATR(14, RMA) at the prior session; the gap off the session's first regular bar at the bar word's tier."
@@ -43,7 +43,7 @@ columns = [
 
 [[products]]
 name = "paths"
-description = "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path."
+description = "A path study's price bands and past paths, one row per bar from today's entry."
 shape = "values"
 needs = [{ product = "bars", span = "history" }]
 model = "The entry bar's close times one plus each percentile of the study's past mean paths at that offset, and times one plus each period's mean path there, the nearest days' first; the first row at the entry bar, each next one bar on the study's session calendar. No rows under the floor of 30 periods, for a symbol other than the study's, or with no entry still forming."
@@ -105,15 +105,19 @@ style = [
 [[ui.panes]]
 kind = "taji.table"
 label = "Table"
+description = "A data product's rows, or a stored table, in the columns you pick."
 
 [[ui.panes]]
 kind = "taji.card"
 label = "Card"
+description = "A study's odds, or a product's latest row, as a card."
 
 [[ui.panes]]
 kind = "taji.profile"
 label = "Profile"
+description = "A product's latest values drawn as bars by price."
 
 [[ui.panes]]
 kind = "taji.levels"
 label = "Levels"
+description = "A chart's key levels and how far price is from each."

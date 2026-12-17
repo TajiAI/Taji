@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "A US broker for stocks, options and futures, reached with your own TradeStation API key."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Stocks, options, futures"
+cost = "Funded account"
+needs = "API key"
+feed = "Real-time"
+
 [[sources]]
 id = "tradestation"
 

@@ -32,8 +32,8 @@
 
   /* 4.5:1 on what they rest on (tokens.test.ts) */
   --ink:   #e5e6e8;
-  --ink-2: #9f9fa3;  /* labels, column heads: 4.5:1 on the hover and pressed fills too */
-  --ink-3: #66676b;  /* hints, disabled; never the only carrier of a fact */
+  --ink-2: #b4b4b8;  /* body and secondary text, column heads: ~9:1 on --ground, 4.5:1 on the hover and pressed fills too */
+  --ink-3: #808185;  /* hints, disabled: 4.5:1 on the panels; never the only carrier of a fact */
   --ink-on:    #f2f2f2;  /* a menu's current row, inverted, its words --ground */
   --ink-on-2:  #5c5c5c;  /* that row's secondary words: ~6:1 on --ink-on */
   --ink-day:   #000000;  /* a picked calendar day's number on --ink-on */
@@ -213,7 +213,6 @@
   --surface-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 40%), 0 16px 40px -24px rgb(0 0 0 / 70%);
   /* a hovered or dragged chart mark's lift, in the mark's own colour: currentColor, since a var() here resolves at :root */
   --mark-lit: 0 0 8px color-mix(in oklch, currentColor 45%, transparent);
-  --seg-lit: 0 0 22px color-mix(in srgb, var(--accent) 60%, transparent);  /* the kernel strip's lit segment (ui/src/shell/kernel-strip.css) */
   --marks-right: var(--sp-12);  /* order pills from the plot's right edge */
 
   /* illustrations: line only */
@@ -291,7 +290,7 @@
   --dur-pulse: 2s;  --dur-blink: 1s;  --dur-spin: 900ms;  /* live dot, reconnecting dot, spinner */
   --dur-connecting: 1400ms;  --dur-typing: 1200ms;  /* a row's connecting dot (ui/src/connections/RowState.tsx), the agent's typing dots (ui/src/agent/Agent.tsx): their own tempos, not --dur-pulse */
   --dur-tick: 1s;  /* a countdown's step: a ring draining in time with its seconds (plugins/chart/ui/Limits.tsx) */
-  --dur-shim: 1.8s;  /* the kernel readout's busy shimmer (ui/src/shell/kernel-strip.css) */
+  --dur-shim: 1.8s;  /* the agent readout's shimmer (ui/src/shell/kernel-strip.css) */
   --dur-enter: 280ms;  --dur-rim: 1.6s;  /* a pane's entrance: its body fading in, its accent rim run once, peaking at a quarter (ui/src/shell/enter.css) */
   --dur-heard: 700ms;  /* the user's line on the call bar fading, after as long held (`HELD`, ui/src/agent/VoiceBar.tsx) */
   --ease-out:    cubic-bezier(0.22, 0.61, 0.36, 1);

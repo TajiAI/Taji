@@ -603,7 +603,7 @@ test("a marks group carries its members' stamps: the newest knowable_utc, record
   ]);
 });
 
-test("a stream with every sends a values slice forming and a marks slice once closed, never forming", async () => {
+test("a stream with every sends a values slice forming and a marks slice once a later row closes it, never forming", async () => {
   const { tableFromIPC } = await import("apache-arrow");
   install(flatScene([{ ts_utc: 10, level: 1 }]));
   const heard: { id: unknown; rows: Record<string, unknown>[] }[] = [];
@@ -628,6 +628,11 @@ test("a stream with every sends a values slice forming and a marks slice once cl
     ["v", [[240, 8, false], [300, 9, true]]],
     ["m", [[240, 3, false]]],
   ]);
+  // The held slice goes out with the push whose later row closes it.
+  heard.length = 0;
+  w.__product("taji-orderflow.prints", [print(360, 10, 5, 1)]);
+  await until(() => heard.length >= 1);
+  expect(heard.map((one) => [one.id, one.rows.map((row) => [Number(row.ts_utc), Number(row.size)])])).toEqual([["m", [[300, 4]]]]);
   socket.close();
 });
 
@@ -846,6 +851,16 @@ test("__product frames pushed rows to every open stream of the product: folded f
     ["c2", false, [3]],
   ]);
   socket.close();
+});
+
+test("a read after __product serves the pushed rows, past a heat node's span as on a stored node", async () => {
+  install(cellsScene({ rows: [], heat: { ...HEAT_BASE, half: 1, from: 1_000_000, to: 1_000_060 } }));
+  const w = globalThis as unknown as { __product: (product: string, rows: Record<string, unknown>[]) => void };
+  w.__product("taji-orderflow.depth", [base(1_000_060, [10], [7])]);
+  w.__product("taji-orderflow.prints", [{ ts_utc: 1_000_061, ts_ms: 1_000_061_500, price: 10, size: 3, side: 1 }]);
+  expect(((await cellRows("&from=1000059")) as { rows: Record<string, unknown>[] }).rows.map((row) => Number(row.ts_utc))).toEqual([1_000_059, 1_000_060]);
+  const prints = (await (await mock.fetch("http://mock/get/taji-orderflow.prints?symbols=future:ESZ26")).json()) as { rows: { size: number }[] };
+  expect(prints.rows.map((row) => row.size)).toEqual([3]);
 });
 
 const et = (iso: string) => Date.parse(`${iso}-04:00`) / 1000;
