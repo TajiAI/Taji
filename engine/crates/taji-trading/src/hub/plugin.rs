@@ -19,7 +19,9 @@ pub use taji_plugin::vendor::{
     Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, Plan, Row, Seat,
     Seated, Source, VenueArm,
 };
-use taji_plugin::vendor::{BarsParse, Buyer, Gate, Host, VendorError, Warm, WorkerAsk};
+use taji_plugin::vendor::{
+    BarsParse, Buyer, Gate, Host, SourceOption, VendorError, Warm, WorkerAsk,
+};
 #[cfg(test)]
 pub use taji_plugin::vendor::{Rows, Words};
 use taji_python::Worker;
@@ -190,6 +192,15 @@ pub fn seat(p: ProviderId) -> Option<Seat> {
 #[must_use]
 pub fn opt_in(p: ProviderId) -> bool {
     facts(p).is_some_and(|f| f.opt_in)
+}
+
+/// Every option an admitted source declares ([`Facts::options`]), with its provider.
+#[must_use]
+pub fn declared_options() -> Vec<(ProviderId, &'static SourceOption)> {
+    (admitted().iter())
+        .filter_map(|facts| Some((ProviderId::from_wire(facts.id)?, facts.options)))
+        .flat_map(|(p, options)| options.iter().map(move |option| (p, option)))
+        .collect()
 }
 
 /// Every provider with a source and what it is seated on, in table order.

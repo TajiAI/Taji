@@ -27461,6 +27461,24 @@ fn wakes_agent_the_agents_set_of_its_wakes_parks() {
     the_agent_cannot_set("taji.agent.wakes");
 }
 
+/// An option a provider declares is the user's to switch: the agent may not
+/// switch it unapproved.
+#[test]
+fn an_agents_option_set_parks() {
+    static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "option-parked",
+        options: &[taji_plugin::vendor::SourceOption {
+            key: "window",
+            label: "Window",
+            caption: "A window.",
+            products: &[],
+        }],
+        ..taji_plugin::vendor::Facts::NONE
+    };
+    let _registered = super::settings::tests::OptIn::registered(&FACTS);
+    the_agent_cannot_set("data.option-parked.window");
+}
+
 const W1: &str = "00000000-0000-0000-0000-0000000000a1";
 
 /// The wire over an app holding one watch, [`W1`] on desk `d1`, whose stored

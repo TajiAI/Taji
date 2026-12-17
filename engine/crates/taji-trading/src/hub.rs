@@ -104,8 +104,8 @@ pub use get::{
     schema as answer_schema,
 };
 pub use plugin::{
-    bars_cap, book_scope, capacity, capped, home as plugin_home, offer, opt_in, sampled, seat,
-    seats,
+    bars_cap, book_scope, capacity, capped, declared_options, home as plugin_home, offer, opt_in,
+    sampled, seat, seats,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};
@@ -2564,6 +2564,8 @@ pub struct Hub {
     /// The providers whose data the user switched off ([`Hub::data_off`]):
     /// seated, linked and tradable, never read.
     off: Mutex<Vec<ProviderId>>,
+    /// The options the user switched on ([`Hub::options_on`]).
+    options: Mutex<Vec<(ProviderId, &'static str)>>,
     /// This device's store: every read answers from it first.
     store: Store,
     /// Each provider's door to its vendor ([`gate`]).
@@ -2921,6 +2923,7 @@ impl Hub {
             locked: Mutex::default(),
             unseated: Mutex::default(),
             off: Mutex::default(),
+            options: Mutex::default(),
             clients: Mutex::new(clients),
             store,
             gates: RwLock::new(gates),
@@ -3036,6 +3039,7 @@ impl Hub {
             locked: Mutex::default(),
             unseated: Mutex::new(held.refused.clone()),
             off: Mutex::new(off),
+            options: Mutex::default(),
             store: Store::open(),
             gates: RwLock::new(gates),
             ticks: stream::Streams::default(),
@@ -3456,10 +3460,17 @@ impl Hub {
         Some(seated.kept)
     }
 
-    /// `p`'s source told whether this hub reads it ([`plugin::Source::switch`]).
+    /// `p`'s source told whether this hub reads it ([`plugin::Source::switch`]),
+    /// then whether each option it declares is on, never while it is not read
+    /// ([`plugin::Source::option`]).
     fn switch(&self, p: ProviderId, on: bool) {
         if let Ok(source) = self.plugin(p) {
-            source.switch(&self.cx(p), on);
+            let cx = self.cx(p);
+            source.switch(&cx, on);
+            let set = lock(&self.options).clone();
+            for option in source.facts().options {
+                source.option(&cx, option.key, on && set.contains(&(p, option.key)));
+            }
         }
     }
 
@@ -3822,6 +3833,35 @@ impl Hub {
         for provider in newly {
             self.lapse(provider, &source::off_words(provider));
         }
+    }
+
+    /// The options switched on now, each `(provider, key)`
+    /// ([`plugin::Facts::options`]): each seated source one entered or left the
+    /// list of is told its option is on where its data is on too.
+    pub fn options_on(&self, on: Vec<(ProviderId, &'static str)>) {
+        let seating = lock(&self.seating);
+        let moved: Vec<_> = {
+            let mut held = lock(&self.options);
+            let moved = (held.iter().chain(&on))
+                .filter(|option| held.contains(option) != on.contains(option))
+                .copied()
+                .collect();
+            held.clone_from(&on);
+            moved
+        };
+        let (wanted, off) = (lock(&self.wanted).clone(), self.off());
+        for (p, key) in moved {
+            if wanted.contains(&p)
+                && let Ok(source) = self.plugin(p)
+            {
+                source.option(
+                    &self.cx(p),
+                    key,
+                    !off.contains(&p) && on.contains(&(p, key)),
+                );
+            }
+        }
+        drop(seating);
     }
 
     /// [`Hub::data_off`]'s providers.

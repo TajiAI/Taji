@@ -277,9 +277,10 @@ impl Plane {
 }
 
 /// `hub`'s providers off where its state dir's `data.<provider>` setting is
-/// `false`.
-fn switch_data(hub: &taji_trading::hub::Hub) {
+/// `false`, and their options on where `data.<provider>.<key>` is `true`.
+pub(crate) fn switch_data(hub: &taji_trading::hub::Hub) {
     hub.data_off(crate::wire::settings::data_off(hub.state_dir()));
+    hub.options_on(crate::wire::settings::options_on(hub.state_dir()));
 }
 
 #[async_trait::async_trait]
