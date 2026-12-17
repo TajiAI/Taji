@@ -7,11 +7,11 @@ import coverage from "../../../engine/crates/taji/tests/fixtures/wire/data-cover
 import equity from "../../../engine/crates/taji/tests/fixtures/wire/data-coverage-equity.json";
 import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
-import panels from "../../../engine/crates/taji/tests/fixtures/wire/data-panels.json";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 import type { LinkNode } from "@taji/plugin";
 import type { ChannelRow } from "./Channels";
 import type { RemoteNode } from "./Remote";
+import { pageProps } from "./testPage";
 import type { Flow, FlowsNode, Hand } from "../link/flows";
 import { named } from "@taji/kit/link/forms";
 
@@ -143,20 +143,45 @@ test("a refused link/forms read says why in each class panel, never an empty fra
 });
 
 /** A provider's page over `link`, whose `forms` and plugin rows are the fixtures'. */
-function pageOf(provider: string, kind: "venue" | "data", link: object) {
+function pageOf(provider: string, link: object) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   client.setQueryData(["read", "link/forms"], forms);
   client.setQueryData(["read", "plugins"], root.plugins);
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <ProviderPage provider={provider} kind={kind} link={link as LinkNode} node={coverage as never} panels={panels as never} onBack={() => {}} onMatrix={() => {}} />
+      <ProviderPage {...pageProps(provider, link)} onBack={() => {}} />
     </QueryClientProvider>,
   );
 }
 
+test("an unlinked provider's page: Not linked, a Link in its form's words, what linking adds and its Coverage; no switch, accounts or Unlink", () => {
+  const markup = pageOf("schwab", linked);
+  expect(markup).toContain('data-eid="prov.page.status">Not linked<');
+  const door = forms.forms.find((one) => one.plugin === "schwab")!;
+  expect(markup).toMatch(new RegExp(`data-eid="prov.page.link.schwab"[^>]*>[\\s\\S]*?${door.act}`));
+  expect(markup).toContain('data-eid="prov.page.adds"');
+  expect(markup).toContain('data-eid="prov.page.classes"');
+  expect(markup).toContain('data-eid="prov.page.tab.equity"');
+  for (const gone of ["prov.page.use", "prov.page.accounts", "prov.page.unlink", "prov.page.matrix"]) expect(markup).not.toContain(`data-eid="${gone}"`);
+});
+
+test("a provider's Coverage opens on the address's class where the provider has it, else on its first", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  const on = (key: string, cls: string) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ProviderPage {...pageProps(key, linked)} cls={cls} onBack={() => {}} />
+      </QueryClientProvider>,
+    );
+  expect(on("alpaca", "option")).toContain('data-eid="prov.page.cov.option"');
+  expect(on("alpaca", "nonesuch")).toContain('data-eid="prov.page.cov.equity"');
+});
+
 test("a provider's page ends on the licence, the no-warranty notice and the source link", () => {
-  for (const [provider, kind] of [["alpaca", "venue"], ["databento", "data"]] as const) {
-    const markup = pageOf(provider, kind, linked);
+  for (const provider of ["alpaca", "databento"]) {
+    const markup = pageOf(provider, linked);
     expect(markup).toContain('data-eid="prov.page.licence"');
     expect(markup).toContain("Apache-2.0");
     expect(markup).toContain("no warranty");
@@ -167,29 +192,29 @@ test("a provider's page ends on the licence, the no-warranty notice and the sour
 test("the Allocated column draws only while some account has capital allocated", () => {
   const base = linked.accounts.find((row) => row.brokerage === "alpaca")!;
   const withUsd = (usd: string) => ({ ...linked, accounts: [{ ...base, allocated_usd: usd }] });
-  expect(pageOf("alpaca", "venue", withUsd("0"))).not.toContain("Allocated");
-  expect(pageOf("alpaca", "venue", withUsd("10000"))).toContain("Allocated");
+  expect(pageOf("alpaca", withUsd("0"))).not.toContain("Allocated");
+  expect(pageOf("alpaca", withUsd("10000"))).toContain("Allocated");
 });
 
 test("a string tier draws as a label, with Check again on a venue and not on a data provider", () => {
-  const venue = pageOf("alpaca", "venue", linked);
+  const venue = pageOf("alpaca", linked);
   expect(venue).toContain("Basic");
   expect(venue).toContain("Check again");
-  const data = pageOf("databento", "data", linked);
+  const data = pageOf("databento", linked);
   expect(data).toContain("Monthly plan");
   expect(data).not.toContain("Check again");
 });
 
 test("a venue whose plan was never detected draws Unknown with Check again; a data provider with no tier draws no plan", () => {
   const undetected = { ...linked, venues: { alpaca: { ...linked.venues.alpaca, tier: null } } };
-  const venue = pageOf("alpaca", "venue", undetected);
+  const venue = pageOf("alpaca", undetected);
   expect(venue).toContain("Unknown");
   expect(venue).toContain("Check again");
-  expect(pageOf("fred", "data", linked)).not.toContain('data-eid="prov.page.plan"');
+  expect(pageOf("fred", linked)).not.toContain('data-eid="prov.page.plan"');
 });
 
 test("an object tier draws the per-class table, one row per class", () => {
-  const markup = pageOf("massive", "data", { ...linked, data: { ...linked.data, massive: { tier: { equity: "realtime", option: "refused", index: null }, live: true } } });
+  const markup = pageOf("massive", { ...linked, data: { ...linked.data, massive: { tier: { equity: "realtime", option: "refused", index: null }, live: true } } });
   expect(markup).toContain('data-eid="prov.page.plan"');
   expect(markup).toContain("realtime");
   expect(markup).toContain("refused");
@@ -199,8 +224,8 @@ test("an object tier draws the per-class table, one row per class", () => {
 
 test("a re-link button reads the form's redo; a sign-in due shows from refresh_by_utc, whichever the plugin", () => {
   const own = (over: object) => ({ ...linked, venues: { alpaca: { ...linked.venues.alpaca, source: "vault", ...over } } });
-  expect(pageOf("alpaca", "venue", own({}))).toContain("Replace key");
-  expect(pageOf("alpaca", "venue", own({ method: "oauth", refresh_by_utc: 1788000000, relink: true }))).toContain("sign in again");
+  expect(pageOf("alpaca", own({}))).toContain("Replace key");
+  expect(pageOf("alpaca", own({ method: "oauth", refresh_by_utc: 1788000000, relink: true }))).toContain("sign in again");
 });
 
 /** The cards over `link/forms` narrowed to `keep`, nothing linked, and `flows` and `agent/adapters` when given. */
@@ -226,7 +251,7 @@ function rowOf(markup: string, key: string) {
   return markup.slice(at, next === -1 ? markup.indexOf("</section>", at) : next);
 }
 
-test("with nothing linked every brokerage and data row with a form says Link, on its paper form where it has one; a keyless one has none", () => {
+test("with nothing linked every brokerage and data row with a form says Link, on its paper form where it has one, and opens its page; a keyless one has no Link", () => {
   const all = board();
   for (const [key, form] of [
     ["alpaca", "alpaca-paper"],
@@ -238,15 +263,15 @@ test("with nothing linked every brokerage and data row with a form says Link, on
     expect(rowOf(all, key)).toContain(`data-eid="prov.${key}.link"`);
     expect(rowOf(all, key)).toContain(`data-form="${form}"`);
     expect(rowOf(all, key)).toContain(`aria-label="Link ${named(key)}"`);
+    expect(rowOf(all, key)).toContain(`data-eid="prov.${key}.open"`);
   }
   const brokerages = all.slice(all.indexOf('data-eid="cx.brokerages"'), all.indexOf('data-eid="cx.data"'));
   expect(brokerages).toContain('data-eid="prov.alpaca"');
   expect(brokerages).not.toContain('data-eid="prov.databento"');
   expect(all.slice(all.indexOf('data-eid="cx.data"'))).toContain('data-eid="prov.databento.link"');
   for (const form of ["alpaca-live", "ibkr-live", "tradovate-live"]) expect(all).not.toContain(`data-form="${form}"`);
-  // no switch on any row; no page for an unlinked one
+  // no switch on any row
   expect(all).not.toContain('role="switch"');
-  expect(all).not.toContain('.open"');
   expect([...all.matchAll(/<button[^>]*data-form="[^"]*"[^>]*>/g)].length).toBe(11);
 
   // Keyless providers linked (as a fresh kernel answers) are the free line's, with no Link.
@@ -291,7 +316,7 @@ function approvalSwitches(paper: boolean, live: boolean) {
     { ...base, approvals: paper },
     { ...base, id: `${base.brokerage}_live_0000`, live: true, approvals: live },
   ];
-  const markup = pageOf(base.brokerage, "venue", { ...linked, accounts: rows });
+  const markup = pageOf(base.brokerage, { ...linked, accounts: rows });
   return [...markup.matchAll(/aria-checked="(true|false)" data-eid="prov\.page\.approvals"/g)].map((one) => one[1]);
 }
 
@@ -472,7 +497,7 @@ test("a handed flow wears HandStrip's row on its channel row and provider-page s
   provClient.setQueryData(["read", "flows"], flows);
   const provMarkup = renderToStaticMarkup(
     <QueryClientProvider client={provClient}>
-      <ProviderPage provider="alpaca" kind="venue" link={{ ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode} node={coverage as never} panels={panels as never} onBack={() => {}} onMatrix={() => {}} />
+      <ProviderPage {...pageProps("alpaca", { ...(root.link as unknown as LinkNode), accounts: [], venues: {} })} onBack={() => {}} />
     </QueryClientProvider>,
   );
   const paperStage = provMarkup.slice(provMarkup.indexOf('data-eid="prov.page.stage.paper"'), provMarkup.indexOf('data-eid="prov.page.stage.live"'));

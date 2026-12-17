@@ -8,7 +8,7 @@ import { openLink, unlockAgain } from "../link/Sheet";
 import { VaultRows } from "../link/Vault";
 import "../link/wipe.css";
 import { type LinkNode, invalidate, useDisplayTz, verb } from "@taji/plugin";
-import { Back } from "./Provider";
+import { Back } from "./Back";
 import Act from "@taji/kit/ui/Act";
 
 /** The vault's state in one line, as the page head reads it; `short` for the list's narrow row, where a lock time means unlocked. */

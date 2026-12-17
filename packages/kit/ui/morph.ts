@@ -3,7 +3,7 @@
 // flies into the new content's shape, and over the flight's last stretch it
 // dissolves as the real DOM fades in beneath, so it never rests as dots.
 // Particles exist only during the change; at rest the text is real DOM and the renderer is parked, asking no frame.
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { Cloud, Pt } from "./cloud";
 
@@ -14,10 +14,6 @@ const SS = 2;
 /** One point per STEP CSS pixels each way: a calm cloud, not every pixel. */
 const STEP = 2;
 const FLY = 0.75;
-/** The first load forms out of a random cloud, slower. */
-const INTRO = 2.4;
-/** Nothing is hidden for the intro longer than this (ms): content whose data or cloud is slow shows plainly. */
-const WARM = 3000;
 
 type Sample = { pts: Pt[]; W: number; H: number };
 
@@ -164,7 +160,7 @@ async function play(
   inner: HTMLElement,
   gl: HTMLCanvasElement,
   cloud: () => Cloud | null | Promise<Cloud | null>,
-  from: Sample | null,
+  from: Sample,
   top: number,
   band: (h: number) => number,
   cut: () => boolean,
@@ -175,14 +171,14 @@ async function play(
     await nextFrame();
     if (cut()) return;
     const next = sample(inner, top, band(inner.offsetHeight));
-    const H = Math.max(from?.H ?? 0, next.H);
+    const H = Math.max(from.H, next.H);
     gl.style.top = `${top - PAD}px`;
     gl.style.height = `${H}px`;
     gl.hidden = false;
-    if (from) stage.style.height = `${inner.offsetHeight}px`;
+    stage.style.height = `${inner.offsetHeight}px`;
     const one = await cloud();
     if (!one || cut()) return;
-    await one.fly(from ? from.pts : scatter(next), next.pts, next.W, H, from ? FLY : INTRO, (o) => {
+    await one.fly(from.pts, next.pts, next.W, H, FLY, (o) => {
       // A cut flight's last frames are not the page's: the morph that cut it owns `inner` now.
       if (!cut()) inner.style.opacity = String(o);
     });
@@ -203,121 +199,12 @@ async function play(
 /** Whether `content` is hidden for the intro: from mount, unless it is a frame (`framed`), then from `ready` (`readied`) until the intro; never under reduced motion. */
 export const veiled = (readied: boolean, framed: boolean, reduced: boolean): boolean => !reduced && (readied || !framed);
 
-/** Shows `content` as it is: its intro has run, or never will. */
-function revealIn(content: RefObject<HTMLElement | null>, introduced: RefObject<boolean>): void {
-  introduced.current = true;
-  if (content.current) content.current.style.opacity = "";
-}
-
-/** A random elliptical cloud over the band, unlit, one point per point of `to`. */
-const scatter = (to: Sample): Pt[] =>
-  to.pts.map((p) => {
-    const a = Math.random() * Math.PI * 2;
-    const r = Math.pow(Math.random(), 0.6) * Math.hypot(to.W, to.H) * 0.6;
-    return [to.W / 2 + Math.cos(a) * r, to.H / 2 + Math.sin(a) * r * 0.7, p[2]!, p[3]!, p[4]!, 0, 0.5 + Math.random() * 2.2];
-  });
-
 /**
- * `morph(mutate)` commits `mutate` at once and plays the change as particles:
- * `box` keeps the old height and eases to the new one, `content` is what is
- * sampled and faded, `canvas` draws the cloud. A request during a morph cuts
- * it and flies from what is committed, so a click never waits. Once `ready`
- * (the content has its data), the first load forms out of a random cloud.
- * `framed`: what `content` shows before `ready` is the panel's empty frame,
- * shown until then; anything else is hidden from mount. Reduced motion, or no
- * WebGPU or WebGL2, commits without the cloud.
- */
-export function useMorph(
-  box: RefObject<HTMLElement | null>,
-  content: RefObject<HTMLElement | null>,
-  canvas: RefObject<HTMLCanvasElement | null>,
-  ready: boolean,
-  framed = false,
-): (mutate: () => void) => void {
-  // State starts the intro; the ref serves a caller holding an older `morph` (a key handler).
-  const [sky, setSky] = useState<Cloud | null>(null);
-  const skyRef = useRef<Cloud | null>(null);
-  const turn = useRef(0);
-  const introduced = useRef(false);
-  const readied = useRef(false);
-  /** When the content was first hidden for the intro (ms, `performance.now()`), null while it shows. */
-  const hidden = useRef<number | null>(null);
-  const reveal = () => revealIn(content, introduced);
-
-  // Hidden until the intro forms it, so what it holds never shows, vanishes and re-forms; a frame holds nothing, so it shows.
-  useLayoutEffect(() => {
-    readied.current ||= ready;
-    if (introduced.current || !content.current) return;
-    const hide = veiled(readied.current, framed, still());
-    if (hide) hidden.current ??= performance.now();
-    content.current.style.opacity = hide ? "0" : "";
-  }, [content, ready, framed]);
-
-  // However long its data takes, the intro forms it once it lands; only a wait past WARM while hidden shows it plainly.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `reveal` reads refs only
-  useEffect(() => {
-    if (introduced.current || hidden.current === null) return;
-    const late = window.setTimeout(() => !introduced.current && reveal(), hidden.current + WARM - performance.now());
-    return () => window.clearTimeout(late);
-  }, [ready, framed]);
-
-  useEffect(() => {
-    let live = true;
-    let made: Cloud | null = null;
-    if (canvas.current && !still()) {
-      createCloud(canvas.current)
-        .then((one) => {
-          made = one;
-          if (live) {
-            skyRef.current = one;
-            setSky(one);
-          }
-          else one.dispose();
-        })
-        .catch(() => revealIn(content, introduced));
-    } else revealIn(content, introduced);
-    return () => {
-      live = false;
-      skyRef.current = null;
-      setSky(null);
-      made?.dispose();
-    };
-  }, [canvas, content]);
-
-  /** Flies to what `content` shows now, from `from` (null: the random cloud). */
-  const fly = (from: Sample | null, top: number, band: (h: number) => number, mine: number) =>
-    play(box.current!, content.current!, canvas.current!, () => skyRef.current, from, top, band, () => turn.current !== mine);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `fly` reads refs only
-  useEffect(() => {
-    if (!sky || !ready || introduced.current || !box.current || !content.current || !canvas.current) return;
-    introduced.current = true;
-    const { top, band } = bandOf(content.current);
-    void fly(null, top, band, ++turn.current);
-  }, [sky, ready]);
-
-  return (mutate) => {
-    const stage = box.current;
-    const inner = content.current;
-    const one = skyRef.current;
-    if (!stage || !inner || inner.offsetWidth === 0 || !canvas.current || !one || still()) {
-      mutate();
-      return;
-    }
-    one.stop();
-    introduced.current = true;
-    const mine = ++turn.current;
-    const { top, band } = bandOf(inner);
-    stage.style.height = `${stage.offsetHeight}px`;
-    const old = sampled(stage, inner, canvas.current, top, band, mutate);
-    if (old) void fly(old, top, band, mine);
-  };
-}
-
-/**
- * `useMorph` for a surface that changes rarely and sits beside copies of itself
- * (the pane legend): no intro, and no GPU held at rest — each call makes its
- * own canvas and cloud and frees both when it lands or is cut.
+ * `flight(mutate)` commits `mutate` at once and plays the change as particles: `box` keeps the old height and eases to
+ * the new one, `content` is what is sampled and faded. A request during a flight cuts it and flies from what is
+ * committed, so a click never waits. For a surface that changes rarely and sits beside copies of itself (the pane
+ * legend): no GPU held at rest — each call makes its own canvas and cloud and frees both when it lands or is cut.
+ * Reduced motion, or no WebGPU or WebGL2, commits without the cloud.
  */
 export function useFlight(box: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>): (mutate: () => void) => void {
   const turn = useRef(0);

@@ -1,4 +1,4 @@
-// Connections' Recorder: the Vault card's third row and its page, off `GET /read/recorder`. The switch keeps
+// Settings' Recorder: its section's row and its page, off `GET /read/recorder`. The switch keeps
 // `recorder_off` (`ui/settings/set`), shown at once and replaced by the kernel's `changed recorder`; the page lists what
 // it holds, off or on, and the store's size on disk. Its Tape block keeps `recorder_tape` as written and `recorder_tape_days`;
 // the kernel judges each entry (`not an item`) and frames `changed recorder` as it reads one.
@@ -13,7 +13,7 @@ import Switch from "@taji/kit/ui/Switch";
 import Table, { features } from "@taji/kit/table/Table";
 import { RowName } from "./Channels";
 import { bytesOf, recorderLine, type RecordingsNode } from "./model";
-import { Back } from "./Provider";
+import { Back } from "./Back";
 
 type Item = RecordingsNode["rows"][number];
 

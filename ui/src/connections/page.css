@@ -267,6 +267,8 @@
 :is(.connections,.settings) .ppage-cap{font-size:var(--fs-page-caption);color:var(--ink-2)}
 :is(.connections,.settings) .ppage-use{display:flex;flex-direction:column;align-items:flex-start;margin-top:var(--sp-12)}
 :is(.connections,.settings) .ppage-use .ppage-cap:not(:empty){margin-top:var(--sp-6)}
+.connections .ppage-link{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin-top:var(--sp-12)}
+.connections .pcov-head{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-12);margin-bottom:var(--sp-8)}
 :is(.connections,.settings) .psec{display:flex;flex-direction:column;gap:var(--sp-8)}
 :is(.connections,.settings) .psec-label{margin:0;font-size:var(--fs-table-3);font-weight:500;color:var(--ink-2)}
 :is(.connections,.settings) .psec-cap{margin:0;font-size:var(--fs-table-3);color:var(--ink-2)}

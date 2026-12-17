@@ -7,7 +7,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { tableFromIPC } from "apache-arrow";
 import { chromium, type Browser, type Locator, type Page, type Response, type Route, type WebSocketRoute } from "playwright-core";
-import { caps, CLASSES, drawn, linkedByUser, providers, venuesOf, type CoverageNode, type PluginKind, type ProviderRow } from "../src/connections/model";
+import { caps, CLASSES, drawn, providers, venuesOf, type CoverageNode, type PluginKind, type ProviderRow } from "../src/connections/model";
 import { dataSheet } from "../src/connections/data";
 import type { Coverage } from "../src/data/model";
 import type { FreshRow } from "@taji/kit/connections/fresh";
@@ -2493,9 +2493,9 @@ async function expected(answer: Response): Promise<boolean> {
 }
 const statusIn = (said: string) => Number(/status of (\d+)/.exec(said)?.[1] ?? 0);
 
-/** The page with its rows in hand: `data-caps` is the coverage read's, the head's sum waits on the link forms too. */
+/** The page with its rows in hand: `data-caps` is the coverage read's; a provider row waits on the link forms and plugin rows too. */
 const onConnections = (page: Page) =>
-  page.waitForSelector('[data-eid="connections"][data-caps]:not([data-caps="0"]) [data-eid="connections.head"] .sum:not(:empty)', { timeout: 30_000 });
+  page.waitForSelector('[data-eid="connections"][data-caps]:not([data-caps="0"]) :is([data-eid="cx.brokerages"] .cx-row, [data-eid="compare"], [data-eid^="prov.page."])', { timeout: 30_000 });
 
 /** The window names no MCP tool: the user reads words, not the agent's verbs. */
 async function noTools(step: string, one: Page) {
@@ -2509,7 +2509,7 @@ async function clearOfSheet(step: string, page: Page) {
   await onConnections(page);
   await nap(400); // the page's re-fit, so the measure is the settled layout
   const sheet = (await page.locator('[data-eid="link.sheet"]').boundingBox())!;
-  const right = await page.locator(".panel.on td[data-state], .first-link .fl-card").evaluateAll((all) =>
+  const right = await page.locator(".panel.on td[data-state], .bento .cx-row").evaluateAll((all) =>
     Math.max(...all.map((one) => Math.min(one.getBoundingClientRect().right, one.closest(".tbl")?.getBoundingClientRect().right ?? Infinity))),
   );
   right <= sheet.x
@@ -2518,9 +2518,9 @@ async function clearOfSheet(step: string, page: Page) {
 }
 
 /**
- * slice connections — the page on the kernel's own `data/coverage` and `link`.
- * The model is imported so every expectation is derived from the same wire
- * reads the page drew, never from a word written here.
+ * slice connections — the page on the kernel's own `data/coverage` and `link`: the cards, a row's page and Back, then
+ * Compare, and Settings from the Account menu. The model is imported so every expectation is derived from the same
+ * wire reads the page drew, never from a word written here.
  */
 async function sliceConnections(browser: Browser) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -2535,106 +2535,106 @@ async function sliceConnections(browser: Browser) {
   page.on("response", (answer) => {
     if (answer.status() >= 400 && ours(answer.url())) noise.push(`${answer.status()} ${answer.url()}`);
   });
+  const eids = (selector: string, cut: RegExp) =>
+    page.locator(selector).evaluateAll((all, cut) => all.map((one) => (one.getAttribute("data-eid") ?? "").replace(new RegExp(cut), "")), cut.source);
 
-  // ── c1. the page is the page ──────────────────────────────────────────────
+  // ── c1. the page is the showcase: the headline over the cards ─────────────
   await page.goto(`${await opening(false, "connections")}`, { waitUntil: "domcontentloaded" });
   await onConnections(page);
   is("c1 Connections is the page", true, await page.locator('[data-eid="connections"]').isVisible());
-  is("c1 the title", "Connections", (await page.locator('[data-eid="page.title"]').textContent())?.trim());
-  // ── c0. nothing linked, the page is the first link's pick: a card per provider the window links; Compare shows the list and matrix ──
-  {
-    const rows0 = providers((await read("data/coverage")) as CoverageNode, (await read("link")) as LinkNode, ((await read("link/forms")) as FormsNode).forms, await pluginKinds());
-    const firstLink = page.locator('[data-eid="first.link"]');
-    // Named, not read off the kernel: a keyless provider that stops reading as linked, or leaves the coverage, fails here.
-    is("c0 the keyless providers the kernel lists as on", "edgar,cboe-daily,ssga,coinbase,kraken,bitstamp,yahoo", alreadyOn(rows0).map((row) => row.key).join(","));
-    // The keyless providers answer every device, linked by no one: the page counts the user's links alone (`linkedByUser`).
-    if (linkedByUser(rows0) > 0) {
-      is("c0 something linked: no first link's pick", 0, await firstLink.count());
-    } else {
-      is("c0 nothing linked: a card per provider the window links", firstCards(rows0).map((row) => row.key).join(","), (
-        await page.locator('[data-eid="first.link"] .fl-card').evaluateAll((all) => all.map((one) => (one.getAttribute("data-eid") ?? "").replace("first.", "")))
-      ).join(","));
-      is("c0 the keyless providers are on, under Already on", alreadyOn(rows0).map((row) => row.key).join(","), (
-        await page.locator('[data-eid="first.on"] .fl-card').evaluateAll((all) => all.map((one) => (one.getAttribute("data-eid") ?? "").replace("first.", "")))
-      ).join(","));
-      await shoot(page, "connections-first-link");
-      await page.locator('[data-eid="first.compare"]').click();
-      is("c0 Compare shows the list and its empty line", true, await page.locator('[data-eid="prov.none"]').isVisible());
-    }
-  }
-  is("c1 a tab per class", CLASSES.map((c) => c.id).join(","), (
-    await page.locator('[data-eid="connections"] [data-eid="tabs"] [role="tab"]').evaluateAll((all) => all.map((one) => one.getAttribute("data-tab")))
-  ).join(","));
-  await shoot(page, "connections");
-
-  // ── c2. Data is first; the title flips to Orders: a column per provider trading equities, a row per drawn facet ─────
-  await page.locator('[data-eid="view.flip"]').click();
-  await page.locator('[data-eid="cap.equity.grid"]').waitFor();
+  is("c1 the headline", "Trade with your agent, everywhere you work", (await page.locator('[data-eid="page.title"]').textContent())?.trim());
   const cover = (await read("data/coverage")) as CoverageNode;
   const link = (await read("link")) as LinkNode;
   const all = caps(cover);
   const rows = providers(cover, link, ((await read("link/forms")) as FormsNode).forms, await pluginKinds());
-  const venues = venuesOf(cover, rows, "equity");
-  is("c2 a column per equity venue", venues.map((row) => row.label).join(","), (
-    await page.locator('[data-eid="cap.equity.grid"] thead th.c').evaluateAll((all) => all.map((one) => one.getAttribute("aria-label") ?? ""))
-  ).join(","));
-  is("c2 a row per drawn facet", all.filter((cap) => cap.cls === "equity" && drawn(cap, venues)).length, await page.locator('[data-eid="cap.equity.grid"] tr.row').count());
+  // Named, not read off the kernel: a keyless provider that stops reading as linked, or leaves the coverage, fails here.
+  is("c1 the keyless providers the kernel lists as on", "edgar,cboe-daily,ssga,coinbase,kraken,bitstamp,yahoo", rows.filter((row) => !row.form && row.linked).map((row) => row.key).join(","));
 
-  // ── c3. ArrowRight selects Options and its panel shows ────────────────────
+  // ── c2. a row per provider that links: venues under Brokerages, data under Market data; no switch on any row ──
+  is("c2 Brokerages: a row per venue with a link form", rows.filter((row) => row.kind === "venue" && row.form).map((row) => row.key).join(","), (await eids('[data-eid="cx.brokerages"] .cx-row', /^prov\./)).join(","));
+  is("c2 Market data: a row per data provider with a link form", rows.filter((row) => row.kind === "data" && row.form).map((row) => row.key).join(","), (await eids('[data-eid="cx.data"] .cx-rows:not([data-eid="cx.data.free.list"]) > .cx-row', /^prov\./)).join(","));
+  is("c2 no switch on any row", 0, await page.locator('[data-eid="connections"] [role="switch"]').count());
+  await shoot(page, "connections");
+
+  // ── c3. a row opens its provider's page in place of the cards; Back returns to the row ──
+  const pick = rows.find((row) => row.form && !row.linked) ?? rows.find((row) => row.form)!;
+  const open = page.locator(`[data-eid="prov.${pick.key}.open"]`);
+  await open.click();
+  const own = page.locator(`[data-eid="prov.page.${pick.key}"]`);
+  is(`c3 ${pick.label}'s row opens its page`, true, (await until(async () => ((await own.isVisible()) ? true : null), 5_000)) ?? false);
+  is("c3 the page stands in place of the cards", 0, await page.locator('[data-eid="cx.brokerages"]').count());
+  is("c3 its heading takes focus", true, await own.locator("h2").evaluate((el) => el === document.activeElement));
+  if (!pick.linked) {
+    is(`c3 ${pick.label} reads Not linked`, "Not linked", (await own.locator('[data-eid="prov.page.status"]').textContent())?.trim());
+    is(`c3 ${pick.label}'s page has its Link`, true, (await own.locator('[data-eid="prov.page.link"] button').count()) > 0);
+  }
+  is(`c3 ${pick.label}'s page has its Coverage`, true, await own.locator('[data-eid="prov.page.classes"]').isVisible());
+  await shoot(page, "connections-provider");
+  await page.locator('[data-eid="prov.page.back"]').click();
+  is("c3 Back returns to the cards", true, (await until(async () => ((await page.locator('[data-eid="cx.brokerages"]').isVisible()) ? true : null), 5_000)) ?? false);
+  is("c3 focus is back on the row", true, await open.evaluate((el) => el === document.activeElement));
+
+  // ── c4. Compare coverage: a tab per class; Data first, the title flips to Orders: a column per equity venue, a row per drawn facet ──
+  await page.locator('[data-eid="prov.compare"]').click();
+  await page.locator('[data-eid="compare"]').waitFor();
+  is("c4 a tab per class", CLASSES.map((c) => c.id).join(","), (
+    await page.locator('[data-eid="compare"] [data-eid="tabs"] [role="tab"]').evaluateAll((all) => all.map((one) => one.getAttribute("data-tab")))
+  ).join(","));
+  await page.locator('[data-eid="view.flip"]').click();
+  await page.locator('[data-eid="cap.equity.grid"]').waitFor();
+  const venues = venuesOf(cover, rows, "equity");
+  is("c4 a column per equity venue", venues.map((row) => row.key).join(","), (
+    await page.locator('[data-eid="cap.equity.grid"] thead th.c').evaluateAll((all) => all.map((one) => (one.getAttribute("data-eid") ?? "").replace("head.", "")))
+  ).join(","));
+  is("c4 a row per drawn facet", all.filter((cap) => cap.cls === "equity" && drawn(cap, venues)).length, await page.locator('[data-eid="cap.equity.grid"] tr.row').count());
+
+  // ── c5. ArrowRight selects Options and its panel shows ────────────────────
   const tabOf = (key: string) => page.locator(`[data-eid="tab.${key}"]`);
   await tabOf("equity").focus();
   await tabOf("equity").press("ArrowRight");
-  is("c3 ArrowRight selects Options", "true", await tabOf("option").getAttribute("aria-selected"));
-  is("c3 the Options panel shows", true, (await page.locator('[data-eid="cap.option"]').getAttribute("class"))?.split(" ").includes("on") ?? false);
-  const cloud = page.locator(".connections .morph-gl");
-  is("c3 the change flies as particles", true, (await until(async () => ((await cloud.isVisible()) ? true : null), 2_000)) ?? false);
-  is("c3 the particles settle into the page", true, (await until(async () => ((await cloud.isHidden()) ? true : null), 5_000)) ?? false);
+  is("c5 ArrowRight selects Options", "true", await tabOf("option").getAttribute("aria-selected"));
+  is("c5 the Options panel shows", true, (await page.locator('[data-eid="cap.option"]').getAttribute("class"))?.split(" ").includes("on") ?? false);
   await tabOf("equity").click();
 
-  // ── c4. a ring cell opens its provider's link sheet ───────────────────────
+  // ── c6. a ring cell opens its provider's link sheet ───────────────────────
   const sheet = page.locator('[data-eid="link.sheet"]');
   const ring = page.locator('[data-eid="cap.equity"] td[data-state="offered"] button').first();
   if ((await ring.count()) === 0) {
-    fail("c4 a ring cell", "one", "none");
+    fail("c6 a ring cell", "one", "none");
   } else {
     const key = ((await ring.locator("..").getAttribute("data-eid")) ?? "").split(".").at(-1)!;
     const form = rows.find((row) => row.key === key)?.form;
     await ring.click();
     const opened = await until(async () => ((await sheet.getAttribute("data-form").catch(() => null)) === form ? true : null), 10_000);
-    is(`c4 the ring opens ${form}`, true, opened ?? false);
-    await clearOfSheet("c4 no cell under the sheet", page);
+    is(`c6 the ring opens ${form}`, true, opened ?? false);
+    await clearOfSheet("c6 no cell under the sheet", page);
     await page.keyboard.press("Escape");
-    is("c4 Escape closes the sheet", true, (await until(async () => ((await sheet.count()) === 0 ? true : null), 5_000)) ?? false);
+    is("c6 Escape closes the sheet", true, (await until(async () => ((await sheet.count()) === 0 ? true : null), 5_000)) ?? false);
   }
 
-  // ── c5. the title flips Orders to Data, which swaps the orders matrix for the data sheet; a provider row filters, Escape clears ──
+  // ── c7. the lens and the equity data sheet ────────────────────────────────
   await page.locator('[data-eid="view.flip"]').click();
-  is("c5 Data shows the data sheet alone", "1,0", `${await page.locator('[data-eid="data.equity.grid"]').count()},${await page.locator('[data-eid="cap.equity.grid"]').count()}`);
-  const row = rows.find((one) => !one.linked) ?? rows[0]!;
-  await page.locator(`[data-eid="prov.${row.key}"] .prov-name`).click();
-  const chip = page.locator('[data-eid="connections.filter"]');
-  ((await chip.textContent()) ?? "").startsWith(`${row.label}: offers`)
-    ? pass("c5 the chip names the provider", row.label)
-    : fail("c5 the chip names the provider", row.label, (await chip.textContent()) ?? "none");
-  is("c5 the picked provider is the only data column", row.key, (
-    await page.locator('[data-eid="data.equity.grid"] thead th.c').evaluateAll((all) => all.map((one) => (one.getAttribute("data-eid") ?? "").replace("head.", "")))
-  ).join(","));
-  await page.keyboard.press("Escape");
-  is("c5 Escape clears the filter", 0, await chip.count());
-
-  // ── c6. the lens and the equity data sheet ────────────────────────────────
+  is("c7 Data shows the data sheet alone", "1,0", `${await page.locator('[data-eid="data.equity.grid"]').count()},${await page.locator('[data-eid="cap.equity.grid"]').count()}`);
   await page.locator('[data-eid="connections.equity.data.node"]').click();
   const calls = await page.locator('[data-eid="data.agent.read"] .cl').allTextContents();
-  is("c6 the lens prints read read/data/coverage/equity", true, calls.includes("read read/data/coverage/equity"));
-  const sheet6 = dataSheet(cover.data, (await read("data/coverage/equity")) as Coverage, ((await read("data/freshness")) as { rows: FreshRow[] }).rows, "equity", rows.map((one) => one.key), null);
-  is("c6 a data column per equity provider", sheet6.providers.join(","), (
+  is("c7 the lens prints read read/data/coverage/equity", true, calls.includes("read read/data/coverage/equity"));
+  const sheet7 = dataSheet(cover.data, (await read("data/coverage/equity")) as Coverage, ((await read("data/freshness")) as { rows: FreshRow[] }).rows, "equity", rows.map((one) => one.key), null);
+  is("c7 a data column per equity provider", sheet7.providers.join(","), (
     await page.locator('[data-eid="data.equity.grid"] thead th.c').evaluateAll((all) => all.map((one) => (one.getAttribute("data-eid") ?? "").replace("head.", "")))
   ).join(","));
   await shoot(page, "connections-agent");
+  await page.locator('[data-eid="compare.back"]').click();
+  is("c7 Back returns to the cards, focus on Compare coverage", true, (await until(async () => ((await page.locator('[data-eid="prov.compare"]').evaluate((el) => el === document.activeElement).catch(() => false)) ? true : null), 5_000)) ?? false);
+
+  // ── c8. the Account menu's Settings opens Settings ────────────────────────
+  await page.locator('[data-eid="side.account"]').click();
+  await page.locator('[data-eid="side.account.settings"]').click();
+  is("c8 Settings opens from the Account menu", true, (await until(async () => ((await page.locator('[data-eid="settings"]').isVisible()) ? true : null), 5_000)) ?? false);
+  is("c8 its title", "Settings", (await page.locator('[data-eid="settings"] [data-eid="page.title"]').textContent())?.trim());
 
   noise.length === 0
-    ? pass("c7 the page is quiet", "no console message, no page error, no 4xx")
-    : fail("c7 the page is quiet", "nothing", noise.join(" | "));
+    ? pass("c9 the page is quiet", "no console message, no page error, no 4xx")
+    : fail("c9 the page is quiet", "nothing", noise.join(" | "));
   await page.close();
 }
 

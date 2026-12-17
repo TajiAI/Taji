@@ -15,7 +15,7 @@ type Registration = components["schemas"]["AgentRegistration"];
 type Said = { done: true } | { error: string };
 
 const caption = (row: Platform, said: Said | undefined) =>
-  said && "done" in said ? `Connected: start a new session in ${row.name}` : row.current ? "Connected" : row.registered ? "Set up for another copy of Taji" : "Not connected";
+  said && "done" in said ? `Connected: start a new session in ${row.name}` : row.registered ? "Set up for another copy of Taji" : "Not connected";
 
 export default function AgentApps() {
   const read = useNode<{ platforms: Platform[] | null }>("agent");
@@ -68,17 +68,20 @@ export default function AgentApps() {
             eid={`agentapp.${row.id}`}
             logo={logo ? <img src={logo} alt="" /> : <AppWindow size={20} strokeWidth={1.75} aria-hidden />}
             name={row.name}
+            // A connected row's "Connected" is its trailing state's word: the sub carries only what that does not say.
             sub={
-              <span data-eid={`agentapp.${row.id}.state`}>
-                {one && "error" in one ? (
-                  <span className="mark failed">
-                    <CircleAlert size={16} strokeWidth={1.75} aria-hidden />
-                    {one.error}
-                  </span>
-                ) : (
-                  caption(row, one)
-                )}
-              </span>
+              row.current && one === undefined ? undefined : (
+                <span data-eid={`agentapp.${row.id}.state`}>
+                  {one && "error" in one ? (
+                    <span className="mark failed">
+                      <CircleAlert size={16} strokeWidth={1.75} aria-hidden />
+                      {one.error}
+                    </span>
+                  ) : (
+                    caption(row, one)
+                  )}
+                </span>
+              )
             }
             trailing={
               done ? (

@@ -82,9 +82,17 @@ test("opening a provider moves focus to its page's heading; closing it returns f
   window.removeEventListener("keydown", keymap);
   expect(windowSaw.slice(-2)).toEqual([true, false]);
 
-  // An unlinked row has no page yet: its Link is its one act.
-  expect(host.querySelector('[data-eid="prov.schwab.open"]')).toBeNull();
+  // An unlinked row opens its page too: its Link in its form's words, what linking adds, and its Coverage.
   expect(host.querySelector('[data-eid="prov.schwab.link"]')).not.toBeNull();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.schwab.open"]')!.click());
+  const schwab = host.querySelector<HTMLElement>('[data-eid="prov.page.schwab"]')!;
+  expect(schwab.querySelector('[data-eid="prov.page.status"]')!.textContent).toBe("Not linked");
+  expect(schwab.querySelector('[data-eid="prov.page.link.schwab"]')).not.toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.adds"]')).not.toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.classes"]')).not.toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.unlink"]')).toBeNull();
+  expect(schwab.querySelector('[data-eid="prov.page.use"]')).toBeNull();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.page.back"]')!.click());
 });
 
 test("Compare coverage opens the matrix in place of the cards; Back and Escape close it, focus back on the act", async () => {

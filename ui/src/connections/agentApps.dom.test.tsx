@@ -63,3 +63,11 @@ test("no taji-register in this build: no row", async () => {
   await shown({ ...root.agent, platforms: null });
   expect(find("agentapps.list")).toBeNull();
 });
+
+test("a connected app's row says Connected once, as its state; a row whose words the state does not say keeps them", async () => {
+  await shown(root.agent);
+  const current = root.agent.platforms.find((one) => one.current)!;
+  expect(find(`agentapp.${current.id}`)!.textContent!.match(/Connected/g)).toHaveLength(1);
+  expect(find(`agentapp.${current.id}.state`)).toBeNull();
+  for (const one of root.agent.platforms.filter((row) => !row.current)) expect(find(`agentapp.${one.id}.state`)).not.toBeNull();
+});

@@ -26,7 +26,7 @@
   "correctness/useExhaustiveDependencies ui/src/agent/VoiceLayer.tsx": 7,
   "correctness/useExhaustiveDependencies ui/src/agent/composer.tsx": 2,
   "correctness/useExhaustiveDependencies ui/src/agent/drafts.ts": 4,
-  "correctness/useExhaustiveDependencies ui/src/connections/Page.tsx": 3,
+  "correctness/useExhaustiveDependencies ui/src/connections/Matrix.tsx": 2,
   "correctness/useExhaustiveDependencies ui/src/first/First.tsx": 2,
   "correctness/useExhaustiveDependencies ui/src/link/Sheet.tsx": 11,
   "correctness/useExhaustiveDependencies ui/src/remote/StepUp.tsx": 1,

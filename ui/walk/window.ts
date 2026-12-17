@@ -218,9 +218,9 @@ const main = async () => {
   is(
     "w11 Connections shows Alpaca's Link",
     "shown",
-    await until(`document.querySelector('[data-eid="first.alpaca.alpaca-paper"]') ? "shown" : null`, (v) => v === "shown", 15_000),
+    await until(`document.querySelector('[data-eid="prov.alpaca.link"][data-form="alpaca-paper"]') ? "shown" : null`, (v) => v === "shown", 15_000),
   );
-  await inPage(`document.querySelector('[data-eid="first.alpaca.alpaca-paper"]').click(); "clicked"`);
+  await inPage(`document.querySelector('[data-eid="prov.alpaca.link"][data-form="alpaca-paper"]').click(); "clicked"`);
   let shownView = await view();
   for (const deadline = Date.now() + 15_000; !shownView?.shown && Date.now() < deadline; shownView = await view()) await new Promise((wake) => setTimeout(wake, 250));
   is("w11 the view loads the sheet's page", true, shownView?.url.startsWith(`${base}/app/sheet/`) ?? false);
@@ -254,7 +254,7 @@ const main = async () => {
 
   // ── w12. a hidden view gives the page the keys: what is typed then reaches no sheet field ──
   where = "w12 the hidden view's keys";
-  await inPage(`document.querySelector('[data-eid="first.alpaca.alpaca-paper"]').click(); "clicked"`);
+  await inPage(`document.querySelector('[data-eid="prov.alpaca.link"][data-form="alpaca-paper"]').click(); "clicked"`);
   for (const deadline = Date.now() + 15_000; (await view())?.shown !== true && Date.now() < deadline; ) await new Promise((wake) => setTimeout(wake, 250));
   for (const deadline = Date.now() + 15_000; (await drawn()) !== "alpaca-paper" && Date.now() < deadline; ) await new Promise((wake) => setTimeout(wake, 250));
   /** Runs `js` in the view's page. */

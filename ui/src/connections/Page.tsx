@@ -1,5 +1,5 @@
 // Connections: a showcase of everything Taji reaches. A headline, then a bento of cards (Cards.tsx): the Your agent hero,
-// then Brokerages and Market data, their rows each a provider, Channels and Your phone. A linked provider's page, or
+// then Brokerages and Market data, their rows each a provider, Channels and Your phone. A provider's page, or
 // the coverage matrix (`Compare`, Matrix.tsx) behind Market data's Compare coverage act, opens in place of the cards,
 // with Back and Esc. This device's settings are Settings' (ui/src/settings). Every figure is `data/coverage` and `link`;
 // the page holds only the pick, the class and the lens, and takes no secret.
@@ -64,7 +64,7 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const offered = forms && plugins && node.data;
   const rows = useMemo(() => (offered ? providers(offered, link, forms, plugins) : null), [offered, link, forms, plugins]);
   const chosenRow = chosen?.kind === "provider" ? rows?.find((row) => row.key === chosen.key) : undefined;
-  const page = chosenRow?.linked ? chosenRow.key : null;
+  const page = chosenRow ? chosenRow.key : null;
   const comparing = page === null && chosen?.kind === "compare";
   // Back returns focus to what opened the page: the row's open, or the Compare act.
   const opener = useRef<string | null>(null);
@@ -129,13 +129,16 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
           {page !== null && offered && panels.data ? (
             <ProviderPage
               key={page}
-              provider={page}
-              kind={chosenRow!.kind}
+              row={chosenRow!}
               link={link}
               node={offered}
               panels={panels.data}
+              rows={rows ?? []}
+              all={all}
+              fresh={fresh.data?.rows ?? []}
+              plugins={plugins ?? []}
+              cls={cls}
               onBack={back}
-              onMatrix={() => pick({ kind: "compare" })}
             />
           ) : comparing ? (
             <Compare

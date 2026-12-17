@@ -21,11 +21,11 @@ import { aboutOf, CLASSES, drawn, FACETS, LABEL, offerLine, venuesOf, type Cap, 
 import { handedOf, type FlowsNode } from "../link/flows";
 import RowState, { HandRow } from "./RowState";
 import ProviderTip from "./ProviderTip";
-import { Back } from "./Provider";
+import { Back } from "./Back";
 
 const TIER_LABEL: Record<string, string> = { usage: "Usage", plan: "Plan" };
 export type View = "orders" | "data";
-const VIEWS = [{ id: "orders", label: "Orders" }, { id: "data", label: "Data" }] as const;
+export const VIEWS = [{ id: "orders", label: "Orders" }, { id: "data", label: "Data" }] as const;
 
 /**
  * The matrix, full width: the class bar, Orders | Data, the lens's act, then each class's panel. Before the offer, the

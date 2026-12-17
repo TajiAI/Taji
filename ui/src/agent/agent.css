@@ -61,6 +61,8 @@
 .cp-chip:hover:not(:disabled){background:var(--surface-3)}
 @media (pointer:coarse){.cp-chip{height:44px}}
 .cp-chip:disabled{opacity:.4;cursor:default}
+/* on the phone (compact.ts's queries) the chooser's Connect and Other apps take a 44px touch box, their words where they were */
+@media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){.cp-welcome .act{min-height:44px}}
 .cp-why{margin:0;color:var(--ink-2)}
 .cp-dots{display:inline-flex;gap:3px;margin-left:var(--sp-6)}
 .cp-dots i{width:4px;height:4px;border-radius:50%;background:var(--ink-2)}

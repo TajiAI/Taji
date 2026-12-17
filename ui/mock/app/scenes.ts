@@ -5021,7 +5021,9 @@ export const SCENES: Scene[] = [
     tree: { ...NOTHING_LINKED, "agent/adapters": AGENT_ON, flows: flows("first", "Link your first provider", [], { prompt: FIRST_PROMPT, hand: { session: "s1", agent: "claude", name: "Claude Code", state: "needs_you", why: "Which provider first?", last: null, flow: "first" } }) },
     height: 1400,
   },
-  { id: "connections-alpaca", title: "Alpaca's page: a paper account, its stages, plan, routing, coverage", url: "?view=connections&provider=alpaca", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-alpaca", title: "Connections › Alpaca's page: a paper account, its stages, plan, routing, what it gives and its Coverage on equities' Orders", url: "?view=connections&provider=alpaca", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-alpaca-coverage", title: "Connections › Alpaca's page opened on options: its Coverage tab on Options, Alpaca's column alone", url: "?view=connections&provider=alpaca&class=option", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-schwab", title: "Connections › Schwab's page, unlinked: Not linked, its Link, what linking adds and its Coverage", url: "?view=connections&provider=schwab", tree: CONNECTIONS, height: 1400 },
   {
     id: "connections-alpaca-live",
     title: "Alpaca's page with a live row: Auto-route Off, a ceiling over one seat, routing on three faces",
@@ -5185,7 +5187,7 @@ export const SCENES: Scene[] = [
     url: "?view=connections",
     tree: { ...CONNECTIONS, link: linked({ venues: { alpaca: { ...ALPACA, source: "env" } } }) },
   },
-  { id: "connections-databento", title: "Databento's page: plan, data routing and coverage per class", url: "?view=connections&provider=databento", tree: CONNECTIONS },
+  { id: "connections-databento", title: "Connections › Databento's page: plan, data routing, and its Coverage per class on Data", url: "?view=connections&provider=databento", tree: CONNECTIONS },
   {
     id: "connections-databento-pinned",
     title: "Databento's page, equities pinned to Databento",

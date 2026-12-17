@@ -185,8 +185,7 @@ function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsDat
       sub={sub || undefined}
       chips={chips}
       trailing={trailing}
-      // An unlinked provider has no page yet.
-      onOpen={row.linked ? () => data.onOpen(row.key) : undefined}
+      onOpen={() => data.onOpen(row.key)}
     />
   );
 }
