@@ -2,6 +2,7 @@
 // sheet both show. Its acts are the sheet's (`ui/src/sheet/vault.ts`).
 import type { LinkNode } from "@taji/plugin";
 import { onPhone } from "@taji/plugin/host";
+import { Fingerprint, ScanFace, type LucideIcon } from "lucide-react";
 
 const NAMES: Record<string, string> = { touchid: "Touch ID", hello: "Windows Hello" };
 
@@ -18,4 +19,16 @@ export const deviceNote = (link: LinkNode | undefined): string | null => {
   return device && link?.vault?.device?.bound === false
     ? `On this build, ${device} guards against someone else using this device or a copied disk, not against other software running as you.`
     : null;
+};
+
+/** The device's mark: Windows Hello's face, else Touch ID's finger. */
+export const deviceIcon = (link: LinkNode | undefined): LucideIcon => (link?.vault?.device?.kind === "hello" ? ScanFace : Fingerprint);
+
+/** The machine the vault lives on, as its owner calls it: the device's kind says it, else the platform. */
+export const devicePlace = (link: LinkNode | undefined): string => {
+  if (onPhone()) return "your device";
+  const kind = link?.vault?.device?.kind;
+  const platform = (navigator as { userAgentData?: { platform: string } }).userAgentData?.platform ?? navigator.platform;
+  if (kind === "touchid" || (!kind && /Mac/i.test(platform))) return "this Mac";
+  return kind === "hello" || /Win/i.test(platform) ? "this PC" : "this computer";
 };

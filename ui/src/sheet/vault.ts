@@ -16,15 +16,19 @@ export function generatePassword(): string {
   return symbols.match(/.{5}/g)!.join("-");
 }
 
-/** `said` a refusal in the user's words, said beside the password still shown. */
-export type Sealed = "ok" | { said: string };
+/** The backup password the kernel minted, shown once; `sealed` when the vault was sealed already; else the refusal in the
+ *  user's words, `bare` when the device cannot ask now and the next seal goes without it. */
+export type Sealed = { password: string } | "sealed" | { said: string; bare?: true };
 
-/** One mint for both slots under `password`, the one the view showed and the user saved: `device` names the one asked
- *  first, null for the backup password alone. */
-export async function seal(device: string | null, password: string): Promise<Sealed> {
-  const minted = await verb("link/vault/mint", device ? { password, device: true } : { password });
-  if (minted.status === 200) return "ok";
-  if (errorOf(minted.body) === "device_unavailable") return { said: `${device} is unavailable. Use a backup password only, and turn ${device} on later in Connections.` };
+/** One mint, its password the kernel's: `device` names the one asked first (the only prompt), null for the password alone. */
+export async function seal(device: string | null): Promise<Sealed> {
+  const minted = await verb("link/vault/mint", { device: device !== null });
+  if (minted.status === 200) return { password: (minted.body as { password: string }).password };
+  const word = errorOf(minted.body);
+  if (word === "already_sealed") return "sealed";
+  if (word === "cancelled") return { said: `${device} was cancelled. Taji seals the vault before any key; try again.` };
+  if (word === "device_unavailable") return { said: `${device} isn't available now.`, bare: true };
+  if (word === "vault_busy") return { said: "Taji is busy with the vault; try again." };
   return { said: refusal(minted.status, minted.body) };
 }
 

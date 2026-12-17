@@ -1,5 +1,6 @@
 // Each surface that seals, unlocks or rekeys the vault, the sheet's forms and the welcome, clicked through in a DOM over a fake
-// kernel: the password is shown first and nothing is posted under it until "I saved it". The page's rows only open the sheet.
+// kernel: a rekey's password is shown first and nothing is posted under it until "I saved it"; a seal's is the kernel's,
+// shown once after it. The page's rows only open the sheet.
 import { registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { LinkNode } from "@taji/plugin";
@@ -157,63 +158,61 @@ test("the link sheet: a lock while a new password is shown posts no rekey, and t
 });
 
 const unsealed = { accounts: [], venues: {}, vault: { state: "unsealed", locks_at: null, ttl_hours: 12, device: { kind: "touchid", enrolled: false, bound: false } } } as unknown as LinkNode;
-const submit = async (eid: string) => {
-  const form = find(eid)!.closest("form")!;
-  await act(async () => void form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-};
 
-test("the link sheet: the seal shows the password, Enter and the close post no mint, I saved it posts one", async () => {
+const MINTED = "K7XPM-RQ4HT-W9Z2N-BC6FE";
+/** The view's closes: `done()` calls the window's `taji.close`. */
+let closes = 0;
+beforeEach(() => {
+  closes = 0;
+  (window as unknown as { taji: unknown }).taji = { close: async () => void closes++ };
+});
+const escape = () => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+
+test("the link sheet: the seal asks the device first, posts no password, then shows the kernel's once: no close, Esc closes nothing, I saved it does", async () => {
   await mount(sheet(unsealed));
+  expect(text("link.sheet.submit")).toBe("Seal with Touch ID");
+  expect(text("link.sheet.facts")).toBe("Never leaves this MacNever sent to your agent");
+  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
   await press("link.sheet.submit");
-  const shown = text("link.sheet.saved.password")!;
-  expect(shown).toMatch(GROUPS);
-  await submit("link.sheet.saved");
-  expect(text("link.sheet.saved.password")).toBe(shown);
-  expect(count("link/vault/mint")).toBe(0);
+  expect(bodies("link/vault/mint")).toEqual([{ device: true }]);
+  // The seal's reread finds the vault open: the password stays until I saved it.
+  await rerender(sheet(unlocked()));
+  expect(text("link.sheet.saved.password")).toBe(MINTED);
+  expect(document.body.textContent).toContain("Shown once. It opens your vault without Touch ID.");
+  expect(find("link.sheet.close")).toBeNull();
+  await escape();
+  expect(closes).toBe(0);
   await press("link.sheet.saved.saved");
-  expect(bodies("link/vault/mint")).toEqual([{ password: shown, device: true }]);
+  expect(closes).toBe(1);
+  expect(count("link/vault/mint")).toBe(1);
 });
 
-test("the link sheet: closed while the password is shown, nothing is sealed and the next opening starts over", async () => {
+test("the link sheet: a cancelled device stays on the seal with why; an unavailable one turns the act into Seal vault, by the password alone", async () => {
   await mount(sheet(unsealed));
+  answers["link/vault/mint"] = { status: 409, body: { error: "cancelled", reason: "cancelled" } };
   await press("link.sheet.submit");
-  await close();
-  await mount(sheet(unsealed));
   expect(find("link.sheet.saved")).toBeNull();
-  expect(count("link/vault/mint")).toBe(0);
+  expect(text("link.sheet.error")).toBe("Touch ID was cancelled. Taji seals the vault before any key; try again.");
+  expect(text("link.sheet.submit")).toBe("Seal with Touch ID");
+  answers["link/vault/mint"] = { status: 409, body: { error: "device_unavailable", reason: "device unavailable" } };
+  await press("link.sheet.submit");
+  expect(text("link.sheet.error")).toBe("Touch ID isn't available now.");
+  expect(text("link.sheet.submit")).toBe("Seal vault");
+  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
+  await press("link.sheet.submit");
+  expect(bodies("link/vault/mint")).toEqual([{ device: true }, { device: true }, { device: false }]);
+  expect(document.body.textContent).toContain("Shown once. It opens your vault every time.");
 });
 
-test("the link sheet: an unavailable device keeps the password shown, and Use a backup password only seals under it", async () => {
+test("the link sheet: a vault sealed already closes the seal, the step done", async () => {
   await mount(sheet(unsealed));
+  answers["link/vault/mint"] = { status: 409, body: { error: "already_sealed", reason: "already sealed" } };
   await press("link.sheet.submit");
-  const shown = text("link.sheet.saved.password")!;
-  answers["link/vault/mint"] = { status: 409, body: { error: "device_unavailable", reason: "device unavailable" } };
-  await press("link.sheet.saved.saved");
-  expect(text("link.sheet.saved.password")).toBe(shown);
-  expect(text("link.sheet.saved.said")).toBe("Touch ID is unavailable. Use a backup password only, and turn Touch ID on later in Connections.");
-  delete answers["link/vault/mint"];
-  await press("link.sheet.saved.bare");
-  expect(bodies("link/vault/mint")).toEqual([{ password: shown, device: true }, { password: shown }]);
+  expect(closes).toBe(1);
+  expect(find("link.sheet.saved")).toBeNull();
 });
 
 const locked = { ...unsealed, vault: { ...unsealed.vault!, state: "locked" } } as LinkNode;
-
-test("the link sheet: a vault sealed elsewhere drops the shown password for the unlock's field, or the open vault's rows", async () => {
-  for (const [now, then] of [
-    [locked, "link.sheet.password"],
-    [unlocked(), "link.sheet.vault-rows"],
-  ] as const) {
-    await mount(sheet(unsealed));
-    await press("link.sheet.submit");
-    expect(find("link.sheet.saved")).not.toBeNull();
-    await rerender(sheet(now));
-    expect(find("link.sheet.saved")).toBeNull();
-    expect(find(then)).not.toBeNull();
-    await close();
-  }
-  root = null;
-  expect(count("link/vault/mint")).toBe(0);
-});
 
 const first = (link: LinkNode) => {
   known(link);
@@ -234,7 +233,7 @@ test("the welcome only unlocks: a vault that reads unsealed or unlocked leaves f
   expect(count("link/vault/mint")).toBe(0);
 });
 
-test("a provider's form on an unsealed vault: its brief, the seal with no key field, the password shown and nothing posted, I saved it posts one mint, then the key", async () => {
+test("a provider's form on an unsealed vault: its brief, the seal with no key field, one mint, the password shown once, I saved it goes on to the key", async () => {
   known(unsealed);
   queryClient.setQueryData(["read", "link/forms"], served);
   queryClient.setQueryData(["read", "flows"], {
@@ -244,19 +243,16 @@ test("a provider's form on an unsealed vault: its brief, the seal with no key fi
   expect(find("link.sheet.brief")).not.toBeNull();
   await press("link.sheet.brief.go");
   expect(find("link.sheet.key")).toBeNull();
-  await press("link.sheet.submit");
-  const shown = text("link.sheet.saved.password")!;
-  expect(shown).toMatch(GROUPS);
-  expect(count("link/vault/mint")).toBe(0);
-  expect(find("link.sheet.key")).toBeNull();
-  // `invalidate("link")` rereads `link/forms` too, which lands before the seal step lets go.
+  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
+  // `invalidate("link")` rereads `link/forms` too.
   reads["/read/link"] = unlocked();
   reads["/read/link/forms"] = served;
+  await press("link.sheet.submit");
+  expect(bodies("link/vault/mint")).toEqual([{ device: true }]);
+  await until(() => text("link.sheet.saved.password") === MINTED);
+  expect(find("link.sheet.key")).toBeNull();
   await press("link.sheet.saved.saved");
   await until(() => find("link.sheet.saved") === null && find("link.sheet.key") !== null);
-  expect(bodies("link/vault/mint")).toEqual([{ password: shown, device: true }]);
-  expect(find("link.sheet.saved")).toBeNull();
-  expect(find("link.sheet.key")).not.toBeNull();
   expect(find("link.sheet.secret")).not.toBeNull();
   expect(count("link/vault/mint")).toBe(1);
 });

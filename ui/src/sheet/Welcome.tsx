@@ -33,7 +33,7 @@ export default function Welcome() {
   const [finished, setFinished] = useState(false);
   // The welcome fading out before the view closes, the page's board fading in after.
   const [leaving, setLeaving] = useState(false);
-  const words = vaultCopy().unlock;
+  const words = vaultCopy(link).unlock;
   const device = deviceName(link);
   // The device opens the vault where it can and holds a slot; else the password does.
   const asks = device !== null && link?.vault?.device?.enrolled === true;
