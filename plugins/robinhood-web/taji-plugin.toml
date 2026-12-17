@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "Your Robinhood account's market data, read as Robinhood's website reads it once you sign in in your browser: live quotes, trades and minute bars, and no orders."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Your Robinhood market data, no orders"
+cost = "Free"
+needs = "Robinhood web sign-in"
+feed = "Live"
+
 [[sources]]
 id = "robinhood-web"
 

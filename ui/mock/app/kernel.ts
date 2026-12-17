@@ -1224,6 +1224,16 @@ function cdf(x: number): number {
   return x >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
 }
 
+/** The fresh Desk's seeded equities (`FIRST_WATCHLIST` in `kernel.rs`), each at a made-up spot. */
+const SEEDED_SPOTS: Record<string, number> = { "equity:SPY": 670.25, "equity:QQQ": 601.4 };
+
+/** A seeded equity's chain at `spot`: six expiries from 2 to 79 DTE off 2026-09-30, 41 strikes 5 apart about the money. */
+function seededChain(item: string, spot: number) {
+  const expiries: [string, number][] = [["2026-10-02", 2], ["2026-10-09", 9], ["2026-10-16", 16], ["2026-10-30", 30], ["2026-11-20", 51], ["2026-12-18", 79]];
+  const low = 5 * Math.round(spot / 5) - 100;
+  return optionsChain(item.slice(item.indexOf(":") + 1), spot, expiries, Array.from({ length: 41 }, (_, i) => low + 5 * i));
+}
+
 /**
  * The Options drawer's `get/chains` answer for `symbol` at `spot`: every expiry (`[date, dte]`) lists every
  * strike, priced by Black-Scholes off a smile, a cent-wide spread at the money widening away from it, volume and open
@@ -2366,6 +2376,11 @@ export function install(scene: Scene): () => void {
       if (at === "get/details") return unserved("details");
       if (at === "get/fundamentals") return unserved("fundamentals");
       if (at === "get/trades" || at === "get/depth") return unserved(at.slice(4));
+      // A chain the scene holds none for: the seeded watchlist's SPY and QQQ synthetic while a source runs, else no linked source's.
+      if (at === "get/chains") {
+        const seeded = SEEDED_SPOTS[url.searchParams.get("symbols") ?? ""];
+        return seeded && !unseated ? dataAnswer(at, seededChain(url.searchParams.get("symbols")!, seeded), url.searchParams)! : unserved("chains");
+      }
       // The details' surface read (every strike, the default smile) the scene holds none for: no linked
       // source serves its chain. A drawer's read naming expiries stays unanswered.
       if (at === "options/surface" && url.searchParams.get("strikes") === "all" && !url.searchParams.has("expiries")) return json(501, { error: "not_served", product: "chains", class: "option", skipped: [] });
