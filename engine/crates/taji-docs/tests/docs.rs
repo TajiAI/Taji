@@ -1966,7 +1966,7 @@ fn manifest_tables() -> BTreeSet<String> {
                     .keys()
                     .map(|m| format!("{key}.{m}")),
             ),
-            "mark" => {}
+            "mark" | "card" => {}
             _ if def["type"] == "object" || value["items"].get("$ref").is_some() => {
                 out.insert(key.clone());
             }

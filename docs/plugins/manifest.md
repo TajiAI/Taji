@@ -27,7 +27,7 @@ Schema type `Manifest`.
 | `desk_records` | bool | `false` | the kernel keeps a folder for each desk at `<state>/plugins/<id>/data/desks/<desk id>/`, made at seat and when a desk is made or restored, removed when a desk is deleted and with the plugin's home at its uninstall; a desk snapshot does not carry it |
 | `notices` | bool | `false` | an event row it adds may be shown as a notice in Taji's window under its `id`, at most one every 30 s |
 | `taji` | string | see below | the semver range of the contract's version (`">=0.4, <0.5"`); required of a process plugin and of one with `[ui]`; parsed and unused in a compiled-in plugin without `[ui]` |
-| `kernel`, `grants`, `process`, `sidecars`, `link`, `sources`, `sign_in`, `orders`, `products`, `ui`, `mark` | tables | none | each below |
+| `kernel`, `grants`, `process`, `sidecars`, `link`, `sources`, `sign_in`, `orders`, `products`, `ui`, `mark`, `card` | tables | none | each below |
 
 ```toml
 id = "acme"
@@ -52,6 +52,25 @@ A compiled-in plugin hands the bytes to `Build::mark`, held to the manifest as `
 [mark]
 file = "ui/acme.svg"
 optical = 1.1
+```
+
+## `[card]`
+
+Schema type `Card`. What the plugin gives and needs, in a few words each, as a picker shows it; served as its `GET /read/plugins` row's `card`. A blank or over-long word refuses the manifest, naming `card.<key>`.
+
+| Key | Type | Required, default | Rule |
+|---|---|---|---|
+| `value` | string | required | what it gives, 1 to 48 characters |
+| `cost` | string | none | what it costs, 1 to 28 characters |
+| `needs` | string | none | what linking it needs, 1 to 28 characters |
+| `feed` | string | none | its market data's timeliness in the vendor's own words, 1 to 28 characters; drawn as a plain chip, never as Taji's delayed mark |
+
+```toml
+[card]
+value = "Free paper trading, stocks to crypto"
+cost = "Free"
+needs = "Email signup"
+feed = "Real-time"
 ```
 
 ## `[[kernel.verbs]]`

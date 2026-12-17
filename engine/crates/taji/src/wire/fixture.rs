@@ -2084,8 +2084,8 @@ fn wire_ts() -> PathBuf {
     Path::new(env!("TAJI_CHECKOUT")).join("packages/wire/wire.ts")
 }
 
-/// The mock's plugin rows: by id, each in-tree manifest's products and layers
-/// as `GET /read/plugins` lists them, less `readiness`, which is the links'.
+/// The mock's plugin rows: by id, each in-tree manifest's card, products and
+/// layers as `GET /read/plugins` lists them, less `readiness`, which is the links'.
 fn plugin_rows() -> (String, Value) {
     let world = crate::plugin::readiness::World::default();
     let plugins = Path::new(env!("TAJI_CHECKOUT")).join("plugins");
@@ -2108,6 +2108,7 @@ fn plugin_rows() -> (String, Value) {
             "id": m.id,
             "name": m.name,
             "version": m.version,
+            "card": m.card.as_ref().map(crate::plugin::PluginCard::from),
             "products": crate::plugin::products(&m),
             "layers": layers,
         });

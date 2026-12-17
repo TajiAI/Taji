@@ -253,6 +253,8 @@ pub struct Manifest {
     pub terms: Option<String>,
     /// Its logo, a file of its package.
     pub mark: Option<MarkDecl>,
+    /// `[card]`: the few words a picker shows for it.
+    pub card: Option<Card>,
     /// The paths it claims: a route's or a node's leading segments, or those
     /// of the tail under `desk/{desk}/`; a noun the kernel serves is entered
     /// only by a longer path under it (`link/<id>`). Absent, `[id]`.
@@ -309,6 +311,7 @@ struct Raw {
     free: bool,
     terms: Option<String>,
     mark: Option<MarkDecl>,
+    card: Option<Card>,
     claims: Option<Vec<String>>,
     #[serde(default)]
     skill: Vec<String>,
@@ -672,6 +675,9 @@ impl TryFrom<Raw> for Manifest {
         if let Some(mark) = &raw.mark {
             mark.checked()?;
         }
+        if let Some(card) = &raw.card {
+            card.checked()?;
+        }
         for (i, s) in raw.sources.iter().enumerate() {
             let id = &s.id;
             if !source_id(id) {
@@ -766,6 +772,7 @@ impl TryFrom<Raw> for Manifest {
             free: raw.free,
             terms: raw.terms,
             mark: raw.mark,
+            card: raw.card,
             skill: raw.skill,
             desk_records: raw.desk_records,
             notices: raw.notices,
@@ -806,6 +813,39 @@ impl MarkDecl {
         }
         if self.optical.is_some_and(|o| !(o.is_finite() && o > 0.0)) {
             return Err("`mark` `optical` is not a number above 0".into());
+        }
+        Ok(())
+    }
+}
+
+/// `[card]`: what a plugin gives and needs, in a few words each.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Card {
+    /// What it gives, 1 to 48 characters.
+    pub value: String,
+    /// What it costs, 1 to 28 characters.
+    pub cost: Option<String>,
+    /// What linking it needs, 1 to 28 characters.
+    pub needs: Option<String>,
+    /// Its market data's timeliness in the vendor's words, 1 to 28 characters.
+    pub feed: Option<String>,
+}
+
+impl Card {
+    fn checked(&self) -> Result<(), String> {
+        let short = [
+            ("cost", &self.cost),
+            ("needs", &self.needs),
+            ("feed", &self.feed),
+        ];
+        let words = (short.into_iter()).filter_map(|(key, v)| v.as_deref().map(|v| (key, v, 28)));
+        for (key, v, most) in std::iter::once(("value", self.value.as_str(), 48)).chain(words) {
+            if v.trim().is_empty() || v.chars().count() > most {
+                return Err(format!(
+                    "`card.{key}` is not 1 to {most} characters, not blank"
+                ));
+            }
         }
         Ok(())
     }
@@ -4884,6 +4924,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }, { name = "callba
         assert_eq!(m.link[0].refusals["unreachable"], "Start it first.");
         let bare = Manifest::parse(MANIFEST);
         assert_eq!((bare.about, bare.free, bare.mark), (None, false, None));
+        assert_eq!(bare.card, None);
         for file in [
             "mark.svg",
             "ui/mark.gif",
@@ -4900,6 +4941,55 @@ fields = [{ name = "key", label = "API key", kind = "secret" }, { name = "callba
             &declared("{ file = \"ui/mark.png\", optical = 0.0 }"),
             "`mark` `optical` is not a number above 0",
         );
+    }
+
+    #[test]
+    fn a_card_parses_and_each_word_is_held_to_its_length() {
+        let carded = |card: &str| format!("card = {card}\n{MANIFEST}");
+        let m = Manifest::parse(&carded(
+            "{ value = \"Free paper trading\", cost = \"Free\", feed = \"Real-time\" }",
+        ));
+        assert_eq!(
+            m.card,
+            Some(Card {
+                value: "Free paper trading".into(),
+                cost: Some("Free".into()),
+                needs: None,
+                feed: Some("Real-time".into()),
+            })
+        );
+        let long = "é".repeat(48);
+        assert_eq!(
+            Manifest::parse(&carded(&format!("{{ value = \"{long}\" }}")))
+                .card
+                .unwrap()
+                .value,
+            long
+        );
+        for (card, why) in [
+            ("{ value = \"\" }", "`card.value` is not 1 to 48"),
+            ("{ value = \"  \" }", "`card.value` is not 1 to 48"),
+            (
+                &format!("{{ value = \"{}\" }}", "v".repeat(49)),
+                "`card.value` is not 1 to 48",
+            ),
+            (
+                "{ value = \"V\", cost = \"\" }",
+                "`card.cost` is not 1 to 28",
+            ),
+            (
+                &format!("{{ value = \"V\", needs = \"{}\" }}", "n".repeat(29)),
+                "`card.needs` is not 1 to 28",
+            ),
+            (
+                "{ value = \"V\", feed = \" \" }",
+                "`card.feed` is not 1 to 28",
+            ),
+        ] {
+            refused(&carded(card), why);
+        }
+        refused(&carded("{ cost = \"Free\" }"), "value");
+        refused(&carded("{ value = \"V\", price = \"Free\" }"), "price");
     }
 
     #[test]

@@ -99,6 +99,8 @@ pub struct Plugin {
     pub kind: PluginKind,
     /// Its logo; `null` without one.
     pub mark: Option<PluginMark>,
+    /// Its manifest's `[card]`; `null` without one.
+    pub card: Option<PluginCard>,
     pub source: PluginSource,
     /// Who published it, on an installed one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -396,6 +398,31 @@ pub struct PluginMark {
     pub src: String,
     /// A scale that sits it level with the others; `null` for none.
     pub optical: Option<serde_json::Number>,
+}
+
+/// What a plugin gives and needs, in a few words each, as its manifest's
+/// `[card]` says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PluginCard {
+    /// What it gives.
+    pub value: String,
+    /// What it costs; `null` unsaid.
+    pub cost: Option<String>,
+    /// What linking it needs; `null` unsaid.
+    pub needs: Option<String>,
+    /// Its market data's timeliness in the vendor's own words; `null` unsaid.
+    pub feed: Option<String>,
+}
+
+impl From<&taji_plugin::Card> for PluginCard {
+    fn from(c: &taji_plugin::Card) -> Self {
+        Self {
+            value: c.value.clone(),
+            cost: c.cost.clone(),
+            needs: c.needs.clone(),
+            feed: c.feed.clone(),
+        }
+    }
 }
 
 /// A key a plugin adds to a core node.

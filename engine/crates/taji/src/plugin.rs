@@ -56,8 +56,8 @@ pub(crate) mod records;
 mod said;
 pub mod shader;
 pub use listing::{
-    Origin, Plugin as Listed, PluginConsent, PluginField, PluginKind, PluginLayer, PluginMark,
-    PluginPane, PluginPaneKind, PluginProduct, PluginSidecar, PluginSource, PluginUi,
+    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginField, PluginKind, PluginLayer,
+    PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginSidecar, PluginSource, PluginUi,
     PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
 };
 
@@ -2888,6 +2888,7 @@ impl Registry {
                     terms: m.terms.clone(),
                     kind: p.kind,
                     mark: p.mark_row.clone(),
+                    card: m.card.as_ref().map(PluginCard::from),
                     source: p.row.source,
                     publisher: p.row.publisher.clone(),
                     sandbox: p.row.sandbox.clone(),
@@ -2967,6 +2968,7 @@ impl Registry {
                 terms: m.terms.clone(),
                 kind: PluginKind::Data,
                 mark: None,
+                card: m.card.as_ref().map(PluginCard::from),
                 source,
                 publisher: None,
                 sandbox: None,

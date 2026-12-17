@@ -31512,6 +31512,17 @@
       "Plugin": {
         "description": "A plugin (`crate::plugin`, the registry of the one seam), seated or\nrefused.",
         "properties": {
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCard"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its manifest's `[card]`; `null` without one."
+          },
           "claims": {
             "description": "The paths it claims.",
             "items": {
@@ -31698,6 +31709,7 @@
           "free",
           "kind",
           "mark",
+          "card",
           "source",
           "enabled",
           "reason",
@@ -31761,6 +31773,43 @@
           "id",
           "data_budget",
           "spent_usd"
+        ],
+        "type": "object"
+      },
+      "PluginCard": {
+        "description": "What a plugin gives and needs, in a few words each, as its manifest's\n`[card]` says.",
+        "properties": {
+          "cost": {
+            "description": "What it costs; `null` unsaid.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "feed": {
+            "description": "Its market data's timeliness in the vendor's own words; `null` unsaid.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "needs": {
+            "description": "What linking it needs; `null` unsaid.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "What it gives.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "cost",
+          "needs",
+          "feed"
         ],
         "type": "object"
       },
