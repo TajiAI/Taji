@@ -1,8 +1,9 @@
 //! `taji-robinhood-window <profile dir> <port>`: starts the user's Chrome on a fixed DevTools port (a pipe would set
 //! `navigator.webdriver` on the page), checks the port's listener is that Chrome, and relays one WebSocket to it:
-//! each stdin line is one CDP message to Chrome, each message from Chrome one stdout line. Stdin's end closes Chrome
-//! and exits 0; Chrome ending by itself, or its DevTools socket closing, exits 3 (Chrome closed with it); a port that
-//! is taken or not Chrome's exits 4.
+//! each stdin line is one CDP message to Chrome, each message from Chrome one stdout line, but for `Taji.handOver
+//! {targetId}`, which the helper answers `{"opened": bool}` itself: it opens that page's URL in the person's Chrome and
+//! closes the page. Stdin's end closes Chrome and exits 0; Chrome ending by itself, or its DevTools socket closing,
+//! exits 3 (Chrome closed with it); a port that is taken or not Chrome's exits 4.
 
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -11,6 +12,7 @@ use std::process::{ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
@@ -22,6 +24,9 @@ const CLOSE: Duration = Duration::from_secs(5);
 /// How long Chrome has to open its port.
 const READY: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(100);
+/// How long a handed-over page has to name a URL, and `open` to exit.
+const NAMED: Duration = Duration::from_secs(3);
+const OPEN: Duration = Duration::from_secs(10);
 
 /// An exit code and the line said on stderr.
 struct Fail(u8, String);
@@ -85,21 +90,21 @@ async fn run() -> Result<(), Fail> {
 
     let mut child = start(&chrome, &profile, port, home.as_deref())
         .map_err(|e| Fail(1, format!("{}: {e}", chrome.display())))?;
-    let ws = match connect(&mut child, &active, port).await {
-        Ok(ws) => ws,
+    let (ws, url) = match connect(&mut child, &active, port).await {
+        Ok(found) => found,
         Err(fail) => {
             let _ = child.kill().await;
             return Err(fail);
         }
     };
-    relay(child, ws).await
+    relay(child, ws, url, home).await
 }
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// Waits for Chrome's port, checks its listener is Chrome, and opens the browser's WebSocket.
-async fn connect(child: &mut Child, active: &Path, port: u16) -> Result<Ws, Fail> {
+/// Waits for Chrome's port, checks its listener is Chrome, and opens the browser's WebSocket, returned with its URL.
+async fn connect(child: &mut Child, active: &Path, port: u16) -> Result<(Ws, String), Fail> {
     let deadline = Instant::now() + READY;
     let url = loop {
         if let Some(status) = child.try_wait()? {
@@ -124,10 +129,10 @@ async fn connect(child: &mut Child, active: &Path, port: u16) -> Result<Ws, Fail
     let config = WebSocketConfig::default()
         .max_message_size(None)
         .max_frame_size(None);
-    let (ws, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), false)
+    let (ws, _) = tokio_tungstenite::connect_async_with_config(&url, Some(config), false)
         .await
         .map_err(|e| Fail(1, format!("chrome's websocket: {e}")))?;
-    Ok(ws)
+    Ok((ws, url))
 }
 
 /// `DevToolsActivePort`'s URL once Chrome has written both its lines; the port it names must be ours.
@@ -302,10 +307,12 @@ fn listeners(_: u16) -> Result<Vec<u32>, Fail> {
     ))
 }
 
-/// Relays stdin's lines to Chrome and its text frames to stdout until stdin ends, or Chrome or its socket does.
-async fn relay(mut child: Child, ws: Ws) -> Result<(), Fail> {
+/// Relays stdin's lines to Chrome and its text frames to stdout until stdin ends, or Chrome or its socket does; a
+/// hand-over is answered on stdout when done, on a socket of its own to `url`.
+async fn relay(mut child: Child, ws: Ws, url: String, home: Option<PathBuf>) -> Result<(), Fail> {
     let (mut to_chrome, mut from_chrome) = ws.split();
     let (send, mut lines) = mpsc::channel::<String>(64);
+    let (answer, mut answers) = mpsc::channel::<String>(16);
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
@@ -320,6 +327,12 @@ async fn relay(mut child: Child, ws: Ws) -> Result<(), Fail> {
     loop {
         tokio::select! {
             line = lines.recv() => match line {
+                Some(line) if let Some(ask) = handing_over(&line) => {
+                    let (url, home, answer) = (url.clone(), home.clone(), answer.clone());
+                    tokio::spawn(async move {
+                        let _ = answer.send(hand_over_page(&url, home, ask).await).await;
+                    });
+                }
                 Some(line) => {
                     if to_chrome.send(Message::text(line)).await.is_err() {
                         let _ = child.kill().await;
@@ -328,14 +341,9 @@ async fn relay(mut child: Child, ws: Ws) -> Result<(), Fail> {
                 }
                 None => break,
             },
+            Some(text) = answers.recv() => say(&text),
             frame = from_chrome.next() => match frame {
-                Some(Ok(Message::Text(text))) => {
-                    let mut stdout = std::io::stdout().lock();
-                    let _ = stdout
-                        .write_all(text.as_bytes())
-                        .and_then(|()| stdout.write_all(b"\n"))
-                        .and_then(|()| stdout.flush());
-                }
+                Some(Ok(Message::Text(text))) => say(&text),
                 Some(Ok(Message::Close(_)) | Err(_)) | None => {
                     let _ = child.kill().await;
                     return Err(dropped());
@@ -353,6 +361,112 @@ async fn relay(mut child: Child, ws: Ws) -> Result<(), Fail> {
         child.kill().await?;
     }
     Ok(())
+}
+
+/// `open -n` starts a new process of Chrome's bundle under launchd, outside this one's tree, on the person's default
+/// data dir; it hands the URL to their running Chrome through its process singleton, or becomes their Chrome. Without
+/// `-n` LaunchServices may hand it to the Chrome this helper started. Only an http(s) URL is passed.
+fn hand_over(home: &Path, url: &str) -> (PathBuf, Vec<OsString>) {
+    let mut data_dir = OsString::from("--user-data-dir=");
+    data_dir.push(home.join("Library/Application Support/Google/Chrome"));
+    let mut args: Vec<OsString> = ["-n", "-b", "com.google.Chrome", "--args"]
+        .map(OsString::from)
+        .into();
+    args.push(data_dir);
+    if url.starts_with("https://") || url.starts_with("http://") {
+        args.push(url.into());
+    }
+    (PathBuf::from("/usr/bin/open"), args)
+}
+
+fn say(line: &str) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout
+        .write_all(line.as_bytes())
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush());
+}
+
+/// A `Taji.handOver` line's id and target.
+fn handing_over(line: &str) -> Option<(Value, Option<String>)> {
+    let m = serde_json::from_str::<Value>(line).ok()?;
+    (m["method"] == "Taji.handOver").then(|| {
+        let target = m["params"]["targetId"].as_str().map(str::to_owned);
+        (m["id"].clone(), target)
+    })
+}
+
+/// The answer to a hand-over: the page's URL read on a socket of its own, opened in the person's Chrome, then the page
+/// closed whether that worked or not, so it does not stay in this signed-in Chrome.
+async fn hand_over_page(
+    url: &str,
+    home: Option<PathBuf>,
+    (id, target): (Value, Option<String>),
+) -> String {
+    let refuse =
+        |why: &str| json!({"id": id, "error": {"code": -32000, "message": why}}).to_string();
+    let Some(target) = target else {
+        return refuse("no targetId");
+    };
+    let Some(home) = home.filter(|_| cfg!(target_os = "macos")) else {
+        return refuse("hand-over is not built for this system yet");
+    };
+    let Ok((mut ws, _)) = tokio_tungstenite::connect_async(url).await else {
+        return refuse("chrome's websocket");
+    };
+    let page = json!({"targetId": target});
+    let deadline = Instant::now() + NAMED;
+    let mut named = String::new();
+    for n in 1.. {
+        let info = ask(&mut ws, n, "Target.getTargetInfo", &page).await;
+        named = info["targetInfo"]["url"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if !matches!(named.as_str(), "" | "about:blank") || Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    let (program, args) = hand_over(&home, &named);
+    let opened = match Command::new(program)
+        .args(args)
+        .env("HOME", &home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(mut open) => {
+            matches!(tokio::time::timeout(OPEN, open.wait()).await, Ok(Ok(s)) if s.success())
+        }
+        Err(_) => false,
+    };
+    ask(&mut ws, 0, "Target.closeTarget", &page).await;
+    json!({"id": id, "result": {"opened": opened}}).to_string()
+}
+
+/// Chrome's result for call `id` on `ws`; null on an error, a closed socket, or no answer in a second.
+async fn ask(ws: &mut Ws, id: u64, method: &str, params: &Value) -> Value {
+    let call = json!({"id": id, "method": method, "params": params}).to_string();
+    let answer = async {
+        ws.send(Message::text(call)).await.ok()?;
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Message::Text(text) = frame
+                && let Ok(m) = serde_json::from_str::<Value>(&text)
+                && m["id"] == id
+            {
+                return Some(m["result"].clone());
+            }
+        }
+        None
+    };
+    tokio::time::timeout(Duration::from_secs(1), answer)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// `TAJI_ROBINHOOD_CHROME`, else the first installed Chrome.
@@ -440,4 +554,40 @@ fn start(chrome: &Path, profile: &Path, port: u16, home: Option<&Path>) -> std::
         command.env("HOME", home);
     }
     command.spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hand_over_passes_https_urls_and_not_chrome_urls() {
+        let home = Path::new("/Users/person");
+        let dir = OsString::from(
+            "--user-data-dir=/Users/person/Library/Application Support/Google/Chrome",
+        );
+        let line = |url: Option<&str>| {
+            let mut args: Vec<OsString> = ["-n", "-b", "com.google.Chrome", "--args"]
+                .map(OsString::from)
+                .into();
+            args.push(dir.clone());
+            args.extend(url.map(OsString::from));
+            (PathBuf::from("/usr/bin/open"), args)
+        };
+        let https = "https://robinhood.com/us/en/support/?a=1";
+        assert_eq!(hand_over(home, https), line(Some(https)));
+        assert_eq!(
+            hand_over(home, "http://x.test/"),
+            line(Some("http://x.test/"))
+        );
+        for url in [
+            "chrome://newtab/",
+            "about:blank",
+            "",
+            "file:///etc/passwd",
+            "-x",
+        ] {
+            assert_eq!(hand_over(home, url), line(None), "{url}");
+        }
+    }
 }
