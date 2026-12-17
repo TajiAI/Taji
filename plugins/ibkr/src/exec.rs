@@ -13,17 +13,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use ibapi::contracts::{Contract, LegAction, SecurityType, TagValue};
+use ibapi::contracts::{Contract, HasLegs, LegAction, SecurityType, SpreadBuilder, TagValue};
 use ibapi::orders::TimeInForce as IbTimeInForce;
 use ibapi::orders::conditions::TriggerMethod;
 use ibapi::orders::conditions::{
     ExecutionCondition, MarginCondition, PercentChangeCondition, VolumeCondition,
 };
 use ibapi::orders::{
-    Action, CommissionReport, Execution as IbExecution, ExecutionData, ExecutionSide, Executions,
+    Action, AdjustableTrailingUnit, CommissionAndFeesReport, DeltaNeutralHedge,
+    Execution as IbExecution, ExecutionData, ExecutionSide, Executions,
     ExerciseAction as IbExercise, OcaType, Order, OrderCondition, OrderData, OrderOpenClose,
-    OrderStatusKind, OrderUpdate, Orders, PriceCondition, ReferencePriceType, TimeCondition,
-    VolatilityType,
+    OrderStatusKind, OrderType, OrderUpdate, Orders, PlaceOrder, PriceCondition,
+    ReferencePriceType, TimeCondition, VolatilityType,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
@@ -489,11 +490,13 @@ impl IbkrBroker {
                 || p.position == 0.0
                 || !matches!(
                     p.contract.security_type,
-                    SecurityType::Stock
-                        | SecurityType::Option
-                        | SecurityType::Future
-                        | SecurityType::FuturesOption
-                        | SecurityType::Crypto
+                    Some(
+                        SecurityType::Stock
+                            | SecurityType::Option
+                            | SecurityType::Future
+                            | SecurityType::FuturesOption
+                            | SecurityType::Crypto
+                    )
                 )
             {
                 continue;
@@ -501,8 +504,6 @@ impl IbkrBroker {
             let per_unit = || {
                 p.contract
                     .multiplier
-                    .parse::<f64>()
-                    .ok()
                     .filter(|m| *m > 0.0)
                     .and_then(|m| Decimal::from_f64(p.average_cost / m))
             };
@@ -510,10 +511,10 @@ impl IbkrBroker {
                 // IB's cost is per contract; the book's basis is per share.
                 Some(occ) => (occ, per_unit()),
                 // IB's `averageCost` on a future or its option is price × multiplier.
-                None if p.contract.security_type == SecurityType::FuturesOption => {
+                None if p.contract.security_type == Some(SecurityType::FuturesOption) => {
                     (self.fop_spelling(&p.contract).await, per_unit())
                 }
-                None if p.contract.security_type == SecurityType::Future => {
+                None if p.contract.security_type == Some(SecurityType::Future) => {
                     (spell(&p.contract), per_unit())
                 }
                 None => (taji_symbol(&p.contract), Decimal::from_f64(p.average_cost)),
@@ -643,12 +644,15 @@ impl IbkrBroker {
         }
         if let Some(px) = req.limit_price {
             if order.limit_price.is_none() {
-                return Err(unsent(&format!("a limit price on {}", order.order_type)));
+                return Err(unsent(&format!(
+                    "a limit price on {}",
+                    type_code(&order.order_type)
+                )));
             }
             order.limit_price = px.to_f64();
         }
         if let Some(px) = req.stop_price {
-            match order.order_type.as_str() {
+            match type_code(&order.order_type) {
                 // A touched order's trigger rides in `aux_price`.
                 "STP" | "STP LMT" | "MIT" | "LIT" => order.aux_price = px.to_f64(),
                 // A TRAIL's `aux_price` is its trailing amount, never its stop.
@@ -719,7 +723,7 @@ impl IbkrBroker {
             estimated_cost: None,
             // IB's "unset" is f64::MAX.
             commission: state
-                .commission
+                .commission_and_fees
                 .filter(|c| *c != f64::MAX)
                 .and_then(Decimal::from_f64),
             warnings: Some(state.warning_text.clone())
@@ -794,8 +798,12 @@ impl IbkrBroker {
             match tokio::time::timeout_at(deadline, frames.recv()).await {
                 Ok(Some(Ok(SubscriptionItem::Data(frame)))) => {
                     let id = match &frame {
-                        ibapi::orders::ExerciseOptions::OpenOrder(data) => data.order_id,
-                        ibapi::orders::ExerciseOptions::OrderStatus(s) => {
+                        PlaceOrder::OpenOrder(data) => data.order.order_id,
+                        // The exercise's fills land on the order stream too.
+                        PlaceOrder::ExecutionData(_) | PlaceOrder::CommissionAndFeesReport(_) => {
+                            continue;
+                        }
+                        PlaceOrder::OrderStatus(s) => {
                             if matches!(
                                 s.status,
                                 OrderStatusKind::Cancelled
@@ -820,15 +828,18 @@ impl IbkrBroker {
                 Ok(Some(Ok(SubscriptionItem::Notice(n))))
                     if matches!(
                         n.category(),
-                        ibapi::NoticeCategory::Warning
-                            | ibapi::NoticeCategory::DataAdvisory
-                            | ibapi::NoticeCategory::SystemMessage
+                        ibapi::notices::NoticeCategory::Warning
+                            | ibapi::notices::NoticeCategory::DataAdvisory
+                            | ibapi::notices::NoticeCategory::SystemMessage
                     ) =>
                 {
                     log::info!("ibkr exercise of {}: {n}", req.contract);
                 }
                 Ok(Some(Ok(SubscriptionItem::Notice(n)))) => {
                     return Err(BrokerageError::OrderRejected(format!("ibkr: {n}")));
+                }
+                Ok(Some(Ok(SubscriptionItem::Gap(gap)))) => {
+                    return Err(BrokerageError::OrderRejected(format!("ibkr: {gap:?}")));
                 }
                 Ok(Some(Err(e))) => {
                     return Err(BrokerageError::OrderRejected(format!("ibkr: {e}")));
@@ -863,7 +874,18 @@ async fn resync(
     spoke: &[String],
 ) -> Result<Vec<OrderSnapshot>, BrokerageError> {
     let open = tws.all_open_orders().await?;
-    let completed = tws.completed_orders(true).await?;
+    let completed: Vec<Orders> = tws
+        .completed_orders(true)
+        .await?
+        .into_iter()
+        .map(|c| {
+            Orders::OpenOrder(OrderData {
+                contract: c.contract,
+                order: c.order,
+                order_state: c.order_state,
+            })
+        })
+        .collect();
     let executions = tws.executions(None).await?;
     let mut foreign = Vec::new();
     let mut ours = Vec::new();
@@ -876,16 +898,16 @@ async fn resync(
                 if data.order.account != me.account {
                     continue;
                 }
+                // A completed row's id may be another client's: it names none of ours.
+                let id = if done { 0 } else { data.order.order_id.max(0) };
                 if let Some(key) = book.listed(me, &data, status.as_ref(), done) {
                     if let Some(day) = day_of(&data.order_state.completed_time) {
                         days.insert(key.clone(), day);
                     }
                     ours.push(key);
-                } else if !book
-                    .key_of(data.order_id)
-                    .is_some_and(|k| k.starts_with(EXERCISE))
-                {
+                } else if !book.key_of(id).is_some_and(|k| k.starts_with(EXERCISE)) {
                     let mut t = tracked_of(&data, &book.spelled);
+                    t.ib_id = id;
                     t.status = held(&t.sent, &t.status, t.why.is_some());
                     if let Some(s) = &status {
                         advance(&mut t, &s.status, s.filled, book.wait);
@@ -982,10 +1004,11 @@ fn rows_of(list: Vec<Orders>) -> Vec<(OrderData, Option<ibapi::orders::OrderStat
     let mut out: Vec<(OrderData, Option<ibapi::orders::OrderStatus>)> = Vec::new();
     for item in list {
         match item {
-            Orders::OrderData(data) => out.push((data, None)),
+            Orders::OpenOrder(data) => out.push((data, None)),
             ibapi::orders::Orders::OrderStatus(s) => {
                 if let Some(row) = out.iter_mut().rev().find(|(d, _)| {
-                    d.order_id == s.order_id && (s.perm_id == 0 || d.order.perm_id == s.perm_id)
+                    d.order.order_id == s.order_id
+                        && (s.perm_id == 0 || d.order.perm_id == s.perm_id)
                 }) {
                     row.1 = Some(s);
                 }
@@ -1114,7 +1137,7 @@ impl Book {
         }
         let fresh = tracked_of(data, &self.spelled);
         let wait = self.wait;
-        let id = if done { order.order_id } else { data.order_id };
+        let id = order.order_id;
         let t = self.orders.entry(key.clone()).or_insert_with(|| Tracked {
             status: held(&fresh.sent, &fresh.status, fresh.why.is_some()),
             ..fresh.clone()
@@ -1173,13 +1196,13 @@ impl Book {
     /// counts it, and once per leg on the leg's contract, which the book keeps
     /// as the leg's executions.
     fn execution(&mut self, me: &Me, contract: &Contract, e: IbExecution) {
-        if e.client_id != me.client || e.account_number != me.account {
+        if e.client_id != me.client || e.account != me.account {
             return;
         }
-        let key = if e.order_reference.is_empty() {
+        let key = if e.order_ref.is_empty() {
             self.key_of(e.order_id)
         } else {
-            Some(e.order_reference.clone())
+            Some(e.order_ref.clone())
         };
         let Some(key) = key else {
             return;
@@ -1193,8 +1216,8 @@ impl Book {
         // IB corrects an execution under the same stem with a higher last
         // suffix; the correction stands in its place.
         let stem = |id: &str| id.rsplit_once('.').map_or(id, |(stem, _)| stem).to_string();
-        let combo = t.contract.security_type == SecurityType::Spread;
-        if combo && contract.security_type == SecurityType::Spread {
+        let combo = t.contract.security_type == Some(SecurityType::Spread);
+        if combo && contract.security_type == Some(SecurityType::Spread) {
             t.combo_fills.insert(stem(&e.execution_id), e.shares);
             t.filled = t.filled.max(t.combo_fills.values().sum());
             return;
@@ -1269,15 +1292,15 @@ impl Book {
                 }) => {
                     self.execution(me, &contract, execution);
                 }
-                Executions::CommissionReport(c) => self.commission(&c),
+                Executions::CommissionAndFeesReport(c) => self.commission(&c),
             }
         }
     }
 
-    fn commission(&mut self, c: &CommissionReport) {
+    fn commission(&mut self, c: &CommissionAndFeesReport) {
         self.fees.insert(
             c.execution_id.clone(),
-            Decimal::from_f64(c.commission).unwrap_or_default(),
+            Decimal::from_f64(c.commission_and_fees).unwrap_or_default(),
         );
     }
 
@@ -1288,7 +1311,7 @@ impl Book {
     /// else (10148 after a fill, a 399 warning: "will not be placed at the
     /// exchange until …", an order IB holds for the open) is logged and
     /// changes nothing.
-    fn notice(&mut self, n: &ibapi::Notice) {
+    fn notice(&mut self, n: &ibapi::notices::Notice) {
         let wait = self.wait;
         let Some(t) = n
             .request_id
@@ -1297,9 +1320,13 @@ impl Book {
         else {
             return;
         };
-        use ibapi::NoticeCategory as C;
-        let rejection = matches!(n.category(), C::OrderRejection | C::RequestError);
-        let refusal = rejection || n.category() == C::Error;
+        use ibapi::notices::NoticeCategory as C;
+        // ibapi counts 10311 a rejection, but IB acks some orders after it
+        // and discards others: the lists decide.
+        let lists_decide = n.code == 10311;
+        let rejection =
+            !lists_decide && matches!(n.category(), C::OrderRejection | C::RequestError);
+        let refusal = rejection || lists_decide || n.category() == C::Error;
         t.erred |= refusal;
         if n.is_cancellation() {
             advance(t, &OrderStatusKind::Cancelled, t.filled, wait);
@@ -1403,11 +1430,7 @@ async fn feed(
 ) {
     while let Some(event) = events.recv().await {
         if let OrderEvent::Notice(n) = &event
-            && [
-                ibapi::SUBSCRIPTION_LAG_CODE,
-                ibapi::TRANSPORT_RECONNECT_CODE,
-            ]
-            .contains(&n.code)
+            && [crate::tws::LAG_CODE, crate::tws::RECONNECT_CODE].contains(&n.code)
         {
             relist(tws.as_ref(), &me, &book, n.code).await;
             let _ = wake.send(());
@@ -1439,7 +1462,7 @@ fn apply(book: &mut Book, me: &Me, event: OrderEvent) {
             }) => {
                 book.execution(me, &contract, execution);
             }
-            OrderUpdate::CommissionReport(c) => book.commission(&c),
+            OrderUpdate::CommissionAndFeesReport(c) => book.commission(&c),
             OrderUpdate::OrderBound(_) => {}
         },
     }
@@ -1451,7 +1474,7 @@ fn apply(book: &mut Book, me: &Me, event: OrderEvent) {
 /// order stream survives a reconnect and marks nothing in it, so its -8 here,
 /// like a 1101, has the lists read again.
 async fn watch(
-    mut notices: mpsc::UnboundedReceiver<ibapi::Notice>,
+    mut notices: mpsc::UnboundedReceiver<ibapi::notices::Notice>,
     tws: Arc<dyn Tws>,
     me: Me,
     book: Arc<Mutex<Book>>,
@@ -1463,10 +1486,10 @@ async fn watch(
         if let Some(now) = now {
             *lock(&reason) = now.map(|why| format!("gateway: {why} ({})", n.code));
         }
-        if n.code == ibapi::TRANSPORT_RECONNECT_CODE || data_lost(n.code) {
+        if n.code == crate::tws::RECONNECT_CODE || data_lost(n.code) {
             relist(tws.as_ref(), &me, &book, n.code).await;
         }
-        if n.code == ibapi::TRANSPORT_RECONNECT_CODE || now == Some(None) {
+        if n.code == crate::tws::RECONNECT_CODE || now == Some(None) {
             let _ = wake.send(());
         }
     }
@@ -1637,25 +1660,18 @@ async fn orders_of(
                 constrain(&mut order, c, Some(&limit), false, resolver).await?;
                 route.clone_from(&c.route);
             }
-            let mut spread = Contract::spread();
+            let mut bag_legs = Vec::with_capacity(legs.len());
             for leg in legs {
                 let conid = resolver
                     .contract(option_of(&leg.instrument)?)
                     .await?
                     .contract_id;
-                let action = match leg.side {
-                    Side::Buy => LegAction::Buy,
-                    Side::Sell => LegAction::Sell,
-                };
-                spread = spread
-                    .add_leg(conid, action)
-                    .ratio(int("ratio", leg.ratio)?)
-                    .on_exchange("SMART")
-                    .done();
+                bag_legs.push((conid, leg_action(leg.side), int("ratio", leg.ratio)?));
             }
-            let mut contract = spread.build().map_err(|e| unsent(&e.to_string()))?;
             // IB refuses a combo without its symbol.
-            contract.symbol = ib_symbol(underlying).into();
+            let contract = bag(ib_symbol(underlying), &bag_legs, "SMART")?
+                .build()
+                .map_err(|e| unsent(&e.to_string()))?;
             (contract, vec![(key.clone(), order)])
         }
         OrderKind::Spread {
@@ -1702,24 +1718,19 @@ async fn orders_of(
                     other.exchange
                 )));
             }
-            let mut spread = Contract::spread();
+            let mut bag_legs = Vec::with_capacity(listed.len());
             for (contract, leg) in &listed {
-                let action = match leg.side {
-                    Side::Buy => LegAction::Buy,
-                    Side::Sell => LegAction::Sell,
-                };
-                spread = spread
-                    .add_leg(contract.contract_id, action)
-                    .ratio(int("ratio", leg.ratio)?)
-                    .on_exchange(exchange.as_str())
-                    .done();
+                bag_legs.push((
+                    contract.contract_id,
+                    leg_action(leg.side),
+                    int("ratio", leg.ratio)?,
+                ));
             }
-            let mut contract = spread
+            // IB refuses a combo without its symbol: the legs' one root.
+            let contract = bag(listed[0].0.symbol.as_str(), &bag_legs, exchange.as_str())?
                 .on_exchange(exchange.as_str())
                 .build()
                 .map_err(|e| unsent(&e.to_string()))?;
-            // IB refuses a combo without its symbol: the legs' one root.
-            contract.symbol = listed[0].0.symbol.clone();
             (contract, vec![(key.clone(), order)])
         }
         OrderKind::Order { exits, .. } if exits.len() > 1 => {
@@ -1844,8 +1855,8 @@ async fn orders_of(
             let vol_hedge = matches!(exec, Exec::Vol { hedge: Some(_), .. });
             if child_hedge || vol_hedge {
                 let stock = resolver.resolve(&equity(ib_symbol(root))).await?;
-                if vol_hedge {
-                    order.delta_neutral_con_id = stock.contract_id;
+                if let Some(hedge) = order.delta_neutral.as_mut().filter(|_| vol_hedge) {
+                    hedge.contract_id = stock.contract_id;
                 }
                 if child_hedge {
                     hedge = Some((stock, hedged(*side, *right)));
@@ -2087,9 +2098,9 @@ fn vol_of(
     }
     let base = order_of(side, qty, &Exec::Market, tif, session, None)?;
     let (hedge_type, hedge_price) = match hedge.as_ref().map(|h| &*h.exec) {
-        None => ("NONE", None),
-        Some(Exec::Market) => ("MKT", None),
-        Some(Exec::Limit(px)) => ("LMT", px.to_f64()),
+        None => (None, None),
+        Some(Exec::Market) => (Some(OrderType::Market), None),
+        Some(Exec::Limit(px)) => (Some(OrderType::Limit), px.to_f64()),
         Some(other) => {
             return Err(unsent(&format!(
                 "a vol hedge {}",
@@ -2098,7 +2109,7 @@ fn vol_of(
         }
     };
     Ok(Order {
-        order_type: "VOL".into(),
+        order_type: Some(OrderType::Volatility),
         volatility: (*volatility * Decimal::ONE_HUNDRED).to_f64(),
         volatility_type: Some(match per {
             VolPer::Daily => VolatilityType::Daily,
@@ -2111,10 +2122,60 @@ fn vol_of(
         }),
         stock_range_lower: stock_range.as_ref().and_then(|r| r.lower.to_f64()),
         stock_range_upper: stock_range.as_ref().and_then(|r| r.upper.to_f64()),
-        delta_neutral_order_type: hedge_type.into(),
-        delta_neutral_aux_price: hedge_price,
+        delta_neutral: hedge_type.map(|order_type| DeltaNeutralHedge {
+            aux_price: hedge_price,
+            ..DeltaNeutralHedge::new(order_type)
+        }),
         ..base
     })
+}
+
+/// IB's order-type code (`LMT`) as ibapi's field; empty is unset.
+fn order_type_of(code: &str) -> Option<OrderType> {
+    (!code.is_empty()).then(|| {
+        code.parse()
+            .unwrap_or_else(|_| OrderType::Unknown(code.to_string()))
+    })
+}
+
+/// An order type's IB code, empty where unset.
+fn type_code(order_type: &Option<OrderType>) -> &str {
+    order_type.as_ref().map_or("", OrderType::as_str)
+}
+
+/// IB's side of a combo leg.
+fn leg_action(side: Side) -> LegAction {
+    match side {
+        Side::Buy => LegAction::Buy,
+        Side::Sell => LegAction::Sell,
+    }
+}
+
+/// A combo named `symbol` of `legs` (conid, side, ratio), each on
+/// `exchange`.
+fn bag(
+    symbol: &str,
+    legs: &[(i32, LegAction, i32)],
+    exchange: &str,
+) -> Result<SpreadBuilder<HasLegs>, BrokerageError> {
+    fn leg<L>(
+        spread: SpreadBuilder<L>,
+        &(conid, action, ratio): &(i32, LegAction, i32),
+        exchange: &str,
+    ) -> SpreadBuilder<HasLegs> {
+        spread
+            .add_leg(conid, action)
+            .ratio(ratio)
+            .on_exchange(exchange)
+            .done()
+    }
+    let (first, rest) = legs
+        .split_first()
+        .ok_or_else(|| unsent("a spread of no legs"))?;
+    Ok(rest.iter().fold(
+        leg(Contract::spread(symbol), first, exchange),
+        |spread, l| leg(spread, l, exchange),
+    ))
 }
 
 /// IB's delta hedge child: a market order on the underlying that IB sizes
@@ -2129,7 +2190,7 @@ fn hedged(side: Side, right: taji_plugin::vendor::brokerage::OptionRight) -> Ord
         } else {
             Action::Buy
         },
-        order_type: "MKT".into(),
+        order_type: Some(OrderType::Market),
         total_quantity: 0.0,
         hedge_type: "D".into(),
         transmit: true,
@@ -2209,8 +2270,8 @@ fn adjust_onto(order: &mut Order, adjust: &Adjust) -> Result<(), BrokerageError>
         }
         AdjustTo::TrailingStop { stop, trail } => {
             let (amount, unit) = match trail {
-                Trail::Amount(amount) => (amount, 0),
-                Trail::Percent(pct) => (pct, 100),
+                Trail::Amount(amount) => (amount, AdjustableTrailingUnit::Amount),
+                Trail::Percent(pct) => (pct, AdjustableTrailingUnit::Percent),
                 Trail::Ticks(_) => return Err(unsent("a trail in ticks")),
             };
             order.adjusted_trailing_amount = f(*amount);
@@ -2218,7 +2279,7 @@ fn adjust_onto(order: &mut Order, adjust: &Adjust) -> Result<(), BrokerageError>
             ("TRAIL", stop)
         }
     };
-    order.adjusted_order_type = order_type.into();
+    order.adjusted_order_type = order_type_of(order_type);
     order.adjusted_stop_price = f(*stop);
     Ok(())
 }
@@ -2316,7 +2377,7 @@ fn order_of(
         },
         total_quantity,
         cash_qty,
-        order_type: order_type.into(),
+        order_type: order_type_of(order_type),
         limit_price: limit.and_then(|p| p.to_f64()),
         aux_price: stop.and_then(|p| p.to_f64()),
         trailing_percent: match exec {
@@ -2362,7 +2423,7 @@ fn crypto_order_of(
     let sent = if minutes { Tif::Day } else { tif };
     let mut order = order_of(side, qty, &shape, sent, EquitySession::Regular, notional)?;
     if minutes {
-        order.tif = IbTimeInForce::Unknown("Minutes".into());
+        order.tif = IbTimeInForce::Minutes;
     }
     Ok(order)
 }
@@ -2512,8 +2573,9 @@ async fn constrain(
     order.deactivate = *inactive;
     order.randomize_size = *randomize_size;
     order.randomize_price = *randomize_price;
-    order.use_price_mgmt_algo = *price_mgmt;
-    order.route_marketable_to_bbo = *marketable_to_bbo;
+    // Unset leaves IB's default, as a false did before ibapi 6.
+    order.use_price_mgmt_algo = price_mgmt.then_some(true);
+    order.route_marketable_to_bbo = marketable_to_bbo.then_some(true);
     order.imbalance_only = *imbalance_only;
     order.post_to_ats = post_to_ats.map(|n| int("post_to_ats", n)).transpose()?;
     order.duration = duration_secs.map(|n| int("duration_secs", n)).transpose()?;
@@ -2938,7 +3000,7 @@ async fn pegged(
             "PEG BENCH"
         }
     };
-    order.order_type = order_type.into();
+    order.order_type = order_type_of(order_type);
     Ok(())
 }
 
@@ -2995,9 +3057,9 @@ async fn condition(rule: &Rule, resolver: &Resolver) -> Result<OrderCondition, B
         }),
         Rule::Fill(r) => OrderCondition::Execution(ExecutionCondition {
             symbol: r.symbol.clone(),
-            security_type: security_type(r.class)
-                .ok_or_else(|| unsent("a fill rule on forex"))?
-                .into(),
+            security_type: Some(
+                security_type(r.class).ok_or_else(|| unsent("a fill rule on forex"))?,
+            ),
             exchange: "SMART".into(),
             is_conjunction,
         }),
@@ -3027,14 +3089,14 @@ fn trigger_method(trigger: Trigger) -> TriggerMethod {
 }
 
 /// IB's security type for a fill rule's class; `None` for forex, unread yet.
-fn security_type(class: InstrumentClass) -> Option<&'static str> {
+fn security_type(class: InstrumentClass) -> Option<SecurityType> {
     Some(match class {
-        InstrumentClass::Equity => "STK",
-        InstrumentClass::Index => "IND",
-        InstrumentClass::Future => "FUT",
-        InstrumentClass::Option => "OPT",
-        InstrumentClass::Crypto => "CRYPTO",
-        InstrumentClass::FutureOption => "FOP",
+        InstrumentClass::Equity => SecurityType::Stock,
+        InstrumentClass::Index => SecurityType::Index,
+        InstrumentClass::Future => SecurityType::Future,
+        InstrumentClass::Option => SecurityType::Option,
+        InstrumentClass::Crypto => SecurityType::Crypto,
+        InstrumentClass::FutureOption => SecurityType::FuturesOption,
         InstrumentClass::Forex => return None,
     })
 }
@@ -3095,14 +3157,14 @@ pub fn echoed(order: &Order) -> Vec<ConstraintWord> {
         | ConstraintWord::LimitLink
         | ConstraintWord::AllShares
         | ConstraintWord::CrossExpiry => false,
-        ConstraintWord::Peg => PEGGED.contains(&order.order_type.as_str()),
+        ConstraintWord::Peg => PEGGED.contains(&type_code(&order.order_type)),
         ConstraintWord::PegOffset => {
             let set = |x: Option<f64>| x.is_some_and(|x| x != 0.0);
             let aux = matches!(
-                order.order_type.as_str(),
+                type_code(&order.order_type),
                 "REL" | "PEG MID" | "PEG MKT" | "PASSV REL"
             ) && set(order.aux_price);
-            PEGGED.contains(&order.order_type.as_str())
+            PEGGED.contains(&type_code(&order.order_type))
                 && (aux
                     || set(order.percent_offset)
                     || set(order.compete_against_best_offset)
@@ -3113,7 +3175,7 @@ pub fn echoed(order: &Order) -> Vec<ConstraintWord> {
         ConstraintWord::PegCompeteSize => order.min_compete_size.is_some_and(|n| n > 0),
         ConstraintWord::Scale => order.scale_price_increment.is_some_and(|x| x > 0.0),
         ConstraintWord::Algo => !order.algo_strategy.is_empty(),
-        ConstraintWord::Adjust => !order.adjusted_order_type.is_empty(),
+        ConstraintWord::Adjust => order.adjusted_order_type.is_some(),
         ConstraintWord::Oca => matches!(
             order.oca_type,
             OcaType::ReduceWithBlock | OcaType::ReduceWithoutBlock
@@ -3131,8 +3193,8 @@ pub fn echoed(order: &Order) -> Vec<ConstraintWord> {
         ConstraintWord::Inactive => order.deactivate,
         ConstraintWord::RandomizeSize => order.randomize_size,
         ConstraintWord::RandomizePrice => order.randomize_price,
-        ConstraintWord::PriceMgmt => order.use_price_mgmt_algo,
-        ConstraintWord::MarketableToBbo => order.route_marketable_to_bbo,
+        ConstraintWord::PriceMgmt => order.use_price_mgmt_algo == Some(true),
+        ConstraintWord::MarketableToBbo => order.route_marketable_to_bbo == Some(true),
         ConstraintWord::ImbalanceOnly => order.imbalance_only,
         ConstraintWord::PostToAts => order.post_to_ats.is_some_and(|n| n > 0),
         ConstraintWord::DurationSecs => order.duration.is_some_and(|n| n > 0),
@@ -3159,12 +3221,12 @@ fn decimal(x: f64) -> Decimal {
 /// touched order's trigger or a trail's stop, and a vol order's volatility.
 fn asked_of(symbol: &str, contract: &Contract, order: &Order) -> Asked {
     let priced = |p: Option<f64>| p.and_then(Decimal::from_f64);
-    let limit = match order.order_type.as_str() {
+    let limit = match type_code(&order.order_type) {
         "LMT" | "STP LMT" | "LOC" | "LIT" | "MTL" => priced(order.limit_price),
         pegged if PEGGED.contains(&pegged) => priced(order.limit_price),
         _ => None,
     };
-    let stop = match order.order_type.as_str() {
+    let stop = match type_code(&order.order_type) {
         "STP" | "STP LMT" | "MIT" | "LIT" => priced(order.aux_price),
         "TRAIL" | "TRAIL LIMIT" => priced(order.trail_stop_price),
         _ => None,
@@ -3197,9 +3259,7 @@ fn asked_of(symbol: &str, contract: &Contract, order: &Order) -> Asked {
                     })
                 })
                 .map(Tif::Gtd),
-            IbTimeInForce::Unknown(ref s) if s.eq_ignore_ascii_case("minutes") => {
-                Some(Tif::Minutes)
-            }
+            IbTimeInForce::Minutes => Some(Tif::Minutes),
             IbTimeInForce::Unknown(_) => None,
         },
         group: Vec::new(),
@@ -3207,18 +3267,20 @@ fn asked_of(symbol: &str, contract: &Contract, order: &Order) -> Asked {
             .iter()
             .find(|(_, ib)| *ib == order.algo_strategy)
             .map(|(word, _)| (*word).to_string()),
-        volatility: (order.order_type == "VOL")
+        volatility: (order.order_type == Some(OrderType::Volatility))
             .then(|| order.volatility.and_then(Decimal::from_f64))
             .flatten()
             .map(|pct| pct / Decimal::ONE_HUNDRED),
         // IB sets `openClose` for institutional accounts only; a combo's legs state none.
         effect: match (&contract.security_type, &order.open_close) {
-            (SecurityType::Option | SecurityType::FuturesOption, Some(OrderOpenClose::Open)) => {
-                Some(PositionIntentEffect::Open)
-            }
-            (SecurityType::Option | SecurityType::FuturesOption, Some(OrderOpenClose::Close)) => {
-                Some(PositionIntentEffect::Close)
-            }
+            (
+                Some(SecurityType::Option | SecurityType::FuturesOption),
+                Some(OrderOpenClose::Open),
+            ) => Some(PositionIntentEffect::Open),
+            (
+                Some(SecurityType::Option | SecurityType::FuturesOption),
+                Some(OrderOpenClose::Close),
+            ) => Some(PositionIntentEffect::Close),
             _ => None,
         },
         legs: Vec::new(),
@@ -3279,7 +3341,7 @@ fn tracked_of(data: &OrderData, spelled: &HashMap<i32, String>) -> Tracked {
     let words = &data.order_state.completed_status;
     let refused = words.starts_with("Rejected") && data.order.filled_quantity == 0.0;
     Tracked {
-        ib_id: data.order_id.max(0),
+        ib_id: data.order.order_id.max(0),
         perm_id: data.order.perm_id,
         asked: asked_of(
             &spelled
@@ -3317,7 +3379,7 @@ fn tracked_of(data: &OrderData, spelled: &HashMap<i32, String>) -> Tracked {
 /// its Taji symbol (a pair's, or a combo's underlying).
 fn instrument(contract: &Contract) -> String {
     occ_of(contract).unwrap_or_else(|| match contract.security_type {
-        SecurityType::Future | SecurityType::FuturesOption => spell(contract),
+        Some(SecurityType::Future | SecurityType::FuturesOption) => spell(contract),
         _ => taji_symbol(contract),
     })
 }
@@ -3393,7 +3455,7 @@ fn landed_qty(t: &Tracked, fees: &HashMap<String, Decimal>) -> f64 {
 /// combo's on each leg, by its ratio), and every execution it holds carries
 /// its commission.
 fn settled(t: &Tracked, fees: &HashMap<String, Decimal>) -> bool {
-    let whole = if t.contract.security_type == SecurityType::Spread {
+    let whole = if t.contract.security_type == Some(SecurityType::Spread) {
         t.contract.combo_legs.iter().all(|leg| {
             let landed: f64 = landed(t, fees)
                 .iter()
@@ -3469,14 +3531,14 @@ fn native(t: &Tracked) -> Option<String> {
 /// `filled`, "number of filled positions" (interactivebrokers.github.io/tws-api/interfaceIBApi_1_1EWrapper.html#a27ec36f07dff982f50968c8a8887d676,
 /// fetched 2026-12-01). A combo's counts the BAG, not a leg.
 fn cumulative(t: &Tracked) -> Option<Decimal> {
-    (t.contract.security_type != SecurityType::Spread).then(|| decimal(t.filled))
+    (t.contract.security_type != Some(SecurityType::Spread)).then(|| decimal(t.filled))
 }
 
 /// The order's one leg, or a combo's legs that have landed executions, each on
 /// its contract.
 fn legs_of(t: &Tracked, fees: &HashMap<String, Decimal>) -> Vec<LegState> {
     let executions = landed(t, fees);
-    if t.contract.security_type != SecurityType::Spread {
+    if t.contract.security_type != Some(SecurityType::Spread) {
         return vec![LegState {
             instrument_id: t.asked.symbol.clone(),
             side: t.asked.side,
@@ -4027,7 +4089,7 @@ mod tests {
             assert_eq!(Some(placed.order_id.clone()), placed.ref_id);
             let (_, contract, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
             assert_eq!(contract.contract_id, 100_001);
-            assert_eq!(order.order_type, order_type);
+            assert_eq!(type_code(&order.order_type), order_type);
             assert_eq!(order.limit_price, limit);
             assert_eq!(order.aux_price, aux);
             assert_eq!(order.tif.as_str(), ib_tif);
@@ -4053,7 +4115,7 @@ mod tests {
         let e = IbExecution {
             order_id: id,
             client_id: crate::fake::CLIENT,
-            account_number: ACCOUNT.into(),
+            account: ACCOUNT.into(),
             execution_id: "0001.01".into(),
             shares: 1.0,
             price: 100.0,
@@ -4068,13 +4130,13 @@ mod tests {
                 },
             ))));
         }
-        fake.push(OrderEvent::Update(Box::new(OrderUpdate::CommissionReport(
-            CommissionReport {
+        fake.push(OrderEvent::Update(Box::new(
+            OrderUpdate::CommissionAndFeesReport(CommissionAndFeesReport {
                 execution_id: "0001.01".into(),
-                commission: 1.0,
-                ..CommissionReport::default()
-            },
-        ))));
+                commission_and_fees: 1.0,
+                ..CommissionAndFeesReport::default()
+            }),
+        )));
         settle().await;
         let filled = broker.order_status("", &key).await.unwrap();
         assert_eq!(filled.state, "filled");
@@ -4331,7 +4393,7 @@ mod tests {
         .await;
         assert_eq!(
             (
-                amount.order_type.as_str(),
+                type_code(&amount.order_type),
                 amount.aux_price,
                 amount.trailing_percent,
                 amount.tif.as_str()
@@ -4354,7 +4416,7 @@ mod tests {
             let order = sent(&broker, &fake, &intent(exec, Tif::Day)).await;
             assert_eq!(
                 (
-                    order.order_type.as_str(),
+                    type_code(&order.order_type),
                     order.limit_price,
                     order.tif.as_str()
                 ),
@@ -4553,7 +4615,7 @@ mod tests {
             let order = sent(&broker, &fake, &constrained(exec, c)).await;
             assert_eq!(
                 (
-                    order.order_type.as_str(),
+                    type_code(&order.order_type),
                     order.aux_price,
                     order.limit_price
                 ),
@@ -4647,7 +4709,7 @@ mod tests {
         assert_eq!(
             (
                 fill.symbol.as_str(),
-                fill.security_type.as_str(),
+                fill.security_type.as_ref().map_or("", |t| t.as_str()),
                 fill.exchange.as_str()
             ),
             ("AAPL", "STK", "SMART")
@@ -4660,8 +4722,8 @@ mod tests {
         );
         assert!(order.sweep_to_fill && order.not_held && order.deactivate);
         assert!(order.randomize_size && order.randomize_price);
-        assert!(order.discretionary_up_to_limit_price && order.use_price_mgmt_algo);
-        assert!(order.route_marketable_to_bbo);
+        assert!(order.discretionary_up_to_limit_price && order.use_price_mgmt_algo == Some(true));
+        assert_eq!(order.route_marketable_to_bbo, Some(true));
         assert_eq!(
             (
                 order.active_start_time.as_str(),
@@ -4848,11 +4910,11 @@ mod tests {
             (false, false, true)
         );
         assert_eq!(
-            (tp.order_type.as_str(), tp.limit_price, tp.action),
+            (type_code(&tp.order_type), tp.limit_price, tp.action),
             ("LMT", Some(400.0), Action::Sell)
         );
         assert_eq!(
-            (sl.order_type.as_str(), sl.aux_price, sl.action),
+            (type_code(&sl.order_type), sl.aux_price, sl.action),
             ("STP", Some(80.0), Action::Sell)
         );
 
@@ -4889,7 +4951,7 @@ mod tests {
             (entry.transmit, stop.transmit, stop.parent_id),
             (false, true, *entry_id)
         );
-        assert_eq!(stop.order_type, "STP LMT");
+        assert_eq!(type_code(&stop.order_type), "STP LMT");
 
         let pair = oco();
         let key = pair.intent_id.to_string();
@@ -4944,7 +5006,7 @@ mod tests {
         );
 
         let mut exit = execution(ids[1], &intent, "0002.01");
-        exit.order_reference = format!("{key}:tp");
+        exit.order_ref = format!("{key}:tp");
         fake.push(status(ids[1], OrderStatusKind::Filled, 1.0));
         fake.push(OrderEvent::Update(Box::new(OrderUpdate::ExecutionData(
             ExecutionData {
@@ -5008,7 +5070,7 @@ mod tests {
         );
 
         let mut exit = execution(ids[2], &intent, "0003.01");
-        exit.order_reference = format!("{key}:sl");
+        exit.order_ref = format!("{key}:sl");
         fake.push(status(ids[2], OrderStatusKind::Filled, 1.0));
         fake.push(OrderEvent::Update(Box::new(OrderUpdate::ExecutionData(
             ExecutionData {
@@ -5166,7 +5228,6 @@ mod tests {
         for (id, contract, order) in rows.into_iter().rev() {
             fake.open.lock().unwrap().push((
                 OrderData {
-                    order_id: id,
                     contract,
                     order,
                     ..OrderData::default()
@@ -5317,7 +5378,7 @@ mod tests {
     async fn a_preview_asks_what_if_on_the_first_order_alone() {
         let (fake, broker) = broker().await;
         *fake.what_if.lock().unwrap() = Some(ibapi::orders::OrderState {
-            commission: Some(1.25),
+            commission_and_fees: Some(1.25),
             warning_text: "Order size exceeds".into(),
             initial_margin_after: Some(5000.0),
             ..ibapi::orders::OrderState::default()
@@ -5329,14 +5390,18 @@ mod tests {
         let (_, contract, order) = fake.previewed.lock().unwrap()[0].clone();
         assert_eq!(contract.contract_id, 100_001);
         assert_eq!(
-            (order.parent_id, order.transmit, order.order_type.as_str()),
+            (
+                order.parent_id,
+                order.transmit,
+                type_code(&order.order_type)
+            ),
             (0, true, "LMT")
         );
         assert_eq!(order.account, ACCOUNT);
         assert!(fake.placed.lock().unwrap().is_empty());
 
         *fake.what_if.lock().unwrap() = Some(ibapi::orders::OrderState {
-            commission: Some(f64::MAX),
+            commission_and_fees: Some(f64::MAX),
             ..ibapi::orders::OrderState::default()
         });
         let unset = broker
@@ -5504,7 +5569,6 @@ mod tests {
         broker.place_order("", &intent).await.unwrap();
         let (id, contract, order) = fake.placed.lock().unwrap()[0].clone();
         let data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -5628,7 +5692,7 @@ mod tests {
             assert_eq!(
                 (
                     contract.contract_id,
-                    order.order_type.as_str(),
+                    type_code(&order.order_type),
                     order.total_quantity
                 ),
                 (100_003, "LMT", 0.1),
@@ -5651,7 +5715,7 @@ mod tests {
         let (_, _, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
         assert_eq!(
             (
-                order.order_type.as_str(),
+                type_code(&order.order_type),
                 order.cash_qty,
                 order.total_quantity,
                 order.tif.as_str()
@@ -5703,7 +5767,7 @@ mod tests {
             crate::contract::contract_of(&it("option:AAPL261218C00330000"), EquitySession::Regular)
                 .unwrap();
         contract.local_symbol = "AAPL  261218C00330000".into();
-        contract.multiplier = "100".into();
+        contract.multiplier = Some(100.0);
         *fake.positions.lock().unwrap() = Some(Ok(vec![Position {
             account: ACCOUNT.into(),
             contract,
@@ -5730,12 +5794,12 @@ mod tests {
     }
 
     fn notice(id: i32, code: i32, message: &str) -> OrderEvent {
-        OrderEvent::Notice(ibapi::Notice {
+        OrderEvent::Notice(ibapi::notices::Notice {
             request_id: Some(id),
             code,
             message: message.into(),
             error_time: None,
-            advanced_order_reject_json: String::new(),
+            advanced_order_reject_json: None,
         })
     }
 
@@ -5744,10 +5808,10 @@ mod tests {
             order_id: id,
             client_id: crate::fake::CLIENT,
             execution_id: exec_id.into(),
-            account_number: ACCOUNT.into(),
+            account: ACCOUNT.into(),
             shares: 1.0,
             price: 100.0,
-            order_reference: intent.intent_id.to_string(),
+            order_ref: intent.intent_id.to_string(),
             ..IbExecution::default()
         }
     }
@@ -5761,13 +5825,13 @@ mod tests {
                 execution: execution(id, intent, "0001.01"),
             },
         ))));
-        fake.push(OrderEvent::Update(Box::new(OrderUpdate::CommissionReport(
-            CommissionReport {
+        fake.push(OrderEvent::Update(Box::new(
+            OrderUpdate::CommissionAndFeesReport(CommissionAndFeesReport {
                 execution_id: "0001.01".into(),
-                commission: 1.0,
-                ..CommissionReport::default()
-            },
-        ))));
+                commission_and_fees: 1.0,
+                ..CommissionAndFeesReport::default()
+            }),
+        )));
     }
 
     /// `reqIds` answers one id until an order uses it: two places at once
@@ -5797,7 +5861,6 @@ mod tests {
         let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
         order.filled_quantity = 1.0;
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -5814,10 +5877,10 @@ mod tests {
                 contract: Contract::stock("AAPL").build(),
                 execution: execution(id, &intent, "0001.01"),
             }),
-            Executions::CommissionReport(CommissionReport {
+            Executions::CommissionAndFeesReport(CommissionAndFeesReport {
                 execution_id: "0001.01".into(),
-                commission: 1.0,
-                ..CommissionReport::default()
+                commission_and_fees: 1.0,
+                ..CommissionAndFeesReport::default()
             }),
         ]);
         let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
@@ -5861,7 +5924,6 @@ mod tests {
         let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
         order.filled_quantity = 1.0;
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -5877,10 +5939,10 @@ mod tests {
                 contract: Contract::stock("AAPL").build(),
                 execution: execution(id, &intent, "0001.01"),
             }),
-            Executions::CommissionReport(CommissionReport {
+            Executions::CommissionAndFeesReport(CommissionAndFeesReport {
                 execution_id: "0001.01".into(),
-                commission: 1.0,
-                ..CommissionReport::default()
+                commission_and_fees: 1.0,
+                ..CommissionAndFeesReport::default()
             }),
         ]);
         let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
@@ -5911,7 +5973,6 @@ mod tests {
         order.order_ref = String::new();
         fake.open.lock().unwrap().push((
             OrderData {
-                order_id: id,
                 contract,
                 order,
                 ..OrderData::default()
@@ -6171,7 +6232,6 @@ mod tests {
             "This order will be directly routed to ISLAND.",
         ));
         let mut data = OrderData {
-            order_id: id,
             contract,
             order: Order {
                 order_id: id,
@@ -6390,10 +6450,7 @@ mod tests {
     async fn a_lagged_or_reconnected_stream_re_lists() {
         use std::sync::atomic::Ordering;
         let (fake, _broker) = broker().await;
-        for code in [
-            ibapi::SUBSCRIPTION_LAG_CODE,
-            ibapi::TRANSPORT_RECONNECT_CODE,
-        ] {
+        for code in [crate::tws::LAG_CODE, crate::tws::RECONNECT_CODE] {
             let before = fake.lists.load(Ordering::SeqCst);
             fake.push(OrderEvent::Notice(crate::tws::synthesized(code)));
             settle().await;
@@ -6414,7 +6471,7 @@ mod tests {
         let id = fake.placed.lock().unwrap()[0].0;
         fake.push(status(id, OrderStatusKind::Submitted, 0.0));
         fake.push(OrderEvent::Notice(crate::tws::synthesized(
-            ibapi::TRANSPORT_RECONNECT_CODE,
+            crate::tws::RECONNECT_CODE,
         )));
         settle().await;
         assert_eq!(std::iter::from_fn(|| wakes.try_recv().ok()).count(), 2);
@@ -6494,7 +6551,7 @@ mod tests {
     async fn a_reconnect_heard_on_the_notice_stream_rereads_the_lists() {
         let (fake, broker) = broker().await;
         let mut wakes = broker.wakes();
-        for code in [ibapi::TRANSPORT_RECONNECT_CODE, 1101] {
+        for code in [crate::tws::RECONNECT_CODE, 1101] {
             let before = fake.lists.load(std::sync::atomic::Ordering::SeqCst);
             fake.push_notice(code);
             settle().await;
@@ -6618,7 +6675,6 @@ mod tests {
         let row = broker.order_status("", &placed.order_id).await.unwrap();
         assert_eq!(row.state, "rejected");
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -6674,11 +6730,11 @@ mod tests {
     #[tokio::test]
     async fn a_locally_refused_order_is_not_sent() {
         let (fake, broker) = broker().await;
-        *fake.place_err.lock().unwrap() = Some(IbkrError::from(ibapi::Error::ServerVersion(
-            200,
-            180,
-            "order ref".into(),
-        )));
+        *fake.place_err.lock().unwrap() = Some(IbkrError::from(ibapi::Error::ServerVersion {
+            required: 200,
+            actual: 180,
+            feature: "order ref".into(),
+        }));
         let err = broker
             .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
             .await
@@ -6717,11 +6773,13 @@ mod tests {
     }
 
     fn commission(exec_id: &str) -> OrderEvent {
-        OrderEvent::Update(Box::new(OrderUpdate::CommissionReport(CommissionReport {
-            execution_id: exec_id.into(),
-            commission: 1.0,
-            ..CommissionReport::default()
-        })))
+        OrderEvent::Update(Box::new(OrderUpdate::CommissionAndFeesReport(
+            CommissionAndFeesReport {
+                execution_id: exec_id.into(),
+                commission_and_fees: 1.0,
+                ..CommissionAndFeesReport::default()
+            },
+        )))
     }
 
     /// A lag dropped the status that said 1 filled, then a 202 cancelled the
@@ -6737,7 +6795,6 @@ mod tests {
         settle().await;
         order.filled_quantity = 1.0;
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -6745,7 +6802,7 @@ mod tests {
         data.order_state.status = OrderStatusKind::Cancelled;
         fake.completed.lock().unwrap().push(data);
         fake.push(OrderEvent::Notice(crate::tws::synthesized(
-            ibapi::SUBSCRIPTION_LAG_CODE,
+            crate::tws::LAG_CODE,
         )));
         settle().await;
         let held = broker.order_status("", &placed.order_id).await.unwrap();
@@ -6756,10 +6813,10 @@ mod tests {
                 contract: Contract::stock("AAPL").build(),
                 execution: execution(id, &intent, "0001.01"),
             }),
-            Executions::CommissionReport(CommissionReport {
+            Executions::CommissionAndFeesReport(CommissionAndFeesReport {
                 execution_id: "0001.01".into(),
-                commission: 1.0,
-                ..CommissionReport::default()
+                commission_and_fees: 1.0,
+                ..CommissionAndFeesReport::default()
             }),
         ]);
         let done = broker.order_status("", &placed.order_id).await.unwrap();
@@ -6797,7 +6854,6 @@ mod tests {
         let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
         order.perm_id = 111;
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -6853,7 +6909,6 @@ mod tests {
              at the exchange until 2026-09-30 09:30:00 US/Eastern.",
         ));
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -7004,7 +7059,7 @@ mod tests {
             let order = sent(&broker, &fake, &intent(exec.clone(), Tif::Day)).await;
             assert_eq!(
                 (
-                    order.order_type.as_str(),
+                    type_code(&order.order_type),
                     order.limit_price,
                     order.aux_price,
                     order.trailing_percent,
@@ -7184,14 +7239,14 @@ mod tests {
     #[test]
     fn a_zero_or_unpegged_offset_is_not_echoed() {
         let limit = Order {
-            order_type: "LMT".into(),
+            order_type: order_type_of("LMT"),
             percent_offset: Some(1.0),
             aux_price: Some(1.0),
             ..Order::default()
         };
         assert!(!echoed(&limit).contains(&ConstraintWord::PegOffset));
         let zeros = Order {
-            order_type: "PEG BEST".into(),
+            order_type: order_type_of("PEG BEST"),
             percent_offset: Some(0.0),
             compete_against_best_offset: Some(0.0),
             mid_offset_at_whole: Some(0.0),
@@ -7199,7 +7254,7 @@ mod tests {
         };
         assert!(!echoed(&zeros).contains(&ConstraintWord::PegOffset));
         let rel = Order {
-            order_type: "REL".into(),
+            order_type: order_type_of("REL"),
             percent_offset: Some(1.0),
             ..Order::default()
         };
@@ -7236,7 +7291,7 @@ mod tests {
             let order = sent(&broker, &fake, &constrained(limit.clone(), c.clone())).await;
             assert_eq!(
                 (
-                    order.order_type.as_str(),
+                    type_code(&order.order_type),
                     order.aux_price,
                     order.percent_offset,
                     order.limit_price,
@@ -7261,7 +7316,7 @@ mod tests {
         assert_eq!(contract.exchange.as_str(), "IBKRATS");
         assert_eq!(
             (
-                order.order_type.as_str(),
+                type_code(&order.order_type),
                 order.limit_price,
                 order.not_held,
                 order.min_trade_qty,
@@ -7290,7 +7345,7 @@ mod tests {
         let order = sent(&broker, &fake, &constrained(limit.clone(), mid)).await;
         assert_eq!(
             (
-                order.order_type.as_str(),
+                type_code(&order.order_type),
                 order.not_held,
                 order.min_trade_qty,
                 order.mid_offset_at_whole,
@@ -7315,7 +7370,7 @@ mod tests {
         let order = sent(&broker, &fake, &constrained(limit, bench.clone())).await;
         assert_eq!(
             (
-                order.order_type.as_str(),
+                type_code(&order.order_type),
                 order.reference_contract_id,
                 order.reference_exchange.as_str(),
                 order.starting_price,
@@ -7469,7 +7524,7 @@ mod tests {
                 },
                 "TRAIL",
                 None,
-                Some((10.0, 100)),
+                Some((10.0, AdjustableTrailingUnit::Percent)),
             ),
             (
                 AdjustTo::TrailingStop {
@@ -7478,7 +7533,7 @@ mod tests {
                 },
                 "TRAIL",
                 None,
-                Some((5.0, 0)),
+                Some((5.0, AdjustableTrailingUnit::Amount)),
             ),
         ] {
             let mut intent = bracket();
@@ -7492,9 +7547,9 @@ mod tests {
             };
             assert_eq!(
                 (
-                    sl.order_type.as_str(),
+                    type_code(&sl.order_type),
                     sl.trigger_price,
-                    sl.adjusted_order_type.as_str(),
+                    type_code(&sl.adjusted_order_type),
                     sl.adjusted_stop_price,
                     sl.adjusted_stop_limit_price,
                     sl.adjusted_trailing_amount
@@ -7503,7 +7558,7 @@ mod tests {
                 ("STP", Some(90.0), order_type, Some(85.0), stop_limit, trail)
             );
             assert_eq!(echoed(sl), [ConstraintWord::Adjust]);
-            assert!(entry.adjusted_order_type.is_empty() && tp.adjusted_order_type.is_empty());
+            assert!(entry.adjusted_order_type.is_none() && tp.adjusted_order_type.is_none());
         }
         // IB adjusts an attached stop alone; an OCO's stop has no parent.
         let mut pair = oco();
@@ -7624,7 +7679,7 @@ mod tests {
                 true
             )
         );
-        assert_eq!(order.order_type, "LMT");
+        assert_eq!(type_code(&order.order_type), "LMT");
         assert_eq!(echoed(&order), c.words());
     }
 
@@ -7655,7 +7710,7 @@ mod tests {
             .map(|t| (t.tag.as_str(), t.value.as_str()))
             .collect();
         assert_eq!(tags, [("componentSize", "1"), ("timeBetweenOrders", "60")]);
-        assert_eq!(order.order_type, "LMT");
+        assert_eq!(type_code(&order.order_type), "LMT");
         assert_eq!(echoed(&order), c.words());
         assert_eq!(
             asked_of("AAPL", &Contract::default(), &order)
@@ -7952,7 +8007,7 @@ mod tests {
     fn listed(fake: &FakeTws, occ: &str, conid: i32) {
         let mut contract = crate::contract::option_contract(occ).unwrap();
         contract.contract_id = conid;
-        contract.multiplier = "100".into();
+        contract.multiplier = Some(100.0);
         let key = crate::fake::option_key(&contract);
         let row = ContractDetails {
             contract,
@@ -8026,7 +8081,7 @@ mod tests {
         );
         let placed = broker.place_order("", &vol).await.unwrap();
         let order = sent(&broker, &fake, &vol).await;
-        assert_eq!(order.order_type, "VOL");
+        assert_eq!(type_code(&order.order_type), "VOL");
         assert_eq!(order.volatility, Some(25.0));
         assert_eq!(order.volatility_type, Some(VolatilityType::Annual));
         assert!(order.continuous_update);
@@ -8035,11 +8090,12 @@ mod tests {
             (order.stock_range_lower, order.stock_range_upper),
             (Some(180.0), Some(220.0))
         );
+        let hedge = order.delta_neutral.clone().expect("a hedge");
         assert_eq!(
             (
-                order.delta_neutral_order_type.as_str(),
-                order.delta_neutral_aux_price,
-                order.delta_neutral_con_id
+                hedge.order_type.as_str(),
+                hedge.aux_price,
+                hedge.contract_id
             ),
             ("LMT", Some(1.5), 100_001)
         );
@@ -8096,11 +8152,7 @@ mod tests {
             order.reference_price_type,
             Some(ReferencePriceType::AverageOfNBBO)
         );
-        assert_eq!(order.delta_neutral_order_type, "NONE");
-        assert_eq!(
-            (order.stock_range_lower, order.delta_neutral_con_id),
-            (None, 0)
-        );
+        assert_eq!((order.stock_range_lower, order.delta_neutral), (None, None));
     }
 
     /// A priced single leg goes on its contract as the equity shape does,
@@ -8122,7 +8174,7 @@ mod tests {
         );
         let order = sent(&broker, &fake, &limit).await;
         assert_eq!(
-            (order.order_type.as_str(), order.limit_price),
+            (type_code(&order.order_type), order.limit_price),
             ("LMT", Some(3.5))
         );
         assert!(order.block_order);
@@ -8199,7 +8251,7 @@ mod tests {
         assert_eq!(child.parent_id, *parent_id);
         assert_eq!(
             (
-                child.order_type.as_str(),
+                type_code(&child.order_type),
                 child.total_quantity,
                 child.hedge_type.as_str(),
                 child.action
@@ -8233,7 +8285,7 @@ mod tests {
         let (fake, broker) = option_broker().await;
         let placed = broker.place_order("", &vertical()).await.unwrap();
         let (_, bag, order) = fake.placed.lock().unwrap()[0].clone();
-        assert_eq!(bag.security_type, SecurityType::Spread);
+        assert_eq!(bag.security_type, Some(SecurityType::Spread));
         assert_eq!(bag.symbol.as_str(), "AAPL");
         let legs: Vec<_> = bag
             .combo_legs
@@ -8250,7 +8302,7 @@ mod tests {
         assert_eq!(
             (
                 order.action,
-                order.order_type.as_str(),
+                type_code(&order.order_type),
                 order.limit_price,
                 order.total_quantity
             ),
@@ -8301,11 +8353,13 @@ mod tests {
             })))
         };
         let fee = |exec_id: &str| {
-            OrderEvent::Update(Box::new(OrderUpdate::CommissionReport(CommissionReport {
-                execution_id: exec_id.into(),
-                commission: 0.65,
-                ..CommissionReport::default()
-            })))
+            OrderEvent::Update(Box::new(OrderUpdate::CommissionAndFeesReport(
+                CommissionAndFeesReport {
+                    execution_id: exec_id.into(),
+                    commission_and_fees: 0.65,
+                    ..CommissionAndFeesReport::default()
+                },
+            )))
         };
         fake.push(fill(bag, "0001.01", ExecutionSide::Bought));
         fake.push(fill(short, "0002.01", ExecutionSide::Sold));
@@ -8373,7 +8427,14 @@ mod tests {
         let rows = fake.placed.lock().unwrap().clone();
         let sides: Vec<_> = rows
             .iter()
-            .map(|(_, c, o)| (c.contract_id, o.action, o.order_type.as_str(), o.transmit))
+            .map(|(_, c, o)| {
+                (
+                    c.contract_id,
+                    o.action,
+                    type_code(&o.order_type),
+                    o.transmit,
+                )
+            })
             .collect();
         assert_eq!(
             sides,
@@ -8430,7 +8491,7 @@ mod tests {
             .lock()
             .unwrap()
             .push(Ok(SubscriptionItem::Data(
-                ibapi::orders::ExerciseOptions::OrderStatus(ibapi::orders::OrderStatus {
+                ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
                     order_id: 150,
                     status: OrderStatusKind::PreSubmitted,
                     ..ibapi::orders::OrderStatus::default()
@@ -8451,10 +8512,8 @@ mod tests {
             (900_200, 2, ACCOUNT, true)
         );
         assert!(matches!(action, IbExercise::Lapse));
-        let mut row = OrderData {
-            order_id: 150,
-            ..OrderData::default()
-        };
+        let mut row = OrderData::default();
+        row.order.order_id = 150;
         row.order.account = ACCOUNT.into();
         row.order.client_id = crate::fake::CLIENT;
         fake.open
@@ -8478,12 +8537,12 @@ mod tests {
         fake.exercise_frames
             .lock()
             .unwrap()
-            .push(Ok(SubscriptionItem::Notice(ibapi::Notice {
+            .push(Ok(SubscriptionItem::Notice(ibapi::notices::Notice {
                 request_id: Some(150),
                 code: 322,
                 message: "exercise refused".into(),
                 error_time: None,
-                advanced_order_reject_json: String::new(),
+                advanced_order_reject_json: None,
             })));
         let refused = broker
             .exercise(&exercise_of(Some(px(1)), ExerciseAction::Exercise, false))
@@ -8495,7 +8554,7 @@ mod tests {
         );
         let status = |status| {
             Ok(SubscriptionItem::Data(
-                ibapi::orders::ExerciseOptions::OrderStatus(ibapi::orders::OrderStatus {
+                ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
                     order_id: 151,
                     status,
                     ..ibapi::orders::OrderStatus::default()
@@ -8503,12 +8562,12 @@ mod tests {
             ))
         };
         let warning = |code: i32, message: &str| {
-            Ok(SubscriptionItem::Notice(ibapi::Notice {
+            Ok(SubscriptionItem::Notice(ibapi::notices::Notice {
                 request_id: Some(151),
                 code,
                 message: message.into(),
                 error_time: None,
-                advanced_order_reject_json: String::new(),
+                advanced_order_reject_json: None,
             }))
         };
         fake.exercise_frames.lock().unwrap().extend([
@@ -8544,7 +8603,7 @@ mod tests {
             .to_string()
         );
         let mut held = crate::contract::option_contract(CALL).unwrap();
-        held.multiplier = "100".into();
+        held.multiplier = Some(100.0);
         *fake.positions.lock().unwrap() = Some(Ok(vec![Position {
             account: ACCOUNT.into(),
             contract: held,
@@ -8585,8 +8644,8 @@ mod tests {
         contract.local_symbol = "MNQZ6".into();
         contract.exchange = "CME".into();
         contract.currency = "USD".into();
-        contract.multiplier = "2".into();
-        contract.last_trade_date_or_contract_month = "20261218".into();
+        contract.multiplier = Some(2.0);
+        contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
         fake.details(vec![ContractDetails {
             contract,
             ..ContractDetails::default()
@@ -8698,7 +8757,7 @@ mod tests {
             assert_eq!(placed.asked.unwrap().symbol, "MNQZ26");
             let (_, contract, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
             assert_eq!(contract.contract_id, 100_050);
-            assert_eq!(order.order_type, order_type);
+            assert_eq!(type_code(&order.order_type), order_type);
             assert_eq!(order.limit_price, limit);
             assert_eq!(order.aux_price, aux);
             assert_eq!(order.trailing_percent, pct);
@@ -8919,7 +8978,7 @@ mod tests {
                 (
                     c.contract_id,
                     o.action,
-                    o.order_type.as_str(),
+                    type_code(&o.order_type),
                     o.limit_price.or(o.aux_price),
                     o.tif.as_str(),
                     o.transmit,
@@ -8975,7 +9034,7 @@ mod tests {
         });
         broker.place_order("", &oto).await.unwrap();
         let rows = fake.placed.lock().unwrap().clone();
-        assert_eq!(rows[3].2.order_type, "MKT");
+        assert_eq!(type_code(&rows[3].2.order_type), "MKT");
         assert!(!rows[3].2.transmit && rows[4].2.transmit);
         assert_eq!(rows[4].2.parent_id, rows[3].0);
         let oco = kind(OrderKind::Order {
@@ -9072,7 +9131,7 @@ mod tests {
         listed.contract_id = conid;
         listed.exchange = exchange.into();
         listed.currency = "USD".into();
-        listed.multiplier = "2".into();
+        listed.multiplier = Some(2.0);
         fake.details(vec![ContractDetails {
             contract: listed,
             ..ContractDetails::default()
@@ -9137,7 +9196,7 @@ mod tests {
                 bag.symbol.as_str(),
                 bag.exchange.as_str()
             ),
-            (SecurityType::Spread, "MNQ", "CME")
+            (Some(SecurityType::Spread), "MNQ", "CME")
         );
         let legs: Vec<_> = bag
             .combo_legs
@@ -9154,7 +9213,7 @@ mod tests {
         assert_eq!(
             (
                 order.action,
-                order.order_type.as_str(),
+                type_code(&order.order_type),
                 order.limit_price,
                 order.total_quantity
             ),
@@ -9239,7 +9298,7 @@ mod tests {
                 (
                     c.contract_id,
                     o.action,
-                    o.order_type.as_str(),
+                    type_code(&o.order_type),
                     o.limit_price.or(o.aux_price),
                     o.transmit,
                     o.parent_id,
@@ -9345,13 +9404,13 @@ mod tests {
                 execution: execution(id, &intent, "0001.01"),
             },
         ))));
-        fake.push(OrderEvent::Update(Box::new(OrderUpdate::CommissionReport(
-            CommissionReport {
+        fake.push(OrderEvent::Update(Box::new(
+            OrderUpdate::CommissionAndFeesReport(CommissionAndFeesReport {
                 execution_id: "0001.01".into(),
-                commission: 2.0,
-                ..CommissionReport::default()
-            },
-        ))));
+                commission_and_fees: 2.0,
+                ..CommissionAndFeesReport::default()
+            }),
+        )));
         settle().await;
         let done = broker.order_status("", &key).await.unwrap();
         assert_eq!(
@@ -9508,11 +9567,13 @@ mod tests {
             })))
         };
         let fee = |exec_id: &str| {
-            OrderEvent::Update(Box::new(OrderUpdate::CommissionReport(CommissionReport {
-                execution_id: exec_id.into(),
-                commission: 0.5,
-                ..CommissionReport::default()
-            })))
+            OrderEvent::Update(Box::new(OrderUpdate::CommissionAndFeesReport(
+                CommissionAndFeesReport {
+                    execution_id: exec_id.into(),
+                    commission_and_fees: 0.5,
+                    ..CommissionAndFeesReport::default()
+                },
+            )))
         };
         fake.push(fill(bag, "0001.01", ExecutionSide::Bought));
         fake.push(fill(front, "0002.01", ExecutionSide::Bought));
@@ -9584,11 +9645,11 @@ mod tests {
         contract.local_symbol = "NQZ6 C30750".into();
         contract.trading_class = "NQ".into();
         contract.exchange = "CME".into();
-        contract.multiplier = "20".into();
-        contract.last_trade_date_or_contract_month = "20261218".into();
+        contract.multiplier = Some(20.0);
+        contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
         let standard = ContractDetails {
             contract,
-            contract_month: "202612".into(),
+            contract_month: crate::contract::expiry_field("202612"),
             ..ContractDetails::default()
         };
         fake.details(vec![standard.clone()]);
@@ -9598,11 +9659,11 @@ mod tests {
             contract.symbol = root.into();
             contract.trading_class = class.into();
             contract.local_symbol = local.into();
-            contract.last_trade_date_or_contract_month = expiry.into();
-            contract.strike = strike;
+            contract.last_trade_date_or_contract_month = crate::contract::expiry_field(expiry);
+            contract.strike = Some(strike);
             ContractDetails {
                 contract,
-                contract_month: "202612".into(),
+                contract_month: crate::contract::expiry_field("202612"),
                 ..ContractDetails::default()
             }
         };
@@ -9650,10 +9711,14 @@ mod tests {
         let (_, contract, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
         assert_eq!(
             (contract.contract_id, contract.security_type),
-            (880_100, SecurityType::FuturesOption)
+            (880_100, Some(SecurityType::FuturesOption))
         );
         assert_eq!(
-            (order.order_type.as_str(), order.limit_price, order.action),
+            (
+                type_code(&order.order_type),
+                order.limit_price,
+                order.action
+            ),
             ("LMT", Some(12.0), Action::Buy)
         );
         assert!(!order.outside_rth);
@@ -9729,7 +9794,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(Ok(SubscriptionItem::Data(
-                    ibapi::orders::ExerciseOptions::OrderStatus(ibapi::orders::OrderStatus {
+                    ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
                         order_id: 160,
                         status: OrderStatusKind::PreSubmitted,
                         ..ibapi::orders::OrderStatus::default()
@@ -9778,7 +9843,7 @@ mod tests {
             };
             tracked_of(&data, &HashMap::new()).asked.effect
         };
-        let option = || SecurityType::Option;
+        let option = || Some(SecurityType::Option);
         assert_eq!(
             effect(option(), Some(OrderOpenClose::Open)),
             Some(PositionIntentEffect::Open)
@@ -9793,7 +9858,7 @@ mod tests {
             None
         );
         assert_eq!(
-            effect(SecurityType::Stock, Some(OrderOpenClose::Open)),
+            effect(Some(SecurityType::Stock), Some(OrderOpenClose::Open)),
             None
         );
     }
@@ -9811,13 +9876,13 @@ mod tests {
         let held = |conid: i32, class: &str, local: &str, expiry: &str, strike: f64| Contract {
             contract_id: conid,
             symbol: "NQ".into(),
-            security_type: SecurityType::FuturesOption,
+            security_type: Some(SecurityType::FuturesOption),
             trading_class: class.into(),
             local_symbol: local.into(),
-            last_trade_date_or_contract_month: expiry.into(),
-            strike,
+            last_trade_date_or_contract_month: crate::contract::expiry_field(expiry),
+            strike: Some(strike),
             right: Some(ibapi::contracts::OptionRight::Call),
-            multiplier: "20".into(),
+            multiplier: Some(20.0),
             exchange: "CME".into(),
             currency: "USD".into(),
             ..Contract::default()
@@ -9828,14 +9893,16 @@ mod tests {
             .into_iter()
             .map(|contract| ContractDetails {
                 contract: Contract {
-                    last_trade_date_or_contract_month: format!(
+                    last_trade_date_or_contract_month: crate::contract::expiry_field(&format!(
                         "{} 08:30:00 US/Central",
-                        contract.last_trade_date_or_contract_month
-                    ),
+                        crate::contract::expiry_text(
+                            contract.last_trade_date_or_contract_month.as_ref()
+                        )
+                    )),
                     ..contract.clone()
                 },
-                contract_month: "202612".into(),
-                under_contract_id: 563_947_726,
+                contract_month: crate::contract::expiry_field("202612"),
+                underlying_contract_id: 563_947_726,
                 ..ContractDetails::default()
             })
             .collect();
@@ -9869,10 +9936,10 @@ mod tests {
         )
         .unwrap();
         contract.local_symbol = front.local("MNQ");
-        contract.multiplier = "2".into();
+        contract.multiplier = Some(2.0);
         let mut unpriced = contract.clone();
         unpriced.local_symbol = next.local("MNQ");
-        unpriced.multiplier = String::new();
+        unpriced.multiplier = None;
         *fake.positions.lock().unwrap() = Some(Ok(vec![
             Position {
                 account: ACCOUNT.into(),
@@ -10017,7 +10084,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            (mid.order_type.as_str(), mid.min_trade_qty, mid.not_held),
+            (type_code(&mid.order_type), mid.min_trade_qty, mid.not_held),
             ("PEG MID", None, true)
         );
         let best = sent(
@@ -10034,7 +10101,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            (best.order_type.as_str(), best.min_trade_qty),
+            (type_code(&best.order_type), best.min_trade_qty),
             ("PEG BEST", Some(2))
         );
     }
@@ -10184,12 +10251,11 @@ mod tests {
         let (fake, broker) = broker().await;
         let intent = intent(Exec::Limit(px(100)), Tif::Day);
         let placed = broker.place_order("", &intent).await.unwrap();
-        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        let (_, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
         order.filled_quantity = 1.0;
         order.client_id = 0;
         order.perm_id = 888;
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -10245,7 +10311,6 @@ mod tests {
         settle().await;
         order.filled_quantity = 1.0;
         let mut data = OrderData {
-            order_id: id,
             contract,
             order,
             ..OrderData::default()
@@ -10275,8 +10340,8 @@ mod tests {
         contract.local_symbol = "MNQZ6".into();
         contract.exchange = "CME".into();
         contract.currency = "USD".into();
-        contract.multiplier = "2".into();
-        contract.last_trade_date_or_contract_month = "20261218".into();
+        contract.multiplier = Some(2.0);
+        contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
         fake.details(vec![ContractDetails {
             contract,
             time_zone_id: "US/Central".into(),

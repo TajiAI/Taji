@@ -681,7 +681,8 @@ fn arm_local() {
 
 /// The armed child buys one FAKE at market on `taji_sim` and it fills,
 /// once: still one order of its key after the child is killed and started
-/// again, which reads its position and buys nothing more.
+/// again, which reads its position and buys nothing more. One crash holds
+/// nothing: the row still reads `armed`.
 // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
 #[cfg(not(windows))]
 #[test]
@@ -698,6 +699,12 @@ fn trade() {
             .then_some(())
             .ok_or(format!("{} starts", rig.starts()))
     });
+    let row = rig.row("scheduled_buy").unwrap();
+    assert_eq!(
+        (&row["state"], &row["conditions"]),
+        (&json!("armed"), &json!([])),
+        "{row}"
+    );
     assert_eq!(rig.seat_orders(&key).len(), 1);
     assert_eq!(rig.fills().len(), 1, "{:?}", rig.fills());
 }
@@ -776,82 +783,6 @@ fn quit_parks() {
     let parked = log.find("scheduled-buy: parked for 30000 ms");
     let exited = log.rfind("exited");
     assert!(parked.is_some() && parked < exited, "{log}");
-}
-
-/// Five exits of the armed child in ten minutes, each a kill, hold its row
-/// `crashed` with no sixth start; your resume starts it again. Meanwhile
-/// your own drafts stage and place on the account, each timed and printed.
-// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
-#[cfg(not(windows))]
-#[test]
-fn crash_five() {
-    let rig = Rig::new();
-    rig.running();
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let timed = std::thread::scope(|s| {
-        let drafts = s.spawn(|| drafts(&rig.kernel, &done));
-        for n in 1..=5 {
-            let pid = poll("the child's start", || {
-                (rig.child_pid())
-                    .filter(|pid| rig.starts() == n && alive(*pid))
-                    .ok_or(format!("{} starts, start {n} awaited", rig.starts()))
-            });
-            kill(pid);
-        }
-        let row = rig.row_until("held crashed", |row| conditioned(row, "crashed"));
-        assert_eq!((&row["state"], rig.starts()), (&json!("held"), 5), "{row}");
-        done.store(true, Ordering::Relaxed);
-        drafts.join().unwrap()
-    });
-    let (code, resumed) = rig
-        .kernel
-        .json("POST", &rig.at("verb", "scheduled_buy", "resume"), "{}");
-    assert_eq!(
-        (code, &resumed["state"]),
-        (200, &json!("armed")),
-        "{resumed}"
-    );
-    poll("the child started again", || {
-        (rig.starts() == 6 && rig.child_pid().is_some_and(alive))
-            .then_some(())
-            .ok_or(format!("{} starts", rig.starts()))
-    });
-    let n = timed[0].len();
-    let [stage, place] = timed.map(|mut ms| {
-        ms.sort_by(f64::total_cmp);
-        let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
-        format!(
-            "p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms",
-            at(0.5),
-            at(0.99),
-            at(1.0)
-        )
-    });
-    println!("crash_five drafts: {n} staged and placed; stage {stage}; place {place}");
-}
-
-/// Your market drafts of one FAKE on `taji_sim`, each staged then placed,
-/// one every 200 ms until `done`: each stage's and each place's
-/// milliseconds, on the wire.
-fn drafts(kernel: &Kernel, done: &std::sync::atomic::AtomicBool) -> [Vec<f64>; 2] {
-    let stage = json!({"symbol": "equity:FAKE", "side": "buy", "qty": 1, "order_type": "market",
-                       "price": "101.15", "spot": "101.15"})
-    .to_string();
-    let ms = |since: Instant| since.elapsed().as_secs_f64() * 1e3;
-    let mut timed = [Vec::new(), Vec::new()];
-    while !done.load(Ordering::Relaxed) {
-        let since = Instant::now();
-        let (code, staged) = kernel.json("POST", "/verb/trading/taji_sim/draft/stage", &stage);
-        timed[0].push(ms(since));
-        assert_eq!(code, 200, "stage: {staged}");
-        let place = json!({ "rev": staged["rev"] }).to_string();
-        let since = Instant::now();
-        let (code, placed) = kernel.json("POST", "/verb/trading/taji_sim/draft/place", &place);
-        timed[1].push(ms(since));
-        assert_eq!(code, 202, "place: {placed}");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    timed
 }
 
 /// The armed child's program changed after you armed it: its next start

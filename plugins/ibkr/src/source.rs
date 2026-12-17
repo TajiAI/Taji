@@ -16,14 +16,15 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::contract::{expiry_text, multiplier_text};
 use crate::data::{ChainAsk, Names};
 use crate::ibapi::contracts::tick_types::TickType;
 use crate::ibapi::contracts::{
     Contract, ContractDescription, ContractDetails, MarketRule, SecurityType,
 };
 use crate::ibapi::market_data::historical::{BarSize, TickBidAsk, TickLast, WhatToShow};
-use crate::ibapi::market_data::realtime::{MarketDepths, TickTypes, Trade};
-use crate::ibapi::news::{ArticleType, NewsArticle, NewsArticleBody};
+use crate::ibapi::market_data::realtime::{MarketDepths, TickTypes};
+use crate::ibapi::news::{ArticleType, NewsArticleBody, NewsHeadline};
 use crate::ibapi::scanner::ScannerData;
 use crate::ibapi::subscriptions::SubscriptionItem;
 use crate::probe::REFUSED;
@@ -305,16 +306,8 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::News,
         &["body", "source"],
     ),
-    (
-        InstrumentClass::Equity,
-        DataProduct::Screener,
-        &["name", "list"],
-    ),
-    (
-        InstrumentClass::Index,
-        DataProduct::Screener,
-        &["name", "list"],
-    ),
+    (InstrumentClass::Equity, DataProduct::Screener, &["list"]),
+    (InstrumentClass::Index, DataProduct::Screener, &["list"]),
     (
         InstrumentClass::Equity,
         DataProduct::Instrument,
@@ -1577,7 +1570,7 @@ fn scan_filter(filter: &str) -> Result<Vec<(String, String)>, VendorError> {
 }
 
 fn scan_row(row: &ScannerData, class: InstrumentClass, list: Option<&str>, now: i64) -> Value {
-    let contract = &row.contract_details.contract;
+    let contract = &row.contract;
     let exchange = if contract.primary_exchange.is_empty() {
         &contract.exchange
     } else {
@@ -1589,7 +1582,6 @@ fn scan_row(row: &ScannerData, class: InstrumentClass, list: Option<&str>, now: 
         "symbol": contract.symbol,
         "conid": contract.contract_id,
         "exchange": exchange,
-        "name": row.contract_details.long_name,
         "class": class.wire(),
         "security_type": contract.security_type,
         "list": list,
@@ -1612,8 +1604,8 @@ const NEWS_SPAN: i64 = 3 * 366 * 86_400;
 
 /// A headline in Alpaca's news keys; `content` is a text body alone, a binary
 /// one (a pdf, base64) or one past the budget `null`.
-fn news_row(symbol: &str, article: &NewsArticle, body: Option<&NewsArticleBody>) -> Value {
-    let ts = article.time.unix_timestamp();
+fn news_row(symbol: &str, article: &NewsHeadline, body: Option<&NewsArticleBody>) -> Value {
+    let ts = article.time.map(time::OffsetDateTime::unix_timestamp);
     json!({
         "ts_utc": ts,
         "id": format!("{}:{}", article.provider_code, article.article_id),
@@ -1626,13 +1618,16 @@ fn news_row(symbol: &str, article: &NewsArticle, body: Option<&NewsArticleBody>)
         "source": article.provider_code,
         "url": null,
         "symbols": [symbol],
-        "created_at": jiff::Timestamp::from_second(ts).ok().map(|t| t.to_string()),
+        "created_at": ts
+            .and_then(|ts| jiff::Timestamp::from_second(ts).ok())
+            .map(|t| t.to_string()),
         "updated_at": null,
         "article_type": body.map(|b| match b.article_type {
             ArticleType::Text => "text",
             ArticleType::Binary => "binary",
+            ArticleType::Unknown(_) => "unknown",
         }),
-        "raw": {"extra_data": article.extra_data},
+        "raw": {"extra_data": article.extra_data.as_deref().unwrap_or_default()},
     })
 }
 
@@ -2419,7 +2414,7 @@ fn paced(symbol: &str) -> Result<(), BrokerageError> {
 }
 
 /// A no-data notice's end: the plan's refusal in IB's words.
-fn said(n: &crate::ibapi::Notice) -> TickEvent {
+fn said(n: &crate::ibapi::notices::Notice) -> TickEvent {
     TickEvent::PlanRefused(format!("{}: {}", n.code, n.message))
 }
 
@@ -2441,7 +2436,7 @@ fn gateway_ended() -> TickEvent {
 /// data ([`crate::exec::data_lost`]): the stream, and its request, end then in
 /// IB's words, for the hub's reopen to subscribe again.
 async fn unless_lost(
-    notices: Option<tokio::sync::mpsc::UnboundedReceiver<crate::ibapi::Notice>>,
+    notices: Option<tokio::sync::mpsc::UnboundedReceiver<crate::ibapi::notices::Notice>>,
     stream: impl Future<Output = TickEvent>,
 ) -> TickEvent {
     let lost = async move {
@@ -2480,6 +2475,7 @@ async fn generic_rows(
                 return Some(said(&n));
             }
             Ok(SubscriptionItem::Notice(n)) => log::debug!("ibkr ticks: {n}"),
+            Ok(SubscriptionItem::Gap(gap)) => log::debug!("ibkr ticks: {gap:?}"),
             Ok(SubscriptionItem::Data(tick)) => {
                 let values =
                     |held: &Generic| ids.iter().map(|id| held.get(*id)).collect::<Vec<_>>();
@@ -2548,6 +2544,10 @@ fn fold(
                 snap.refused = Some(n.code);
             }
             log::debug!("ibkr {symbol} quotes: {n}");
+            Ok(false)
+        }
+        Ok(SubscriptionItem::Gap(gap)) => {
+            log::debug!("ibkr {symbol} quotes: {gap:?}");
             Ok(false)
         }
         Ok(SubscriptionItem::Data(tick)) => {
@@ -2676,7 +2676,7 @@ async fn live_contracts(
                 let strike = px::from_f64(c.strike)?;
                 let class = c.contract.trading_class.clone();
                 let mut row = ChainRow::new(c.occ, underlying, class, c.expiry, strike, c.right);
-                row.facts.multiplier = c.contract.multiplier.parse().ok();
+                row.facts.multiplier = multiplier_text(&c.contract).parse().ok();
                 Some((row, c.contract))
             })
             .collect();
@@ -2699,7 +2699,7 @@ async fn live_contracts(
 /// Each print of `(symbol, class)`; a no-subscription notice ends the stream.
 async fn prints(
     (symbol, class): (&str, InstrumentClass),
-    mut frames: Frames<Trade>,
+    mut frames: Frames<TickLast>,
     tx: &TickTx,
 ) -> Option<TickEvent> {
     loop {
@@ -2707,6 +2707,7 @@ async fn prints(
             Err(e) => return Some(ending(e)),
             Ok(SubscriptionItem::Notice(n)) if REFUSED.contains(&n.code) => return Some(said(&n)),
             Ok(SubscriptionItem::Notice(n)) => log::debug!("ibkr prints: {n}"),
+            Ok(SubscriptionItem::Gap(gap)) => log::debug!("ibkr prints: {gap:?}"),
             Ok(SubscriptionItem::Data(trade)) => {
                 if let Some(print) = print((symbol, class), &trade, now_ns()) {
                     tx.send(TickEvent::Trade(print)).ok()?;
@@ -2722,7 +2723,7 @@ async fn prints(
 /// and `https://www.interactivebrokers.com/docs/tws-api/doc/md/live-ticks`, fetched 2026-12-02).
 fn print(
     (symbol, class): (&str, InstrumentClass),
-    trade: &Trade,
+    trade: &TickLast,
     ts_init: i64,
 ) -> Option<TradeTick> {
     let row = json!({
@@ -2738,7 +2739,7 @@ fn print(
         (Some(trade.time.unix_timestamp() * 1_000_000_000), ts_init),
     )?;
     Some(TradeTick {
-        last_eligible: Some(!trade.trade_attribute.unreported && trade.price != 0.0),
+        last_eligible: Some(!trade.attributes.unreported && trade.price != 0.0),
         ..print
     })
 }
@@ -2753,6 +2754,7 @@ async fn book(symbol: &str, mut frames: Frames<MarketDepths>, tx: &TickTx) -> Op
             Ok(SubscriptionItem::Data(MarketDepths::Reset)) => book = Book::default(),
             Ok(SubscriptionItem::Notice(n)) if REFUSED.contains(&n.code) => return Some(said(&n)),
             Ok(SubscriptionItem::Notice(n)) => log::debug!("ibkr book: {n}"),
+            Ok(SubscriptionItem::Gap(gap)) => log::debug!("ibkr book: {gap:?}"),
             Ok(SubscriptionItem::Data(update)) => {
                 book.apply(&update);
                 let now = taji_plugin::clock::now().as_second();
@@ -2829,14 +2831,16 @@ impl Book {
                 *self = Self::default();
                 return;
             }
+            // A CFD's request moved to its underlying: no row of this book.
+            MarketDepths::Reroute(_) => return,
         };
-        let rows = if side == 1 {
+        let rows = if i32::from(side) == 1 {
             &mut self.bids
         } else {
             &mut self.asks
         };
         let at = usize::try_from(position).unwrap_or_default();
-        match operation {
+        match i32::from(operation) {
             0 => rows.insert(at.min(rows.len()), level),
             1 => match rows.get_mut(at) {
                 Some(row) => *row = level,
@@ -2865,17 +2869,22 @@ fn stamp_ns(secs: i64) -> Option<i64> {
     secs.checked_mul(1_000_000_000)
 }
 
+/// A historical tick's size; ibapi reads an unset size as 0, so 0 is none.
+fn stated_size(size: f64) -> Option<rust_decimal::Decimal> {
+    (size != 0.0).then(|| px::from_json(&size.into())).flatten()
+}
+
 /// A historical bid/ask as its quote at its second.
 fn quote_at(of: ticks::Of<'_>, tick: &TickBidAsk) -> Option<QuoteTick> {
-    let ns = stamp_ns(tick.timestamp.unix_timestamp())?;
+    let ns = stamp_ns(tick.time.unix_timestamp())?;
     let dec = |v: f64| px::from_json(&v.into());
     ticks::quote_tick(
         of,
         [
             dec(tick.price_bid),
             dec(tick.price_ask),
-            tick.size_bid.and_then(dec),
-            tick.size_ask.and_then(dec),
+            stated_size(tick.size_bid),
+            stated_size(tick.size_ask),
         ],
         (Some(ns), ns),
         None,
@@ -2885,8 +2894,8 @@ fn quote_at(of: ticks::Of<'_>, tick: &TickBidAsk) -> Option<QuoteTick> {
 /// A historical print as its trade at its second; IB's exchange is a venue
 /// name, not a MIC, so it is not served.
 fn print_at(of: ticks::Of<'_>, tick: &TickLast) -> Option<TradeTick> {
-    let ns = stamp_ns(tick.timestamp.unix_timestamp())?;
-    let size = tick.size.and_then(|size| px::from_json(&size.into()));
+    let ns = stamp_ns(tick.time.unix_timestamp())?;
+    let size = stated_size(tick.size);
     let mut trade = ticks::trade_tick(
         of,
         (px::from_json(&tick.price.into())?, size),
@@ -2924,9 +2933,9 @@ fn future_rows(listed: &[ContractDetails], limit: usize) -> Vec<Value> {
                 "class": InstrumentClass::Future.wire(),
                 "conid": c.contract_id,
                 "expiry": data::future_expiry(d).map(|e| e.to_string()),
-                "contract_month": d.contract_month,
+                "contract_month": expiry_text(d.contract_month.as_ref()),
                 "exchange": c.exchange.as_str(),
-                "multiplier": c.multiplier,
+                "multiplier": multiplier_text(c),
                 "trading_class": c.trading_class,
                 "name": d.long_name,
             })
@@ -2943,16 +2952,17 @@ fn found_rows(found: &[ContractDescription], limit: usize, class: InstrumentClas
         InstrumentClass::Index => SecurityType::Index,
         _ => SecurityType::Stock,
     };
+    let kind = Some(kind);
     found
         .iter()
         .filter(|d| d.contract.security_type == kind && d.contract.currency.as_str() == "USD")
         .filter(|d| {
             class != InstrumentClass::Option
-                || d.derivative_security_types.iter().any(|t| t == "OPT")
+                || d.derivative_security_types.contains(&SecurityType::Option)
         })
         .take(limit)
         .map(|d| {
-            let exchange = if kind == SecurityType::Crypto {
+            let exchange = if kind == Some(SecurityType::Crypto) {
                 d.contract.exchange.as_str()
             } else {
                 d.contract.primary_exchange.as_str()
@@ -3001,13 +3011,13 @@ fn instrument(
         })
         .filter(|ladder| ladder.0.first().is_some_and(|rung| rung.from.is_zero()));
     let stated = facts::Facts {
-        multiplier: px::from_json(&Value::from(c.multiplier.trim())),
+        multiplier: px::from_json(&Value::from(multiplier_text(c))),
         ticks: ladder.or_else(|| figure(details.min_tick).map(facts::Ticks::one)),
         qty_step: details.size_increment.and_then(figure),
         // An index trades nowhere.
         min_qty: details
             .min_size
-            .filter(|_| c.security_type != SecurityType::Index)
+            .filter(|_| c.security_type != Some(SecurityType::Index))
             .and_then(figure),
         ..facts::Facts::default()
     };
@@ -3015,10 +3025,10 @@ fn instrument(
         "ts_utc": now,
         "symbol": symbol,
         "facts": stated,
-        "expiry": (c.security_type != SecurityType::Stock)
+        "expiry": (c.security_type != Some(SecurityType::Stock))
             .then(|| data::future_expiry(details).map(|e| e.to_string()))
             .flatten(),
-        "contract_month": details.contract_month,
+        "contract_month": expiry_text(details.contract_month.as_ref()),
         "trading_class": c.trading_class,
         "exchange": c.exchange.as_str(),
         "max_qty": null,
@@ -3038,9 +3048,9 @@ fn instrument(
     });
     // IB answers a CONTFUT with the contract it rolls to: its local symbol
     // and dates.
-    if c.security_type == SecurityType::ContinuousFuture {
+    if c.security_type == Some(SecurityType::ContinuousFuture) {
         let front = crate::contract::spell(&Contract {
-            security_type: SecurityType::Future,
+            security_type: Some(SecurityType::Future),
             ..c.clone()
         });
         row["trades_as"] = Subject::of_row(InstrumentClass::Future, &front)
@@ -3049,15 +3059,15 @@ fn instrument(
     }
     if matches!(
         c.security_type,
-        SecurityType::Option | SecurityType::FuturesOption
+        Some(SecurityType::Option | SecurityType::FuturesOption)
     ) {
         let fields = [
-            ("under_conid", json!(details.under_contract_id)),
+            ("under_conid", json!(details.underlying_contract_id)),
             (
                 "expiry",
                 json!(crate::contract::expiry_of(c).map(|d| d.to_string())),
             ),
-            ("strike", json!(c.strike)),
+            ("strike", json!(c.strike.unwrap_or_default())),
             (
                 "right",
                 json!(c.right.map(crate::contract::right_of).map(|r| match r {
@@ -3117,15 +3127,16 @@ fn joined(row: &Value, key: &str) -> Option<String> {
 }
 
 /// The class an IB `security_type` names; `None` for one Taji has none for.
+// ibapi 6 writes IB's code (`STK`); a row kept before it, the variant name.
 fn security_class(security_type: &str) -> Option<InstrumentClass> {
     Some(match security_type {
-        "Stock" => InstrumentClass::Equity,
-        "Option" => InstrumentClass::Option,
-        "Future" => InstrumentClass::Future,
-        "FuturesOption" => InstrumentClass::FutureOption,
-        "Index" => InstrumentClass::Index,
-        "Crypto" => InstrumentClass::Crypto,
-        "ForexPair" => InstrumentClass::Forex,
+        "STK" | "Stock" => InstrumentClass::Equity,
+        "OPT" | "Option" => InstrumentClass::Option,
+        "FUT" | "Future" => InstrumentClass::Future,
+        "FOP" | "FuturesOption" => InstrumentClass::FutureOption,
+        "IND" | "Index" => InstrumentClass::Index,
+        "CRYPTO" | "Crypto" => InstrumentClass::Crypto,
+        "CASH" | "ForexPair" => InstrumentClass::Forex,
         _ => return None,
     })
 }
@@ -3140,6 +3151,12 @@ fn class_kind(raw: &Value) -> (Option<InstrumentClass>, Option<String>) {
         .and_then(|kind| serde_json::to_value(kind).ok())
         .and_then(|word| word.as_str().map(str::to_string));
     (class, kind)
+}
+
+/// A raw contract row's underlying symbol: ibapi 6 keys it
+/// `underlying_symbol`, a row kept before it `under_symbol`.
+fn underlying_of(raw: &Value) -> Option<String> {
+    read::text(&raw["underlying_symbol"]).or_else(|| read::text(&raw["under_symbol"]))
 }
 
 /// The listing's venue: its primary exchange, else the exchange it was
@@ -3192,7 +3209,7 @@ pub(crate) fn instrument_rows(raw: &Value, first_seen: i64) -> Vec<reference::in
                 fractionable: row["fractionable"].as_bool(),
                 halted: row["halted"].as_bool(),
                 expiry_date: date_of(&row["expiry"]),
-                underlying: read::text(&row["raw"]["under_symbol"]),
+                underlying: underlying_of(&row["raw"]),
                 strike: px::from_json(&row["strike"]),
                 right: read::text(&row["right"]),
                 ..Default::default()
@@ -3250,7 +3267,7 @@ pub(crate) fn details_rows(raw: &Value, first_seen: i64) -> Vec<reference::detai
                 session_liquid_hours: joined(row, "liquid_hours"),
                 session_time_zone: read::text(&row["time_zone"]),
                 expiry_date: date_of(&row["expiry"]),
-                underlying: read::text(&r["under_symbol"]),
+                underlying: underlying_of(r),
                 strike: px::from_json(&row["strike"]),
                 right: read::text(&row["right"]),
                 tradable: row["tradable"].as_bool(),
@@ -3317,7 +3334,7 @@ pub(crate) fn corporate_actions_rows(
 }
 
 /// The body of a `screener` scan as rows, each named off its contract's
-/// `security_type`; IB's figures are none, only the name and the hotlist. The `params` row
+/// `security_type`; IB's figures are none, only the hotlist. The `params` row
 /// names no symbol and is dropped.
 pub(crate) fn screener_rows(raw: &Value, first_seen: i64) -> Vec<reference::screener::Row> {
     rows_of(raw)
@@ -3331,7 +3348,6 @@ pub(crate) fn screener_rows(raw: &Value, first_seen: i64) -> Vec<reference::scre
                     .unwrap_or_default(),
                 symbol,
                 knowable_utc: reference::knowable(None, None, first_seen),
-                name: read::text(&row["name"]),
                 list: read::text(&row["list"]),
                 ..Default::default()
             })
@@ -3587,11 +3603,11 @@ pub mod fake {
         MarketDepths::MarketDepthL2(crate::ibapi::market_data::realtime::MarketDepthL2 {
             position,
             market_maker: "NSDQ".into(),
-            operation,
-            side,
+            operation: operation.into(),
+            side: side.into(),
             price,
             size,
-            smart_depth: true,
+            is_smart_depth: true,
         })
     }
 
@@ -3611,13 +3627,13 @@ pub mod fake {
         .unwrap();
         contract.local_symbol = local.into();
         contract.exchange = "CME".into();
-        contract.multiplier = "2".into();
+        contract.multiplier = Some(2.0);
         contract.trading_class = "MNQ".into();
         contract.contract_id = conid;
         ContractDetails {
             contract,
-            contract_month: expiry[..6].into(),
-            real_expiration_date: expiry.into(),
+            contract_month: crate::contract::expiry_field(&expiry[..6]),
+            real_expiration_date: crate::contract::expiry_field(expiry),
             long_name: "Micro E-Mini Nasdaq-100 Index".into(),
             ..ContractDetails::default()
         }
@@ -3659,7 +3675,7 @@ pub mod fake {
             .map(|(class, conid)| {
                 let mut contract = Contract::option(
                     "SPX",
-                    "20261218",
+                    "20261218".parse().unwrap(),
                     5800.0,
                     crate::ibapi::contracts::OptionRight::Call,
                 );
@@ -3708,13 +3724,12 @@ mod tests {
     /// set the last; a reported print does.
     #[test]
     fn a_tick_by_tick_print_is_last_eligible_unless_unreported_or_a_halt() {
-        use crate::ibapi::market_data::realtime::TradeAttribute;
         let eligible = |price: f64, past_limit: bool, unreported: bool| {
-            let trade = Trade {
+            let trade = TickLast {
                 time: time::OffsetDateTime::from_unix_timestamp(1_790_000_000).unwrap(),
                 price,
                 size: if price == 0.0 { 0.0 } else { 7.0 },
-                trade_attribute: TradeAttribute {
+                attributes: crate::ibapi::market_data::historical::TickAttributeLast {
                     past_limit,
                     unreported,
                 },
@@ -3736,7 +3751,6 @@ mod tests {
     #[tokio::test]
     async fn a_fake_tws_excluded_print_never_reaches_a_tick_stop() {
         use crate::fake::FakeTws;
-        use crate::ibapi::market_data::realtime::TradeAttribute;
         use taji_brokerage::Update;
         use taji_brokerage::supervisor::{Judge, price_of};
 
@@ -3767,11 +3781,11 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let push = |price: f64, past_limit: bool, unreported: bool| {
-            assert!(fake.push_trade(Ok(SubscriptionItem::Data(Trade {
+            assert!(fake.push_trade(Ok(SubscriptionItem::Data(TickLast {
                 time: time::OffsetDateTime::from_unix_timestamp(1_790_000_000).unwrap(),
                 price,
                 size: if price == 0.0 { 0.0 } else { 100.0 },
-                trade_attribute: TradeAttribute {
+                attributes: crate::ibapi::market_data::historical::TickAttributeLast {
                     past_limit,
                     unreported,
                 },
@@ -4043,13 +4057,13 @@ mod tests {
         use rust_decimal::Decimal;
         let of = ("AAPL", InstrumentClass::Equity, crate::provider());
         let print = TickLast {
-            timestamp: at(OPEN),
-            tick_attribute_last: crate::ibapi::market_data::historical::TickAttributeLast {
+            time: at(OPEN),
+            attributes: crate::ibapi::market_data::historical::TickAttributeLast {
                 past_limit: false,
                 unreported: false,
             },
             price: 200.5,
-            size: Some(100.0),
+            size: 100.0,
             exchange: "NASDAQ".into(),
             special_conditions: "I".into(),
         };
@@ -4067,15 +4081,15 @@ mod tests {
             (Some(OPEN * 1_000_000_000), OPEN * 1_000_000_000, None)
         );
         let quote = TickBidAsk {
-            timestamp: at(OPEN),
-            tick_attribute_bid_ask: crate::ibapi::market_data::historical::TickAttributeBidAsk {
+            time: at(OPEN),
+            attributes: crate::ibapi::market_data::historical::TickAttributeBidAsk {
                 bid_past_low: false,
                 ask_past_high: false,
             },
             price_bid: 200.0,
             price_ask: 200.1,
-            size_bid: Some(3.0),
-            size_ask: None,
+            size_bid: 3.0,
+            size_ask: 0.0,
         };
         let book = quote_at(of, &quote).expect("a quote");
         assert_eq!(
@@ -4097,7 +4111,7 @@ mod tests {
             contract.description = format!("{symbol} INC");
             ContractDescription {
                 contract,
-                derivative_security_types: vec!["OPT".into()],
+                derivative_security_types: vec![SecurityType::Option],
             }
         };
         let found = [
@@ -4124,7 +4138,7 @@ mod tests {
             described(Contract::stock("SPY").build()),
             described(Contract::crypto("BTC").build()),
             described(Contract::crypto("BTC").in_currency("EUR").build()),
-            described(Contract::index("SPX")),
+            described(crate::contract::index_contract("SPX")),
         ];
         let read = |class| {
             found_rows(&found, 25, class)
@@ -4187,7 +4201,7 @@ mod tests {
             asked
                 .iter()
                 .all(|c| (c.security_type.clone(), c.exchange.as_str())
-                    == (SecurityType::Crypto, "PAXOS"))
+                    == (Some(SecurityType::Crypto), "PAXOS"))
         );
         assert_eq!(
             *fake.tick_asked.lock().unwrap(),
@@ -4197,7 +4211,7 @@ mod tests {
             )]
         );
         fake.details(vec![ContractDetails {
-            contract: Contract::index("SPX"),
+            contract: crate::contract::index_contract("SPX"),
             ..ContractDetails::default()
         }]);
         data::quote(&fake, &"index:SPX".parse().unwrap())
@@ -4210,7 +4224,7 @@ mod tests {
                 asked.security_type,
                 asked.exchange.as_str()
             ),
-            ("SPX", SecurityType::Index, "CBOE")
+            ("SPX", Some(SecurityType::Index), "CBOE")
         );
         for product in [DataProduct::Quotes, DataProduct::Trades, DataProduct::Depth] {
             assert!(live_served(InstrumentClass::Crypto, product), "{product:?}");
@@ -4351,12 +4365,12 @@ mod tests {
         use crate::ibapi::contracts::tick_types::TickType;
         let (frames_tx, frames) = tokio::sync::mpsc::unbounded_channel();
         let (tx, mut rx) = taji_plugin::vendor::tick_channel(16);
-        let advisory = crate::ibapi::Notice {
+        let advisory = crate::ibapi::notices::Notice {
             request_id: None,
             code: 10167,
             message: "Displaying delayed market data.".into(),
             error_time: None,
-            advanced_order_reject_json: String::new(),
+            advanced_order_reject_json: None,
         };
         frames_tx
             .send(Ok(SubscriptionItem::Notice(advisory.clone())))
@@ -4506,6 +4520,7 @@ mod tests {
                     min_tick: 0.01,
                     bbo_exchange: "hub-test-refused".into(),
                     snapshot_permissions: 3,
+                    ..TickRequestParameters::default()
                 },
             ))))
             .unwrap();
@@ -4558,17 +4573,13 @@ mod tests {
             body,
             json!({"rows": [{"ts_utc": OPEN, "xml": "<ScanParameterResponse/>"}]})
         );
-        let mut details = ContractDetails {
-            contract: Contract::stock("AAPL").build(),
-            long_name: "APPLE INC".into(),
-            ..ContractDetails::default()
-        };
-        details.contract.contract_id = 100_001;
-        details.contract.primary_exchange = "NASDAQ".into();
+        let mut contract = Contract::stock("AAPL").build();
+        contract.contract_id = 100_001;
+        contract.primary_exchange = "NASDAQ".into();
         *fake.scans.lock().unwrap() = vec![ScannerData {
             rank: 0,
-            contract_details: details,
-            leg: String::new(),
+            contract,
+            ..ScannerData::default()
         }];
         let kept = scan(&data, InstrumentClass::Index, Some("MOST_ACTIVE"), &[])
             .await
@@ -4578,8 +4589,8 @@ mod tests {
         assert_eq!(
             body["rows"][0],
             json!({"ts_utc": OPEN, "rank": 0, "symbol": "AAPL", "conid": 100_001,
-                   "exchange": "NASDAQ", "name": "APPLE INC", "class": "index",
-                   "security_type": "Stock", "list": null})
+                   "exchange": "NASDAQ", "class": "index",
+                   "security_type": "STK", "list": null})
         );
         assert!(matches!(
             scan(&data, InstrumentClass::Future, Some("MOST_ACTIVE"), &[])
@@ -4649,12 +4660,12 @@ mod tests {
     async fn a_317_clears_the_book_and_a_refusal_ends_it() {
         let (frames_tx, frames) = tokio::sync::mpsc::unbounded_channel();
         let (tx, mut rx) = taji_plugin::vendor::tick_channel(16);
-        let notice = |code: i32, message: &str| crate::ibapi::Notice {
+        let notice = |code: i32, message: &str| crate::ibapi::notices::Notice {
             request_id: None,
             code,
             message: message.into(),
             error_time: None,
-            advanced_order_reject_json: String::new(),
+            advanced_order_reject_json: None,
         };
         frames_tx
             .send(Ok(SubscriptionItem::Data(depth(0, 0, 1, 10.0, 1.0))))
@@ -4820,7 +4831,7 @@ mod tests {
     fn option_search_keeps_the_underlyings_ib_lists_options_on() {
         let described = |symbol: &str, derivatives: &[&str]| ContractDescription {
             contract: Contract::stock(symbol).build(),
-            derivative_security_types: derivatives.iter().map(|d| (*d).to_string()).collect(),
+            derivative_security_types: derivatives.iter().map(|d| d.parse().unwrap()).collect(),
         };
         let found = [
             described("AAPL", &["OPT", "WAR"]),
@@ -4841,15 +4852,15 @@ mod tests {
         let mut details = ContractDetails {
             contract: Contract::option(
                 "AAPL",
-                "20261218",
+                "20261218".parse().unwrap(),
                 200.0,
                 crate::ibapi::contracts::OptionRight::Call,
             ),
-            under_contract_id: 100_001,
+            underlying_contract_id: 100_001,
             min_tick: 0.01,
             ..ContractDetails::default()
         };
-        details.contract.multiplier = "100".into();
+        details.contract.multiplier = Some(100.0);
         details.contract.trading_class = "AAPL".into();
         let row = instrument(
             "AAPL261218C00200000",
@@ -4891,15 +4902,15 @@ mod tests {
         let details = ContractDetails {
             contract: Contract {
                 symbol: "NQ".into(),
-                security_type: SecurityType::FuturesOption,
-                last_trade_date_or_contract_month: "20261218".into(),
-                strike: 30750.0,
+                security_type: Some(SecurityType::FuturesOption),
+                last_trade_date_or_contract_month: Some("20261218".parse().unwrap()),
+                strike: Some(30750.0),
                 right: Some(crate::ibapi::contracts::OptionRight::Call),
-                multiplier: "20".into(),
+                multiplier: Some(20.0),
                 trading_class: "NQ".into(),
                 ..Contract::default()
             },
-            under_contract_id: 100_004,
+            underlying_contract_id: 100_004,
             ..ContractDetails::default()
         };
         let row = instrument("NQZ26 C30750", &details, None, &Generic::default(), OPEN);
@@ -4927,10 +4938,10 @@ mod tests {
         let details = ContractDetails {
             contract: Contract {
                 symbol: "GC".into(),
-                security_type: SecurityType::ContinuousFuture,
+                security_type: Some(SecurityType::ContinuousFuture),
                 local_symbol: front.local("GC"),
-                last_trade_date_or_contract_month: front.expiry8(),
-                multiplier: "100".into(),
+                last_trade_date_or_contract_month: crate::contract::expiry_field(&front.expiry8()),
+                multiplier: Some(100.0),
                 ..Contract::default()
             },
             ..ContractDetails::default()
@@ -4946,7 +4957,7 @@ mod tests {
         );
         let dated = ContractDetails {
             contract: Contract {
-                security_type: SecurityType::Future,
+                security_type: Some(SecurityType::Future),
                 ..details.contract.clone()
             },
             ..details
@@ -5263,12 +5274,12 @@ mod tests {
     /// one or one past the budget is `null`.
     #[test]
     fn a_headline_is_alpacas_news_keys() {
-        let article = NewsArticle {
-            time: time::OffsetDateTime::from_unix_timestamp(OPEN).unwrap(),
+        let article = NewsHeadline {
+            time: Some(time::OffsetDateTime::from_unix_timestamp(OPEN).unwrap()),
             provider_code: "BRFG".into(),
             article_id: "BRFG$0a3e".into(),
             headline: "AAPL beats".into(),
-            extra_data: "A:900001:L:en:K:n/a:C:0.99".into(),
+            extra_data: Some("A:900001:L:en:K:n/a:C:0.99".into()),
         };
         let body = |kind, text: &str| NewsArticleBody {
             article_type: kind,
@@ -5401,15 +5412,15 @@ mod tests {
         let mut option = ContractDetails {
             contract: Contract::option(
                 "AAPL",
-                "20261218",
+                "20261218".parse().unwrap(),
                 200.5,
                 crate::ibapi::contracts::OptionRight::Put,
             ),
-            under_symbol: "AAPL".into(),
+            underlying_symbol: "AAPL".into(),
             min_tick: 0.01,
             ..ContractDetails::default()
         };
-        option.contract.multiplier = "100".into();
+        option.contract.multiplier = Some(100.0);
         let row = instrument(
             "AAPL261218P00200500",
             &option,
@@ -5457,7 +5468,7 @@ mod tests {
             contract.primary_exchange = "NASDAQ".into();
             ContractDescription {
                 contract,
-                derivative_security_types: vec!["OPT".into()],
+                derivative_security_types: vec![SecurityType::Option],
             }
         };
         let found = found_rows(&[described("AAPL")], 25, InstrumentClass::Equity);
@@ -5521,14 +5532,14 @@ mod tests {
         let mut option = ContractDetails {
             contract: Contract::option(
                 "AAPL",
-                "20261218",
+                "20261218".parse().unwrap(),
                 200.5,
                 crate::ibapi::contracts::OptionRight::Put,
             ),
-            under_symbol: "AAPL".into(),
+            underlying_symbol: "AAPL".into(),
             ..ContractDetails::default()
         };
-        option.contract.multiplier = "100".into();
+        option.contract.multiplier = Some(100.0);
         let row = instrument(
             "AAPL261218P00200500",
             &option,
@@ -5557,12 +5568,12 @@ mod tests {
 
     #[test]
     fn news_rows_are_knowable_at_their_headline() {
-        let article = NewsArticle {
-            time: time::OffsetDateTime::from_unix_timestamp(OPEN).unwrap(),
+        let article = NewsHeadline {
+            time: Some(time::OffsetDateTime::from_unix_timestamp(OPEN).unwrap()),
             provider_code: "BRFG".into(),
             article_id: "BRFG$0a3e".into(),
             headline: "AAPL beats".into(),
-            extra_data: "A:900001".into(),
+            extra_data: Some("A:900001".into()),
         };
         let text = NewsArticleBody {
             article_type: ArticleType::Text,
@@ -5632,17 +5643,13 @@ mod tests {
     }
 
     #[test]
-    fn screener_rows_are_names_and_ranks_only() {
+    fn screener_rows_are_ranks_and_lists_only() {
         let mut contract = Contract::stock("AAPL").build();
         contract.contract_id = 100_001;
         contract.primary_exchange = "NASDAQ".into();
         let scanned = ScannerData {
             rank: 3,
-            contract_details: ContractDetails {
-                contract,
-                long_name: "APPLE INC".into(),
-                ..ContractDetails::default()
-            },
+            contract,
             ..ScannerData::default()
         };
         let rows = vec![
@@ -5659,7 +5666,7 @@ mod tests {
         let row = &rows[0];
         assert_eq!((row.rank, row.symbol.as_str()), (3, "AAPL"));
         assert_eq!(row.knowable_utc, SEEN);
-        assert_eq!(row.name.as_deref(), Some("APPLE INC"));
+        assert_eq!(row.name, None);
         assert_eq!(row.list.as_deref(), Some("percent_change_gainers"));
         assert_eq!(
             (
@@ -5937,15 +5944,15 @@ mod tests {
             quote_row(symbol, class, &row, OPEN)
         };
         let bid_ask = TickBidAsk {
-            timestamp: at(OPEN),
-            tick_attribute_bid_ask: crate::ibapi::market_data::historical::TickAttributeBidAsk {
+            time: at(OPEN),
+            attributes: crate::ibapi::market_data::historical::TickAttributeBidAsk {
                 bid_past_low: false,
                 ask_past_high: false,
             },
             price_bid: 200.0,
             price_ask: 200.1,
-            size_bid: Some(3.0),
-            size_ask: Some(4.0),
+            size_bid: 3.0,
+            size_ask: 4.0,
         };
         let past = |class, symbol: &str| {
             (
@@ -5970,21 +5977,21 @@ mod tests {
 
         // Prints: history's and the stream's.
         let last = TickLast {
-            timestamp: at(OPEN),
-            tick_attribute_last: crate::ibapi::market_data::historical::TickAttributeLast {
+            time: at(OPEN),
+            attributes: crate::ibapi::market_data::historical::TickAttributeLast {
                 past_limit: false,
                 unreported: false,
             },
             price: 200.5,
-            size: Some(100.0),
+            size: 100.0,
             exchange: "NASDAQ".into(),
             special_conditions: "I".into(),
         };
-        let live = Trade {
+        let live = TickLast {
             time: at(OPEN),
             price: 213.5,
             size: 7.0,
-            trade_attribute: crate::ibapi::market_data::realtime::TradeAttribute {
+            attributes: crate::ibapi::market_data::historical::TickAttributeLast {
                 past_limit: false,
                 unreported: false,
             },
@@ -6086,12 +6093,12 @@ mod tests {
             DataProduct::CorporateActions,
             &corporate_actions_rows(&body(vec![dividend]), SEEN),
         );
-        let article = NewsArticle {
-            time: at(OPEN),
+        let article = NewsHeadline {
+            time: Some(at(OPEN)),
             provider_code: "BRFG".into(),
             article_id: "BRFG$0a3e".into(),
             headline: "AAPL beats".into(),
-            extra_data: "A:900001".into(),
+            extra_data: Some("A:900001".into()),
         };
         let text = NewsArticleBody {
             article_type: ArticleType::Text,
@@ -6105,16 +6112,12 @@ mod tests {
         );
         let scanned = |contract: Contract| ScannerData {
             rank: 3,
-            contract_details: ContractDetails {
-                contract,
-                long_name: "APPLE INC".into(),
-                ..ContractDetails::default()
-            },
+            contract,
             ..ScannerData::default()
         };
         for (class, contract) in [
             (Equity, Contract::stock("AAPL").build()),
-            (Index, Contract::index("SPX")),
+            (Index, crate::contract::index_contract("SPX")),
         ] {
             let row = scan_row(
                 &scanned(contract),
@@ -6141,17 +6144,17 @@ mod tests {
         let mut option = named(ContractDetails {
             contract: Contract::option(
                 "AAPL",
-                "20261218",
+                "20261218".parse().unwrap(),
                 200.5,
                 crate::ibapi::contracts::OptionRight::Put,
             ),
-            under_symbol: "AAPL".into(),
+            underlying_symbol: "AAPL".into(),
             min_tick: 0.01,
             ..ContractDetails::default()
         });
-        option.contract.multiplier = "100".into();
+        option.contract.multiplier = Some(100.0);
         let mut future_option = option.clone();
-        future_option.contract.security_type = SecurityType::FuturesOption;
+        future_option.contract.security_type = Some(SecurityType::FuturesOption);
         future_option.contract.symbol = "NQ".into();
         future_option.contract.exchange = "CME".into();
         let mut btc = named(ContractDetails {
@@ -6163,7 +6166,7 @@ mod tests {
         });
         btc.contract.exchange = "PAXOS".into();
         let spx = named(ContractDetails {
-            contract: Contract::index("SPX"),
+            contract: crate::contract::index_contract("SPX"),
             min_tick: 0.01,
             ..ContractDetails::default()
         });
@@ -6203,7 +6206,7 @@ mod tests {
             contract.description = description.into();
             ContractDescription {
                 contract,
-                derivative_security_types: vec!["OPT".into()],
+                derivative_security_types: vec![SecurityType::Option],
             }
         };
         let mut stock = Contract::stock("AAPL").build();
@@ -6214,7 +6217,7 @@ mod tests {
             (Equity, described(stock.clone(), "AAPL INC")),
             (Opt, described(stock, "AAPL INC")),
             (Crypto, described(coin, "")),
-            (Index, described(Contract::index("SPX"), "")),
+            (Index, described(crate::contract::index_contract("SPX"), "")),
         ] {
             let rows = found_rows(&[found], 25, class);
             holds(class, DataProduct::Search, &search_rows(&body(rows), SEEN));

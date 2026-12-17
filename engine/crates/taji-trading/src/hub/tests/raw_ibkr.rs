@@ -16,9 +16,9 @@ fn minute(t: i64, close: f64) -> Bar {
         high: 11.0,
         low: 9.0,
         close,
-        volume: 100.0,
-        wap: 10.125,
-        count: 3,
+        volume: Some(100.0),
+        wap: Some(10.125),
+        count: Some(3),
     }
 }
 
@@ -143,11 +143,11 @@ fn cases() -> Vec<(HistoryAsk, Vec<Vec<Bar>>)> {
     let at_open = JAN_2 + 14 * HOUR + 1_800;
     let span = (night, morning + 60);
     let coin = Bar {
-        volume: 0.125,
+        volume: Some(0.125),
         ..minute(morning, 42_000.25)
     };
     let hour = |t, close| Bar {
-        wap: 0.0,
+        wap: Some(0.0),
         ..minute(t, close)
     };
     vec![

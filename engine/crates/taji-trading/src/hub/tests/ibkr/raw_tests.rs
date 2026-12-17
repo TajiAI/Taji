@@ -13,7 +13,7 @@ use taji_ibkr::ibapi::contracts::tick_types::TickType;
 use taji_ibkr::ibapi::contracts::{Contract, ContractDetails};
 use taji_ibkr::ibapi::market_data::historical::{Bar, BarTimestamp, HistogramEntry};
 use taji_ibkr::ibapi::market_data::realtime::{TickGeneric, TickString, TickTypes};
-use taji_ibkr::ibapi::news::{ArticleType, NewsArticle, NewsArticleBody, NewsProvider};
+use taji_ibkr::ibapi::news::{ArticleType, NewsArticleBody, NewsHeadline, NewsProvider};
 use taji_ibkr::ibapi::scanner::ScannerData;
 use taji_ibkr::raw;
 use taji_ibkr::source::over;
@@ -58,7 +58,7 @@ fn stock(symbol: &str, currency: &str) -> ContractDetails {
         contract,
         long_name: format!("{symbol} INC"),
         min_tick: 0.01,
-        market_rule_ids: vec!["26".into()],
+        market_rule_ids: vec![26],
         valid_exchanges: vec!["SMART".into(), "NASDAQ".into()],
         time_zone_id: "US/Eastern".into(),
         ..ContractDetails::default()
@@ -73,14 +73,14 @@ fn future(local: &str, expiry: &str, currency: &str, conid: i32) -> ContractDeta
     .expect("a contract");
     contract.local_symbol = local.into();
     contract.exchange = "CME".into();
-    contract.multiplier = "2".into();
+    contract.multiplier = Some(2.0);
     contract.trading_class = "MNQ".into();
     contract.contract_id = conid;
     contract.currency = currency.into();
     ContractDetails {
         contract,
-        contract_month: expiry[..6].into(),
-        real_expiration_date: expiry.into(),
+        contract_month: Some(expiry[..6].parse().unwrap()),
+        real_expiration_date: Some(expiry.parse().unwrap()),
         long_name: "Micro E-Mini Nasdaq-100 Index".into(),
         ..ContractDetails::default()
     }
@@ -93,9 +93,9 @@ fn day(t: i64, close: f64) -> Bar {
         high: 2.5,
         low: 1.25,
         close,
-        volume: 0.0,
-        wap: 0.0,
-        count: 0,
+        volume: Some(0.0),
+        wap: Some(0.0),
+        count: Some(0),
     }
 }
 
@@ -261,12 +261,12 @@ fn cases(now: i64) -> Vec<Case> {
                 *fake.articles.lock().unwrap() = ["BRFG$1", "BRFG$2"]
                     .iter()
                     .zip([OPEN, OPEN - 600])
-                    .map(|(id, t)| NewsArticle {
-                        time: at(t),
+                    .map(|(id, t)| NewsHeadline {
+                        time: Some(at(t)),
                         provider_code: "BRFG".into(),
                         article_id: (*id).into(),
                         headline: format!("headline {id}"),
-                        extra_data: "A:800015".into(),
+                        extra_data: Some("A:800015".into()),
                     })
                     .collect();
                 let mut bodies = fake.bodies.lock().unwrap();
@@ -295,8 +295,8 @@ fn cases(now: i64) -> Vec<Case> {
                 details.contract.primary_exchange = "NASDAQ".into();
                 *fake.scans.lock().unwrap() = vec![ScannerData {
                     rank: 0,
-                    contract_details: details,
-                    leg: String::new(),
+                    contract: details.contract,
+                    ..ScannerData::default()
                 }];
             },
         },
