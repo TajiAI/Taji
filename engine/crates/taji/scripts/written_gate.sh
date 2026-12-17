@@ -40,7 +40,7 @@ esac
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 CHECKER_ENVS="python/envs/$(sha256 "$ROOT/substrate/taji-python/checkers.lock") bun/envs/$(sha256 "$ROOT/engine/crates/taji-host/checkers/bun.lock")"
 EXE=""; [ -e "$BIN/taji.exe" ] && EXE=.exe
-PY=$ROOT/.python/python; [ -x "$ROOT/.python/python.exe" ] && PY=$ROOT/.python/python.exe
+PY=$ROOT/.python/python  # on Windows too: python.exe beside it lacks the env that holds pyarrow
 [ -x "$PY" ] || { echo "no $PY: make setup" >&2; exit 1; }
 
 FAILED=0
