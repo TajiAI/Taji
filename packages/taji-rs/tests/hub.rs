@@ -19,6 +19,7 @@ const ITEM: &str = "Tick";
 fn rust(t: &str, src: &str) -> String {
     match t {
         "Utf8" | "Date32" => "String".into(),
+        "Int32" => "i32".into(),
         "Int64" => "i64".into(),
         "Float64" => "f64".into(),
         "Boolean" => "bool".into(),
