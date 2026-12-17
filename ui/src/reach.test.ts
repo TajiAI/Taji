@@ -98,7 +98,7 @@ test("the other glass surfaces hold the overlay floor; --ink-3 stays on a disabl
     ".al-row[data-disabled]{color:var(--ink-3)}",
     ".connections .glyph.ring{border:1px solid var(--ink-3)}",
     ".connections .glyph.unmeasured{border:1px dotted var(--ink-3)}",
-    ":is(.connections,.first-accounts) .cx-chev{color:var(--ink-3)}",
+    ":is(.connections,.first-accounts,.brokerage-pick) .cx-chev{color:var(--ink-3)}",
     ".acc-chip{display:inline-flex;align-items:center;min-height:19px;padding:0 6px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500}",
     ".tk-box:focus-within{border-color:var(--ink-3)}",
     ".tk-box[data-disabled]{color:var(--ink-3)}",

@@ -158,27 +158,27 @@
 /* the rows' frame while the reads pend: three rows' room, empty */
 .connections .cx-rows[data-pending]{min-height:144px}
 /* Row.tsx: a logo, the name and its chips over the sub line, the trailing act; a hairline above each row but the first */
-:is(.connections,.first-accounts) .cx-row{position:relative;display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;gap:var(--sp-12);min-height:48px;padding-block:var(--sp-6)}
-:is(.connections,.first-accounts) .cx-row[data-open]{grid-template-columns:20px minmax(0,1fr) auto 16px}
-:is(.connections,.first-accounts) .cx-row+.cx-row{border-top:1px solid var(--line)}
-:is(.connections,.first-accounts) .cx-logo{display:grid;place-items:center;width:20px;height:20px}
-:is(.connections,.first-accounts) .cx-logo img{max-width:20px;max-height:20px;object-fit:contain}
-:is(.connections,.first-accounts) .cx-what{display:flex;flex-direction:column;min-width:0}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-row{position:relative;display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;gap:var(--sp-12);min-height:48px;padding-block:var(--sp-6)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-row[data-open]{grid-template-columns:20px minmax(0,1fr) auto 16px}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-row+.cx-row{border-top:1px solid var(--line)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-logo{display:grid;place-items:center;width:20px;height:20px}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-logo img{max-width:20px;max-height:20px;object-fit:contain}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-what{display:flex;flex-direction:column;min-width:0}
 /* chips wrap under the name, never clip */
-:is(.connections,.first-accounts) .cx-line{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-4) var(--sp-8)}
-:is(.connections,.first-accounts) .cx-name{font-size:var(--fs-table);font-weight:500;color:var(--ink)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-line{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-4) var(--sp-8)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-name{font-size:var(--fs-table);font-weight:500;color:var(--ink)}
 /* the chips sit above the row's open, as the trailing act does; a press on a plain chip falls through to the open, a tipped one (Delayed) takes it to show its tip */
-:is(.connections,.first-accounts) .cx-chips{position:relative;z-index:1;display:inline-flex;flex-wrap:wrap;gap:var(--sp-4);pointer-events:none}
-:is(.connections,.first-accounts) .cx-chips [data-tip]{pointer-events:auto}
-:is(.connections,.first-accounts) .cx-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-table-2);color:var(--ink-2)}
-:is(.connections,.first-accounts) .cx-trail{display:inline-flex;align-items:center;justify-content:flex-end}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-chips{position:relative;z-index:1;display:inline-flex;flex-wrap:wrap;gap:var(--sp-4);pointer-events:none}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-chips [data-tip]{pointer-events:auto}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-table-2);color:var(--ink-2)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-trail{display:inline-flex;align-items:center;justify-content:flex-end}
 /* the trailing act sits above the row's open, so a press on it is its own */
-:is(.connections,.first-accounts) .cx-trail>*{position:relative;z-index:1}
-:is(.connections,.first-accounts) .cx-chev{color:var(--ink-3)}
-:is(.connections,.first-accounts) .cx-open{position:absolute;inset:0;width:100%;border-radius:var(--r-glass-row)}
-:is(.connections,.first-accounts) .cx-row[data-open]:hover{cursor:pointer}
-:is(.connections,.first-accounts) .cx-open:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
-:is(.connections,.first-accounts) .cx-off{font-size:var(--fs-table-2);color:var(--ink-2)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-trail>*{position:relative;z-index:1}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-chev{color:var(--ink-3)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-open{position:absolute;inset:0;width:100%;border-radius:var(--r-glass-row)}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-row[data-open]:hover{cursor:pointer}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-open:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
+:is(.connections,.first-accounts,.brokerage-pick) .cx-off{font-size:var(--fs-table-2);color:var(--ink-2)}
 .acc-chip{display:inline-flex;align-items:center;min-height:19px;padding:0 6px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500}
 .acc-chip.live{background:var(--tag-live);color:var(--money)}
 /* Market data's free line under its rows, and its quiet Show */
@@ -331,3 +331,6 @@
 :is(.connections,.settings) .auto-name{font-size:var(--fs-table);font-weight:500;color:var(--ink)}
 :is(.connections,.settings) .auto-acts{display:flex;gap:var(--sp-8);margin-top:var(--sp-4)}
 :is(.connections,.settings) .auto .problem{color:var(--over)}
+/* The brokerage picker (BrokeragePick.tsx): Connections' rows in a popover over the composer */
+.brokerage-pick.float{display:flex;flex-direction:column;width:340px;max-height:min(420px,70vh);overflow-y:auto;padding:var(--sp-12) var(--sp-16);box-shadow:var(--menu-drop)}
+.brokerage-pick-title{margin:0 0 var(--sp-4);font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
