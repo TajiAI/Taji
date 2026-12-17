@@ -666,7 +666,7 @@ fn a_spawned_child_sees_only_the_policys_env() {
             "PWD": code,
         })
     };
-    // The policy's three and the five Windows names. The container gives the
+    // The policy's three and the six Windows names. The container gives the
     // process its own local app data under the user's, and its temp inside that.
     #[cfg(windows)]
     let mut expected = {
@@ -682,6 +682,7 @@ fn a_spawned_child_sees_only_the_policys_env() {
             "TMPDIR": real("tmp"),
             "TAJI_PLUGIN": "env",
             "SystemRoot": std::env::var("SystemRoot").unwrap(),
+            "PROCESSOR_ARCHITECTURE": std::env::var("PROCESSOR_ARCHITECTURE").unwrap(),
             "LOCALAPPDATA": local,
             "TEMP": format!(r"{local}\Temp"),
             "TMP": format!(r"{local}\Temp"),

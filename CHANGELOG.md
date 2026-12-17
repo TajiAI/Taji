@@ -90,6 +90,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- On Windows, a Python plugin your agent writes is type-checked where Taji or its state is off the system drive: `ty` ended on `Access is denied. (os error 5)`.
+- On an x64 Windows PC a plugin's process is told its processor (`PROCESSOR_ARCHITECTURE`), so `polars` imports: it ended on `unknown feature flag: 'sse3'`.
 - A quit in Taji's first seconds ends at once: the sandbox check a source's first worker runs at boot held it for 10 s.
 - A plugin product's read over a span answers the rows live pushed there where its `history` is refused `not_served`: Order flow's `prints`, `delta` and `footprint` read history from trades, so on a source with no trades history, `taji plugin dev`'s replay included, every such read answered `501 not_served`.
 - Order flow's Liquidity layer is ready on any live book: its history is the kernel's book tape, so it no longer asks a provider's depth history and told every futures link but Databento's to link Databento.

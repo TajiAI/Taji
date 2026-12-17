@@ -23,6 +23,7 @@ Its environment is cleared first, then set:
 | `TAJI_SITE` | its lock's packages | `[process.python]` with a `lock`, or a written one with packages, `net.hosts` or `[sign_in]` (a source's lock holds `certifi`) |
 | `TAJI_CLOCK` | the kernel's [pin](../reference/configuration.md#taji_clock), `<instant>` (frozen) or `<instant>@<unix seconds>` (flowing; a kernel's `@ready` pin, started by `clock/start` or by this spawn, arrives in this form) | a debug kernel run with it |
 | `SystemRoot`, `LOCALAPPDATA` | the system's (`LOCALAPPDATA` else `HOME`'s directory) | Windows |
+| `PROCESSOR_ARCHITECTURE` | the system's, `AMD64` or `ARM64`; a child's ask may set its own | Windows |
 | `USERPROFILE`, `TEMP`, `TMP` | `HOME`'s and `TMPDIR`'s directories | Windows |
 
 There is no `PATH`. stderr is its log, `<state dir>/plugins/<id>/log`. Under Python, fd 1 is too; `taji.send(msg)` sends protocol lines.
