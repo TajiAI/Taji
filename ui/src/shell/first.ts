@@ -10,16 +10,18 @@ export function firstRun(desks: DeskRow[], link: LinkNode, welcomed = false): bo
   return !welcomed && desks.length <= 1 && link.accounts.every((row) => row.brokerage === "sim") && Object.keys(link.venues).length === 0;
 }
 
-/** The board's one quiet line, or null with nothing on: a brokerage or venue the user linked, else that free public data is on. */
-export function boardFoot(real: string | undefined, keylessOn: boolean): string | null {
-  if (real) return `${real[0]!.toUpperCase()}${real.slice(1)} linked.`;
-  return keylessOn ? "Free public data is on." : null;
+/** A first run's steps after the welcome, in order. */
+export type Step = "agents" | "seal" | "accounts" | "plugins";
+
+/** The steps a first run lists, fixed at its entry: the agent apps only where Taji can register them (`platforms` not
+ *  null), the vault's seal only on an unsealed vault. */
+export function stepsFor({ platforms, unsealed }: { platforms: boolean; unsealed: boolean }): Step[] {
+  return [...(platforms ? (["agents"] as const) : []), ...(unsealed ? (["seal"] as const) : []), "accounts", "plugins"];
 }
 
-/** The board's primary act: on to the next step, or into Taji; "without connecting" while its step has nothing connected. */
-export function boardGo(step: "agent" | "link", connected: boolean): string {
-  if (!connected) return "Continue without connecting";
-  return step === "agent" ? "Continue" : "Continue to Taji";
+/** The step after `at`, or the desk after the last. */
+export function nextStep(steps: Step[], at: Step): Step | "desk" {
+  return steps[steps.indexOf(at) + 1] ?? "desk";
 }
 
 /** The window's own doors, as `Shell` reads them at open. */

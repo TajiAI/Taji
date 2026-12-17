@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
-import { boardFoot, boardGo, continueWelcome, firstRun, heldRefusal, opening, WELCOMED, type Doors } from "./first";
+import { continueWelcome, firstRun, heldRefusal, nextStep, opening, stepsFor, WELCOMED, type Doors } from "./first";
 import type { DeskRow } from "@taji/kit/shell/layout";
 import { keep, setting, type LinkNode } from "@taji/plugin";
 
@@ -44,23 +44,20 @@ test("the welcome is the opening view on a first run, else the doors in order", 
   expect(opening(doors())).toBe("desk");
 });
 
-test("the board's foot: one quiet line, a brokerage linked over free public data, nothing with nothing on", () => {
-  expect(boardFoot(undefined, true)).toBe("Free public data is on.");
-  expect(boardFoot(undefined, false)).toBeNull();
-  expect(boardFoot("alpaca", true)).toBe("Alpaca linked.");
+test("the steps: agents only where Taji registers apps, the seal only on an unsealed vault, then accounts and plugins", () => {
+  expect(stepsFor({ platforms: true, unsealed: true })).toEqual(["agents", "seal", "accounts", "plugins"]);
+  expect(stepsFor({ platforms: false, unsealed: true })).toEqual(["seal", "accounts", "plugins"]);
+  expect(stepsFor({ platforms: true, unsealed: false })).toEqual(["agents", "accounts", "plugins"]);
+  expect(stepsFor({ platforms: false, unsealed: false })).toEqual(["accounts", "plugins"]);
 });
 
-test("the foot carries no vendor's terms: they are the Terms page's alone", () => {
-  const terms = (root.plugins as { id: string; terms?: string }[]).flatMap((row) => row.terms ?? []);
-  expect(terms.length).toBeGreaterThan(0);
-  for (const line of [boardFoot(undefined, true), boardFoot("alpaca", true)]) for (const text of terms) expect(line).not.toContain(text);
-});
-
-test("the board's act says when it goes on without connecting", () => {
-  expect(boardGo("agent", false)).toBe("Continue without connecting");
-  expect(boardGo("agent", true)).toBe("Continue");
-  expect(boardGo("link", false)).toBe("Continue without connecting");
-  expect(boardGo("link", true)).toBe("Continue to Taji");
+test("each step leads to the next, the last to the desk", () => {
+  const steps = stepsFor({ platforms: true, unsealed: true });
+  expect(nextStep(steps, "agents")).toBe("seal");
+  expect(nextStep(steps, "seal")).toBe("accounts");
+  expect(nextStep(steps, "accounts")).toBe("plugins");
+  expect(nextStep(steps, "plugins")).toBe("desk");
+  expect(nextStep(stepsFor({ platforms: true, unsealed: false }), "agents")).toBe("accounts");
 });
 
 test("a refusal holds through a mount's reread, which empties the read's error, until an answer lands", () => {

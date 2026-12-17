@@ -1,20 +1,21 @@
-// A first run's whole window: the welcome, then Connections with no shell around it in two steps, the agent apps then a few providers, until the user continues to the charts. On an unsealed vault the welcome is the page's hero and Get
-// started: it asks nothing, so it is not the sheet's view, and the vault is sealed at the first Link. On a locked one it
+// A first run's whole window: the welcome, then its steps (`stepsFor`) under the progress list, until the user continues
+// to the charts. On an unsealed vault the welcome is the page's hero and Get started: it asks nothing, so it is not the
+// sheet's view, and the Vault step seals the vault in the sheet's view before any Link. On a locked one it
 // is the sheet's view, `form=welcome` (`ui/src/sheet/Welcome.tsx`), unlocking over the empty stage drawn here; a view
 // that failed to open or closed with the vault still locked leaves one line here and Retry. A browser tab, which has no
 // view, draws the hero and, locked, says where to unlock.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { agentWindow, onAskedOut } from "../agent/popout";
-import { linkedByUser, providers, type CoverageNode, type PluginKind } from "../connections/model";
 import TermsLink from "../connections/Terms";
-import { vaultOf, type FormsNode } from "../link/forms";
+import { vaultOf } from "../link/forms";
 import { bridge, useLinkOpen, useView, welcomeUp, welcoming } from "../link/Sheet";
 import { Button } from "@taji/kit/liquikit/button";
 import Mark from "@taji/kit/shell/Mark";
 import { QuitButton } from "../shell/Quit";
-import { boardFoot, boardGo } from "../shell/first";
+import { nextStep, stepsFor, type Step } from "../shell/first";
 import { keep, type LinkNode, useNode } from "@taji/plugin";
 import { Art, Lead } from "./Hero";
+import Progress from "./Progress";
 
 // Loaded when the board first shows: the welcome draws without it.
 // The name as outlines (TeX Gyre Pagella Bold Italic, tracked 0.04em), in thousandths of its em: the baseline is y = 0.
@@ -24,6 +25,8 @@ const Connections = lazy(() => import("../connections/Page"));
 
 /** A browser tab has no view to unlock in. */
 const UNAVAILABLE = "Unlock your vault in Taji's window.";
+/** The plugins every Taji carries, as the Plugins step names them. */
+const BUILT_IN = ["taji-orderflow", "taji-gex", "taji-darkpool", "taji-sectors"];
 
 export default function First({ link, onContinue }: { link: LinkNode | undefined; onContinue: () => void }) {
   const vault = vaultOf(link);
@@ -36,10 +39,6 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
   useEffect(() => {
     if (host && ready && vault === "locked") setViewing(true);
   }, [ready, vault]);
-  useEffect(() => {
-    welcomeUp(viewing === true);
-    return () => welcomeUp(false);
-  }, [viewing]);
   const stage = welcoming(link, viewing === true) || (vault === "unsealed" && !entered) ? "welcome" : "board";
   const hero = !host || (ready && vault === "unsealed" && viewing !== true);
   const warm = stage === "welcome";
@@ -47,17 +46,38 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
   useView(host && viewing ? { form: "welcome" } : null, slot, () => setViewing(false));
   const retry = host && viewing === false && vault === "locked";
 
-  const coverage = useNode<CoverageNode>("data/coverage");
-  const forms = useNode<FormsNode>("link/forms").data?.forms;
-  const plugins = useNode<PluginKind[]>("plugins").data;
-  const rows = coverage.data && forms && plugins ? providers(coverage.data, link, forms, plugins) : [];
-  const real = link?.accounts.find((row) => row.brokerage !== "sim")?.brokerage ?? Object.keys(link?.venues ?? {})[0];
-  const foot = boardFoot(real, rows.some((row) => row.form === null && row.linked && row.on));
-  // The agent step, until passed; a build with no `taji-register` (`platforms` null) has none.
-  const apps = useNode<{ platforms: { current: boolean }[] | null }>("agent").data;
-  const [passed, setPassed] = useState(false);
-  const step = passed || (apps !== undefined && apps.platforms === null) ? "link" : "agent";
-  const connected = step === "agent" ? !!apps?.platforms?.some((row) => row.current) : !!real || linkedByUser(rows) > 0;
+  // The steps, fixed at the board's entry so a sealed Vault stays listed, done. A build with no `taji-register`
+  // (`platforms` null) has no Agents step; a tab, which has no view to seal in, no Vault step.
+  const agent = useNode<{ platforms: { current: boolean }[] | null }>("agent");
+  const known = agent.data !== undefined || agent.error !== null;
+  const [walk, setWalk] = useState<{ steps: Step[]; at: Step } | null>(null);
+  if (walk === null && stage === "board" && known) {
+    const steps = stepsFor({ platforms: agent.data?.platforms != null, unsealed: host && vault === "unsealed" });
+    setWalk({ steps, at: steps[0]! });
+  }
+  const at = walk?.at ?? null;
+  const go = () => {
+    const next = nextStep(walk!.steps, walk!.at);
+    if (next === "desk") onContinue();
+    else setWalk({ ...walk!, at: next });
+  };
+  // The Vault step hosts the sheet's vault form in its view, and goes on once the view closed on a sealed vault. A view
+  // closed on a vault still unsealed leaves one line and the form again.
+  const [sealShut, setSealShut] = useState(false);
+  const sealing = host && at === "seal" && !sealShut;
+  const sealSlot = useRef<HTMLDivElement>(null);
+  useView(sealing ? { form: "vault" } : null, sealSlot, () => setSealShut(true));
+  // Accounts always follows the Vault (`stepsFor`).
+  if (walk !== null && at === "seal" && sealShut && vault !== "unsealed") setWalk({ ...walk, at: "accounts" });
+  // The Vault step holds the stage as the welcome does: an ask heard on it waits for the seal.
+  const holding = viewing === true || (host && at === "seal");
+  useEffect(() => {
+    welcomeUp(holding);
+    return () => welcomeUp(false);
+  }, [holding]);
+
+  const plugins = useNode<{ id: string; name: string }[]>("plugins").data;
+  const builtIn = BUILT_IN.flatMap((id) => plugins?.find((row) => row.id === id) ?? []);
   const floor = useNode("ui").data?.floor ?? null;
 
   const sheetOpen = useLinkOpen();
@@ -90,7 +110,10 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
             <path d={WORD} />
           </svg>
         </span>
-        <QuitButton className="text-btn quit" eid="first.top.quit" />
+        <span className="first-right">
+          {walk !== null && stage === "board" && <Progress steps={walk.steps} at={walk.at} />}
+          <QuitButton className="text-btn quit" eid="first.top.quit" />
+        </span>
       </header>
       <div className="first-stages">
         {!hero ? (
@@ -124,9 +147,32 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
           </div>
         )}
         <div className="first-stage first-board">
-          <Suspense fallback={null}>
-            <Connections link={link} board step={step} onAgent={popOut} />
-          </Suspense>
+          {at === "seal" ? (
+            <div className="first-seal" data-eid="first.seal" ref={sealSlot}>
+              {host && sealShut && vault === "unsealed" && (
+                <div className="first-retry" data-eid="first.seal.again">
+                  <p>Taji seals the vault before any key.</p>
+                  <Button variant="prominent" data-eid="first.seal.go" onClick={() => setSealShut(false)}>
+                    Seal vault
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : at === "plugins" ? (
+            <ul className="first-plugins" data-eid="first.plugins">
+              {builtIn.map((row) => (
+                <li key={row.id} data-eid={`first.plugin.${row.id}`}>
+                  {row.name}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            at !== null && (
+              <Suspense fallback={null}>
+                <Connections link={link} board step={at === "agents" ? "agent" : "link"} onAgent={popOut} />
+              </Suspense>
+            )
+          )}
           {floor !== null && (
             <p className="first-floor" data-eid="first.floor">
               Windows needs update {floor.update} for Yahoo, EDGAR, GEX, Order flow and Dark pool. Open Settings › Windows Update, or read{" "}
@@ -136,20 +182,14 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
               . Until then Taji refuses those; nothing runs unconfined.
             </p>
           )}
-          <div className="first-next">
-            <span className="first-status">
-              {foot !== null && <span data-eid="first.status">{foot}</span>}
-              <TermsLink eid="first.terms" />
-            </span>
-            {step === "agent" && (
-              <button type="button" className="text-btn first-skip" data-eid="first.skip" onClick={onContinue}>
-                Skip for now
-              </button>
-            )}
-            <Button variant="prominent" data-eid="first.continue" onClick={step === "agent" ? () => setPassed(true) : onContinue}>
-              {boardGo(step, connected)}
-            </Button>
-          </div>
+          {at !== null && at !== "seal" && (
+            <div className="first-next">
+              <span className="first-status">{at === "accounts" && <TermsLink eid="first.terms" />}</span>
+              <Button variant="prominent" data-eid="first.continue" onClick={go}>
+                {at === "agents" ? (agent.data?.platforms?.some((row) => row.current) ? "Continue" : "Not now") : at === "plugins" ? "Open my desk" : "Continue"}
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </div>

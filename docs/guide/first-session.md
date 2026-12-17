@@ -15,7 +15,7 @@ The window opens on the welcome. Click **Get started**.
 
 ## 2. Open the chart
 
-Taji asks you to connect your AI app, then to link a data source or broker. Skip both for now: free public data is already on. You can connect your agent later ([Connect your agent](agent.md)).
+Past the welcome, Taji walks four steps, listed at the top of the window: **Agents** connects your AI apps, **Vault** seals the vault that will hold your keys, **Accounts** links brokerages and data vendors, and **Plugins** shows the four that come built in. Click **Not now** on Agents, seal the vault and save the backup password it shows once, click **Continue** on Accounts, since free public data is already on, then **Open my desk**. You can connect your agent later ([Connect your agent](agent.md)).
 
 The desk opens on a daily chart of `equity:SPY` from Yahoo Finance. The picture below was captured on a made-up series, so its prices and source tag differ from yours:
 

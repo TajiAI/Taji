@@ -26,9 +26,20 @@
 .first-retry p{margin:0}
 .first-board>.connections{flex:1}
 .first-next{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:var(--sp-16);padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-24)}
-/* the one quiet line, then Skip for now, then the step's act */
+/* the step's quiet line, then its act */
 .first-status{flex:1;display:flex;gap:var(--sp-8);font-size:var(--fs-table);line-height:36px;color:var(--ink-2)}
-.first .first-skip{padding:0 var(--sp-8);font-size:var(--fs-table);line-height:36px}
+/* the steps beside Quit: a bar over each name, gold up to the current one */
+.first-right{display:flex;align-items:center;gap:var(--sp-24)}
+.first-progress{display:flex;align-items:center;gap:var(--sp-16);margin:0;padding:0;list-style:none;color:var(--ink-3);font-size:var(--fs-dense)}
+.first-progress li{display:flex;align-items:center;gap:7px}
+.first-progress li::before{content:"";width:22px;height:3px;border-radius:2px;background:var(--surface-3);transition:background var(--dur-2)}
+.first-progress li[data-state="done"]{color:var(--ink-2)}
+.first-progress li[data-state="done"]::before{background:color-mix(in srgb,var(--accent) 55%,transparent)}
+.first-progress li[data-state="now"]{color:var(--ink)}
+.first-progress li[data-state="now"]::before{background:var(--accent)}
+/* the Vault step: the sheet's vault form in the view over it */
+.first-seal{flex:1;min-height:0}
+.first-plugins{flex:1;margin:0;padding:var(--sp-32) clamp(var(--sp-16),2.5vw,var(--sp-32));list-style:none;display:grid;align-content:start;gap:var(--sp-8);font-size:var(--fs-page-body)}
 /* a Windows machine below the sandbox's floor: what it lacks, over the foot and apart from it */
 .first-floor{flex:none;margin:0;padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-12);text-align:right;font-size:var(--fs-table);color:var(--guard)}
 .first-floor a{color:inherit}

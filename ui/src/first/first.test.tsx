@@ -136,10 +136,9 @@ test("a form asked on an unsealed vault opens at once, on the board", async () =
 
 const FLOOR = { needs: "Windows' process isolation", update: "KB5120998", url: "https://support.microsoft.com/kb5120998" };
 
-test("a Windows machine below the sandbox's floor is told on the board, with nothing on yet; one at it is told nothing", async () => {
+test("a Windows machine below the sandbox's floor is told on the board; one at it is told nothing", async () => {
   queryClient.setQueryData(["read", "ui"], { display_tz: "America/New_York", stage: "paper", floor: FLOOR });
   await draw(vault("unlocked"));
-  expect(find("first.status")).toBeNull();
   const note = find("first.floor");
   expect(note?.textContent).toBe(
     "Windows needs update KB5120998 for Yahoo, EDGAR, GEX, Order flow and Dark pool. Open Settings › Windows Update, or read KB5120998. Until then Taji refuses those; nothing runs unconfined.",
@@ -151,27 +150,71 @@ test("a Windows machine below the sandbox's floor is told on the board, with not
   expect(find("first.floor")).toBeNull();
 });
 
-test("the board goes one step at a time: the agent step offers Skip for now and Continue without connecting, which moves to the link step, whose act enters Taji", async () => {
-  await draw(vault("unlocked"));
+const steps = () => [...document.querySelectorAll<HTMLElement>('[data-eid="first.progress"] li')].map((row) => `${row.textContent}:${row.dataset.state}`);
+const PLUGINS = [
+  { id: "taji-gex", name: "GEX" },
+  { id: "taji-orderflow", name: "Order flow" },
+  { id: "yahoo", name: "Yahoo Finance" },
+  { id: "taji-sectors", name: "Sector heatmap" },
+];
+
+test("the steps one at a time: Agents' Not now, Vault's form in the view until it closes on a sealed vault, Accounts, then Plugins' Open my desk", async () => {
+  queryClient.setQueryData(["read", "agent"], { platforms: [{ id: "codex", name: "Codex", current: false, registered: false }] });
+  queryClient.setQueryData(["read", "plugins"], PLUGINS);
+  await draw(vault("unsealed"));
+  expect(find("first.progress")).toBeNull();
+  await act(async () => find("first.enter")!.click());
+  expect(steps()).toEqual(["Agents:now", "Vault:next", "Accounts:next", "Plugins:next"]);
+  expect(find("first.progress.agents")?.getAttribute("aria-current")).toBe("step");
   expect(find("test.board")?.dataset.step).toBe("agent");
-  expect(find("first.skip")?.textContent).toBe("Skip for now");
-  expect(find("first.continue")?.textContent).toBe("Continue without connecting");
+  expect(find("first.continue")?.textContent).toBe("Not now");
   await act(async () => find("first.continue")!.click());
-  expect(continued).toBe(0);
+  expect(steps()).toEqual(["Agents:done", "Vault:now", "Accounts:next", "Plugins:next"]);
+  expect(opened).toEqual([{ form: "vault" }]);
+  expect(find("first.continue")).toBeNull();
+  // The mint seals the vault while the backup password still shows: the step holds until the view closes.
+  await draw(vault("unlocked"));
+  expect(steps()[1]).toBe("Vault:now");
+  await viewCloses();
+  expect(steps()).toEqual(["Agents:done", "Vault:done", "Accounts:now", "Plugins:next"]);
   expect(find("test.board")?.dataset.step).toBe("link");
-  expect(find("first.skip")).toBeNull();
-  expect(find("first.continue")?.textContent).toBe("Continue without connecting");
+  await act(async () => find("first.continue")!.click());
+  expect(steps()[3]).toBe("Plugins:now");
+  expect([...document.querySelectorAll('[data-eid="first.plugins"] li')].map((row) => row.textContent)).toEqual(["Order flow", "GEX", "Sector heatmap"]);
+  expect(find("first.continue")?.textContent).toBe("Open my desk");
+  expect(continued).toBe(0);
   await act(async () => find("first.continue")!.click());
   expect(continued).toBe(1);
 });
 
-test("Skip for now enters Taji; an agent app connected makes the act Continue; a build with no agent apps starts on the link step", async () => {
+test("a vault view closed unsealed leaves one line and Seal vault, which opens the form again; an ask heard meanwhile waits for the seal", async () => {
+  queryClient.setQueryData(["read", "agent"], { platforms: null });
+  await draw(vault("unsealed"));
+  await act(async () => find("first.enter")!.click());
+  expect(steps()).toEqual(["Vault:now", "Accounts:next", "Plugins:next"]);
+  await act(async () => openLink("form-a"));
+  expect(opened).toEqual([{ form: "vault" }]);
+  await viewCloses();
+  expect(steps()[0]).toBe("Vault:now");
+  expect(find("first.seal.again")?.textContent).toBe("Taji seals the vault before any key.Seal vault");
+  await act(async () => find("first.seal.go")!.click());
+  expect(opened).toEqual([{ form: "vault" }, { form: "vault" }]);
+  await draw(vault("unlocked"));
+  await viewCloses();
+  expect(steps()[0]).toBe("Vault:done");
+  expect(opened).toEqual([{ form: "vault" }, { form: "vault" }, { form: "form-a" }]);
+});
+
+test("an Agents step is not listed for a build with no agent apps, nor a Vault step for a vault already sealed", async () => {
+  queryClient.setQueryData(["read", "agent"], { platforms: null });
+  await draw(vault("unlocked"));
+  expect(steps()).toEqual(["Accounts:now", "Plugins:next"]);
+  expect(find("first.continue")?.textContent).toBe("Continue");
+});
+
+test("an agent app connected makes Agents' act Continue", async () => {
   queryClient.setQueryData(["read", "agent"], { platforms: [{ id: "codex", name: "Codex", current: true, registered: true }] });
   await draw(vault("unlocked"));
+  expect(steps()).toEqual(["Agents:now", "Accounts:next", "Plugins:next"]);
   expect(find("first.continue")?.textContent).toBe("Continue");
-  await act(async () => find("first.skip")!.click());
-  expect(continued).toBe(1);
-  await act(async () => queryClient.setQueryData(["read", "agent"], { platforms: null }));
-  await turn();
-  expect(find("test.board")?.dataset.step).toBe("link");
 });
