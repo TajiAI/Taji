@@ -23,8 +23,8 @@ type Look = { shot: string; width: number; height: number; alt: string; caption:
 const FEATURES: Record<string, Look> = {
   'taji-orderflow': {
     shot: require('../../../docs/cookbook/examples/orderflow-heatmap/shot.png').default,
-    width: 1832,
-    height: 1052,
+    width: 2400,
+    height: 1400,
     alt: 'An ESZ26 10-second chart: a liquidity heatmap of the resting book, trade bubbles on the best bid and ask, the book at the right edge and cumulative delta below',
     caption: "The plugin's generated futures sample, replayed",
     summary: 'The live book and tape on your chart: liquidity heatmap, trade bubbles, footprint, volume profile and cumulative delta.',
@@ -33,8 +33,8 @@ const FEATURES: Record<string, Look> = {
   },
   'taji-gex': {
     shot: require('../../../docs/cookbook/examples/gex-profile/shot.png').default,
-    width: 1832,
-    height: 1052,
+    width: 2400,
+    height: 1400,
     alt: 'An S&P 500 1-minute chart with a gamma profile by strike, magnet and flip levels, a short-gamma summary and gamma by expiry below',
     caption: "The plugin's made-up index option chains, replayed",
     summary: "Dealer gamma exposure, with delta, vanna, charm and vega, computed from an option chain at the underlying's spot.",
@@ -42,11 +42,11 @@ const FEATURES: Record<string, Look> = {
     recipe: 'docs/cookbook/gex-profile.md',
   },
   'taji-darkpool': {
-    shot: require('../../static/img/darkpool-prints.png').default,
-    width: 678,
-    height: 492,
-    alt: 'A 1-minute stock chart with large off-exchange prints drawn as bubbles on the candles',
-    caption: "The plugin's test render, on a generated sample",
+    shot: require('../../../docs/guide/examples/darkpool-prints/shot.png').default,
+    width: 2400,
+    height: 1400,
+    alt: 'A stock chart with large off-exchange prints drawn as bubbles on the candles',
+    caption: "A replay of the plugin's sample trades",
     summary: "A stock's large off-exchange prints as bubbles on the chart, with the off-exchange share of volume each minute.",
     needs: 'Live stock trades that flag off-exchange prints, from a linked provider.',
   },
