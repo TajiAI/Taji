@@ -5951,7 +5951,7 @@ export const SCENES: Scene[] = [
   { id: "phone-unlock", title: "A returning phone: the host, Taji, Unlock", url: "", tree: {}, width: 390, height: 844, touch: true, phone: {} },
   {
     id: "phone-step-up",
-    title: "Approve on the phone past five minutes of its last unlock (401 passkey): Confirm it's you over the desk, Cancel and Continue",
+    title: "Place order on the phone past five minutes of its last unlock (401 passkey): Confirm it's you over the desk, Cancel and Continue",
     url: "?view=desk",
     tree: { ...approvalsScene(), "agent/adapters": AGENT_ON },
     width: 390,
@@ -5959,11 +5959,11 @@ export const SCENES: Scene[] = [
     touch: true,
     phone: { booted: true },
     answers: { [`approvals/${APPROVED}/approve`]: STEP_UP },
-    press: ["Not now", "Needs you · 2", "Approve"],
+    press: ["Not now", "Needs you · 2", "Place order"],
   },
   {
     id: "phone-step-up-cancelled",
-    title: "Passkey dismissed on the step-up after Approve: The passkey didn't finish. Try again. under the line, the dialog still open",
+    title: "Passkey dismissed on the step-up after Place order: The passkey didn't finish. Try again. under the line, the dialog still open",
     url: "?view=desk",
     tree: { ...approvalsScene(), "agent/adapters": AGENT_ON },
     width: 390,
@@ -5972,7 +5972,7 @@ export const SCENES: Scene[] = [
     phone: { booted: true },
     // Headless Chrome leaves get() pending, so the ending arrives as the word `passkey.ts` gives a dismissed sheet.
     answers: { [`approvals/${APPROVED}/approve`]: STEP_UP, "remote/challenge": { status: 400, body: { error: "cancelled" } } },
-    press: ["Not now", "Needs you · 2", "Approve", "Continue"],
+    press: ["Not now", "Needs you · 2", "Place order", "Continue"],
   },
   {
     id: "phone-home-hint",

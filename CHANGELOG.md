@@ -116,6 +116,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 ### Security
 
 - A plugin that replaces its data directory with a link can no longer grant a child write access outside it: the child's spawn is refused, `500 spawn`.
+- Electron 45.8.1, its line's latest Chromium security fixes.
 
 ### Known limits
 

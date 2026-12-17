@@ -313,13 +313,13 @@ fn vault(facts: &Facts) -> Flow {
         (
             "seal",
             "Seal your vault",
-            "Keys live in the vault, an encrypted file on this device. Seal it once, with a backup password Taji shows once and cannot recover, and on a Mac with the helper by Touch ID as well.",
+            "Keys live in the vault, an encrypted file on this device. Seal it once, with a backup password Taji shows once and cannot recover, and by Touch ID or Windows Hello as well where the device has it.",
         )
     } else {
         (
             "unlock",
             "Unlock your vault",
-            "The vault locks at each restart and 12 hours after an unlock. Unlock it with your backup password, or Touch ID in Taji's window. Your agent cannot unlock it.",
+            "The vault locks at each restart and 12 hours after an unlock. Unlock it with your backup password, or Touch ID or Windows Hello in Taji's window. Your agent cannot unlock it.",
         )
     };
     let at = (state != Some("unlocked")).then_some((id, None));

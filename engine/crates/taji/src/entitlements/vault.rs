@@ -12,9 +12,10 @@
 //! (`<state dir>/vault.json`, `vault/ttl`); it may be off. [`tick`](crate::entitlements::vault::tick) is the
 //! re-lock, run by a kernel thread every [`TICK`](crate::entitlements::vault::TICK).
 //!
-//! The device slot ([`device`](crate::entitlements::device): Touch ID on macOS) opens the same
-//! session. The kernel asks the device on a derive's blocking thread, and the
-//! secret it answers never leaves this process. A vault sealed without a
+//! The device slot ([`device`](crate::entitlements::device): Touch ID on macOS,
+//! Windows Hello on Windows) opens the same session. The kernel asks the device
+//! on a derive's blocking thread, and the secret it answers never leaves this
+//! process. A vault sealed without a
 //! device opens by the password alone until [`Derive::EnrollDevice`](crate::entitlements::vault::Derive::EnrollDevice) adds one.
 
 use crate::wire::Code;

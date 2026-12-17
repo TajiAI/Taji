@@ -229,7 +229,7 @@ Your agent stages and places the order on the same account the ticket uses, and 
 
 ## 5. Your vault
 
-You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on a PC that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Connections**, click **Settings** on the **Vault** row, then **New backup password**.
+You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Connections**, click **Settings** on the **Vault** row, then **New backup password**.
 
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 
@@ -240,7 +240,7 @@ The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Applica
 
 - **The chart stays empty.** The kernel reads Yahoo Finance over the network. Check your connection, and that `data.yahoo` is not `false` in `<state dir>/settings.json`.
 - **The order stays Working.** The market is closed, or no price has reached `taji_sim` since you placed it. It fills on the first price that arrives.
-- **`touch id: unbound on this build (docs/guide/first-session.md)` in `<state dir>/taji.log`.** This build's Touch ID slot is not bound to Taji's signature. Sealing with Touch ID still works and guards against someone else using this device or a copied disk, not other software running as you. Your backup password always opens the vault.
+- **`touchid: unbound on this build …` or `hello: unbound on this build …` in `<state dir>/taji.log`.** This build's Touch ID or Windows Hello slot is not bound to Taji's signature. Sealing with either still works, and the Vault step says what it guards against: someone else using this device or a copied disk, not other software running as you. Your backup password always opens the vault.
 
 ## Next
 

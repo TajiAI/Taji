@@ -27,6 +27,8 @@ use taji_types::testing::until_async;
 
 #[path = "common/alive.rs"]
 mod alive;
+#[path = "common/arch.rs"]
+mod arch;
 mod common;
 
 /// The hang guard.
@@ -249,7 +251,11 @@ impl Kernel {
 
     /// `acme`'s `<state>/plugins/acme/run/<file>`.
     fn run(&self, file: &str) -> PathBuf {
-        self.state.join("plugins/acme/run").join(file)
+        self.state
+            .join("plugins")
+            .join("acme")
+            .join("run")
+            .join(file)
     }
 }
 
@@ -400,7 +406,11 @@ fn a_sidecar_is_handed_no_token_and_only_its_own_paths() {
         .filter(|e| !e.starts_with("__CF_USER_TEXT_ENCODING=") || !cfg!(target_os = "macos"))
         .collect();
     env.sort();
-    assert_eq!(env, exact(&own));
+    let mut expected = exact(&own);
+    // Not the allowlist's: Windows on Arm sets it in every process.
+    expected.extend(arch::here().map(|arch| format!("PROCESSOR_ARCHITECTURE={arch}")));
+    expected.sort();
+    assert_eq!(env, expected);
     assert_eq!(of("cwd"), [own.display().to_string()]);
     let state = kernel.state.display().to_string();
     let allowed = [kernel.state.join("tailscale"), own];
@@ -860,9 +870,10 @@ fn load(code: &Path, state: &Path, kind: Kind) -> Result<Hosted, String> {
     .map_err(|(_, why)| why)
 }
 
-/// `<state>/plugins/acme/<rel>`.
+/// `<state>/plugins/acme/<rel>`, joined a name at a time as the kernel joins it.
 fn home(state: &Path, rel: &str) -> PathBuf {
-    common::real(state).join("plugins/acme").join(rel)
+    let acme = common::real(state).join("plugins").join("acme");
+    rel.split('/').fold(acme, |path, name| path.join(name))
 }
 
 /// The `report.json` the sidecar `side` writes once it runs.
