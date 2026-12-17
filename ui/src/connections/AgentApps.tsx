@@ -47,6 +47,8 @@ const columns = col.columns([
 /** The apps a person most likely has, after any already set up: the order a short list keeps. */
 const LIKELY = ["claude-code", "codex", "cursor", "claude-desktop"];
 const rank = (row: Platform) => (row.current ? -2 : row.registered ? -1 : LIKELY.includes(row.id) ? LIKELY.indexOf(row.id) : LIKELY.length);
+/** `platforms` with the set-up apps first, then the likely ones, then the rest in the kernel's order. */
+export const rankApps = (platforms: Platform[]) => platforms.toSorted((a, b) => rank(a) - rank(b));
 
 /** `few`: the rows shown, set-up and likely apps first, the rest behind More apps. */
 export default function AgentApps({ few }: { few?: number }) {
@@ -57,7 +59,7 @@ export default function AgentApps({ few }: { few?: number }) {
   useEffect(() => void verb("agent/detect", {}).then(() => invalidate("agent")), []);
   const found = read.data?.platforms;
   if (!read.error && !found) return null;
-  const ordered = few === undefined ? (found ?? []) : (found ?? []).toSorted((a, b) => rank(a) - rank(b));
+  const ordered = few === undefined ? (found ?? []) : rankApps(found ?? []);
   const platforms = all || few === undefined ? ordered : ordered.slice(0, few);
   const more = ordered.length > platforms.length;
   const connect = async (row: Platform) => {

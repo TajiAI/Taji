@@ -24,7 +24,7 @@ claude mcp add -s user taji -e TAJI_WIRE=7780 -- \
   /opt/Taji/resources/bin/taji mcp
 ```
 
-Or open **Connections** in Taji and press **Connect** beside your app: it registers Taji and installs Taji's skill there.
+Or open **Connections** in Taji and press **Connect** beside your app: it registers Taji and installs Taji's skill there. On Taji's first run, the **Agents** step lists the apps it found with the likeliest ticked; one **Connect** press does the same for every app ticked.
 
 ## 2. Restart your agent
 

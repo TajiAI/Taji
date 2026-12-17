@@ -3106,10 +3106,10 @@ async function sliceFits(browser: Browser) {
 
 /**
  * slice first — a first run's window on a forgotten vault: the welcome and its
- * Get started, the board with no shell, fitting the window, the seal at
- * TradeStation's Link and its sign-in, the provider toggle, no Continue while
- * nothing is linked, the board without an Agents entry, the update line, and the
- * unlock. The page here is a browser tab, which draws the hero; the locked welcome
+ * Get started, the steps with no shell, Agents' Not now, the Accounts step fitting
+ * the window, the seal at TradeStation's Link and its sign-in, the provider toggle,
+ * Plugins' Open my desk, Connections without an Agents entry, the update line, and
+ * the unlock. The page here is a browser tab, which draws the hero; the locked welcome
  * and the link forms are each the sheet's own page on a bought nonce, as Taji's
  * window loads its view.
  */
@@ -3207,10 +3207,24 @@ async function sliceFirst(browser: Browser) {
   // ── w4. no door to the charts ─────────────────────────────────────────────
   is("w4 no door to the charts: the strip's one button is Quit Taji", "first.top.quit", (await page.locator('[data-eid="first.top"] button').evaluateAll((all) => all.map((one) => one.getAttribute("data-eid")))).join());
 
-  // ── w5. Get started opens the board, sealing nothing ─────────────────────
+  // ── w5. Get started opens the steps, sealing nothing ─────────────────────
   await at(page, "first.enter").click();
   is("w5 Get started fades the welcome out", true, (await stageOf(page, "board")) ?? false);
   is("w5 the vault still reads unsealed", "unsealed", await vault());
+  // A tab has no view to seal in, so no Vault step; Agents only where this kernel can register apps.
+  await page.waitForSelector('[data-eid="first.progress"]', { timeout: 10_000 });
+  const listed = await page.locator('[data-eid="first.progress"] li').evaluateAll((all) => all.map((one) => one.textContent));
+  const agents = listed[0] === "Agents";
+  is("w5 the steps", agents ? "Agents,Accounts,Plugins" : "Accounts,Plugins", listed.join());
+  if (agents) {
+    is("w5 Agents is the current step", "step", await at(page, "first.progress.agents").getAttribute("aria-current"));
+    is("w5 the Agents title", "Bring your agents", ((await at(page, "first.agents.title").textContent()) ?? "").trim());
+    await shoot(page, "first-agents");
+    // Never Connect: it writes the person's own agent apps' configs.
+    await at(page, "first.agents.skip").click();
+    is("w5 Not now goes on to Accounts", "done", await at(page, "first.progress.agents").getAttribute("data-state"));
+  }
+  is("w5 Accounts is the current step", "step", await at(page, "first.progress.accounts").getAttribute("aria-current"));
 
   // ── w6. the board, still without the shell ────────────────────────────────
   await onConnections(page);
@@ -3324,15 +3338,15 @@ async function sliceFirst(browser: Browser) {
   await reopened.close();
   await escaped(page, "w9 Escape closes it again");
 
-  // ── w10. no Continue unlinked ──────────────────────────────────────────────
+  // ── w10. Accounts' Continue, then Plugins' Open my desk ───────────────────
   await nap(2_000);
-  is("w10 with no agent the page stays on the board", "board", await at(page, "first").getAttribute("data-stage"));
-  await nap(2_000);
-  is("w10 the page stays on the board", "board", await at(page, "first").getAttribute("data-stage"));
-  // Nothing linked, the cards say it once: no foot under them.
-  // The keyless providers on are the board's foot and its Continue (`boardFoot`): nothing of the user's is linked.
-  is("w10 the board says what is on once", "1,1", `${await at(page, "first.link").count()},${await at(page, "first.status").count()}`);
-  is("w10 Continue with only the keyless providers on", 1, await at(page, "first.continue").count());
+  is("w10 the page stays on Accounts", "step", await at(page, "first.progress.accounts").getAttribute("aria-current"));
+  is("w10 Accounts' act is Continue", "Continue", ((await at(page, "first.continue").textContent()) ?? "").trim());
+  await at(page, "first.continue").click();
+  is("w10 Continue goes on to Plugins", "step", await at(page, "first.progress.plugins").getAttribute("aria-current"));
+  is("w10 Plugins' act is Open my desk", "Open my desk", ((await at(page, "first.continue").textContent()) ?? "").trim());
+  await at(page, "first.continue").click();
+  is("w10 Open my desk ends the first run", true, (await until(async () => ((await at(page, "first").count()) === 0 ? true : null), 10_000)) ?? false);
   // The strip is the focused chart's (`Pane.tsx` `{active && <LeftStrip />}`), and the slices before
   // leave a book pane focused: the desk view opens on the driven chart focused.
   await post(`desk/${desk}/layout/focus_pane`, { pane_id: driven });
