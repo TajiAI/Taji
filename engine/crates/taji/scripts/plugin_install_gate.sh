@@ -80,7 +80,6 @@ check() { # <ok?> <what>
 say() { printf '\n== %s\n' "$*"; }
 # `python.sh`'s launcher, whose environment holds pyarrow; the bare `python.exe` beside it holds none.
 PY=python3
-[ -x "$ROOT/.python/python.exe" ] && PY=$ROOT/.python/python.exe
 [ -x "$ROOT/.python/python" ] && PY=$ROOT/.python/python
 jq_() { "$PY" -c "import json,sys; d=json.load(open('$1')); print($2)" 2>/dev/null; }
 # call <token> <GET|POST> <path> [body]: the status; the body in $GATE/body.json.
