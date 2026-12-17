@@ -65,7 +65,7 @@ Access-token lifetime: a grant answered `expires_in` 502,819 s (5.8 days, 2026-0
 
 `scopes_supported: ["internal"]` alone: order-capable; containment is Taji's (`tests/official_schema.rs`).
 
-Lists 95 tools: 87 spelled, the 8 legend tools left out (2026-11-19). Approvals default on (`data.setting.human_must_approve_trades`, 2026-10-20). `get_equity_news` (listed 2026-09-21) answers `unknown tool`.
+Lists 104 tools: 87 spelled, the 17 legend tools left out (2026-12-17). Approvals default on (`data.setting.human_must_approve_trades`, 2026-10-20). `get_equity_news` (listed 2026-09-21) answers `unknown tool`.
 
 `get_equity_quotes` silently drops symbols and omits `closes` above 20. Times advance in regular hours (2026-09-25) and overnight (SPY, QQQ, 2026-11-04 20:45 ET).
 
@@ -126,7 +126,7 @@ The account budget, 5 calls a second for accounts, portfolio, positions, orders 
 | Future | — | — | the vendor's `tools/list` names no futures tool | 2026-09-23 |
 | Crypto | yes | — | robinhood.com/us/en/agentic-trading/ | 2026-09-22 |
 
-Multi-leg is refused by `place_option_order`; the review accepts 2- and 4-leg previews (`OPTION_NOT_ENOUGH_SHARES_FOR_COLLATERAL` on a defined-risk spread) at any price.
+Multi-leg was refused by `place_option_order` (2026-11-19); the review accepts 2- and 4-leg previews (`OPTION_NOT_ENOUGH_SHARES_FOR_COLLATERAL` on a defined-risk spread) at any price. The tool's description now offers 2 to 4 legs at option level 3 on a margin or limited-margin account, and none on a cash one (2026-12-17); the Agentic account is cash, so Taji still refuses multi-leg. Not re-walked.
 
 An equity bracket is no one Robinhood order: its entry goes as a plain `place_equity_order`, and once the entry is done Taji places its pair as one `place_advanced_order` OCO over the whole shares filled. Not yet walked live.
 

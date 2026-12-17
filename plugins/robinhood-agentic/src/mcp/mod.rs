@@ -17,10 +17,10 @@
 //!
 //! # What may leave this module, and it is the TYPE that decides
 //!
-//! The endpoint advertises 95 tools (its own `tools/list`, held to
+//! The endpoint advertises 104 tools (its own `tools/list`, held to
 //! `tests/fixtures/tools-list.json` by `tests/official_schema.rs`): 87 this crate
-//! spells, and the eight `*_legend_*` tools for the user's web charts and indicators, which
-//! Taji does not call and which sit in none of the three lists below. The grant
+//! spells, and the seventeen `*_legend_*` tools for the user's web charts, indicators
+//! and drawings, which Taji does not call and which sit in none of the three lists below. The grant
 //! returns `scope: "internal"` — the only scope the server issues. There is
 //! nothing to narrow at the protocol layer, so the containment is OURS, and it is
 //! structural rather than a check:

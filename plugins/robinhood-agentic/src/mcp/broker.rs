@@ -585,7 +585,7 @@ impl RhAgenticBroker {
         match book {
             Book::Equity => self
                 .session
-                .orders(&self.venue_account, Some(order_id), None, None, None)
+                .orders(&self.venue_account, Some(order_id), None, None)
                 .await
                 .map_err(read_failure)?
                 .first()
@@ -651,7 +651,7 @@ impl RhAgenticBroker {
             if !equity.iter().any(|row| row.order_id == id) {
                 legs.extend(
                     self.session
-                        .orders(&self.venue_account, Some(id), None, None, None)
+                        .orders(&self.venue_account, Some(id), None, None)
                         .await
                         .map_err(read_failure)?,
                 );
@@ -1556,7 +1556,7 @@ impl ExecutionOps for RhAgenticBroker {
             let since = since.to_string();
             let equity = self
                 .session
-                .orders(&self.venue_account, None, None, None, Some(&since))
+                .orders(&self.venue_account, None, None, Some(&since))
                 .await
                 .map_err(read_failure)?;
             let legs: std::collections::HashSet<&str> =

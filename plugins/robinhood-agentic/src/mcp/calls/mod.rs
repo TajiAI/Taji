@@ -69,15 +69,22 @@ pub enum DataCall {
     Portfolio(AccountRef),
     EquityPositions {
         account: AccountRef,
+        /// `false` only the positions the account no longer holds; the venue's default is `true`.
+        nonzero: Option<bool>,
         cursor: Option<String>,
     },
     EquityOrders {
         account: AccountRef,
         order_id: Option<String>,
-        state: Option<String>,
+        /// Any of these states.
+        states: Option<Vec<String>>,
         /// `open` or `closed`.
         state_group: Option<String>,
         symbol: Option<String>,
+        /// `buy`, `sell` or `sell_short`.
+        side: Option<String>,
+        /// Orders a page, 1 to 200; 200 when `None`.
+        limit: Option<u32>,
         created_at_gte: Option<String>,
         updated_at_gte: Option<String>,
         /// `user`, `agentic`, `recurring`, `drip`, …
@@ -232,17 +239,24 @@ impl DataCall {
         match self {
             DataCall::Accounts => json!({}),
             DataCall::Portfolio(account) => json!({"account_number": account.0}),
-            DataCall::EquityPositions { account, cursor } => {
+            DataCall::EquityPositions {
+                account,
+                nonzero,
+                cursor,
+            } => {
                 let mut args = json!({"account_number": account.0});
+                put_json(&mut args, "nonzero", nonzero.map(Value::Bool));
                 put(&mut args, "cursor", cursor.as_deref());
                 args
             }
             DataCall::EquityOrders {
                 account,
                 order_id,
-                state,
+                states,
                 state_group,
                 symbol,
+                side,
+                limit,
                 created_at_gte,
                 updated_at_gte,
                 placed_agent,
@@ -251,9 +265,11 @@ impl DataCall {
             } => {
                 let mut args = json!({"account_number": account.0});
                 put(&mut args, "order_id", order_id.as_deref());
-                put(&mut args, "state", state.as_deref());
+                put_json(&mut args, "states", states.as_ref().map(|v| json!(v)));
                 put(&mut args, "state_group", state_group.as_deref());
                 put(&mut args, "symbol", symbol.as_deref());
+                put(&mut args, "side", side.as_deref());
+                put_json(&mut args, "limit", limit.map(|v| json!(v)));
                 put(&mut args, "created_at_gte", created_at_gte.as_deref());
                 put(&mut args, "updated_at_gte", updated_at_gte.as_deref());
                 put(&mut args, "placed_agent", placed_agent.as_deref());
@@ -1608,6 +1624,7 @@ mod tests {
         assert_eq!(
             DataCall::EquityPositions {
                 account: account(),
+                nonzero: None,
                 cursor: None,
             }
             .arguments(),
@@ -1617,9 +1634,11 @@ mod tests {
             DataCall::EquityOrders {
                 account: account(),
                 order_id: None,
-                state: Some("confirmed".to_string()),
+                states: Some(vec!["confirmed".to_string()]),
                 state_group: None,
                 symbol: None,
+                side: None,
+                limit: None,
                 created_at_gte: None,
                 updated_at_gte: None,
                 placed_agent: None,
@@ -1628,7 +1647,7 @@ mod tests {
             }
             .arguments(),
             serde_json::json!({
-                "account_number": ACCOUNT, "state": "confirmed", "cursor": "page-2",
+                "account_number": ACCOUNT, "states": ["confirmed"], "cursor": "page-2",
             })
         );
     }
@@ -1638,9 +1657,11 @@ mod tests {
         let call = |agent_initiated| DataCall::EquityOrders {
             account: account(),
             order_id: None,
-            state: None,
+            states: None,
             state_group: None,
             symbol: None,
+            side: None,
+            limit: None,
             created_at_gte: None,
             updated_at_gte: None,
             placed_agent: None,
