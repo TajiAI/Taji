@@ -5099,18 +5099,17 @@ pub(crate) mod static_pipeline_tests {
     }
 
     /// A chart switching symbols on a provider full at its cap (Robinhood's
-    /// ten) streams the new symbol from it within a sweep: the old symbol's
-    /// subscription, no one holding it, gives its slot up rather than lingering.
+    /// [`taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL`]) streams the new symbol
+    /// from it within a sweep: the old symbol's subscription, no one holding
+    /// it, gives its slot up rather than lingering.
     #[test]
     fn a_switch_on_a_full_capped_provider_streams_the_new_symbol() {
         let cap = taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL;
         let rig = Rig::on(Tape::default(), None, taji_robinhood::provider());
         let mut held: Vec<Socket> = (0..cap)
             .map(|i| {
-                rig.socket(&format!(
-                    "equity:X{}",
-                    char::from(b'A' + u8::try_from(i).unwrap())
-                ))
+                let letter = |n: usize| char::from(b'A' + u8::try_from(n % 26).unwrap());
+                rig.socket(&format!("equity:X{}{}", letter(i / 26), letter(i)))
             })
             .collect();
         for socket in &mut held {

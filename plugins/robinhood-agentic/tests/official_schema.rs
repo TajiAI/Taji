@@ -4,7 +4,7 @@
 //!
 //! `tests/fixtures/tools-list.json` is the endpoint's `tools/list` input schemas
 //! (names, types, required and nested objects; descriptions left out), read off
-//! the live server on 2026-11-19. Every `inputSchema` is `additionalProperties:
+//! the live server on 2026-12-17. Every `inputSchema` is `additionalProperties:
 //! false`, so an argument this crate invented is a `-32602` at runtime and a
 //! failure here. Refresh the file when the server's list moves; these tests then
 //! name every drift.
@@ -187,14 +187,17 @@ fn examples() -> Vec<(&'static str, Value)> {
         DataCall::Portfolio(account()),
         DataCall::EquityPositions {
             account: account(),
+            nonzero: Some(false),
             cursor: Some("page-2".to_string()),
         },
         DataCall::EquityOrders {
             account: account(),
             order_id: Some("ord-1".to_string()),
-            state: Some("confirmed".to_string()),
+            states: Some(syms(&["confirmed", "filled"])),
             state_group: Some("open".to_string()),
             symbol: Some("AAPL".to_string()),
+            side: Some("buy".to_string()),
+            limit: Some(50),
             created_at_gte: Some("2026-09-01T00:00:00Z".to_string()),
             updated_at_gte: Some("2026-09-01T00:00:00Z".to_string()),
             placed_agent: Some("agentic".to_string()),
@@ -278,10 +281,13 @@ fn examples() -> Vec<(&'static str, Value)> {
             )
             .expect("a week of large caps"),
         ),
-        DataCall::EarningsCalendar(
-            equity::EarningsCalendar::new(Some("2026-09-21"), None, Some("2026-09-30"), None)
-                .expect("a window to an end date"),
-        ),
+        DataCall::EarningsCalendar({
+            let mut r =
+                equity::EarningsCalendar::new(Some("2026-09-21"), None, Some("2026-09-30"), None)
+                    .expect("a window to an end date");
+            r.symbols = Some(syms(&["AAPL"]));
+            r
+        }),
         DataCall::EarningsResults(One::earnings_results("AAPL")),
         DataCall::SecFilingIndex({
             let mut r = equity::SecFilingIndex::new("AAPL");
@@ -421,6 +427,7 @@ fn examples() -> Vec<(&'static str, Value)> {
                 .span("month")
                 .expect("a listed span");
             r.symbol = Some("AAPL".to_string());
+            r.asset_classes = Some(syms(&["equity", "option"]));
             r.cursor = Some("page-2".to_string());
             r
         }),
@@ -768,13 +775,22 @@ fn names(tools: &[Value]) -> BTreeSet<String> {
 /// The user's Legend UI state: listed, not Taji's to call. No request type spells
 /// them and no dispatch list holds them.
 const LEGEND_TOOLS: &[&str] = &[
+    "add_legend_drawing",
     "add_legend_indicator",
+    "create_legend_custom_indicator",
+    "delete_legend_drawing",
+    "get_legend_chart_values",
     "get_legend_charts",
+    "get_legend_custom_indicators",
+    "get_legend_drawings",
     "get_legend_indicator_catalog",
     "get_legend_indicators",
     "get_legend_layouts",
+    "get_legend_script_reference",
     "remove_legend_indicator",
     "set_legend_chart_settings",
+    "update_legend_custom_indicator",
+    "update_legend_drawing",
     "update_legend_indicator",
 ];
 

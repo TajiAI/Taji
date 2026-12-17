@@ -585,7 +585,7 @@ impl RhAgenticBroker {
         match book {
             Book::Equity => self
                 .session
-                .orders(&self.venue_account, Some(order_id), None, None, None)
+                .orders(&self.venue_account, Some(order_id), None, None)
                 .await
                 .map_err(read_failure)?
                 .first()
@@ -651,7 +651,7 @@ impl RhAgenticBroker {
             if !equity.iter().any(|row| row.order_id == id) {
                 legs.extend(
                     self.session
-                        .orders(&self.venue_account, Some(id), None, None, None)
+                        .orders(&self.venue_account, Some(id), None, None)
                         .await
                         .map_err(read_failure)?,
                 );
@@ -1398,10 +1398,10 @@ pub fn robinhood_agentic_capabilities() -> CapabilityMatrix {
                 ..OrderCoverage::default()
             },
         },
-        // `place_option_order`: whole contracts, `gfd`/`gtc`; one leg only: a
-        // 2-leg spread the review accepted was refused at place, "multi-leg
-        // option orders are not available through this tool yet" (2026-11-19),
-        // though the description says 1–4 legs. The
+        // `place_option_order`: whole contracts, `gfd`/`gtc`; 1 to 4 legs, a
+        // spread a limit at its net, opening more than one leg at option level 3
+        // on a margin or limited-margin account (the tool's description,
+        // 2026-12-17; refused at place on 2026-11-19, not walked since). The
         // regular session and the 24h one, never the extended one; outside
         // regular hours, a limit on an index chain the venue enabled, else the
         // venue refuses; a leg's `position_effect: open` on a sell writes the
@@ -1411,7 +1411,7 @@ pub fn robinhood_agentic_capabilities() -> CapabilityMatrix {
         option: AssetCapability {
             trade: true,
             data: true,
-            multi_leg: false,
+            multi_leg: true,
             index_underlyings: true,
             orders: OrderCoverage {
                 kinds: kinds.clone(),
@@ -1556,7 +1556,7 @@ impl ExecutionOps for RhAgenticBroker {
             let since = since.to_string();
             let equity = self
                 .session
-                .orders(&self.venue_account, None, None, None, Some(&since))
+                .orders(&self.venue_account, None, None, Some(&since))
                 .await
                 .map_err(read_failure)?;
             let legs: std::collections::HashSet<&str> =
@@ -1917,7 +1917,7 @@ mod tests {
             "no entry carries a pair"
         );
         assert!(caps.get(InstrumentClass::Option).trade);
-        assert!(!caps.get(InstrumentClass::Option).multi_leg);
+        assert!(caps.get(InstrumentClass::Option).multi_leg);
         assert!(
             !caps
                 .get(InstrumentClass::Option)
@@ -2763,6 +2763,89 @@ mod tests {
                 ("review_advanced_order".to_string(), review),
                 ("place_advanced_order".to_string(), place),
             ]
+        );
+    }
+
+    /// A put vertical sold for a credit: both contracts resolved to their ids,
+    /// one `place_option_order` with both legs, the net as `price` and its
+    /// `direction`, under the intent's `ref_id`.
+    #[tokio::test]
+    async fn a_spread_is_placed_as_one_order_of_its_legs() {
+        use taji_plugin::vendor::brokerage::intent::{Instrument, Leg, NetPrice};
+        let contract = |id: &str, strike: &str| {
+            serde_json::json!({
+                "id": id, "chain_symbol": "SPY", "expiration_date": "2026-10-16",
+                "type": "put", "strike_price": strike, "state": "active",
+                "tradability": "tradable",
+            })
+        };
+        let server = venue(&[
+            (
+                "get_option_instruments",
+                serde_json::json!({"instruments": [
+                    contract("put-500", "500.0000"),
+                    contract("put-495", "495.0000"),
+                ]}),
+            ),
+            (
+                "place_option_order",
+                serde_json::json!({"order": {"id": "opt-1", "state": "queued"}}),
+            ),
+        ])
+        .await;
+        let broker = broker_at(&server);
+        let leg = |occ: &str, side| Leg {
+            instrument: Instrument::of_symbol(occ).expect("an OCC symbol"),
+            side,
+            ratio: 1,
+            effect: None,
+        };
+        let mut intent = advanced::tests::sell_oco();
+        intent.kind = OrderKind::Spread {
+            legs: vec![
+                leg("SPY261016P00500000", Side::Sell),
+                leg("SPY261016P00495000", Side::Buy),
+            ],
+            qty: Decimal::ONE,
+            net: NetPrice::Credit(Decimal::new(120, 2)),
+            tif: Tif::Day,
+            session: EquitySession::Regular,
+            constraints: None,
+            chase: None,
+            exits: vec![],
+        };
+        let placed = broker
+            .place_impl(&intent, thursday("10:00"))
+            .await
+            .expect("placed");
+        assert_eq!(placed.order_id, "opt-1");
+        assert_eq!(placed.legs.len(), 2);
+        let sent: Vec<_> = calls(&server)
+            .await
+            .into_iter()
+            .filter(|(tool, _)| tool == "place_option_order")
+            .collect();
+        assert_eq!(
+            sent,
+            [(
+                "place_option_order".to_string(),
+                serde_json::json!({
+                    "account_number": "RH1EXAMPLE01",
+                    "legs": [
+                        {"option_id": "put-500", "side": "sell", "position_effect": "open",
+                         "ratio_quantity": 1},
+                        {"option_id": "put-495", "side": "buy", "position_effect": "open",
+                         "ratio_quantity": 1},
+                    ],
+                    "quantity": "1",
+                    "type": "limit",
+                    "price": "1.2",
+                    "direction": "credit",
+                    "time_in_force": "gfd",
+                    "market_hours": "regular_hours",
+                    "ref_id": intent.intent_id.to_string(),
+                }),
+            )]
         );
     }
 

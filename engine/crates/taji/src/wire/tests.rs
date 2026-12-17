@@ -19926,7 +19926,10 @@ fn freshness_is_every_linked_live_path() {
         "Basic plan; a paid plan is as it happens"
     );
     assert_eq!(sources[1]["how"], "poll");
-    assert_eq!(sources[1]["symbols_at_once"], 10);
+    assert_eq!(
+        sources[1]["symbols_at_once"],
+        taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL
+    );
 
     let paid = super::to_wire(coverage::freshness(
         Some(InstrumentClass::Equity),
@@ -20023,7 +20026,7 @@ fn coverage_reads_the_declaration() {
             let orders = &declared.capabilities.get(class).orders;
             // An order path not exercised against the venue reads `offered` alone; routing still reads
             // the declaration.
-            if taji_trading::venues::facts(venue).unwalked {
+            if taji_trading::venues::facts(venue).unwalked.contains(&class) {
                 for cell in [
                     "order_kinds",
                     "tif",
@@ -20085,8 +20088,12 @@ fn coverage_reads_the_declaration() {
             assert_eq!(json!(can.short), at["short"], "{at}");
         }
     }
-    // Pinned where the declaration is the claim a user reads: Robinhood orders
-    // stay offered (not sent) while unwalked.
+    // Pinned where the declaration is the claim a user reads: Robinhood's
+    // equity orders stay offered (not sent) while unwalked; its walked option
+    // spreads are sent.
+    let spreads = row(taji_robinhood::venue(), InstrumentClass::Option);
+    assert_eq!(spreads["multi_leg"], json!(true), "{spreads}");
+    assert!(!spreads["order_kinds"].is_null(), "{spreads}");
     let robinhood = row(taji_robinhood::venue(), InstrumentClass::Equity);
     assert!(robinhood["order_kinds"].is_null(), "{robinhood}");
     assert!(robinhood["sessions"].is_null(), "{robinhood}");

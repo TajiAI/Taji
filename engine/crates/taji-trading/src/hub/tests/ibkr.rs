@@ -9,7 +9,8 @@ use taji_brokerage::reference;
 use taji_brokerage::{DataProduct, EquitySession, InstrumentClass, OptionRight, Subject};
 use taji_ibkr::ibapi::contracts::tick_types::TickType;
 use taji_ibkr::ibapi::contracts::{Contract, ContractDetails};
-use taji_ibkr::ibapi::market_data::realtime::{TickTypes, Trade};
+use taji_ibkr::ibapi::market_data::TickLast;
+use taji_ibkr::ibapi::market_data::realtime::TickTypes;
 use taji_ibkr::ibapi::subscriptions::SubscriptionItem;
 use taji_ibkr::source::fake::*;
 use taji_ibkr::source::*;
@@ -192,11 +193,11 @@ async fn prints_stream_through_the_dial() {
     })
     .await;
     assert_eq!(*fake.streams.lock().unwrap(), ["tick_by_tick PRNT"]);
-    let trade = Trade {
+    let trade = TickLast {
         time: at(OPEN),
         price: 200.5,
         size: 3.0,
-        trade_attribute: taji_ibkr::ibapi::market_data::realtime::TradeAttribute {
+        attributes: taji_ibkr::ibapi::market_data::historical::TickAttributeLast {
             past_limit: false,
             unreported: false,
         },
@@ -279,15 +280,15 @@ async fn a_book_notice_354_is_a_plan_refusal() {
         !fake.streams.lock().unwrap().is_empty()
     })
     .await;
-    assert!(
-        fake.push_depth(Ok(SubscriptionItem::Notice(taji_ibkr::ibapi::Notice {
+    assert!(fake.push_depth(Ok(SubscriptionItem::Notice(
+        taji_ibkr::ibapi::notices::Notice {
             request_id: None,
             code: 354,
             message: "not subscribed".into(),
             error_time: None,
-            advanced_order_reject_json: String::new(),
-        })))
-    );
+            advanced_order_reject_json: None,
+        }
+    ))));
     assert_eq!(
         task.await.unwrap(),
         TickEvent::PlanRefused("354: not subscribed".into())
@@ -306,15 +307,15 @@ async fn a_delayed_advisory_keeps_the_quote_stream() {
         !fake.streams.lock().unwrap().is_empty()
     })
     .await;
-    assert!(
-        fake.push_tick(Ok(SubscriptionItem::Notice(taji_ibkr::ibapi::Notice {
+    assert!(fake.push_tick(Ok(SubscriptionItem::Notice(
+        taji_ibkr::ibapi::notices::Notice {
             request_id: None,
             code: 10167,
             message: "Displaying delayed market data.".into(),
             error_time: None,
-            advanced_order_reject_json: String::new(),
-        })))
-    );
+            advanced_order_reject_json: None,
+        }
+    ))));
     for tick in [
         price(TickType::DelayedBid, 10.0),
         price(TickType::DelayedAsk, 10.5),
@@ -449,7 +450,7 @@ fn aapl_calls(strikes: &[f64]) -> taji_ibkr::fake::FakeTws {
         .map(|(i, &strike)| {
             let mut contract = Contract::option(
                 "AAPL",
-                "20261218",
+                "20261218".parse().unwrap(),
                 strike,
                 taji_ibkr::ibapi::contracts::OptionRight::Call,
             );
@@ -597,7 +598,7 @@ async fn a_live_future_option_chain_streams_one_row_per_change_under_its_spellin
         ..ContractDetails::default()
     };
     nq.contract.exchange = "CME".into();
-    nq.contract.last_trade_date_or_contract_month = "20261218".into();
+    nq.contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
     fake.details(vec![nq]);
     *fake.chains.lock().unwrap() = vec![taji_ibkr::fake::ChainRow {
         trading_class: "NQ".into(),
@@ -790,12 +791,12 @@ async fn imbalance_streams_tick_225_one_row_per_change() {
     .await;
     assert_eq!(*fake.streams.lock().unwrap(), ["market_data AAPL 225"]);
     let data = |tick: TickTypes| Ok(SubscriptionItem::Data(tick));
-    let advisory = taji_ibkr::ibapi::Notice {
+    let advisory = taji_ibkr::ibapi::notices::Notice {
         request_id: None,
         code: 10167,
         message: "Displaying delayed market data.".into(),
         error_time: None,
-        advanced_order_reject_json: String::new(),
+        advanced_order_reject_json: None,
     };
     assert!(fake.push_tick(Ok(SubscriptionItem::Notice(advisory))));
     for tick in [

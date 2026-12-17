@@ -94,7 +94,7 @@ impl OptionHistoricals {
     /// 0 or more than 10 instruments — the tool's own cap.
     pub fn new(instrument_ids: &[String], start_time: jiff::Timestamp) -> Result<Self, String> {
         Ok(Self {
-            instrument_ids: IdList::new(instrument_ids, Some(10))?,
+            instrument_ids: IdList::new(instrument_ids, Some(crate::mcp::MAX_IDS_PER_CALL))?,
             start_time,
             end_time: None,
             interval: None,

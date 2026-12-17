@@ -94,8 +94,7 @@ impl VenueReads for IbkrReads {
             Ok(details
                 .contract
                 .multiplier
-                .parse::<Decimal>()
-                .ok()
+                .and_then(|m| m.to_string().parse::<Decimal>().ok())
                 .filter(|m| *m > Decimal::ZERO)
                 .map(|m| m / magnifier))
         })
@@ -138,7 +137,7 @@ mod tests {
                 taji_plugin::vendor::brokerage::EquitySession::Regular,
             )
             .unwrap();
-            contract.multiplier = multiplier.into();
+            contract.multiplier = multiplier.parse().ok();
             contract.currency = "USD".into();
             contract.contract_id = 1;
             ibapi::contracts::ContractDetails {

@@ -36,8 +36,8 @@ pub static FACTS: VenueFacts = VenueFacts {
     sign_in_hosts: crate::mcp::HOSTS,
     link: Some(&LINK),
     offer: Some(&crate::offer::VENUE_OFFER),
-    // No live order has run, so order cells read offered.
-    unwalked: true,
+    // Only a live option spread has run (2026-12-17): placed, read back, cancelled.
+    unwalked: &[InstrumentClass::Equity, InstrumentClass::Crypto],
     ..VenueFacts::NONE
 };
 

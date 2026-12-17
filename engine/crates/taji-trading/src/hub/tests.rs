@@ -1443,7 +1443,8 @@ async fn a_full_capped_stream_overflows_per_symbol() {
             &Policy::default(),
         )
     };
-    let symbol = |i: usize| format!("X{}", char::from(b'A' + u8::try_from(i).expect("a letter")));
+    let letter = |n: usize| char::from(b'A' + u8::try_from(n % 26).expect("a letter"));
+    let symbol = |i: usize| format!("X{}{}", letter(i / 26), letter(i));
     for (cap, open) in [
         (MAX_SYMBOLS_PER_CALL, bars),
         (MAX_SYMBOLS_PER_QUOTE, quotes),

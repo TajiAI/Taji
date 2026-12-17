@@ -131,9 +131,10 @@ impl From<&Bar> for BarFrame {
             high: bar.high,
             low: bar.low,
             close: bar.close,
-            volume: bar.volume,
-            wap: Some(bar.wap),
-            count: bar.count,
+            // IB's -1 where a bar has no trades, as it sent it.
+            volume: bar.volume.unwrap_or(-1.0),
+            wap: Some(bar.wap.unwrap_or(-1.0)),
+            count: bar.count.unwrap_or(-1),
         }
     }
 }
@@ -168,7 +169,11 @@ fn kept(
             "conid": contract.contract_id,
             "symbol": contract.symbol.as_str(),
             "local_symbol": contract.local_symbol,
-            "security_type": contract.security_type.to_string(),
+            "security_type": contract
+                .security_type
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             "exchange": contract.exchange.as_str(),
             "currency": contract.currency.as_str(),
             "end": end,
@@ -957,9 +962,9 @@ mod tests {
             high: 2.0,
             low: 0.5,
             close: 1.5,
-            volume: 10.0,
-            wap: 1.2,
-            count: 3,
+            volume: Some(10.0),
+            wap: Some(1.2),
+            count: Some(3),
         }
     }
 
@@ -1294,7 +1299,7 @@ mod tests {
         );
         assert_eq!(
             fake.details_asked.lock().unwrap()[0].security_type,
-            ibapi::contracts::SecurityType::Option
+            Some(ibapi::contracts::SecurityType::Option)
         );
         for (adjustment, session, words) in [
             (
@@ -1483,9 +1488,9 @@ mod tests {
             ..ContractDetails::default()
         }]);
         let quote = |t| Bar {
-            volume: -1.0,
-            wap: -1.0,
-            count: -1,
+            volume: None,
+            wap: None,
+            count: None,
             ..bar(t)
         };
         for adjustment in [Adjustment::Raw, Adjustment::Split] {
@@ -1593,7 +1598,7 @@ mod tests {
         );
         assert_eq!(
             fake.details_asked.lock().unwrap()[0].security_type,
-            ibapi::contracts::SecurityType::ContinuousFuture
+            Some(ibapi::contracts::SecurityType::ContinuousFuture)
         );
     }
 
@@ -1687,12 +1692,12 @@ mod tests {
     fn a_bar_reads_exactly_and_a_share_is_whole() {
         let mut b = bar(0);
         b.close = 1_234.567_890_1;
-        b.volume = 100.0;
+        b.volume = Some(100.0);
         assert_eq!(
             ohlcv(&(&b).into(), false).unwrap().close.to_string(),
             "1234.5678901"
         );
-        b.volume = 10.5;
+        b.volume = Some(10.5);
         assert_eq!(
             ohlcv(&(&b).into(), false).unwrap().volume,
             Decimal::from(10)
@@ -1707,7 +1712,7 @@ mod tests {
     #[test]
     fn a_negative_volume_reads_0() {
         let mut b = bar(0);
-        b.volume = -1.0;
+        b.volume = Some(-1.0);
         assert_eq!(ohlcv(&(&b).into(), false).unwrap().volume, Decimal::ZERO);
     }
 
@@ -1731,8 +1736,8 @@ mod tests {
             high: h,
             low: l,
             close: c,
-            volume: v,
-            wap: 0.0,
+            volume: Some(v),
+            wap: Some(0.0),
             ..bar(t)
         };
         // Monday and Tuesday, 13:30 and 14:30 UTC.
@@ -1801,8 +1806,8 @@ mod tests {
             high: c,
             low: c,
             close: c,
-            volume: 1.0,
-            wap: 0.0,
+            volume: Some(1.0),
+            wap: Some(0.0),
             ..bar(t)
         };
         let at = |day: i64, h: i64| MON + day * DAY + 48_600 + h * 3600;
@@ -1983,7 +1988,7 @@ mod tests {
         let span = (three, five + 60);
         let exact = |t| Bar {
             close: 1_234.567_890_1,
-            wap: f64::NAN,
+            wap: Some(f64::NAN),
             ..bar(t)
         };
         let script = |fake: &FakeTws| {

@@ -27,7 +27,7 @@ const RH_TOOLS: &str = "the vendor's tools/list";
 const DOC: &str = "plugins/robinhood-agentic/README.md";
 /// The data cells of the provider, audited against the vendor.
 const DATA_AUDITED: &str = "2026-10-31";
-const AUDITED: &str = "2026-11-19";
+const AUDITED: &str = "2026-12-17";
 
 /// The MCP is request and answer: nothing streams, so equity and option 1m
 /// bars and equity, crypto, option and index quotes are polled live
@@ -101,7 +101,10 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
 const FRESH: Fresh = Fresh {
     how: Arrival::Poll,
     every_s: Some(0.5),
-    at_once: &[(Bars, 10), (Quotes, 20)],
+    at_once: &[
+        (Bars, crate::mcp::MAX_SYMBOLS_PER_CALL),
+        (Quotes, crate::mcp::MAX_SYMBOLS_PER_QUOTE),
+    ],
     hours: &[
         (
             InstrumentClass::Equity,
@@ -124,9 +127,9 @@ fn trades(class: InstrumentClass) -> Option<bool> {
     }
 }
 
-/// Per `plugins/robinhood-agentic/README.md` § Trades: `place_option_order` refuses a multi-leg order.
+/// Per `plugins/robinhood-agentic/README.md` § Trades: `place_option_order` takes 1 to 4 legs.
 fn multi_leg(class: InstrumentClass) -> Option<bool> {
-    (class == InstrumentClass::Option).then_some(false)
+    (class == InstrumentClass::Option).then_some(true)
 }
 
 /// Equities only: no option or crypto order shape is measured.
@@ -198,8 +201,8 @@ fn orders(class: InstrumentClass) -> Option<Offered> {
 mod tests {
     use taji_plugin::vendor::brokerage::InstrumentClass;
 
-    /// The offer says what the broker does: one-leg options, and no option
-    /// order in the extended session (`place_option_order`, 2026-11-19).
+    /// The offer says what the broker does: options of 1 to 4 legs, and no
+    /// option order in the extended session (`place_option_order`).
     #[test]
     fn the_option_offer_is_the_brokers() {
         let caps = crate::mcp::broker::robinhood_agentic_capabilities();
@@ -218,13 +221,5 @@ mod tests {
     fn an_options_bars_are_offered_in_the_24h_session_and_not_the_extended() {
         let option = super::offered(InstrumentClass::Option).expect("options are offered");
         assert_eq!(option.more, ["bars session=24h"]);
-    }
-
-    #[test]
-    fn the_caps_are_the_plugins() {
-        let (_, bars) = super::FRESH.at_once[0];
-        let (_, quotes) = super::FRESH.at_once[1];
-        assert_eq!(bars, crate::mcp::MAX_SYMBOLS_PER_CALL);
-        assert_eq!(quotes, crate::mcp::MAX_SYMBOLS_PER_QUOTE);
     }
 }

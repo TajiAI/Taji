@@ -34,10 +34,8 @@ impl EquityTaxLots {
     }
 }
 
-/// `get_pnl_trade_history`'s preset spans, as its `span` lists them.
-const TRADE_SPANS: &[&str] = &["week", "month", "3month", "ytd", "all"];
-/// `get_realized_pnl`'s preset spans, as its `span` lists them.
-const REALIZED_SPANS: &[&str] = &["day", "week", "month", "3month", "ytd", "year", "all"];
+/// The preset spans `get_pnl_trade_history` and `get_realized_pnl` both list.
+const SPANS: &[&str] = &["day", "week", "month", "3month", "ytd", "year", "all"];
 
 /// `span`, trimmed, if `tool` lists it.
 fn preset(tool: &str, spans: &[&str], span: &str) -> Result<String, String> {
@@ -56,6 +54,8 @@ pub struct PnlTradeHistory {
     pub account: AccountRef,
     span: Option<String>,
     pub symbol: Option<String>,
+    /// `equity`, `option`, `crypto` or `prediction_market`; all four when `None`.
+    pub asset_classes: Option<Vec<String>>,
     pub cursor: Option<String>,
 }
 
@@ -66,15 +66,16 @@ impl PnlTradeHistory {
             account,
             span: None,
             symbol: None,
+            asset_classes: None,
             cursor: None,
         }
     }
 
     /// # Errors
     ///
-    /// A word outside "week (default), month, 3month, ytd, or all".
+    /// A word outside "day, week (default), month, 3month, ytd, year, or all".
     pub fn span(mut self, span: &str) -> Result<Self, String> {
-        self.span = Some(preset("get_pnl_trade_history", TRADE_SPANS, span)?);
+        self.span = Some(preset("get_pnl_trade_history", SPANS, span)?);
         Ok(self)
     }
 
@@ -82,6 +83,11 @@ impl PnlTradeHistory {
         let mut args = json!({"account_number": self.account.as_str()});
         put(&mut args, "span", self.span.as_deref());
         put(&mut args, "symbol", self.symbol.as_deref());
+        put_json(
+            &mut args,
+            "asset_classes",
+            self.asset_classes.as_ref().map(|v| json!(v)),
+        );
         put(&mut args, "cursor", self.cursor.as_deref());
         args
     }
@@ -125,7 +131,7 @@ impl RealizedPnl {
     ///
     /// A word outside "day, week, month, 3month, ytd, year, or all".
     pub fn span(mut self, span: &str) -> Result<Self, String> {
-        self.span = Some(preset("get_realized_pnl", REALIZED_SPANS, span)?);
+        self.span = Some(preset("get_realized_pnl", SPANS, span)?);
         self.start_date = None;
         self.end_date = None;
         Ok(self)
@@ -219,14 +225,12 @@ mod tests {
     fn account() -> AccountRef {
         AccountRef::new("RH1EXAMPLE01").expect("a fake account number")
     }
-    /// Each tool's own span words: `day` and `year` are the realized-P&L tool's
-    /// alone.
     #[test]
-    fn a_span_is_one_the_tool_lists() {
+    fn a_span_is_one_the_tools_list() {
         assert!(RealizedPnl::new(account()).span("day").is_ok());
         assert!(RealizedPnl::new(account()).span("quarter").is_err());
-        assert!(PnlTradeHistory::new(account()).span("ytd").is_ok());
-        assert!(PnlTradeHistory::new(account()).span("day").is_err());
+        assert!(PnlTradeHistory::new(account()).span("day").is_ok());
+        assert!(PnlTradeHistory::new(account()).span("quarter").is_err());
     }
 
     /// The span and the custom window are mutually exclusive on the wire, so

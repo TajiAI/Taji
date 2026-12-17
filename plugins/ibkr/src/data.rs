@@ -21,7 +21,7 @@ use ibapi::market_data::historical::{
     WhatToShow,
 };
 use ibapi::market_data::realtime::TickTypes;
-use ibapi::news::{NewsArticle, NewsArticleBody, NewsProvider};
+use ibapi::news::{ArticleType, NewsArticleBody, NewsHeadline, NewsProvider};
 use ibapi::scanner::{ScannerData, ScannerSubscription};
 use ibapi::wsh::{WshEventData, WshMetadata};
 use jiff::civil::Date;
@@ -32,8 +32,8 @@ use taji_plugin::vendor::brokerage::{
 use time::OffsetDateTime;
 
 use crate::contract::{
-    class_token, contract_of, expiry_of, ib_right, ib_symbol, listing, occ_of, occ_symbol,
-    underlying_of,
+    class_token, contract_of, expiry_field, expiry_of, expiry_text, ib_right, ib_symbol, listing,
+    occ_of, occ_symbol, underlying_of,
 };
 use crate::history::{Pacer, ask_of};
 use crate::probe::PROBE_TIMEOUT;
@@ -274,7 +274,7 @@ pub async fn open_interest(tws: &dyn Tws, contract: Contract) -> Result<Option<f
         )
         .await
     {
-        Ok(ticks) => Ok(Generic::of(ticks).get(TickType::FuturesOpenInterest as i32)),
+        Ok(ticks) => Ok(Generic::of(ticks).get(i32::from(TickType::FuturesOpenInterest))),
         Err(IbkrError::Notice { .. }) => Ok(None),
         Err(e) => Err(e),
     }
@@ -344,7 +344,7 @@ const WSH_LIMIT: i32 = 100;
 
 /// Headlines, oldest first as IB sent them, each with its body where one
 /// landed inside [`BODIES_BUDGET`].
-pub type Headlines = Vec<(NewsArticle, Option<NewsArticleBody>)>;
+pub type Headlines = Vec<(NewsHeadline, Option<NewsArticleBody>)>;
 
 /// The account's news providers and up to `limit` of `symbol`'s headlines in
 /// `[from, to]` from every one of them (IB takes at most 255), then each
@@ -378,6 +378,14 @@ pub async fn news(
                 .news_article(article.provider_code.clone(), article.article_id.clone())
                 .await
             {
+                // An article type ibapi does not model was a refused read.
+                Ok(read) if matches!(read.article_type, ArticleType::Unknown(_)) => {
+                    log::debug!(
+                        "ibkr news {}: article type {:?}",
+                        article.article_id,
+                        read.article_type
+                    );
+                }
                 Ok(read) => *body = Some(read),
                 Err(e) => log::debug!("ibkr news {}: {e}", article.article_id),
             }
@@ -424,12 +432,11 @@ pub async fn screener(
             )));
         }
     };
+    // A negative count is IB's own maximum.
     let sub = ScannerSubscription {
-        number_of_rows: rows,
-        instrument: Some(instrument.into()),
+        number_of_rows: u16::try_from(rows).ok(),
         location_code: Some(location.into()),
-        scan_code: Some(scan.into()),
-        ..ScannerSubscription::default()
+        ..ScannerSubscription::new(instrument, scan)
     };
     let filter = filter
         .iter()
@@ -636,7 +643,7 @@ pub async fn chain_contracts(
         .iter()
         .filter_map(|d| {
             expiry_of(&Contract {
-                last_trade_date_or_contract_month: d.clone(),
+                last_trade_date_or_contract_month: Some(d.clone()),
                 ..Contract::default()
             })
         })
@@ -692,12 +699,17 @@ pub async fn chain_contracts(
         .map_or_else(|| vec![OptionRight::Call, OptionRight::Put], |r| vec![r]);
     for expiry in expiries {
         for right in &rights {
-            let mut asked = Contract::option(
-                ib_symbol(&root),
-                &expiry.strftime("%Y%m%d").to_string(),
-                0.0,
-                ib_right(*right),
-            );
+            let mut asked = Contract {
+                symbol: ib_symbol(&root).into(),
+                security_type: Some(SecurityType::Option),
+                exchange: "SMART".into(),
+                currency: "USD".into(),
+                last_trade_date_or_contract_month: expiry_field(
+                    &expiry.strftime("%Y%m%d").to_string(),
+                ),
+                right: Some(ib_right(*right)),
+                ..Contract::default()
+            };
             asked.trading_class.clone_from(&root);
             chain.asked.push(asked.clone());
             let mut listed: Vec<Contract> = tws
@@ -707,7 +719,11 @@ pub async fn chain_contracts(
                 .map(|d| d.contract)
                 .filter(|c| c.trading_class.is_empty() || c.trading_class == root)
                 .collect();
-            listed.sort_by(|a, b| a.strike.total_cmp(&b.strike));
+            listed.sort_by(|a, b| {
+                a.strike
+                    .unwrap_or_default()
+                    .total_cmp(&b.strike.unwrap_or_default())
+            });
             let kept = kept(&listed, ask, chain.underlying_last);
             chain
                 .contracts
@@ -716,12 +732,13 @@ pub async fn chain_contracts(
                         occ_symbol(
                             &root,
                             expiry,
-                            rust_decimal::Decimal::try_from(c.strike).unwrap_or_default(),
+                            rust_decimal::Decimal::try_from(c.strike.unwrap_or_default())
+                                .unwrap_or_default(),
                             *right,
                         )
                     }),
                     expiry,
-                    strike: c.strike,
+                    strike: c.strike.unwrap_or_default(),
                     right: *right,
                     conid: c.contract_id,
                     contract: c.clone(),
@@ -742,7 +759,9 @@ pub async fn chain_contracts(
 /// strike_max]`, else the [`NEAR`] either side of `last`, else all.
 fn kept(listed: &[Contract], ask: &ChainAsk, last: Option<f64>) -> std::ops::Range<usize> {
     if let Some(n) = ask.strikes {
-        let at = last.map_or(0, |last| listed.partition_point(|c| c.strike < last));
+        let at = last.map_or(0, |last| {
+            listed.partition_point(|c| c.strike.unwrap_or_default() < last)
+        });
         let to = at
             .saturating_add(n / 2)
             .max(n.min(listed.len()))
@@ -752,7 +771,8 @@ fn kept(listed: &[Contract], ask: &ChainAsk, last: Option<f64>) -> std::ops::Ran
     if ask.strike_min.is_some() || ask.strike_max.is_some() {
         let inside = |c: &Contract| {
             // IB states a strike as binary f64.
-            let strike = taji_plugin::vendor::types::px::from_f64(c.strike).unwrap_or_default();
+            let strike = taji_plugin::vendor::types::px::from_f64(c.strike.unwrap_or_default())
+                .unwrap_or_default();
             taji_plugin::vendor::strike_inside(strike, ask.strike_min, ask.strike_max)
         };
         let from = listed.iter().position(inside).unwrap_or(listed.len());
@@ -762,7 +782,7 @@ fn kept(listed: &[Contract], ask: &ChainAsk, last: Option<f64>) -> std::ops::Ran
     let Some(last) = last else {
         return 0..listed.len();
     };
-    let at = listed.partition_point(|c| c.strike < last);
+    let at = listed.partition_point(|c| c.strike.unwrap_or_default() < last);
     at.saturating_sub(NEAR)..(at + NEAR).min(listed.len())
 }
 
@@ -940,7 +960,7 @@ pub fn fop_rows(secdef: &[Secdef]) -> Vec<FopRow> {
                     trading_class: chain.trading_class.clone(),
                     exchange: chain.exchange.clone(),
                     expiry: expiry_of(&Contract {
-                        last_trade_date_or_contract_month: d.clone(),
+                        last_trade_date_or_contract_month: Some(d.clone()),
                         ..Contract::default()
                     })?,
                     multiplier: chain.multiplier.clone(),
@@ -1006,13 +1026,15 @@ pub async fn future_option_contracts(
                 .iter()
                 .map(|strike| Contract {
                     symbol: listed.symbol.clone(),
-                    security_type: SecurityType::FuturesOption,
-                    last_trade_date_or_contract_month: row.expiry.strftime("%Y%m%d").to_string(),
-                    strike: *strike,
+                    security_type: Some(SecurityType::FuturesOption),
+                    last_trade_date_or_contract_month: expiry_field(
+                        &row.expiry.strftime("%Y%m%d").to_string(),
+                    ),
+                    strike: Some(*strike),
                     right: Some(ib_right(*right)),
                     exchange: row.exchange.as_str().into(),
                     currency: listed.currency.clone(),
-                    multiplier: row.multiplier.clone(),
+                    multiplier: row.multiplier.parse().ok(),
                     trading_class: row.trading_class.clone(),
                     ..Contract::default()
                 })
@@ -1027,11 +1049,11 @@ pub async fn future_option_contracts(
                     } else {
                         'P'
                     },
-                    c.strike,
+                    c.strike.unwrap_or_default(),
                     class_token(c)
                 ),
                 expiry: row.expiry,
-                strike: c.strike,
+                strike: c.strike.unwrap_or_default(),
                 right: *right,
                 conid: 0,
                 contract: c.clone(),
@@ -1085,7 +1107,7 @@ pub async fn quotes_between(
         2,
         from,
         to,
-        |t: &TickBidAsk| t.timestamp.unix_timestamp(),
+        |t: &TickBidAsk| t.time.unix_timestamp(),
         |start| tws.historical_ticks_bid_ask(contract.clone(), start, PAGE, hours),
     )
     .await
@@ -1135,7 +1157,7 @@ pub async fn trades_between(
     if session != EquitySession::H24 || item.class() != Some(InstrumentClass::Equity) {
         return trades_on(tws, pacer, item, from, to, session).await;
     }
-    let stamp = |t: &TickLast| t.timestamp.unix_timestamp();
+    let stamp = |t: &TickLast| t.time.unix_timestamp();
     let mut out = Vec::new();
     let mut reach = None::<i64>;
     for tape in [EquitySession::Extended, EquitySession::H24] {
@@ -1174,7 +1196,7 @@ async fn trades_on(
         1,
         from,
         to,
-        |t: &TickLast| t.timestamp.unix_timestamp(),
+        |t: &TickLast| t.time.unix_timestamp(),
         |start| tws.historical_ticks_trades(contract.clone(), start, PAGE, hours),
     )
     .await
@@ -1302,8 +1324,11 @@ pub fn future_expiry(details: &ContractDetails) -> Option<Date> {
         )
         .ok()
     };
-    digits(&details.real_expiration_date)
-        .or_else(|| digits(&details.contract.last_trade_date_or_contract_month))
+    digits(&expiry_text(details.real_expiration_date.as_ref())).or_else(|| {
+        digits(&expiry_text(
+            details.contract.last_trade_date_or_contract_month.as_ref(),
+        ))
+    })
 }
 
 /// `symbol`'s one USD listing, the price ladder of its first market rule
@@ -1318,17 +1343,13 @@ pub async fn instrument(
 ) -> Result<(ContractDetails, Option<MarketRule>, Generic), IbkrError> {
     let details = listing(tws, item).await?;
     let rule = async {
-        match details
-            .market_rule_ids
-            .first()
-            .and_then(|id| id.trim().parse::<i32>().ok())
-        {
+        match details.market_rule_ids.first().copied() {
             Some(id) => tws.market_rule(id).await.map(Some),
             None => Ok(None),
         }
     };
     let ticks = async {
-        if details.contract.security_type != SecurityType::Stock {
+        if details.contract.security_type != Some(SecurityType::Stock) {
             return Generic::default();
         }
         let read = tws.market_data_ticks(
@@ -1464,8 +1485,8 @@ pub async fn clock(tws: &dyn Tws) -> Result<Option<VenueClock>, IbkrError> {
 pub async fn routes(tws: &dyn Tws) -> Result<Vec<VenueRoute>, IbkrError> {
     let mut ids = vec!["SMART".to_string()];
     for row in tws.market_depth_exchanges().await? {
-        if row.security_type == "STK" && !ids.contains(&row.exchange_name) {
-            ids.push(row.exchange_name);
+        if row.security_type == Some(SecurityType::Stock) && !ids.contains(&row.exchange) {
+            ids.push(row.exchange);
         }
     }
     Ok(ids
@@ -1593,13 +1614,13 @@ mod tests {
 
     fn print(t: i64) -> TickLast {
         TickLast {
-            timestamp: at(t).unwrap(),
-            tick_attribute_last: TickAttributeLast {
+            time: at(t).unwrap(),
+            attributes: TickAttributeLast {
                 past_limit: false,
                 unreported: false,
             },
             price: 1.0,
-            size: Some(1.0),
+            size: 1.0,
             exchange: "NASDAQ".into(),
             special_conditions: String::new(),
         }
@@ -1614,10 +1635,10 @@ mod tests {
         contract.local_symbol = local.into();
         contract.exchange = exchange.into();
         contract.currency = currency.into();
-        contract.last_trade_date_or_contract_month = expiry.into();
+        contract.last_trade_date_or_contract_month = crate::contract::expiry_field(expiry);
         ContractDetails {
             contract,
-            real_expiration_date: expiry.into(),
+            real_expiration_date: crate::contract::expiry_field(expiry),
             ..ContractDetails::default()
         }
     }
@@ -1629,7 +1650,7 @@ mod tests {
         let fake = FakeTws::default();
         let (next, after) = (quarterly(0), quarterly(1));
         let mut undated = future(&after.id("ES"), "CME", "USD", &after.expiry8());
-        undated.real_expiration_date = String::new();
+        undated.real_expiration_date = None;
         fake.details(vec![
             future(&next.id("ES"), "CME", "USD", &next.expiry8()),
             undated,
@@ -1653,9 +1674,10 @@ mod tests {
                 asked.symbol.as_str(),
                 asked.security_type,
                 asked.exchange.as_str(),
-                asked.last_trade_date_or_contract_month.as_str()
+                crate::contract::expiry_text(asked.last_trade_date_or_contract_month.as_ref())
+                    .as_str()
             ),
-            ("ES", ibapi::contracts::SecurityType::Future, "", "")
+            ("ES", Some(ibapi::contracts::SecurityType::Future), "", "")
         );
         fake.details(vec![future(
             &quarterly(-1).id("ES"),
@@ -1801,9 +1823,11 @@ mod tests {
                 (
                     c.occ.as_str(),
                     c.contract.security_type.clone(),
-                    c.contract.last_trade_date_or_contract_month.as_str(),
+                    crate::contract::expiry_text(
+                        c.contract.last_trade_date_or_contract_month.as_ref(),
+                    ),
                     c.contract.exchange.as_str(),
-                    c.contract.multiplier.as_str(),
+                    crate::contract::multiplier_text(&c.contract),
                 )
             })
             .collect();
@@ -1812,17 +1836,17 @@ mod tests {
             [
                 (
                     "NQZ26 C28750",
-                    SecurityType::FuturesOption,
-                    "20261218",
+                    Some(SecurityType::FuturesOption),
+                    "20261218".to_string(),
                     "CME",
-                    "20"
+                    "20".to_string()
                 ),
                 (
                     "NQZ26 C29000",
-                    SecurityType::FuturesOption,
-                    "20261218",
+                    Some(SecurityType::FuturesOption),
+                    "20261218".to_string(),
                     "CME",
-                    "20"
+                    "20".to_string()
                 ),
             ]
         );
@@ -1878,15 +1902,15 @@ mod tests {
 
     fn quote_at(t: i64) -> TickBidAsk {
         TickBidAsk {
-            timestamp: at(t).unwrap(),
-            tick_attribute_bid_ask: ibapi::market_data::historical::TickAttributeBidAsk {
+            time: at(t).unwrap(),
+            attributes: ibapi::market_data::historical::TickAttributeBidAsk {
                 bid_past_low: false,
                 ask_past_high: false,
             },
             price_bid: 200.0,
             price_ask: 200.1,
-            size_bid: None,
-            size_ask: None,
+            size_bid: 0.0,
+            size_ask: 0.0,
         }
     }
 
@@ -1907,7 +1931,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             rows.iter()
-                .map(|t| t.timestamp.unix_timestamp())
+                .map(|t| t.time.unix_timestamp())
                 .collect::<Vec<_>>(),
             [TUE + 9]
         );
@@ -1994,7 +2018,7 @@ mod tests {
         .unwrap();
         assert!(!clamped);
         assert_eq!(got.len(), 900 + 600);
-        assert!(got.iter().all(|t| t.timestamp.unix_timestamp() < t0 + 15));
+        assert!(got.iter().all(|t| t.time.unix_timestamp() < t0 + 15));
         assert_eq!(starts(&fake), [t0, t0 + 9]);
         assert_eq!(began.elapsed(), std::time::Duration::ZERO);
         assert_eq!(pacer.room(), 58, "each page is one history request");
@@ -2022,7 +2046,7 @@ mod tests {
         .await
         .unwrap();
         assert!(!clamped);
-        let times: Vec<i64> = got.iter().map(|t| t.timestamp.unix_timestamp()).collect();
+        let times: Vec<i64> = got.iter().map(|t| t.time.unix_timestamp()).collect();
         assert_eq!(times, [t0 - 10, t0 - 9, t0, t0 + 1, t0 + 2]);
         assert_eq!(
             *fake.tick_asked.lock().unwrap(),
@@ -2057,7 +2081,7 @@ mod tests {
         .unwrap();
         assert!(clamped);
         assert_eq!(got.len(), 4 * 900);
-        assert!(got.iter().all(|t| t.timestamp.unix_timestamp() < t0 + 36));
+        assert!(got.iter().all(|t| t.time.unix_timestamp() < t0 + 36));
         assert_eq!(starts(&fake), [t0, t0 + 9, t0 + 18, t0 + 27]);
     }
 
@@ -2278,7 +2302,7 @@ mod tests {
                 } else {
                     ibapi::contracts::OptionRight::Put
                 };
-                let mut contract = Contract::option(symbol, day, strike, right);
+                let mut contract = Contract::option(symbol, day.parse().unwrap(), strike, right);
                 contract.contract_id = conid;
                 contract.trading_class = class.into();
                 contract.local_symbol = format!(
@@ -2461,9 +2485,10 @@ mod tests {
             (
                 opt.strike,
                 opt.trading_class.as_str(),
-                opt.last_trade_date_or_contract_month.as_str()
+                crate::contract::expiry_text(opt.last_trade_date_or_contract_month.as_ref())
+                    .as_str()
             ),
-            (0.0, "AAPL", "20261218"),
+            (None, "AAPL", "20261218"),
             "one details ask per expiry and right, the strike unset"
         );
     }
@@ -2674,7 +2699,7 @@ mod tests {
         let asked = fake.details_asked.lock().unwrap().clone();
         assert_eq!(
             asked[0].security_type,
-            ibapi::contracts::SecurityType::Option
+            Some(ibapi::contracts::SecurityType::Option)
         );
     }
 
@@ -2682,7 +2707,7 @@ mod tests {
     async fn an_instrument_carries_its_first_rules_ladder() {
         let fake = FakeTws::default();
         let mut details = spy(&[], &[]);
-        details.market_rule_ids = vec!["26".into(), "239".into()];
+        details.market_rule_ids = vec![26, 239];
         fake.details(vec![details]);
         *fake.rule.lock().unwrap() = vec![(0.0, 0.01)];
         *fake.generic.lock().unwrap() = vec![TickTypes::Generic(
@@ -2742,9 +2767,9 @@ mod tests {
             high: 0.3,
             low: 0.1,
             close: 0.25,
-            volume: 0.0,
-            wap: 0.0,
-            count: 0,
+            volume: Some(0.0),
+            wap: Some(0.0),
+            count: Some(0),
         };
         fake.pages
             .lock()
@@ -2780,13 +2805,13 @@ mod tests {
         }
     }
 
-    fn headline(code: &str, id: &str, t: i64) -> NewsArticle {
-        NewsArticle {
-            time: at(t).unwrap(),
+    fn headline(code: &str, id: &str, t: i64) -> NewsHeadline {
+        NewsHeadline {
+            time: Some(at(t).unwrap()),
             provider_code: code.into(),
             article_id: id.into(),
             headline: format!("headline {id}"),
-            extra_data: String::new(),
+            extra_data: None,
         }
     }
 
@@ -2933,9 +2958,9 @@ mod tests {
             .iter()
             .map(|(sub, tags)| {
                 (
-                    sub.instrument.clone().unwrap(),
+                    sub.instrument.clone(),
                     sub.location_code.clone().unwrap(),
-                    sub.scan_code.clone().unwrap(),
+                    sub.scan_code.clone(),
                     sub.number_of_rows,
                     tags.iter()
                         .map(|t| format!("{}={}", t.tag, t.value))
@@ -2950,14 +2975,14 @@ mod tests {
                     "STK".into(),
                     "STK.US.MAJOR".into(),
                     "MOST_ACTIVE".into(),
-                    10,
+                    Some(10),
                     vec!["abovePrice=10".to_string()]
                 ),
                 (
                     "IND".into(),
                     "IND.US".into(),
                     "TOP_PERC_GAIN".into(),
-                    5,
+                    Some(5),
                     vec![]
                 )
             ]
