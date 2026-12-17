@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 
 mod accounts;
+mod bundled;
 mod catalog;
 mod charts;
 mod coverage;
