@@ -1,8 +1,34 @@
 # Configuration
 
-Source of truth: `engine/`, `window/`, `agent/src/`, `substrate/`, `plugins/` (`engine/crates/taji/src/wire/settings.rs` for settings); `env_vars_documented` in `engine/crates/taji-docs/tests/docs.rs` checks this page against the code both ways: a name here is read somewhere, and a name shipped code reads is here or on the test's short list of test, bench and packaging names.
+Set an environment variable before you start `taji`, or a [setting](#settings) in `<state dir>/settings.json`.
 
-Each variable and setting is one heading: what it does, its default and one snippet. The other `TAJI_` names in the tree belong to tests, benches, the packaging scripts and what one Taji process hands the next.
+| Name | Default | What it does |
+|---|---|---|
+| [`TAJI_STATE_DIR`](#taji_state_dir) | Per OS | Where Taji keeps your files |
+| [`TAJI_STORE_DIR`](#taji_store_dir) | Per OS | The market data store |
+| [`TAJI_HOME`](#taji_home) | `~/.taji` | Holds `skills` and `digest` |
+| [`TAJI_STATELESS`](#taji_stateless) | Unset | `1` starts every launch fresh |
+| [`TAJI_WIRE`](#taji_wire) | Unset | The wire's port |
+| [`TAJI_HEADLESS`](#taji_headless) | Unset | Runs the kernel with no window |
+| [`TAJI_BIN`](#taji_bin) | The package's kernel | The kernel the window and the bridge start |
+| [`TAJI_WINDOW`](#taji_window) | The package's window | A source tree's `window/` to run |
+| [`TAJI_UI_DIR`](#taji_ui_dir) | The embedded page | Serves the page from a directory |
+| [`TAJI_SYMBOL`](#taji_symbol) | `equity:SPY` | The first chart's symbol |
+| [`TAJI_TIMEFRAME`](#taji_timeframe) | `D` | The first chart's interval |
+| [`TAJI_SNAPSHOT`](#taji_snapshot) | Unset | Boots from a desk recording |
+| [`TAJI_SNAPSHOT_OUT`](#taji_snapshot_out) | Unset | Writes a desk recording at quit |
+| [`TAJI_LOGO_URL`](#taji_logo_url) | `https://logos.taji.is` | Where symbol logos come from |
+| [`TAJI_NO_UPDATE_CHECK`](#taji_no_update_check) | Unset | `1` never checks for an update |
+| [`TAJI_NO_REPORT`](#taji_no_report) | Unset | `1` sends no problem report |
+| [`TAJI_BUNDLED`](#taji_bundled) | The package's `plugins/` | The plugins shipped with Taji |
+| [`TAJI_PLUGINS`](#taji_plugins) | Unset | A directory of your process plugins |
+| [`TAJI_PYTHON`](#taji_python) | The package's `python/` | The Python that plugins run on |
+| [`TAJI_UNSANDBOXED`](#taji_unsandboxed) | Unset | Debug builds: plugins run unconfined |
+| [`TAJI_CLOCK`](#taji_clock) | The real clock | Debug builds: a pinned clock |
+| [`TAJI_REGISTRY_KEY`](#taji_registry_key) | Unset | The plugin registry's public key |
+| [`TAJI_OUTCOME_WAIT_MS`](#taji_outcome_wait_ms) | `15000` | How long the bridge waits for a venue's answer |
+
+Each variable and setting below is one heading: what it does, its default and one snippet.
 
 ## Environment variables
 
@@ -170,7 +196,11 @@ TAJI_NO_REPORT=1 TAJI_HEADLESS=1 taji
 
 ### `TAJI_BUNDLED`
 
-The directory of plugins shipped with Taji (GEX, Order flow, Dark pool and Sector heatmap), each loaded at boot as part of the build. A `TAJI_PLUGINS` plugin of the same id loads instead, unless the package's own `plugins/` holds that id, whatever this names: then the `TAJI_PLUGINS` copy is refused, as is a `TAJI_PLUGINS` plugin of another id whose `claims` overlap that plugin's. Where this names another directory, a plugin there whose id or `claims` the package's own `plugins/` holds is refused too, and the package's copy, outside this directory, does not load.
+The directory of plugins shipped with Taji (GEX, Order flow, Dark pool and Sector heatmap), each loaded at boot as part of the build.
+
+A `TAJI_PLUGINS` plugin of the same id loads instead, unless the package's own `plugins/` holds that id, whatever this names. Then the `TAJI_PLUGINS` copy is refused, as is a `TAJI_PLUGINS` plugin of another id whose `claims` overlap that plugin's.
+
+Where this names another directory, a plugin there whose id or `claims` the package's own `plugins/` holds is refused too, and the package's copy, outside this directory, does not load.
 
 Default: the package's `plugins/` beside the kernel's `bin/`; none for a source build's kernel, unless set (`make dev` sets it to `target/bundled`). Empty loads none.
 
@@ -210,9 +240,17 @@ TAJI_UNSANDBOXED=1 TAJI_HEADLESS=1 target/debug/taji
 
 ### `TAJI_CLOCK`
 
-An RFC 3339 instant, in a debug build only, in one of three forms. `<instant>` is frozen: every read of the wall clock, in every process given the value, is that instant for the whole run, and a duration the kernel measures and an answer carries reads `0.0`. `<instant>@<unix seconds>` flows: the real moment the pin was set, seconds possibly fractional; the clock reads the instant at that anchor and time passes from there, so every process agrees on now however late it starts. `<instant>@ready` stands at the instant until `POST /verb/clock/start` (the `local` token) or the kernel's first spawn of a process plugin, and flows from there: a test's lead to a moment need not cover its setup. A wait the kernel computes from the clock before then ends early. A value that is none of these panics. The kernel passes the pin to the process plugins it spawns, a `@ready` one as `<instant>@<unix seconds>` of its start.
+An RFC 3339 instant, in a debug build only, in one of three forms:
 
-Under either form the kernel mints ids from a counter, not from randomness or the clock: an id's time is the pin's millisecond, then a hash of what it identifies, then its count among that kind's ids, so the same run mints the same ids every time. A pinned kernel runs on new state: a restart on kept state counts from 1 again and mints ids the state already holds. `docs_capture.sh` freezes every example's clock, and flows it only for an example whose call carries `at`.
+- `<instant>` is frozen: every read of the wall clock, in every process given the value, is that instant for the whole run, and a duration the kernel measures and an answer carries reads `0.0`.
+- `<instant>@<unix seconds>` flows: the real moment the pin was set, seconds possibly fractional. The clock reads the instant at that anchor and time passes from there, so every process agrees on now however late it starts.
+- `<instant>@ready` stands at the instant until `POST /verb/clock/start` (the `local` token) or the kernel's first spawn of a process plugin, and flows from there: a test's lead to a moment need not cover its setup. A wait the kernel computes from the clock before then ends early.
+
+A value that is none of these panics. The kernel passes the pin to the process plugins it spawns, a `@ready` one as `<instant>@<unix seconds>` of its start.
+
+Under either form the kernel mints ids from a counter, not from randomness or the clock: an id's time is the pin's millisecond, then a hash of what it identifies, then its count among that kind's ids. So the same run mints the same ids every time.
+
+A pinned kernel runs on new state: a restart on kept state counts from 1 again and mints ids the state already holds. `docs_capture.sh` freezes every example's clock, and flows it only for an example whose call carries `at`.
 
 Default: unset: the real clock. A release build ignores it.
 
@@ -243,7 +281,9 @@ TAJI_OUTCOME_WAIT_MS=30000 taji mcp
 
 ## Set for a process plugin
 
-The kernel sets three variables for a process plugin and reads none of them. The plugin's environment is these, `HOME` and `TMPDIR` in its own directories, and the proxy variables, none of the kernel's but a debug kernel's `TAJI_CLOCK` ([`taji-plugin/1`](../plugins/protocol.md#the-process) lists each). Each snippet is the plugin reading it, in Python.
+The kernel sets three variables for a process plugin and reads none of them. The plugin's environment is these, `HOME` and `TMPDIR` in its own directories, and the proxy variables; of the kernel's, only a debug kernel's `TAJI_CLOCK` ([`taji-plugin/1`](../plugins/protocol.md#the-process) lists each).
+
+Each snippet is the plugin reading it, in Python.
 
 ### `TAJI_PLUGIN`
 
@@ -277,7 +317,9 @@ os.environ["TAJI_SITE"]
 
 ## Settings
 
-`<state dir>/settings.json` is one JSON object, read with `GET /read/ui/settings` and written with `POST /verb/ui/settings/set {"key", "value"}`; `null` removes a key. A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB; an unparsable file moves to `settings.json.bad` and the kernel starts empty. Each snippet is the key as the file holds it. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` keys.
+`<state dir>/settings.json` is one JSON object, read with `GET /read/ui/settings` and written with `POST /verb/ui/settings/set {"key", "value"}`; `null` removes a key. Each snippet is the key as the file holds it.
+
+A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB. An unparsable file moves to `settings.json.bad` and the kernel starts empty. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` keys.
 
 ### `data.<id>`
 
@@ -301,7 +343,14 @@ Default: unset, so the recorder is on; `false` and `null` leave it on.
 
 ### `recorder_tape`
 
-The items whose tape the recorder keeps with no window ([What does the recorder keep with no window?](../architecture/data.md#what-does-the-recorder-keep-with-no-window)): each one's quote and prints a row a second, read back with `tape=1s`, and its whole book and every print into the flow store, read back with `get/depth`'s `tape=<width>` (`100ms` to `1d`) and `get/trades`' `tape=ticks`. Each item holds three standing streams, so it is named here, never taken from a watchlist; the symbol of a pane, active or shelved, holding an order-flow layer that draws the book or the prints is taped beside them without being named. A set stores each item by its name (`index:SPX` as `index:$SPX`); an entry that is no item is kept as written and listed on `GET /read/recorder` as `refused: "not an item"`.
+The items whose tape the recorder keeps with no window ([What does the recorder keep with no window?](../architecture/data.md#what-does-the-recorder-keep-with-no-window)):
+
+- each one's quote and prints, a row a second, read back with `tape=1s`;
+- its whole book and every print, into the flow store, read back with `get/depth`'s `tape=<width>` (`100ms` to `1d`) and `get/trades`' `tape=ticks`.
+
+Each item holds three standing streams, so it is named here, never taken from a watchlist. The symbol of a pane, active or shelved, holding an order-flow layer that draws the book or the prints is taped beside them without being named.
+
+A set stores each item by its name (`index:SPX` as `index:$SPX`); an entry that is no item is kept as written and listed on `GET /read/recorder` as `refused: "not an item"`.
 
 Default: unset, so nothing is taped.
 
@@ -463,17 +512,19 @@ Default: unset.
 
 The state dir holds:
 
-- `taji.lock`, `version`, `wire-port`, `wire-token` and `agent-token` (new each launch), `taji.log`, `ui.log`, `boot.err` (the stderr of a kernel `taji ui` started, new each start: why one that left before its log opened did), `settings.json`, `agent.json` (when the first MCP request came), `agent-panel.json` (each desk's Agent chats, titles and pins), `agent-text/` (each kept chat's text, for the left bar's search; deleted with its chat or desk), `vault.json` (the vault's lock timer)
+- `taji.lock`, `version`, `wire-port`, `wire-token` and `agent-token` (new each launch), `taji.log`, `ui.log`, `boot.err` (the stderr of a kernel `taji ui` started, new each start: why one that left before its log opened did), `settings.json`
+- `agent.json` (when the first MCP request came), `agent-panel.json` (each desk's Agent chats, titles and pins), `agent-text/` (each kept chat's text, for the left bar's search; deleted with its chat or desk), `vault.json` (the vault's lock timer)
 - `plugins.json` (the installed plugins' records), `plugins/<id>/` (an installed plugin's package and a process plugin's home), `sources/` (each source's records), `python/` (locked Python environments)
 - `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`
 - `desks/<slug>/`: `desk.json`, `layout.json`, `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
 - `electron/`, the window's profile
-- `remote.json` (the paired phones' passkeys), `tailscale/` (the node session), `install-id`, `loopback-cert.pem` and `loopback-key.pem` (the sign-in callback's certificate), `taji.log.1` (the last run's log), `window.log`, `vault.create.lock`; a problem report's `sent.json` sits beside its `report.json` in `reports/<id>/`
+- `remote.json` (the paired phones' passkeys), `tailscale/` (the node session), `install-id`, `loopback-cert.pem` and `loopback-key.pem` (the sign-in callback's certificate), `taji.log.1` (the last run's log), `window.log`, `vault.create.lock`
+- `reports/<id>/`: a problem report's `report.json`, and `sent.json` once it is sent
 - `adapters/` (the agent adapters Taji installed), `codex/`, `grok/` and `antigravity/` (the homes those agents run in, their session transcripts with them), `agent-login.command` or `agent-login.cmd` (the script that opens an agent's own sign-in)
 
 Only `secrets/vault.taji` is encrypted: every other file is plain, and a backup or sync of the state dir copies it as it is.
 
-The agent's working folders are outside the state dir: `taji-agent/<hash>/<desk>/`, one folder per desk (an agent's own settings for it land there), in the OS's local data dir (`~/Library/Application Support/taji-agent` on macOS, `~/.local/share/taji-agent` on Linux, `%LOCALAPPDATA%\taji-agent` on Windows). Claude Code files each chat's session in its own `~/.claude`.
+The agent's working folders are outside the state dir: `taji-agent/<hash>/<desk>/`, one folder per desk, where an agent's own settings for it land. They sit in the OS's local data dir: `~/Library/Application Support/taji-agent` on macOS, `~/.local/share/taji-agent` on Linux, `%LOCALAPPDATA%\taji-agent` on Windows. Claude Code files each chat's session in its own `~/.claude`.
 
 The Taji home holds `skills` and `digest`, laid at boot from a packaged build's resources; a source build lays nothing, and its agents read `agent/skills/taji`.
 
@@ -481,4 +532,12 @@ The Taji home holds `skills` and `digest`, laid at boot from a packaged build's 
 
 Every listener is on `127.0.0.1`. The wire is one port, `TAJI_WIRE`, which serves the page at `/app/`. A process plugin whose manifest names hosts or a relay gets a proxy on a free port only its sandbox reaches. A sign-in through your own app opens a loopback at your registered callback (default `https://127.0.0.1:8182`) while it waits.
 
-Each launch mints four tokens. `wire-token` (scope `local`: the window, `taji quit`, `taji link`, scripts) and `agent-token` (scope `agent`: the MCP bridge) are files in the state dir, readable by their owner only. The `page` and `sheet` tokens are never written: each is bought with a nonce the window's main process mints under the local token. A relaunch retires all four. What each scope may call: `docs/reference/wire.md`.
+Each launch mints four tokens. `wire-token` (scope `local`: the window, `taji quit`, `taji link`, scripts) and `agent-token` (scope `agent`: the MCP bridge) are files in the state dir, readable by their owner only.
+
+The `page` and `sheet` tokens are never written: each is bought with a nonce the window's main process mints under the local token. A relaunch retires all four. What each scope may call: `docs/reference/wire.md`.
+
+## How this page is checked
+
+Source of truth: `engine/`, `window/`, `agent/src/`, `substrate/`, `plugins/` (`engine/crates/taji/src/wire/settings.rs` for settings). `env_vars_documented` in `engine/crates/taji-docs/tests/docs.rs` checks this page against the code both ways: a name here is read somewhere, and a name shipped code reads is here or on the test's short list.
+
+That list holds the `TAJI_` names that belong to tests, benches, the packaging scripts and what one Taji process hands the next.
