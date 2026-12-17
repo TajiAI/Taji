@@ -4,7 +4,7 @@ You will have Taji running on your machine, installed from a signed release or b
 
 | | From a release | From source |
 |---|---|---|
-| macOS 26+, Apple Silicon | [Download `Taji-macos-arm64.dmg`](https://github.com/TajiAI/Taji/releases/latest/download/Taji-macos-arm64.dmg) | [Build from source](install.md) |
+| macOS 27+, Apple Silicon | [Download `Taji-macos-arm64.dmg`](https://github.com/TajiAI/Taji/releases/latest/download/Taji-macos-arm64.dmg) | [Build from source](install.md) |
 | Windows 11 24H2 build 26100.9278+ with KB5120998 for process plugins, x64 | [Download `Taji-windows-x64-setup.exe`](https://github.com/TajiAI/Taji/releases/latest/download/Taji-windows-x64-setup.exe) | [Build from source](install.md#windows) |
 | Debian 13+ or Ubuntu 26.04+, x64 | [Download `Taji-linux-x64.deb`](https://github.com/TajiAI/Taji/releases/latest/download/Taji-linux-x64.deb) | [Build from source](install.md#linux) |
 

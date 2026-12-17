@@ -657,7 +657,7 @@ fn propose() {
     }
 }
 
-/// `local` reads the form and arms on its digest: the row reads `armed`,
+/// `local` reads the form and arms on its digest: the row reads `armed` (`held` on Windows),
 /// and another digest is 409 `consent`, arming nothing.
 #[test]
 fn arm_local() {
@@ -676,7 +676,9 @@ fn arm_local() {
     );
     assert_eq!(rig.row("on_call").unwrap()["state"], "proposed");
     rig.armed("scheduled_buy");
-    assert_eq!(rig.row("scheduled_buy").unwrap()["state"], "armed");
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3), holding the row.
+    let want = if cfg!(windows) { "held" } else { "armed" };
+    assert_eq!(rig.row("scheduled_buy").unwrap()["state"], want);
 }
 
 /// The armed child buys one FAKE at market on `taji_sim` and it fills,

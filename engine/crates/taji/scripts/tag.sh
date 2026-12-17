@@ -81,7 +81,7 @@ cat >> "$out/notes.md" <<EOF
 
 | Platform | Download |
 |---|---|
-| macOS 26+, Apple Silicon | [\`$dmg\`](https://github.com/TajiAI/Taji/releases/download/$tag/$dmg) |
+| macOS 27+, Apple Silicon | [\`$dmg\`](https://github.com/TajiAI/Taji/releases/download/$tag/$dmg) |
 | Windows 11 24H2+, x64 | [\`$exe\`](https://github.com/TajiAI/Taji/releases/download/$tag/$exe) |
 | Ubuntu 26.04+, x64 | [\`$deb\`](https://github.com/TajiAI/Taji/releases/download/$tag/$deb) |
 

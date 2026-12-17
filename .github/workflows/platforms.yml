@@ -39,7 +39,7 @@ jobs:
   build-macos:
     if: ${{ !inputs.windows-checks-only }}
     # The macOS floor is 26 (README, .cargo/config.toml).
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 60
     env: &macos-env
       RUSTC_WRAPPER: sccache
@@ -101,7 +101,7 @@ jobs:
   test-macos:
     if: ${{ !inputs.windows-checks-only }}
     needs: build-macos
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 45
     env:
       PROFILE_DIR: target/debug
@@ -160,7 +160,7 @@ jobs:
   # The lint job is Linux's: this lints the macOS-only code. Substrate's tests ride along: the archive holds the root workspace alone.
   clippy-macos:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 45
     env: *macos-env
     steps:
@@ -189,7 +189,7 @@ jobs:
   # What needs the built kernel, the window server and Chrome.
   gates-macos:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 75
     env: *macos-env
     steps:
@@ -240,7 +240,7 @@ jobs:
   # 20 minutes, which ran them past their timeout; package_gate.sh's orderflow row waits up to 20 more.
   stage-macos:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 100
     env: *macos-env
     steps:
@@ -275,7 +275,7 @@ jobs:
   # PATH, under bubblewrap, laying them from PyPI and npm.
   stage-linux:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
       RUSTC_WRAPPER: sccache
@@ -310,7 +310,7 @@ jobs:
 
   ts-macos:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - *checkout
@@ -323,7 +323,7 @@ jobs:
 
   build-windows:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 60
     env: &windows-env
       # Short, and on D: beside the checkout (D:\a\<repo>\<repo>). Shards extract the archive's target\ into D:\, the
@@ -372,7 +372,7 @@ jobs:
   test-windows:
     if: ${{ !inputs.windows-checks-only }}
     needs: build-windows
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 45
     env:
       PROFILE_DIR: D:/target/debug
@@ -419,7 +419,7 @@ jobs:
 
   # The lint job is Linux's: this lints the Windows-only code. Substrate's tests ride along: the archive holds the root workspace alone.
   clippy-windows:
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 45
     env: *windows-env
     defaults: *windows-defaults
@@ -443,7 +443,7 @@ jobs:
       - *sccache-stats
 
   ts-windows:
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     defaults: *windows-defaults
     steps:
@@ -462,7 +462,7 @@ jobs:
   # runs its gates on Windows.
   stage-windows-build:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       XWIN_VERSION: "17"
@@ -508,7 +508,7 @@ jobs:
   stage-windows:
     if: ${{ !inputs.windows-checks-only }}
     needs: stage-windows-build
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 60
     defaults: *windows-defaults
     steps:

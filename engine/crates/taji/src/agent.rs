@@ -10053,7 +10053,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             login_line(&ADAPTERS[0], state, &json!([]), path).unwrap(),
             cli
         );
-        let codex = codex_native(&state.join("adapters/codex-acp@2.5.0")).unwrap();
+        let codex = codex_native(&state.join("adapters").join("codex-acp@2.5.0")).unwrap();
         assert_eq!(
             login_line(
                 &ADAPTERS[1],
