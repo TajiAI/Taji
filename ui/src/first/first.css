@@ -26,7 +26,9 @@
 .first-retry p{margin:0}
 .first-board>.connections{flex:1}
 .first-next{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:var(--sp-16);padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-24)}
-.first-status{font-size:var(--fs-table);line-height:36px;color:var(--ink-2)}
+/* the one quiet line, then Skip for now, then the step's act */
+.first-status{flex:1;display:flex;gap:var(--sp-8);font-size:var(--fs-table);line-height:36px;color:var(--ink-2)}
+.first .first-skip{padding:0 var(--sp-8);font-size:var(--fs-table);line-height:36px}
 /* a Windows machine below the sandbox's floor: what it lacks, over the foot and apart from it */
 .first-floor{flex:none;margin:0;padding:0 clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-12);text-align:right;font-size:var(--fs-table);color:var(--guard)}
 .first-floor a{color:inherit}

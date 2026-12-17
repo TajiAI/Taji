@@ -1,0 +1,10 @@
+/* Terms & disclosures (Terms.tsx): a quiet underlined link, and the page it opens on Taji glass, each source's name over its text. */
+.terms-link{padding:0;font:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px;border-radius:var(--r-control)}
+.terms-link:hover{color:var(--ink)}
+.float.terms-float{position:fixed;inset:0;z-index:41;width:640px;max-width:calc(100vw - 2 * var(--sp-16));height:fit-content;
+  max-height:calc(100vh - 2 * var(--sp-48));margin:auto;display:flex;flex-direction:column;gap:var(--sp-16);padding:var(--sp-16) var(--sp-24) var(--sp-24);box-shadow:var(--menu-drop)}
+.terms-top{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}
+.terms-title{margin:0;font-size:var(--fs-dialog);font-weight:600;color:var(--ink)}
+.terms-list{min-height:0;overflow:auto;margin:0;display:flex;flex-direction:column;gap:var(--sp-16);font:400 var(--fs-page-caption)/var(--lh-page) var(--sans)}
+.terms-list dt{font-weight:500;color:var(--ink)}
+.terms-list dd{margin:var(--sp-4) 0 0;color:var(--ink-2)}
