@@ -720,9 +720,18 @@ mod heavy_tests {
         let d = build(&tc, source, LIMITS).err().unwrap();
         let bin = tc.sysroot.join("bin");
         assert_eq!(d.len(), 2, "{d:?}");
+        let seen = d[0].message.split("evaluation panicked: ").nth(1).unwrap();
+        let seen: Vec<_> = std::env::split_paths(seen.lines().next().unwrap()).collect();
+        // rustc on Windows puts its host lib dir, inside the bundle, before the PATH it was given.
+        assert_eq!(seen.last(), Some(&bin), "{}", d[0].message);
         assert!(
+            seen.iter().all(|p| p.starts_with(&tc.sysroot)),
+            "{}",
             d[0].message
-                .contains(&format!("evaluation panicked: {}\n", bin.display())),
+        );
+        assert_eq!(
+            seen.len(),
+            if cfg!(windows) { 2 } else { 1 },
             "{}",
             d[0].message
         );
