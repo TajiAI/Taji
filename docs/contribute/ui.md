@@ -63,7 +63,7 @@ Use the kit's part (liquikit: `packages/kit/liquikit/`); a hand-rolled twin is a
 |---|---|
 | Pointer focus draws nothing. Keyboard focus is a 3px `--focus-ring` (the accent at 70%) outline, offset 1px, on the control, never a wrapper (`packages/kit/base.css`); a field's moves its border | `ui/src/tokens.test.ts` (the ring's contrast) |
 | A role promises its keys: a listbox, tree, grid or menu item moves by arrow keys, or is a button or table | `ui/src/roles.test.ts` |
-| `--ink-2` reads at 4.5:1 on the surfaces `ui/src/tokens.test.ts` lists, and `prefers-contrast: more` raises each colour it sets | `ui/src/tokens.test.ts` |
+| `--ink-2` reads at 4.5:1 on the surfaces `ui/src/tokens.test.ts` lists, `--ink-3` on the grounds, cards and glass, and `prefers-contrast: more` raises each colour it sets | `ui/src/tokens.test.ts` |
 | Overlay sentences are at least `--fs-ui`, in `--ink` or `--ink-2`, never `--ink-3`; `--fs-dense` only for a one-line caption, quiet act, key hint or a well's mono text | `ui/src/reach.test.ts` (the overlay sheets it lists) |
 | `prefers-reduced-motion` gets the end state, under `MotionConfig reducedMotion="user"` (`packages/plugin/realm.tsx`); a tick cue keeps its ink, unfaded | review |
 | `prefers-reduced-transparency` makes glass solid | `ui/src/reach.test.ts`, `mock:app:reach` |
