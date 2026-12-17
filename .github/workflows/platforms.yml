@@ -485,16 +485,8 @@ jobs:
       # stage.sh's notices.
       - run: cargo install --locked --features cli cargo-about@0.9.3
       - run: cargo install --locked cargo-xwin@0.24.1
-      # The image's clang stops at 18 and the MSVC STL wants 19 (stage.sh); 21 is the version release builds use.
-      - name: Install LLVM 21's clang-cl and lld-link
-        env:
-          LLVM: LLVM-21.1.8-Linux-X64
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/$LLVM.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM.tar.xz"
-          echo "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b  $RUNNER_TEMP/$LLVM.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/$LLVM.tar.xz" -C "$RUNNER_TEMP"
-          rm "$RUNNER_TEMP/$LLVM.tar.xz"
-          echo "$RUNNER_TEMP/$LLVM/bin" >> "$GITHUB_PATH"
+      # The image's LLVM 21: clang-cl and lld-link (the MSVC STL wants 19 or later, stage.sh), and llvm-21's llvm-lib.
+      - run: sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 && echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
       - run: bash engine/crates/taji/scripts/stage.sh windows "$RUNNER_TEMP/stage"
       - run: tar -cf "$RUNNER_TEMP/stage-windows.tar" -C "$RUNNER_TEMP" stage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

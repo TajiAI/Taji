@@ -789,6 +789,7 @@ while read -r line; do log "$line"; answer "$line"; done
 
     /// The trading state seated over `desk`'s rows, each plugin as
     /// `plugins.json` records it, its children started unsandboxed on `clocked`.
+    #[cfg(not(windows))]
     fn seated_as_installed(desk: &Desk, clocked: &Clocked) -> (TradingState, Receiver<Wake>) {
         let mut strategies = Strategies::open(desk.path(), Some(&desk.vault));
         let gate = Arc::new(|| Ok(taji_host::Backend::Unsandboxed));
@@ -856,6 +857,7 @@ while read -r line; do log "$line"; answer "$line"; done
     }
 
     /// echo recorded installed in `desk`'s `plugins.json`, enabled.
+    #[cfg(not(windows))]
     fn recorded(desk: &Desk) {
         let record = crate::install::Record {
             version: plugin().version,
@@ -874,6 +876,8 @@ while read -r line; do log "$line"; answer "$line"; done
     /// Decision 12: `echo` disabled by `plugins/disable`'s own call holds its
     /// armed row `plugin_off`, signed: its child is ended and its lane
     /// refuses a place.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn disabling_a_plugin_ends_its_armed_children() {
         let desk = Desk::new();
@@ -951,6 +955,8 @@ while read -r line; do log "$line"; answer "$line"; done
     /// though no vault signs it: its lane refuses a place, nothing restarts
     /// it, and neither an apply nor a re-seat while locked starts it again.
     /// The unlock signs the crash into the index, and the row stays held.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn five_exits_under_a_locked_vault_hold_the_row_until_the_unlock_signs_it() {
         let desk = Desk::new();

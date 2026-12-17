@@ -183,9 +183,22 @@ fn settings() {
 #[test]
 fn ui_state() {
     let mut kernel = boot();
+    let first = kernel.rest_ok("GET", "/read/ui", "");
+    // The host's probe: null off Windows; a Windows without process isolation names what it needs.
+    let floor = first["floor"].clone();
+    if cfg!(windows) && !floor.is_null() {
+        assert!(
+            floor["needs"]
+                .as_str()
+                .is_some_and(|n| n.contains("process isolation")),
+            "{floor}"
+        );
+    } else {
+        assert!(floor.is_null(), "{floor}");
+    }
     assert_eq!(
-        kernel.rest_ok("GET", "/read/ui", ""),
-        json!({ "display_tz": "America/New_York", "stage": "paper", "floor": null })
+        first,
+        json!({ "display_tz": "America/New_York", "stage": "paper", "floor": floor })
     );
     let post = |path: &str, body: Value| {
         kernel.json("POST", &format!("/verb/ui/{path}"), &body.to_string())
@@ -205,7 +218,7 @@ fn ui_state() {
     assert_eq!(post("stage", json!({ "stage": "demo" })).0, 400);
     assert_eq!(
         kernel.rest_ok("GET", "/read/ui", ""),
-        json!({ "display_tz": "Europe/London", "stage": "live", "floor": null })
+        json!({ "display_tz": "Europe/London", "stage": "live", "floor": floor })
     );
 
     let desk = kernel.rest_ok("GET", "/read/desks", "")[0]["id"]
