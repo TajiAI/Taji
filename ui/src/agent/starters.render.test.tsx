@@ -1,5 +1,6 @@
 // An empty desk's composer offers first prompts: a press sends its title as a typed question would; with no agent app
-// connected it offers Connections instead; a desk that has chats offers none.
+// connected it offers Connections instead; a desk that has chats offers none. ↑ in the empty box reaches them, ↑/↓ step
+// through them, and Escape and a send return the keys to the box.
 import { registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, expect, mock, test } from "bun:test";
 
@@ -47,7 +48,10 @@ async function draw({ installed = true, connected = undefined as boolean | undef
     root.render(
       <QueryClientProvider client={client}>
         <Chat deskId="d">
-          <ComposerOver />
+          <div data-slot="aui_composer-shell">
+            <ComposerOver />
+            <textarea aria-label="Message input" />
+          </div>
         </Chat>
       </QueryClientProvider>,
     ),
@@ -71,6 +75,30 @@ test("an empty desk offers the three starters, and a press sends its title as th
   const agent = posted.filter((one) => one.path.startsWith("agent/"));
   expect(agent.map((one) => one.path)).toEqual(["agent/start", "agent/prompt"]);
   expect(agent[1]!.body).toMatchObject({ session: "s1", text: "Paper-buy 1 SPY" });
+});
+
+test("↑ in the empty box reaches the last starter, ↑/↓ step through them, ↓ past the last and Escape return to the box, and a sent starter leaves the keys there", async () => {
+  await draw();
+  const field = mount.querySelector("textarea")!;
+  const starter = (eid: string) => mount.querySelector<HTMLButtonElement>(`[data-eid="agent.starter.${eid}"]`)!;
+  const key = (key: string) => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+  field.focus();
+  await key("ArrowUp");
+  expect(document.activeElement).toBe(starter("pane"));
+  starter("broker").focus();
+  await key("ArrowUp");
+  expect(document.activeElement).toBe(starter("broker"));
+  await key("ArrowDown");
+  expect(document.activeElement).toBe(starter("buy"));
+  await key("ArrowDown");
+  expect(document.activeElement).toBe(starter("pane"));
+  await key("ArrowDown");
+  expect(document.activeElement).toBe(field);
+  starter("buy").focus();
+  await key("Escape");
+  expect(document.activeElement).toBe(field);
+  await press("pane");
+  expect(document.activeElement).toBe(field);
 });
 
 test("a linked non-sim account drops Link my broker", async () => {
