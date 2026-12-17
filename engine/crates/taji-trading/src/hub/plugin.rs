@@ -179,6 +179,12 @@ pub fn seat(p: ProviderId) -> Option<Seat> {
     facts(p).map(|f| f.seat)
 }
 
+/// Whether `p`'s data is off until its setting is `true` ([`Facts::opt_in`]); `false` for a provider no source declares.
+#[must_use]
+pub fn opt_in(p: ProviderId) -> bool {
+    facts(p).is_some_and(|f| f.opt_in)
+}
+
 /// Every provider with a source and what it is seated on, in table order.
 #[must_use]
 pub fn seats() -> Vec<(ProviderId, Seat)> {
@@ -342,6 +348,14 @@ impl Host for Door {
     fn lapse(&self, id: &str, why: &str) {
         if let (Some(hub), Some(p)) = (self.hub(), ProviderId::from_wire(id)) {
             hub.lapse(p, why);
+        }
+    }
+
+    /// [`Hub::on_moved`]'s hook told under `open`'s lock, as a re-dial's is.
+    fn moved(&self, _id: &str) {
+        if let Some(hub) = self.hub() {
+            let _open = super::lock(&hub.open);
+            hub.moved();
         }
     }
 

@@ -28091,3 +28091,113 @@ fn a_read_outlived_by_its_runtime_waits_rather_than_panics() {
         assert!(waited.is_err(), "the read ended: {waited:?}");
     });
 }
+
+/// A keyless source that records each [`plugin::Source::switch`] it is told.
+struct Switched(&'static plugin::Facts, Mutex<Vec<bool>>);
+
+impl Switched {
+    fn told(&self) -> Vec<bool> {
+        lock(&self.1).clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl plugin::Source for Switched {
+    fn facts(&self) -> &'static plugin::Facts {
+        self.0
+    }
+
+    fn seat(&self, _: &plugin::Cx) -> Option<plugin::Seated> {
+        Some(plugin::Seated {
+            history: None,
+            live: None,
+            kept: true,
+        })
+    }
+
+    async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+        None
+    }
+
+    async fn read(&self, _: &plugin::Cx, _: &Unit) -> Result<Value, VendorError> {
+        Err(VendorError::NoSource("no reads".into()))
+    }
+
+    fn switch(&self, _: &plugin::Cx, on: bool) {
+        lock(&self.1).push(on);
+    }
+}
+
+/// A hub booted over a [`Switched`] source under `facts` with `off`'s ids off,
+/// the source and its provider.
+fn switched(
+    dir: &Path,
+    facts: &'static plugin::Facts,
+    off: &[&str],
+) -> (Arc<Hub>, Arc<Switched>, ProviderId) {
+    let source = Arc::new(Switched(facts, Mutex::default()));
+    let vendors = Vendors::of(vec![source.clone()], Vec::new());
+    let p = ProviderId::from_wire(facts.id).expect("registered");
+    let off = (off.iter())
+        .filter_map(|id| ProviderId::from_wire(id))
+        .collect();
+    let config = config_on(dir, None, &[], Egress::new());
+    let hub = Hub::boot_off(&config, tokio::runtime::Handle::current(), &vendors, off);
+    (hub, source, p)
+}
+
+/// A source whose data is off at boot is told it is not read, never that it is.
+#[tokio::test]
+async fn a_source_booted_off_is_told_false_and_never_true() {
+    static OFF_AT_BOOT: plugin::Facts = plugin::Facts {
+        id: "switch-booted-off",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, p) = switched(dir.path(), &OFF_AT_BOOT, &[OFF_AT_BOOT.id]);
+    assert!(!hub.linked().contains(&p));
+    assert!(!source.told().is_empty());
+    assert!(source.told().iter().all(|on| !on), "{:?}", source.told());
+}
+
+/// Switching a seated source's data off then on tells it false then true.
+#[tokio::test]
+async fn data_off_then_on_tells_false_then_true() {
+    static TOGGLED: plugin::Facts = plugin::Facts {
+        id: "switch-toggled",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, p) = switched(dir.path(), &TOGGLED, &[]);
+    assert_eq!(source.told(), [true]);
+    hub.data_off(vec![p]);
+    hub.data_off(Vec::new());
+    assert_eq!(source.told(), [true, false, true]);
+}
+
+/// A source taken off the hub is told it is no longer read.
+#[tokio::test]
+async fn an_unseated_source_is_told_false() {
+    static UNSEATED: plugin::Facts = plugin::Facts {
+        id: "switch-unseated",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, p) = switched(dir.path(), &UNSEATED, &[]);
+    hub.unseat_source(p, "taken out");
+    assert_eq!(source.told(), [true, false]);
+}
+
+/// `data_off` tells only a provider whose membership in the list changed.
+#[tokio::test]
+async fn data_off_tells_nothing_to_a_provider_it_does_not_toggle() {
+    static KEPT_ON: plugin::Facts = plugin::Facts {
+        id: "switch-kept-on",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, _) = switched(dir.path(), &KEPT_ON, &[]);
+    hub.data_off(vec![taji_yahoo::provider()]);
+    hub.data_off(Vec::new());
+    assert_eq!(source.told(), [true]);
+}

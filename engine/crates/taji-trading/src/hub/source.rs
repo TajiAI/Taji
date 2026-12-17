@@ -99,21 +99,14 @@ impl Hub {
         judge(g, span, class, policy, &self.held(g, span, class))
     }
 
-    /// Each linked provider whose source is down and reads `class` bars, live
-    /// or history.
+    /// Each linked provider whose source is down, whatever it reads.
     #[must_use]
-    pub fn down(&self, class: InstrumentClass) -> Vec<Down> {
+    pub fn downs(&self) -> Vec<Down> {
         let sources = self.sources();
         self.linked()
             .into_iter()
             .filter_map(|provider| {
                 let source = sources.iter().find(|s| s.facts().id == provider.wire())?;
-                let reads = source.facts().reads;
-                if !reads.contains(&(class, DataProduct::Bars, Span::Live))
-                    && !reads.contains(&(class, DataProduct::Bars, Span::History))
-                {
-                    return None;
-                }
                 Some(Down {
                     provider,
                     reason: source.down()?,
@@ -123,9 +116,28 @@ impl Hub {
             .collect()
     }
 
+    /// [`Hub::downs`] that read `class` bars, live or history.
+    #[must_use]
+    pub fn down(&self, class: InstrumentClass) -> Vec<Down> {
+        let reads = |p: ProviderId| {
+            self.plugin(p).is_ok_and(|source| {
+                let reads = source.facts().reads;
+                reads.contains(&(class, DataProduct::Bars, Span::Live))
+                    || reads.contains(&(class, DataProduct::Bars, Span::History))
+            })
+        };
+        self.downs()
+            .into_iter()
+            .filter(|down| reads(down.provider))
+            .collect()
+    }
+
     /// `p`'s source started again where it [`super::plugin::Source::reopens`]; false where it does
-    /// not, or no source is `p`'s.
+    /// not, where this hub does not read `p` (unseated or its data off), or no source is `p`'s.
     pub fn reopen(&self, p: ProviderId) -> bool {
+        if !self.linked().contains(&p) {
+            return false;
+        }
         let Ok(source) = self.plugin(p) else {
             return false;
         };
@@ -4178,6 +4190,155 @@ mod tests {
             }]
         );
         assert_eq!(hub.down(Forex), []);
+    }
+
+    static BARS_TWO_CLASSES: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "downs-two-classes",
+        reads: &[
+            (Equity, DataProduct::Bars, Span::Live),
+            (Crypto, DataProduct::Bars, Span::Live),
+        ],
+        ..crate::hub::plugin::Facts::NONE
+    };
+    static DOWNS_NO_BARS: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "downs-no-bars",
+        ..DOWN_SRC
+    };
+    static DOWNS_UP: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "downs-up",
+        ..BARS_TWO_CLASSES
+    };
+
+    /// `Hub::downs` lists each linked down source once, whatever classes and
+    /// products it reads; not one up.
+    #[tokio::test]
+    async fn downs_lists_a_down_source_once_whatever_it_reads() {
+        let two = ProviderId::register(BARS_TWO_CLASSES.id).expect("an id");
+        let no_bars = ProviderId::register(DOWNS_NO_BARS.id).expect("an id");
+        let up = ProviderId::register(DOWNS_UP.id).expect("an id");
+        let source = |facts, down| -> std::sync::Arc<dyn crate::hub::plugin::Source> {
+            std::sync::Arc::new(TestSource {
+                facts,
+                down,
+                reopens: false,
+            })
+        };
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![
+                source(&BARS_TWO_CLASSES, Some("two down")),
+                source(&DOWNS_NO_BARS, Some("no bars down")),
+                source(&DOWNS_UP, None),
+            ],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        for p in [two, no_bars, up] {
+            hub.reseat(p);
+        }
+        let mut downs = hub.downs();
+        downs.sort_by_key(|down| down.provider.wire());
+        let down = |provider, reason: &str| Down {
+            provider,
+            reason: reason.into(),
+            reopen: false,
+        };
+        assert_eq!(
+            downs,
+            [down(no_bars, "no bars down"), down(two, "two down")]
+        );
+    }
+
+    static REOPENING: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "reopen-read-only",
+        ..BARS_DOWN_SRC
+    };
+
+    /// A down source that reopens, counting each `reopen` it is asked.
+    struct Reopening(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::hub::plugin::Source for Reopening {
+        fn facts(&self) -> &'static crate::hub::plugin::Facts {
+            &REOPENING
+        }
+
+        fn seat(&self, _: &crate::hub::plugin::Cx) -> Option<crate::hub::plugin::Seated> {
+            Some(crate::hub::plugin::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+
+        async fn probe(&self, _: &crate::hub::plugin::Cx) -> Option<crate::hub::plugin::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &crate::hub::plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<serde_json::Value, VendorError> {
+            Err(VendorError::Vendor("unused".into()))
+        }
+
+        fn down(&self) -> Option<String> {
+            Some("closed".into())
+        }
+
+        fn reopens(&self) -> bool {
+            true
+        }
+
+        fn reopen(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// `Hub::reopen` refuses a provider it does not read, unseated or off,
+    /// before asking its source; once read, it reopens.
+    #[tokio::test]
+    async fn reopen_refuses_a_provider_not_seated_or_off() {
+        let p = ProviderId::register(REOPENING.id).expect("an id");
+        let source = std::sync::Arc::new(Reopening(std::sync::atomic::AtomicUsize::new(0)));
+        let reopened = || source.0.load(std::sync::atomic::Ordering::SeqCst);
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![source.clone()],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        assert!(!hub.reopen(p), "not seated");
+        assert_eq!(reopened(), 0);
+        hub.reseat(p);
+        hub.data_off(vec![p]);
+        assert!(!hub.reopen(p), "off");
+        assert_eq!(reopened(), 0);
+        hub.data_off(Vec::new());
+        assert!(hub.reopen(p), "on");
+        assert_eq!(reopened(), 1);
+    }
+
+    /// A source's `Cx::moved` runs the hub's `on_moved` hook once.
+    #[tokio::test]
+    async fn a_sources_moved_runs_the_hook_once() {
+        let p = ProviderId::register(REOPENING.id).expect("an id");
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![std::sync::Arc::new(Reopening(
+                std::sync::atomic::AtomicUsize::new(0),
+            ))],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = told.clone();
+        hub.on_moved(std::sync::Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        hub.cx(p).moved();
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     const EQUITY_TAPE: &[(InstrumentClass, DataProduct, Span)] =

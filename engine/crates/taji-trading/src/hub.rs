@@ -104,7 +104,8 @@ pub use get::{
     schema as answer_schema,
 };
 pub use plugin::{
-    bars_cap, book_scope, capacity, capped, home as plugin_home, offer, sampled, seat, seats,
+    bars_cap, book_scope, capacity, capped, home as plugin_home, offer, opt_in, sampled, seat,
+    seats,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};
@@ -2984,6 +2985,17 @@ impl Hub {
         runtime: tokio::runtime::Handle,
         vendors: &Vendors,
     ) -> Arc<Self> {
+        Self::boot_off(config, runtime, vendors, Vec::new())
+    }
+
+    /// [`Hub::boot`] with `off` as [`Hub::data_off`]'s providers before any
+    /// source is seated, so none whose data is off is told it is read.
+    pub fn boot_off(
+        config: &TradingConfig,
+        runtime: tokio::runtime::Handle,
+        vendors: &Vendors,
+        off: Vec<ProviderId>,
+    ) -> Arc<Self> {
         // The seat and the enrolment under one lock: a swap lands before this
         // hub's seat is made or after it is enrolled.
         let mut held = vendors.held_mut();
@@ -3025,7 +3037,7 @@ impl Hub {
             wanted: Mutex::new(venues),
             locked: Mutex::default(),
             unseated: Mutex::new(held.refused.clone()),
-            off: Mutex::default(),
+            off: Mutex::new(off),
             store: Store::open(),
             gates: RwLock::new(gates),
             ticks: stream::Streams::default(),
@@ -3406,6 +3418,14 @@ impl Hub {
     /// providers, one [`Ties::live_first`] names first; `None` drops all three. Whether the
     /// credential is the one seated before, `None` where `p` is unlinked.
     fn file(&self, p: ProviderId, seated: Option<plugin::Seated>) -> Option<bool> {
+        let kept = self.filed_seat(p, seated);
+        let on = kept.is_some() && !lock(&self.off).contains(&p);
+        self.switch(p, on);
+        kept
+    }
+
+    /// [`Hub::file`]'s seat, before its source is told whether it is read.
+    fn filed_seat(&self, p: ProviderId, seated: Option<plugin::Seated>) -> Option<bool> {
         let Some(seated) = seated else {
             lock(&self.rest).remove(&p);
             lock(&self.clients).retain(|(provider, _)| *provider != p);
@@ -3436,6 +3456,13 @@ impl Hub {
             }
         }
         Some(seated.kept)
+    }
+
+    /// `p`'s source told whether this hub reads it ([`plugin::Source::switch`]).
+    fn switch(&self, p: ProviderId, on: bool) {
+        if let Ok(source) = self.plugin(p) {
+            source.switch(&self.cx(p), on);
+        }
     }
 
     /// `handle` as one of `p`'s warm timers, finished ones dropped.
@@ -3774,14 +3801,26 @@ impl Hub {
 
     /// The providers whose data is off now: none is routed to, and each
     /// newly off one's open upstreams lapse, so their consumers re-attach
-    /// through the providers still on.
+    /// through the providers still on. Each seated one that entered or left
+    /// the list is told whether it is read ([`plugin::Source::switch`]).
     pub fn data_off(&self, off: Vec<ProviderId>) {
-        let newly: Vec<ProviderId> = {
+        let seating = lock(&self.seating);
+        let (newly, again): (Vec<ProviderId>, Vec<ProviderId>) = {
             let mut held = lock(&self.off);
             let newly = off.iter().filter(|p| !held.contains(p)).copied().collect();
+            let again = held.iter().filter(|p| !off.contains(p)).copied().collect();
             *held = off;
-            newly
+            (newly, again)
         };
+        let wanted = lock(&self.wanted).clone();
+        for (p, on) in
+            (newly.iter().map(|p| (*p, false))).chain(again.into_iter().map(|p| (p, true)))
+        {
+            if wanted.contains(&p) {
+                self.switch(p, on);
+            }
+        }
+        drop(seating);
         for provider in newly {
             self.lapse(provider, &source::off_words(provider));
         }

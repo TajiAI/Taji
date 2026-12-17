@@ -213,6 +213,8 @@ pub struct Facts {
     pub streams_spreads: bool,
     /// What it is seated on.
     pub seat: Seat,
+    /// Whether its data is off until its setting `data.<id>` is `true`.
+    pub opt_in: bool,
     /// What its vendor's docs and specs offer, for `data/coverage`; `None`
     /// declares none.
     pub offer: Option<&'static offer::Offer>,
@@ -331,6 +333,7 @@ impl Facts {
         live_lag_s: None,
         streams_spreads: false,
         seat: Seat::Keyless,
+        opt_in: false,
         offer: None,
         releases: None,
         process: false,
@@ -745,6 +748,11 @@ pub trait Source: Any + Send + Sync {
     /// It starts again where `down` says why, as `POST /verb/link/data/reopen` asks; only where it
     /// [`Source::reopens`].
     fn reopen(&self) {}
+
+    /// Whether the hub reads it now: `on` while it is seated and its data is not off. Told at each
+    /// seat and unseat and each time its data is switched, a repeat included; called under the
+    /// hub's seating lock, so it only sets a flag, spawns or aborts.
+    fn switch(&self, _cx: &Cx, _on: bool) {}
 }
 
 /// A plugin buying data inside one of its verb calls on a desk: its id, the
@@ -851,6 +859,14 @@ impl Cx {
     pub fn lapse(&self, why: &str) {
         if let Some(host) = self.host() {
             host.lapse(&self.id, why);
+        }
+    }
+
+    /// This provider's `down` changed ([`Source::down`]); nothing once the hub
+    /// is gone. Never called inside [`Source::switch`].
+    pub fn moved(&self) {
+        if let Some(host) = self.host() {
+            host.moved(&self.id);
         }
     }
 
@@ -1185,6 +1201,8 @@ pub trait Host: Any + Send + Sync {
     ) -> Option<String>;
     /// Every open wire and tick upstream on `id` lapsed with `why`.
     fn lapse(&self, id: &str, why: &str);
+    /// `id`'s `down` changed; a host that frames none ignores it.
+    fn moved(&self, _id: &str) {}
     /// `warm` run now and every `every` until it answers `None`, each a bulk
     /// call through `id`'s gate.
     fn keep_warm(&self, id: &str, every: Duration, warm: Warm);
