@@ -46,12 +46,12 @@ async function draw(client: InstanceType<typeof QueryClient>, onContinue = () =>
   );
 }
 
-function reads(over: { plugins?: unknown; adapters?: unknown } = {}) {
+function reads(over: { plugins?: unknown; apps?: unknown } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity, staleTime: Infinity } } });
   client.setQueryData(["read", "link/forms"], forms);
   client.setQueryData(["read", "plugins"], over.plugins ?? withCards());
   client.setQueryData(["read", "data/coverage"], offer([]));
-  if (over.adapters) client.setQueryData(["read", "agent/adapters"], over.adapters);
+  if (over.apps) client.setQueryData(["read", "agent"], over.apps);
   return client;
 }
 
@@ -83,9 +83,16 @@ test("a carded vendor the step does not name follows the named ones; one with no
   expect(rows("first.data")).not.toContain("robinhood-web");
 });
 
-test("an installed agent offers to do the setup", async () => {
-  await draw(reads({ adapters: [{ id: "codex", name: "Codex", installed: true, last: false }, { id: "claude", name: "Claude Code", installed: true, last: true }] }));
-  expect(find("first.accounts.lede")!.textContent).toBe("Each one is optional. Claude Code can do the setup with you.");
+const app = (id: string, name: string, current: boolean) => ({ id, name, config: "~", registered: current, command: null, current });
+
+test("the agent app connected offers to do the setup", async () => {
+  await draw(reads({ apps: { platforms: [app("codex", "Codex", false), app("cursor", "Cursor", true)] } }));
+  expect(find("first.accounts.lede")!.textContent).toBe("Each one is optional. Cursor can do the setup with you.");
+});
+
+test("an agent app found but not connected offers nothing", async () => {
+  await draw(reads({ apps: { platforms: [app("codex", "Codex", false)] } }));
+  expect(find("first.accounts.lede")!.textContent).toBe("Each one is optional. Taji walks you through it.");
 });
 
 test("a link made in the step reads Linked on its row and turns Skip for now into Continue", async () => {

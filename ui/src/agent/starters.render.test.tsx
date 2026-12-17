@@ -1,5 +1,5 @@
-// An empty desk's composer offers first prompts: a press sends its title as a typed question would; with no agent
-// installed it offers Connections instead; a desk that has chats offers none.
+// An empty desk's composer offers first prompts: a press sends its title as a typed question would; with no agent app
+// connected it offers Connections instead; a desk that has chats offers none.
 import { registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, expect, mock, test } from "bun:test";
 
@@ -15,6 +15,7 @@ const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: Chat } = await import("./Chat");
 const { ComposerOver } = await import("./composer");
+const { agentAppsAsked } = await import("../shell/asked");
 
 const posted: { path: string; body: Record<string, unknown> }[] = [];
 const fake = (async (url: string, init?: RequestInit) => {
@@ -29,14 +30,17 @@ globalThis.fetch = fake;
 window.fetch = fake;
 
 const claude = (installed: boolean) => [{ id: "claude", name: "Claude Code", installed, why: installed ? null : "Install Claude Code", last: installed }];
+/** `GET /read/agent`: Claude Code found, connected to this Taji or not. */
+const apps = (connected: boolean) => ({ platforms: [{ id: "claude-code", name: "Claude Code", config: "~/.claude.json", registered: connected, command: null, current: connected }] });
 const sim = { brokerage: "sim" };
 
 const mount = document.body.appendChild(document.createElement("div"));
 const root = createRoot(mount);
 
-async function draw({ installed = true, chats = [] as unknown[], accounts = [sim] as unknown[] } = {}) {
+async function draw({ installed = true, connected = undefined as boolean | undefined, chats = [] as unknown[], accounts = [sim] as unknown[] } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", "agent/adapters"], claude(installed));
+  client.setQueryData(["read", "agent"], apps(connected ?? installed));
   client.setQueryData(["read", "agent/chats/d"], chats);
   client.setQueryData(["read", "link"], { accounts, venues: {} });
   await act(async () =>
@@ -74,13 +78,20 @@ test("a linked non-sim account drops Link my broker", async () => {
   expect(titles()).toEqual(["Paper-buy 1 SPY", "Build me a pane"]);
 });
 
-test("with no agent installed the rows open Connections and send nothing", async () => {
+test("with no agent app connected the rows open Connections, Connect an agent on its agent apps, and send nothing", async () => {
   await draw({ installed: false });
   expect(titles()).toEqual(["Connect an agent", "Link a brokerage"]);
   await press("connect");
+  expect(agentAppsAsked()).toBe(true);
   await press("brokerage");
+  expect(agentAppsAsked()).toBe(false);
   expect(views).toEqual(["connections", "connections"]);
   expect(posted).toEqual([]);
+});
+
+test("an agent installed but no app connected still offers Connect an agent", async () => {
+  await draw({ installed: true, connected: false });
+  expect(titles()).toEqual(["Connect an agent", "Link a brokerage"]);
 });
 
 test("a desk that already has a chat offers no starters", async () => {

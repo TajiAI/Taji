@@ -10,11 +10,11 @@ registerDom();
 const parsed = rows as unknown as Record<string, { name: string; card: { value: string } | null }>;
 const row = (id: string) => ({ id, name: parsed[id]!.name, card: parsed[id]!.card });
 
-/** The step over `/read/plugins` holding `plugins` and `agent/adapters` holding `agents`, as a DOM. */
-function shown(plugins: unknown[], agents: unknown[] = []) {
+/** The step over `/read/plugins` holding `plugins` and `/read/agent` holding `platforms`, as a DOM. */
+function shown(plugins: unknown[], platforms: unknown[] = []) {
   const client = new QueryClient();
   client.setQueryData(["read", "plugins"], plugins);
-  client.setQueryData(["read", "agent/adapters"], agents);
+  client.setQueryData(["read", "agent"], { platforms });
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <Plugins onContinue={() => {}} />
@@ -39,17 +39,17 @@ test("the four built in, in order, each with its art, name, Built in and its man
   expect(page.querySelector(".first-status")!.textContent).toBe("Find more in Catalog, any time.");
 });
 
-test("an installed agent writes new ones by name, the ask typed toward the pane it makes; with none, connect one first", () => {
+test("the agent app connected writes new ones by name, the ask typed toward the pane it makes; with none, connect one first", () => {
   const agents = [
-    { id: "codex", name: "Codex", installed: false, last: false },
-    { id: "claude", name: "Claude Code", installed: true, last: false },
+    { id: "codex", name: "Codex", config: "~", registered: false, command: null, current: false },
+    { id: "claude-code", name: "Claude Code", config: "~", registered: true, command: null, current: true },
   ];
   const write = (page: Document) => page.querySelector('[data-eid="first.plugins.write"]')!;
   const named = write(shown([row("taji-gex")], agents));
   expect(named.querySelector("b")!.textContent).toBe("Claude Code writes new ones");
   expect(named.querySelector(".first-plug-sub")!.textContent).toBe("Describe a pane, an indicator or a data source.");
   expect(named.querySelector('[data-eid="first.plugins.made"]')!.textContent).toBe("Unusual volume · new pane");
-  const none = write(shown([row("taji-gex")], agents.map((one) => ({ ...one, installed: false }))));
+  const none = write(shown([row("taji-gex")], agents.map((one) => ({ ...one, current: false }))));
   expect(none.querySelector("b")!.textContent).toBe("Your agent writes new ones");
   expect(none.querySelector(".first-plug-sub")!.textContent).toBe("Connect an agent, then describe what you want.");
 });

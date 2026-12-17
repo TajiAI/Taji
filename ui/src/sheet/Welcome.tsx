@@ -1,7 +1,7 @@
 // A first run's welcome, `&form=welcome`: the unlock of a locked vault, over the page's welcome stage
 // (`ui/src/first/First.tsx`), which keeps the top bar and the board. It closes itself once an unlock's done line has
 // stood, or when the vault is no longer locked; the page hears the vault on `/ws/live` and the close. An unsealed
-// vault has no welcome: the page's hero stands, and the link sheet seals at the first Link.
+// vault has no welcome: the page's hero stands, and the Vault step seals it (`Seal.tsx`).
 import { Fingerprint, KeyRound } from "lucide-react";
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { Button } from "@taji/kit/liquikit/button";

@@ -3,15 +3,14 @@
 // `platforms` is not null (`stepsFor`).
 import { useEffect, useState } from "react";
 import { useReducedMotion } from "motion/react";
-import type { components } from "@taji/wire";
+import { AppWindow, ChevronDown, LayoutGrid } from "lucide-react";
 import { invalidate, type LinkNode, useNode, verb } from "@taji/plugin";
 import { Button } from "@taji/kit/liquikit/button";
 import { devicePlace } from "../link/device";
 import { refusal } from "../link/forms";
-import { rankApps } from "../connections/AgentApps";
+import { appLogo, rankApps, type Platform } from "../connections/apps";
 import "./agents.css";
 
-type Platform = components["schemas"]["Platform"];
 /** The press: in flight on `ids`, then answered, with the kernel's reason for a 502. */
 type Press = { ids: string[]; done: false } | { ids: string[]; done: true; reason: string | null };
 
@@ -49,7 +48,7 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
   const rest = ranked.length - shown.length;
   const anyOn = ranked.some((row) => row.current);
   const place = devicePlace(link);
-  const lead = named[0] ?? ranked[0];
+  const lead = ranked.find((row) => row.current || picked.has(row.id));
   const only = named.length === 1 ? named[0]! : null;
 
   return (
@@ -68,17 +67,20 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
               const on = row.current || row.registered;
               return (
                 <li key={row.id} className="fa-row" data-eid={`first.agent.${row.id}`}>
-                  <span className="fa-name">{row.name}</span>
-                  {!press.done ? (
-                    <span className="fa-state">
-                      <i className="spin" aria-hidden="true" />
-                      Adding Taji
-                    </span>
-                  ) : on ? (
-                    <span className="fa-state ok">Connected</span>
-                  ) : (
-                    <span className="fa-state no">{press.reason ?? `${row.name} did not take Taji's entry`}</span>
-                  )}
+                  <AppMark id={row.id} />
+                  <span className="fa-words">
+                    <span className="fa-name">{row.name}</span>
+                    {!press.done ? (
+                      <span className="fa-state">
+                        <i className="spin" aria-hidden="true" />
+                        Adding Taji
+                      </span>
+                    ) : on ? (
+                      <span className="fa-state ok">Connected</span>
+                    ) : (
+                      <span className="fa-state no">{press.reason ?? `${row.name} did not take Taji's entry`}</span>
+                    )}
+                  </span>
                 </li>
               );
             })}
@@ -95,16 +97,23 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
             {shown.map((row) => (
               <li key={row.id}>
                 <label className="fa-row" data-eid={`first.agent.${row.id}`}>
+                  <AppMark id={row.id} />
+                  <span className="fa-words">
+                    <span className="fa-name">{row.name}</span>
+                    <span className="fa-cap">{row.current ? "Connected" : `Found on ${place}`}</span>
+                  </span>
                   <input type="checkbox" aria-label={row.name} checked={row.current || picked.has(row.id)} disabled={row.current} onChange={() => toggle(row.id)} />
-                  <span className="fa-name">{row.name}</span>
-                  <span className="fa-cap">{row.current ? "Connected" : `Found on ${place}`}</span>
                 </label>
               </li>
             ))}
             {rest > 0 && (
               <li>
                 <button type="button" className="fa-row fa-more" data-eid="first.agents.more" onClick={() => setAll(true)}>
-                  {rest} more
+                  <span className="fa-mark" aria-hidden="true">
+                    <LayoutGrid />
+                  </span>
+                  <span className="fa-words">{rest} more</span>
+                  <ChevronDown className="fa-chev" aria-hidden="true" />
                 </button>
               </li>
             )}
@@ -112,25 +121,31 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
         )}
         <div className="fa-acts">
           {press?.done || (named.length === 0 && anyOn) ? (
-            <Button variant="prominent" size="large" data-eid="first.agents.go" onClick={onNext}>
+            <Button variant="prominent" size="large" block data-eid="first.agents.go" onClick={onNext}>
               Continue
             </Button>
           ) : (
-            <Button variant="prominent" size="large" data-eid="first.agents.go" disabled={press !== null || named.length === 0} onClick={() => void connect()}>
+            <Button variant="prominent" size="large" block data-eid="first.agents.go" disabled={press !== null || named.length === 0} onClick={() => void connect()}>
               {press && <i className="spin" aria-hidden="true" />}
               {named.length === 0 ? "Pick at least one app" : only ? `Connect ${only.name}` : `Connect ${named.length} apps`}
             </Button>
           )}
           {!press && (
-            <Button variant="clear" data-eid="first.agents.skip" onClick={onNext}>
+            <button type="button" className="text-btn fa-skip" data-eid="first.agents.skip" onClick={onNext}>
               Not now
-            </Button>
+            </button>
           )}
         </div>
       </div>
       <Preview name={lead?.name ?? null} />
     </div>
   );
+}
+
+/** An app's mark in its tile, Taji's generic app where it has none. */
+function AppMark({ id }: { id: string }) {
+  const logo = appLogo(id);
+  return <span className="fa-mark" aria-hidden="true">{logo ? <img src={logo} alt="" /> : <AppWindow />}</span>;
 }
 
 /** A small desk with a sample ask typed into its centred composer. */

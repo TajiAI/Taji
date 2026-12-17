@@ -654,7 +654,7 @@ function Body({
     ? null
     : vaultStep
       ? vaultStep.foot
-      : own.length === 0 && phase === "refused"
+      : (own.length === 0 && phase === "refused") || live
         ? null
         : provider!.risk;
   // Nothing to type: the act alone links. Standing on the pair, it asks a new code.

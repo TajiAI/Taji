@@ -23,6 +23,7 @@ import "./sheet.css";
 import "./steps.css";
 import "./wipe.css";
 import "../sheet/install.css";
+import "../sheet/seal.css";
 
 // ── which form is open: page state, reachable from Connections ──
 let open: Form | null | undefined;

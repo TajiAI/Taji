@@ -224,7 +224,7 @@ export default function Legend({
   const day = market && calendar ? dayLine(now, spec.class, calendar, listing.exchange) : null;
   // When the pane last was live: its last tick, else its last bar.
   const ticked = lastTick ?? rows.at(-1)?.t ?? null;
-  // In session a feed that streams nothing is said in words, not left to the card.
+  // In session a feed that streams nothing is said in words, not left to the card; so is a delayed feed, at any hour.
   const notLive = !simulated && liveness === "historical" && market?.market === "open" && ticked !== null;
   const words = simulated ? "Simulated" : notLive ? `Not live · as of ${clockIn(zone)(ticked * 1000)}` : late ? `Delayed ${late.replace(/ min delayed$/, "m").replace(/ delayed$/, "")}` : liveness ? sentence(liveness) : "";
   // No quotes row names its overnight venue (Alpaca's quotes are SIP's; BOATS feeds only its overnight bars): claim none.
@@ -533,7 +533,7 @@ export default function Legend({
           </span>
         )}
       </div>
-      <Status sections={sections} words={words} shown={notLive} />
+      <Status sections={sections} words={words} shown={notLive || late !== null} />
       <Limits chart={chart} source={source} liveness={liveness} segments={segments} gaps={gaps} draws={draws} providers={providers} pin={pin} zone={zone} />
       {rows.length > 0 && (look.ohlc || look.bar_change || look.volume || dayChange) && (
         <div className="lg-ohlc" data-eid="pane.legend.ohlc" ref={paints((el, at) => (el.dataset.dir = drawnAt(at).c < drawnAt(at).o ? "down" : "up"))}>

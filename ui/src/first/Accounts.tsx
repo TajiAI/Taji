@@ -8,7 +8,7 @@ import { useNode, type LinkNode } from "@taji/plugin";
 import type { components } from "@taji/wire";
 import TermsLink from "../connections/Terms";
 import { formFor, providers, stagesOf, type CoverageNode, type PluginKind, type ProviderRow } from "../connections/model";
-import type { AgentRow } from "../link/Ask";
+import { useConnectedApp } from "../connections/apps";
 import type { FormsNode } from "../link/forms";
 import { openLink } from "../link/Sheet";
 
@@ -30,7 +30,7 @@ export default function Accounts({ link, onContinue }: { link: LinkNode | undefi
   const node = useNode<CoverageNode>("data/coverage").data;
   const served = useNode<FormsNode>("link/forms").data?.forms;
   const plugins = useNode<Carded[]>("plugins").data;
-  const agent = useNode<AgentRow[]>("agent/adapters").data?.filter((one) => one.installed).toSorted((a, b) => Number(b.last) - Number(a.last))[0];
+  const agent = useConnectedApp();
   const rows = node && served && plugins ? providers(node, link, served, plugins) : null;
   // What was linked at the step's entry: a link made in it turns Skip for now into Continue.
   const [before, setBefore] = useState<Set<string> | null>(null);

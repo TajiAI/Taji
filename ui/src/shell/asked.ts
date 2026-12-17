@@ -66,6 +66,16 @@ export function openedTarget(): string | null {
   return target;
 }
 
+let apps = false;
+/** Connections' agent apps asked from inside the page (the desk's first prompts): Connections opens scrolled to them. */
+export const askAgentApps = (): void => void (apps = true);
+/** Whether Connections' agent apps were asked since this was last read. */
+export function agentAppsAsked(): boolean {
+  const was = apps;
+  apps = false;
+  return was;
+}
+
 /** `#reads=<desk_id>`: the desk whose Plan the latest ask opens. */
 export function openedReads(): string | null {
   return reads;

@@ -1,6 +1,6 @@
 // A first run's whole window: the welcome, then its steps (`stepsFor`) under the progress list, until the user continues
 // to the charts. On an unsealed vault the welcome is the page's hero and Get started: it asks nothing, so it is not the
-// sheet's view, and the Vault step seals the vault in the sheet's view before any Link. On a locked one it
+// sheet's view, and the Vault step seals the vault in the sheet's view, `form=seal` (`ui/src/sheet/Seal.tsx`), before any Link. On a locked one it
 // is the sheet's view, `form=welcome` (`ui/src/sheet/Welcome.tsx`), unlocking over the empty stage drawn here; a view
 // that failed to open or closed with the vault still locked leaves one line here and Retry. A browser tab, which has no
 // view, draws the hero and, locked, says where to unlock.
@@ -59,12 +59,12 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
     if (next === "desk") onContinue();
     else setWalk({ ...walk!, at: next });
   };
-  // The Vault step hosts the sheet's vault form in its view, and goes on once the view closed on a sealed vault. A view
-  // closed on a vault still unsealed leaves one line and the form again.
+  // The Vault step hosts the sheet's seal in its view over the whole stage, and goes on once the view closed on a sealed
+  // vault. A view closed on a vault still unsealed leaves one line and the seal again.
   const [sealShut, setSealShut] = useState(false);
   const sealing = host && at === "seal" && !sealShut;
   const sealSlot = useRef<HTMLDivElement>(null);
-  useView(sealing ? { form: "vault" } : null, sealSlot, () => setSealShut(true));
+  useView(sealing ? { form: "seal" } : null, sealSlot, () => setSealShut(true));
   // Accounts always follows the Vault (`stepsFor`).
   if (walk !== null && at === "seal" && sealShut && vault !== "unsealed") setWalk({ ...walk, at: "accounts" });
   // The Vault step holds the stage as the welcome does: an ask heard on it waits for the seal.

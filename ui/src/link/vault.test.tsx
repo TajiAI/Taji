@@ -18,6 +18,7 @@ const { COPY_FAILED, VaultRows } = await import("./Vault");
 const { enroll, generatePassword, prove, rekey } = await import("../sheet/vault");
 const { default: Link } = await import("../sheet/Link");
 const { default: Welcome } = await import("../sheet/Welcome");
+const { default: Seal } = await import("../sheet/Seal");
 const acts = { enroll, prove, rekey, generate: generatePassword };
 
 /** The fake kernel: every verb posted, each answered by `answers[path]` (200 `{}` when absent); a read answers only from `reads[path]`. */
@@ -210,6 +211,40 @@ test("the link sheet: a vault sealed already closes the seal, the step done", as
   await press("link.sheet.submit");
   expect(closes).toBe(1);
   expect(find("link.sheet.saved")).toBeNull();
+});
+
+test("the first run's seal: its own centred step, no close; the device asks, the password shows once, its primary I saved it closes", async () => {
+  known(unsealed);
+  await mount(createElement(Seal));
+  expect(find("first.seal.view")!.className).toBe("seal");
+  expect(find("link.sheet.close")).toBeNull();
+  expect(text("first.seal.mint")).toBe("Seal with Touch ID");
+  expect(text("first.seal.facts")).toBe("Never leaves this MacNever sent to your agent");
+  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
+  await press("first.seal.mint");
+  expect(bodies("link/vault/mint")).toEqual([{ device: true }]);
+  // The seal's reread finds the vault open: the password stays until I saved it.
+  known(unlocked());
+  await rerender(createElement(Seal));
+  expect(text("first.seal.saved.password")).toBe(MINTED);
+  expect(document.body.textContent).toContain("Shown once. It opens your vault without Touch ID.");
+  expect(find("first.seal.saved.saved")!.classList.contains("act--prominent")).toBe(true);
+  await escape();
+  expect(closes).toBe(0);
+  await press("first.seal.saved.saved");
+  expect(closes).toBe(1);
+});
+
+test("the first run's seal: a cancelled device stays with why; a vault sealed already closes the step", async () => {
+  known(unsealed);
+  await mount(createElement(Seal));
+  answers["link/vault/mint"] = { status: 409, body: { error: "cancelled", reason: "cancelled" } };
+  await press("first.seal.mint");
+  expect(text("first.seal.said")).toBe("Touch ID was cancelled. Taji seals the vault before any key; try again.");
+  expect(closes).toBe(0);
+  answers["link/vault/mint"] = { status: 409, body: { error: "already_sealed", reason: "already sealed" } };
+  await press("first.seal.mint");
+  expect(closes).toBe(1);
 });
 
 const locked = { ...unsealed, vault: { ...unsealed.vault!, state: "locked" } } as LinkNode;

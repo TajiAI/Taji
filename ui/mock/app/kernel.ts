@@ -2987,6 +2987,8 @@ export function install(scene: Scene): () => void {
       if (scene.answers && at in scene.answers) {
         const answer = scene.answers[at]!;
         if (answer.after) await new Promise((wake) => setTimeout(wake, answer.after));
+        // A connect's 200 is the registration the kernel then reads back, as `GET /read/agent`.
+        if (at === "agent/connect" && answer.status === 200) scene.tree.agent = answer.body;
         return json(answer.status, answer.body);
       }
       // A seal or an unlock opens the vault, as the kernel's do; a seal answers the password it minted, and enrols the

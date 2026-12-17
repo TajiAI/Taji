@@ -1,7 +1,7 @@
 // The legend's status, the pill: the market's session (a sun while
 // open, a sunrise in pre-market, a moon in post-market, overnight or closed) off its hours (sessions.ts),
 // then a chip for a feed that is not real-time (`D` delayed, `!` stale or
-// down), Taji's simulated bars in the same chip shape; in session, a feed that streams nothing in words. A click opens its card:
+// down), Taji's simulated bars in the same chip shape; in words, a delayed feed's delay and, in session, a feed that streams nothing. A click opens its card:
 // each chip's title and words, the feed and when it last ticked.
 import { Popover } from "@base-ui/react/popover";
 import { Sun } from "lucide-react";

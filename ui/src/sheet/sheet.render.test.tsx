@@ -1425,6 +1425,8 @@ test("a live form ends on the orange pane: its press waits for the fields and th
     "Taji never moves money. No deposits, no withdrawals.",
   ]);
   expect(pane.contains(find("link.sheet.key"))).toBe(true);
+  // The pane says what the manifest's risk line would: no line repeats it under the pane.
+  expect(find("link.sheet")!.querySelector(".ls-foot")!.textContent).not.toContain(at("alpaca-live").risk);
   const tick = find("link.sheet.live.ack") as HTMLInputElement;
   expect(tick.type).toBe("checkbox");
   expect(tick.closest("label")!.textContent).toBe("I understand orders on this account use real money.");

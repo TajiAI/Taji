@@ -116,3 +116,24 @@ test("Not now goes on without posting", async () => {
   expect(nexts).toBe(1);
   expect(connects()).toEqual([]);
 });
+
+test("each row is the app's mark, its name over its state, then its tick; one Taji has no mark for gets the generic", async () => {
+  await draw([app("claude-code", "Claude Code"), app("goose", "Goose")]);
+  const row = find("first.agent.claude-code")!;
+  expect(row.querySelector(".fa-mark img")).not.toBeNull();
+  expect(row.querySelector(".fa-words")!.textContent).toBe("Claude CodeFound on this Mac");
+  expect(row.lastElementChild!.getAttribute("type")).toBe("checkbox");
+  expect(find("first.agent.goose")!.querySelector(".fa-mark img")).toBeNull();
+  expect(find("first.agent.goose")!.querySelector(".fa-mark svg")).not.toBeNull();
+});
+
+const caption = () => find("first.agents.preview")!.querySelector("figcaption span")!.textContent;
+
+test("the sample names the first app ticked or connected, never one left unticked", async () => {
+  await draw([app("codex", "Codex"), app("cursor", "Cursor")]);
+  expect(caption()).toBe("What Codex does on your desk");
+  await press(find("first.agent.codex")!.querySelector("input")!);
+  expect(caption()).toBe("What Cursor does on your desk");
+  await press(find("first.agent.cursor")!.querySelector("input")!);
+  expect(caption()).toBe("What your agent does on your desk");
+});

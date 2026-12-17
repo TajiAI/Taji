@@ -156,7 +156,7 @@ const PLUGINS = [
   { id: "taji-sectors", name: "Sector heatmap" },
 ];
 
-test("the steps one at a time: Agents' Not now, Vault's form in the view until it closes on a sealed vault, Accounts, then Plugins' Open my desk", async () => {
+test("the steps one at a time: Agents' Not now, Vault's seal in the view until it closes on a sealed vault, Accounts, then Plugins' Open my desk", async () => {
   queryClient.setQueryData(["read", "agent"], { platforms: [{ id: "codex", name: "Codex", current: false, registered: false }] });
   queryClient.setQueryData(["read", "plugins"], PLUGINS);
   await draw(vault("unsealed"));
@@ -168,7 +168,7 @@ test("the steps one at a time: Agents' Not now, Vault's form in the view until i
   expect(find("first.continue")).toBeNull();
   await act(async () => find("first.agents.skip")!.click());
   expect(steps()).toEqual(["Agents:done", "Vault:now", "Accounts:next", "Plugins:next"]);
-  expect(opened).toEqual([{ form: "vault" }]);
+  expect(opened).toEqual([{ form: "seal" }]);
   expect(find("first.continue")).toBeNull();
   // The mint seals the vault while the backup password still shows: the step holds until the view closes.
   await draw(vault("unlocked"));
@@ -186,22 +186,22 @@ test("the steps one at a time: Agents' Not now, Vault's form in the view until i
   expect(continued).toBe(1);
 });
 
-test("a vault view closed unsealed leaves one line and Seal vault, which opens the form again; an ask heard meanwhile waits for the seal", async () => {
+test("a seal view closed unsealed leaves one line and Seal vault, which opens the seal again; an ask heard meanwhile waits for the seal", async () => {
   queryClient.setQueryData(["read", "agent"], { platforms: null });
   await draw(vault("unsealed"));
   await act(async () => find("first.enter")!.click());
   expect(steps()).toEqual(["Vault:now", "Accounts:next", "Plugins:next"]);
   await act(async () => openLink("form-a"));
-  expect(opened).toEqual([{ form: "vault" }]);
+  expect(opened).toEqual([{ form: "seal" }]);
   await viewCloses();
   expect(steps()[0]).toBe("Vault:now");
   expect(find("first.seal.again")?.textContent).toBe("Taji seals the vault before any key.Seal vault");
   await act(async () => find("first.seal.go")!.click());
-  expect(opened).toEqual([{ form: "vault" }, { form: "vault" }]);
+  expect(opened).toEqual([{ form: "seal" }, { form: "seal" }]);
   await draw(vault("unlocked"));
   await viewCloses();
   expect(steps()[0]).toBe("Vault:done");
-  expect(opened).toEqual([{ form: "vault" }, { form: "vault" }, { form: "form-a" }]);
+  expect(opened).toEqual([{ form: "seal" }, { form: "seal" }, { form: "form-a" }]);
 });
 
 test("an Agents step is not listed for a build with no agent apps, nor a Vault step for a vault already sealed", async () => {

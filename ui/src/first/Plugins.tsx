@@ -6,8 +6,7 @@ import { Check, Sparkles } from "lucide-react";
 import { Button } from "@taji/kit/liquikit/button";
 import { useNode } from "@taji/plugin";
 import type { components } from "@taji/wire";
-import { chosenAgent } from "../agent/chats";
-import type { AgentRow } from "../link/Ask";
+import { useConnectedApp } from "../connections/apps";
 import { PLUGIN_ART } from "./plugin-art";
 
 type Plugin = Pick<components["schemas"]["Plugin"], "id" | "name" | "card">;
@@ -48,9 +47,7 @@ function Demo() {
 
 export default function Plugins({ onContinue }: { onContinue: () => void }) {
   const plugins = useNode<Plugin[]>("plugins").data;
-  const agents = useNode<AgentRow[]>("agent/adapters").data ?? null;
-  const chosen = chosenAgent(agents);
-  const agent = agents?.find((one) => one.id === chosen) ?? agents?.find((one) => one.installed);
+  const agent = useConnectedApp();
   const built = BUILT_IN.flatMap((id) => plugins?.find((row) => row.id === id) ?? []);
   return (
     <div className="first-plugins" data-eid="first.plugins">

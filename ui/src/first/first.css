@@ -36,7 +36,7 @@
 .first-progress li[data-state="done"]::before{background:color-mix(in srgb,var(--accent) 55%,transparent)}
 .first-progress li[data-state="now"]{color:var(--ink)}
 .first-progress li[data-state="now"]::before{background:var(--accent)}
-/* the Vault step: the sheet's vault form in the view over it */
+/* the Vault step: the whole stage, the sheet's seal in the view over it */
 .first-seal{flex:1;min-height:0}
 /* the Plugins step: its head, four cards whose art takes the height left, the agent's card, its foot; one viewport */
 .first-plugins{flex:1;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(14px,2.4vh,22px);width:min(1200px,100%);margin:0 auto;padding:clamp(18px,3.2vh,32px) clamp(24px,4vw,64px) clamp(16px,2.6vh,28px)}

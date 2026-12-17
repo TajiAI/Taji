@@ -467,6 +467,7 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .st-chips>.st-chip:last-child:not(:first-child){padding-right:2px}
 .lg-status .words:not([data-shown]){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .lg-status .words[data-shown]{margin-left:var(--sp-4);color:var(--st-delay);white-space:nowrap}
+.lg-status:has([data-chip="delay"]) .words[data-shown]::before{content:"· "}
 /* the rate-limit chip (Limits.tsx): an 18px pill after the status, the provider answering the chart, a 24px meter and
    its used share; full, the share in the problem's red. Its card, 340 wide: who served the chart (a strip of its
    segments and gaps, the providers' dots under it), a section per login it spends (each scope a row: name, what it

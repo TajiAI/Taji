@@ -1,7 +1,7 @@
 // Connections' agent apps: each platform `GET /read/agent` lists, with Connect, which posts `agent/connect` for that one and
 // says the kernel's answer on its row until the next press. Mounting posts `agent/detect` once, so an app installed since Taji started is listed. Nothing where this build has no `taji-register` (`platforms` null).
 import { createColumnHelper } from "@tanstack/react-table";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { components } from "@taji/wire";
 import { invalidate, useNode, verb } from "@taji/plugin";
 import Act from "@taji/kit/ui/Act";
@@ -9,8 +9,9 @@ import Card from "@taji/kit/ui/Card";
 import Table, { features } from "@taji/kit/table/Table";
 import { refusal } from "../link/forms";
 import { RowName } from "./Channels";
+import type { Platform } from "./apps";
+import { agentAppsAsked } from "../shell/asked";
 
-type Platform = components["schemas"]["Platform"];
 type Registration = components["schemas"]["AgentRegistration"];
 /** A press's answer: `done`, connected; else the refusal's sentence. */
 type Said = { done: true } | { error: string };
@@ -44,19 +45,33 @@ const columns = col.columns([
   }),
 ]);
 
-/** The apps a person most likely has, after any already set up: the order a short list keeps. */
-const LIKELY = ["claude-code", "codex", "cursor", "claude-desktop"];
-const rank = (row: Platform) => (row.current ? -2 : row.registered ? -1 : LIKELY.includes(row.id) ? LIKELY.indexOf(row.id) : LIKELY.length);
-/** `platforms` with the set-up apps first, then the likely ones, then the rest in the kernel's order. */
-export const rankApps = (platforms: Platform[]) => platforms.toSorted((a, b) => rank(a) - rank(b));
-
 export default function AgentApps() {
   const read = useNode<{ platforms: Platform[] | null }>("agent");
   const [said, setSaid] = useState<Record<string, Said>>({});
   const [busy, setBusy] = useState(false);
   useEffect(() => void verb("agent/detect", {}).then(() => invalidate("agent")), []);
   const found = read.data?.platforms;
-  if (!read.error && !found) return null;
+  // Asked from the desk's Connect an agent: the list scrolls into view once drawn, and stays there while what draws
+  // above it later (the provider cards, the channels) grows, until the person scrolls or acts.
+  const box = useRef<HTMLDivElement>(null);
+  const [asked] = useState(agentAppsAsked);
+  const shown = read.error !== null || found != null;
+  useEffect(() => {
+    if (!shown || !asked) return;
+    const list = box.current!;
+    const grown = new ResizeObserver(() => list.scrollIntoView({ block: "center" }));
+    for (const part of list.closest(".connections-main")?.children ?? [list]) grown.observe(part);
+    const stop = () => grown.disconnect();
+    const until = setTimeout(stop, 3000);
+    const acts = ["wheel", "pointerdown", "keydown"] as const;
+    for (const act of acts) addEventListener(act, stop, { once: true });
+    return () => {
+      stop();
+      clearTimeout(until);
+      for (const act of acts) removeEventListener(act, stop);
+    };
+  }, [shown, asked]);
+  if (!shown) return null;
   const platforms = found ?? [];
   const connect = async (row: Platform) => {
     setBusy(true);
@@ -70,7 +85,7 @@ export default function AgentApps() {
   };
   return (
     <Card>
-      <div className="arms" data-eid="agentapps.list">
+      <div className="arms" data-eid="agentapps.list" ref={box}>
         <Table
           columns={columns}
           rows={platforms.map((row) => ({ row, said: said[row.id], busy, connect: (one: Platform) => void connect(one) }))}

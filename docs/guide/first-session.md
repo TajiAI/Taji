@@ -227,9 +227,9 @@ Your agent stages and places the order on the same account the ticket uses, and 
 - The order is not held for your approval, because **Agent approvals** is off on `taji_sim` ([Trade](trading.md)).
 - The same prompt works from your own agent app once it is connected ([Connect your agent](agent.md)).
 
-## 5. Seal your vault
+## 5. Your vault
 
-Open **Connections**, click the **Vault** row, and click **Seal your vault** (**Seal your vault with Touch ID** on a Mac that has it). Copy the backup password, which Taji shows once and cannot recover, and click **I saved it**.
+You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on a PC that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Connections**, click **Settings** on the **Vault** row, then **New backup password**.
 
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 

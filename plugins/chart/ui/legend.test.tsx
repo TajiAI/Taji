@@ -171,7 +171,12 @@ test("in session a feed that streams nothing says so in words beside the sun, as
   expect(legend("alpaca", "live").named).toBe("Market open · Alpaca");
   expect(legend("yahoo", "historical", { now: TICK + 30 * H }).shown).toBeNull();
   expect(legend("alpaca", "live").shown).toBeNull();
-  expect(legend("alpaca", "delayed", { delay: 900 }).shown).toBeNull();
+});
+
+test("a delayed feed says its delay in words beside the D, drawn at any hour", () => {
+  expect(legend("alpaca", "delayed", { delay: 900 }).shown).toBe("Delayed 15m");
+  expect(legend("alpaca", "delayed", { delay: 900, now: TICK + 30 * H }).shown).toBe("Delayed 15m");
+  expect(legend("alpaca", "delayed", { delay: 900 }).named).toBe("Delayed 15m · Market open · Data is delayed");
 });
 
 test("the card says the session's next event and the feed's lag and last tick; no `as of` line under the legend", () => {

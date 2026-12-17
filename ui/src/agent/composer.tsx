@@ -34,6 +34,8 @@ import { ModelPicker, ModePicker, modeRows, nextMode, type Config, type Sets } f
 import type { ChatState, Chip, Offer } from "./Chat";
 import { chatsOf, type Chat } from "./chats";
 import FlowCard from "./FlowCard";
+import { useConnectedApp } from "../connections/apps";
+import { askAgentApps } from "../shell/asked";
 
 /** The kernel's cap on a question's mentions; `Chat.tsx` holds their sizes'. */
 export const MENTIONS_MAX = 5;
@@ -478,12 +480,12 @@ function Reading() {
   ) : null;
 }
 
-/** The first prompts an empty desk offers: `agent` an agent is installed, `broker` a non-sim account is linked. */
+/** The first prompts an empty desk offers: `agent` an agent app is connected, `broker` a non-sim account is linked. */
 const Starting = createContext<{ shown: boolean; agent: boolean; broker: boolean; ask: (words: string) => void }>({ shown: false, agent: false, broker: false, ask: () => {} });
 
 type Start = { eid: string; Icon: typeof Plus; title: string; sub: string; press?: () => void };
 
-/** A desk with no chats yet: three first prompts, each sent as if typed; with no agent installed, where to get one and where to link a brokerage. */
+/** A desk with no chats yet: three first prompts, each sent as if typed; with no agent app connected, where to connect one and where to link a brokerage. */
 function Starters() {
   const { agent, broker, ask } = useContext(Starting);
   const rows: Start[] = agent
@@ -493,7 +495,16 @@ function Starters() {
         { eid: "pane", Icon: LayoutGrid, title: "Build me a pane", sub: "Anything you can describe" },
       ]
     : [
-        { eid: "connect", Icon: Plus, title: "Connect an agent", sub: "It charts, builds and trades here with you", press: () => openView("connections") },
+        {
+          eid: "connect",
+          Icon: Plus,
+          title: "Connect an agent",
+          sub: "It charts, builds and trades here with you",
+          press: () => {
+            askAgentApps();
+            openView("connections");
+          },
+        },
         { eid: "brokerage", Icon: Link2, title: "Link a brokerage", sub: "Trade your real account from this chart", press: () => openView("connections") },
       ];
   return (
@@ -783,9 +794,10 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
   const offered = { offers, run: runOffer, reading };
   const deskChats = useNode<Chat[]>(deskId && chatsOf(deskId)).data;
   const broker = useNode<LinkNode>("link").data?.accounts.some((row) => row.brokerage !== "sim") ?? false;
+  const connected = useConnectedApp();
   const starting = {
     shown: deskChats?.length === 0 && chat.items.length === 0 && state.agents !== null,
-    agent: state.agents?.some((one) => one.installed) ?? false,
+    agent: connected != null,
     broker,
     // As typed and sent with Enter: a question with no chat open starts one (`Chat.tsx` `ask`).
     ask: (words: string) => {

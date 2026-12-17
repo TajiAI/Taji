@@ -6,6 +6,7 @@ import Arm from "./Arm";
 import Plugins from "./Install";
 import Link from "./Link";
 import Live from "./Live";
+import Seal from "./Seal";
 import Welcome from "./Welcome";
 
 export { drawnByPage } from "./Link";
@@ -13,7 +14,7 @@ export { drawnByPage } from "./Link";
 export type Asked = { form: string; target: string | null; again: boolean };
 
 /** The reads each form draws from first: in hand before its first draw, so the host shows the form, never an empty pane. */
-const FIRST: Record<string, string[]> = { welcome: ["link"], plugins: ["plugins", "plugins/index"], install: ["plugins", "plugins/index"], arm: [], live: [], resume: ["strategies"] };
+const FIRST: Record<string, string[]> = { welcome: ["link"], seal: ["link"], plugins: ["plugins", "plugins/index"], install: ["plugins", "plugins/index"], arm: [], live: [], resume: ["strategies"] };
 
 /** Never rejects: a read that fails is the form's own to say. */
 export const ready = async (form: string, target?: string | null): Promise<void> => {
@@ -24,5 +25,5 @@ export const ready = async (form: string, target?: string | null): Promise<void>
 };
 
 export default function Forms({ asked }: { asked: Asked }) {
-  return asked.form === "welcome" ? <Welcome /> : asked.form === "plugins" || asked.form === "install" ? <Plugins asked={asked} /> : asked.form === "arm" || asked.form === "resume" ? <Arm target={asked.target} resume={asked.form === "resume"} /> : asked.form === "live" ? <Live target={asked.target} /> : <Link asked={asked} />;
+  return asked.form === "welcome" ? <Welcome /> : asked.form === "seal" ? <Seal /> : asked.form === "plugins" || asked.form === "install" ? <Plugins asked={asked} /> : asked.form === "arm" || asked.form === "resume" ? <Arm target={asked.target} resume={asked.form === "resume"} /> : asked.form === "live" ? <Live target={asked.target} /> : <Link asked={asked} />;
 }
