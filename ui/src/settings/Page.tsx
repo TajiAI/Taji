@@ -1,4 +1,4 @@
-// Settings: this device's settings, apart from Connections, in one grouped card: the vault's row (its page in place), the
+// Settings: this device's settings, apart from Connections, in one card of titled sections: the vault's row (its page in place), the
 // Recorder's row (its page in place), Open Taji at login where the window can, and Voice. Every figure is the kernel's (`link`, `recorder`,
 // the voice reads); the page holds only which page is open.
 import { createColumnHelper } from "@tanstack/react-table";
@@ -65,7 +65,7 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
           ) : (
             <>
               <Card className="settings-card">
-                <Group eid="settings.vault">
+                <Group eid="settings.vault" title="Vault">
                   <div data-eid="vault.list">
                     <Table
                       columns={vaultColumns}
@@ -77,15 +77,15 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
                     />
                   </div>
                 </Group>
-                <Group eid="settings.recorder">
+                <Group eid="settings.recorder" title="Recorder">
                   <RecorderRow selected={false} onPick={() => show("recorder")} />
                 </Group>
                 {canOpenAtLogin() && (
-                  <Group eid="settings.startup">
+                  <Group eid="settings.startup" title="Startup">
                     <OpenAtLogin />
                   </Group>
                 )}
-                <Group eid="settings.voice">
+                <Group eid="settings.voice" title="Voice">
                   <Voice />
                 </Group>
               </Card>
@@ -97,12 +97,15 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
   );
 }
 
-/** One setting's rows in the page's one card, a hairline above it; each row names itself, so the group draws no title. */
-function Group({ eid, children }: { eid: string; children: ReactNode }) {
+/** One setting's section in the page's one card, a hairline above it: its `h2`, then its rows. */
+function Group({ eid, title, children }: { eid: string; title: string; children: ReactNode }) {
   return (
-    <div className="settings-grp" data-eid={eid}>
-      {children}
-    </div>
+    <section className="settings-grp" data-eid={eid} aria-labelledby={`${eid}.title`}>
+      <h2 className="settings-grp-title" id={`${eid}.title`}>
+        {title}
+      </h2>
+      <div className="settings-grp-body">{children}</div>
+    </section>
   );
 }
 

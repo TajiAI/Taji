@@ -9,8 +9,9 @@
 .settings .settings-card{padding:0 var(--sp-24)}
 .settings-grp{padding-block:var(--sp-8)}
 .settings-grp+.settings-grp{border-top:1px solid var(--line)}
-/* a group whose part draws nothing (Voice with no voice provider served, the Recorder pending) is not drawn */
-.settings-grp:empty{display:none}
+.settings .settings-grp-title{margin:var(--sp-8) 0 0;font-size:var(--fs-page-caption);font-weight:600;color:var(--ink-2)}
+/* a section whose part draws nothing (Voice with no voice provider served, the Recorder pending) is not drawn */
+.settings-grp:has(>.settings-grp-body:empty){display:none}
 /* every row starts at the card's inset: Open Taji at login and Voice's rows drop the 8px their lists keep */
 .settings [data-eid="login.settings"]{margin-top:0;padding-top:0;border-top:0}
 .settings [data-eid="recorder.list"]{border-top:0}

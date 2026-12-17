@@ -116,6 +116,8 @@ test("Compare coverage opens the matrix in place of the cards; Back and Escape c
   expect(find("compare")).toBeNull();
   await act(async () => find("prov.compare")!.click());
   expect(find("compare")).not.toBeNull();
+  // Its heading takes focus, as a provider's page's does: never the body.
+  expect(document.activeElement === find("compare.title")).toBe(true);
   expect(find("data.equity")).not.toBeNull();
   await act(async () => find("compare.back")!.click());
   expect(find("compare")).toBeNull();
@@ -125,4 +127,118 @@ test("Compare coverage opens the matrix in place of the cards; Back and Escape c
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })));
   expect(find("compare")).toBeNull();
   expect(document.activeElement === find("prov.compare")).toBe(true);
+});
+
+test("each entry lands on the cards: a provider's page left open does not come back when Connections is entered again", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/coverage/equity"], equity);
+  client.setQueryData(["read", "data/panels"], panels);
+  host = document.body.appendChild(document.createElement("div"));
+  const enter = async () => {
+    mounted = createRoot(host!);
+    await act(async () =>
+      mounted!.render(
+        <QueryClientProvider client={client}>
+          <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+        </QueryClientProvider>,
+      ),
+    );
+  };
+  await enter();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.alpaca.open"]')!.click());
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).not.toBeNull();
+  // Account › Settings, then Account › Connections: the view unmounts and mounts again.
+  await act(async () => mounted!.unmount());
+  await new Promise((tick) => setTimeout(tick));
+  await enter();
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).toBeNull();
+  expect(host.querySelector('[data-eid="cx.brokerages"]')).not.toBeNull();
+});
+
+test("a page the address names survives StrictMode's dev unmount and remount", async () => {
+  const { StrictMode } = await import("react");
+  const { pick } = await import("./Page");
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/panels"], panels);
+  pick({ kind: "provider", key: "alpaca" });
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <StrictMode>
+        <QueryClientProvider client={client}>
+          <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+        </QueryClientProvider>
+      </StrictMode>,
+    ),
+  );
+  await new Promise((tick) => setTimeout(tick));
+  expect(host.querySelector('[data-eid="prov.page.alpaca"]')).not.toBeNull();
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.page.back"]')!.click());
+});
+
+test("arrow keys rove a card's rows: one tab stop per card, ↑/↓ and Home/End move it, a row's acts stay a Tab away", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/panels"], panels);
+  const channel = (id: string, name: string) => ({ id, name, fields: [], inbound: true, state: "unlinked", error: null, qr: null, code: null, pair: null, owner: null, last_sent_utc: null });
+  client.setQueryData(["read", "channels"], [channel("discord", "Discord"), channel("slack", "Slack"), channel("webhook", "Webhook")]);
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <QueryClientProvider client={client}>
+        <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  const card = (eid: string) => host!.querySelector<HTMLElement>(`[data-eid="${eid}"]`)!;
+  const rows = (eid: string) => [...card(eid).querySelectorAll<HTMLElement>(".cx-rows > .cx-row")];
+  /** A row's stop: its open, or its one act where it opens no page (a channel's). */
+  const stop = (row: HTMLElement) => row.querySelector<HTMLElement>(".cx-open") ?? row.querySelector<HTMLElement>("button")!;
+  const tabbable = (eid: string) => [...card(eid).querySelectorAll<HTMLElement>(".cx-rows button, .cx-rows [tabindex]")].filter((el) => el.tabIndex >= 0);
+  const press = async (key: string) =>
+    act(async () => void (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+
+  for (const eid of ["cx.brokerages", "cx.data", "cx.channels"]) {
+    const all = rows(eid);
+    expect(all.length).toBeGreaterThan(2);
+    // One row in the tab order: the first's stop and its acts; every other row's controls are -1.
+    expect(tabbable(eid).every((el) => all[0]!.contains(el))).toBe(true);
+    expect(stop(all[0]!).tabIndex).toBe(0);
+    stop(all[0]!).focus();
+    await press("ArrowDown");
+    expect(document.activeElement === stop(all[1]!)).toBe(true);
+    expect(tabbable(eid).every((el) => all[1]!.contains(el))).toBe(true);
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(stop(all[0]!));
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(stop(all[0]!));
+    await press("End");
+    expect(document.activeElement).toBe(stop(all.at(-1)!));
+    await press("Home");
+    expect(document.activeElement).toBe(stop(all[0]!));
+  }
+  // From an act inside a row (Brokerages' Link) ↓ goes on to the next row's stop.
+  const broker = rows("cx.brokerages");
+  const linkAct = broker.find((row) => row.querySelector(".cx-trail button"))!;
+  const at = broker.indexOf(linkAct);
+  stop(linkAct).focus();
+  linkAct.querySelector<HTMLElement>(".cx-trail button")!.focus();
+  expect(linkAct.querySelector<HTMLElement>(".cx-trail button")!.tabIndex).toBe(0);
+  if (at < broker.length - 1) {
+    await press("ArrowDown");
+    expect(document.activeElement).toBe(stop(broker[at + 1]!));
+  }
 });

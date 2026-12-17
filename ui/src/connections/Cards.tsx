@@ -24,7 +24,8 @@ import Remote, { type RemoteNode } from "./Remote";
 import { Alert, Feeds, PhonePicture, Positions } from "./Pictures";
 import { aboutOf, accountsOf, formFor, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
 import RowState, { HandRow } from "./RowState";
-import Row, { ProviderLogo } from "./Row";
+import Row, { ProviderLogo, RowList } from "./Row";
+import { refusedLine } from "./Matrix";
 
 type Card = components["schemas"]["PluginCard"];
 export type Carded = PluginKind & { name?: string; card?: Card | null };
@@ -101,7 +102,7 @@ export type CardsData = {
   rows: ProviderRow[] | null;
   link: LinkNode | undefined;
   forms: LinkForm[];
-  formsRefused: { message: string } | null;
+  formsRefused: Error | null;
   plugins: Carded[] | undefined;
   panels: PanelsNode | undefined;
   fresh: FreshRow[];
@@ -110,14 +111,14 @@ export type CardsData = {
 
 /** The rows, their refusal in their place, or their frame pending (the stall gate's pending selector). */
 function Rows({ data, some }: { data: CardsData; some: ProviderRow[] }) {
-  if (data.formsRefused) return <p className="cx-refused">Taji could not read its link forms: {data.formsRefused.message}</p>;
+  if (data.formsRefused) return <p className="cx-refused">Taji could not read its link forms: {refusedLine(data.formsRefused)}</p>;
   if (data.rows === null) return <div className="cx-rows" data-pending="" />;
   return (
-    <div className="cx-rows">
+    <RowList>
       {some.map((row) => (
         <ProviderLine key={row.key} row={row} data={data} />
       ))}
-    </div>
+    </RowList>
   );
 }
 
@@ -261,7 +262,7 @@ export function MarketData({ data, onCompare }: { data: CardsData; onCompare: ()
           Compare coverage
         </Button>
       }
-      say={<p className="show-say">Data only. No orders, no account access.</p>}
+      say={<p className="show-say">Data only: no order goes through them.</p>}
     >
       <Rows data={data} some={some} />
       {data.rows !== null && !data.formsRefused && free.length > 0 && (
@@ -276,11 +277,11 @@ export function MarketData({ data, onCompare }: { data: CardsData; onCompare: ()
             </button>
           </p>
           {shown && (
-            <div className="cx-rows" data-eid="cx.data.free.list">
+            <RowList eid="cx.data.free.list">
               {free.map((row) => (
                 <ProviderLine key={row.key} row={row} data={data} keyless />
               ))}
-            </div>
+            </RowList>
           )}
         </>
       )}

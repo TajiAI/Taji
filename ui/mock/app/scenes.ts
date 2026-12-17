@@ -4281,6 +4281,12 @@ const remoteTree = (patch: Partial<RemoteNode> = {}): Tree => ({
   remote: { state: "unset", via: "Tailscale", error: null, host: null, owner: null, expires_utc: null, open: null, devices: [], ...patch } satisfies RemoteNode,
 });
 /** `GET /read/recorder`: three chains read at each close, one off Databento, and a product no linked provider streams; the store at 48.3 MB. */
+/** `GET /read/voice`: OpenAI linked, Gemini not. */
+const VOICE_ROWS = [
+  { id: "openai", name: "OpenAI", fields: ["key"], state: "linked", error: null, voices: [{ id: "marin", name: "Marin", tone: "Recommended by OpenAI" }] },
+  { id: "gemini", name: "Gemini", fields: ["key"], state: "unlinked", error: null, voices: [{ id: "Kore", name: "Kore", tone: "Firm" }] },
+];
+
 const RECORDER: RecordingsNode = {
   off: false,
   bytes: 48_300_000,
@@ -4859,10 +4865,7 @@ export const SCENES: Scene[] = [
     url: "?view=settings",
     tree: {
       ...CONNECTIONS,
-      voice: [
-        { id: "openai", name: "OpenAI", fields: ["key"], state: "linked", error: null, voices: [{ id: "marin", name: "Marin", tone: "Recommended by OpenAI" }] },
-        { id: "gemini", name: "Gemini", fields: ["key"], state: "unlinked", error: null, voices: [{ id: "Kore", name: "Kore", tone: "Firm" }] },
-      ],
+      voice: VOICE_ROWS,
     },
     height: 1900,
   },
@@ -5200,8 +5203,8 @@ export const SCENES: Scene[] = [
     url: "?view=connections&provider=alpaca",
     tree: { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: "2026-09-30T19:44:00Z" } }) },
   },
-  { id: "settings", title: "Settings: Vault, Recorder, Startup (Open Taji at login, in Taji's window) and Voice, one column", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER }, height: 1200 },
-  { id: "settings-narrow", title: "Settings at 800: the four sections in one column, nothing cut", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER }, width: 800, height: 1200 },
+  { id: "settings", title: "Settings: Vault, Recorder, Startup (Open Taji at login, in Taji's window) and Voice (OpenAI linked, Gemini not), each under its h2, one column", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, height: 1200 },
+  { id: "settings-narrow", title: "Settings at 800: the four sections in one column, nothing cut", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, width: 800, height: 1200 },
   { id: "settings-vault", title: "Settings › Vault's page, unlocked: the 12-hour lock on", url: "?view=settings&vault=1", tree: CONNECTIONS },
   {
     id: "settings-vault-device",

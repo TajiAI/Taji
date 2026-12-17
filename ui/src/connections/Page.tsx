@@ -39,10 +39,19 @@ const listen = (wake: () => void) => {
   heard.add(wake);
   return () => void heard.delete(wake);
 };
+/** A visit's pick ends with it: each entry lands on the cards, the address's page the opening one alone. */
+let leaving: ReturnType<typeof setTimeout> | undefined;
 
 /** `onAgent`: the host's act that shows the Agent's chat, the one the sheet's Ask ends in. */
 export default function Connections({ link, onAgent }: { link: LinkNode | undefined; onAgent: () => void }) {
   const node = useNode<CoverageNode>("data/coverage");
+  // Cleared on leaving, a tick late: StrictMode's dev unmount and remount, back to back, keeps the pick.
+  useEffect(() => {
+    clearTimeout(leaving);
+    return () => {
+      leaving = setTimeout(() => void (shown = null));
+    };
+  }, []);
   const panels = useNode<PanelsNode>("data/panels");
   const fresh = useNode<{ rows: FreshRow[] }>("data/freshness");
   const main = useRef<HTMLDivElement>(null);
@@ -51,7 +60,6 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const [cls, setCls] = useState<string>(CLASSES.some((c) => c.id === asked) ? asked! : "equity");
   const chosen = useSyncExternalStore(listen, () => shown, () => shown);
   const [agent, setAgent] = useState(OPENED.get("agent") === "1");
-  const classCov = useNode<Coverage>(`data/coverage/${cls}`);
   const all = useMemo(() => (node.data ? capsOf(node.data) : []), [node.data]);
   const formsRead = useNode<FormsNode>("link/forms");
   const forms = formsRead.data?.forms;
@@ -66,6 +74,8 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const chosenRow = chosen?.kind === "provider" ? rows?.find((row) => row.key === chosen.key) : undefined;
   const page = chosenRow ? chosenRow.key : null;
   const comparing = page === null && chosen?.kind === "compare";
+  // A class's sheet is Compare's and the lens's alone: the cards and a provider's page (its own read) never ask it.
+  const classCov = useNode<Coverage>(comparing || agent ? `data/coverage/${cls}` : null);
   // Back returns focus to what opened the page: the row's open, or the Compare act.
   const opener = useRef<string | null>(null);
   if (page !== null) opener.current = `prov.${page}.open`;

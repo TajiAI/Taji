@@ -561,7 +561,21 @@ test("Your phone's picture is the QR of its host's door while Remote Control is 
   const node: RemoteNode = { state: "on", via: "Tailscale", error: null, host: "taji.tail-test.ts.net", owner: null, expires_utc: null, open: null, devices: [] };
   const on = renderToStaticMarkup(<PhonePicture node={node} />);
   expect(on).toContain('data-eid="link.sheet.qr"');
+  expect(on).toContain('aria-label="QR code to open your desk on your phone at taji.tail-test.ts.net"');
+  expect(on).toContain("<figcaption>Scan with your phone&#x27;s camera</figcaption>");
   const off = renderToStaticMarkup(<PhonePicture node={{ ...node, state: "off" }} />);
   expect(off).not.toContain("link.sheet.qr");
   expect(off).toContain("Scan here once Remote Control is on.");
+});
+
+test("a row's open is described by its chips, sub line and trailing state, which sit above it; a tipped chip takes the pointer", async () => {
+  const { default: Row } = await import("./Row");
+  const markup = renderToStaticMarkup(<Row eid="prov.x" logo={null} name="X" chips={["Paper"]} sub="Free paper trading" trailing={<span>Linked</span>} onOpen={() => {}} />);
+  const ids = /data-eid="prov\.x\.open"[^>]*aria-describedby="([^"]+)"|aria-describedby="([^"]+)"[^>]*data-eid="prov\.x\.open"/.exec(markup);
+  const described = (ids?.[1] ?? ids?.[2] ?? "").split(" ");
+  expect(described).toHaveLength(3);
+  for (const [id, words] of described.map((id, i) => [id, ["Paper", "Free paper trading", "Linked"][i]] as const)) expect(markup).toMatch(new RegExp(`id="${id}"[^>]*>(<[^>]+>)*${words}`));
+  const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
+  expect(css).toContain(":is(.connections,.first-accounts) .cx-chips{position:relative;z-index:1;display:inline-flex;flex-wrap:wrap;gap:var(--sp-4);pointer-events:none}");
+  expect(css).toContain(":is(.connections,.first-accounts) .cx-chips [data-tip]{pointer-events:auto}");
 });

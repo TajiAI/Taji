@@ -8,7 +8,7 @@ import type { FormsNode, LinkForm } from "../link/forms";
 import type { FlowsNode } from "../link/flows";
 import { openLink } from "../link/Sheet";
 import { UnlinkAct } from "./Confirm";
-import Row, { ProviderLogo } from "./Row";
+import Row, { ProviderLogo, RowList } from "./Row";
 import RowState, { HandRow } from "./RowState";
 
 export type ChannelRow = {
@@ -100,7 +100,7 @@ export default function Channels() {
   if (list === null) return null;
   if (list.error && list.rows.length === 0) return <p className="cx-refused">Taji could not read its channels: {list.error.message}</p>;
   return (
-    <div className="cx-rows" data-eid="chan.list">
+    <RowList eid="chan.list">
       {list.rows.map((shown) => {
         const { row, zone } = shown;
         const linked = row.state === "linked";
@@ -131,7 +131,7 @@ export default function Channels() {
           />
         );
       })}
-    </div>
+    </RowList>
   );
 }
 

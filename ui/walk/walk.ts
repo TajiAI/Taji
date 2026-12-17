@@ -20,6 +20,7 @@ import { nowPath, type CalendarNode } from "../../plugins/chart/ui/sessions";
 import { order } from "@taji/kit/book/trades";
 import { deviceName } from "../src/link/device";
 import type { FormsNode } from "../src/link/forms";
+import type { FlowsNode } from "../src/link/flows";
 import { setProviders, type Provider } from "@taji/kit/link/forms";
 import type { AccountRow, LinkNode } from "@taji/plugin";
 // Not `@taji/plugin/test`: loading that entry installs the fake `/ws/market`, and the walk dials the real one.
@@ -2699,7 +2700,10 @@ async function sliceLink(browser: Browser) {
   const heard = (one: Page) => {
     one.on("console", (said) => {
       const at = said.location().url;
-      if (ours(at) && !browserNoise(said.text()) && !expectedStatus(at, statusIn(said.text()))) noise.push(`console ${said.type()}: ${said.text()} @ ${at}`);
+      // The sheet's own page closes itself on its last act through Taji's window (`done`); a tab the walk opened refuses
+      // the `window.close()` it falls back to here, and says so.
+      const tabClose = one.url().includes("/app/sheet/") && said.text().startsWith("Scripts may close only the windows that were opened by them");
+      if (ours(at) && !tabClose && !browserNoise(said.text()) && !expectedStatus(at, statusIn(said.text()))) noise.push(`console ${said.type()}: ${said.text()} @ ${at}`);
     });
     one.on("pageerror", (e) => noise.push(`pageerror: ${e.message}`));
     one.on("response", async (answer) => {
@@ -2849,12 +2853,18 @@ async function sliceLink(browser: Browser) {
   await until(async () => ((await byUrl.locator('[data-eid="vault.page"]').count()) === 0 ? true : null), 5_000);
   await byUrl.close();
 
-  // ── l5. Robinhood: Connect is there and enabled, and is not clicked; Escape closes the page's pane ──
+  // ── l5. Robinhood: Continue stands on the flow's first step (no bare Connect, as sheet.render.test.tsx); Escape closes the page's pane ──
   const hood = await sheet("robinhood-agentic");
   await hood.locator('[data-eid="link.sheet.brief.go"]').click();
-  const connect = hood.locator('[data-eid="link.sheet.connect"]');
-  is("l5 Connect is on the sheet", 1, await connect.count());
-  is("l5 Connect is enabled", true, await connect.isEnabled());
+  const hoodSteps = ((await read("flows")) as FlowsNode)["robinhood-agentic"]?.steps ?? [];
+  const fold = hood.locator('[data-eid="link.steps.fold"]');
+  const folded = await until(async () => ((await fold.count()) === 1 ? ((await fold.textContent()) ?? "").trim() : null), 10_000);
+  is("l5 Continue opens the flow on its first step", `Step 1 of ${hoodSteps.length}`, folded ?? "no steps");
+  await fold.click();
+  const railFirst = hood.locator(".ls-rail-list .ls-rail-step").first();
+  is("l5 the rail opens on the flow's first step", `link.steps.${hoodSteps[0]?.id}`, (await railFirst.getAttribute("data-eid").catch(() => null)) ?? "none");
+  is("l5 named as the flow names it", true, ((await railFirst.locator(".ls-rail-step-label").textContent()) ?? "").startsWith(hoodSteps[0]?.title ?? "\0"));
+  is("l5 no bare Connect on the sheet", 0, await hood.locator('[data-eid="link.sheet.connect"]').count());
   await shoot(hood, "link-robinhood");
   await hood.close();
   const hoodPage = await page(`${await opening(false)}&form=robinhood-agentic`);
@@ -2913,44 +2923,44 @@ async function sliceLink(browser: Browser) {
 }
 
 /**
- * Connections scrolls down, never sideways: at each size and on each class tab
- * no column head clips or meets another, and neither the page,
- * `.connections-main` nor the tabs overflow across.
+ * Connections scrolls down, never sideways: at each size its cards hold their
+ * buttons and words, and on each class tab of Compare coverage no column head
+ * clips or meets another, and neither the page, `.connections-main` nor the
+ * tabs overflow across.
  */
-async function pageFits(one: Page, where: string, compare = true) {
-  // Nothing linked, the page is the first link's cards: they fit first; `compare` then opens the matrix for the rest.
-  if (await one.locator('[data-eid="first.link"]').isVisible()) {
-    for (const [width, height] of [[1440, 900], [1280, 832], [960, 640]] as const) {
-      await one.setViewportSize({ width, height });
-      await nap(300);
-      const seen = await one.evaluate(() => {
-        const across = (el: Element) => el.scrollWidth - el.clientWidth;
-        const cards = [...document.querySelectorAll<HTMLElement>('[data-eid="first.link"] .fl-card')];
-        return {
-          over: Math.max(across(document.scrollingElement!), across(document.querySelector(".connections-main")!)),
-          // A card's buttons inside its box, its words uncut. The glass layers' own backdrop and button panes bleed past
-          // their box by design (scrollWidth on the card, its actions and its content), so the words are measured on the
-          // text leaves, not on the boxes around them.
-          spill: cards
-            .filter((card) => {
-              const box = card.getBoundingClientRect();
-              const cut = [...card.querySelectorAll<HTMLElement>("*")].some((el) => el.children.length === 0 && (el.textContent ?? "").trim() !== "" && across(el) > 0);
-              return cut || [...card.querySelectorAll("button")].some((b) => b.getBoundingClientRect().right > box.right + 0.5);
-            })
-            .map((card) => card.dataset.eid)
-            .join(", "),
-        };
-      });
-      const at = `fit: the ${where} page's first link's cards at ${width}×${height}`;
-      is(`${at} — nothing overflows across`, true, seen.over <= 0 || `${seen.over} px over`);
-      is(`${at} — every card holds its buttons`, "", seen.spill);
-      await shoot(one, `fit-${where}-cards-${width}`);
-    }
-    await one.setViewportSize({ width: 1440, height: 900 });
-    if (!compare) return;
-    await one.locator('[data-eid="first.compare"]').click();
-    await one.locator('[data-eid="tab.equity"]').waitFor({ timeout: 10_000 });
+async function pageFits(one: Page, where: string) {
+  // The page opens on its cards: they fit first; Market data's Compare coverage then opens the matrix for the rest.
+  await one.locator('[data-eid="cx.brokerages"]').waitFor({ timeout: 10_000 });
+  for (const [width, height] of [[1440, 900], [1280, 832], [960, 640]] as const) {
+    await one.setViewportSize({ width, height });
+    await nap(300);
+    const seen = await one.evaluate(() => {
+      const across = (el: Element) => el.scrollWidth - el.clientWidth;
+      const cards = [...document.querySelectorAll<HTMLElement>(".connections section.show")];
+      return {
+        over: Math.max(across(document.scrollingElement!), across(document.querySelector(".connections-main")!)),
+        // A card's buttons inside its box, its words uncut. The glass layers' own backdrop and button panes bleed past
+        // their box by design (scrollWidth on the card, its actions and its content), so the words are measured on the
+        // text leaves, not on the boxes around them; a row's sub line ellipsizes by design, and the picture is a picture.
+        spill: cards
+          .filter((card) => {
+            const box = card.getBoundingClientRect();
+            const leaves = [...card.querySelectorAll<HTMLElement>(".show-main *")].filter((el) => el.children.length === 0 && !el.closest(".cx-sub"));
+            const cut = leaves.some((el) => (el.textContent ?? "").trim() !== "" && across(el) > 0);
+            return cut || [...card.querySelectorAll(".show-main button")].some((b) => b.getBoundingClientRect().right > box.right + 0.5);
+          })
+          .map((card) => card.dataset.eid)
+          .join(", "),
+      };
+    });
+    const at = `fit: the ${where} page's cards at ${width}×${height}`;
+    is(`${at} — nothing overflows across`, true, seen.over <= 0 || `${seen.over} px over`);
+    is(`${at} — every card holds its buttons and words`, "", seen.spill);
+    await shoot(one, `fit-${where}-cards-${width}`);
   }
+  await one.setViewportSize({ width: 1440, height: 900 });
+  await one.locator('[data-eid="prov.compare"]').click();
+  await one.locator('[data-eid="tab.equity"]').waitFor({ timeout: 10_000 });
   for (const [width, height] of [[1440, 900], [1280, 832], [960, 640]] as const) {
     await one.setViewportSize({ width, height });
     for (const tab of CLASSES.filter((c) => c.id !== "index").map((c) => c.id)) {
@@ -3080,14 +3090,11 @@ async function sliceEcho(browser: Browser) {
     : fail("echo add_annotation → data-hlines", `p95 ≤ ${P95_MS} ms and max ≤ ${MAX_MS} ms`, `p50=${p50} ms p95=${p95} ms max=${max} ms`);
 }
 
-/** `WALK_ONLY=fits`: Connections fitted as the first run shows it, on `?view=connections`, and through the left bar's account menu. */
+/** `WALK_ONLY=fits`: Connections fitted on `?view=connections` and through the left bar's account menu. */
 async function sliceFits(browser: Browser) {
   const state = ((await read("link")) as { vault: { state: string } }).vault.state;
   if (state === "unsealed") is("fits: link/vault/mint", 200, (await post("link/vault/mint", {})).status);
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(`${await opening(false, "first")}`, { waitUntil: "domcontentloaded" });
-  await onConnections(page);
-  await pageFits(page, "first");
   await page.goto(`${await opening(false, "connections")}`, { waitUntil: "domcontentloaded" });
   await onConnections(page);
   await pageFits(page, "view-connections");

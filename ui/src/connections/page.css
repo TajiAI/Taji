@@ -77,7 +77,7 @@
 .rc-why{display:block;max-width:280px;padding:var(--sp-4) var(--sp-8) var(--sp-8)}
 /* a phone's sessions sit under it */
 .rc-phone.rc-session{padding-left:var(--sp-24)}
-/* a destructive act's confirm (ProviderSwitch.tsx): words, the act on glass (`.confirm-go`, base.css), and Keep */
+/* a destructive act's confirm (Confirm.tsx, RowConfirm): words, the act on glass (`.confirm-go`, base.css), and Keep */
 .tb-menu.confirm-pop{max-width:32ch;padding:var(--sp-12) var(--sp-16)}
 .confirm-title{font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
 .confirm-words{margin-top:var(--sp-4);font-size:var(--fs-table-2);color:var(--ink-2)}
@@ -167,7 +167,9 @@
 /* chips wrap under the name, never clip */
 :is(.connections,.first-accounts) .cx-line{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-4) var(--sp-8)}
 :is(.connections,.first-accounts) .cx-name{font-size:var(--fs-table);font-weight:500;color:var(--ink)}
-:is(.connections,.first-accounts) .cx-chips{display:inline-flex;flex-wrap:wrap;gap:var(--sp-4)}
+/* the chips sit above the row's open, as the trailing act does; a press on a plain chip falls through to the open, a tipped one (Delayed) takes it to show its tip */
+:is(.connections,.first-accounts) .cx-chips{position:relative;z-index:1;display:inline-flex;flex-wrap:wrap;gap:var(--sp-4);pointer-events:none}
+:is(.connections,.first-accounts) .cx-chips [data-tip]{pointer-events:auto}
 :is(.connections,.first-accounts) .cx-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-table-2);color:var(--ink-2)}
 :is(.connections,.first-accounts) .cx-trail{display:inline-flex;align-items:center;justify-content:flex-end}
 /* the trailing act sits above the row's open, so a press on it is its own */
@@ -209,6 +211,7 @@
 
 /* Compare: Back, then the class bar */
 .connections .compare{display:flex;flex-direction:column;min-width:0}
+.connections .compare-title{margin:var(--sp-12) 0 var(--sp-16);font-size:var(--fs-figure);font-weight:500;letter-spacing:-0.03em;line-height:1.2}
 .connections .class-orders{display:flex;flex-direction:column;gap:var(--sp-12);margin-bottom:var(--sp-32)}
 .connections .tabs{margin-bottom:var(--sp-16)}
 .connections .sec-head{display:flex;align-items:center;gap:var(--sp-12);margin:var(--sp-8) 0 var(--sp-12)}
@@ -222,8 +225,8 @@
 .connections .prov-head{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-4)}
 .connections .prov-head-name{font-size:var(--fs-dense);font-weight:400;white-space:nowrap;color:var(--ink-2)}
 /* columns hidden past a matrix's right edge: the table's own mask fades it, and the chip above the heads scrolls to them */
-.connections .wide{display:flex;flex-direction:column;min-width:0}
-.connections .wide .more{align-self:flex-end;margin-bottom:var(--sp-8);font-size:var(--fs-table-3)}
+.connections .class-orders>.wide{display:flex;flex-direction:column;min-width:0}
+.connections .class-orders>.wide .more{align-self:flex-end;margin-bottom:var(--sp-8);font-size:var(--fs-table-3)}
 /* a source no class owns, under every class's sheet */
 .connections .every{display:flex;align-items:center;gap:var(--sp-12);margin:0 0 var(--sp-32);padding:var(--sp-12) var(--sp-16);
   border:1px solid var(--line);border-radius:var(--r-card);font-size:var(--fs-table-2)}

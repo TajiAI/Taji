@@ -110,7 +110,10 @@ export function PhonePicture({ node }: { node: RemoteNode | undefined }) {
   return (
     <figure className="cx-pic cx-phone" data-eid="cx.phone.picture">
       {door ? (
-        <QrStep qr={door} />
+        <>
+          <QrStep qr={door} label={`QR code to open your desk on your phone at ${node!.host}`} />
+          <figcaption>Scan with your phone's camera</figcaption>
+        </>
       ) : (
         <>
           <Smartphone size={48} strokeWidth={1.5} aria-hidden />

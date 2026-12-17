@@ -23,6 +23,10 @@ import RowState, { HandRow } from "./RowState";
 import ProviderTip from "./ProviderTip";
 import { Back } from "./Back";
 
+/** A refused read's line: the kernel's refusal in words, or the error's own message. */
+export const refusedLine = (error: Error): string => (error instanceof Refused ? refusalLine(error.status, error.body) : error.message);
+/** The view's heading takes focus as it mounts, as a provider page's does. */
+const focusIn = (el: HTMLElement | null) => void el?.focus();
 const TIER_LABEL: Record<string, string> = { usage: "Usage", plan: "Plan" };
 export type View = "orders" | "data";
 export const VIEWS = [{ id: "orders", label: "Orders" }, { id: "data", label: "Data" }] as const;
@@ -86,13 +90,16 @@ export function Compare(props: {
   return (
     <Tabs.Root className="compare" value={cls} onValueChange={onCls} data-eid="compare">
       <Back onBack={onBack} eid="compare.back" />
+      <h2 className="compare-title" tabIndex={-1} ref={focusIn} data-eid="compare.title">
+        Compare coverage
+      </h2>
       <div className="class-bar" ref={setBar}>
         <TabBar value={cls} label="Instrument classes" eid="tabs" tabs={CLASSES.map((c) => ({ value: c.id, name: c.name, eid: `tab.${c.id}` }))} />
       </div>
       <div className="sec-head">
-        <h2 className="flip-title">
+        <h3 className="flip-title">
           <Flip faces={VIEWS} value={view} onValueChange={setView} eid="view.flip" />
-        </h2>
+        </h3>
         <button type="button" className="node" onClick={onLens} data-eid={`connections.${cls}.${view}.node`} {...tipKeys("agentLens")}>
           As your agent reads it
         </button>
@@ -114,7 +121,7 @@ export function Compare(props: {
             />
           ) : formsRefused ? (
             <p className="class-none" data-eid={`cap.${c.id}.refused`}>
-              {`Taji could not read its link forms: ${formsRefused instanceof Refused ? refusalLine(formsRefused.status, formsRefused.body) : formsRefused.message}`}
+              {`Taji could not read its link forms: ${refusedLine(formsRefused)}`}
             </p>
           ) : (
             <div className="class-frame" data-eid={`cap.${c.id}.frame`} aria-busy="true" />

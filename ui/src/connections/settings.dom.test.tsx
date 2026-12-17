@@ -50,14 +50,14 @@ async function mount() {
 
 const find = (eid: string) => host!.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
 
-test("the page is Settings' one card, its groups in order and untitled, Startup only where the window can open at login", async () => {
+test("the page is Settings' one card, its sections in order, each under its h2, Startup only where the window can open at login", async () => {
   await mount();
   expect(find("settings.head")!.querySelector("h1")!.textContent).toBe("Settings");
   const sections = [...host!.querySelectorAll("[data-eid^='settings.']")].map((one) => one.getAttribute("data-eid")).filter((eid) => eid !== "settings.head");
   expect(sections).toEqual(["settings.vault", "settings.recorder", "settings.voice"]);
   const card = host!.querySelector(".settings-card")!;
   for (const eid of sections) expect(card.contains(find(eid!))).toBe(true);
-  expect(host!.querySelector("h2")).toBeNull();
+  expect(sections.map((eid) => find(eid!)!.querySelector("h2")!.textContent)).toEqual(["Vault", "Recorder", "Voice"]);
   expect(find("settings.vault")!.querySelector('[data-eid="vault.row"]')).not.toBeNull();
   expect(find("vault.settings")!.textContent).toBe("Manage");
   expect(find("settings.recorder")!.querySelector('[data-eid="recorder.row"]')).not.toBeNull();

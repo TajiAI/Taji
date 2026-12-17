@@ -62,7 +62,6 @@ export default function Voice() {
           rows={rows}
           rowKey={(one) => one.row.id}
           empty={read.error ? `Taji could not read its voice providers: ${read.error.message}` : ""}
-          group={() => "Voice"}
           onRow={({ row, door }) => (row.state === "locked" ? unlockAgain() : openLink(door!))}
           picks={({ row, door }) => row.state === "locked" || door !== null}
           rowProps={({ row }) => ({ className: "prov", "data-eid": `voice.${row.id}` })}
