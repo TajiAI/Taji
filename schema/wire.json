@@ -40312,6 +40312,13 @@
               "string",
               "null"
             ]
+          },
+          "with_option": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Per product only an option serves for the class, by product word, `with <option label> on`; empty where none.",
+            "type": "object"
           }
         },
         "required": [
@@ -40334,7 +40341,8 @@
           "offered_data",
           "reads",
           "fills",
-          "sampled"
+          "sampled",
+          "with_option"
         ],
         "type": "object"
       },
