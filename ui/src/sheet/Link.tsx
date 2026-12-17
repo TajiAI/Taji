@@ -2,7 +2,7 @@
 // this component's state until they are posted and are cleared on the post; nothing here logs them or writes them to
 // the DOM beyond the input that holds them.
 import { Dialog } from "@base-ui/react/dialog";
-import { ArrowUpRight, Check, CircleAlert, Fingerprint } from "lucide-react";
+import { ArrowUpRight, Check, CircleAlert, EyeOff, ShieldCheck } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type LinkNode, invalidate, useNode, verb } from "@taji/plugin";
@@ -38,12 +38,12 @@ import type { RemoteNode } from "../connections/Remote";
 import { money } from "@taji/kit/book/rows";
 import "../link/sheet.css";
 import Wipe from "./Wipe";
-import { deviceName, deviceNote } from "../link/device";
+import { deviceIcon, deviceName, deviceNote } from "../link/device";
 import QrStep from "../link/QrStep";
 import { standing, walked, when, yoursOf, type Can, type Flow, type FlowAt, type FlowsNode, type Hand as FlowHand } from "../link/flows";
 import HandStrip from "../agent/HandStrip";
 import { StepHead, Steps } from "../link/Steps";
-import { BY_PASSWORD, Saved, VaultRows } from "../link/Vault";
+import { Saved, VaultRows } from "../link/Vault";
 import { enroll, forget, forgotten, generatePassword, prove, rekey, seal, unlock, unlockBy } from "./vault";
 
 /** A non-negative decimal the kernel's `data_budget` takes as a string. */
@@ -169,8 +169,10 @@ export default function Link({ asked }: { asked: Asked }) {
   // A Paper/Live switch is the sheet's own: the page asked for one form.
   const [form, setForm] = useState(asked.form);
   const provider = forms?.find((one) => one.form === form) ?? null;
+  // While a minted backup password shows, only "I saved it" closes: Esc does nothing.
+  const held = useRef(false);
   return (
-    <Dialog.Root open onOpenChange={(now) => !now && done()} disablePointerDismissal={onPhone()}>
+    <Dialog.Root open onOpenChange={(now) => !now && !held.current && done()} disablePointerDismissal={onPhone()}>
       <Dialog.Portal>
         {form === "budget" ? (
           <Budget link={link} />
@@ -179,7 +181,7 @@ export default function Link({ asked }: { asked: Asked }) {
         ) : provider !== null && onPhone() && deviceOnly(provider) !== null ? (
           <Finish provider={provider} />
         ) : form === "vault" || provider !== null ? (
-          <Body key={form} provider={provider} forms={forms ?? []} link={link} again={asked.again && form === "vault"} onForm={setForm} />
+          <Body key={form} provider={provider} forms={forms ?? []} link={link} again={asked.again && form === "vault"} held={held} onForm={setForm} />
         ) : forms === undefined ? null : (
           <Pane initialFocus data-eid="link.sheet" data-form="said" data-state="done">
             <div className="ls-pad">
@@ -231,12 +233,14 @@ function Body({
   forms,
   link,
   again,
+  held,
   onForm,
 }: {
   provider: LinkForm | null;
   forms: LinkForm[];
   link: LinkNode | undefined;
   again: boolean;
+  held: RefObject<boolean>;
   onForm: (form: Form) => void;
 }) {
   const form = provider?.form ?? "vault";
@@ -253,11 +257,11 @@ function Body({
   const [typed, setTyped] = useState<Typed>(() => shown(provider));
   // A metered provider's first link also sets the device's data budget.
   const [budget, setBudget] = useState("");
-  // The backup password generated for the seal, `by` the device it asks first, shown until "I saved it" seals under it.
+  // The backup password the seal minted, `by` the device it sealed with, shown once until "I saved it".
   const [minted, setMinted] = useState<{ password: string; by: string | null } | null>(null);
-  const [mintedSaid, sayMinted] = useSaid();
-  // A vault sealed elsewhere drops the password shown here: nothing will ever be sealed under it.
-  if (minted !== null && vault !== "unsealed" && phase !== "posting") setMinted(null);
+  useEffect(() => void (held.current = minted !== null), [minted, held]);
+  // The device could not ask: the next seal goes by the password alone.
+  const [bare, setBare] = useState(false);
   // `said` is why the device cannot open the vault now: a note under the password field, not its error.
   const [note, setNote] = useState(false);
   // The unlock by the backup password, asked for or forced by the device.
@@ -268,8 +272,9 @@ function Body({
 
   const step: Step = finished ?? left[0]!;
   const asksBudget = provider !== null && (link?.metered ?? []).includes(provider.plugin) && link?.data_budget == null;
-  const device = deviceName(link);
-  const unbound = deviceNote(link);
+  const device = step === "mint" && bare ? null : deviceName(link);
+  const DeviceIcon = deviceIcon(link);
+  const unbound = device === null ? null : deviceNote(link);
   // The device opens the vault where it can and holds a slot; else the password does.
   const asks = step === "unlock" && device !== null && link?.vault?.device?.enrolled === true;
   const typing = step === "unlock" && (backup || !asks);
@@ -421,28 +426,25 @@ function Body({
     setPhase("refused");
   };
 
-  // Nothing is sealed until "I saved it": Done, Esc, a step change or a quit before it loses nothing.
-  const show = (by: string | null) => {
-    say(null);
-    sayMinted(null);
-    setPhase("idle");
-    setMinted({ password: generatePassword(), by });
-  };
-  const sealIt = async (by: string | null) => {
-    if (minted === null || phase === "posting") return;
+  // The device asks first; the kernel mints the backup password and seals under both before it answers.
+  const sealIt = async () => {
     setPhase("posting");
-    const got = await seal(by, minted.password);
-    if (got !== "ok") {
-      setPhase("idle");
-      setMinted({ ...minted, by });
-      return sayMinted(got.said);
+    say(null);
+    const got = await seal(device);
+    if (got === "sealed") {
+      void invalidate("link");
+      return form === "vault" ? leave() : setPhase("idle");
     }
-    // Read before the shown password goes, so a provider's form never flashes its seal step again.
-    await invalidate("link");
-    sayMinted(null);
-    setMinted(null);
-    opened("mint");
+    if ("said" in got) {
+      if (got.bare) setBare(true);
+      return refuse(got.said);
+    }
+    setMinted({ password: got.password, by: device });
+    setPhase("idle");
+    void invalidate("link");
   };
+  // A provider's form goes on to its key; the vault's own closes.
+  const savedIt = () => (form === "vault" ? leave() : setMinted(null));
   const unlockDevice = async () => {
     setPhase("posting");
     say(null);
@@ -508,7 +510,7 @@ function Body({
     if (step === "provider" && provider!.post !== null) {
       if (Date.now() - movedAt.current < STAND) return;
       void linkIt(provider!);
-    } else if (step === "mint") show(device);
+    } else if (step === "mint") void sealIt();
     else if (step === "unlock" && !typing) void unlockDevice();
     else if (step === "unlock" && password !== "") void unlockPassword();
     else if (step === "unlock") refuse("Type your backup password");
@@ -516,31 +518,29 @@ function Body({
 
   // A flow standing on a kept failure says it as `at.say` on its step, never also the post's reason.
   const error = step === "provider" && flow?.at?.word ? null : <Refusal phase={phase} said={said} />;
-  const vaultStep = step === "provider" ? null : vaultCopy()[step];
+  const vaultStep = step === "provider" ? null : vaultCopy(link)[step];
   const done = phase === "done";
   // While the standing step is the agent's, the body is its title and the strip; the user's acts come back with Take over.
   const driving = hand !== null && stand !== null && !yoursOf(stand) && !done;
 
   let fields: ReactNode = null;
-  if (minted !== null) {
-    fields = (
-      <Saved password={minted.password} eid="link.sheet.saved" busy={phase === "posting"} said={mintedSaid} onSaved={() => void sealIt(minted.by)}>
-        {minted.by !== null && mintedSaid !== null && (
-          <button type="button" className="ls-quiet" data-eid="link.sheet.saved.bare" disabled={phase === "posting"} onClick={() => void sealIt(null)}>
-            {BY_PASSWORD}
-          </button>
-        )}
-      </Saved>
-    );
-  } else if (!done && step === "rekey") {
+  if (!done && step === "rekey") {
     fields = <VaultRows link={link} acts={{ enroll, prove, rekey, generate: generatePassword }} />;
-  } else if (!done && step === "mint" && device !== null) {
+  } else if (!done && step === "mint") {
+    const [stays, unseen] = vaultCopy(link).mint.facts;
     fields = (
       <>
+        <ul className="ls-facts" data-eid="link.sheet.facts">
+          <li>
+            <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />
+            {stays}
+          </li>
+          <li>
+            <EyeOff size={16} strokeWidth={1.75} aria-hidden="true" />
+            {unseen}
+          </li>
+        </ul>
         {unbound && <p className="ls-note">{unbound}</p>}
-        <button type="button" className="ls-quiet" data-eid="link.sheet.bare" disabled={phase === "posting"} onClick={() => show(null)}>
-          {BY_PASSWORD}
-        </button>
       </>
     );
   } else if (!done && typing) {
@@ -580,7 +580,7 @@ function Body({
     );
   }
   // The key's fields; a callback is no secret: it shows.
-  if (!done && !vaultStep && provider && minted === null && !signing && !pairing)
+  if (!done && !vaultStep && provider && !signing && !pairing)
     fields = (
       <>
         {own.some((one) => one.kind === "secret") && <Named form={form} />}
@@ -795,6 +795,27 @@ function Body({
       />
     ) : null;
 
+  if (minted !== null) {
+    const words = vaultCopy(link).saved(minted.by);
+    return (
+      <Pane initialFocus data-eid="link.sheet" data-form={form} data-state="saved" data-step="saved">
+        <div className="ls-pad">
+          <div className="ls-head">
+            <Dialog.Title className="t-title ls-title">{words.title}</Dialog.Title>
+          </div>
+          <p className="t-body ls-lede">{words.lede}</p>
+          <Saved password={minted.password} eid="link.sheet.saved" line={false} onSaved={savedIt} />
+          <ul className="ls-facts">
+            <li>
+              <CircleAlert size={16} strokeWidth={1.75} aria-hidden="true" />
+              {words.fact}
+            </li>
+          </ul>
+        </div>
+      </Pane>
+    );
+  }
+
   return (
     <Pane
       // The open vault's settings take no focus: its first act is a switch, not a question.
@@ -964,7 +985,7 @@ function Body({
                 </Button>
               </div>
             )}
-            {minted === null && <div className="ls-foot">
+            <div className="ls-foot">
               {footText !== null && <span className="t-body">{footText}</span>}
               {(connecting || pairing) && phase === "refused" && error}
               {remote && done && <Said className="ls-err" data-eid="link.sheet.error" said={lapse} />}
@@ -1020,7 +1041,7 @@ function Body({
                   ref={(vaultStep && !typing) || (step === "provider" && (pairing || typedFirst === undefined)) ? (el) => void (first.current = el) : undefined}
                 >
                   {phase === "posting" && <i className="spin" aria-hidden="true" />}
-                  {vaultStep && !typing && device !== null && phase !== "posting" && <Fingerprint size={16} strokeWidth={1.75} aria-hidden="true" />}
+                  {vaultStep && !typing && device !== null && phase !== "posting" && <DeviceIcon size={16} strokeWidth={1.75} aria-hidden="true" />}
                   {unseated
                     ? `This build cannot link ${provider!.title} yet`
                     : phase === "posting"
@@ -1030,13 +1051,13 @@ function Body({
                     : vaultStep
                       ? typing || device === null
                         ? vaultStep.act
-                        : `${vaultStep.act} with ${device}`
+                        : `${vaultStep.by} with ${device}`
                       : pairing
                         ? "Show a new code"
                         : provider!.act}
                 </Button>
               )}
-            </div>}
+            </div>
           </>)
         )}
       </form>

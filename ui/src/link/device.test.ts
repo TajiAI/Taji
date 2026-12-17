@@ -6,7 +6,6 @@ import { enroll, generatePassword, prove, rekey, seal, unlock } from "../sheet/v
 import { deviceName, deviceNote } from "./device";
 import { VaultRows } from "./Vault";
 
-const GROUPS = /^[A-HJ-NP-Z2-9]{5}(-[A-HJ-NP-Z2-9]{5}){3}$/;
 let posted: { path: string; body: unknown }[] = [];
 let answer: { status: number; body: unknown } = { status: 200, body: {} };
 const real = globalThis.fetch;
@@ -60,23 +59,26 @@ test("an unbound device shows the tier note where offered; a bound one and no de
   expect(renderToStaticMarkup(createElement(VaultRows, { link: bound, acts }))).not.toContain(note);
 });
 
-test("a seal by the device is one mint asking it under the password shown; by the password alone, no device", async () => {
-  const password = generatePassword();
-  expect(password).toMatch(GROUPS);
-  expect(await seal("Touch ID", password)).toBe("ok");
-  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { password, device: true } }]);
+test("a seal is one mint posting no password: the device asks first, and the password shown is the kernel's", async () => {
+  answer = { status: 200, body: { password: "K7XPM-RQ4HT-W9Z2N-BC6FE" } };
+  expect(await seal("Touch ID")).toEqual({ password: "K7XPM-RQ4HT-W9Z2N-BC6FE" });
+  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { device: true } }]);
   posted = [];
-  await seal(null, password);
-  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { password } }]);
+  await seal(null);
+  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { device: false } }]);
 });
 
-test("a seal's refusals are said beside the password shown: an unavailable device named, any other in the kernel's words", async () => {
+test("a seal's refusals in the user's words: a device that cannot ask goes bare, a vault sealed already is done", async () => {
   refused("cancelled");
-  expect(await seal("Touch ID", "PW")).toEqual({ said: "Cancelled" });
+  expect(await seal("Touch ID")).toEqual({ said: "Touch ID was cancelled. Taji seals the vault before any key; try again." });
   refused("device_unavailable");
-  expect(await seal("Touch ID", "PW")).toEqual({ said: "Touch ID is unavailable. Use a backup password only, and turn Touch ID on later in Connections." });
+  expect(await seal("Touch ID")).toEqual({ said: "Touch ID isn't available now.", bare: true });
+  refused("vault_busy");
+  expect(await seal("Touch ID")).toEqual({ said: "Taji is busy with the vault; try again." });
+  refused("already_sealed");
+  expect(await seal("Touch ID")).toBe("sealed");
   refused("vault");
-  expect(await seal("Touch ID", "PW")).toEqual({ said: "Vault" });
+  expect(await seal("Touch ID")).toEqual({ said: "Vault" });
 });
 
 test("an unlock by the device posts no body the kernel reads; a device that cannot open it now is the password field", async () => {

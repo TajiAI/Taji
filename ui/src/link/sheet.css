@@ -82,6 +82,8 @@ html:not(.sheet-view) .lsheet:not(.glass-pane){z-index:41;top:var(--frame-gap);r
 .ls-quiet:hover{color:var(--ink)}
 /* guidance, not a state: --pend is for what waits */
 .lsheet .ls-note{font-size:var(--fs-ui);color:var(--ink-2)}
+.ls-facts{display:flex;flex-wrap:wrap;gap:var(--sp-8) var(--sp-16);margin-top:var(--sp-12);padding:0;list-style:none;font-size:var(--fs-ui);color:var(--ink-2)}
+.ls-facts li{display:inline-flex;align-items:center;gap:var(--sp-6)}
 .ls-one{margin-top:var(--sp-16)}
 .ls-go{flex:none}
 /* a pasted secret that is no password (a sign-in's address): its characters hidden without a password field */

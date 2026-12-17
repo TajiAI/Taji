@@ -344,7 +344,7 @@ function figure(text: string): number {
 /** Equal to what the page's rounding can print: two decimals, or three digits behind a K, M or B. */
 const close = (shown: number, value: number) => Math.abs(shown - value) <= Math.max(0.0051, Math.abs(value) >= 1e4 ? Math.abs(value) * 0.006 : 0);
 
-/** The device the kernel probed, by name: its seal act is the device's, and the backup password's alone is a second act; null, the one act seals by the password. */
+/** The device the kernel probed, by name: the seal act is the device's; null, it seals by the password alone. */
 const device = async () => deviceName((await read("link")) as LinkNode);
 
 /** The middle of the price axis the page itself drew: a level sure to be seen. */
@@ -2651,6 +2651,26 @@ async function derived<T>(one: Page, verb: string, act: () => Promise<T>): Promi
   return done;
 }
 
+/**
+ * The seal by the backup password alone, from the vault's seal step: where a device would ask, nobody is here to
+ * answer its prompt, so the first mint answers `device_unavailable` and the act it leaves, "Seal vault", posts
+ * `device: false`. Returns the password the kernel minted.
+ */
+async function sealBare(one: Page, tag: string): Promise<string> {
+  const act = one.locator('[data-eid="link.sheet.submit"]');
+  if (await device()) {
+    const refusal = JSON.stringify({ error: "device_unavailable", reason: "device unavailable" });
+    await one.route("**/verb/link/vault/mint", (route) => route.fulfill({ status: 409, contentType: "application/json", body: refusal }), { times: 1 });
+    await act.click();
+    const bare = await until(async () => (((await act.textContent()) ?? "").trim() === "Seal vault" ? true : null), 5_000);
+    is(`${tag} a device that cannot ask leaves Seal vault`, true, bare ?? false);
+  }
+  return derived(one, "mint", async () => {
+    await act.click();
+    return savedOnce(one, tag, "link.sheet.saved");
+  });
+}
+
 /** The backup password a seal shows once at `eid`: its shape, its copy line, Copy, then "I saved it". Returns the password. */
 async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
   const shown = one.locator(`[data-eid="${eid}.password"]`);
@@ -2659,11 +2679,8 @@ async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
   GROUPS.test(password)
     ? pass(`${tag} the seal shows four groups of five`, "matches")
     : fail(`${tag} the seal shows four groups of five`, "XXXXX-XXXXX-XXXXX-XXXXX", password);
-  is(
-    `${tag} it says to save it`,
-    1,
-    await one.getByText("Your backup password always opens the vault. Save it in your password manager: Taji shows it once.", { exact: true }).count(),
-  );
+  is(`${tag} it says it shows once`, 1, await one.getByText(/^Shown once\. It opens your vault /).count());
+  is(`${tag} no close while it shows`, 0, await one.locator('[data-eid="link.sheet.close"]').count());
   await one.context().grantPermissions(["clipboard-write"]);
   await one.locator(`[data-eid="${eid}.copy"]`).click();
   const copied = await until(async () => ((((await one.locator(`[data-eid="${eid}.copy"]`).textContent()) ?? "").trim() === "Copied") ? true : null), 5_000);
@@ -2680,12 +2697,13 @@ async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
  */
 async function sliceLink(browser: Browser) {
   const noise: string[] = [];
-  // The wrong password is the walk's own act, and its answer is the one asked for.
+  // The wrong password and the stubbed device refusal (`sealBare`) are the walk's own acts, their answers the ones asked for.
   // The desk view's panes are the chart's own traffic, measured in its slices.
   const ours = (url: string) =>
     !url.endsWith("/favicon.ico") &&
     !noImport(url) &&
     !url.endsWith("/verb/link/vault/unlock") &&
+    !url.endsWith("/verb/link/vault/mint") &&
     !url.includes("/chart/");
   const heard = (one: Page) => {
     one.on("console", (said) => {
@@ -2742,10 +2760,9 @@ async function sliceLink(browser: Browser) {
   const seal = await sheet("alpaca-paper");
   // The flow stands on its vault step while the vault is unsealed (`at`), so the sheet opens there, past the brief.
   is("l0 an unsealed vault opens the flow on its vault step, not the brief", "mint", await sheetOf(seal).getAttribute("data-step"));
-  is("l0 the seal step comes first", sealer ? `Seal your vault with ${sealer}` : "Seal your vault", ((await seal.locator('[data-eid="link.sheet.submit"]').textContent()) ?? "").trim());
+  is("l0 the seal step comes first", sealer ? `Seal with ${sealer}` : "Seal vault", ((await seal.locator('[data-eid="link.sheet.submit"]').textContent()) ?? "").trim());
   is("l0 the seal step has no password field", 0, await seal.locator('[data-eid="link.sheet.password"]').count());
-  is("l0 the seal by a backup password alone is a second act beside a device", sealer ? 1 : 0, await seal.locator('[data-eid="link.sheet.bare"]').count());
-  is("l0 the seal step names no platform", false, /\bMac\b|computer/.test(await sheetOf(seal).innerText()));
+  is("l0 the seal step names the machine the vault lives on", true, /this (Mac|PC|computer)/.test(await sheetOf(seal).innerText()));
   // The key's fields come on a later step: none is drawn until the vault is sealed.
   is("l0 no key field while the vault step stands", 0, await seal.locator('[data-eid="link.sheet.key"]').count());
   await shoot(seal, "link-seal");
@@ -2771,12 +2788,8 @@ async function sliceLink(browser: Browser) {
   await shoot(minting, "link-vault");
 
   // ── l2. mint ──────────────────────────────────────────────────────────────
-  await minting.locator(`[data-eid="link.sheet.${sealer ? "bare" : "submit"}"]`).click();
-  const backup = await derived(minting, "mint", () => savedOnce(minting, "l2", "link.sheet.saved"));
-  const minted = await until(async () => ((await sheetOf(minting).getAttribute("data-state")) === "done" ? true : null));
-  is("l2 the mint lands done", true, minted ?? false);
+  const backup = await sealBare(minting, "l2");
   is("l2 the vault reads unlocked", "unlocked", await vault());
-  await shoot(minting, "link-sealed");
   await minting.close();
 
   // ── l3. locked on relaunch: the page opens the pane on the vault, the sheet on its unlock ──
@@ -3102,13 +3115,14 @@ async function sliceFits(browser: Browser) {
  */
 async function sliceFirst(browser: Browser) {
   const noise: string[] = [];
-  // The wrong password is the walk's own act, and its 409 is the answer asked for, as are
-  // w7's stubbed TradeStation refusal and l4's bogus pair. w10's desk view mounts panes, whose chart traffic is
+  // The wrong password is the walk's own act, and its 409 is the answer asked for, as are `sealBare`'s stubbed device
+  // refusal, w7's stubbed TradeStation refusal and l4's bogus pair. w10's desk view mounts panes, whose chart traffic is
   // measured in their own slices.
   const ours = (url: string) =>
     !url.endsWith("/favicon.ico") &&
     !noImport(url) &&
     !url.endsWith("/verb/link/vault/unlock") &&
+    !url.endsWith("/verb/link/vault/mint") &&
     !url.endsWith("/verb/link/venue/oauth") &&
     !url.endsWith("/verb/link/venue/link") &&
     !url.includes("/chart/");
@@ -3218,11 +3232,9 @@ async function sliceFirst(browser: Browser) {
   // ── w8. the first Link seals by a backup password, shown once ────────────
   const sealer = await device();
   is("w8 the first Link opens on the vault's seal", "mint", await at(ts, "link.sheet").getAttribute("data-step"));
-  is("w8 the seal is the device's act", sealer ? `Seal your vault with ${sealer}` : "Seal your vault", ((await at(ts, "link.sheet.submit").textContent()) ?? "").trim());
+  is("w8 the seal is the device's act", sealer ? `Seal with ${sealer}` : "Seal vault", ((await at(ts, "link.sheet.submit").textContent()) ?? "").trim());
   is("w8 no password field at seal", 0, await at(ts, "link.sheet.password").count());
-  // Never the device's own act: its prompt has no one to answer it here.
-  await at(ts, sealer ? "link.sheet.bare" : "link.sheet.submit").click();
-  const generated = await derived(ts, "mint", () => savedOnce(ts, "w8", "link.sheet.saved"));
+  const generated = await sealBare(ts, "w8");
   is("w8 the vault reads unlocked", "unlocked", await vault());
   is("w8 the page never holds the password", false, (await page.content()).includes(generated));
   // The sign-in blocks the post until it ends; the kernel, not the page, opens the browser.
@@ -3395,9 +3407,9 @@ async function sliceFirst(browser: Browser) {
   await lost.close();
   // Sealed again on the sheet's vault form, so the slices after this one meet an open vault.
   const reseal = await formOf("vault");
-  await at(reseal, `link.sheet.${(await device()) ? "bare" : "submit"}`).click();
-  await derived(reseal, "mint", () => savedOnce(reseal, "w13", "link.sheet.saved"));
-  is("w13 the vault seals again", true, (await until(async () => ((await at(reseal, "link.sheet").getAttribute("data-state")) === "done" ? true : null))) ?? false);
+  await sealBare(reseal, "w13");
+  is("w13 I saved it closes the view", true, (await until(async () => ((await reseal.evaluate(() => (window as unknown as { closed_itself?: boolean }).closed_itself)) ? true : null), 5_000)) ?? false);
+  is("w13 the vault seals again", "unlocked", await vault());
   await reseal.close();
 
   // ── w14. the slice said nothing on the console ────────────────────────────

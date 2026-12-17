@@ -235,9 +235,6 @@ export function Saved({
   );
 }
 
-/** The seal's way on without the device: the password slot alone, the device turned on later. */
-export const BY_PASSWORD = "Use a backup password only";
-
 const SOON = 10 * 60;
 
 /** `locks_at` as `HH:MM` in the display zone while it is within 10 minutes, else null. */

@@ -2989,10 +2989,10 @@ export function install(scene: Scene): () => void {
         if (answer.after) await new Promise((wake) => setTimeout(wake, answer.after));
         return json(answer.status, answer.body);
       }
-      // A seal or an unlock opens the vault, as the kernel's do; a seal answers the password it sealed under, and enrols the
+      // A seal or an unlock opens the vault, as the kernel's do; a seal answers the password it minted, and enrols the
       // device's slot when it asked the device.
       if (link && (at === "link/vault/mint" || at === "link/vault/unlock" || at === "link/vault/unlock_device")) {
-        const { password = "MOCK1-MOCK2-MOCK3-MOCK4", device } = (body ?? {}) as { password?: string; device?: true };
+        const { password = "MOCK1-MOCK2-MOCK3-MOCK4", device } = (body ?? {}) as { password?: string; device?: boolean };
         const slot = (link as unknown as LinkNode).vault.device;
         const enrolled = at === "link/vault/mint" ? device === true : slot?.enrolled;
         scene.tree.link = { ...link, vault: { ...link.vault, state: "unlocked", ...(slot && { device: { ...slot, enrolled } }) } };
