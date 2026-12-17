@@ -1,4 +1,12 @@
 {
+  "delays": {
+    "alpaca": [
+      {
+        "class": "equity",
+        "lag_s": 900
+      }
+    ]
+  },
   "rows": [
     {
       "class": "equity",
