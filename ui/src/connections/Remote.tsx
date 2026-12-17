@@ -1,21 +1,20 @@
-// Connections' Remote Control: the Vault card's second row, off `GET /read/remote`. Its first switch-on opens the link
-// sheet (the form seated on `remote/link`); after it the switch serves (`remote/link`) and stops (`remote/stop`). ••• lists
-// the paired phones, each with Forget and under it its open sessions, each with Sign out, then Pair a phone and Sign out of Tailscale.
-import { createColumnHelper } from "@tanstack/react-table";
+// Connections' Remote Control, the Your phone card's row, off `GET /read/remote`. Set up opens the link sheet (the form
+// seated on `remote/link`); once set up, ••• lists the paired phones, each with Forget and under it its open sessions,
+// each with Sign out, then Turn on (`remote/link`) or Turn off (`remote/stop`), Pair a phone and Sign out of Tailscale.
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
-import { Ellipsis } from "lucide-react";
+import { CircleAlert, Ellipsis, Smartphone } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 import { invalidate, useDisplayTz, useNode, verb } from "@taji/plugin";
 import { onPhone } from "@taji/plugin/host";
 import IconAct from "@taji/kit/ui/IconAct";
 import { MenuPop } from "@taji/kit/ui/Pop";
-import Switch from "@taji/kit/ui/Switch";
-import Table, { features } from "@taji/kit/table/Table";
+import { Button } from "@taji/kit/liquikit/button";
 import { refusal, type FormsNode, type LinkForm } from "../link/forms";
 import type { FlowsNode } from "../link/flows";
 import { openLink } from "../link/Sheet";
-import { RowName, stamp } from "./Channels";
+import { stamp } from "./Channels";
+import Row from "./Row";
 import RowConfirm from "./Confirm";
 import { HandRow } from "./RowState";
 
@@ -49,16 +48,12 @@ export type RemoteNode = {
 /** How far ahead the row warns of the arm's sign-out. */
 const WARN_S = 14 * 24 * 3600;
 
-const paired = (n: number) => (n === 0 ? "No phone paired" : n === 1 ? "1 phone paired" : `${n} phones paired`);
-
-/** The row's line under its name: on, the phone seen last; off, how many stay paired; linking with a phone, a
- *  relaunch turning back on. */
-export function remoteLine(node: RemoteNode, zone: string): string {
-  if (node.state === "unset") return "Use Taji from your phone";
+/** The row's line under its name: on, where the phone reaches it; a relaunch turning back on with a phone kept. */
+export function remoteLine(node: RemoteNode): string {
+  if (node.state === "unset") return "Not set up";
   if (node.state === "linking") return node.devices.length > 0 ? "Turning on" : "Finish setting up";
-  if (node.state === "off" || node.devices.length === 0) return paired(node.devices.length);
-  const last = node.devices.reduce((a, b) => ((b.seen_utc ?? 0) > (a.seen_utc ?? 0) ? b : a));
-  return last.seen_utc === null ? last.name : `${last.name} · ${stamp(last.seen_utc, zone)}`;
+  if (node.state === "off") return "Off";
+  return node.host ? `On · ${node.host}` : "On";
 }
 
 /** The sign-out the row warns of, within `WARN_S`. */
@@ -96,24 +91,6 @@ const sessionLine = (one: RemoteSession, zone: string) =>
 /** `said` is the last act's refusal, the row's line until the next act. */
 type Shown = { node: RemoteNode; form: LinkForm; zone: string; said: string | null; say: (said: string | null) => void };
 
-const col = createColumnHelper<typeof features, Shown>();
-const columns = col.columns([
-  col.display({
-    id: "name",
-    header: "",
-    cell: (c) => {
-      const { node, zone, said } = c.row.original;
-      const warn = node.state === "reconnecting" ? "Reconnecting" : expiring(node, zone);
-      return <RowName mark={null} name="Remote Control" eid="remote" caption={remoteLine(node, zone)} error={said ?? failed(node)} warn={warn} />;
-    },
-  }),
-  col.display({
-    id: "link",
-    header: "",
-    cell: (c) => <RemoteActs {...c.row.original} />,
-  }),
-]);
-
 /** Remote Control's row; nothing while the build seats no remote form or `read/remote` has not answered. */
 export default function Remote() {
   const forms = useNode<FormsNode>("link/forms").data?.forms;
@@ -122,15 +99,29 @@ export default function Remote() {
   const zone = useDisplayTz();
   const [said, say] = useState<string | null>(null);
   if (!form || (!read.data && !read.error)) return null;
+  if (!read.data) return <p className="cx-refused">Taji could not read Remote Control: {read.error!.message}</p>;
+  const node = read.data;
+  const warn = node.state === "reconnecting" ? "Reconnecting" : expiring(node, zone);
+  const alert = said ?? failed(node) ?? warn;
   return (
-    <div data-eid="remote.list">
-      <Table
-        columns={columns}
-        rows={read.data ? [{ node: read.data, form, zone, said, say }] : []}
-        rowKey={() => "remote"}
-        empty={read.error ? `Taji could not read Remote Control: ${read.error.message}` : ""}
-        onRow={() => openLink(form.form)}
-        rowProps={() => ({ "data-eid": "remote" })}
+    <div className="cx-rows" data-eid="remote.list">
+      <Row
+        eid="remote"
+        logo={<Smartphone size={20} strokeWidth={1.75} aria-hidden />}
+        name="Remote Control"
+        sub={
+          <span data-eid="remote.state">
+            {alert ? (
+              <span className={said ?? failed(node) ? "mark failed" : "mark"}>
+                <CircleAlert size={16} strokeWidth={1.75} aria-hidden />
+                {alert}
+              </span>
+            ) : (
+              remoteLine(node)
+            )}
+          </span>
+        }
+        trailing={<RemoteActs node={node} form={form} zone={zone} said={said} say={say} />}
       />
     </div>
   );
@@ -172,7 +163,7 @@ function RemoteActs({ node, form, zone, said, say }: Shown) {
         <Popover.Root open={asking !== null} onOpenChange={(next) => next || ask(null)}>
           <Menu.Root onOpenChange={(open) => open && void invalidate("remote")}>
             <Menu.Trigger
-              ref={(el: HTMLElement | null) => void (row.current = el?.closest("tr") ?? null)}
+              ref={(el: HTMLElement | null) => void (row.current = el?.closest(".cx-row") ?? null)}
               render={<IconAct label="Remote Control actions" eid="remote.more" icon={Ellipsis} tip="More" />}
             />
             <MenuPop anchor={row} align="end" data-eid="remote.actions">
@@ -214,6 +205,14 @@ function RemoteActs({ node, form, zone, said, say }: Shown) {
                 </Fragment>
               ))}
               {node.devices.length > 0 && <Menu.Separator className="tb-sep" />}
+              <Menu.Item
+                className="tb-item"
+                data-eid="remote.link"
+                disabled={busy}
+                onClick={() => void (on ? post("remote/stop", {}) : post("remote/link", {}))}
+              >
+                {on ? "Turn off Remote Control" : "Turn on Remote Control"}
+              </Menu.Item>
               <Menu.Item className="tb-item" data-eid="remote.pair" onClick={() => openLink(form.form)}>
                 Pair a phone
               </Menu.Item>
@@ -268,16 +267,10 @@ function RemoteActs({ node, form, zone, said, say }: Shown) {
           )}
         </Popover.Root>
       )}
-      {on ? (
-        <Switch eid="remote.link" label="Turn off Remote Control" on disabled={busy ? "" : undefined} onValueChange={(next) => next || void post("remote/stop", {})} />
-      ) : (
-        <Switch
-          eid="remote.link"
-          label="Turn on Remote Control"
-          on={false}
-          disabled={busy ? "" : undefined}
-          onValueChange={(next) => next && (node.state === "off" ? void post("remote/link", {}) : openLink(form.form))}
-        />
+      {!set && (
+        <Button variant="glass" size="small" data-eid="remote.setup" onClick={() => openLink(form.form)}>
+          Set up
+        </Button>
       )}
     </span>
   );

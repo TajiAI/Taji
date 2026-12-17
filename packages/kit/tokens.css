@@ -33,7 +33,7 @@
   /* 4.5:1 on what they rest on (tokens.test.ts) */
   --ink:   #e5e6e8;
   --ink-2: #b4b4b8;  /* body and secondary text, column heads: ~9:1 on --ground, 4.5:1 on the hover and pressed fills too */
-  --ink-3: #808185;  /* hints, disabled: 4.5:1 on the panels; never the only carrier of a fact */
+  --ink-3: #818286;  /* hints, disabled: 4.5:1 on the grounds, cards and glass; never the only carrier of a fact */
   --ink-on:    #f2f2f2;  /* a menu's current row, inverted, its words --ground */
   --ink-on-2:  #5c5c5c;  /* that row's secondary words: ~6:1 on --ink-on */
   --ink-day:   #000000;  /* a picked calendar day's number on --ink-on */
@@ -274,6 +274,8 @@
   --r-alert: 12px;  /* an Alert, plain or confirm */
   --r-plate: 12px;  /* the composer's plate */
   --r-page-card: 12px;  /* a full-window page's card */
+  --r-showcase: 12px;  /* Connections' showcase card, its outer shell */
+  --r-showcase-in: 8px;  /* its inner card, concentric: 12 - the 4px padding */
   --r-page-well: var(--r-chrome);  /* a table's flat well on a glass page (ui/page.css), beside its cards */
   --r-badge: 8px;  /* a red count (the left bar's) */
   --r-capsule: 20px;  /* a pill: the dock's ends, a chip */

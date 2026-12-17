@@ -8,11 +8,13 @@ const dotOnly = (short: boolean | undefined, words: string) => (short ? ({ role:
 const minutes = (delay: Delay | undefined) => (delay?.delay_s ? Math.round(delay.delay_s / 60) : null);
 
 /** A delayed quote's sentence, off the kernel's provider and delay: `Delayed data: Yahoo Finance is 10 min delayed`, or
- *  `Delayed data from Yahoo Finance` where it states no delay. */
-export function delayedWords(delay?: Delay): string {
+ *  `Delayed data from Yahoo Finance` where it states no delay; `on`, the classes it is late on where not all, ends it
+ *  ` on futures`. */
+export function delayedWords(delay?: Delay, on?: string): string {
   const [who, min] = [delay?.provider ? named(delay.provider) : null, minutes(delay)];
-  if (min === null) return who ? `Delayed data from ${who}` : "Delayed data";
-  return who ? `Delayed data: ${who} is ${min} min delayed` : `Delayed data: ${min} min delayed`;
+  const where = on ? ` on ${on.toLowerCase()}` : "";
+  if (min === null) return (who ? `Delayed data from ${who}` : "Delayed data") + where;
+  return (who ? `Delayed data: ${who} is ${min} min delayed` : `Delayed data: ${min} min delayed`) + where;
 }
 
 /** Under a title that already says delayed, who runs how late: `Yahoo Finance runs 10 min late.` */
@@ -23,16 +25,17 @@ export function lateLine(delay?: Delay): string {
 
 /** The one mark of data the kernel says is delayed (a quote, its row, the chart's bars): the orange `D` the legend's
  *  status pill draws, its sentence as its tip and name, shown too by a tap (a finger has no hover); with `· Delayed 10m`
- *  beside it, or `short` the letter alone, which a keyboard reaches to show its tip. */
-export default function DelayedChip({ eid, delay, short }: { eid: string; delay?: Delay; short?: boolean }) {
-  const words = delayedWords(delay);
+ *  beside it, `· Futures 10m` where `on` names the classes it is late on, or `short` the letter alone, which a keyboard
+ *  reaches to show its tip. */
+export default function DelayedChip({ eid, delay, short, on }: { eid: string; delay?: Delay; short?: boolean; on?: string }) {
+  const words = delayedWords(delay, on);
   const min = minutes(delay);
   return (
     <span className="chip delayed" data-eid={eid} data-tip={words} data-tip-tap {...dotOnly(short, words)} {...(short ? { tabIndex: 0 } : {})}>
       <span className="mk-chip" data-chip="delay" aria-hidden="true">
         D
       </span>
-      {short ? null : min === null ? "· Delayed" : `· Delayed ${min}m`}
+      {short ? null : `· ${on ?? "Delayed"}${min === null ? "" : ` ${min}m`}`}
     </span>
   );
 }

@@ -2,7 +2,7 @@
 // shapes (`src/data/model.ts`), three sources. `fixtures.test.ts`
 // holds the key sets to the kernel's wire fixtures.
 import type { Coverage, CoverageRow, Source } from "../src/data/model";
-import type { FreshRow, FreshSource } from "@taji/kit/connections/fresh";
+import type { Freshness, FreshRow, FreshSource } from "@taji/kit/connections/fresh";
 
 const src = (source: string, from: string | null, over: Partial<Source> = {}): Source => ({
   source,
@@ -98,7 +98,7 @@ const stream = (source: string, lag_s: number, hours: string | null, over: Parti
   ...over,
 });
 const BASIC = "Basic plan; a paid plan is as it happens";
-const fresh = (cls: string, product: string, granularity: string | null, sources: FreshSource[]): FreshRow => {
+const fresh = (cls: string, product: string, granularity: FreshRow["granularity"], sources: FreshSource[]): FreshRow => {
   const best = [...sources].sort((a, b) => a.lag_s - b.lag_s)[0]!;
   return { class: cls, product, granularity, freshest: { source: best.source, lag_s: best.lag_s }, sources };
 };
@@ -106,20 +106,22 @@ const RTH = "09:30–16:00 ET";
 const EXT = "04:00–20:00 ET";
 const GLOBEX = "18:00–17:00 ET";
 
-export const FRESHNESS: { rows: FreshRow[] } = {
+const YAHOO = { how: "poll", every_s: 0.5 } as const;
+export const FRESHNESS: Freshness = {
   rows: [
     fresh("equity", "bars", "1m", [
       stream("tradestation", 0, EXT, { why: "sim account; the market data is real" }),
       stream("robinhood-agentic", 1, RTH, { how: "poll", every_s: 0.5, symbols_at_once: 1 }),
       stream("alpaca", 900, EXT, { why: BASIC }),
+      stream("yahoo", 0, EXT, YAHOO),
     ]),
-    fresh("equity", "quotes", null, [stream("tradestation", 0, EXT), stream("alpaca", 900, EXT, { why: BASIC })]),
+    fresh("equity", "quotes", null, [stream("tradestation", 0, EXT), stream("alpaca", 900, EXT, { why: BASIC }), stream("yahoo", 0, EXT, YAHOO)]),
     fresh("equity", "trades", null, [stream("alpaca", 900, EXT, { why: BASIC })]),
     fresh("equity", "depth", null, [stream("tradestation", 0, EXT, { symbols_at_once: 20 })]),
     fresh("index", "bars", "1m", [stream("tradestation", 0, RTH)]),
     fresh("index", "quotes", null, [stream("tradestation", 0, RTH)]),
-    fresh("future", "bars", "1m", [stream("tradestation", 0, GLOBEX)]),
-    fresh("future", "quotes", null, [stream("tradestation", 0, GLOBEX)]),
+    fresh("future", "bars", "1m", [stream("tradestation", 0, GLOBEX), stream("yahoo", 600, GLOBEX, { ...YAHOO, why: "Yahoo's futures run 10 minutes late" })]),
+    fresh("future", "quotes", null, [stream("tradestation", 0, GLOBEX), stream("yahoo", 600, GLOBEX, { ...YAHOO, why: "Yahoo's futures run 10 minutes late" })]),
     fresh("future", "depth", null, [stream("tradestation", 0, GLOBEX, { symbols_at_once: 20 })]),
     fresh("future", "trades", null, [stream("tradestation", 0, GLOBEX)]),
     fresh("option", "chains", null, [stream("tradestation", 0, "09:30–16:15 ET")]),
@@ -129,4 +131,6 @@ export const FRESHNESS: { rows: FreshRow[] } = {
     fresh("crypto", "quotes", null, [stream("alpaca", 0, "all day")]),
     fresh("future_option", "quotes", null, [stream("tradestation", 0, null)]),
   ],
+  // What the kernel serves for these rows: each source's classes a minute or more behind, in the rows' class order.
+  delays: { alpaca: [{ class: "equity", lag_s: 900 }], yahoo: [{ class: "future", lag_s: 600 }] },
 };

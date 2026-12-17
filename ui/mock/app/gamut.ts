@@ -79,11 +79,8 @@ async function run(el: ElectronApplication, where: "internal" | "external", quer
   return read;
 }
 
-/** Each art page's canvas: the welcome's drawing (`art.ts`), Connections' particle cloud (`morph.ts`). */
-const ART = [
-  ["first", "canvas.art"],
-  ["connections", "canvas.morph-gl"],
-] as const;
+/** Each art page's canvas: the welcome's drawing (`art.ts`). */
+const ART = [["first", "canvas.art"]] as const;
 
 /** Each art canvas `where` must report `space` (`data-color-space`); false where no such display is attached. */
 async function art(el: ElectronApplication, where: "internal" | "external", label: string, space: "display-p3" | "srgb"): Promise<boolean> {
@@ -94,10 +91,8 @@ async function art(el: ElectronApplication, where: "internal" | "external", labe
       .waitForFunction((selector) => document.querySelector<HTMLCanvasElement>(selector)?.dataset.colorSpace ?? null, selector, { timeout: 30_000 })
       .then((handle) => handle.jsonValue())
       .catch(() => null);
-    const still = await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
     await page.close();
-    if (read === null && still && scene === "connections") report("SKIP", `${label}: ${selector} on ${scene}: the screen asks for reduced motion, so no cloud is drawn`);
-    else report(read === space ? "PASS" : "FAIL", `${label}: ${selector} on ${scene} reports ${read ?? "no data-color-space"}, want ${space}`);
+    report(read === space ? "PASS" : "FAIL", `${label}: ${selector} on ${scene} reports ${read ?? "no data-color-space"}, want ${space}`);
   }
   return true;
 }

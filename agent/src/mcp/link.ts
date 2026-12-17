@@ -269,7 +269,7 @@ async function settled(taji: Wire): Promise<Link> {
 
 /**
  * A new vault, sealed under a password typed twice, in one verb. The device slot is the window's to add
- * (Connections → Vault).
+ * (Settings → Vault).
  */
 async function seal(taji: Wire): Promise<void> {
   let password = await ask("Vault");

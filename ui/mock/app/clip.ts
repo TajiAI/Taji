@@ -78,8 +78,11 @@ async function load(id: string, chat?: [string, unknown][], into = context) {
   await loaded(page);
   await play(page, scene);
   border ||= await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--line").trim());
-  // A cut loses the pointer modality its predecessor's presses set (`sheet/main.tsx`); without it the page's focus draws a ring.
-  await page.evaluate(() => (document.documentElement.dataset.input = "pointer"));
+  // A cut loses the pointer modality its predecessor's presses set (`watchInput`); without it the page's focus draws a ring.
+  await page.evaluate(() => {
+    document.documentElement.dataset.input = "pointer";
+    document.activeElement?.toggleAttribute("data-pointer-focus", true);
+  });
   if (!scene.touch) await page.mouse.move(...at);
 }
 
@@ -342,7 +345,7 @@ async function hero() {
   // The orb opens the conversation sheet with the approval docked in it; the chip's column would lie over the chart's legend.
   await press('[data-eid="ph.orb"]');
   await shot(1000);
-  await press(page.getByRole("button", { name: "Approve", exact: true }));
+  await press(page.getByRole("button", { name: "Place order", exact: true }));
   await page.waitForFunction(() => (window as unknown as { __tree: { approvals: { state: string }[] } }).__tree.approvals.every((row) => row.state !== "pending"));
   const approvals = await page.evaluate(() => (window as unknown as { __tree: Record<string, unknown> }).__tree.approvals);
   await framed(CLIP_AGENT.working);

@@ -20,7 +20,7 @@
 // does, whoever's work it holds; `frame_ms` and `frames` are on the line and in the JSON. The root's own mount,
 // up to MOUNT_MS past the door, is not timed. `--contend` adds a fifth mode, the CPU contention `CONTEND=1` puts on a kernel's
 // gates (contend.py, a host hog the mock has no hand in) as the page's own: CDP's CPU throttle `STALL_CPU` (default 4)
-// and every read past the door answered `STALL_DELAY` late (default 3,000 ms, past morph.ts's 3 s `late`),
+// and every read past the door answered `STALL_DELAY` late (default 3,000 ms),
 // timed and held as stalled, then held as answered once the reads land.
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -332,7 +332,7 @@ async function run(page: import("playwright-core").Page, one: Case, mode: Mode):
   );
   if (!mounted) return { failed: [`root ${root} never mounted in ${MOUNT_MS} ms`], words: [] };
   await frames(page);
-  // Answered, every read lands and an intro plays out (Connections' 2.4 s): until the frame and the filled parts show, then
+  // Answered, every read lands: until the frame and the filled parts show, then
   // a settle for the rest of the page's reads. Contended, past the delay its reads land the same way.
   let late = "";
   // Contended, the page is first held as stalled (its words judged so), then as answered once its late reads land.

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { bindKeys, doubleTap, enter, forwardKey, forwards, type Keys, rowAct } from "./keys";
+import { bindKeys, doubleTap, enter, forwardKey, forwards, type Keys, rove, rowAct } from "./keys";
 import { keyChips, keyText, mac, setKeymap } from "./keymap";
 
 // bun test has no DOM: a bare EventTarget stands in for the window.
@@ -477,4 +477,15 @@ test("a framed pane forwards a window key but from a dialog or the ticket, and a
   expect([forwards(undo, at(null)), forwards(undo, at("textarea")), forwards(undo, at("[contenteditable]"))]).toEqual([true, false, false]);
   const bare = press("a", "KeyA", { metaKey: false, ctrlKey: false });
   expect([forwards(bare, at(null)), forwards(bare, at("textarea")), forwards(bare, at('[role="alertdialog"]')), forwards(bare, null)]).toEqual([true, false, false, true]);
+});
+
+test("rove steps a list by ↑/↓ without wrapping, Home/End to its ends, and ignores other keys", () => {
+  expect(rove("ArrowDown", 0, 3)).toBe(1);
+  expect(rove("ArrowDown", 2, 3)).toBe(2);
+  expect(rove("ArrowUp", 0, 3)).toBe(0);
+  expect(rove("ArrowUp", 2, 3)).toBe(1);
+  expect(rove("Home", 2, 3)).toBe(0);
+  expect(rove("End", 0, 3)).toBe(2);
+  expect(rove("Tab", 0, 3)).toBeNull();
+  expect(rove("ArrowDown", 0, 0)).toBeNull();
 });

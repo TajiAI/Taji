@@ -598,24 +598,20 @@ pub const FIRST_PAINT: &[FirstPaint] = &[
         refuse: &["^trading/book"],
         ..paint("accounts", "accounts/Page.tsx", "accounts", "accounts")
     },
+    // The matrix is Compare's, behind Market data's act: the page's own frame is its headline and the two cards, their
+    // rows' frame empty while the offer, the link forms and the plugin rows pend.
     FirstPaint {
         frame_selectors: &[
             r#"[data-eid="connections.head"]"#,
             r#"[data-eid="page.title"]"#,
-            r#"[data-eid="vault.list"]"#,
-            r#"[data-eid="prov.list"]"#,
-            r#"[data-eid="tabs"]"#,
-            r#"[data-eid="view.flip"]"#,
-            ".morph-content",
+            r#"[data-eid="cx.brokerages"]"#,
+            r#"[data-eid="cx.data"]"#,
         ],
-        pending_selectors: &[r#"[data-eid="cap.equity.frame"]"#],
-        forbidden_texts: &[
-            "0 linked",
-            "Nothing linked yet",
-            "no provider here offers data",
-            "no provider here takes orders",
-            DASH,
+        pending_selectors: &[
+            r#"[data-eid="cx.brokerages"] .cx-rows[data-pending]"#,
+            r#"[data-eid="cx.data"] .cx-rows[data-pending]"#,
         ],
+        forbidden_texts: &["0 free sources", DASH],
         hop2_paths: &["data/coverage/"],
         shot: Some("connections-stalled"),
         filled: &[r#"[data-eid="page.title"]"#],
@@ -625,6 +621,17 @@ pub const FIRST_PAINT: &[FirstPaint] = &[
             "connections",
             "connections",
         )
+    },
+    // The vault's row is the page's own off `link`, the Shell's door: the recorder's and voice's reads feed rows that
+    // wait for them.
+    FirstPaint {
+        frame_selectors: &[
+            r#"[data-eid="settings.head"]"#,
+            r#"[data-eid="page.title"]"#,
+            r#"[data-eid="vault.list"]"#,
+        ],
+        shot: Some("settings-stalled"),
+        ..paint("settings", "settings/Page.tsx", "settings", "settings")
     },
     FirstPaint {
         frame_selectors: &[
@@ -1015,6 +1022,7 @@ pub const SHELL_PANELS: &[&str] = &[
     "notes",
     "accounts",
     "connections",
+    "settings",
     "first",
 ];
 

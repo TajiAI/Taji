@@ -8,10 +8,10 @@
 // over 40 keys; the ticket is ⇧T to the painted ticket, and a quantity's Enter to its painted cost (`tk.beside`), 60
 // each, a round. Painted is the first animation frame showing the change, then a task after it. One discarded round of
 // each runs first, so neither side pays the page's warm-up. Each measure passes when its p95 under B, over all B's
-// rounds, is within the larger of 10% and 2 ms of its p95 under A, over all A's; on Linux, two display frames more (twice
-// A's median pan interval): there both sides' medians agree and a p95 slips by whole frames between rounds with no pane
-// changed, 1.8 frames the most seen in ten runs. Closing the window quits Taji. Each
-// check one `PASS|FAIL  <words>` line.
+// rounds, is within the larger of 10% and 2 ms of its p95 under A, over all A's; on Linux, and where the WebGPU adapter
+// has no `timestamp-query` (GitHub's macOS VMs, which have no GPU), two display frames more (twice A's median pan
+// interval): there both sides' medians agree and a p95 slips by whole frames between rounds with no pane changed, 1.8
+// frames the most seen in ten Linux runs. Closing the window quits Taji. Each check one `PASS|FAIL  <words>` line.
 //
 //   bun walk/frame/written.ts <base url> <desk>   (env TAJI_WIRE, TAJI_STATE_DIR, TAJI_BIN, GATE_TOKEN)
 import { createRequire } from "node:module";
@@ -217,11 +217,13 @@ try {
     ["ticket open", "open", `⇧T to the painted ticket, ${ROUNDS} × ${TICKETS} opens`],
     ["ticket quantity", "qty", `quantity Enter to its painted cost, ${ROUNDS} × ${TICKETS} edits`],
   ];
-  const slack = process.platform === "linux" ? 2 * [...a.pan].sort((x, y) => x - y)[Math.floor(a.pan.length / 2)]! : 0;
+  // A GitHub macOS VM's pan p95 was A 18.8 ms, B 32.8 (one frame slipped) in one run and 19.0, 19.0 in the next; a Mac with a GPU's, 19.5 and 17.5.
+  const untimed = process.platform === "linux" || !(await page.evaluate(async () => !!(await navigator.gpu?.requestAdapter())?.features.has("timestamp-query")));
+  const slack = untimed ? 2 * [...a.pan].sort((x, y) => x - y)[Math.floor(a.pan.length / 2)]! : 0;
   for (const [name, key, what] of drawn === 6 ? measures : []) {
     const [pa, pb] = [p95(a[key]), p95(b[key])];
     const limit = pa + Math.max(pa * 0.1, 2) + slack;
-    line(pb <= limit, `${name} p95 A ${fixed(pa)} ms, B ${fixed(pb)} ms, limit ${fixed(limit)} ms (${what})`);
+    line(pb <= limit, `${name} p95 A ${fixed(pa)} ms, B ${fixed(pb)} ms, limit ${fixed(limit)} ms${slack ? `, two frames of it as frames are untimed here` : ""} (${what})`);
   }
 } catch (e) {
   line(false, `the written row threw: ${String(e)}`);

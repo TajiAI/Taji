@@ -91,13 +91,15 @@ test("the link sheet's words hold the overlay floor, on Taji glass's body and no
   expect(read("packages/kit/base.css")).toContain('.glass-ui-button[data-variant="prominent"] .glass-ui-button__label{color:var(--on-accent);font-weight:500}');
 });
 
-test("the other glass surfaces hold the overlay floor; --ink-3 stays on a disabled word, a focus border, a glyph ring and a dot", () => {
+test("the other glass surfaces hold the overlay floor; --ink-3 stays on a disabled word, a focus border, a glyph ring, a row's chevron and a dot, --fs-micro on a chip", () => {
   const kept = [
     ".al-num:focus-within{border-color:var(--ink-3)}",
     ".al-field:focus-within{border-color:var(--ink-3)}",
     ".al-row[data-disabled]{color:var(--ink-3)}",
     ".connections .glyph.ring{border:1px solid var(--ink-3)}",
     ".connections .glyph.unmeasured{border:1px dotted var(--ink-3)}",
+    ":is(.connections,.first-accounts) .cx-chev{color:var(--ink-3)}",
+    ".acc-chip{display:inline-flex;align-items:center;min-height:19px;padding:0 6px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500}",
     ".tk-box:focus-within{border-color:var(--ink-3)}",
     ".tk-box[data-disabled]{color:var(--ink-3)}",
     ".nt-head .dot{background:var(--ink-3)}",
@@ -201,8 +203,7 @@ test("a page's glass bleed is clipped on both axes, so overflow-clip-margin appl
 test("the Connections page's breakpoints are its own width's container queries, not a measured data-w", () => {
   const css = read("ui/src/connections/page.css");
   expect(css).toContain("container:connections-w/inline-size");
-  expect(css).toContain("@container connections-w (width <= 900px)");
-  expect(css).toContain("@container connections-w (width > 900px)");
+  expect(css).toContain("@container connections-w (width < 840px)");
   expect(css).not.toContain("data-w");
   expect(read("ui/src/connections/Page.tsx")).not.toContain("data-w");
 });
@@ -230,4 +231,10 @@ test("the mention popover's CSS anchors sit behind @supports, with a box at the 
 test("no window screen's source names a TAJI_ env variable", () => {
   const files = [...new Bun.Glob("{ui/src,plugins/*/ui}/**/*.tsx").scanSync({ cwd: join(import.meta.dir, "../..") })].filter((f) => !/\.test\.|node_modules/.test(f));
   expect(files.filter((f) => /TAJI_[A-Z]/.test(read(f)))).toEqual([]);
+});
+
+test("a heading focus is moved to (tabindex=-1, a page's or a provider's title) draws no ring; a control's keyboard focus keeps it", () => {
+  const base = read("packages/kit/base.css");
+  expect(base).toContain(':is(h1,h2,h3)[tabindex="-1"]:focus-visible{outline:none}');
+  expect(base).toContain(":focus-visible{outline:3px solid var(--focus-ring);outline-offset:1px}");
 });

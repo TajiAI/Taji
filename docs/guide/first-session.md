@@ -230,12 +230,12 @@ Your agent stages and places the order on the same account the ticket uses, and 
 
 ## 5. Your vault
 
-You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Connections**, click **Settings** on the **Vault** row, then **New backup password**.
+You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Settings**, click **Manage** on the **Vault** row, then **New backup password**.
 
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 
 - It locks at each restart and, unless you turn that off, 12 hours after an unlock. Your agent cannot unlock it. While it is locked, the chart and `taji_sim` still work.
-- To link a provider, click **Link** on its card in Connections and follow its steps. Taji checks a key with its provider before storing it, and a refused key is not stored.
+- To link a provider, click **Link** on its row in **Connections** and follow its steps. Taji checks a key with its provider before storing it, and a refused key is not stored.
 
 ## If something goes wrong
 

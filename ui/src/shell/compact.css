@@ -124,12 +124,12 @@ html[data-sheet] :is(.cf-bar,.cf-float){visibility:hidden}
   :root .home-hint{bottom:calc(60px + env(safe-area-inset-bottom))}
   :root .apv:not(.cp-gates>.apv){width:calc(100vw - 48px)}
 }
-/* the full-window pages (Connections, the vault, plugins) and the link sheet on a touch screen: every act a 44px target */
+/* the full-window pages (Connections, Settings, plugins) and the link sheet on a touch screen: every act a 44px target */
 @media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){
-  :is(.connections,.lsheet) .glass-ui-button[data-size] .glass-ui-button__label{height:44px}
-  :is(.connections,.lsheet) :is(.vr-act,.prov-link,.vs-go,.vs-copy,.ls-quiet,.ls-fold,.pback,.flip,.node,.seg-btn){min-width:44px;min-height:44px}
-  :is(.connections,.lsheet) .seg{height:48px}
-  :is(.connections,.lsheet) .vr{min-height:56px}
+  :is(.connections,.settings,.lsheet) .glass-ui-button[data-size] .glass-ui-button__label{height:44px}
+  :is(.connections,.settings,.lsheet) :is(.vr-act,.prov-link,.vs-go,.vs-copy,.ls-quiet,.ls-fold,.pback,.flip,.node,.seg-btn){min-width:44px;min-height:44px}
+  :is(.connections,.settings,.lsheet) .seg{height:48px}
+  :is(.connections,.settings,.lsheet) .vr{min-height:56px}
   .lsheet .ls-tabs{margin-bottom:4px}
   .lsheet .ls-src{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px}
   .lsheet .ls-src a{display:inline-flex;align-items:center;min-width:44px;min-height:44px}

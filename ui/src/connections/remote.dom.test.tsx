@@ -88,7 +88,22 @@ test("reconnecting reads Reconnecting, not its sentence as a failure, and stays 
   expect(await caption({ ...ON, state: "reconnecting", error: why })).toBe("Reconnecting");
   expect(find("remote.state")!.querySelector(".failed")).toBeNull();
   expect(find("remote.more")).not.toBeNull();
-  expect(find("remote.link")!.getAttribute("aria-label") ?? find("remote.link")!.textContent).toContain("Turn off");
+  await press(find("remote.more")!);
+  expect(find("remote.link")!.textContent).toBe("Turn off Remote Control");
+});
+
+test("the row carries no switch: never set up it says Not set up with Set up; on, On · its host, Turn off in •••", async () => {
+  expect(await caption({ ...ON, state: "unset", host: null, devices: [] })).toBe("Not set up");
+  expect(find("remote.setup")!.textContent).toBe("Set up");
+  expect(find("remote.more")).toBeNull();
+  expect(document.querySelector('[role="switch"]')).toBeNull();
+  await act(async () => mounted!.unmount());
+  expect(await caption(ON)).toBe("On · taji.tail-test.ts.net");
+  expect(find("remote.setup")).toBeNull();
+  expect(document.querySelector('[role="switch"]')).toBeNull();
+  await press(find("remote.more")!);
+  await press(find("remote.link")!);
+  expect(posts).toContainEqual({ url: expect.stringMatching(/\/verb\/remote\/stop$/), body: {} });
 });
 
 test("while reconnecting, the menu's first line says why", async () => {

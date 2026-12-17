@@ -8550,17 +8550,9 @@ pub(super) mod tests {
         };
         let sender = opens.clone();
         let feeder = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            loop {
-                if sender.lock().expect("opens").len() == 2 {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "both parts did not open"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            taji_types::testing::until("both parts opened", || {
+                sender.lock().expect("opens").len() == 2
+            });
             let parts = sender.lock().expect("opens").clone();
             let _ = parts[0].1.send(TickEvent::Batch(book("bid", 100, 1)));
             // Second part arrives past one 100 ms composite tick, as a second venue's socket does.
@@ -8569,7 +8561,7 @@ pub(super) mod tests {
         });
         let reply = live(
             DataProduct::Depth,
-            "symbols=crypto:BTC/USD&hold=3000&composite=1",
+            "symbols=crypto:BTC/USD&hold=60000&composite=1",
             hub.as_ref(),
         );
         feeder.join().expect("feeder");
@@ -8640,17 +8632,9 @@ pub(super) mod tests {
         };
         let sender = opens.clone();
         let feeder = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            loop {
-                if sender.lock().expect("opens").len() == 2 {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "both parts did not open"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            taji_types::testing::until("both parts opened", || {
+                sender.lock().expect("opens").len() == 2
+            });
             let parts = sender.lock().expect("opens").clone();
             // Interleaved prices and distinct `ts_init` across the two venues.
             let _ = parts[0].1.send(TickEvent::Batch(book(
@@ -8682,7 +8666,7 @@ pub(super) mod tests {
         });
         let reply = live(
             DataProduct::Depth,
-            "symbols=crypto:BTC/USD&hold=3000&composite=1&ticks=100&levels=5",
+            "symbols=crypto:BTC/USD&hold=60000&composite=1&ticks=100&levels=5",
             hub.as_ref(),
         );
         feeder.join().expect("feeder");

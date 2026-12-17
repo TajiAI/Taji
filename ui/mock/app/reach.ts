@@ -313,7 +313,8 @@ const measureTouch = ({ held, floor }: { held: { check: string; within: string }
   // gaps among the targets of the layer in front: 8px between any two, 16px where one is a commit. One whose centre an
   // open popup covers (a modal dialog, a popover, Base UI's floating popup or its modal backdrop) cannot be touched
   // there; one covered by anything else is still measured.
-  const POPUP = "dialog:modal, :popover-open, [data-open][data-side], [data-base-ui-inert]";
+  // Base UI's Dialog.Popup (the link sheet) is a modal dialog drawn without `<dialog>`: `role="dialog"`, `data-open`
+  const POPUP = 'dialog:modal, [role="dialog"][data-open], :popover-open, [data-open][data-side], [data-base-ui-inert]';
   const under = (el: Element, r: { l: number; t: number; r: number; b: number }) => {
     const at = document.elementFromPoint((r.l + r.r) / 2, (r.t + r.b) / 2);
     const popup = at && !el.contains(at) && !at.contains(el) ? at.closest(POPUP) : null;

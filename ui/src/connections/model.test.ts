@@ -6,7 +6,7 @@ import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 import type { LinkNode } from "@taji/plugin";
 import type { FormsNode } from "../link/forms";
 import { setProviders } from "@taji/kit/link/forms";
-import { aboutOf, caps, could, covered, drawn, keyless, keylessOn, linkedByUser, offerLine, offerOf, panelRows, providers, readies, serversOf, unlocks, venuesOf, type Cap, type CoverageNode, type PanelsNode, type PluginKind } from "./model";
+import { aboutOf, addsLine, caps, could, covered, drawn, keyless, offerLine, offerOf, panelRows, providers, readies, serversOf, unlocks, venuesOf, type Cap, type CoverageNode, type PanelsNode, type PluginKind } from "./model";
 
 const NODE = coverage as unknown as CoverageNode;
 const LINK = linked as unknown as LinkNode;
@@ -41,22 +41,6 @@ test("providers are every venue and data provider, in the kernel's order, each w
   expect(rows[4]).toMatchObject({ key: "ibkr", label: "Interactive Brokers", form: "ibkr-paper", linked: false, tier: null });
   expect(rows[5]).toMatchObject({ key: "schwab", label: "Schwab", form: "schwab", linked: false, tier: null });
   expect(rows[7]).toMatchObject({ key: "databento", linked: false, tier: "plan" });
-});
-
-test("a keyless kernel's EDGAR and Yahoo are no link of the user's, so the page stays the first link's pick", () => {
-  // As a fresh kernel answers (`entitlements::link::data_providers`): EDGAR always, Yahoo while `data.yahoo` is on.
-  const keyless = providers(NODE, LINK, FORMS, PLUGINS).map((row) => ({ ...row, linked: row.key === "edgar" || row.key === "yahoo" }));
-  expect(keyless.filter((row) => row.linked).map((row) => row.key)).toEqual(["edgar", "yahoo"]);
-  expect(linkedByUser(keyless)).toBe(0);
-  expect(linkedByUser(providers(NODE, LINK, FORMS, PLUGINS))).toBe(1);
-});
-
-test("the head counts the keyless providers on apart from the user's links: 1 linked, 7 free on", () => {
-  const rows = providers(NODE, LINK, FORMS, PLUGINS);
-  expect([linkedByUser(rows), keylessOn(rows)]).toEqual([1, 7]);
-  // Yahoo switched off (`data.yahoo` false) stays linked and is not on.
-  const off = providers(NODE, { ...LINK, data: { ...LINK.data, yahoo: { tier: null, expired: false, enabled: false } } }, FORMS, PLUGINS);
-  expect(keylessOn(off)).toBe(6);
 });
 
 test("a class's columns: offered or unmeasured venues, linked first; offered false is no column", () => {
@@ -217,4 +201,8 @@ test("a row on carries its `down` entry off `data/liveness`; the same row off, o
   expect(rows.find((row) => row.key === "yahoo")!.down).toBeNull();
   const off = providers(NODE, { ...LINK, data: { ...LINK.data, edgar: { tier: null, expired: false, enabled: false } } }, FORMS, PLUGINS, down);
   expect(off.find((row) => row.key === "edgar")!.down).toBeNull();
+});
+
+test("addsLine counts orders in number: 1 order, 7 orders", () => {
+  expect(addsLine(NODE, LINK, FORMS, PLUGINS, "schwab")).toBe("Adds what you don't have yet: Equities 1 order · Options 7 orders · Future options data");
 });

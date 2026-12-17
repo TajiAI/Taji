@@ -35,7 +35,7 @@ export const SHORTCUTS = {
   closePane: { keys: "⌘ W", label: "Close pane", group: "Layout", via: "route" },
   splitRight: { keys: "⌘ \\", label: "Split right", group: "Layout", via: "route" },
   newLayout: { keys: "⌘ T", label: "New layout", group: "Layout", via: "route" },
-  settings: { keys: "⌘ ,", label: "Open Connections", group: "Window", via: "route" },
+  settings: { keys: "⌘ ,", label: "Open Settings", group: "Window", via: "route" },
   catalog: { keys: "⌘ ⇧ C", label: "Open the catalog", group: "Window", via: "route" },
   shortcuts: { keys: "⌘ /", label: "Keyboard shortcuts", group: "Window", via: "route" },
   shortcutsAsk: { keys: "?", label: "Keyboard shortcuts", group: "Window", via: "route", unhinted: true },
@@ -128,6 +128,7 @@ export const SHORTCUTS = {
   voice: { keys: "⌘ ⇧ V", label: "Voice on or off", group: "Agent", via: "route" },
   voiceMic: { keys: "⌥ M", label: "Mute or unmute the microphone", group: "Agent", via: "local" },
   voiceSound: { keys: "⌥ ⇧ M", label: "Mute or unmute the voice", group: "Agent", via: "local" },
+  agentLens: { keys: "⌘ ⇧ A", label: "Show what your agent reads", group: "Agent", via: "local" },
 
   // pointer gestures
   cloneDrag: { keys: "⌘ Drag", label: "Clone the drawing", group: "Drawing", via: "gesture" },

@@ -199,12 +199,6 @@ export function providers(node: CoverageNode, link: LinkNode | undefined, forms:
 /** A provider that answers every device with no key to hold, so nothing to unlink: it has no link form. */
 export const keyless = (key: string, forms: LinkForm[]): boolean => formOf(key, forms) === null;
 
-/** The keyless providers on, which the page's head counts apart from the user's links. */
-export const keylessOn = (rows: ProviderRow[]): number => rows.filter((row) => row.form === null && row.linked && row.on).length;
-
-/** The rows the user linked: a keyless provider answers every device through no form, so it is none of them. */
-export const linkedByUser = (rows: ProviderRow[]): number => rows.filter((row) => row.linked && row.form !== null).length;
-
 const flag = (value: boolean | null): Mark => (value === null ? "unmeasured" : value ? "yes" : "no");
 
 function orderMark(row: ExecutionRow | undefined, type: string): Mark {
@@ -305,8 +299,29 @@ export function unlocks(
   }).filter((one) => one.orders > 0 || one.data || one.features.length > 0);
 }
 
-/** What the page's right column shows besides the matrix. */
-export type Picked = { kind: "vault" } | { kind: "recorder" } | { kind: "provider"; key: string } | null;
+/**
+ * What linking `key` adds, in a line: the economic calendar, what nothing linked covers yet and the plugin features it
+ * readies, or that what it offers is covered. Null where `data/coverage` names no such provider (a channel).
+ */
+export function addsLine(node: CoverageNode, link: LinkNode | undefined, forms: LinkForm[], plugins: PluginKind[], key: string): string | null {
+  if (node.economic?.provider !== key && !node.data.some((one) => one.provider === key) && !node.execution.some((one) => one.venue === key)) return null;
+  if (node.economic?.provider === key) return "The economic calendar.";
+  const found = unlocks(node, caps(node), providers(node, link, forms, plugins), key, plugins);
+  if (found.length === 0) return "Everything it offers is already covered by what you linked.";
+  const covers = found.filter((one) => one.orders > 0 || one.data);
+  const readied = found.filter((one) => one.features.length > 0);
+  return [
+    covers.length > 0 &&
+      `Adds what you don't have yet: ${covers.map(({ name, orders, data }) => [name, orders > 0 ? `${orders} ${orders === 1 ? "order" : "orders"}` : "", data ? "data" : ""].filter(Boolean).join(" ")).join(" · ")}`,
+    readied.length > 0 &&
+      `Plugin features it adds: ${[...Map.groupBy(readied, (one) => one.features.join(", "))].map(([features, classes]) => `${features} · ${classes.map((one) => one.name.toLowerCase()).join(", ")}`).join("; ")}`,
+  ]
+    .filter(Boolean)
+    .join(". ");
+}
+
+/** What Connections shows in place of its cards: a provider's page, or Compare's matrix. */
+export type Picked = { kind: "provider"; key: string } | { kind: "compare" } | null;
 
 /** `GET /read/recorder`. */
 export type RecordingsNode = Schemas["Recordings"];

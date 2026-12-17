@@ -47,7 +47,7 @@ await check("the seal goes through the link sheet's view at the first Link", "li
   return null;
 });
 
-await check("Forget takes no click the moment the view moves, and takes one once it has stood", "connections-vault", async (page) => {
+await check("Forget takes no click the moment the view moves, and takes one once it has stood", "settings-vault", async (page) => {
   await page.locator('[data-eid="vault.page.forget"]').click();
   const forget = page.frameLocator("iframe.mock-sheet").locator('[data-eid="link.sheet.forget"]');
   await forget.waitFor();
@@ -91,7 +91,7 @@ await check("the welcome's wipe goes through the view, then the page's hero stan
   return (await vaultOf(page)) === "unsealed" ? null : "the vault was not forgotten";
 });
 
-await check("Connections' forget goes through the view", "connections-vault", async (page) => {
+await check("Settings' forget goes through the view", "settings-vault", async (page) => {
   await page.locator('[data-eid="vault.page.forget"]').click();
   await page.frameLocator("iframe.mock-sheet").locator('[data-eid="link.sheet.forget"]').click();
   await page.locator("iframe.mock-sheet").waitFor({ state: "detached" });

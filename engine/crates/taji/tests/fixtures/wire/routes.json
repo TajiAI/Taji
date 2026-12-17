@@ -4727,7 +4727,7 @@
       "summary": "200 `Liveness`"
     },
     {
-      "doc": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. Nothing linked is `rows: []`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
+      "doc": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. `delays` `{<source>: [{class, lag_s}]}` is, per source, each class whose least `lag_s` over its products is 60 or more, in `rows`' class order; a source within the minute on every class is absent. Nothing linked is `rows: []`, `delays: {}`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
       "effect": "read",
       "method": "GET",
       "refusals": [],
@@ -4741,7 +4741,7 @@
       "summary": "200 `Freshness`"
     },
     {
-      "doc": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. Nothing linked is `rows: []`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
+      "doc": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. `delays` `{<source>: [{class, lag_s}]}` is, per source, each class whose least `lag_s` over its products is 60 or more, in `rows`' class order; a source within the minute on every class is absent. Nothing linked is `rows: []`, `delays: {}`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
       "effect": "read",
       "method": "GET",
       "refusals": [],
