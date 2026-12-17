@@ -297,6 +297,75 @@ test("a coverage row carrying unseated draws Not running with its reason and no 
   expect(markup.toLowerCase()).not.toContain('aria-label="turn on yahoo"');
 });
 
+const DOWN = { state: "live", last_tick_utc: null, upstreams: [], down: [{ provider: "edgar", reason: "Sign in to EDGAR in its window", reopen: true }] };
+/** `key`'s row in the providers list. */
+const rowOf = (markup: string, key: string) => markup.match(new RegExp(`<tr[^>]*data-eid="prov\\.${key}"[\\s\\S]*?</tr>`))![0];
+const text = (markup: string) => markup.replace(/<[^>]*>/g, "");
+
+test("a keyless row on and down says the kernel's reason as a status, with Reopen where it reopens; Yahoo's row is unchanged", () => {
+  const reads = { "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } };
+  const markup = shown({ ...reads, "data/liveness": { data: DOWN } });
+  const edgar = rowOf(markup, "edgar");
+  expect(edgar).toMatch(/role="status"[^>]*>Sign in to EDGAR in its window/);
+  expect(edgar).toContain('data-eid="prov.edgar.reopen"');
+  expect(text(rowOf(markup, "yahoo"))).toBe(text(rowOf(shown(reads), "yahoo")));
+  const noReopen = shown({ ...reads, "data/liveness": { data: { ...DOWN, down: [{ ...DOWN.down[0]!, reopen: false }] } } });
+  expect(rowOf(noReopen, "edgar")).toContain("Sign in to EDGAR in its window");
+  expect(rowOf(noReopen, "edgar")).not.toContain('data-eid="prov.edgar.reopen"');
+});
+
+test("the same row off says neither its reason nor Reopen", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  for (const [path, data] of Object.entries({ "link/forms": forms, plugins: root.plugins, "data/coverage": coverage, "data/coverage/equity": equity, "data/liveness": DOWN })) client.setQueryData(["read", path], data);
+  const off = { ...linked, data: { ...linked.data, edgar: { tier: null, expired: false, enabled: false } } } as unknown as LinkNode;
+  const edgar = rowOf(
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <Connections link={off} onAgent={() => {}} />
+      </QueryClientProvider>,
+    ),
+    "edgar",
+  );
+  expect(edgar).not.toContain("Sign in to EDGAR");
+  expect(edgar).not.toContain("reopen");
+});
+
+test("on the first run a keyless provider that is off is a Data only card with Turn on, not Already on", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  const freshCov = JSON.parse(JSON.stringify(coverage));
+  for (const row of freshCov.execution) row.linked = false;
+  for (const row of freshCov.data) row.linked = row.provider === "edgar" || row.provider === "yahoo";
+  client.setQueryData(["read", "data/coverage"], freshCov);
+  const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {}, data: { edgar: { tier: null, expired: false, enabled: false } } } as LinkNode;
+  const board = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <Connections link={none} onAgent={() => {}} />
+    </QueryClientProvider>,
+  );
+  const section = (eid: string) => board.slice(board.indexOf(`data-eid="${eid}"`), board.indexOf("</section>", board.indexOf(`data-eid="${eid}"`)));
+  expect(section("first.data")).toContain('data-eid="first.edgar.on"');
+  expect(section("first.data")).toContain(">Turn on<");
+  expect(section("first.on")).not.toContain('data-eid="first.edgar"');
+  expect(section("first.on")).toContain('data-eid="first.yahoo"');
+});
+
+test("a keyless provider's page says its down reason as its status line while down", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/liveness"], DOWN);
+  const page = (key: string) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ProviderPage provider={key} kind="data" link={linked as unknown as LinkNode} node={coverage as never} panels={panels as never} onBack={() => {}} onMatrix={() => {}} />
+      </QueryClientProvider>,
+    );
+  expect(page("edgar")).toMatch(/data-eid="prov.page.status"[^>]*>Sign in to EDGAR in its window</);
+  expect(page("yahoo")).toMatch(/data-eid="prov.page.status"[^>]*>On · no key needed</);
+});
+
 const arm = (patch: Partial<ChannelRow>): ChannelRow => ({ id: "discord", name: "Discord", fields: ["token"], inbound: true, state: "unlinked", error: null, qr: null, code: null, pair: null, owner: null, last_sent_utc: null, ...patch });
 const ET = "America/New_York";
 

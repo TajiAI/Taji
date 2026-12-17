@@ -209,3 +209,12 @@ test("offerOf and offerLine list every class traded and every class served, with
   expect(offerLine(node, "fred")).toBe("Data for Economic calendar");
   expect(offerLine(node, "nobody")).toBeNull();
 });
+
+test("a row on carries its `down` entry off `data/liveness`; the same row off, or one not down, carries none", () => {
+  const down = [{ provider: "edgar", reason: "Sign in to EDGAR in its window", reopen: true }];
+  const rows = providers(NODE, LINK, FORMS, PLUGINS, down);
+  expect(rows.find((row) => row.key === "edgar")!.down).toEqual({ reason: "Sign in to EDGAR in its window", reopen: true });
+  expect(rows.find((row) => row.key === "yahoo")!.down).toBeNull();
+  const off = providers(NODE, { ...LINK, data: { ...LINK.data, edgar: { tier: null, expired: false, enabled: false } } }, FORMS, PLUGINS, down);
+  expect(off.find((row) => row.key === "edgar")!.down).toBeNull();
+});

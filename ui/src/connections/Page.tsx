@@ -17,7 +17,7 @@ import { openLink, useLinkOpen } from "../link/Sheet";
 import Ask, { useAgents } from "../link/Ask";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Button } from "@taji/kit/liquikit/button";
-import { Refused, useNode, type AccountRow, type LinkNode } from "@taji/plugin";
+import { Refused, useNode, verb, type AccountRow, type LinkNode } from "@taji/plugin";
 import { rowsState } from "@taji/plugin/window";
 import { onPhone } from "@taji/plugin/host";
 import { refusalLine } from "@taji/kit/trade/refusal";
@@ -49,6 +49,7 @@ import {
   venuesOf,
   type Cap,
   type CoverageNode,
+  type DownProvider,
   type PanelsNode,
   type Picked,
   type PluginKind,
@@ -60,7 +61,7 @@ import AgentApps from "./AgentApps";
 import Remote from "./Remote";
 import { RecorderPage, RecorderRow } from "./Recorder";
 import OpenAtLogin from "./OpenAtLogin";
-import ProviderPage from "./Provider";
+import ProviderPage, { switchData } from "./Provider";
 import ProviderSwitch from "./ProviderSwitch";
 import ProviderTip from "./ProviderTip";
 import { handedOf, type FlowsNode, type Hand } from "../link/flows";
@@ -119,11 +120,12 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const formsRead = useNode<FormsNode>("link/forms");
   const forms = formsRead.data?.forms;
   const plugins = useNode<PluginKind[]>("plugins").data;
+  const down = useNode<{ down: DownProvider[] }>("data/liveness").data?.down;
   // A refused forms read leaves no row a door: each class panel says why, never its frame.
   const formsRefused = formsRead.error && !forms ? formsRead.error : null;
   // The rows are in hand once the offer, the link forms (each row's door) and the plugin rows (their order and kind) all are.
   const offered = forms && plugins && node.data;
-  const rows = useMemo(() => (offered ? providers(offered, link, forms, plugins) : []), [offered, link, forms, plugins]);
+  const rows = useMemo(() => (offered ? providers(offered, link, forms, plugins, down) : []), [offered, link, forms, plugins, down]);
   const chosenRow = chosen?.kind === "provider" ? rows.find((row) => row.key === chosen.key) : undefined;
   const page = chosen?.kind === "vault" || chosen?.kind === "recorder" ? chosen.kind : chosenRow?.linked ? chosenRow.key : null;
   const prevPage = useRef<string | null>(page);
@@ -780,22 +782,44 @@ function ProviderName({ row, node, panels }: { row: ProviderRow; node: CoverageN
           {row.unseated}
         </span>
       )}
+      <Said className="prov-sub" data-eid={`prov.${row.key}.down`}>
+        {row.down?.reason}
+      </Said>
     </span>
   );
 }
 
 function ProviderLink({ row, state, env }: { row: ProviderRow; state: AccountRow["state"] | null; env: boolean }) {
   const flows = useNode<FlowsNode>("flows").data;
+  const [said, say] = useSaid();
   if (row.unseated) return <RowState state="not_running" />;
   const hand = handedOf(flows, row.key);
   if (hand) return <HandRow flow={hand} />;
   if (row.linked && (state === "connecting" || state === "locked" || state === "failed")) return <RowState state={state} />;
-  return <ProviderSwitch row={row} env={env} />;
+  if (!row.down?.reopen) return <ProviderSwitch row={row} env={env} />;
+  return (
+    <span className="vc-ctl">
+      <Act
+        eid={`prov.${row.key}.reopen`}
+        onClick={async (event) => {
+          // A press on Reopen is not a pick of the row.
+          event.stopPropagation();
+          say(null);
+          const answer = await verb("link/data/reopen", { provider: row.key });
+          if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+        }}
+      >
+        Reopen
+      </Act>
+      <ProviderSwitch row={row} env={env} />
+      <Said data-eid={`prov.${row.key}.reopen.said`} said={said} />
+    </span>
+  );
 }
 
 /**
  * With nothing linked: a glass tile per provider (Brokerages, Data only, Already on), each the logo, the name (its tip
- * says what it trades and serves) and one Link, none on a keyless one; then the routes besides the window. Compare shows
+ * says what it trades and serves) and one Link; a keyless one off is under Data only with Turn on; then the routes besides the window. Compare shows
  * the page's list and matrix. The title row ends in
  * the agent's act on the kernel's `first` flow: Ask while it serves a prompt and nothing is handed, its pill once handed.
  */
@@ -848,6 +872,12 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
             <span className="fl-hand">
               <HandRow flow={hand} />
             </span>
+          ) : !form && !row.on ? (
+            <span className="fl-acts">
+              <Button variant="glass" size="small" data-eid={`first.${row.key}.on`} aria-label={`Turn on ${row.label}`} onClick={() => void switchData(row.key, true, true)}>
+                Turn on
+              </Button>
+            </span>
           ) : form ? (
             <span className="fl-acts">
               <Button
@@ -868,8 +898,8 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
   };
   const groups = [
     { eid: "first.brokerages", title: "Brokerages", say: "Trade through one. Its market data comes with it.", some: rows.filter((row) => row.form && row.kind === "venue") },
-    { eid: "first.data", title: "Data only", say: undefined, some: rows.filter((row) => row.form && row.kind === "data") },
-    { eid: "first.on", title: "Already on", say: "No key needed.", some: rows.filter((row) => !row.form && row.linked) },
+    { eid: "first.data", title: "Data only", say: undefined, some: rows.filter((row) => (row.form && row.kind === "data") || (!row.form && !row.on)) },
+    { eid: "first.on", title: "Already on", say: "No key needed.", some: rows.filter((row) => !row.form && row.linked && row.on) },
   ].filter((group) => group.some.length > 0);
   return (
     <div className="first-link" data-eid="first.link">

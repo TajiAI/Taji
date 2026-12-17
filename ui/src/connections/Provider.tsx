@@ -29,6 +29,7 @@ import {
   strategyPath,
   classesOf,
   dataOn,
+  downOf,
   formFor,
   heldBy,
   keyless,
@@ -37,6 +38,7 @@ import {
   stagesOf,
   type Strategy,
   type CoverageNode,
+  type DownProvider,
   type PanelsNode,
 } from "./model";
 import { enter } from "@taji/kit/shell/keys";
@@ -127,6 +129,9 @@ export default function ProviderPage({
   const covers = panelRows(panels, node, key);
   const about = aboutOf(panels, key);
   const on = dataOn(link, key);
+  const liveness = useNode<{ down: DownProvider[] }>("data/liveness").data;
+  // A provider with no form has no key to speak of: while down, its status is why.
+  const down = keyless(key, forms) ? downOf(liveness?.down ?? [], link, key) : null;
   const rawTier = venue?.tier ?? link?.data?.[key]?.tier;
   const tier = typeof rawTier === "string" ? (TIER[rawTier] ?? rawTier) : undefined;
   const [saidRow, setSaidRow] = useState<string | null>(null);
@@ -152,7 +157,7 @@ export default function ProviderPage({
   const when = (utc: number) =>
     new Date(utc * 1000).toLocaleString("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
-  const status = data ? "Linked · key in your vault" : oauth ? "Linked · signed in" : env ? "Linked · key from the environment" : "Linked · key in your vault";
+  const status = keyless(key, forms) ? "On · no key needed" : data ? "Linked · key in your vault" : oauth ? "Linked · signed in" : env ? "Linked · key from the environment" : "Linked · key in your vault";
   const unlink = async () => {
     const ok = await post("unlink", data ? "link/data/unlink" : "link/venue/unlink", data ? { provider: key } : { venue: key });
     // A refusal is said under the act, so the confirm closes over it.
@@ -187,9 +192,9 @@ export default function ProviderPage({
             {about}
           </p>
         )}
-        <span className="ppage-cap" data-eid="prov.page.status">
-          {linking ? `Linking ${linking.record}…` : status}
-        </span>
+        <SaidLine className="ppage-cap" data-eid="prov.page.status">
+          {linking ? `Linking ${linking.record}…` : (down?.reason ?? status)}
+        </SaidLine>
         {env && <span className="ppage-cap">Set in the environment; Taji cannot change it here</span>}
         <div className="ppage-use">
           <Switch
