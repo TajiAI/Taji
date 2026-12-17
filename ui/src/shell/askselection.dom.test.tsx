@@ -65,7 +65,8 @@ async function withSelected(layout: LayoutNode, body: (cursor: () => Record<stri
     "desk/d/chart/1/objects/h": { id: "h", primitive: { kind: "horizontal", payload: { anchor: { kind: "price_only", price: 185.5 } } }, scope: { kind: "desk" }, source: { owner: "user" }, visible: true, z_index: 0 },
     "desk/d/playbooks": PLAYBOOKS,
     "agent/adapters": [{ id: "claude", name: "Claude Code", installed: false, why: "Install Claude Code", last: false }],
-    "agent/chats/d": [],
+    // A desk's past chat: its empty box offers playbooks, not the first prompts.
+    "agent/chats/d": [{ session: "s0", agent: "claude", title: "Earlier", at: null, pinned: false }],
   };
   const fake = (async (url: string, init?: RequestInit) => {
     const reading = String(url).split("/read/")[1];

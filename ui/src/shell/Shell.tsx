@@ -19,6 +19,7 @@ import Installed from "./installed";
 import Apps from "./Apps";
 import Notices from "./Notices";
 import { CloseOnce } from "./Quit";
+import { askPrompt } from "../agent/composer";
 import "./shell.css";
 import type { DeskRow } from "@taji/kit/shell/layout";
 
@@ -87,6 +88,13 @@ export default function Shell() {
       }),
     [],
   );
+  // Leaving the first run shows the composer once, Hiding on or not; asked in an effect, as `Prompt` hears asks only once it is mounted.
+  const leftFirst = useRef(false);
+  useEffect(() => {
+    if (view === "first" || !leftFirst.current) return;
+    leftFirst.current = false;
+    askPrompt();
+  }, [view]);
   // A later ask opens its sheet over whatever is on screen.
   useEffect(
     () =>
@@ -108,7 +116,7 @@ export default function Shell() {
     <div className="win">
       {view === "first" ? (
         <>
-          <First link={link.data} onContinue={() => setChosen(continueWelcome())} />
+          <First link={link.data} onContinue={() => ((leftFirst.current = true), setChosen(continueWelcome()))} />
           <LinkSheet link={link.data} first />
           <CloseOnce />
         </>

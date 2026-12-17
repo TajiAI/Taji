@@ -102,6 +102,7 @@ test("the panel head names the picked agent with its mark, and AI Agent over Con
   client.setQueryData(["read", "desk/d1/layout"], { layout: { kind: "empty" }, panes: [], popup: null });
   client.setQueryData(["read", "agent/chats/d1"], []);
   client.setQueryData(["read", "desk/d1/playbooks"], []);
+  client.setQueryData(["read", "link"], { accounts: [], venues: {} });
   const prevFetch = globalThis.fetch;
   const prevWinFetch = window.fetch;
   const mockFetch = (async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;

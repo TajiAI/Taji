@@ -450,3 +450,14 @@ html:has(.frame[data-compact]) .vb-dock.float{bottom:calc(82px + env(safe-area-i
 .cp-offer:hover{background:var(--surface-2)}
 .cp-offer-on{color:var(--ink-2)}
 @media (pointer:coarse){.cp-offer{min-height:44px}}
+
+.cp-starters{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--sp-4)}
+.cp-starter{display:flex;align-items:center;gap:var(--sp-12);width:100%;padding:var(--sp-8) var(--sp-12);border:0;border-radius:var(--r-field);
+  background:var(--well);box-shadow:var(--rim-well);color:var(--ink);font:inherit;text-align:start;cursor:pointer}
+.cp-starter:hover{background:var(--control-hover)}
+.cp-starter-icon{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:var(--r-control);background:var(--accent-soft);color:var(--accent)}
+.cp-starter-words{display:flex;flex-direction:column;min-width:0}
+.cp-starter-words b{font-weight:500;font-size:var(--fs-ui)}
+.cp-starter-words span{color:var(--ink-2);font-size:var(--fs-dense)}
+.cp-starter-go{margin-inline-start:auto;flex:none;color:var(--ink-2)}
+@media (forced-colors:active){.cp-starter{outline:1px solid CanvasText;outline-offset:-1px}}
