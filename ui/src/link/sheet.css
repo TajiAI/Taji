@@ -110,5 +110,20 @@ html:not(.sheet-view) .lsheet:not(.glass-pane){z-index:41;top:var(--frame-gap);r
 .ls-hand-agent{display:inline-flex;align-items:center;gap:var(--sp-6);min-width:0}
 .ls-hand-one{display:inline-flex;align-items:center;min-width:0;padding:0 var(--sp-4);color:var(--ink)}
 .ls-hand+.ls-steps-box,.hand-strip+.ls-steps-box{margin-top:var(--sp-16)}
+/* A live link's last pane: --money is the Live stage's heat, here and on its press. */
+.ls-live{display:flex;flex-direction:column;margin-top:var(--sp-16);padding:var(--sp-16);border-radius:var(--r-well);
+  background:var(--tag-live);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--money) 40%,transparent)}
+.ls-live-title{font-size:var(--fs-title);font-weight:600;color:var(--ink)}
+.ls-live-facts{display:flex;flex-direction:column;gap:var(--sp-8);margin-top:var(--sp-12);padding:0;list-style:none;font-size:var(--fs-ui);color:var(--ink-2)}
+.ls-live-facts li{display:flex;align-items:flex-start;gap:var(--sp-8)}
+.ls-live-facts svg{flex:none;margin-top:var(--sp-2)}
+.ls-live-facts b{font-weight:500;color:var(--ink)}
+.ls-live-money{color:var(--money)}
+.ls-live-yes{color:var(--yours)}
+.ls-live .ls-note{margin-top:var(--sp-6)}
+.ls-mask{letter-spacing:.1em;color:var(--ink)}
+.ls-from{margin-left:var(--sp-8);color:var(--ink-2)}
+.ls-ack{display:flex;align-items:flex-start;gap:var(--sp-8);margin-top:var(--sp-16);font-size:var(--fs-ui);color:var(--ink);cursor:pointer}
+.ls-ack input{flex:none;width:16px;height:16px;margin:var(--sp-2) 0 0;accent-color:var(--money);cursor:pointer}
 /* forced colours drop the sheet's edge and the pick's rim: a CanvasText edge instead */
 @media (forced-colors:active){.lsheet,.ls-pick{outline:1px solid CanvasText;outline-offset:-1px}}
