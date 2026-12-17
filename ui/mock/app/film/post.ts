@@ -4,10 +4,10 @@
 // subpixel (`crop` and `zoompan` step by whole pixels, which shimmers text), clamped to the frame, then scaled to the output.
 //
 //   bun run mock/app/film/post.ts <in.mp4> <out-stem>     reads <in>.json and <in>.cues.json; writes <out-stem>.mp4
-//      (H.264), .hevc.mp4, .av1.mp4, .json (the marks) and .jpg, the poster: chapter 3's last frame. Each keyframes every 2 s
-//      and HEVC and AV1 are capped near 1.6 Mb/s, H.264 (the fallback, which smears a fast zoom at that rate) near 4 Mb/s; at 1920×1200 and 120 fps it needs level 5.2.
+//      (H.264), .hevc.mp4, .av1.mp4 (`codecs.ts`), .json (the marks) and .jpg, the poster: chapter 3's last frame.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { encodes } from "./codecs";
 
 /** The window the recorder films, in CSS px; the recording is it at device scale 2. */
 const [VW, VH] = [1440, 900];
@@ -100,10 +100,7 @@ function ffmpeg(args: string[]) {
 }
 try {
   ffmpeg([
-    "-i", input, "-/filter_complex", `${stem}.graph.txt`,
-    "-map", "[h264]", "-c:v", "libx264", "-preset", "slow", "-level", "5.2", "-crf", "22", "-maxrate", "4M", "-bufsize", "8M", "-g", "240", "-movflags", "+faststart", `${stem}.mp4`,
-    "-map", "[hevc]", "-c:v", "libx265", "-preset", "medium", "-tag:v", "hvc1", "-crf", "26", "-x265-params", "log-level=error:keyint=240:vbv-maxrate=1600:vbv-bufsize=3200", "-movflags", "+faststart", `${stem}.hevc.mp4`,
-    "-map", "[av1]", "-c:v", "libsvtav1", "-preset", "6", "-crf", "34", "-g", "240", "-svtav1-params", "fast-decode=1:mbr=1600", "-movflags", "+faststart", `${stem}.av1.mp4`,
+    "-i", input, "-/filter_complex", `${stem}.graph.txt`, ...encodes(stem),
   ]);
 } finally {
   rmSync(`${stem}.graph.txt`);
