@@ -217,7 +217,7 @@ Your agent stages and places the order over MCP on the same account draft the ti
 
 ## 5. Seal your vault
 
-Open **Connections**, click the **Vault** row, and click **Seal your vault** (**Seal your vault with Touch ID** on a Mac that has it). Copy the backup password, which Taji shows once and cannot recover, and click **I saved it**.
+Open **Connections**, click the **Vault** row, and click **Seal your vault** (**Seal your vault with Touch ID** on a Mac that has it, **Seal your vault with Windows Hello** on Windows 11 24H2 or later that has it). Copy the backup password, which Taji shows once and cannot recover, and click **I saved it**.
 
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 
@@ -228,7 +228,7 @@ The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Applica
 
 - **The chart stays empty.** The kernel reads Yahoo Finance over the network. Check your connection, and that `data.yahoo` is not `false` in `<state dir>/settings.json`.
 - **The order stays Working.** The market is closed, or no price has reached `taji_sim` since you placed it. It fills on the first price that arrives.
-- **`touch id: unbound on this build (docs/guide/first-session.md)` in `<state dir>/taji.log`.** This build's Touch ID slot is not bound to Taji's signature. Sealing with Touch ID still works, and the sheet says what it guards against: someone else using this device or a copied disk, not other software running as you. Your backup password always opens the vault.
+- **`touchid: unbound on this build …` or `hello: unbound on this build …` in `<state dir>/taji.log`.** This build's Touch ID or Windows Hello slot is not bound to Taji's signature. Sealing with either still works, and the sheet says what it guards against: someone else using this device or a copied disk, not other software running as you. Your backup password always opens the vault.
 
 ## Next
 
