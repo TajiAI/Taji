@@ -2,6 +2,7 @@
   "adjusted": true,
   "code": null,
   "delay_s": null,
+  "down": [],
   "draws": [
     {
       "limit": "bar_credits",

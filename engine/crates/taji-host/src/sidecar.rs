@@ -870,7 +870,7 @@ mod tests {
                 },
             ),
             ceiling: Some(Ceiling {
-                resident: 64 << 20,
+                footprint: 64 << 20,
                 ..Ceiling::SIDECAR
             }),
             low: false,

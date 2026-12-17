@@ -1283,6 +1283,14 @@ impl Drop for Sub {
 }
 
 impl Sub {
+    /// Whether its live side holds a slot of a provider streaming a capped
+    /// number of symbols at once: idle, it lets go at once, since lingering
+    /// would refuse the next symbol a chart switches to.
+    fn capped(&self) -> bool {
+        matches!(self.feed, Some(Feed::Held(p, _) | Feed::Dialing(p))
+            if hub::capacity(p, DataProduct::Bars).is_some())
+    }
+
     /// `key`'s subscription for `listeners`, its series' task started, its
     /// first paint covering `paint`, its history reaching back to `reach`
     /// once loaded.
@@ -2201,7 +2209,8 @@ fn step(
 }
 
 /// How long, in wall-clock seconds, a subscription no one holds is kept, its
-/// history and series with it, so coming back to the key asks the hub nothing.
+/// history and series with it, so coming back to the key asks the hub nothing;
+/// never one holding a capped provider's slot ([`Sub::capped`]).
 const LINGER_S: i64 = 60;
 
 /// The most subscriptions no one holds kept at once; the longest idle goes first.
@@ -2735,7 +2744,7 @@ fn spawn_clocked(
                                 sub.idle.get_or_insert(now);
                             }
                         }
-                        subs.retain(|_, sub| sub.idle.is_none_or(|at| now - at < LINGER_S));
+                        subs.retain(|_, sub| sub.idle.is_none_or(|at| now - at < LINGER_S && !sub.capped()));
                         let rolled: Vec<SubscriptionKey> =
                             subs.values().filter(|sub| sub.rolled(now)).map(|sub| sub.key.clone()).collect();
                         for key in rolled {
@@ -4502,11 +4511,12 @@ pub(crate) mod static_pipeline_tests {
         }
 
         fn with(tape: Tape) -> Self {
-            Self::on(tape, None)
+            Self::on(tape, None, taji_alpaca::provider())
         }
 
-        /// [`Self::with`], the hub's store `store` where given.
-        fn on(tape: Tape, store: Option<hub::store::Store>) -> Self {
+        /// [`Self::with`], the hub's store `store` where given, streaming and
+        /// reading as `provider`.
+        fn on(tape: Tape, store: Option<hub::store::Store>, provider: ProviderId) -> Self {
             let _vendors = crate::wire::fixture::composed();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -4517,14 +4527,14 @@ pub(crate) mod static_pipeline_tests {
             let vendor = FakeStream::new();
             let hub = match store {
                 Some(store) => hub::Hub::sourced(
-                    vec![(taji_alpaca::provider(), vendor.clone() as _)],
+                    vec![(provider, vendor.clone() as _)],
                     _vendors.vendors().seat().0,
                     tokio::runtime::Handle::current(),
                     store,
                 ),
                 None => {
                     let hub = hub::Hub::sourced(
-                        vec![(taji_alpaca::provider(), vendor.clone() as _)],
+                        vec![(provider, vendor.clone() as _)],
                         _vendors.vendors().seat().0,
                         tokio::runtime::Handle::current(),
                         hub::store::Store::temp(),
@@ -4534,7 +4544,7 @@ pub(crate) mod static_pipeline_tests {
                 }
             };
             let tape = Arc::new(tape);
-            hub.seat(taji_alpaca::provider(), tape.clone());
+            hub.seat(provider, tape.clone());
             hub.clock_at(T0);
             let now = Arc::new(AtomicI64::new(T0));
             let (read, seated) = (now.clone(), hub.clone());
@@ -4754,7 +4764,7 @@ pub(crate) mod static_pipeline_tests {
                 None,
             )
             .unwrap();
-        let rig = Rig::on(Tape::default(), Some(store));
+        let rig = Rig::on(Tape::default(), Some(store), taji_alpaca::provider());
         rig.hub.seat_grants(
             taji_alpaca::provider(),
             BTreeMap::from([(
@@ -5086,6 +5096,43 @@ pub(crate) mod static_pipeline_tests {
         again.until("load", loaded);
         assert_eq!(rig.tape.loads("AAPL"), loads, "loads");
         assert_eq!(rig.vendor.asked().len(), 1, "streams");
+    }
+
+    /// A chart switching symbols on a provider full at its cap (Robinhood's
+    /// ten) streams the new symbol from it within a sweep: the old symbol's
+    /// subscription, no one holding it, gives its slot up rather than lingering.
+    #[test]
+    fn a_switch_on_a_full_capped_provider_streams_the_new_symbol() {
+        let cap = taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL;
+        let rig = Rig::on(Tape::default(), None, taji_robinhood::provider());
+        let mut held: Vec<Socket> = (0..cap)
+            .map(|i| {
+                rig.socket(&format!(
+                    "equity:X{}",
+                    char::from(b'A' + u8::try_from(i).unwrap())
+                ))
+            })
+            .collect();
+        for socket in &mut held {
+            socket.until("liveness", live);
+        }
+        let mut switched = held.pop().unwrap();
+        drop(switched.handle.take());
+        switched.ends();
+        let mut next = rig.socket("equity:AAPL");
+        let sweep = std::time::Instant::now();
+        next.until("AAPL live", live);
+        // One sweep: the hub re-opens a refused hold at most 5 s apart.
+        assert!(
+            sweep.elapsed() <= Duration::from_secs(5),
+            "{:?}",
+            sweep.elapsed()
+        );
+        assert!(
+            (rig.vendor.asked().iter()).any(|(symbol, _)| symbol == "AAPL"),
+            "{:?}",
+            rig.vendor.asked()
+        );
     }
 
     /// Past [`LINGER_S`] an idle subscription is let go, and coming back

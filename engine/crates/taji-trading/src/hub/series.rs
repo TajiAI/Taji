@@ -437,12 +437,46 @@ impl Series {
         self.policy.provider.or_else(|| {
             let g = Get {
                 timeframe: Some(self.ask.timeframe),
-                session: Some(self.ask.session),
+                session: Some(self.read_session(self.ask.timeframe, now)),
                 ..Get::new(DataProduct::Bars, vec![self.ask.symbol.clone()], now)
             };
             let ranked = (self.hub).source(&g, products::Span::History, class, &self.policy);
             ranked.ok()?.first().copied()
         })
+    }
+
+    /// On an intraday equity `24h` series no provider reads the history of,
+    /// `extended`, where one does: its hours nest in `24h`'s, the night left
+    /// a gap.
+    fn nested(&self, now: i64) -> Option<EquitySession> {
+        if !self.h24() || !self.ask.timeframe.is_intraday() {
+            return None;
+        }
+        let ranks = |session| {
+            let g = Get {
+                timeframe: Some(self.ask.timeframe),
+                session: Some(session),
+                ..Get::new(DataProduct::Bars, vec![self.ask.symbol.clone()], now)
+            };
+            let class = InstrumentClass::Equity;
+            (self
+                .hub
+                .source(&g, products::Span::History, class, &self.policy))
+            .is_ok_and(|ranked| !ranked.is_empty())
+        };
+        let extended = EquitySession::Extended;
+        (!ranks(EquitySession::H24) && ranks(extended)).then_some(extended)
+    }
+
+    /// The session every read at `tf` asks: an intraday one the series'
+    /// minutes' ([`Self::minute_session`]), or [`Self::nested`]'s where
+    /// that ranks; a coarser one the ask's own.
+    fn read_session(&self, tf: Timeframe, now: i64) -> EquitySession {
+        if tf.is_intraday() {
+            (self.nested(now)).unwrap_or_else(|| self.minute_session())
+        } else {
+            self.ask.session
+        }
     }
 
     /// The chunks `[starts[k], starts[k - 1])` back from the series' start
@@ -713,6 +747,11 @@ impl Series {
         let opened = self.open();
         self.publish(bars).await;
         if let Err(e) = opened {
+            // A provider down (a window still starting) may come up: retry as a lapse does.
+            let class = self.ask.symbol.class();
+            if class.is_some_and(|class| !self.hub.down(class).is_empty()) {
+                self.wait();
+            }
             self.out.push_back(SeriesEvent::Refused(e));
         }
     }
@@ -726,12 +765,13 @@ impl Series {
         let mut from = self.ask.from.max(self.floor());
         let ranked = self.ranked(now);
         let interval = Interval::of_item(tf, &self.ask.symbol);
+        let session = self.read_session(tf, now);
         if let (Some(provider), Some(class)) = (ranked, self.ask.symbol.class())
             && interval != Interval::OneMinute
             && interval.is_intraday()
-            && super::fetched(provider, class, self.ask.session, interval) == Timeframe::OneMinute
+            && super::fetched(provider, class, session, interval) == Timeframe::OneMinute
         {
-            let (symbol, session) = (self.ask.symbol.key(), self.ask.session);
+            let symbol = self.ask.symbol.key();
             let one = Timeframe::OneMinute;
             from = from.max(super::tail_start(
                 &symbol,
@@ -1310,19 +1350,14 @@ impl Series {
         to: i64,
         policy: &Policy,
     ) -> Result<Read, ReadError> {
-        let session = if tf.is_intraday() {
-            self.minute_session()
-        } else {
-            self.ask.session
-        };
+        let now = self.hub.wall();
         let g = Get {
             timeframe: Some(tf),
             adjustment: self.basis,
-            session: Some(session),
+            session: Some(self.read_session(tf, now)),
             from: Some(from),
             ..Get::new(DataProduct::Bars, vec![self.ask.symbol.clone()], to)
         };
-        let now = self.hub.wall();
         match (self.hub.get_in(self.landing.clone(), &g, policy, now)).await {
             Ok(Ok(answer)) => Ok(Read::of(super::sole_part(Ok(answer))?)),
             Ok(Err(miss)) => Err(refusal(&miss, DataProduct::Bars, &self.ask.symbol)),
@@ -3105,9 +3140,9 @@ mod tests {
             high: 100.0,
             low: 100.0,
             close: 100.0,
-            volume: 10.0,
-            wap: 100.0,
-            count: 1,
+            volume: Some(10.0),
+            wap: Some(100.0),
+            count: Some(1),
         }))
     }
 
@@ -3551,5 +3586,265 @@ mod tests {
                 "{tf}: {scroll:?}"
             );
         }
+    }
+
+    static DOWN_FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "down-live-vendor",
+        reads: &[
+            (
+                InstrumentClass::Equity,
+                DataProduct::Bars,
+                products::Span::History,
+            ),
+            (
+                InstrumentClass::Equity,
+                DataProduct::Bars,
+                products::Span::Live,
+            ),
+        ],
+        ..SECONDS_FACTS
+    };
+
+    /// A vendor of AAPL's bars down while `down` holds, as a window not yet up.
+    struct DownVendor(Arc<AtomicBool>);
+
+    #[async_trait::async_trait]
+    impl taji_plugin::vendor::Source for DownVendor {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            &DOWN_FACTS
+        }
+
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
+            None
+        }
+
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<super::super::plugin::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            _: &products::Unit,
+        ) -> Result<serde_json::Value, taji_plugin::vendor::VendorError> {
+            Ok(serde_json::Value::Null)
+        }
+
+        fn down(&self) -> Option<String> {
+            self.0
+                .load(Ordering::Relaxed)
+                .then(|| "the window is starting".into())
+        }
+    }
+
+    /// A live series first opened while its only live provider is down
+    /// streams off it once it is up, within [`RETRY_CAP`].
+    #[tokio::test(start_paused = true)]
+    async fn a_series_opened_while_its_provider_is_down_streams_once_it_is_up() {
+        struct Retract;
+        impl Drop for Retract {
+            fn drop(&mut self) {
+                let _ = super::super::plugin::swap(&[DOWN_FACTS.id], &[]);
+            }
+        }
+        let _table = super::super::plugin::TABLE.write().await;
+        let _retract = Retract;
+        let (_tmp, store) = store();
+        let down = Arc::new(AtomicBool::new(true));
+        let vendor = FakeStream::new();
+        let provider = ProviderId::register(DOWN_FACTS.id).expect("a provider id");
+        let hub = Hub::sourced(
+            vec![(provider, vendor.clone() as Arc<dyn LiveStream>)],
+            vec![Arc::new(DownVendor(down.clone()))],
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        // The history is the store's, as Yahoo's is in the window's case: the down vendor's is refused.
+        crate::hub::fake::stored_minutes(&hub.store, "AAPL", &hour().collect::<Vec<_>>());
+        at(&hub, T0);
+        let ask = SeriesAsk {
+            symbol: "equity:AAPL".parse().expect("an item"),
+            timeframe: Timeframe::OneMinute,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from: T0 - 3_600,
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let loaded = until(&mut series, |e| matches!(e, SeriesEvent::Refused(_))).await;
+        assert!(series.feed().is_none(), "{loaded:?}");
+        assert!(!hub.down(InstrumentClass::Equity).is_empty());
+
+        down.store(false, Ordering::Relaxed);
+        let up = tokio::time::Instant::now();
+        while vendor.asked().is_empty() {
+            assert!(up.elapsed() <= RETRY_CAP, "never re-opened");
+            let _ = tokio::time::timeout(Duration::from_millis(50), series.recv()).await;
+        }
+        at(&hub, T0 + 61);
+        vendor.publish(FakeStream::closed_bar(T0, 1.0));
+        until(&mut series, closed_at(T0)).await;
+    }
+
+    static EXTENDED_FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "extended-history-vendor",
+        sessions: &[(
+            InstrumentClass::Equity,
+            EquitySession::Extended,
+            &[DataProduct::Bars],
+        )],
+        ..SECONDS_FACTS
+    };
+
+    static H24_LIVE_FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "h24-live-vendor",
+        reads: &[(
+            InstrumentClass::Equity,
+            DataProduct::Bars,
+            products::Span::Live,
+        )],
+        sessions: &[
+            (
+                InstrumentClass::Equity,
+                EquitySession::Extended,
+                &[DataProduct::Bars],
+            ),
+            (
+                InstrumentClass::Equity,
+                EquitySession::H24,
+                &[DataProduct::Bars],
+            ),
+        ],
+        overnight_live: true,
+        ..SECONDS_FACTS
+    };
+
+    /// A vendor of `facts`' reads, all off its seat.
+    struct FactsVendor(&'static taji_plugin::vendor::Facts);
+
+    #[async_trait::async_trait]
+    impl taji_plugin::vendor::Source for FactsVendor {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            self.0
+        }
+
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
+            None
+        }
+
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<super::super::plugin::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            _: &products::Unit,
+        ) -> Result<serde_json::Value, taji_plugin::vendor::VendorError> {
+            Ok(serde_json::Value::Null)
+        }
+    }
+
+    /// The vendors of [`EXTENDED_FACTS`] and [`H24_LIVE_FACTS`] retracted on drop.
+    struct Retract;
+    impl Drop for Retract {
+        fn drop(&mut self) {
+            let ids = [EXTENDED_FACTS.id, H24_LIVE_FACTS.id];
+            let _ = super::super::plugin::swap(&ids, &[]);
+        }
+    }
+
+    /// Tuesday 2026-11-03 16:00 and 20:00 ET; Wednesday 04:00 and 10:00 ET.
+    const CLOSE: i64 = 1_793_739_600;
+    const NIGHT: i64 = 1_793_754_000;
+    const MORNING: i64 = 1_793_782_800;
+    const NOW: i64 = 1_793_804_400;
+
+    /// A hub at [`NOW`] on an empty store whose one history provider serves
+    /// `extended` alone (as every keyless one does) off `tape`, and whose
+    /// one live provider streams `24h` off `live`; with AAPL's `24h` 1m
+    /// series from [`CLOSE`], its history sent with the night a gap, its
+    /// last bar `last`, its stream off the live provider.
+    async fn h24_on_extended(
+        tape: Arc<Tape>,
+        live: &Arc<FakeStream>,
+        last: i64,
+    ) -> (Retract, tempfile::TempDir, Arc<Hub>, Series) {
+        let retract = Retract;
+        let (tmp, store) = store();
+        let history = ProviderId::register(EXTENDED_FACTS.id).expect("a provider id");
+        let streams = ProviderId::register(H24_LIVE_FACTS.id).expect("a provider id");
+        let hub = Hub::sourced(
+            vec![(streams, live.clone() as Arc<dyn LiveStream>)],
+            vec![
+                Arc::new(FactsVendor(&EXTENDED_FACTS)),
+                Arc::new(FactsVendor(&H24_LIVE_FACTS)),
+            ],
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        hub.seat(history, tape);
+        super::super::lock(&hub.wanted).push(history);
+        at(&hub, NOW);
+        let ask = SeriesAsk {
+            symbol: "equity:AAPL".parse().expect("an item"),
+            timeframe: Timeframe::OneMinute,
+            adjustment: None,
+            session: EquitySession::H24,
+            from: CLOSE,
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let (bars, gaps) = match next(&mut series).await {
+            SeriesEvent::History { bars, gaps, .. } => (bars, gaps),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(bars.first().map(|bar| bar.time), Some(CLOSE));
+        assert_eq!(bars.last().map(|bar| bar.time), Some(last));
+        assert!(
+            gaps.iter()
+                .any(|&(from, to)| from <= NIGHT && MORNING <= to),
+            "{gaps:?}"
+        );
+        assert_eq!(series.feed().map(Feed::provider), Some(streams));
+        subscribed(live).await;
+        (retract, tmp, hub, series)
+    }
+
+    /// [`h24_on_extended`]'s tape: the evening's minutes and the morning's
+    /// to [`NOW`].
+    fn evening_and_morning() -> Arc<Tape> {
+        Tape::of((CLOSE..NIGHT).step_by(60).chain((MORNING..NOW).step_by(60)))
+    }
+
+    /// A `24h` equity series on an empty store, whose one history provider
+    /// serves `extended` alone, sends that history with the night a gap, and
+    /// streams off its `24h` live provider.
+    #[tokio::test]
+    async fn a_24h_series_with_no_24h_history_sends_its_extended_hours_and_streams() {
+        let _table = super::super::plugin::TABLE.write().await;
+        let live = FakeStream::new();
+        let tape = evening_and_morning();
+        let (_retract, _tmp, hub, mut series) = h24_on_extended(tape, &live, NOW - 60).await;
+        at(&hub, NOW + 61);
+        live.publish(FakeStream::closed_bar(NOW, 1.0));
+        until(&mut series, closed_at(NOW)).await;
+    }
+
+    /// The same series whose stream opens a minute after its history ends
+    /// (the last minute not out when the history was read): the minute
+    /// between them is filled off the `extended` provider at the first close.
+    #[tokio::test]
+    async fn a_24h_series_with_no_24h_history_fills_its_stream_gap_from_extended_hours() {
+        let _table = super::super::plugin::TABLE.write().await;
+        let live = FakeStream::new();
+        let tape = evening_and_morning();
+        tape.out_before.store(NOW - 60, Ordering::Relaxed);
+        let (_retract, _tmp, hub, mut series) =
+            h24_on_extended(tape.clone(), &live, NOW - 120).await;
+        tape.out_before.store(i64::MAX, Ordering::Relaxed);
+        at(&hub, NOW + 61);
+        live.publish(FakeStream::closed_bar(NOW, 1.0));
+        let filled = until(&mut series, closed_at(NOW)).await;
+        assert_eq!(gaps_of(&filled), Vec::<Vec<_>>::new(), "{filled:?}");
+        assert_eq!(closes(&filled), [NOW - 60, NOW], "{filled:?}");
     }
 }

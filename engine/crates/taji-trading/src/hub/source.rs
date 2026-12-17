@@ -99,6 +99,42 @@ impl Hub {
         judge(g, span, class, policy, &self.held(g, span, class))
     }
 
+    /// Each linked provider whose source is down and reads `class` bars, live
+    /// or history.
+    #[must_use]
+    pub fn down(&self, class: InstrumentClass) -> Vec<Down> {
+        let sources = self.sources();
+        self.linked()
+            .into_iter()
+            .filter_map(|provider| {
+                let source = sources.iter().find(|s| s.facts().id == provider.wire())?;
+                let reads = source.facts().reads;
+                if !reads.contains(&(class, DataProduct::Bars, Span::Live))
+                    && !reads.contains(&(class, DataProduct::Bars, Span::History))
+                {
+                    return None;
+                }
+                Some(Down {
+                    provider,
+                    reason: source.down()?,
+                    reopen: source.reopens(),
+                })
+            })
+            .collect()
+    }
+
+    /// `p`'s source started again where it [`super::plugin::Source::reopens`]; false where it does
+    /// not, or no source is `p`'s.
+    pub fn reopen(&self, p: ProviderId) -> bool {
+        let Ok(source) = self.plugin(p) else {
+            return false;
+        };
+        if source.reopens() {
+            source.reopen();
+        }
+        source.reopens()
+    }
+
     /// A sim symbol is never asked of a vendor: the store alone answers it.
     fn sim(&self, g: &Get, class: InstrumentClass) -> Result<(), ReadError> {
         if g.symbols.is_empty() || !g.symbols.iter().all(|s| self.store.synthetic(&s.key())) {
@@ -169,6 +205,16 @@ impl Hub {
     }
 }
 
+/// A linked provider serving nothing until started again ([`Hub::down`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Down {
+    pub provider: ProviderId,
+    /// Its `Source::down`.
+    pub reason: String,
+    /// Its `Source::reopens`: `POST /verb/link/data/reopen` starts it again.
+    pub reopen: bool,
+}
+
 /// One provider a series may be pinned to ([`Hub::candidates`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -200,7 +246,7 @@ impl Hub {
         [DataProduct::Bars, DataProduct::Quotes, DataProduct::Depth]
             .into_iter()
             .filter_map(|product| {
-                let cap = capacity(provider, product)?;
+                let cap = super::plugin::capacity(provider, product)?;
                 let used = (InstrumentClass::ALL.iter())
                     .map(|class| {
                         (self.streaming(*class, product).get(&provider)).map_or(0, BTreeSet::len)
@@ -824,7 +870,8 @@ fn why_not_live(
     if let Some(why) = grants::why_not(&held.grants, p, class, product, Span::Live, policy.lagged) {
         return Some(why);
     }
-    if let Some(cap) = capacity(p, product) {
+    // A full provider is passed over for a new symbol, so it overflows to the next ranked one.
+    if let Some(cap) = super::plugin::capacity(p, product) {
         let streamed = held.streaming.get(&p);
         let in_use = streamed.map_or(0, BTreeSet::len);
         // Joining a symbol already streamed takes no slot.
@@ -836,16 +883,6 @@ fn why_not_live(
         }
     }
     super::plugin::facts(p).and_then(|facts| (facts.refuses)(product, g))
-}
-
-/// How many symbols `provider` streams `product` of at once, `None`
-/// uncapped. A full provider is passed over for a new symbol, so it overflows
-/// to the next ranked one.
-fn capacity(provider: ProviderId, product: DataProduct) -> Option<usize> {
-    let facts = super::plugin::facts(provider)?;
-    (facts.capacity.iter())
-        .find(|(p, _)| *p == product)
-        .map(|(_, n)| *n)
 }
 
 /// `p`'s place within `span`, its plan's ([`grants::rank`]) first in bars and
@@ -3979,6 +4016,7 @@ mod tests {
     struct TestSource {
         facts: &'static crate::hub::plugin::Facts,
         down: Option<&'static str>,
+        reopens: bool,
     }
 
     #[async_trait::async_trait]
@@ -4010,6 +4048,10 @@ mod tests {
         fn down(&self) -> Option<String> {
             self.down.map(str::to_string)
         }
+
+        fn reopens(&self) -> bool {
+            self.reopens
+        }
     }
 
     /// A source reporting `Source::down` is passed over with its words when
@@ -4025,10 +4067,12 @@ mod tests {
                 std::sync::Arc::new(TestSource {
                     facts: &DOWN_SRC,
                     down: Some(why),
+                    reopens: false,
                 }),
                 std::sync::Arc::new(TestSource {
                     facts: &UP_SRC,
                     down: None,
+                    reopens: false,
                 }),
             ],
             tokio::runtime::Handle::current(),
@@ -4068,6 +4112,7 @@ mod tests {
             vec![std::sync::Arc::new(TestSource {
                 facts: &DOWN_SRC,
                 down: Some(why),
+                reopens: false,
             })],
             tokio::runtime::Handle::current(),
             crate::hub::store::Store::temp(),
@@ -4077,6 +4122,62 @@ mod tests {
             .source(&g, Span::History, Forex, &unpinned)
             .expect_err("refused when only down source linked");
         assert_eq!(reasons(&refused), [(down_p, why.into())]);
+    }
+
+    static BARS_DOWN_SRC: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "bars-down-src",
+        reads: &[(Equity, DataProduct::Bars, Span::Live)],
+        ..crate::hub::plugin::Facts::NONE
+    };
+    static BARS_UP_SRC: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "bars-up-src",
+        reads: &[(Equity, DataProduct::Bars, Span::History)],
+        ..crate::hub::plugin::Facts::NONE
+    };
+
+    /// `Hub::down` lists a down source that reads the class's bars, with its
+    /// reason and whether it reopens; not one reading another class, nor one up.
+    #[tokio::test]
+    async fn a_down_source_is_named_with_its_reason_and_reopen_for_the_classes_it_reads() {
+        let bars_down = ProviderId::register(BARS_DOWN_SRC.id).expect("bars-down-src");
+        let bars_up = ProviderId::register(BARS_UP_SRC.id).expect("bars-up-src");
+        let forex_down = ProviderId::register(DOWN_SRC.id).expect("down-src");
+        let why = "Robinhood's window closed";
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![
+                std::sync::Arc::new(TestSource {
+                    facts: &BARS_DOWN_SRC,
+                    down: Some(why),
+                    reopens: true,
+                }),
+                std::sync::Arc::new(TestSource {
+                    facts: &BARS_UP_SRC,
+                    down: None,
+                    reopens: true,
+                }),
+                std::sync::Arc::new(TestSource {
+                    facts: &DOWN_SRC,
+                    down: Some("down-src stopped after 5th exit in 10 minutes"),
+                    reopens: false,
+                }),
+            ],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        for p in [bars_down, bars_up, forex_down] {
+            hub.reseat(p);
+        }
+
+        assert_eq!(
+            hub.down(Equity),
+            [Down {
+                provider: bars_down,
+                reason: why.into(),
+                reopen: true,
+            }]
+        );
+        assert_eq!(hub.down(Forex), []);
     }
 
     const EQUITY_TAPE: &[(InstrumentClass, DataProduct, Span)] =

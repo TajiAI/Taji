@@ -2089,6 +2089,7 @@ export function install(scene: Scene): () => void {
     code: bars.code ?? null,
     ...(bars.segments ? { segments: bars.segments } : {}),
     ...(bars.gaps ? { gaps: bars.gaps } : {}),
+    ...(bars.down ? { down: bars.down } : {}),
     ...(bars.draws ? { draws: bars.draws, providers: bars.providers ?? [], pin: wire.provider ?? null } : {}),
   });
   const answer = (market: LiveSocket, id: string, wire: Wire, waited = false) => {

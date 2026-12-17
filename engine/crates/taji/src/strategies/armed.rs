@@ -508,6 +508,29 @@ while read -r line; do log "$line"; answer "$line"; done
         std::fs::read_to_string(home(desk, key).join("lines")).unwrap_or_default()
     }
 
+    /// The exits of `key`'s child its slot has logged: each is stamped on
+    /// [`Clocked`]'s clock before it is logged, so a delay advanced past
+    /// after it is the one that exit owes.
+    fn exits(desk: &Desk, key: &Key) -> usize {
+        use sha2::{Digest, Sha256};
+        let named: String = (Sha256::digest(key.source().as_bytes()).iter().take(8))
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let log = (desk.path().join("plugins").join(key.plugin()))
+            .join(format!("run/strategy-{named}.log"));
+        std::fs::read_to_string(log).map_or(0, |log| log.matches("exited (").count())
+    }
+
+    /// `key`'s child, which exits at once, started five times: each delay
+    /// its first four exits owe advanced past on `clocked` once it is stamped.
+    fn five_starts(desk: &Desk, clocked: &Clocked, key: &Key) {
+        for (n, owed) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
+            until("its exits", || exits(desk, key) >= n);
+            clocked.advance(desk, Duration::from_secs(owed));
+        }
+        until("its starts", || lines(desk, key).lines().count() >= 5);
+    }
+
     /// The pid `key`'s child runs as now, once one other than `not` runs.
     pub(crate) fn pid(desk: &Desk, key: &Key, not: Option<&str>) -> String {
         let file = home(desk, key).join("pid");
@@ -609,6 +632,7 @@ while read -r line; do log "$line"; answer "$line"; done
         assert_eq!(view().open_orders, [intent], "{}", lines(&desk, &key));
 
         killed(&first);
+        until("its exit", || exits(&desk, &key) == 1);
         clocked.advance(&desk, Duration::from_secs(1));
         let second = pid(&desk, &key, Some(&first));
         until("its place answered again", || {
@@ -633,12 +657,7 @@ while read -r line; do log "$line"; answer "$line"; done
         let clocked = Clocked::new();
         let key = kid(&desk, "crash", ("SPY", InstrumentClass::Equity), "exit 3");
         let (mut state, rx) = seated(&desk, &clocked);
-        let starts = |n| until("its starts", || lines(&desk, &key).lines().count() >= n);
-        for (n, owed) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
-            starts(n);
-            clocked.advance(&desk, Duration::from_secs(owed));
-        }
-        starts(5);
+        five_starts(&desk, &clocked, &key);
         told_off(&rx);
         let applied = state.children_woke(Some(&desk.vault), desk.tokio());
         desk.done(applied);
@@ -669,12 +688,7 @@ while read -r line; do log "$line"; answer "$line"; done
         let (mut state, rx) = seated(&desk, &clocked);
         let events = crate::wire::events::Events::new(crate::wire::ws::Stamper::booted());
         state.hear_holds(events.clone());
-        let starts = |n| until("its starts", || lines(&desk, &key).lines().count() >= n);
-        for (n, owed) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
-            starts(n);
-            clocked.advance(&desk, Duration::from_secs(owed));
-        }
-        starts(5);
+        five_starts(&desk, &clocked, &key);
         told_off(&rx);
         desk.done(state.children_woke(None, desk.tokio()));
         let told = || {
@@ -731,12 +745,7 @@ while read -r line; do log "$line"; answer "$line"; done
         strategies.children_heard_by(rig.installed.armed_health());
         let (mut state, _rx) = desk.seated(strategies);
         let _running = pid(&desk, &runs, None);
-        let starts = |n| until("its starts", || lines(&desk, &crash).lines().count() >= n);
-        for (n, owed) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
-            starts(n);
-            clocked.advance(&desk, Duration::from_secs(owed));
-        }
-        starts(5);
+        five_starts(&desk, &clocked, &crash);
         let read = |scope| rig.installed.health("tiny", scope).expect("tiny's health");
         let row = |health: &crate::written::health::PluginHealth, name: &str| {
             let row = health.processes.iter().find(|p| p.name == name);
@@ -938,14 +947,9 @@ while read -r line; do log "$line"; answer "$line"; done
         let clocked = Clocked::new();
         let key = kid(&desk, "locked", ("DIA", InstrumentClass::Equity), "exit 3");
         let (mut state, rx) = seated(&desk, &clocked);
-        let starts = |n| until("its starts", || lines(&desk, &key).lines().count() >= n);
-        starts(1);
+        until("its start", || lines(&desk, &key).lines().count() >= 1);
         desk.vault.lock();
-        for (n, owed) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
-            starts(n);
-            clocked.advance(&desk, Duration::from_secs(owed));
-        }
-        starts(5);
+        five_starts(&desk, &clocked, &key);
         told_off(&rx);
         let applied = state.children_woke(Some(&desk.vault), desk.tokio());
         desk.done(applied);
@@ -1070,12 +1074,7 @@ while read -r line; do log "$line"; answer "$line"; done
         let clocked = Clocked::new();
         let key = kid(&desk, "again", ("QQQ", InstrumentClass::Equity), "exit 3");
         let (mut state, rx) = seated(&desk, &clocked);
-        let starts = |n| until("its starts", || lines(&desk, &key).lines().count() >= n);
-        for (n, owed) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
-            starts(n);
-            clocked.advance(&desk, Duration::from_secs(owed));
-        }
-        starts(5);
+        five_starts(&desk, &clocked, &key);
         told_off(&rx);
         let applied = state.children_woke(Some(&desk.vault), desk.tokio());
         desk.done(applied);
@@ -1083,7 +1082,9 @@ while read -r line; do log "$line"; answer "$line"; done
         let (status, resumed) = state.resumed(&desk.vault, &key, desk.tokio());
         assert_eq!((status, &resumed["lifted"]), (200, &json!(["crashed"])));
         assert_eq!(verified(&state, &key), Some(Verified::Armed));
-        starts(6);
+        until("its sixth start", || {
+            lines(&desk, &key).lines().count() >= 6
+        });
         desk.rt.block_on(state.stop_children());
     }
 }

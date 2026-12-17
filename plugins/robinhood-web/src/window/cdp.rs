@@ -1,0 +1,794 @@
+//! The only way this plugin talks to Chrome: one JSON message per string over the helper's lines. A call takes a
+//! [`Method`] from a closed list, so no `Runtime.*`, `Fetch.*`, cookie or emulation method can be sent, and is
+//! refused before anything is written when it names a target, session or window this client did not learn.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
+macro_rules! methods {
+    ($($(#[$a:meta])* $v:ident => $s:literal),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Method { $($(#[$a])* $v),* }
+        impl Method {
+            pub(crate) fn name(self) -> &'static str {
+                match self { $(Method::$v => $s),* }
+            }
+        }
+    };
+}
+
+methods! {
+    TargetCreateTarget => "Target.createTarget",
+    TargetAttachToTarget => "Target.attachToTarget",
+    TargetSetAutoAttach => "Target.setAutoAttach",
+    // This and `Browser.close` are on the closed list, refusal rules and all, though no M1 flow sends them.
+    #[allow(dead_code)]
+    TargetCloseTarget => "Target.closeTarget",
+    TargetGetTargetInfo => "Target.getTargetInfo",
+    NetworkEnable => "Network.enable",
+    NetworkGetResponseBody => "Network.getResponseBody",
+    PageNavigate => "Page.navigate",
+    PageReload => "Page.reload",
+    PageGetLayoutMetrics => "Page.getLayoutMetrics",
+    InputDispatchKeyEvent => "Input.dispatchKeyEvent",
+    InputDispatchMouseEvent => "Input.dispatchMouseEvent",
+    BrowserGetWindowForTarget => "Browser.getWindowForTarget",
+    BrowserGetWindowBounds => "Browser.getWindowBounds",
+    BrowserSetWindowBounds => "Browser.setWindowBounds",
+    #[allow(dead_code)]
+    BrowserClose => "Browser.close",
+    AccessibilityGetFullAxTree => "Accessibility.getFullAXTree",
+    DomGetBoxModel => "DOM.getBoxModel",
+    DomGetNodeForLocation => "DOM.getNodeForLocation",
+    DomDescribeNode => "DOM.describeNode",
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum CdpError {
+    Refused(String),
+    Protocol { code: i64, message: String },
+    Timeout(&'static str),
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Event {
+    pub method: String,
+    pub params: Value,
+    pub session: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    next: u64,
+    waiting: HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>,
+    targets: HashSet<String>,
+    sessions: HashSet<String>,
+    windows: HashSet<i64>,
+    sent: BTreeMap<&'static str, u64>,
+    closed: bool,
+    /// `requestId` -> url, from `requestWillBeSent`.
+    requests: HashMap<String, String>,
+    /// `requestId` -> whether the socket is the market-data stream, from `webSocketCreated`.
+    sockets: HashMap<String, bool>,
+}
+
+/// Body reads are allowed only for these (host, path prefix): market data, never the account's.
+const BODY_ALLOW: &[(&str, &str)] = &[
+    ("api.robinhood.com", "/instruments/"),
+    ("api.robinhood.com", "/marketdata/"),
+    ("api.robinhood.com", "/options/chains/"),
+    ("api.robinhood.com", "/arsenal/v1/futures/"),
+    ("api.robinhood.com", "/markets/"),
+    ("api.robinhood.com", "/hippo/bw/layouts"),
+    ("api.robinhood.com", "/hippo/bw/groups"),
+    ("api.robinhood.com", "/hippo/bw/widgets/charts/comparisons"),
+    ("bonfire.robinhood.com", "/search/"),
+    ("dora.robinhood.com", "/feed/instrument/"),
+];
+
+/// `(host, path)` of an `https`/`wss` url, the query and fragment dropped.
+pub(super) fn host_path(url: &str) -> Option<(&str, &str)> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("wss://"))?;
+    let at = rest.find('/').unwrap_or(rest.len());
+    let (host, path) = rest.split_at(at);
+    let end = path.find(['?', '#']).unwrap_or(path.len());
+    Some((host, &path[..end]))
+}
+
+fn body_allowed(url: &str) -> bool {
+    host_path(url).is_some_and(|(h, p)| {
+        BODY_ALLOW
+            .iter()
+            .any(|(ah, ap)| h == *ah && p.starts_with(ap))
+    })
+}
+
+fn url_ok(params: &Value) -> bool {
+    params["url"]
+        .as_str()
+        .is_some_and(|u| u == "about:blank" || u.starts_with("https://robinhood.com/legend"))
+}
+
+fn key_ok(params: &Value) -> bool {
+    let (Some(key), modifiers) = (
+        params["key"].as_str(),
+        params["modifiers"].as_i64().unwrap_or(0),
+    ) else {
+        return false;
+    };
+    let commands = params.get("commands").filter(|c| !c.is_null());
+    if let Some(c) = commands {
+        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
+        return key == "a" && *c == json!(["selectAll"]) && modifiers == select_all;
+    }
+    let mut chars = key.chars();
+    let single = matches!((chars.next(), chars.next()),
+        (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '.' | ' '));
+    modifiers == 0 && (single || matches!(key, "Enter" | "Escape" | "Backspace"))
+}
+
+fn pick(v: &Value, keys: &[&str]) -> Value {
+    Value::Object(
+        keys.iter()
+            .filter_map(|k| Some((k.to_string(), v.get(*k)?.clone())))
+            .collect(),
+    )
+}
+
+/// The event as plugin code may see it, or `None`: a named allowlist of events, each cut to named params,
+/// so no header, cookie, post body or account-socket frame reaches the channel.
+fn reduce(s: &mut State, ev: Event) -> Option<Event> {
+    let p = &ev.params;
+    let rid = p["requestId"].as_str().map(str::to_string);
+    let params = match ev.method.as_str() {
+        "Target.attachedToTarget" => json!({
+            "sessionId": p["sessionId"],
+            "targetInfo": pick(&p["targetInfo"], &["targetId", "type", "url"]),
+        }),
+        "Target.detachedFromTarget" => pick(p, &["sessionId"]),
+        "Target.targetDestroyed" => pick(p, &["targetId"]),
+        "Inspector.targetCrashed" if ev.session.is_some() => json!({}),
+        "Network.webSocketCreated" => {
+            let url = p["url"].as_str()?;
+            s.sockets.insert(
+                rid?,
+                host_path(url).is_some_and(|(_, path)| path.contains("/marketdata/streaming")),
+            );
+            pick(p, &["requestId", "url"])
+        }
+        "Network.webSocketClosed" => {
+            s.sockets.remove(rid.as_deref()?);
+            pick(p, &["requestId"])
+        }
+        "Network.webSocketFrameSent" | "Network.webSocketFrameReceived" => {
+            if !s.sockets.get(rid.as_deref()?).copied().unwrap_or(false) {
+                return None;
+            }
+            let payload = p["response"]["payloadData"].as_str()?;
+            if serde_json::from_str::<Value>(payload).is_ok_and(|j| j["type"] == "AUTH") {
+                return None;
+            }
+            json!({"requestId": p["requestId"], "response": pick(&p["response"], &["opcode", "payloadData"])})
+        }
+        "Network.requestWillBeSent" => {
+            s.requests
+                .insert(rid?, p["request"]["url"].as_str()?.to_string());
+            json!({"requestId": p["requestId"], "request": pick(&p["request"], &["url", "method"]), "type": p["type"]})
+        }
+        "Network.responseReceived" => {
+            json!({"requestId": p["requestId"], "response": pick(&p["response"], &["status", "mimeType"])})
+        }
+        "Network.loadingFinished" | "Network.loadingFailed" => pick(p, &["requestId"]),
+        _ => return None,
+    };
+    Some(Event { params, ..ev })
+}
+
+pub(crate) struct Cdp {
+    out: mpsc::Sender<String>,
+    st: Arc<Mutex<State>>,
+}
+
+impl Cdp {
+    /// Spawns the reader on the current tokio runtime.
+    pub(crate) fn new(
+        out: mpsc::Sender<String>,
+        mut inp: mpsc::Receiver<String>,
+    ) -> (Cdp, mpsc::Receiver<Event>) {
+        let st = Arc::new(Mutex::new(State::default()));
+        let (ev_tx, ev_rx) = mpsc::channel(1024);
+        let reader = st.clone();
+        tokio::spawn(async move {
+            while let Some(line) = inp.recv().await {
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(id) = msg["id"].as_u64() {
+                    let reply = match msg.get("error") {
+                        Some(e) => Err(CdpError::Protocol {
+                            code: e["code"].as_i64().unwrap_or(0),
+                            message: e["message"].as_str().unwrap_or_default().to_string(),
+                        }),
+                        None => Ok(msg["result"].clone()),
+                    };
+                    if let Some(w) = reader.lock().unwrap().waiting.remove(&id) {
+                        let _ = w.send(reply);
+                    }
+                    continue;
+                }
+                let Some(method) = msg["method"].as_str() else {
+                    continue;
+                };
+                let ev = Event {
+                    method: method.to_string(),
+                    params: msg["params"].clone(),
+                    session: msg["sessionId"].as_str().map(str::to_string),
+                };
+                if method == "Target.attachedToTarget" {
+                    let mut s = reader.lock().unwrap();
+                    if ev.session.as_ref().is_some_and(|x| s.sessions.contains(x)) {
+                        if let Some(t) = ev.params["targetInfo"]["targetId"].as_str() {
+                            s.targets.insert(t.to_string());
+                        }
+                        if let Some(x) = ev.params["sessionId"].as_str() {
+                            s.sessions.insert(x.to_string());
+                        }
+                    }
+                }
+                let ev = reduce(&mut reader.lock().unwrap(), ev);
+                if let Some(ev) = ev {
+                    let _ = ev_tx.send(ev).await;
+                }
+            }
+            let mut s = reader.lock().unwrap();
+            s.closed = true;
+            s.waiting.clear();
+        });
+        (Cdp { out, st }, ev_rx)
+    }
+
+    // A run's proof of what it sent; in M1 only the tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn sent(&self) -> BTreeMap<&'static str, u64> {
+        self.st.lock().unwrap().sent.clone()
+    }
+
+    pub(crate) async fn call(
+        &self,
+        m: Method,
+        params: Value,
+        session: Option<&str>,
+    ) -> Result<Value, CdpError> {
+        let name = m.name();
+        let (id, rx) = {
+            let mut s = self.st.lock().unwrap();
+            if s.closed {
+                return Err(CdpError::Closed);
+            }
+            let refuse = |why: &str| Err(CdpError::Refused(format!("{name}: {why}")));
+            if session.is_some_and(|x| !s.sessions.contains(x)) {
+                return refuse("session not created by this client");
+            }
+            if m == Method::TargetSetAutoAttach && session.is_none() {
+                return refuse("browser-level auto-attach would attach to every tab");
+            }
+            if matches!(
+                m,
+                Method::TargetAttachToTarget
+                    | Method::TargetCloseTarget
+                    | Method::TargetGetTargetInfo
+                    | Method::BrowserGetWindowForTarget
+            ) && !params["targetId"]
+                .as_str()
+                .is_some_and(|t| s.targets.contains(t))
+            {
+                return refuse("target not created by this client");
+            }
+            if matches!(
+                m,
+                Method::BrowserGetWindowBounds | Method::BrowserSetWindowBounds
+            ) && !params["windowId"]
+                .as_i64()
+                .is_some_and(|w| s.windows.contains(&w))
+            {
+                return refuse("window not learned from getWindowForTarget");
+            }
+            if matches!(m, Method::PageNavigate | Method::TargetCreateTarget) && !url_ok(&params) {
+                return refuse("url must be about:blank or Legend");
+            }
+            if m == Method::InputDispatchKeyEvent && !key_ok(&params) {
+                return refuse("key not on the allowed list");
+            }
+            if m == Method::NetworkGetResponseBody
+                && !params["requestId"]
+                    .as_str()
+                    .and_then(|r| s.requests.get(r))
+                    .is_some_and(|u| body_allowed(u))
+            {
+                return refuse("body not on the market-data allowlist");
+            }
+            s.next += 1;
+            let id = s.next;
+            let (tx, rx) = oneshot::channel();
+            s.waiting.insert(id, tx);
+            *s.sent.entry(name).or_default() += 1;
+            (id, rx)
+        };
+        let mut msg = json!({ "id": id, "method": name, "params": params });
+        if let Some(x) = session {
+            msg["sessionId"] = json!(x);
+        }
+        if self.out.send(msg.to_string()).await.is_err() {
+            self.st.lock().unwrap().waiting.remove(&id);
+            return Err(CdpError::Closed);
+        }
+        let reply = match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+            Ok(Ok(r)) => r?,
+            Ok(Err(_)) => return Err(CdpError::Closed),
+            Err(_) => {
+                self.st.lock().unwrap().waiting.remove(&id);
+                return Err(CdpError::Timeout(name));
+            }
+        };
+        let mut s = self.st.lock().unwrap();
+        match m {
+            Method::TargetCreateTarget => {
+                if let Some(t) = reply["targetId"].as_str() {
+                    s.targets.insert(t.to_string());
+                }
+            }
+            Method::TargetAttachToTarget => {
+                if let Some(x) = reply["sessionId"].as_str() {
+                    s.sessions.insert(x.to_string());
+                }
+            }
+            Method::BrowserGetWindowForTarget => {
+                if let Some(w) = reply["windowId"].as_i64() {
+                    s.windows.insert(w);
+                }
+            }
+            _ => {}
+        }
+        Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Peer {
+        rx: mpsc::Receiver<String>,
+        tx: mpsc::Sender<String>,
+    }
+
+    impl Peer {
+        async fn read(&mut self) -> Value {
+            serde_json::from_str(&self.rx.recv().await.unwrap()).unwrap()
+        }
+        async fn reply(&self, id: &Value, result: Value) {
+            self.tx
+                .send(json!({"id": id, "result": result}).to_string())
+                .await
+                .unwrap();
+        }
+    }
+
+    fn rig() -> (Cdp, mpsc::Receiver<Event>, Peer) {
+        let (out, rx) = mpsc::channel(16);
+        let (tx, inp) = mpsc::channel(16);
+        let (cdp, ev) = Cdp::new(out, inp);
+        (cdp, ev, Peer { rx, tx })
+    }
+
+    /// Creates target `T1` and attaches session `S1` to it.
+    async fn with_session(cdp: &Cdp, peer: &mut Peer) {
+        let create = cdp.call(
+            Method::TargetCreateTarget,
+            json!({"url": "about:blank"}),
+            None,
+        );
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({"targetId": "T1"})).await;
+        };
+        let (r, _) = tokio::join!(create, answer);
+        r.unwrap();
+        let attach = cdp.call(
+            Method::TargetAttachToTarget,
+            json!({"targetId": "T1", "flatten": true}),
+            None,
+        );
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({"sessionId": "S1"})).await;
+        };
+        let (r, _) = tokio::join!(attach, answer);
+        r.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replies_match_by_id_with_two_calls_in_flight() {
+        let (cdp, _ev, mut peer) = rig();
+        let a = cdp.call(Method::NetworkEnable, json!({}), None);
+        let b = cdp.call(Method::PageReload, json!({}), None);
+        let answer = async {
+            let first = peer.read().await;
+            let second = peer.read().await;
+            peer.reply(&second["id"], json!({"who": second["method"]}))
+                .await;
+            peer.reply(&first["id"], json!({"who": first["method"]}))
+                .await;
+        };
+        let (a, b, _) = tokio::join!(a, b, answer);
+        assert_eq!(a.unwrap()["who"], "Network.enable");
+        assert_eq!(b.unwrap()["who"], "Page.reload");
+    }
+
+    #[tokio::test]
+    async fn events_arrive_with_and_without_a_session() {
+        let (_cdp, mut ev, peer) = rig();
+        send(
+            &peer,
+            json!({"method": "Target.targetDestroyed", "params": {"targetId": "T"}}),
+        )
+        .await;
+        send(&peer, json!({"method": "Target.detachedFromTarget", "params": {"sessionId": "S9"}, "sessionId": "S9"})).await;
+        let a = ev.recv().await.unwrap();
+        assert_eq!(
+            (a.method.as_str(), a.session, a.params["targetId"].clone()),
+            ("Target.targetDestroyed", None, json!("T"))
+        );
+        let b = ev.recv().await.unwrap();
+        assert_eq!(
+            (b.method.as_str(), b.session.as_deref()),
+            ("Target.detachedFromTarget", Some("S9"))
+        );
+    }
+
+    #[tokio::test]
+    async fn refusals_write_nothing() {
+        let (cdp, _ev, mut peer) = rig();
+        let refused =
+            |r: Result<Value, CdpError>| assert!(matches!(r, Err(CdpError::Refused(_))), "{r:?}");
+        refused(
+            cdp.call(
+                Method::TargetSetAutoAttach,
+                json!({"autoAttach": true}),
+                None,
+            )
+            .await,
+        );
+        for m in [
+            Method::TargetAttachToTarget,
+            Method::TargetCloseTarget,
+            Method::TargetGetTargetInfo,
+            Method::BrowserGetWindowForTarget,
+        ] {
+            refused(cdp.call(m, json!({"targetId": "user-tab"}), None).await);
+        }
+        for m in [
+            Method::BrowserGetWindowBounds,
+            Method::BrowserSetWindowBounds,
+        ] {
+            refused(cdp.call(m, json!({"windowId": 7}), None).await);
+        }
+        refused(
+            cdp.call(Method::PageNavigate, json!({}), Some("nope"))
+                .await,
+        );
+        assert!(peer.rx.try_recv().is_err());
+        assert!(cdp.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn learned_targets_and_windows_pass_and_adopted_ones_too() {
+        let (cdp, mut ev, mut peer) = rig();
+        with_session(&cdp, &mut peer).await;
+        peer.tx
+            .send(
+                json!({"method": "Target.attachedToTarget", "sessionId": "S1",
+                       "params": {"sessionId": "S2", "targetInfo": {"targetId": "T2"}}})
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        ev.recv().await.unwrap();
+        let info = cdp.call(
+            Method::TargetGetTargetInfo,
+            json!({"targetId": "T2"}),
+            Some("S2"),
+        );
+        let win = cdp.call(
+            Method::BrowserGetWindowForTarget,
+            json!({"targetId": "T1"}),
+            None,
+        );
+        let answer = async {
+            for _ in 0..2 {
+                let m = peer.read().await;
+                let result = if m["method"] == "Browser.getWindowForTarget" {
+                    json!({"windowId": 5})
+                } else {
+                    json!({})
+                };
+                peer.reply(&m["id"], result).await;
+            }
+        };
+        let (i, w, _) = tokio::join!(info, win, answer);
+        i.unwrap();
+        w.unwrap();
+        let bounds = cdp.call(Method::BrowserGetWindowBounds, json!({"windowId": 5}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({"bounds": {}})).await;
+        };
+        let (b, _) = tokio::join!(bounds, answer);
+        b.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_error_reply_is_protocol() {
+        let (cdp, _ev, mut peer) = rig();
+        let call = cdp.call(Method::PageNavigate, json!({"url": "about:blank"}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.tx
+                .send(
+                    json!({"id": m["id"], "error": {"code": -32000, "message": "no"}}).to_string(),
+                )
+                .await
+                .unwrap();
+        };
+        let (r, _) = tokio::join!(call, answer);
+        assert_eq!(
+            r,
+            Err(CdpError::Protocol {
+                code: -32000,
+                message: "no".into()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_peer_dropping_closes_an_in_flight_call() {
+        let (cdp, _ev, mut peer) = rig();
+        let call = cdp.call(Method::NetworkEnable, json!({}), None);
+        let drop_peer = async {
+            peer.read().await;
+            drop(peer);
+        };
+        let (r, _) = tokio::join!(call, drop_peer);
+        assert_eq!(r, Err(CdpError::Closed));
+        assert_eq!(
+            cdp.call(Method::NetworkEnable, json!({}), None).await,
+            Err(CdpError::Closed)
+        );
+    }
+
+    #[tokio::test]
+    async fn sent_counts_each_method() {
+        let (cdp, _ev, mut peer) = rig();
+        for _ in 0..2 {
+            let call = cdp.call(Method::PageReload, json!({}), None);
+            let answer = async {
+                let m = peer.read().await;
+                peer.reply(&m["id"], json!({})).await;
+            };
+            tokio::join!(call, answer).0.unwrap();
+        }
+        assert_eq!(cdp.sent(), BTreeMap::from([("Page.reload", 2)]));
+    }
+
+    async fn send(peer: &Peer, m: Value) {
+        peer.tx.send(m.to_string()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_canary_reaches_no_event_and_account_frames_drop() {
+        let (_cdp, mut ev, peer) = rig();
+        send(
+            &peer,
+            json!({"method": "Network.requestWillBeSent", "params": {
+            "requestId": "r1", "type": "XHR",
+            "request": {"url": "https://api.robinhood.com/marketdata/x", "method": "GET",
+                        "headers": {"Authorization": "canary-7f3a"}, "postData": "canary-7f3a"}}}),
+        )
+        .await;
+        send(
+            &peer,
+            json!({"method": "Network.webSocketCreated", "params": {
+            "requestId": "md", "url": "wss://api.robinhood.com/marketdata/streaming/v1/"}}),
+        )
+        .await;
+        send(
+            &peer,
+            json!({"method": "Network.webSocketCreated", "params": {
+            "requestId": "acct", "url": "wss://api-streaming.robinhood.com/wss/connect"}}),
+        )
+        .await;
+        send(&peer, json!({"method": "Network.webSocketFrameSent", "params": {"requestId": "md", "timestamp": 1,
+            "response": {"opcode": 1, "payloadData": "{\"type\":\"AUTH\",\"token\":\"canary-7f3a\"}"}}})).await;
+        send(&peer, json!({"method": "Network.webSocketFrameReceived", "params": {"requestId": "acct", "timestamp": 1,
+            "response": {"opcode": 1, "payloadData": "account frame"}}})).await;
+        send(
+            &peer,
+            json!({"method": "Network.webSocketFrameReceived", "params": {"requestId": "md",
+            "response": {"opcode": 1, "payloadData": "{\"type\":\"FEED_DATA\"}"}}}),
+        )
+        .await;
+        send(
+            &peer,
+            json!({"method": "Runtime.consoleAPICalled", "params": {"args": ["canary-7f3a"]}}),
+        )
+        .await;
+        send(
+            &peer,
+            json!({"method": "Target.targetDestroyed", "params": {"targetId": "end"}}),
+        )
+        .await;
+        let mut seen = Vec::new();
+        loop {
+            let e = ev.recv().await.unwrap();
+            let done = e.method == "Target.targetDestroyed";
+            seen.push(e);
+            if done {
+                break;
+            }
+        }
+        let methods: Vec<_> = seen.iter().map(|e| e.method.as_str()).collect();
+        assert_eq!(
+            methods,
+            [
+                "Network.requestWillBeSent",
+                "Network.webSocketCreated",
+                "Network.webSocketCreated",
+                "Network.webSocketFrameReceived",
+                "Target.targetDestroyed"
+            ]
+        );
+        assert_eq!(seen[3].params["requestId"], "md");
+        assert!(!format!("{seen:?}").contains("canary-7f3a"));
+    }
+
+    #[tokio::test]
+    async fn response_bodies_only_for_allowlisted_urls() {
+        let (cdp, mut ev, mut peer) = rig();
+        for (id, url) in [
+            ("ok", "https://api.robinhood.com/marketdata/quotes/?ids=1"),
+            ("acct", "https://api.robinhood.com/positions/"),
+            ("host", "https://evil.example/marketdata/"),
+        ] {
+            send(&peer, json!({"method": "Network.requestWillBeSent",
+                "params": {"requestId": id, "type": "XHR", "request": {"url": url, "method": "GET"}}})).await;
+            ev.recv().await.unwrap();
+        }
+        for id in ["acct", "host", "unseen"] {
+            let r = cdp
+                .call(
+                    Method::NetworkGetResponseBody,
+                    json!({"requestId": id}),
+                    None,
+                )
+                .await;
+            assert!(matches!(r, Err(CdpError::Refused(_))), "{id}: {r:?}");
+        }
+        assert!(peer.rx.try_recv().is_err());
+        let call = cdp.call(
+            Method::NetworkGetResponseBody,
+            json!({"requestId": "ok"}),
+            None,
+        );
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({"body": "{}"})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
+    }
+
+    #[tokio::test]
+    async fn urls_and_keys_are_checked() {
+        let (cdp, _ev, mut peer) = rig();
+        let refused =
+            |r: Result<Value, CdpError>| assert!(matches!(r, Err(CdpError::Refused(_))), "{r:?}");
+        for m in [Method::PageNavigate, Method::TargetCreateTarget] {
+            refused(
+                cdp.call(m, json!({"url": "https://robinhood.com/account"}), None)
+                    .await,
+            );
+            refused(
+                cdp.call(
+                    m,
+                    json!({"url": "https://evil.example/https://robinhood.com/legend"}),
+                    None,
+                )
+                .await,
+            );
+            refused(cdp.call(m, json!({}), None).await);
+        }
+        let key = |k: Value| json!({"type": "keyDown", "key": k});
+        refused(
+            cdp.call(Method::InputDispatchKeyEvent, key(json!("A")), None)
+                .await,
+        );
+        refused(
+            cdp.call(Method::InputDispatchKeyEvent, key(json!("Tab")), None)
+                .await,
+        );
+        refused(
+            cdp.call(Method::InputDispatchKeyEvent, key(json!("ab")), None)
+                .await,
+        );
+        refused(
+            cdp.call(
+                Method::InputDispatchKeyEvent,
+                json!({"key": "a", "modifiers": 2}),
+                None,
+            )
+            .await,
+        );
+        // Legend's trading hotkeys all carry Shift (8) or Option (1): Shift+S sells at market.
+        for p in [
+            json!({"key": "s", "modifiers": 8}),
+            json!({"key": "S"}),
+            json!({"key": "b", "modifiers": 9}),
+            json!({"key": "1", "modifiers": 1}),
+        ] {
+            refused(cdp.call(Method::InputDispatchKeyEvent, p, None).await);
+        }
+        refused(
+            cdp.call(
+                Method::InputDispatchKeyEvent,
+                json!({"key": "a", "modifiers": 0, "commands": ["selectAll"]}),
+                None,
+            )
+            .await,
+        );
+        refused(
+            cdp.call(
+                Method::InputDispatchKeyEvent,
+                json!({"key": "a", "modifiers": 4, "commands": ["copy"]}),
+                None,
+            )
+            .await,
+        );
+        assert!(peer.rx.try_recv().is_err());
+        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
+        for p in [
+            json!({"key": "a"}),
+            json!({"key": "7", "modifiers": 0}),
+            json!({"key": "/"}),
+            json!({"key": " "}),
+            json!({"key": "Enter"}),
+            json!({"key": "Escape"}),
+            json!({"key": "Backspace"}),
+            json!({"key": "a", "commands": ["selectAll"], "modifiers": select_all}),
+        ] {
+            let call = cdp.call(Method::InputDispatchKeyEvent, p, None);
+            let answer = async {
+                let m = peer.read().await;
+                peer.reply(&m["id"], json!({})).await;
+            };
+            tokio::join!(call, answer).0.unwrap();
+        }
+        let call = cdp.call(
+            Method::PageNavigate,
+            json!({"url": "https://robinhood.com/legend/charts"}),
+            None,
+        );
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
+    }
+}

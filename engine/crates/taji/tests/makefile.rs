@@ -54,6 +54,7 @@ fn make_on_windows_uses_windows_paths_exe_sidecars_and_taskkill() {
 
     let sidecar = text(&make(&profile, &["-n", "sidecar", "OUT=x"]));
     assert!(sidecar.contains("x/taji-tailscale.exe"), "{sidecar}");
+    assert!(sidecar.contains("-p taji-robinhood-window"), "{sidecar}");
 
     let down = text(&make(&profile, &["-n", "down"]));
     assert!(

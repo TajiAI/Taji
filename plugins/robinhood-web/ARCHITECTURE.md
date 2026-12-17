@@ -176,7 +176,7 @@ It implements no `VenueReads`, `ExecutionOps` or `ReconcileOps`, and no `VenueFa
 **Link form.** One form, `robinhood-web`, kind `start` (the manifest owns its steps):
 
 1. `POST /verb/link/venue/start {"venue":"robinhood-web"}` starts `taji link robinhood-web` beside the kernel and answers at once.
-2. `taji link` runs `robinhoodPair` (`agent/src/mcp/robinhood.ts`). It spawns your installed browser (Chrome, else Edge, Chromium or Brave, by `browserPath`) plainly on a temporary profile with `--remote-debugging-port=0`, attaches over CDP and opens `https://robinhood.com/login`. It reads the `device_token` off the `/oauth2/token` request and the refresh token off its 200 answer, then closes the browser, so the page never spends the single-use refresh token itself.
+2. `taji link` runs `robinhoodPair` (`agent/src/mcp/robinhood.ts`). It spawns your installed Google Chrome (the only browser it looks for, by `browserPath`) plainly on a temporary profile with `--remote-debugging-port=0`, attaches over CDP and opens `https://robinhood.com/login`. It reads the `device_token` off the `/oauth2/token` request and the refresh token off its 200 answer, then closes the browser, so the page never spends the single-use refresh token itself.
 3. `taji link` posts `POST /verb/link/data/link {provider, key: <refresh token>, secret: <device token>}`.
 4. The kernel calls `Source::check`: a streaming token minted within `CHECK_TIMEOUT` (5 s) is the yes. The client that proved it is kept for the next seat. The pair is sealed in the vault under the record `robinhood-web`.
 5. `Source::seat` builds one `RhWebStream` over that client. It ends any stream it replaces ("the robinhood-web sign-in changed") and keeps the API host warm every 120 s (`WebClient::warm`).
@@ -394,7 +394,7 @@ The egress goldens under `plugins/robinhood-web/tests/egress/` hold the exact by
 
 The hub's ranking and composition tests that name robinhood-web live in `taji-trading`: `cargo test -p taji-trading --lib hub::`.
 
-**Live suite, your own sign-in.** Robinhood has no paper environment, so this suite reads your live account's market data. It reads only, and nothing under an account, order or position path. It needs `bun` and one of Google Chrome, Microsoft Edge, Chromium or Brave:
+**Live suite, your own sign-in.** Robinhood has no paper environment, so this suite reads your live account's market data. It reads only, and nothing under an account, order or position path. It needs `bun` and Google Chrome:
 
 ```sh
 TAJI_LIVE_SIGNIN=1 cargo test -p taji-robinhood-web --test live -- --ignored --test-threads=1

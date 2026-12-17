@@ -107,7 +107,7 @@ jobs:
         with:
           persist-credentials: false
       # Node, Bun, pnpm, Go and Rust at .mise.toml's lines, verified against mise.lock.
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           cache: false
           install_args: --locked
@@ -239,7 +239,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           cache: false
           install_args: --locked
@@ -405,7 +405,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           cache: false
           install_args: --locked
@@ -506,19 +506,23 @@ jobs:
           STATE=$HOME/.local/share/taji
           xvfb-run -a /opt/Taji/Taji > "$RUNNER_TEMP/window.log" 2>&1 &
           for _ in $(seq 300); do [ -s "$STATE/wire-token" ] && break; sleep 0.2; done
-          [ -s "$STATE/wire-token" ] || { cat "$RUNNER_TEMP/window.log"; exit 1; }
-          # The wire port's listener: the sandbox gate's canary runs the kernel's binary too.
-          kernel=$(ss -Hltnp "sport = :$(cat "$STATE/wire-port")" | grep -om1 'pid=[0-9]*' | cut -d= -f2)
-          label=$(cat "/proc/$kernel/attr/current")
-          [ "$label" = "taji-window (unconfined)" ] || { echo "the kernel runs as $label"; exit 1; }
+          [ -s "$STATE/wire-token" ] || { echo "no $STATE/wire-token after 60 s; window.log:"; cat "$RUNNER_TEMP/window.log"; exit 1; }
+          # The wire port's listener: the sandbox gate's canary runs the kernel's binary too. The kernel is non-dumpable
+          # (taji-host's harden.rs), so only root reads its /proc/<pid>/fd, which ss -p needs, and its attr/current.
+          port=$(cat "$STATE/wire-port")
+          listeners=$(sudo ss -Hltnp "sport = :$port")
+          kernel=$(grep -om1 'pid=[0-9]*' <<< "$listeners" | cut -d= -f2) \
+            || { echo "no pid listens on :$port; ss -Hltnp says: '$listeners'"; exit 1; }
+          label=$(sudo cat "/proc/$kernel/attr/current") || { echo "pid $kernel (:$port) has no readable label"; exit 1; }
+          [ "$label" = "taji-window (unconfined)" ] || { echo "the kernel, pid $kernel, runs as '$label'"; exit 1; }
           worker=""
           for _ in $(seq 120); do
             worker=$(pgrep -f 'python3\.15 .*boot\.py --worker' | head -1) && [ -n "$worker" ] && break
             sleep 1
           done
-          [ -n "$worker" ] || { echo "no Python worker started"; exit 1; }
-          label=$(cat "/proc/$worker/attr/current")
-          [[ $label == "bwrap//&unpriv_bwrap "* ]] || { echo "the worker runs as $label"; exit 1; }
+          [ -n "$worker" ] || { echo "no Python worker started; python processes:"; pgrep -af python; exit 1; }
+          label=$(cat "/proc/$worker/attr/current") || { echo "pid $worker (the worker) has no readable label"; exit 1; }
+          [[ $label == "bwrap//&unpriv_bwrap "* ]] || { echo "the worker, pid $worker, runs as '$label'"; exit 1; }
           taji quit
           if grep -Ei 'FATAL|sandbox' "$RUNNER_TEMP/window.log"; then exit 1; fi
 
@@ -534,7 +538,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           cache: false
           install_args: node pnpm bun
@@ -570,7 +574,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           cache: false
           install_args: node pnpm bun

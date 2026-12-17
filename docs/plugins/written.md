@@ -1136,7 +1136,7 @@ A launch seats each enabled written plugin's seated version. A version that no l
 
 - `throw`: a read raised, or its pane threw; `where`, `line` and `column` are its place in the plugin's own files.
 - `exit`, `start`: its process exited, or did not start.
-- `ceiling`: it passed 2 GiB resident or 240 CPU-seconds in 60 seconds, counted over its whole process tree, and was stopped.
+- `ceiling`: it passed 2 GiB of physical footprint or 240 CPU-seconds in 60 seconds, counted over its whole process tree, and was stopped.
 - `network`: its environment could not be laid at a start.
 - `rows`: an answer or a push broke its product's columns.
 - `stale`: its version no longer loads.

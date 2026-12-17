@@ -391,7 +391,12 @@
       "panes": [],
       "products": [],
       "reason": null,
-      "sidecars": [],
+      "sidecars": [
+        {
+          "confined": false,
+          "name": "window"
+        }
+      ],
       "skill": [],
       "source": "build",
       "spent_usd": "0",

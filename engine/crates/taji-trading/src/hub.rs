@@ -103,7 +103,9 @@ pub use get::{
     DEFAULT_LIMIT, MAX_LIMIT, Page, answer, got, held_spans, next_page, page, quote_row,
     schema as answer_schema,
 };
-pub use plugin::{bars_cap, book_scope, capped, home as plugin_home, offer, sampled, seat, seats};
+pub use plugin::{
+    bars_cap, book_scope, capacity, capped, home as plugin_home, offer, sampled, seat, seats,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};
 pub use read::{class_of, held_bars, net_book_ts, read_net, reason, sole_body, sole_part, unit};

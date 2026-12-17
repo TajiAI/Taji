@@ -16,7 +16,7 @@ schemars = { workspace = true }
 sha2 = "0.11"
 wasmtime = { workspace = true }
 # The shape caps a module passes before wasmtime compiles it (`wasm::shaped`).
-wasmparser = { version = "0.263.0", default-features = false, features = ["std", "simd"] }
+wasmparser = { version = "0.264.0", default-features = false, features = ["std", "simd"] }
 taji-indicators = { path = "../../../substrate/taji-indicators" }
 taji-strategy-abi = { path = "../../../substrate/taji-strategy-abi" }
 taji-bun = { path = "../taji-bun" }
@@ -31,7 +31,7 @@ rustix = { version = "1.1.6", features = ["process"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-wasm-encoder = "0.263"
+wasm-encoder = "0.264"
 
 # Each source built by rustc, as a module and natively.
 [[test]]

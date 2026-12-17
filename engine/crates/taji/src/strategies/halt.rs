@@ -448,7 +448,8 @@ pub(crate) mod tests {
         assert!(bench.in_force("buyer"));
     }
 
-    /// K4a's crashed row comes back in force through the route.
+    /// K4a's crashed row is listed held `crashed` and comes back in force
+    /// through the route.
     #[test]
     fn a_resume_lifts_crashed_through_the_route() {
         let mut bench = Bench::new(as_is);
@@ -463,6 +464,15 @@ pub(crate) mod tests {
         bench.loaded();
         assert!(!bench.in_force("buyer"));
         assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
+        let rows = serde_json::to_value(bench.state.strategies_listed()).expect("JSON");
+        let row = (rows.as_array().into_iter().flatten())
+            .find(|row| row["name"] == "buyer")
+            .unwrap_or_else(|| panic!("buyer listed: {rows}"));
+        assert_eq!(
+            (&row["state"], &row["conditions"]),
+            (&json!("held"), &json!(["crashed"])),
+            "{row}"
+        );
 
         let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");
         assert_eq!(status, 200, "{resumed}");

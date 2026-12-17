@@ -10,8 +10,8 @@ publish = false
 taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
 # The TWS API client (MIT); Taji ships no IB code. Pinned: the adapter's `Tws`
 # seam is written against this version's shapes.
-ibapi = "=5.8.0"
-time = "0.3"
+ibapi = "=6.2.0"
+time = { version = "0.3", features = ["macros", "parsing"] }
 time-tz = "2"
 futures-util.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "net"] }

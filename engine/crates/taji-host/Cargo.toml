@@ -54,8 +54,8 @@ openssl = { version = "0.10", features = ["vendored"] }
 [target.'cfg(windows)'.dependencies]
 # A written plugin's `node_modules` link (`npm::link`), which needs no privilege where a directory symlink needs Developer Mode.
 junction = "2.1.0"
-# A pid's start time and its kill (`reap`); the canary's inherited handles; the Windows build its spawn check names.
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_System_Registry", "Wdk_System_Threading"] }
+# A pid's start time and its kill (`reap`); a process's private bytes (`ceiling`); the canary's inherited handles; the Windows build its spawn check names.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_System_Registry", "Win32_System_ProcessStatus", "Wdk_System_Threading"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # `tests/common/arch.rs`: `IsWow64Process2` and `IMAGE_FILE_MACHINE_ARM64`.

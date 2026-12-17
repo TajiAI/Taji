@@ -242,7 +242,12 @@ async fn spellings_come_off_the_typed_item() {
     assert_eq!(spelled("forex:EUR/USD"), None);
     assert_eq!(spelled("continuous:@MNQ"), None, "its exchange is unread");
     assert_eq!(spelled("future:MNQZ26"), None, "its exchange is unread");
-    stream.client().futures_product("MNQ").await.unwrap();
+    stream
+        .client()
+        .unwrap()
+        .futures_product("MNQ")
+        .await
+        .unwrap();
     assert_eq!(
         spelled("future:MNQZ26"),
         Some(("/MNQZ26:XCME".into(), of(InstrumentClass::Future)))
@@ -452,7 +457,12 @@ async fn mnq() -> (Arc<RhWebStream>, Peer, Kept) {
     let server = rest(&md, granted()).await;
     list_mnq(&server).await;
     let stream = Arc::new(stream(&server, &md).await);
-    stream.client().futures_product("MNQ").await.unwrap();
+    stream
+        .client()
+        .unwrap()
+        .futures_product("MNQ")
+        .await
+        .unwrap();
     let held = held_open(&stream).await;
     let mut peer = peer(&mut peers).await;
     peer.handshake(true).await;
@@ -949,7 +959,7 @@ async fn the_socket_holds_its_cap_while_open_and_frees_it_on_drop() {
     let (md, mut peers) = md().await;
     let server = rest(&md, granted()).await;
     let stream = stream(&server, &md).await;
-    let held = |stream: &RhWebStream| stream.client().open_socket().is_err();
+    let held = |stream: &RhWebStream| stream.client().unwrap().open_socket().is_err();
     assert!(!held(&stream));
     let _quotes = stream
         .subscribe_ticks(Feed::Quotes, &subject("equity:AAPL"))
@@ -995,6 +1005,7 @@ async fn the_stream_row_counts_the_distinct_symbols_it_carries() {
     assert!(
         stream
             .client()
+            .unwrap()
             .spend()
             .iter()
             .all(|s| s.name != "md_socket"),
@@ -2303,4 +2314,255 @@ fn the_manifest_and_the_page_say_it_is_unofficial() {
             assert!(text.contains(words), "{name} lacks {words:?}");
         }
     }
+}
+
+/// A window stream and the window's side of it: its orders and its `down`.
+fn window() -> (
+    RhWebStream,
+    mpsc::UnboundedReceiver<Control>,
+    Arc<Mutex<Option<String>>>,
+) {
+    let (orders, rx) = mpsc::unbounded_channel();
+    let down = Arc::new(Mutex::new(None));
+    let end = WindowEnd {
+        orders,
+        down: down.clone(),
+    };
+    (RhWebStream::window(end), rx, down)
+}
+
+async fn window_bars(stream: &RhWebStream, text: &str) -> broadcast::Receiver<BarEvent> {
+    (stream.subscribe_bars(&subject(text), Timeframe::OneMinute, None))
+        .await
+        .unwrap()
+}
+
+/// The `Add` the window was ordered, each entry's kind and symbol.
+fn ordered(orders: &mut mpsc::UnboundedReceiver<Control>) -> Vec<(Kind, String)> {
+    match orders.try_recv() {
+        Ok(Control::Add(entries)) => (entries.into_iter())
+            .map(|entry| (entry.kind, entry.symbol))
+            .collect(),
+        Ok(Control::Remove(_)) => panic!("a remove, not an add"),
+        Err(e) => panic!("no order: {e}"),
+    }
+}
+
+#[tokio::test]
+async fn a_window_stream_orders_its_add_and_fans_live_rows() {
+    let (stream, mut orders, _) = window();
+    let mut rx = window_bars(&stream, "equity:AAPL").await;
+    assert_eq!(
+        ordered(&mut orders),
+        [(Kind::Candle, "AAPL{=m,tho=false,a=m}".to_string())]
+    );
+    assert!(orders.try_recv().is_err(), "one order");
+    assert_eq!(stream.wanted_bars().as_deref(), Some("AAPL"));
+
+    let minute = 1_700_000_040_000;
+    stream.deliver(vec![candle(minute, 0, 1.0)]);
+    stream.deliver(vec![candle(minute + 60_000, 0, 2.0)]);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let s = bar(&mut rx).await;
+        seen.push((s.symbol, s.bar.time, s.bar.close, s.is_closed));
+    }
+    let at = minute / 1000;
+    let aapl = || "AAPL".to_string();
+    assert_eq!(
+        seen,
+        [
+            (aapl(), at, Decimal::ONE, false),
+            (aapl(), at, Decimal::ONE, true),
+            (aapl(), at + 60, Decimal::TWO, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_window_lapse_closes_bars_names_why_and_takes_a_new_subscription() {
+    let (stream, mut orders, down) = window();
+    let aapl = subject("equity:AAPL");
+    let mut status = stream.stream_status_rx(&aapl).unwrap();
+    let mut rx = window_bars(&stream, "equity:AAPL").await;
+    ordered(&mut orders);
+    assert_eq!(stream.ended(&aapl), None);
+
+    *down.lock().unwrap() = Some("the Robinhood window closed".into());
+    stream.lapse();
+    assert!(matches!(
+        rx.recv().await,
+        Err(broadcast::error::RecvError::Closed)
+    ));
+    assert!(matches!(
+        status.recv().await,
+        Ok(StreamStatus::Disconnected)
+    ));
+    assert_eq!(
+        stream.ended(&aapl).as_deref(),
+        Some("the Robinhood window closed")
+    );
+    assert_eq!(stream.wanted_bars(), None);
+
+    let mut msft = window_bars(&stream, "equity:MSFT").await;
+    assert_eq!(
+        ordered(&mut orders),
+        [(Kind::Candle, "MSFT{=m,tho=false,a=m}".to_string())]
+    );
+    stream.deliver(vec![candle(60_000, 0, 1.0)]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), msft.recv())
+            .await
+            .is_err(),
+        "an AAPL row reaches no MSFT consumer"
+    );
+}
+
+#[tokio::test]
+async fn a_window_stream_holds_one_symbol() {
+    let (stream, mut orders, _) = window();
+    let _aapl = window_bars(&stream, "equity:AAPL").await;
+    ordered(&mut orders);
+    let _again = window_bars(&stream, "equity:AAPL").await;
+    assert!(orders.try_recv().is_err(), "a held symbol orders nothing");
+
+    let msft = stream
+        .subscribe_bars(&subject("equity:MSFT"), Timeframe::OneMinute, None)
+        .await;
+    assert!(
+        matches!(&msft, Err(BrokerageError::Provider(why)) if why == "robinhood-web's window streams one symbol at a time"),
+        "{msft:?}"
+    );
+    assert_eq!(stream.wanted_bars().as_deref(), Some("AAPL"));
+
+    (stream.unsubscribe(&subject("equity:AAPL"), Timeframe::OneMinute))
+        .await
+        .unwrap();
+    let _msft = window_bars(&stream, "equity:MSFT").await;
+    assert_eq!(stream.wanted_bars().as_deref(), Some("MSFT"));
+}
+
+#[tokio::test]
+async fn a_bars_symbol_after_the_others_receivers_dropped_is_accepted() {
+    let (stream, mut orders, _) = window();
+    let aapl = window_bars(&stream, "equity:AAPL").await;
+    ordered(&mut orders);
+    drop(aapl);
+
+    let _msft = window_bars(&stream, "equity:MSFT").await;
+    match orders.try_recv() {
+        Ok(Control::Remove(entries)) => assert_eq!(
+            (entries.into_iter())
+                .map(|entry| (entry.kind, entry.symbol))
+                .collect::<Vec<_>>(),
+            [(Kind::Candle, "AAPL{=m,tho=false,a=m}".to_string())]
+        ),
+        _ => panic!("the old symbol is not removed at the vendor"),
+    }
+    assert_eq!(
+        ordered(&mut orders),
+        [(Kind::Candle, "MSFT{=m,tho=false,a=m}".to_string())]
+    );
+    assert_eq!(stream.wanted_bars().as_deref(), Some("MSFT"));
+}
+
+#[tokio::test]
+async fn a_window_stream_refuses_ticks_history_and_other_classes() {
+    let (stream, mut orders, _) = window();
+    let unsupported = |result: Result<(), BrokerageError>| {
+        assert!(
+            matches!(result, Err(BrokerageError::Unsupported(_))),
+            "{result:?}"
+        );
+    };
+    let aapl = subject("equity:AAPL");
+    unsupported(stream.subscribe_ticks(Feed::Quotes, &aapl).await.map(drop));
+    unsupported(
+        (stream.subscribe_ticks_all(&[(Feed::Trades, &aapl)]))
+            .await
+            .map(drop),
+    );
+    unsupported(
+        (stream.get_bars(&aapl, Timeframe::OneMinute, 0, 60))
+            .await
+            .map(drop),
+    );
+    unsupported(stream.option_stats(&aapl, (0, 60), true).await.map(drop));
+    for text in [
+        "index:$SPX",
+        "future:MNQZ26",
+        "continuous:MNQ2!",
+        "crypto:BTC/EUR",
+        "option:AAPL261218C00100000",
+        "equity:BRK.B",
+        "equity:GOOGLE",
+    ] {
+        unsupported(
+            (stream.subscribe_bars(&subject(text), Timeframe::OneMinute, None))
+                .await
+                .map(drop),
+        );
+    }
+    assert!(orders.try_recv().is_err(), "nothing ordered");
+}
+
+#[tokio::test]
+async fn a_window_stream_serves_crypto_and_a_front_future_keyed_by_root() {
+    let (stream, mut orders, _) = window();
+    let btc = window_bars(&stream, "crypto:BTC/USD").await;
+    assert_eq!(
+        ordered(&mut orders),
+        [(Kind::Candle, "BTC/USD:CXBITS{=m,a=m}".to_string())]
+    );
+    assert_eq!(stream.wanted_bars().as_deref(), Some("BTC/USD:CXBITS"));
+    drop(btc);
+    (stream.unsubscribe(&subject("crypto:BTC/USD"), Timeframe::OneMinute))
+        .await
+        .unwrap();
+
+    let _mes = window_bars(&stream, "continuous:@MES").await;
+    assert_eq!(
+        ordered(&mut orders),
+        [(
+            Kind::Candle,
+            "/MES{=m,tho=false,a=m,cfmc=category}".to_string()
+        )]
+    );
+    assert_eq!(stream.wanted_bars().as_deref(), Some("/MES"));
+}
+
+/// The supervisor faked: a start never answers; each start and `anew` is counted.
+#[derive(Default)]
+pub(crate) struct Unanswered {
+    pub starts: std::sync::atomic::AtomicUsize,
+    pub anew: std::sync::atomic::AtomicUsize,
+}
+
+impl taji_plugin::launch::Launch for Unanswered {
+    fn start(
+        &self,
+        _sidecar: &str,
+        _args: Vec<String>,
+    ) -> taji_plugin::BoxFuture<
+        'static,
+        Result<taji_plugin::launch::Run, taji_plugin::launch::Refused>,
+    > {
+        self.starts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+
+    fn anew(&self, _sidecar: &str) {
+        self.anew.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// `launch`'s window under `dir`, on.
+pub(crate) fn shared(launch: &Arc<Unanswered>, dir: &std::path::Path) -> Arc<window::Shared> {
+    let sidecar = taji_plugin::launch::Sidecar::new("window", launch.clone());
+    Arc::new(window::Shared::new(
+        sidecar,
+        dir.join("robinhood-window"),
+        true,
+    ))
 }

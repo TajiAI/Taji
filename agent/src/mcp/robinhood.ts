@@ -1,4 +1,4 @@
-// The Robinhood web sign-in, in the user's ordinary browser (Chrome, Edge, Chromium or Brave) on a temporary profile that Taji only listens to:
+// The Robinhood web sign-in, in the user's Google Chrome (the only browser it supports) on a temporary profile that Taji only listens to:
 // the one credential nobody types, for `taji link robinhood-web`. It reads market data only; the kernel's client
 // is fenced to the token grant and market-data reads. Nothing here prints, persists or returns anything but the pair.
 // The debugging port listens on 127.0.0.1 only while the window is open, and the profile is removed with it.
@@ -26,10 +26,7 @@ export const BROWSER_NOTICE =
   "temporary profile that Taji only listens to: it reads the session token for market data only, and your password\n" +
   "and MFA stay between you and Robinhood.";
 
-/** The browsers Taji can sign in with, in the order it looks. All are Chromium: the debugging port is theirs. */
-export const BROWSERS = "Google Chrome, Microsoft Edge, Chromium or Brave";
-
-/** The installed browser: the first present candidate, Chrome before Edge, Chromium and Brave, else null. */
+/** The installed Google Chrome: the first present candidate, else null. No other browser is looked for. */
 export function browserPath(
   platform: NodeJS.Platform = process.platform,
   env: Record<string, string | undefined> = process.env,
@@ -37,17 +34,12 @@ export function browserPath(
 ): string | null {
   const candidates =
     platform === "darwin"
-      ? ["Google Chrome", "Microsoft Edge", "Chromium", "Brave Browser"].flatMap((name) =>
+      ? ["Google Chrome"].flatMap((name) =>
           ["/Applications", env.HOME && posix.join(env.HOME, "Applications")].map((dir) => dir && posix.join(dir, `${name}.app/Contents/MacOS/${name}`)),
         )
       : platform === "win32"
-        ? [
-            "Google\\Chrome\\Application\\chrome.exe",
-            "Microsoft\\Edge\\Application\\msedge.exe",
-            "Chromium\\Application\\chrome.exe",
-            "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-          ].flatMap((exe) => [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA].map((dir) => dir && win32.join(dir, exe)))
-        : ["google-chrome-stable", "google-chrome", "microsoft-edge-stable", "microsoft-edge", "chromium", "chromium-browser", "brave-browser"].flatMap((name) =>
+        ? ["Google\\Chrome\\Application\\chrome.exe"].flatMap((exe) => [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA].map((dir) => dir && win32.join(dir, exe)))
+        : ["google-chrome-stable", "google-chrome"].flatMap((name) =>
             (env.PATH ?? "").split(":").filter(Boolean).map((dir) => posix.join(dir, name)),
           );
   return candidates.find((candidate): candidate is string => !!candidate && exists(candidate)) ?? null;
@@ -121,7 +113,7 @@ async function stop(chrome: ChildProcess): Promise<void> {
  */
 export async function robinhoodPair(notice?: (words: string) => void): Promise<{ key: string; secret: string }> {
   const binary = browserPath();
-  if (!binary) throw new Error(`No browser found. Install ${BROWSERS} and sign in again. Nothing was linked.`);
+  if (!binary) throw new Error("Google Chrome was not found. Install Google Chrome and sign in again; Robinhood Web works with Google Chrome only. Nothing was linked.");
   // A kernel that started this names the path, so it removes the profile however this process ends.
   const named = process.env.TAJI_LINK_PROFILE;
   const profile = named ? (mkdirSync(named, { mode: 0o700 }), named) : mkdtempSync(join(tmpdir(), "taji-link-"));
