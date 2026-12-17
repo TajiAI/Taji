@@ -122,7 +122,7 @@ The account budget, 5 calls a second for accounts, portfolio, positions, orders 
 | Class | Offered | Multi-leg | Source URL | As of |
 |---|---|---|---|---|
 | Equity | yes | — | robinhood.com/us/en/agentic-trading/ | 2026-09-22 |
-| Option | yes | yes | `place_option_order`'s description: 1 to 4 legs, opening more than one at option level 3 on a margin or limited-margin account. Not walked | 2026-12-17 |
+| Option | yes | yes | `place_option_order`'s description: 1 to 4 legs, opening more than one at option level 3 on a margin or limited-margin account. Walked live once: a two-leg SPY put credit spread placed, read back confirmed and cancelled | 2026-12-17 |
 | Future | — | — | the vendor's `tools/list` names no futures tool | 2026-09-23 |
 | Crypto | yes | — | robinhood.com/us/en/agentic-trading/ | 2026-09-22 |
 

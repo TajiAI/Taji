@@ -166,7 +166,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 
 If the send died in transport, was throttled, or came back with no readable ack, the broker never re-POSTs. `readback_equity` waits out any throttle hold, reads `get_equity_orders`, and adopts the one row opened since the place that matches the symbol, side, quantity and limit. With no match or several, the place fails as `AckedUnconfirmed`, which calls for manual reconciliation.
 
-A live row binds as any venue's does. No live order has run here, so `FACTS.unwalked` keeps its order cells `offered`, as Schwab's are.
+A live row binds as any venue's does. One live order has run here, a two-leg option spread placed, read back and cancelled (2026-12-17); no other kind has, so `FACTS.unwalked` keeps its order cells `offered`, as Schwab's are.
 
 ## Why it is built this way
 
