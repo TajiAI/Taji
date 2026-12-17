@@ -129,7 +129,7 @@ jobs:
       - &lay-rustc
         name: Lay taji-rustc
         env:
-          # Git Bash's ln copies unless told to link; a lone copy of rustc.exe lacks the DLLs beside it.
+          # Git Bash's ln copies unless told to link.
           MSYS: winsymlinks:nativestrict
         run: |
           bundle=$PROFILE_DIR/taji-rustc
@@ -137,16 +137,22 @@ jobs:
           sysroot=$(rustc --print sysroot)
           if command -v cygpath > /dev/null; then sysroot=$(cygpath -u "$sysroot"); fi
           host=$(rustc -vV | sed -n 's/^host: //p')
-          exe=""
-          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           wasm32=lib/rustlib/wasm32-unknown-unknown/lib
-          mkdir -p "$bundle/$wasm32" "$bundle/lib/rustlib/$host" "$bundle/bin"
+          mkdir -p "$bundle/$wasm32" "$bundle/lib/rustlib/$host"
           for crate in core alloc compiler_builtins rustc_std_workspace_core; do
             cp "$sysroot/$wasm32/lib$crate"-*.rlib "$sysroot/$wasm32/lib$crate"-*.rmeta "$bundle/$wasm32/"
           done
           ln -s "$sysroot/lib/rustlib/$host/bin" "$bundle/lib/rustlib/$host/bin"
-          ln -s "$sysroot/bin/rustc$exe" "$bundle/bin/rustc$exe"
-          "$bundle/bin/rustc$exe" -V
+          # Windows loads an exe's DLLs from the directory it was started through: there bin/ links the toolchain's
+          # whole bin/, where rustc_driver's and std's DLLs lie beside rustc.exe.
+          if [ "$RUNNER_OS" = Windows ]; then
+            ln -s "$sysroot/bin" "$bundle/bin"
+            "$bundle/bin/rustc.exe" -V
+          else
+            mkdir -p "$bundle/bin"
+            ln -s "$sysroot/bin/rustc" "$bundle/bin/rustc"
+            "$bundle/bin/rustc" -V
+          fi
       # Stage 1, then stage 2 only when it passed, as test-linux runs them.
       - run: cargo nextest run --profile unit --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
       - run: cargo nextest run --profile heavy --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
