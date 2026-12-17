@@ -40,12 +40,14 @@ import {
   formFor,
   heldBy,
   keyless,
+  optionsOf,
   panelRows,
   spaced,
   stagesOf,
   type Strategy,
   type Cap,
   type CoverageNode,
+  type LinkedOption,
   type PanelsNode,
   type PluginKind,
   type ProviderRow,
@@ -80,6 +82,63 @@ function switched(link: LinkNode | undefined, key: string, on: boolean, linked: 
   const entry = link?.data?.[key];
   if (!link || !(linked || (entry !== null && typeof entry === "object"))) return link;
   return { ...link, data: { ...link.data, [key]: { tier: null, expired: false, ...entry, enabled: on } } };
+}
+
+/** A provider's option switch, shown at once as the kernel's `link.data.<key>.options` entry, which its push of `link` then replaces. */
+function switchOption(key: string, option: string, on: boolean) {
+  return act("ui/settings/set", { key: `data.${key}.${option}`, value: on }, [
+    {
+      key: "link",
+      field: ["data", key, "options", option],
+      apply: (prior) => {
+        const link = prior as LinkNode | undefined;
+        const entry = link?.data?.[key];
+        if (!link || !entry?.options) return link;
+        return { ...link, data: { ...link.data, [key]: { ...entry, options: entry.options.map((one) => (one.key === option ? { ...one, on } : one)) } } };
+      },
+    },
+  ]);
+}
+
+/** One option's switch with its caption and, while on, how it fares: a down reason with Reopen, else the note. */
+function OptionRow({ provider, option, off }: { provider: string; option: LinkedOption; off: boolean }) {
+  const [said, say] = useSaid();
+  const { state } = option;
+  const down = state !== null && typeof state === "object" ? state : null;
+  return (
+    <div className="ppage-opt" data-eid={`prov.page.opt.${option.key}`}>
+      <Switch
+        on={option.on}
+        label={option.label}
+        caption
+        eid={`prov.page.opt.${option.key}.switch`}
+        disabled={off ? "Data off" : undefined}
+        onValueChange={(next) => void switchOption(provider, option.key, next)}
+      />
+      <p className="ppage-cap ppage-opt-cap">{option.caption}</p>
+      {option.on && state !== null && (
+        <SaidLine className="ppage-cap" data-eid={`prov.page.opt.${option.key}.state`}>
+          {typeof state === "string" ? state : state.reason}
+        </SaidLine>
+      )}
+      {option.on && down?.reopen && (
+        <Button
+          variant="glass"
+          size="small"
+          data-eid={`prov.page.opt.${option.key}.reopen`}
+          aria-label={`Reopen ${option.label}`}
+          onClick={async () => {
+            say(null);
+            const answer = await verb("link/data/reopen", { provider });
+            if (answer.status !== 200) say(refusal(answer.status, answer.body));
+          }}
+        >
+          Reopen
+        </Button>
+      )}
+      <Said words={said} eid={`prov.page.opt.${option.key}.reopen.said`} />
+    </div>
+  );
 }
 
 /** A refusal said under the act it answers. */
@@ -138,6 +197,7 @@ export default function ProviderPage({
   const about = aboutOf(panels, key);
   const adds = linked ? null : addsLine(node, link, forms, plugins, key);
   const on = dataOn(link, key);
+  const options = optionsOf(link, key);
   // A provider with no form has no key to speak of: while down, its status is why.
   const down = keyless(key, forms) ? row.down : null;
   const rawTier = venue?.tier ?? link?.data?.[key]?.tier;
@@ -222,6 +282,7 @@ export default function ProviderPage({
           </SaidLine>
         </div>
         )}
+        {linked && options.map((option) => <OptionRow key={option.key} provider={key} option={option} off={!on} />)}
       </div>
       {/* Outside the fieldset: a scroll region inside a disabled one is no tab stop, so the table holds its own acts. */}
       {!data && linked && (
