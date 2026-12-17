@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-const BINDINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/entitlements/hello.rs");
+const BINDINGS: &str = concat!(env!("TAJI_CHECKOUT"), "/engine/crates/taji/src/entitlements/hello.rs");
 const WRITE: &str =
     "cargo test -p taji --test hello_bindings write_the_hello_bindings -- --ignored";
 
