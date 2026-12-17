@@ -63,7 +63,7 @@ Start at `src/lib.rs`, the crate's map and the four vendor behaviours it absorbs
 
 | File | Owns |
 |---|---|
-| `taji-plugin.toml` | Identity, `[[sources]]`, the `tradestation-sim` link form, its steps and fields. |
+| `taji-plugin.toml` | Identity, `[[sources]]`, the `tradestation-sim` (paper) and `tradestation-live` link forms, their steps and fields. |
 | `src/lib.rs` | `Plugin` (registers the source, the arm and the auth), the three hosts, `spell` (a Taji item to a vendor symbol), the per-endpoint batch caps. |
 | `src/link.rs` | `Auth`: the OAuth sign-in it declares (`sign_in`), `check`: a refresh, then both hosts' account listings; `again`: a refresh, then the Paper host's. |
 | `src/auth.rs` | `TokenStore`: refresh-token mints shared by every client of one sign-in, renewal 5 minutes early, the mint's retry budget; `limits` and `rate_limits`. |
@@ -104,7 +104,7 @@ Start at `src/lib.rs`, the crate's map and the four vendor behaviours it absorbs
 
 - **The source**, `source::TradeStation`, implements `Source` (`engine/crates/taji-plugin/src/vendor/mod.rs`). Its `FACTS` (`plugin::Facts`) declares the reads per class (`READS`), the extended sessions, `gated` classes, the depth scope, the bars cap (`CAP`: intervals, first-read sizes, native tiers), the raw formats the store keeps and their parsers, and `OFFER`. `seat` builds the read client and the bar stream (`TsBarStream`, a `LiveStream`) off the stored sign-in; `history` builds `TsBars`, a `HistoricalData` (`substrate/taji-brokerage/src/traits/`).
 - **The arm**, `venue::Arm`, implements `VenueArm` (`engine/crates/taji-plugin/src/vendor/venue.rs`). Its `FACTS` (`VenueFacts`) names one record for both envs, the fee table, the adapters' declared capabilities and protection, the sign-in hosts, the link facts (OAuth, refresh given, plan by class) and `VENUE_OFFER`. `bind` resolves the row's account number from the host's listing (the number is never on disk, only its hash), probes the data plan, and builds one arm per account: a `Futures` account trades through `TsFuturesBroker` alone (`ExecutionOps`, `FuturesOps`); a `Cash` or `Margin` account through `Split`, which sends a spread to `TsOptionsBroker` and everything else, previews, replaces, cancels and regroups included, to `TsEquityBroker`. Each arm carries `TsVenueReads` (`VenueReads`) and a wake channel off the account's order and position streams. Other account types are not armed.
-- **The link**, `link::Auth`, implements `Auth`. The one form, `tradestation-sim`, takes the key and secret, then opens the browser sign-in that `sign_in` declares: authorization code with PKCE and the secret in the form, the scopes above with `OptionSpreads` and `Matrix` asked up front, the callback `http://localhost:31022`. `check` refreshes where it holds no live access token, then lists both hosts: SIM accounts become paper rows, funded ones live rows; a user with no funded account is no failed sign-in.
+- **The link**, `link::Auth`, implements `Auth`. Both forms, `tradestation-sim` and `tradestation-live`, post the same sign-in: each takes the key and secret, then opens the browser sign-in that `sign_in` declares: authorization code with PKCE and the secret in the form, the scopes above with `OptionSpreads` and `Matrix` asked up front, the callback `http://localhost:31022`. `check` refreshes where it holds no live access token, then lists both hosts: SIM accounts become paper rows, funded ones live rows; a user with no funded account is no failed sign-in.
 
 Every client of one sign-in, the hub's and each arm's, shares one `TokenStore` turn and one `RateLimits` (`auth.rs` `shared`). The token is held as a marker the login substitutes toward a granted host (`substrate/taji-brokerage/src/egress.rs`), so the crate never holds its value ([ADR 0005](../../docs/decisions/0005-no-key-reaches-a-client.md)).
 
@@ -130,7 +130,7 @@ Every client of one sign-in, the hub's and each arm's, shares one `TokenStore` t
 | `POST /verb/trading/<acct>/orders/<id>/reprice` | `PUT /v3/orderexecution/orders/{id}` | the three brokers |
 | `POST /verb/trading/<acct>/orders/<id>/cancel` | `DELETE /v3/orderexecution/orders/{id}` | the three brokers |
 | Reconcile wakes | `GET /v3/brokerage/stream/accounts/{a}/orders`, `/positions` | `venue.rs` `brokerage_wakes` |
-| Linking `tradestation-sim` | `signin.tradestation.com` `authorize` and `oauth/token`; `GET /v3/brokerage/accounts` on both hosts | `link.rs`, `venue.rs` |
+| Linking `tradestation-sim` or `tradestation-live` | `signin.tradestation.com` `authorize` and `oauth/token`; `GET /v3/brokerage/accounts` on both hosts | `link.rs`, `venue.rs` |
 | `GET /read/link/rate_limits` | none: the budgets `ratelimit.rs` holds | `auth.rs` `rate_limits` |
 | `GET /read/data/coverage` | none: `FACTS`, `OFFER`, `VenueFacts` | `source.rs`, `offer.rs`, `venue.rs` |
 

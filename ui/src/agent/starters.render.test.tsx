@@ -1,5 +1,5 @@
 // An empty desk's composer offers first prompts: a press sends its title as a typed question would; with no agent app
-// connected it offers Connections instead; a desk that has chats offers none. ↑ in the empty box reaches them, ↑/↓ step
+// connected it offers Connections and the brokerage picker instead; a desk that has chats offers none. ↑ in the empty box reaches them, ↑/↓ step
 // through them, and Escape and a send return the keys to the box.
 import { registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, expect, mock, test } from "bun:test";
@@ -106,14 +106,15 @@ test("a linked non-sim account drops Link my broker", async () => {
   expect(titles()).toEqual(["Paper-buy 1 SPY", "Build me a pane"]);
 });
 
-test("with no agent app connected the rows open Connections, Connect an agent on its agent apps, and send nothing", async () => {
+test("with no agent app connected Connect an agent opens its agent apps, Link a brokerage the brokerage picker, and nothing is sent", async () => {
   await draw({ installed: false });
   expect(titles()).toEqual(["Connect an agent", "Link a brokerage"]);
   await press("connect");
   expect(agentAppsAsked()).toBe(true);
   await press("brokerage");
   expect(agentAppsAsked()).toBe(false);
-  expect(views).toEqual(["connections", "connections"]);
+  expect(views).toEqual(["connections"]);
+  expect(document.querySelector('[data-eid="brokerage.pick"]')).not.toBeNull();
   expect(posted).toEqual([]);
 });
 

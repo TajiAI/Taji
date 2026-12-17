@@ -4042,6 +4042,11 @@ const MANIFEST: Record<string, [id: string, title: string, say: string, open: st
     ["app", "Create your app", "In API Products, Request Access on Trader API - Individual, then open Dashboard, Apps.\nPress Create App and pick Accounts and Trading Production and Market Data Production.\nSet Order Limit to 120 and Callback URL to https://127.0.0.1:8182 exactly, then submit.", "https://developer.schwab.com", [], false],
     ["review", "Wait for Schwab's review", "Schwab marks your app Ready For Use on the Apps dashboard when review finishes.\nNothing to do until then.", null, [], false],
   ],
+  "tradestation-live": [
+    ["account", "Fund your TradeStation account", "Open a TradeStation account; TradeStation issues API keys only to funded accounts.\nFund the account with at least the $10,000 minimum balance shown on the API page.", "https://www.tradestation.com/platforms-and-tools/trading-api/", [], true],
+    ["ask", "Ask for an API key", "Press Request an API Key, or ask TradeStation's Client Experience team for one by email.\nTradeStation sends your key once the account is funded.", "https://developer.tradestation.com", [], false],
+    ["issued", "Wait for the key", "TradeStation sends your API key and secret after your request is reviewed.\nNothing to do until then.", "https://api.tradestation.com/docs/fundamentals/authentication/api-keys", [], false],
+  ],
   "ibkr-paper": [
     ["account", "Open your IBKR account", "Press Open Account, then Start Application to open an IBKR Pro account.\nFund your live account; paper trading requires a funded IBKR Pro account.\nTurn on two-factor authentication on the account.", "https://ndcdyn.interactivebrokers.com/Universal/Application", [], true],
     ["paper", "Turn on paper trading", "In Client Portal, open the User menu at the top right.\nOpen Settings, Account Settings, Account Configuration, then Paper Trading Account.\nCreate a User ID and password, then press Continue.", "https://ndcdyn.interactivebrokers.com/sso/Login", ["no_accounts"], true],
@@ -5501,6 +5506,12 @@ export const SCENES: Scene[] = [
       link: linkWith({ venues: { alpaca: { ...root.link.venues.alpaca, sealed: { paper: true, live: false } } } }),
       flows: formFlow("alpaca-live", { at: stands(typeStep("alpaca-live").id) }, 2),
     },
+  },
+  {
+    id: "link-tradestation-live",
+    title: "The TradeStation live brief: Paper or live on Live, and the real-money risk under it",
+    url: "?form=tradestation-live",
+    tree: { ...BASE, flows: formFlow("tradestation-live", {}, 0) },
   },
   {
     id: "link-schwab-brief",
@@ -10657,6 +10668,15 @@ SCENES.push(
     tree: { ...axisScene(TICKER), "agent/adapters": AGENTS.map((one) => ({ ...one, last: false })) },
     book: PAPER,
     settings: { "taji.agent": "float" },
+  },
+  {
+    id: "agent-brokerage-pick",
+    title: "No agent app connected, an empty desk: Link a brokerage pressed, the brokerages Connections lists in a popover over the box",
+    url: "?view=desk",
+    tree: { ...axisScene(TICKER), agent: AGENT_APPS_FRESH, "agent/adapters": AGENTS },
+    book: PAPER,
+    settings: { "taji.agent": "float" },
+    press: ["Link a brokerage"],
   },
   {
     id: "agent-missing",
