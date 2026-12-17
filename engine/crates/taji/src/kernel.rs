@@ -2499,6 +2499,7 @@ impl App {
     /// lands after holds no slot, so lands nothing.
     fn cancel_link(&mut self) -> Result<serde_json::Value, crate::wire::Reply> {
         if let Some(Proving { record, url, .. }) = self.proving.take() {
+            crate::entitlements::device::dismiss();
             let held = self
                 .vaulting
                 .abandon()
@@ -12550,15 +12551,21 @@ mod link_venue_tests {
 
     /// A cancel while the device asks ends the live link as any cancel
     /// does: its call 409 `cancelled`, read at `last.err`, nothing dialed or
-    /// sealed, the slot free.
+    /// sealed, the slot free, and the helper, so the OS prompt, gone.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_cancel_while_the_device_asks_ends_the_live_link() {
+        use crate::entitlements::device;
         let _vault = Open::with_device();
         let device = Device::answering(&format!(
-            "while [ ! -e \"${{0%/*}}/touched\" ]; do /bin/sleep 0.05; done\n{}",
+            "echo $$ > \"${{0%/*}}/pid\"\nwhile [ ! -e \"${{0%/*}}/touched\" ]; do /bin/sleep 0.05; done\n{}",
             Device::TOUCH
         ));
+        // Past the hang guard, so only the cancel can end the helper in time.
+        device::set_test_helper(
+            Some(&device.0.path().join("taji-unlock")),
+            taji_types::testing::HANG * 2,
+        );
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
         let reply = rig
@@ -12571,7 +12578,6 @@ mod link_venue_tests {
             &json!({}),
         ));
         let cancelled = cancelled.settled();
-        std::fs::write(device.0.path().join("touched"), "").expect("the touch");
         assert_eq!(
             cancelled.status,
             200,
@@ -12597,6 +12603,13 @@ mod link_venue_tests {
         );
         assert!(!sealed(LIVE));
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+        let pid: libc::pid_t = std::fs::read_to_string(device.0.path().join("pid"))
+            .expect("the helper's pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        // SAFETY: signal 0 sends nothing; it only asks whether `pid` lives.
+        taji_types::testing::until("the helper is gone", || unsafe { libc::kill(pid, 0) != 0 });
     }
 
     /// `link/venue/oauth` on `id`'s stand-in, the device dismissing its ask:
