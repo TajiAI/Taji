@@ -150,12 +150,6 @@ The crypto coverage:
           "history": "range"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "range"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -189,12 +183,6 @@ The crypto coverage:
         },
         {
           "link": "tradestation",
-          "from": null,
-          "cost": "free",
-          "history": "range"
-        },
-        {
-          "link": "robinhood-web",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -239,6 +227,18 @@ The crypto coverage:
         },
         {
           "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "coinbase",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "kraken",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -304,12 +304,6 @@ The crypto coverage:
           "history": "today"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -354,12 +348,6 @@ The crypto coverage:
           "history": "today"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -399,12 +387,6 @@ The crypto coverage:
         },
         {
           "link": "robinhood-agentic",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
-          "link": "robinhood-web",
           "from": null,
           "cost": "free",
           "history": "today"
