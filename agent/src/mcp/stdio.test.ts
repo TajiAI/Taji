@@ -1356,25 +1356,14 @@ test("link_choose leaves out what is linked already", async () => {
   }
 });
 
-test("link_choose offers robinhood-web as a data source, and not once it is linked", async () => {
+test("link_choose offers robinhood-web as a data source, turned on by its setting", async () => {
   const picked = await picking({ action: "accept", content: { brokerage: "robinhood_web" } });
   try {
     const line = await picked.text();
-    expect(line).toStartWith("Call `ui_open` with form `robinhood-web`.");
+    expect(line).toContain('"data.robinhood-web"');
     expect(line).not.toMatch(/account|real money|fake money|order/);
   } finally {
     await picked.picker.close();
-  }
-  NODES.link = { ...linkUnlocked, data: { "robinhood-web": { enabled: true, tier: null, expired: false } } };
-  const linked = await picking({ action: "decline" });
-  try {
-    await linked.text();
-    const request = linked.asked.find((one) => one.method === "elicitation/create");
-    const brokerage = (request?.params as typeof PICKER).requestedSchema.properties.brokerage;
-    expect(brokerage.oneOf.map((one) => one.const)).not.toContain("robinhood_web");
-  } finally {
-    NODES.link = linkUnlocked;
-    await linked.picker.close();
   }
 });
 
@@ -2725,7 +2714,7 @@ test("a form the menu runs that is refused, or an account number mistyped, leave
     ["> ", "1\r"],
     ["API key ", `${BAD_KEY}\r`],
     ["API secret ", `${SECRET}\r`],
-    ["> ", "13\r"],
+    ["> ", "12\r"],
     ["Account ", "9\r"],
     ["> ", "0\r"],
   ]);
