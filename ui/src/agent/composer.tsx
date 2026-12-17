@@ -33,6 +33,7 @@ import { tokens, type Command, type Option, type Picture, type Queued, type Usag
 import { ModelPicker, ModePicker, modeRows, nextMode, type Config, type Sets } from "./Options";
 import type { ChatState, Chip, Offer } from "./Chat";
 import { chatsOf, type Chat } from "./chats";
+import FlowCard from "./FlowCard";
 
 /** The kernel's cap on a question's mentions; `Chat.tsx` holds their sizes'. */
 export const MENTIONS_MAX = 5;
@@ -515,11 +516,16 @@ function Starters() {
   );
 }
 
-/** Over the composer's queue and chips: a run's progress, the first prompts on an empty desk or else the playbook questions, how a voice session ended, what its call said, then the waiting questions. */
+/** The open chat's session, whose hand-off the link card shows. */
+const Open = createContext<string | null>(null);
+
+/** Over the composer's queue and chips: the link card of the open chat's hand-off, a run's progress, the first prompts on an empty desk or else the playbook questions, how a voice session ended, what its call said, then the waiting questions. */
 export function ComposerOver() {
   const { shown } = useContext(Starting);
+  const session = useContext(Open);
   return (
     <>
+      <FlowCard session={session} />
       <Reading />
       {shown ? <Starters /> : <PlaybookOffers />}
       <VoiceNotice />
@@ -795,12 +801,14 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
           <Waiting.Provider value={waiting}>
             <Offered.Provider value={offered}>
               <Starting.Provider value={starting}>
-                <Beside.Provider value={beside}>
-                  <VoiceLayer desk={deskId}>
-                    {children}
-                    <VoiceDock />
-                  </VoiceLayer>
-                </Beside.Provider>
+                <Open.Provider value={state.session}>
+                  <Beside.Provider value={beside}>
+                    <VoiceLayer desk={deskId}>
+                      {children}
+                      <VoiceDock />
+                    </VoiceLayer>
+                  </Beside.Provider>
+                </Open.Provider>
               </Starting.Provider>
             </Offered.Provider>
           </Waiting.Provider>

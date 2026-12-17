@@ -37,3 +37,18 @@ button.wakes-row:hover{background:var(--wash)}
 .wakes-at{flex:none;font-size:var(--fs-dense);color:var(--ink-2)}
 .wakes-state{display:flex;align-items:center;gap:var(--sp-8);padding-left:calc(var(--wakes-dot) + var(--sp-6));font-size:var(--fs-dense);color:var(--ink-2)}
 .wakes-why{padding-left:calc(var(--wakes-dot) + var(--sp-6));color:var(--ink-2)}
+/* The link card over the composer (`FlowCard.tsx`): the flow's mark, title and Live tag, then its steps as segments and its state */
+.flow-card{display:grid;gap:var(--sp-8);width:100%;padding:var(--sp-8) var(--sp-12);border:0;border-radius:var(--r-field);
+  background:var(--well);box-shadow:var(--rim-well);color:var(--ink);font:inherit;text-align:start}
+button.flow-card{cursor:pointer}
+button.flow-card:hover{background:var(--control-hover)}
+.flow-card-head{display:flex;align-items:center;gap:var(--sp-8);min-width:0;font-size:var(--fs-ui);font-weight:500}
+.flow-card-title{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.flow-card-none{display:grid;place-items:center;flex:none;width:16px;height:16px;border-radius:var(--r-card);background:var(--surface-3);color:var(--ink-2)}
+.flow-card-foot{display:flex;align-items:center;gap:var(--sp-8);min-width:0;font-size:var(--fs-dense);color:var(--ink-2)}
+.flow-card-steps{display:flex;flex:1;gap:3px;min-width:48px}
+.flow-card-steps i{flex:1;height:3px;border-radius:var(--r-mark);background:var(--surface-3)}
+.flow-card-steps i[data-done]{background:var(--accent)}
+.flow-card[data-live] .flow-card-steps i[data-done]{background:var(--money)}
+.flow-card-state{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+@media (forced-colors:active){.flow-card{outline:1px solid CanvasText;outline-offset:-1px}.flow-card-steps i[data-done]{background:Highlight}}
