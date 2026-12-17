@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ibapi::contracts::{
-    Contract, ContractDetails, ContractMonth, OptionRight as IbRight, SecurityType,
+    Contract, ContractDetails, ContractMonth, ExpirationDate, Expiry, OptionRight as IbRight,
+    SecurityType,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -68,7 +69,7 @@ pub fn contract_of(item: &Subject, session: EquitySession) -> Result<Contract, I
             _ => Err(IbkrError::Invalid(format!("{pair} is no BASE/QUOTE pair"))),
         },
         Subject::Instrument(Instrument::Index { symbol }) => {
-            Ok(Contract::index(symbol.trim_start_matches('$')))
+            Ok(index_contract(symbol.trim_start_matches('$')))
         }
         Subject::Continuous { spelling } => {
             match spelling
@@ -83,6 +84,41 @@ pub fn contract_of(item: &Subject, session: EquitySession) -> Result<Contract, I
         }
         _ => Err(IbkrError::Unsupported(format!("ibkr maps no {item}"))),
     }
+}
+
+/// An index as IND on its home venue in its currency, SMART in USD for one
+/// not tabled.
+pub(crate) fn index_contract(symbol: &str) -> Contract {
+    let (exchange, currency) = match symbol {
+        "SPX" | "NDX" | "DJI" | "RUT" => ("CBOE", "USD"),
+        "DAX" => ("EUREX", "EUR"),
+        "FTSE" => ("LSE", "GBP"),
+        _ => ("SMART", "USD"),
+    };
+    Contract::index(symbol)
+        .on_exchange(exchange)
+        .in_currency(currency)
+        .build()
+}
+
+/// IB's expiry text (`YYYYMMDD`, `YYYYMM`), empty where there is none.
+pub(crate) fn expiry_text(expiry: Option<&Expiry>) -> String {
+    expiry.map(ToString::to_string).unwrap_or_default()
+}
+
+/// A contract's multiplier as IB's text (`100`, `0.1`), empty where it
+/// states none.
+pub(crate) fn multiplier_text(c: &Contract) -> String {
+    c.multiplier.map(|m| m.to_string()).unwrap_or_default()
+}
+
+/// IB's expiry text as the field: empty is none, and text that reads as no
+/// date or month is sent as given.
+pub(crate) fn expiry_field(text: &str) -> Option<Expiry> {
+    (!text.is_empty()).then(|| {
+        text.parse()
+            .unwrap_or_else(|_| Expiry::Unknown(text.to_owned()))
+    })
 }
 
 /// Text a venue or an order names, which states no kind, as an item: the one
@@ -117,9 +153,9 @@ fn future_option_contract(symbol: &str) -> Result<Contract, IbkrError> {
     };
     Ok(Contract {
         symbol: root.into(),
-        security_type: SecurityType::FuturesOption,
-        last_trade_date_or_contract_month: format!("{year}{month:02}"),
-        strike: rest[1..].parse().map_err(|_| refused())?,
+        security_type: Some(SecurityType::FuturesOption),
+        last_trade_date_or_contract_month: expiry_field(&format!("{year}{month:02}")),
+        strike: Some(rest[1..].parse().map_err(|_| refused())?),
         right: Some(right),
         exchange: "".into(),
         currency: "USD".into(),
@@ -151,7 +187,7 @@ pub(crate) fn class_token(contract: &Contract) -> String {
 pub fn spell(contract: &Contract) -> String {
     const MONTHS: &[u8; 12] = b"FGHJKMNQUVXZ";
     match contract.security_type {
-        SecurityType::FuturesOption => {
+        Some(SecurityType::FuturesOption) => {
             let right = match contract.right {
                 Some(IbRight::Call) => 'C',
                 Some(IbRight::Put) => 'P',
@@ -166,24 +202,24 @@ pub fn spell(contract: &Contract) -> String {
                     year % 100
                 ),
                 None => spell(&Contract {
-                    security_type: SecurityType::Future,
+                    security_type: Some(SecurityType::Future),
                     local_symbol: String::new(),
                     ..contract.clone()
                 }),
             };
             format!(
                 "{future} {right}{}{}",
-                contract.strike,
+                contract.strike.unwrap_or_default(),
                 class_token(contract)
             )
         }
-        SecurityType::Stock => contract.symbol.to_string(),
-        SecurityType::Future => {
+        Some(SecurityType::Stock) | None => contract.symbol.to_string(),
+        Some(SecurityType::Future) => {
             if let Some((root, year, month)) = dated_future_parts(&contract.local_symbol) {
                 let code = MONTHS[usize::from(month) - 1] as char;
                 return format!("{root}{code}{:02}", year % 100);
             }
-            let date = &contract.last_trade_date_or_contract_month;
+            let date = expiry_text(contract.last_trade_date_or_contract_month.as_ref());
             match (
                 date.get(2..4),
                 date.get(4..6).and_then(|m| m.parse::<usize>().ok()),
@@ -194,7 +230,7 @@ pub fn spell(contract: &Contract) -> String {
                 _ => contract.symbol.to_string(),
             }
         }
-        SecurityType::ContinuousFuture => format!("@{}", contract.symbol),
+        Some(SecurityType::ContinuousFuture) => format!("@{}", contract.symbol),
         _ => contract.local_symbol.clone(),
     }
 }
@@ -204,10 +240,10 @@ pub fn spell(contract: &Contract) -> String {
 #[must_use]
 pub fn taji_symbol(contract: &Contract) -> String {
     match contract.security_type {
-        SecurityType::Crypto | SecurityType::ForexPair => {
+        Some(SecurityType::Crypto | SecurityType::ForexPair) => {
             format!("{}/{}", contract.symbol, contract.currency)
         }
-        SecurityType::Index => format!("${}", contract.symbol),
+        Some(SecurityType::Index) => format!("${}", contract.symbol),
         _ => contract.symbol.to_string(),
     }
 }
@@ -251,9 +287,10 @@ pub async fn future_option_spelling(tws: &dyn Tws, option: &Contract) -> Result<
                 IbkrError::NotFound(format!("ibkr lists no contract {}", option.contract_id))
             })?,
     };
+    let contract_month = expiry_text(row.contract_month.as_ref());
     let future = (|| {
-        let yy = row.contract_month.get(2..4)?;
-        let month: usize = row.contract_month.get(4..6)?.parse().ok()?;
+        let yy = contract_month.get(2..4)?;
+        let month: usize = contract_month.get(4..6)?.parse().ok()?;
         let code = *MONTHS.get(month.checked_sub(1)?)? as char;
         let root = if row.contract.symbol.as_str().is_empty() {
             &option.symbol
@@ -264,8 +301,8 @@ pub async fn future_option_spelling(tws: &dyn Tws, option: &Contract) -> Result<
     })()
     .ok_or_else(|| {
         IbkrError::Invalid(format!(
-            "{} reads contract month {:?}",
-            option.local_symbol, row.contract_month
+            "{} reads contract month {contract_month:?}",
+            option.local_symbol
         ))
     })?;
     let own = Contract {
@@ -279,7 +316,7 @@ pub async fn future_option_spelling(tws: &dyn Tws, option: &Contract) -> Result<
     };
     Ok(format!(
         "{future} {right}{}{}",
-        option.strike,
+        option.strike.unwrap_or_default(),
         class_token(&own)
     ))
 }
@@ -295,7 +332,7 @@ pub async fn details_by_conid(
 ) -> Result<ContractDetails, IbkrError> {
     let ask = Contract {
         contract_id: conid,
-        security_type,
+        security_type: Some(security_type),
         currency: "USD".into(),
         ..Contract::default()
     };
@@ -337,9 +374,16 @@ pub fn instrument_contract(instrument: &Instrument) -> Result<Contract, IbkrErro
             strike,
             right,
         } => {
+            let expiry = u8::try_from(expiry.month())
+                .ok()
+                .zip(u8::try_from(expiry.day()).ok())
+                .and_then(|(month, day)| {
+                    ExpirationDate::new(u16::try_from(expiry.year()).ok()?, month, day).ok()
+                })
+                .ok_or_else(|| IbkrError::Invalid(format!("{expiry} is no IB expiry")))?;
             let mut out = Contract::option(
                 ib_symbol(root),
-                &expiry.strftime("%Y%m%d").to_string(),
+                expiry,
                 strike.to_f64().unwrap_or_default(),
                 ib_right(*right),
             );
@@ -347,7 +391,10 @@ pub fn instrument_contract(instrument: &Instrument) -> Result<Contract, IbkrErro
             Ok(out)
         }
         Instrument::Future { root, year, month } => Ok(Contract::futures(root.as_str())
-            .expires_in(ContractMonth::new(*year, *month))
+            .expires_in(
+                ContractMonth::new(*year, *month)
+                    .map_err(|e| IbkrError::Invalid(format!("{root} {year}-{month:02}: {e}")))?,
+            )
             .on_exchange("")
             .build()),
         other => contract_of(&Subject::Instrument(other.clone()), EquitySession::Regular),
@@ -392,7 +439,7 @@ pub fn occ_symbol(
 /// else built from the fields; `None` off any other type.
 #[must_use]
 pub fn occ_of(contract: &Contract) -> Option<String> {
-    if contract.security_type != SecurityType::Option {
+    if contract.security_type != Some(SecurityType::Option) {
         return None;
     }
     if is_occ(&contract.local_symbol) {
@@ -413,7 +460,7 @@ pub fn occ_of(contract: &Contract) -> Option<String> {
     Some(occ_symbol(
         root,
         expiry,
-        Decimal::try_from(contract.strike).ok()?,
+        Decimal::try_from(contract.strike.unwrap_or_default()).ok()?,
         right_of(contract.right?),
     ))
 }
@@ -421,7 +468,8 @@ pub fn occ_of(contract: &Contract) -> Option<String> {
 /// An OPT contract's `YYYYMMDD` expiry as a date.
 #[must_use]
 pub fn expiry_of(contract: &Contract) -> Option<jiff::civil::Date> {
-    let d = contract.last_trade_date_or_contract_month.get(..8)?;
+    let d = expiry_text(contract.last_trade_date_or_contract_month.as_ref());
+    let d = d.get(..8)?;
     jiff::civil::Date::new(
         d[..4].parse().ok()?,
         d[4..6].parse().ok()?,
@@ -462,7 +510,7 @@ pub async fn underlying_of(
     };
     let ask = Contract {
         symbol: index.into(),
-        security_type: SecurityType::Index,
+        security_type: Some(SecurityType::Index),
         exchange: "CBOE".into(),
         currency: "USD".into(),
         ..Contract::default()
@@ -581,13 +629,13 @@ async fn listed(tws: &dyn Tws, key: &str, ask: Contract) -> Result<ContractDetai
     let key = key.to_string();
     let future = matches!(
         ask.security_type,
-        SecurityType::Future | SecurityType::ContinuousFuture
+        Some(SecurityType::Future | SecurityType::ContinuousFuture)
     );
-    let fop = ask.security_type == SecurityType::FuturesOption;
+    let fop = ask.security_type == Some(SecurityType::FuturesOption);
     let root = ask.symbol.as_str().to_string();
     let class = ask.trading_class.clone();
     // A pair lists in its quote currency (the ask's), all else in USD.
-    let currency = if ask.security_type == SecurityType::ForexPair {
+    let currency = if ask.security_type == Some(SecurityType::ForexPair) {
         ask.currency.as_str().to_string()
     } else {
         "USD".to_string()
@@ -654,10 +702,17 @@ async fn listed(tws: &dyn Tws, key: &str, ask: Contract) -> Result<ContractDetai
                     if fop {
                         format!(
                             "{} ({}, {})",
-                            c.trading_class, c.exchange, c.last_trade_date_or_contract_month
+                            c.trading_class,
+                            c.exchange,
+                            expiry_text(c.last_trade_date_or_contract_month.as_ref())
                         )
                     } else if future {
-                        format!("{} ({}, {})", c.exchange, c.multiplier, c.trading_class)
+                        format!(
+                            "{} ({}, {})",
+                            c.exchange,
+                            multiplier_text(c),
+                            c.trading_class
+                        )
                     } else {
                         format!("{} ({})", d.long_name, c.primary_exchange.as_str())
                     }
@@ -685,19 +740,25 @@ mod tests {
             instrument_contract(&Instrument::of_symbol("SPXW261120P05650000").unwrap()).unwrap();
         assert_eq!(weekly.symbol.as_str(), "SPX");
         assert_eq!(weekly.trading_class, "SPXW");
-        assert_eq!(weekly.last_trade_date_or_contract_month, "20261120");
-        assert_eq!(weekly.strike, 5650.0);
+        assert_eq!(
+            crate::contract::expiry_text(weekly.last_trade_date_or_contract_month.as_ref()),
+            "20261120"
+        );
+        assert_eq!(weekly.strike, Some(5650.0));
         let q = quarterly(0);
         let future = instrument_contract(&Instrument::of_symbol(&q.local("ES")).unwrap()).unwrap();
-        assert_eq!(future.security_type, SecurityType::Future);
-        assert_eq!(future.last_trade_date_or_contract_month, q.ym());
+        assert_eq!(future.security_type, Some(SecurityType::Future));
+        assert_eq!(
+            crate::contract::expiry_text(future.last_trade_date_or_contract_month.as_ref()),
+            q.ym()
+        );
     }
 
     #[test]
     fn an_equity_maps_to_stk_on_its_sessions_venue() {
         let aapl = contract_of(&it("equity:aapl"), EquitySession::Regular).unwrap();
         assert_eq!(aapl.symbol.as_str(), "AAPL");
-        assert_eq!(aapl.security_type, SecurityType::Stock);
+        assert_eq!(aapl.security_type, Some(SecurityType::Stock));
         assert_eq!(aapl.exchange.as_str(), "SMART");
         assert_eq!(aapl.currency.as_str(), "USD");
         let extended = contract_of(&it("equity:AAPL"), EquitySession::Extended).unwrap();
@@ -719,7 +780,7 @@ mod tests {
                     btc.exchange.as_str(),
                     btc.currency.as_str()
                 ),
-                ("BTC", SecurityType::Crypto, "PAXOS", "USD")
+                ("BTC", Some(SecurityType::Crypto), "PAXOS", "USD")
             );
             assert_eq!(taji_symbol(&btc), "BTC/USD");
         }
@@ -736,7 +797,7 @@ mod tests {
                     spx.exchange.as_str(),
                     spx.currency.as_str()
                 ),
-                ("SPX", SecurityType::Index, "CBOE", "USD"),
+                ("SPX", Some(SecurityType::Index), "CBOE", "USD"),
                 "{spelled}"
             );
             assert_eq!(taji_symbol(&spx), "$SPX");
@@ -764,7 +825,7 @@ mod tests {
                         c.exchange.as_str(),
                         c.currency.as_str()
                     ),
-                    (base, SecurityType::ForexPair, "IDEALPRO", quote),
+                    (base, Some(SecurityType::ForexPair), "IDEALPRO", quote),
                     "{pair}"
                 );
                 assert_eq!(taji_symbol(&c), format!("{base}/{quote}"));
@@ -798,9 +859,12 @@ mod tests {
                 EquitySession::Regular,
             )
             .unwrap();
-            assert_eq!(c.security_type, SecurityType::Future, "{dated}");
+            assert_eq!(c.security_type, Some(SecurityType::Future), "{dated}");
             assert_eq!(c.symbol.as_str(), "MNQ");
-            assert_eq!(c.last_trade_date_or_contract_month, q.ym());
+            assert_eq!(
+                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()),
+                q.ym()
+            );
             assert_eq!(c.exchange.as_str(), "");
             assert_eq!(c.currency.as_str(), "USD");
         }
@@ -810,7 +874,11 @@ mod tests {
                 EquitySession::H24,
             )
             .unwrap();
-            assert_eq!(c.security_type, SecurityType::ContinuousFuture, "{front}");
+            assert_eq!(
+                c.security_type,
+                Some(SecurityType::ContinuousFuture),
+                "{front}"
+            );
             assert_eq!((c.symbol.as_str(), c.exchange.as_str()), ("ES", ""));
         }
         assert!(matches!(
@@ -850,7 +918,7 @@ mod tests {
             EquitySession::Regular,
         )
         .unwrap();
-        cl.last_trade_date_or_contract_month = q.prior().ymd(19);
+        cl.last_trade_date_or_contract_month = crate::contract::expiry_field(&q.prior().ymd(19));
         assert_eq!(spell(&cl), q.prior().id("CL"));
         cl.local_symbol = q.local("CL");
         assert_eq!(spell(&cl), q.id("CL"));
@@ -863,7 +931,7 @@ mod tests {
         let row = |exchange: &str, class: &str, conid: i32| {
             let mut contract = contract_of(&it("future:MNQZ26"), EquitySession::Regular).unwrap();
             contract.exchange = exchange.into();
-            contract.multiplier = "2".into();
+            contract.multiplier = Some(2.0);
             contract.trading_class = class.into();
             contract.contract_id = conid;
             ContractDetails {
@@ -900,7 +968,7 @@ mod tests {
         let row = |exchange: &str| {
             let mut contract = contract_of(&it("future:NQZ26"), EquitySession::Regular).unwrap();
             contract.exchange = exchange.into();
-            contract.multiplier = "20".into();
+            contract.multiplier = Some(20.0);
             contract.trading_class = "NQ".into();
             contract.contract_id = 563_947_726;
             ContractDetails {
@@ -927,11 +995,11 @@ mod tests {
             EquitySession::H24,
         )
         .unwrap();
-        assert_eq!(c.security_type, SecurityType::FuturesOption);
+        assert_eq!(c.security_type, Some(SecurityType::FuturesOption));
         assert_eq!(
             (
                 c.symbol.as_str(),
-                c.last_trade_date_or_contract_month.as_str(),
+                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()).as_str(),
                 c.strike,
                 c.right,
                 c.exchange.as_str(),
@@ -940,7 +1008,7 @@ mod tests {
             (
                 "NQ",
                 q.ym().as_str(),
-                30750.0,
+                Some(30750.0),
                 Some(IbRight::Call),
                 "",
                 "USD"
@@ -949,7 +1017,7 @@ mod tests {
         let spelled = |local: &str, date: &str| {
             let mut c = c.clone();
             c.local_symbol = local.into();
-            c.last_trade_date_or_contract_month = date.into();
+            c.last_trade_date_or_contract_month = crate::contract::expiry_field(date);
             spell(&c)
         };
         let spelling = format!("{} C30750", q.id("NQ"));
@@ -978,18 +1046,18 @@ mod tests {
                 let contract = Contract {
                     contract_id: conid,
                     symbol: root.into(),
-                    security_type: SecurityType::FuturesOption,
+                    security_type: Some(SecurityType::FuturesOption),
                     trading_class: class.into(),
                     local_symbol: local.into(),
-                    last_trade_date_or_contract_month: expiry.into(),
-                    strike,
+                    last_trade_date_or_contract_month: crate::contract::expiry_field(expiry),
+                    strike: Some(strike),
                     right: Some(IbRight::Call),
                     ..Contract::default()
                 };
                 ContractDetails {
                     contract,
                     // IB's row names the future's month (paper, 2026-10-01).
-                    contract_month: q.ym(),
+                    contract_month: expiry_field(&q.ym()),
                     ..ContractDetails::default()
                 }
             };
@@ -1052,12 +1120,18 @@ mod tests {
         assert_eq!(
             (
                 c.symbol.as_str(),
-                c.last_trade_date_or_contract_month.as_str(),
+                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()).as_str(),
                 c.strike,
                 c.right,
                 c.trading_class.as_str()
             ),
-            ("NQ", q.ym().as_str(), 30500.0, Some(IbRight::Call), "Q1A")
+            (
+                "NQ",
+                q.ym().as_str(),
+                Some(30500.0),
+                Some(IbRight::Call),
+                "Q1A"
+            )
         );
         let mut held = c.clone();
         held.local_symbol = format!("{} C30500", q.local("Q1A"));
@@ -1124,7 +1198,7 @@ mod tests {
         assert_eq!(found.contract.contract_id, 2);
         assert_eq!(
             fake.details_asked.lock().unwrap()[0].security_type,
-            SecurityType::FuturesOption
+            Some(SecurityType::FuturesOption)
         );
         fake.details(vec![row("LO", 4)]);
         let err = super::listing(&fake, &it("future_option:CLZ26 C70"))
@@ -1187,11 +1261,14 @@ mod tests {
                 EquitySession::Regular,
             )
             .unwrap();
-            assert_eq!(c.security_type, SecurityType::Option, "{spelled}");
+            assert_eq!(c.security_type, Some(SecurityType::Option), "{spelled}");
             assert_eq!(c.symbol.as_str(), "AAPL");
             assert_eq!(c.trading_class, "AAPL");
-            assert_eq!(c.last_trade_date_or_contract_month, "20261218");
-            assert_eq!(c.strike, 330.0);
+            assert_eq!(
+                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()),
+                "20261218"
+            );
+            assert_eq!(c.strike, Some(330.0));
             assert_eq!(c.right, Some(IbRight::Call));
             assert_eq!(c.exchange.as_str(), "SMART");
             assert_eq!(c.currency.as_str(), "USD");
@@ -1200,13 +1277,13 @@ mod tests {
             contract_of(&it("option:SPXW 261218P5000.5"), EquitySession::Extended).unwrap();
         assert_eq!(weekly.symbol.as_str(), "SPX");
         assert_eq!(weekly.trading_class, "SPXW");
-        assert_eq!(weekly.strike, 5000.5);
+        assert_eq!(weekly.strike, Some(5000.5));
         assert_eq!(weekly.right, Some(IbRight::Put));
         assert_eq!(
             contract_of(&it("option:SPXW  261218P05000500"), EquitySession::Regular)
                 .unwrap()
                 .strike,
-            5000.5
+            Some(5000.5)
         );
         assert!(matches!(
             contract_of(&it("option:AAPL261218C00330000"), EquitySession::H24),
@@ -1281,7 +1358,10 @@ mod tests {
             ("SPX", "CBOE", 100_002)
         );
         let asked = fake.details_asked.lock().unwrap().clone();
-        assert_eq!(asked.last().unwrap().security_type, SecurityType::Index);
+        assert_eq!(
+            asked.last().unwrap().security_type,
+            Some(SecurityType::Index)
+        );
     }
 
     fn listing(conid: i32, exchange: &str, currency: &str) -> ContractDetails {

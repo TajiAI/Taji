@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use ibapi::Client;
-use ibapi::accounts::types::{AccountGroup, AccountId, ContractId};
+use ibapi::Error;
 use ibapi::accounts::{
-    AccountSummary, AccountSummaryResult, PnL, PnLSingle, Position, PositionUpdate,
+    AccountGroup, AccountSummary, AccountSummaryResult, PnL, PnLSingle, Position, PositionUpdate,
 };
 use ibapi::contracts::tick_types::TickType;
 use ibapi::contracts::{
@@ -25,19 +25,19 @@ use ibapi::market_data::historical::{
     WhatToShow,
 };
 use ibapi::market_data::realtime::{
-    Bar as RealtimeBar, DepthMarketDataDescription, MarketDepths, TickTypes, Trade,
+    Bar as RealtimeBar, DepthMarketDataDescription, MarketDepths, TickTypes,
     WhatToShow as RealtimeWhat,
 };
 use ibapi::market_data::{IgnoreSize, MarketDataType, SmartDepth, TradingHours};
-use ibapi::news::{NewsArticle, NewsArticleBody, NewsProvider};
+use ibapi::news::{NewsArticleBody, NewsHeadline, NewsProvider};
+use ibapi::notices::{Notice, NoticeEvent};
 use ibapi::orders::{
-    ExecutionFilter, Executions, ExerciseAction, ExerciseOptions, Order, OrderState, OrderUpdate,
-    Orders, PlaceOrder,
+    ApiOnly, CompletedOrder, ExecutionFilter, Executions, ExerciseAction, Order, OrderState,
+    OrderUpdate, Orders, PlaceOrder,
 };
 use ibapi::scanner::{ScannerData, ScannerSubscription};
-use ibapi::subscriptions::SubscriptionItem;
+use ibapi::subscriptions::{Gap, SubscriptionItem};
 use ibapi::wsh::{WshEventData, WshMetadata};
-use ibapi::{Error, Notice};
 use time::OffsetDateTime;
 use time_tz::TimeZone as _;
 use tokio::sync::mpsc;
@@ -211,11 +211,11 @@ impl Snapshot {
         };
         let before = values(self);
         match tick {
-            TickTypes::Price(t) => self.take(t.tick_type as i32, t.price),
-            TickTypes::Size(t) => self.take(t.tick_type as i32, t.size),
+            TickTypes::Price(t) => self.take(i32::from(t.tick_type), t.price),
+            TickTypes::Size(t) => self.take(i32::from(t.tick_type), t.size),
             TickTypes::PriceSize(t) => {
-                self.take(t.price_tick_type as i32, t.price);
-                self.take_value(t.size_tick_type as i32, t.size);
+                self.take(i32::from(t.price_tick_type), t.price);
+                self.take_value(i32::from(t.size_tick_type), t.size);
             }
             TickTypes::String(t)
                 if matches!(
@@ -242,12 +242,12 @@ impl Snapshot {
             }
             TickTypes::OptionComputation(c)
                 if matches!(
-                    c.field,
+                    c.tick_type,
                     TickType::ModelOption | TickType::DelayedModelOption
                 ) =>
             {
                 self.greeks = Some(Greeks::from(&c));
-                let tick = c.field as i32;
+                let tick = i32::from(c.tick_type);
                 if !self.ticks.contains(&tick) {
                     self.ticks.push(tick);
                 }
@@ -306,15 +306,15 @@ impl Generic {
 
     pub fn apply(&mut self, tick: TickTypes) {
         match tick {
-            TickTypes::Price(t) => self.value(t.tick_type as i32, t.price),
-            TickTypes::Size(t) => self.value(t.tick_type as i32, t.size),
-            TickTypes::Generic(t) => self.value(t.tick_type as i32, t.value),
+            TickTypes::Price(t) => self.value(i32::from(t.tick_type), t.price),
+            TickTypes::Size(t) => self.value(i32::from(t.tick_type), t.size),
+            TickTypes::Generic(t) => self.value(i32::from(t.tick_type), t.value),
             TickTypes::PriceSize(t) => {
-                self.value(t.price_tick_type as i32, t.price);
-                self.value(t.size_tick_type as i32, t.size);
+                self.value(i32::from(t.price_tick_type), t.price);
+                self.value(i32::from(t.size_tick_type), t.size);
             }
             TickTypes::String(t) => {
-                self.strings.insert(t.tick_type as i32, t.value);
+                self.strings.insert(i32::from(t.tick_type), t.value);
             }
             _ => {}
         }
@@ -471,10 +471,10 @@ pub trait Tws: Send + Sync {
         qty: i32,
         account: String,
         ovrd: bool,
-    ) -> TwsFut<'_, Frames<ExerciseOptions>>;
+    ) -> TwsFut<'_, Frames<PlaceOrder>>;
     fn cancel_order(&self, order_id: i32) -> TwsFut<'_, ()>;
     fn all_open_orders(&self) -> TwsFut<'_, Vec<Orders>>;
-    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<Orders>>;
+    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<CompletedOrder>>;
     /// Every order status, open order, execution and order-bound notice this
     /// client hears, until the client drops.
     fn order_updates(&self) -> TwsFut<'_, mpsc::UnboundedReceiver<OrderEvent>>;
@@ -512,7 +512,7 @@ pub trait Tws: Send + Sync {
         generic: &'static [&'static str],
     ) -> TwsFut<'_, Frames<TickTypes>>;
     /// Tick-by-tick `Last` prints.
-    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<Trade>>;
+    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<TickLast>>;
     /// `rows` a side: smart depth on SMART ([`smart_depth`]).
     fn market_depth(&self, contract: Contract, rows: i32) -> TwsFut<'_, Frames<MarketDepths>>;
     /// The news providers the account subscribes to.
@@ -526,7 +526,7 @@ pub trait Tws: Send + Sync {
         start: OffsetDateTime,
         end: OffsetDateTime,
         total: u8,
-    ) -> TwsFut<'_, Vec<NewsArticle>>;
+    ) -> TwsFut<'_, Vec<NewsHeadline>>;
     fn news_article(&self, code: String, id: String) -> TwsFut<'_, NewsArticleBody>;
     /// Wall Street Horizon's metadata, which IB requires before event data.
     fn wsh_metadata(&self) -> TwsFut<'_, WshMetadata>;
@@ -556,7 +556,7 @@ pub trait Tws: Send + Sync {
 /// for crypto contracts: TWS rejects `TRADES` for crypto with error 10299".
 #[must_use]
 pub fn realtime_what(contract: &Contract) -> RealtimeWhat {
-    if contract.security_type == SecurityType::Crypto {
+    if contract.security_type == Some(SecurityType::Crypto) {
         RealtimeWhat::AggTrades
     } else {
         RealtimeWhat::Trades
@@ -918,7 +918,7 @@ impl Tws for Metered {
         qty: i32,
         account: String,
         ovrd: bool,
-    ) -> TwsFut<'_, Frames<ExerciseOptions>> {
+    ) -> TwsFut<'_, Frames<PlaceOrder>> {
         self.metered(Kind::Write, 1, move || {
             self.inner
                 .exercise_options(contract, action, qty, account, ovrd)
@@ -930,7 +930,7 @@ impl Tws for Metered {
     fn all_open_orders(&self) -> TwsFut<'_, Vec<Orders>> {
         self.metered(Kind::Read, 1, move || self.inner.all_open_orders())
     }
-    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<Orders>> {
+    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<CompletedOrder>> {
         self.metered(Kind::Read, 1, move || self.inner.completed_orders(api_only))
     }
     fn order_updates(&self) -> TwsFut<'_, mpsc::UnboundedReceiver<OrderEvent>> {
@@ -1002,7 +1002,7 @@ impl Tws for Metered {
             })
         })
     }
-    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<Trade>> {
+    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<TickLast>> {
         self.metered(Kind::Read, 1, move || {
             boxed(async move {
                 let frames = self.inner.tick_by_tick_last(contract.clone()).await?;
@@ -1028,7 +1028,7 @@ impl Tws for Metered {
         start: OffsetDateTime,
         end: OffsetDateTime,
         total: u8,
-    ) -> TwsFut<'_, Vec<NewsArticle>> {
+    ) -> TwsFut<'_, Vec<NewsHeadline>> {
         self.metered(Kind::Read, 1, move || {
             self.inner.historical_news(conid, codes, start, end, total)
         })
@@ -1307,7 +1307,7 @@ impl Tws for Session {
         qty: i32,
         account: String,
         ovrd: bool,
-    ) -> TwsFut<'_, Frames<ExerciseOptions>> {
+    ) -> TwsFut<'_, Frames<PlaceOrder>> {
         Tws::exercise_options(&*self.client, contract, action, qty, account, ovrd)
     }
     fn cancel_order(&self, order_id: i32) -> TwsFut<'_, ()> {
@@ -1316,7 +1316,7 @@ impl Tws for Session {
     fn all_open_orders(&self) -> TwsFut<'_, Vec<Orders>> {
         boxed(one_list(&self.lists, Tws::all_open_orders(&*self.client)))
     }
-    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<Orders>> {
+    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<CompletedOrder>> {
         boxed(one_list(
             &self.lists,
             Tws::completed_orders(&*self.client, api_only),
@@ -1325,7 +1325,7 @@ impl Tws for Session {
     /// The connection's one order stream, opened on the first ask and copied
     /// to every receiver still listening. It survives a reconnect, which only
     /// the notice stream tells of; an error ends it, so it is reopened and a
-    /// [`ibapi::TRANSPORT_RECONNECT_CODE`] notice tells the listeners their
+    /// [`crate::tws::RECONNECT_CODE`] notice tells the listeners their
     /// view may have missed updates.
     fn order_updates(&self) -> TwsFut<'_, mpsc::UnboundedReceiver<OrderEvent>> {
         boxed(async move {
@@ -1356,7 +1356,7 @@ impl Tws for Session {
                             break stream;
                         }
                     };
-                    let resync = OrderEvent::Notice(synthesized(ibapi::TRANSPORT_RECONNECT_CODE));
+                    let resync = OrderEvent::Notice(synthesized(RECONNECT_CODE));
                     lock(&copies).retain(|tx| tx.send(resync.clone()).is_ok());
                 }
             });
@@ -1404,7 +1404,7 @@ impl Tws for Session {
     ) -> TwsFut<'_, Frames<TickTypes>> {
         Tws::market_data_stream(&*self.client, contract, generic)
     }
-    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<Trade>> {
+    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<TickLast>> {
         Tws::tick_by_tick_last(&*self.client, contract)
     }
     fn market_depth(&self, contract: Contract, rows: i32) -> TwsFut<'_, Frames<MarketDepths>> {
@@ -1420,7 +1420,7 @@ impl Tws for Session {
         start: OffsetDateTime,
         end: OffsetDateTime,
         total: u8,
-    ) -> TwsFut<'_, Vec<NewsArticle>> {
+    ) -> TwsFut<'_, Vec<NewsHeadline>> {
         Tws::historical_news(&*self.client, conid, codes, start, end, total)
     }
     fn news_article(&self, code: String, id: String) -> TwsFut<'_, NewsArticleBody> {
@@ -1470,7 +1470,23 @@ pub fn synthesized(code: i32) -> Notice {
         code,
         message: String::new(),
         error_time: None,
-        advanced_order_reject_json: String::new(),
+        advanced_order_reject_json: None,
+    }
+}
+
+/// Taji's codes for a stream's gap, below every code IB sends: a stream
+/// that fell behind and dropped frames, the notice stream that did, and a
+/// reconnect (a new session, its requests gone).
+pub const LAG_CODE: i32 = -6;
+pub const NOTICE_LAG_CODE: i32 = -7;
+pub const RECONNECT_CODE: i32 = -8;
+
+/// A stream's gap as the notice Taji reads it by: a lag, else a reconnect.
+#[must_use]
+pub fn gap_notice(gap: &Gap) -> Notice {
+    match gap {
+        Gap::Lagged { .. } => synthesized(LAG_CODE),
+        _ => synthesized(RECONNECT_CODE),
     }
 }
 
@@ -1478,6 +1494,38 @@ pub fn synthesized(code: i32) -> Notice {
 /// which scanner, news and what-if loops don't consult.
 pub(crate) fn warns(n: &Notice) -> bool {
     n.is_warning() || n.code == 2188
+}
+
+/// A historical-ticks count as ibapi takes it.
+fn tick_count(count: i32) -> Result<usize, IbkrError> {
+    usize::try_from(count).map_err(|_| IbkrError::Invalid(format!("{count} is no tick count")))
+}
+
+/// A WSH event limit as ibapi takes it.
+fn wsh_limit(limit: i32) -> Result<u16, IbkrError> {
+    u16::try_from(limit).map_err(|_| IbkrError::Invalid(format!("{limit} is no WSH limit")))
+}
+
+/// Generic tick ids (`"588"`) as ibapi takes them.
+fn generic_ids(generic: &[&str]) -> Result<Vec<u16>, IbkrError> {
+    generic
+        .iter()
+        .map(|g| {
+            g.parse()
+                .map_err(|_| IbkrError::Invalid(format!("{g} is no generic tick id")))
+        })
+        .collect()
+}
+
+/// An executions filter time, IB's `yyyymmdd-hh:mm:ss` in UTC, as the
+/// instant ibapi sends.
+fn filter_time(text: &str) -> Result<OffsetDateTime, IbkrError> {
+    time::PrimitiveDateTime::parse(
+        text,
+        time::macros::format_description!("[year][month][day]-[hour]:[minute]:[second]"),
+    )
+    .map(time::PrimitiveDateTime::assume_utc)
+    .map_err(|e| IbkrError::Invalid(format!("{text} is no executions filter time: {e}")))
 }
 
 /// `fut`, or the Gateway not answering in [`LIST_TIMEOUT`]: a one-shot whose
@@ -1506,9 +1554,10 @@ async fn collect<T, U>(
     loop {
         match tokio::time::timeout_at(deadline, sub.next()).await {
             Err(_) => return Err(IbkrError::Api("the Gateway did not finish the list".into())),
-            Ok(None) | Ok(Some(Err(Error::EndOfStream))) => return Ok(out),
+            Ok(None) => return Ok(out),
             Ok(Some(Err(e))) => return Err(e.into()),
             Ok(Some(Ok(SubscriptionItem::Notice(n)))) => log::debug!("ibkr: {n}"),
+            Ok(Some(Ok(SubscriptionItem::Gap(gap)))) => log::debug!("ibkr: {gap:?}"),
             Ok(Some(Ok(SubscriptionItem::Data(item)))) => match keep(item) {
                 None => return Ok(out),
                 Some(Some(item)) => out.push(item),
@@ -1523,14 +1572,16 @@ async fn collect<T, U>(
 /// Read-Only mode.") reaches only `refused`, the client's notice stream, so
 /// `sub` alone would wait out `LIST_TIMEOUT`.
 async fn listed<T, U>(
-    refused: impl futures_util::Stream<Item = Notice>,
+    refused: impl futures_util::Stream<Item = NoticeEvent>,
     sub: impl futures_util::Stream<Item = Result<SubscriptionItem<T>, Error>>,
     keep: impl FnMut(T) -> Option<Option<U>>,
 ) -> Result<Vec<U>, IbkrError> {
     let refusal = async {
         let mut refused = std::pin::pin!(refused);
-        while let Some(n) = refused.next().await {
-            if n.code == 321 {
+        while let Some(event) = refused.next().await {
+            if let NoticeEvent::Notice(n) = event
+                && n.code == 321
+            {
                 return n.message;
             }
         }
@@ -1625,10 +1676,7 @@ impl Standing {
                 let Some(standing) = standing.upgrade() else {
                     return;
                 };
-                if matches!(
-                    notice.code,
-                    ibapi::TRANSPORT_RECONNECT_CODE | ibapi::NOTICE_STREAM_LAG_CODE
-                ) {
+                if matches!(notice.code, RECONNECT_CODE | NOTICE_LAG_CODE) {
                     standing.held().slots = 0;
                 }
             }
@@ -1760,6 +1808,7 @@ where
                 standing.ended.notify_waiters();
             }
             Ok(SubscriptionItem::Notice(n)) => log::debug!("ibkr: {n}"),
+            Ok(SubscriptionItem::Gap(gap)) => log::debug!("ibkr: {gap:?}"),
             Err(e) => {
                 match &e {
                     Error::ConnectionReset => held.slots = 0,
@@ -1793,6 +1842,7 @@ async fn first<T>(
             }
             Ok(Some(Ok(SubscriptionItem::Data(item)))) => return Ok(item),
             Ok(Some(Ok(SubscriptionItem::Notice(n)))) => log::debug!("ibkr: {n}"),
+            Ok(Some(Ok(SubscriptionItem::Gap(gap)))) => log::debug!("ibkr: {gap:?}"),
             Ok(Some(Err(e))) => return Err(e.into()),
         }
     }
@@ -1811,6 +1861,9 @@ async fn scanned(
                 return Err(IbkrError::Api("the Gateway sent no scan in 10 s".into()));
             }
             Ok(Some(Ok(SubscriptionItem::Data(rows)))) => return Ok(rows),
+            Ok(Some(Ok(SubscriptionItem::Gap(gap)))) => {
+                return Err(Error::Notice(gap_notice(&gap)).into());
+            }
             Ok(Some(Ok(SubscriptionItem::Notice(n)) | Err(Error::Notice(n)))) => {
                 if !warns(&n) {
                     return Err(Error::Notice(n).into());
@@ -1824,16 +1877,22 @@ async fn scanned(
 /// Headlines until IB's end marker or a notice that is not a warning, within
 /// `LIST_TIMEOUT`; such a notice before any headline is the refusal.
 async fn headlines(
-    sub: impl futures_util::Stream<Item = Result<SubscriptionItem<NewsArticle>, Error>>,
-) -> Result<Vec<NewsArticle>, IbkrError> {
+    sub: impl futures_util::Stream<Item = Result<SubscriptionItem<NewsHeadline>, Error>>,
+) -> Result<Vec<NewsHeadline>, IbkrError> {
     let mut sub = std::pin::pin!(sub);
     let mut out = Vec::new();
     let deadline = tokio::time::Instant::now() + LIST_TIMEOUT;
     loop {
         match tokio::time::timeout_at(deadline, sub.next()).await {
             Err(_) => return Err(IbkrError::Api("the Gateway did not finish the news".into())),
-            Ok(None | Some(Err(Error::EndOfStream))) => return Ok(out),
+            Ok(None) => return Ok(out),
             Ok(Some(Ok(SubscriptionItem::Data(article)))) => out.push(article),
+            Ok(Some(Ok(SubscriptionItem::Gap(gap)))) => {
+                if out.is_empty() {
+                    return Err(Error::Notice(gap_notice(&gap)).into());
+                }
+                return Ok(out);
+            }
             Ok(Some(Ok(SubscriptionItem::Notice(n)) | Err(Error::Notice(n)))) => {
                 if warns(&n) {
                     continue;
@@ -1873,7 +1932,10 @@ pub(crate) async fn read_snapshot(
                     break;
                 }
             }
-            Err(Error::EndOfStream) => break,
+            Ok(SubscriptionItem::Gap(gap)) => {
+                out.refused = Some(gap_notice(&gap).code);
+                break;
+            }
             Err(e) => return Err(e.into()),
         }
     }
@@ -1887,7 +1949,7 @@ fn kinds(tick: &TickTypes) -> Vec<&TickType> {
         TickTypes::Size(t) => vec![&t.tick_type],
         TickTypes::String(t) => vec![&t.tick_type],
         TickTypes::Generic(t) => vec![&t.tick_type],
-        TickTypes::OptionComputation(c) => vec![&c.field],
+        TickTypes::OptionComputation(c) => vec![&c.tick_type],
         TickTypes::PriceSize(t) => vec![&t.price_tick_type, &t.size_tick_type],
         _ => Vec::new(),
     }
@@ -1920,7 +1982,7 @@ pub(crate) async fn read_ticks(
                     return Err(Error::Notice(n).into());
                 }
             }
-            Err(Error::EndOfStream) => break,
+            Ok(SubscriptionItem::Gap(gap)) => return Err(Error::Notice(gap_notice(&gap)).into()),
             Err(e) => return Err(e.into()),
         }
     }
@@ -1988,7 +2050,7 @@ impl Tws for Client {
 
     fn contract_details(&self, contract: Contract) -> TwsFut<'_, Vec<ContractDetails>> {
         boxed(within(async move {
-            Ok(Client::contract_details(self, &contract).await?)
+            Ok(Client::contract_details(self, &contract).fetch().await?)
         }))
     }
 
@@ -2050,14 +2112,15 @@ impl Tws for Client {
         count: i32,
         hours: TradingHours,
     ) -> TwsFut<'_, Vec<TickLast>> {
-        boxed(async move {
-            let sub = Client::historical_ticks(self, &contract, count)
+        boxed(within(async move {
+            let count = tick_count(count)?;
+            Ok(Client::historical_ticks(self, &contract)
                 .starting(start)
+                .count(count)
                 .trading_hours(hours)
-                .trade()
-                .await?;
-            collect(sub, |t| Some(Some(t))).await
-        })
+                .last()
+                .await?)
+        }))
     }
 
     fn historical_ticks_bid_ask(
@@ -2067,14 +2130,15 @@ impl Tws for Client {
         count: i32,
         hours: TradingHours,
     ) -> TwsFut<'_, Vec<TickBidAsk>> {
-        boxed(async move {
-            let sub = Client::historical_ticks(self, &contract, count)
+        boxed(within(async move {
+            let count = tick_count(count)?;
+            Ok(Client::historical_ticks(self, &contract)
                 .starting(start)
+                .count(count)
                 .trading_hours(hours)
                 .bid_ask(IgnoreSize::Yes)
-                .await?;
-            collect(sub, |t| Some(Some(t))).await
-        })
+                .await?)
+        }))
     }
 
     fn historical_ticks_bid_ask_ending(
@@ -2084,14 +2148,15 @@ impl Tws for Client {
         count: i32,
         hours: TradingHours,
     ) -> TwsFut<'_, Vec<TickBidAsk>> {
-        boxed(async move {
-            let sub = Client::historical_ticks(self, &contract, count)
+        boxed(within(async move {
+            let count = tick_count(count)?;
+            Ok(Client::historical_ticks(self, &contract)
                 .ending(end)
+                .count(count)
                 .trading_hours(hours)
                 .bid_ask(IgnoreSize::Yes)
-                .await?;
-            collect(sub, |t| Some(Some(t))).await
-        })
+                .await?)
+        }))
     }
 
     fn matching_symbols(&self, pattern: String) -> TwsFut<'_, Vec<ContractDescription>> {
@@ -2108,10 +2173,11 @@ impl Tws for Client {
         exchange: String,
     ) -> TwsFut<'_, Vec<OptionChain>> {
         boxed(async move {
-            let mut ask = Client::option_chain(self, &symbol, security_type, conid);
-            if !exchange.is_empty() {
-                ask = ask.exchange(&exchange);
-            }
+            let ask = if exchange.is_empty() {
+                Client::option_chain(self, &symbol, security_type, conid)
+            } else {
+                Client::futures_option_chain(self, &symbol, conid, &exchange)
+            };
             let sub = ask.subscribe().await?;
             collect(sub, |row| Some(Some(row))).await
         })
@@ -2167,7 +2233,7 @@ impl Tws for Client {
         end: OffsetDateTime,
     ) -> TwsFut<'_, Schedule> {
         boxed(within(async move {
-            Ok(Client::historical_schedules(self, &contract, duration)
+            Ok(Client::historical_schedule(self, &contract, duration)
                 .ending(end)
                 .fetch()
                 .await?)
@@ -2175,13 +2241,12 @@ impl Tws for Client {
     }
 
     fn pnl(&self, account: String) -> TwsFut<'_, PnL> {
-        boxed(async move { first(Client::pnl(self, &AccountId(account), None).await?).await })
+        boxed(async move { first(Client::pnl(self, account).subscribe().await?).await })
     }
 
     fn pnl_single(&self, account: String, conid: i32) -> TwsFut<'_, PnLSingle> {
         boxed(async move {
-            let sub =
-                Client::pnl_single(self, &AccountId(account), ContractId(conid), None).await?;
+            let sub = Client::pnl_single(self, account, conid).subscribe().await?;
             first(sub).await
         })
     }
@@ -2205,13 +2270,14 @@ impl Tws for Client {
     }
 
     fn executions(&self, since: Option<String>) -> TwsFut<'_, Vec<Executions>> {
-        let filter = ExecutionFilter {
-            time: since.unwrap_or_default(),
-            ..ExecutionFilter::default()
-        };
-        boxed(
-            async move { collect(Client::executions(self, filter).await?, |e| Some(Some(e))).await },
-        )
+        boxed(async move {
+            let time = since.as_deref().map(filter_time).transpose()?;
+            let filter = ExecutionFilter {
+                time,
+                ..ExecutionFilter::default()
+            };
+            collect(Client::executions(self, filter).await?, |e| Some(Some(e))).await
+        })
     }
 
     fn place_order(&self, order_id: i32, contract: Contract, order: Order) -> TwsFut<'_, ()> {
@@ -2243,7 +2309,7 @@ impl Tws for Client {
             while let Some(item) = sub.next().await {
                 match item {
                     Ok(SubscriptionItem::Data(PlaceOrder::OpenOrder(data)))
-                        if data.order_id == order_id =>
+                        if data.order.order_id == order_id =>
                     {
                         return Ok(data.order_state);
                     }
@@ -2251,6 +2317,9 @@ impl Tws for Client {
                         log::debug!("ibkr what-if: {n}");
                     }
                     Ok(SubscriptionItem::Notice(n)) => return Err(Error::Notice(n).into()),
+                    Ok(SubscriptionItem::Gap(gap)) => {
+                        return Err(Error::Notice(gap_notice(&gap)).into());
+                    }
                     Ok(SubscriptionItem::Data(_)) => {}
                     Err(e) => return Err(e.into()),
                 }
@@ -2268,7 +2337,7 @@ impl Tws for Client {
         qty: i32,
         account: String,
         ovrd: bool,
-    ) -> TwsFut<'_, Frames<ExerciseOptions>> {
+    ) -> TwsFut<'_, Frames<PlaceOrder>> {
         boxed(async move {
             let ex = Client::exercise_options(self, &contract).account(account);
             let ex = match action {
@@ -2280,7 +2349,7 @@ impl Tws for Client {
             } else {
                 ex
             };
-            Ok(forward(ex.submit().await?))
+            Ok(forward(ex.place().await?))
         })
     }
 
@@ -2288,24 +2357,25 @@ impl Tws for Client {
         boxed(async move {
             // The outcome lands on `order_updates`; this request's own stream
             // is not read.
-            drop(Client::cancel_order(self, order_id, "").await?);
+            drop(Client::cancel_order(self, order_id).await?);
             Ok(())
         })
     }
 
     fn all_open_orders(&self) -> TwsFut<'_, Vec<Orders>> {
         boxed(async move {
-            let mut notices = Client::notice_stream(self)?;
+            let notices = Client::notice_stream(self);
             let sub = Client::all_open_orders(self).await?;
-            listed(notices.stream(), sub, |o| Some(Some(o))).await
+            listed(notices, sub, |o| Some(Some(o))).await
         })
     }
 
-    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<Orders>> {
+    fn completed_orders(&self, api_only: bool) -> TwsFut<'_, Vec<CompletedOrder>> {
         boxed(async move {
-            let mut notices = Client::notice_stream(self)?;
+            let notices = Client::notice_stream(self);
+            let api_only = if api_only { ApiOnly::Yes } else { ApiOnly::No };
             let sub = Client::completed_orders(self, api_only).await?;
-            listed(notices.stream(), sub, |o| Some(Some(o))).await
+            listed(notices, sub, |o| Some(Some(o))).await
         })
     }
 
@@ -2320,6 +2390,7 @@ impl Tws for Client {
                         Ok(SubscriptionItem::Notice(n)) | Err(Error::Notice(n)) => {
                             OrderEvent::Notice(n)
                         }
+                        Ok(SubscriptionItem::Gap(gap)) => OrderEvent::Notice(gap_notice(&gap)),
                         Err(e) => {
                             log::warn!("ibkr order stream: {e}");
                             continue;
@@ -2336,11 +2407,11 @@ impl Tws for Client {
 
     fn positions(&self) -> TwsFut<'_, Vec<Position>> {
         boxed(async move {
-            let mut notices = Client::notice_stream(self)?;
+            let notices = Client::notice_stream(self);
             let sub = Client::positions(self).await?;
-            listed(notices.stream(), sub, |update| match update {
+            listed(notices, sub, |update| match update {
                 PositionUpdate::Position(p) => Some(Some(p)),
-                PositionUpdate::PositionEnd => None,
+                PositionUpdate::End => None,
             })
             .await
         })
@@ -2369,7 +2440,7 @@ impl Tws for Client {
     ) -> TwsFut<'_, Vec<TickTypes>> {
         boxed(async move {
             let sub = Client::market_data(self, &contract)
-                .generic_ticks(generic)
+                .generic_ticks(generic_ids(generic)?)
                 .streaming()
                 .subscribe()
                 .await?;
@@ -2384,7 +2455,17 @@ impl Tws for Client {
         period: BarSize,
     ) -> TwsFut<'_, Vec<HistogramEntry>> {
         boxed(within(async move {
-            Ok(Client::histogram_data(self, &contract, hours, period).await?)
+            let period = match period {
+                BarSize::Day => IbDuration::DAY,
+                BarSize::Week => IbDuration::WEEK,
+                BarSize::Month => IbDuration::MONTH,
+                other => {
+                    return Err(IbkrError::Invalid(format!(
+                        "a histogram reaches back a day, a week or a month, not {other}"
+                    )));
+                }
+            };
+            Ok(Client::histogram_data(self, &contract, period, hours).await?)
         }))
     }
 
@@ -2410,7 +2491,7 @@ impl Tws for Client {
     ) -> TwsFut<'_, Frames<TickTypes>> {
         boxed(async move {
             let sub = Client::market_data(self, &contract)
-                .generic_ticks(generic)
+                .generic_ticks(generic_ids(generic)?)
                 .streaming()
                 .subscribe()
                 .await?;
@@ -2418,18 +2499,16 @@ impl Tws for Client {
         })
     }
 
-    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<Trade>> {
+    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<TickLast>> {
         // `Last` excludes combos, derivatives and average-price prints `AllLast` carries (https://interactivebrokers.github.io/tws-api/tick_data.html, https://www.interactivebrokers.com/docs/tws-api/doc/md/live-ticks, fetched 2026-12-02).
-        boxed(async move {
-            Ok(forward(
-                Client::tick_by_tick(self, &contract, 0).last().await?,
-            ))
-        })
+        boxed(async move { Ok(forward(Client::tick_by_tick(self, &contract).last().await?)) })
     }
 
     fn market_depth(&self, contract: Contract, rows: i32) -> TwsFut<'_, Frames<MarketDepths>> {
         boxed(async move {
             let smart = smart_depth(&contract);
+            let rows = u16::try_from(rows)
+                .map_err(|_| IbkrError::Invalid(format!("{rows} is no depth row count")))?;
             let sub = Client::market_depth(self, &contract, rows)
                 .smart_depth(smart)
                 .subscribe()
@@ -2448,13 +2527,19 @@ impl Tws for Client {
         &self,
         conid: i32,
         codes: Vec<String>,
-        start: OffsetDateTime,
+        _start: OffsetDateTime,
         end: OffsetDateTime,
         total: u8,
-    ) -> TwsFut<'_, Vec<NewsArticle>> {
+    ) -> TwsFut<'_, Vec<NewsHeadline>> {
         boxed(async move {
             let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
-            let sub = Client::historical_news(self, conid, &codes, start, end, total).await?;
+            // TWS reads one bound of the two (ibapi's `historical_news`): the
+            // window's end, so the newest headlines inside it come first.
+            let sub = Client::historical_news(self, conid, &codes)
+                .before(end)
+                .limit(u16::from(total))
+                .subscribe()
+                .await?;
             headlines(sub).await
         })
     }
@@ -2472,7 +2557,7 @@ impl Tws for Client {
     fn wsh_events(&self, conid: i32, limit: i32) -> TwsFut<'_, WshEventData> {
         boxed(within(async move {
             Ok(Client::wsh_event_data_by_contract(self, conid)
-                .limit(limit)
+                .limit(wsh_limit(limit)?)
                 .fetch()
                 .await?)
         }))
@@ -2482,7 +2567,7 @@ impl Tws for Client {
         boxed(async move {
             first(
                 Client::wsh_event_data_by_filter(self, &filter)
-                    .limit(limit)
+                    .limit(wsh_limit(limit)?)
                     .subscribe()
                     .await?,
             )
@@ -2495,9 +2580,13 @@ impl Tws for Client {
         sub: ScannerSubscription,
         filter: Vec<TagValue>,
     ) -> TwsFut<'_, Vec<ScannerData>> {
-        boxed(
-            async move { scanned(Client::scanner_subscription(self, &sub, &filter).await?).await },
-        )
+        boxed(async move {
+            let sub = ScannerSubscription {
+                filter_options: filter,
+                ..sub
+            };
+            scanned(Client::scanner_subscription(self, &sub).await?).await
+        })
     }
 
     fn scanner_parameters(&self) -> TwsFut<'_, String> {
@@ -2525,10 +2614,17 @@ impl Tws for Client {
     }
 
     fn notice_stream(&self) -> Result<mpsc::UnboundedReceiver<Notice>, IbkrError> {
-        let mut stream = Client::notice_stream(self)?;
+        let mut stream = Client::notice_stream(self);
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Some(notice) = stream.next().await {
+            while let Some(event) = stream.next().await {
+                let notice = match event {
+                    NoticeEvent::Notice(n) => n,
+                    NoticeEvent::Gap(Gap::Lagged { .. }) => synthesized(NOTICE_LAG_CODE),
+                    NoticeEvent::Gap(_) => synthesized(RECONNECT_CODE),
+                    // ibapi logs a dropped frame itself; no reader acts on one.
+                    _ => continue,
+                };
                 if tx.send(notice).is_err() {
                     return;
                 }
@@ -2722,9 +2818,7 @@ mod tests {
         let (notices, rx) = mpsc::unbounded_channel();
         standing.watch(rx);
         gateway.held.store(0, std::sync::atomic::Ordering::SeqCst);
-        notices
-            .send(synthesized(ibapi::TRANSPORT_RECONNECT_CODE))
-            .unwrap();
+        notices.send(synthesized(RECONNECT_CODE)).unwrap();
         tokio::time::sleep(Duration::from_millis(1)).await;
         let reopened = summary_read(&standing, &gateway, opening, &["Leverage"]).await;
         assert_eq!(reopened.unwrap().rows[0].value, "0.00");
@@ -2887,27 +2981,27 @@ mod tests {
         })))
     }
 
-    /// IB sends 10167 or 10089 and then the delayed ticks: the snapshot reads
-    /// on past the advisory, and the ticks make it `Delayed`, not `None`.
+    /// IB sends 10167 and then the delayed ticks: the snapshot reads on past
+    /// the advisory, and the ticks make it `Delayed`, not `None`. 10089 ends
+    /// the request: nothing follows it.
     #[tokio::test]
     async fn ticks_after_an_advisory_read_delayed() {
-        for code in [10167, 10089] {
-            let items = vec![
-                advisory(code),
-                tick(TickType::DelayedLast),
-                tick(TickType::Last),
-                Ok(SubscriptionItem::Data(TickTypes::SnapshotEnd)),
-            ];
-            let snap = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
-                .await
-                .unwrap();
-            assert_eq!(snap.ticks.len(), 2, "{code}");
-            assert_eq!(
-                verdict(&snap),
-                Some(Access::Delayed { late_s: LATE_S }),
-                "{code}"
-            );
-        }
+        let items = vec![
+            advisory(10167),
+            tick(TickType::DelayedLast),
+            tick(TickType::Last),
+            Ok(SubscriptionItem::Data(TickTypes::SnapshotEnd)),
+        ];
+        let snap = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(snap.ticks.len(), 2);
+        assert_eq!(verdict(&snap), Some(Access::Delayed { late_s: LATE_S }));
+        let items = vec![advisory(10089), tick(TickType::Last)];
+        let snap = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!((snap.refused, snap.ticks.len()), (Some(10089), 0));
     }
 
     /// The last trade is stamped by IB's own tick, live or delayed, never by
@@ -2941,7 +3035,7 @@ mod tests {
     fn computation(field: TickType, delta: f64) -> Result<SubscriptionItem<TickTypes>, Error> {
         Ok(SubscriptionItem::Data(TickTypes::OptionComputation(
             OptionComputation {
-                field,
+                tick_type: field,
                 implied_volatility: Some(0.3),
                 delta: Some(delta),
                 option_price: Some(5.0),
@@ -2984,7 +3078,7 @@ mod tests {
     #[test]
     fn a_computations_negative_levels_read_as_none() {
         let unset = OptionComputation {
-            field: TickType::ModelOption,
+            tick_type: TickType::ModelOption,
             implied_volatility: Some(-1.0),
             option_price: Some(-1.0),
             underlying_price: Some(-1.0),
@@ -3024,7 +3118,7 @@ mod tests {
             )))
         };
         let items = vec![
-            advisory(10089),
+            advisory(10167),
             size(TickType::Volume, 9.0),
             generic(TickType::Shortable, 3.0),
             size(TickType::ShortableShares, 5e6),
@@ -3097,13 +3191,14 @@ mod tests {
             code,
             message: message.into(),
             error_time: None,
-            advanced_order_reject_json: String::new(),
+            advanced_order_reject_json: None,
         };
         let farm = || notice(2104, "Market data farm connection is OK:usfarm");
         let never = || futures_util::stream::pending::<Result<SubscriptionItem<u32>, Error>>();
         let keep = |n: u32| Some(Some(n));
         let open = |notices: Vec<Notice>| {
-            futures_util::stream::iter(notices).chain(futures_util::stream::pending())
+            futures_util::stream::iter(notices.into_iter().map(NoticeEvent::Notice))
+                .chain(futures_util::stream::pending())
         };
 
         let started = tokio::time::Instant::now();
@@ -3125,23 +3220,22 @@ mod tests {
         assert_eq!(err.to_string(), "the Gateway did not finish the list");
         assert_eq!(started.elapsed(), LIST_TIMEOUT);
 
-        let rows =
-            futures_util::stream::iter([Ok(SubscriptionItem::Data(7)), Err(Error::EndOfStream)]);
+        let rows = futures_util::stream::iter([Ok(SubscriptionItem::Data(7))]);
         let closed = futures_util::stream::empty();
         assert_eq!(listed(closed, rows, keep).await.unwrap(), [7]);
     }
 
-    /// Headlines run to IB's end marker; a notice that is not a warning ends
+    /// Headlines run to the stream's end; a notice that is not a warning ends
     /// them too, and is the refusal only before the first.
     #[tokio::test]
-    async fn headlines_end_at_the_marker_or_a_notice() {
+    async fn headlines_end_at_the_streams_end_or_a_notice() {
         let article = |id: &str| {
-            Ok(SubscriptionItem::Data(NewsArticle {
-                time: OffsetDateTime::UNIX_EPOCH,
+            Ok(SubscriptionItem::Data(NewsHeadline {
+                time: Some(OffsetDateTime::UNIX_EPOCH),
                 provider_code: "BRFG".into(),
                 article_id: id.into(),
                 headline: String::new(),
-                extra_data: String::new(),
+                extra_data: None,
             }))
         };
         let refused = || Err(Error::Notice(synthesized(10276)));
@@ -3151,14 +3245,7 @@ mod tests {
                 .map(|rows| rows.into_iter().map(|a| a.article_id).collect::<Vec<_>>())
         };
         assert_eq!(
-            ids(vec![
-                article("a"),
-                article("b"),
-                Err(Error::EndOfStream),
-                article("c")
-            ])
-            .await
-            .unwrap(),
+            ids(vec![article("a"), article("b")]).await.unwrap(),
             ["a", "b"]
         );
         assert_eq!(
@@ -3173,15 +3260,9 @@ mod tests {
         ));
         let warning = || Ok(SubscriptionItem::Notice(synthesized(2104)));
         assert_eq!(
-            ids(vec![
-                warning(),
-                article("a"),
-                warning(),
-                article("b"),
-                Err(Error::EndOfStream)
-            ])
-            .await
-            .unwrap(),
+            ids(vec![warning(), article("a"), warning(), article("b"),])
+                .await
+                .unwrap(),
             ["a", "b"],
             "a warning is read past"
         );
@@ -3204,6 +3285,7 @@ mod tests {
                 min_tick: 0.01,
                 bbo_exchange: "a6".into(),
                 snapshot_permissions: 3,
+                ..TickRequestParameters::default()
             }))
         );
         assert!(snap.apply(letters(TickType::BidExch, "PQZ")));
@@ -3385,9 +3467,9 @@ mod tests {
             high: 1.0,
             low: 1.0,
             close: 1.0,
-            volume: 1.0,
-            wap: 1.0,
-            count: 1,
+            volume: Some(1.0),
+            wap: Some(1.0),
+            count: Some(1),
         };
         assert!(fake.push_bar(Ok(SubscriptionItem::Data(bar()))));
         assert!(matches!(

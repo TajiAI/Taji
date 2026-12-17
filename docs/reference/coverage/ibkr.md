@@ -180,7 +180,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity instrument: class, kind, exchange, currency, tick_size, quantity_step, min_quantity, shortable, easy_to_borrow
 - equity news: body, source
 - equity quotes: bid, ask, bid_size, ask_size, delayed, halted, last
-- equity screener: name, list
+- equity screener: list
 - equity search: provider, name, class, exchange
 - equity statistics: high_52w, low_52w, hv, iv, fee_rate, call_oi, put_oi, call_volume, put_volume
 - equity status: action, is_trading
@@ -188,7 +188,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - index details: name, kind, currency, exchange, session_hours, session_liquid_hours, session_time_zone
 - index instrument: class, kind, exchange, currency, tick_size
 - index quotes: delayed, last
-- index screener: name, list
+- index screener: list
 - index search: provider, class, kind
 - future bars: vwap
 - future depth: side, price, size

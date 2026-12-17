@@ -130,13 +130,13 @@ async fn first_fop(tws: &dyn Tws, front: &ContractDetails) -> Option<Contract> {
     let (expiry, chain) = chains
         .iter()
         .flat_map(|chain| chain.expirations.iter().map(move |e| (e, chain)))
-        .min_by_key(|(e, _)| e.as_str())?;
+        .min_by_key(|(e, _)| e.to_string())?;
     let strike = chain.strikes.iter().copied().min_by(f64::total_cmp)?;
     let ask = Contract {
         symbol: c.symbol.clone(),
-        security_type: SecurityType::FuturesOption,
-        last_trade_date_or_contract_month: expiry.clone(),
-        strike,
+        security_type: Some(SecurityType::FuturesOption),
+        last_trade_date_or_contract_month: Some(expiry.clone()),
+        strike: Some(strike),
         right: Some(OptionRight::Call),
         trading_class: chain.trading_class.clone(),
         exchange: chain.exchange.as_str().into(),
@@ -218,7 +218,7 @@ mod tests {
             ..ibapi::contracts::ContractDetails::default()
         };
         front.contract.contract_id = 7;
-        front.real_expiration_date = "20991218".into();
+        front.real_expiration_date = crate::contract::expiry_field("20991218");
         fake.details(vec![front]);
         fake.snapshots
             .lock()
@@ -259,7 +259,7 @@ mod tests {
                 asked.trading_class.as_str(),
                 asked.exchange.as_str()
             ),
-            (5000.0, "ES", "CME")
+            (Some(5000.0), "ES", "CME")
         );
         assert_eq!(fake.chains_asked.lock().unwrap().last().unwrap().2, 7);
 

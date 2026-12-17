@@ -313,11 +313,13 @@ impl From<ibapi::Error> for IbkrError {
             E::Io(_)
             | E::ConnectionFailed
             | E::ConnectionReset
+            | E::Reconnecting
             | E::ConnectionRejected(_)
             | E::Shutdown => Self::Unreachable(e.to_string()),
-            E::ServerVersion(..) | E::InvalidArgument(_) | E::Simple(_) => {
+            E::ServerVersion { .. } | E::InvalidArgument(_) | E::Validation(_) => {
                 Self::Invalid(e.to_string())
             }
+            E::Gap(gap) => E::Notice(crate::tws::gap_notice(&gap)).into(),
             other => Self::Api(other.to_string()),
         }
     }

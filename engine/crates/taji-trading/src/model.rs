@@ -16628,7 +16628,7 @@ mod tests {
         let occ = leg.instrument.id();
         let mut option = taji_ibkr::contract::option_contract(&occ).expect("the option");
         option.contract_id = 1;
-        option.multiplier = "100".into();
+        option.multiplier = Some(100.0);
         fake.option_details.lock().unwrap().push((
             taji_ibkr::fake::option_key(&option),
             vec![taji_ibkr::ibapi::contracts::ContractDetails {
@@ -16645,8 +16645,8 @@ mod tests {
         future.local_symbol = "MNQZ6".into();
         future.exchange = "CME".into();
         future.currency = "USD".into();
-        future.multiplier = "2".into();
-        future.last_trade_date_or_contract_month = "20261218".into();
+        future.multiplier = Some(2.0);
+        future.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
         fake.details(vec![taji_ibkr::ibapi::contracts::ContractDetails {
             contract: future,
             ..Default::default()

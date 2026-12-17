@@ -3105,9 +3105,9 @@ mod tests {
             high: 100.0,
             low: 100.0,
             close: 100.0,
-            volume: 10.0,
-            wap: 100.0,
-            count: 1,
+            volume: Some(10.0),
+            wap: Some(100.0),
+            count: Some(1),
         }))
     }
 
