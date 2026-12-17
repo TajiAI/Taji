@@ -7310,6 +7310,7 @@ dependencies = [
  "log",
  "rust_decimal",
  "serde_json",
+ "taji-live",
  "taji-plugin",
  "tempfile",
  "tokio",

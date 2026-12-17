@@ -196,7 +196,14 @@ cargo test -p taji-robinhood-reads
 
 The hub's ranking and composition tests live in `taji-trading`: `cargo test -p taji-trading --lib hub::`. The rank is checked by the generated `docs/reference/coverage/ranks.md`.
 
-**On a kernel.** There is no scripted walk. Start a kernel on fresh state (`FRESH=1 make dev`, never your own Taji), switch Robinhood Web on in Connections and sign in in the window it opens; a 1m chart then reads Robinhood Web, and the switch off ends the `taji-robinhood-window` and Chrome processes of that state dir. It needs Google Chrome and a Robinhood login; there is no key and no live test.
+**On a kernel.** There is no scripted walk. Start a kernel on fresh state (`FRESH=1 make dev`, never your own Taji), switch Robinhood Web on in Connections and sign in in the window it opens; a 1m chart then reads Robinhood Web, and the switch off ends the `taji-robinhood-window` and Chrome processes of that state dir. It needs Google Chrome and a Robinhood login; there is no key.
+
+**Against Robinhood.** `tests/live.rs` builds the plugin as a kernel does, its supervisor a launcher of the helper, on a state dir of its own whose profile a person signed in to by hand: the switch on, one SPY 1m bar within 90 s, the switch off, then the helper and the profile's Chrome gone within 10 s. Without `TAJI_ROBINHOOD_WINDOW_STATE` it is SKIP.
+
+```sh
+cargo build -p taji-robinhood-window
+TAJI_ROBINHOOD_WINDOW_STATE=<dir> cargo test -p taji-robinhood-web --test live -- --ignored --test-threads=1
+```
 
 ## References
 
