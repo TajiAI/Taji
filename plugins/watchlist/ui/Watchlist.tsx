@@ -58,6 +58,7 @@ import { symbolsWord, textOf } from "@taji/kit/state/item";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import DelayedChip, { OffChip } from "@taji/kit/ui/DelayedChip";
 import { feedLines } from "@taji/kit/chart/feed";
+import Act from "@taji/kit/ui/Act";
 import Logo from "@taji/kit/ui/Logo";
 import Tick from "@taji/kit/ui/Tick";
 import { arrived, pick as pickOne, usePicked } from "./picked";
@@ -1409,6 +1410,16 @@ export default function Watchlist({
             <div className="wl-empty" role="row" data-eid="watchlist.hot.said">
               <div role="gridcell" aria-live="polite">
                 {hotSaid}
+              </div>
+            </div>
+          )}
+          {!hot && rows.length === 0 && (
+            <div className="wl-empty" role="row" data-eid="watchlist.empty">
+              <div role="gridcell">
+                <p>Add a symbol to follow it.</p>
+                <Act eid="watchlist.empty.add" onClick={() => setAdding(true)}>
+                  Add symbol
+                </Act>
               </div>
             </div>
           )}

@@ -1,6 +1,6 @@
 // Chapter 3, "Evolve your trading", on the storyboard's clock: the ask typed, My Desk giving way to NQ day trading,
 // the chart's layers arriving one by one and the trader's sketch leaving, the takeaway as Levels lands.
-// The kernel strip reads each of the agent's desk writes as the kernel logs it.
+// The readout reads each of the agent's desk writes as the kernel logs it.
 import { SCENES } from "../scenes";
 import { chartAs } from "../site";
 import { said } from "../site";

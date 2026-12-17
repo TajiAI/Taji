@@ -21,8 +21,10 @@ test("the page's own link overrides the feed", () => {
 });
 
 test("the tooltip's three lines: venue, feed, page", () => {
-  expect(at("dialing").lines).toEqual(["Alpaca · bound", "Feed · dialing", "Taji · connected"]);
-  expect(at("none", { state: "unbound", open: false }).lines).toEqual(["Alpaca · unbound", "Feed · none", "Taji · reconnecting"]);
+  expect(at("dialing").lines).toEqual(["Alpaca · linked", "Feed connecting", "Taji connected"]);
+  expect(at("none", { state: "unbound", open: false }).lines).toEqual(["Alpaca · not linked", "No live feed", "Taji reconnecting"]);
+  expect(at("none", { venue: "sim" }).lines).toEqual(["Paper account", "No live feed", "Taji connected"]);
+  expect(at("live", { venue: "sim", state: "locked" }).lines).toEqual(["Paper account · vault locked", "Live feed", "Taji connected"]);
   expect(at("none", { state: "connecting" }).lines[0]).toBe("Alpaca · connecting");
   expect(at("none", { state: "locked" }).lines[0]).toBe("Alpaca · vault locked");
   expect(at("none", { state: "failed" }).lines[0]).toBe("Alpaca · failed");

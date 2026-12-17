@@ -139,6 +139,7 @@
 .wl-sw[data-on="true"] i{padding:2px;border:2px solid currentColor;background:currentColor content-box}
 .wl-said{margin:var(--sp-4) var(--sp-8);font-size:var(--fs-dense);color:var(--ink-2)}
 .wl-empty{padding:var(--sp-24) var(--sp-16);font-size:var(--fs-body);line-height:18px;color:var(--ink-2);text-align:center}
+.wl-empty p{margin:0 0 var(--sp-12);font-size:var(--fs-ui);line-height:21px;color:var(--ink)}
 .wl-sep i{display:block;height:1px;background:var(--line-strong)}
 .wl-box,.wl-radio{display:block;width:18px;height:18px;box-sizing:border-box;border:1px solid var(--line-control);border-radius:var(--r-box)}
 .wl-radio{border-radius:50%}

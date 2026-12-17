@@ -171,11 +171,12 @@ test("each rise of the live count replays its rim on a new element, never waitin
   host.remove();
 });
 
-test("the symbol scope's line is the kernel's merged row: net, blended, the stop's share; not held, it says so", () => {
+test("the symbol scope's line is the kernel's merged row: net, blended, the stop's share; not held, nothing working or filled, its one line alone", () => {
   const amd = shown(<SymbolScope stage="live" item="equity:AMD" symbol="AMD" link={LINK} book={book as never} refused={null} zone="America/New_York" onAsk={() => {}} />, {});
   for (const words of ["+600", "100.00", "400 of 600", "Flatten AMD…", "Held, by account", "Working", "Today&#x27;s fills"]) expect([words, amd.includes(words)]).toEqual([words, true]);
   const tsla = shown(<SymbolScope stage="live" item="equity:TSLA" symbol="TSLA" link={LINK} book={book as never} refused={null} zone="America/New_York" onAsk={() => {}} />, {});
-  expect(tsla).toContain("No TSLA position in any live account");
+  expect(tsla).toContain("No TSLA position yet.");
+  expect(tsla).not.toContain("Held, by account");
   expect(tsla).not.toContain("Flatten");
 });
 

@@ -2,7 +2,7 @@
 // agent comparing the idea five ways and the order at each linked broker, its short staged on the chart and proposed on the
 // island's card, on TradeStation's paper account (Proposed on the chart) and its Instrument and Route rows pressed open and shut; the target dragged to 21,420, the bracket sent
 // by pressing the chart's Submit sell chip and, from the mock kernel's send, Working. The camera's zoom onto the bracket is two
-// cues for post. The kernel strip reads the recount's run ending, the agent's draft as it is staged and dragged, and the placed row.
+// cues for post. The readout reads the recount's run ending, the agent's draft as it is staged and dragged, and the placed row.
 import { SCENES, SITE_TRADE } from "../scenes";
 import { STUDY_NODE } from "../siteEdge";
 import { said } from "../site";
