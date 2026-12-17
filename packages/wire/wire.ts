@@ -7565,12 +7565,29 @@ export interface components {
             /** The last four of the venue's own account number, which is all of it this device keeps. */
             tail: string;
         };
+        /** A setting below a provider, as `link.data` lists it. */
+        LinkedOption: {
+            /** What it adds. */
+            caption: string;
+            /** Its key: `data.<provider>.<key>` switches it (`ui/settings/set`). */
+            key: string;
+            /** Its name to the person. */
+            label: string;
+            /** Whether `data.<provider>.<key>` is `true`. */
+            on: boolean;
+            /** How it fares while on: down as `data/liveness` names a provider, or its health sentence; `null` where it says nothing. */
+            state: (components["schemas"]["LinkedOptionState"] | null);
+        };
+        /** How an option that is on fares. */
+        LinkedOptionState: (components["schemas"]["DownProvider"] | string);
         /** A data source this device has linked, as `link.data` keys it by the provider's word. */
         LinkedSource: {
             /** Whether Taji reads its data (`data.<provider>`, `ui/settings/set`); off leaves its accounts linked and tradable. */
             enabled: boolean;
             /** Whether its sign-in was refused as spent, which only a new link repairs; `false` for a key. */
             expired: boolean;
+            /** Its settings below the provider; absent where it declares none. */
+            options?: components["schemas"]["LinkedOption"][];
             /** What the link buys: the provider's own tier word, else each class's access where its plan decides any, else `null`. */
             tier: (components["schemas"]["Tier"] | null);
         };
@@ -8258,7 +8275,7 @@ export interface components {
             code: (string | null);
             /** How many seconds late a `delayed` feed's rows arrive; `null` unless `delayed`. */
             delay_s: (number | null);
-            /** A bars stream's: each linked provider reading the class's bars whose feed is down, in the hub's order; absent on a tick stream's. */
+            /** Each linked provider whose feed is down that would serve the item, in the hub's order: a bars stream's, those reading the class's bars, an option's only where it alone serves the class's bars; a tick stream's, those streaming the product, an option's likewise, absent while none. */
             down?: components["schemas"]["DownProvider"][];
             /** A bars stream's: the rate limits the series spends, every login's of each provider that answered it; absent on a tick stream's. */
             draws?: components["schemas"]["Draw"][];
@@ -12529,7 +12546,7 @@ export interface components {
              */
             said: (string | null);
         };
-        /** Each provider that links a record of its own, `null` with none held; any other linked provider is here only while its data is switched off. */
+        /** Each provider that links a record of its own, `null` with none held; any other linked provider is here while its data is switched off or while it declares options. */
         Sources: { [key: string]: (components["schemas"]["LinkedSource"] | null) };
         /** A study's body: the events, what is measured after each, and over what. */
         Spec: {

@@ -2785,6 +2785,12 @@ impl App {
                 let hub = self.trading.plane().held();
                 taji_trading::hub::link_tier(self.plugins.vendors(), hub.as_deref(), p, grants)
             },
+            |p| {
+                let hub = self.trading.plane().held();
+                crate::entitlements::link::options_at(&taji_persist::state_dir(), p, |option| {
+                    hub.as_ref().and_then(|hub| hub.option_fares(p, option))
+                })
+            },
         )
     }
 

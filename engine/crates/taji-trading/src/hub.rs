@@ -104,8 +104,8 @@ pub use get::{
     schema as answer_schema,
 };
 pub use plugin::{
-    bars_cap, book_scope, capacity, capped, home as plugin_home, offer, opt_in, sampled, seat,
-    seats,
+    bars_cap, book_scope, capacity, capped, home as plugin_home, offer, opt_in, options, sampled,
+    seat, seats,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};

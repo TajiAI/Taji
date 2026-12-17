@@ -16,8 +16,8 @@ use taji_brokerage::egress::Login;
 use taji_brokerage::{DataProduct, InstrumentClass, Lane, ProviderId};
 pub use taji_plugin::Cx;
 pub use taji_plugin::vendor::{
-    Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, Plan, Row, Seat,
-    Seated, Source, VenueArm,
+    Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, OptionState, Plan,
+    Row, Seat, Seated, Source, SourceOption, VenueArm,
 };
 use taji_plugin::vendor::{BarsParse, Buyer, Gate, Host, VendorError, Warm, WorkerAsk};
 #[cfg(test)]
@@ -190,6 +190,12 @@ pub fn seat(p: ProviderId) -> Option<Seat> {
 #[must_use]
 pub fn opt_in(p: ProviderId) -> bool {
     facts(p).is_some_and(|f| f.opt_in)
+}
+
+/// `p`'s options ([`Facts::options`]); none for a provider no source declares.
+#[must_use]
+pub fn options(p: ProviderId) -> &'static [SourceOption] {
+    facts(p).map_or(&[], |f| f.options)
 }
 
 /// Every provider with a source and what it is seated on, in table order.

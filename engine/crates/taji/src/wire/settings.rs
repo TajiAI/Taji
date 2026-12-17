@@ -371,6 +371,19 @@ pub fn string_in(state: &Path, key: &str) -> Option<String> {
     }
 }
 
+/// Whether `key` is `true` in the settings in `state`, read as [`data_off`] reads them.
+#[must_use]
+pub fn on_in(state: &Path, key: &str) -> bool {
+    let on = |settings: &Settings| {
+        let map = settings.map.lock().unwrap_or_else(PoisonError::into_inner);
+        map.get(key) == Some(&Value::Bool(true))
+    };
+    match Settings::current().filter(|s| s.path == state.join(FILE)) {
+        Some(installed) => on(installed),
+        None => on(&Settings::load(state)),
+    }
+}
+
 /// The keys an agent's `ui/settings/set` waits for approval on, always:
 /// `taji.trading` holds One-click trading, the one gate before an order sent
 /// unconfirmed, `taji.plugins.registry` names where plugins install from, and

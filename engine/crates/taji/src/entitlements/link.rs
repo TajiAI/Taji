@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use taji_brokerage::ProviderId;
 use taji_brokerage::data_request::Ties;
-use taji_plugin::vendor::{LinkMethod, Seat};
+use taji_plugin::vendor::{LinkMethod, Seat, SourceOption};
 use taji_trading::Env;
+use taji_trading::hub::source::Fares;
 use taji_types::Venue;
 
 use super::ceremony::{self, state_dir};
@@ -167,9 +168,36 @@ pub struct LinkedSource {
     pub tier: Option<Tier>,
     /// Whether its sign-in was refused as spent, which only a new link repairs; `false` for a key.
     pub expired: bool,
+    /// Its settings below the provider; absent where it declares none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<LinkedOption>,
 }
 
-/// Each provider that links a record of its own, `null` with none held; any other linked provider is here only while its data is switched off.
+/// A setting below a provider, as `link.data` lists it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LinkedOption {
+    /// Its key: `data.<provider>.<key>` switches it (`ui/settings/set`).
+    pub key: &'static str,
+    /// Its name to the person.
+    pub label: &'static str,
+    /// What it adds.
+    pub caption: &'static str,
+    /// Whether `data.<provider>.<key>` is `true`.
+    pub on: bool,
+    /// How it fares while on: down as `data/liveness` names a provider, or its health sentence; `null` where it says nothing.
+    pub state: Option<LinkedOptionState>,
+}
+
+/// How an option that is on fares.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LinkedOptionState {
+    Down(crate::wire::ws::DownProvider),
+    /// Its health sentence.
+    Note(String),
+}
+
+/// Each provider that links a record of its own, `null` with none held; any other linked provider is here while its data is switched off or while it declares options.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Sources(pub BTreeMap<String, Option<LinkedSource>>);
 
@@ -606,6 +634,7 @@ pub fn linked_at(
         |_| false,
         |_| false,
         |_, _| None,
+        |p| options_at(state_dir, p, |_| None),
     )
 }
 
@@ -824,6 +853,7 @@ pub fn overlay(
     expired: impl Fn(ProviderId) -> bool,
     rotated: impl Fn(ProviderId) -> bool,
     tier: impl Fn(ProviderId, &taji_trading::hub::grants::Grants) -> Option<&'static str>,
+    options: impl Fn(ProviderId) -> Vec<LinkedOption>,
 ) -> Value {
     let grants = span(Slot::Grants, grants);
     let mut node = skeleton.node.clone();
@@ -885,8 +915,8 @@ pub fn overlay(
     }
     node["accounts"] = to_wire(accounts);
     // A provider's own record, which links no venue: `null` where none is
-    // held, else its row. Any linked provider whose data is switched off is
-    // a row too.
+    // held, else its row. Any linked provider whose data is switched off, or
+    // that declares options, is a row too.
     let off = span(Slot::Settings, data_off);
     let source = |p: ProviderId| LinkedSource {
         enabled: !off.contains(&p),
@@ -896,15 +926,51 @@ pub fn overlay(
                 taji_trading::hub::grants::gated(p).then(|| Tier::Classes(classes(&grants, p)))
             }),
         expired: expired(p),
+        options: options(p),
     };
     let mut data: BTreeMap<_, _> = (skeleton.keyed.iter())
         .map(|&(p, held)| (p.wire().to_string(), held.then(|| source(p))))
         .collect();
-    for &p in skeleton.data_linked.iter().filter(|p| off.contains(p)) {
-        data.insert(p.wire().to_string(), Some(source(p)));
+    for &p in &skeleton.data_linked {
+        let row = source(p);
+        if !row.enabled || !row.options.is_empty() {
+            data.insert(p.wire().to_string(), Some(row));
+        }
     }
     node["data"] = to_wire(Sources(data));
     node
+}
+
+/// `options` as `link.data` lists them: each `on` where `on` says its key is, and how it `fares`.
+#[must_use]
+pub fn linked_options(
+    options: &'static [SourceOption],
+    on: impl Fn(&str) -> bool,
+    fares: impl Fn(&'static SourceOption) -> Option<Fares>,
+) -> Vec<LinkedOption> {
+    (options.iter())
+        .map(|option| LinkedOption {
+            key: option.key,
+            label: option.label,
+            caption: option.caption,
+            on: on(option.key),
+            state: fares(option).map(|fares| match fares {
+                Fares::Down(down) => LinkedOptionState::Down(crate::wire::ws::down(&down)),
+                Fares::Note(note) => LinkedOptionState::Note(note),
+            }),
+        })
+        .collect()
+}
+
+/// `p`'s options ([`taji_trading::hub::options`]) with their switches in the settings in `state`.
+#[must_use]
+pub fn options_at(
+    state: &Path,
+    p: ProviderId,
+    fares: impl Fn(&'static SourceOption) -> Option<Fares>,
+) -> Vec<LinkedOption> {
+    let on = |key: &str| crate::wire::settings::on_in(state, &format!("data.{}.{key}", p.wire()));
+    linked_options(taji_trading::hub::options(p), on, fares)
 }
 
 /// [`timed`] for a caller that fills a [`Skeleton`] or overlays one.
@@ -1506,6 +1572,7 @@ ALPACA_API_SECRET=s
             |_| false,
             |_| false,
             |_, _| None,
+            |_| Vec::new(),
         )["data"]["row-captured"]
             .clone();
         assert_eq!(
@@ -1515,6 +1582,72 @@ ALPACA_API_SECRET=s
     }
 
     /// A source that declares its facts and reads nothing.
+    /// A linked provider that declares options is a `link.data` row while its data is on, each
+    /// option with its switch and its state; one that declares none is not.
+    #[test]
+    fn a_provider_with_options_is_always_a_link_row() {
+        static WINDOW: [taji_plugin::vendor::SourceOption; 1] =
+            [taji_plugin::vendor::SourceOption {
+                key: "window",
+                label: "The window",
+                caption: "Futures bars from the window.",
+                products: &[(
+                    taji_brokerage::InstrumentClass::Future,
+                    taji_brokerage::DataProduct::Bars,
+                )],
+            }];
+        let optioned = ProviderId::register("row-optioned").unwrap();
+        let plain = ProviderId::register("row-plain").unwrap();
+        let vendors = taji_trading::hub::Vendors::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut skeleton = skeleton_at(dir.path(), &[], &vendors, Vec::new);
+        skeleton.data_linked = vec![optioned, plain];
+        let data = overlay(
+            &skeleton,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+            &vendors,
+            taji_trading::hub::grants::Grants::default,
+            Vec::new,
+            |_| false,
+            |_| false,
+            |_, _| None,
+            |p| {
+                if p != optioned {
+                    return Vec::new();
+                }
+                linked_options(
+                    &WINDOW,
+                    |key| key == "window",
+                    |option| {
+                        Some(Fares::Down(taji_trading::hub::source::Down {
+                            provider: p,
+                            state: taji_plugin::vendor::DownState::SignIn,
+                            reason: "Sign in to the window".into(),
+                            reopen: true,
+                            products: Some(option.products),
+                        }))
+                    },
+                )
+            },
+        )["data"]
+            .clone();
+        assert_eq!(
+            data["row-optioned"],
+            json!({"enabled": true, "tier": null, "expired": false, "options": [{
+                "key": "window",
+                "label": "The window",
+                "caption": "Futures bars from the window.",
+                "on": true,
+                "state": {"provider": "row-optioned", "state": "sign_in", "reason": "Sign in to the window", "reopen": true},
+            }]}),
+            "{data}"
+        );
+        assert_eq!(data.get("row-plain"), None, "{data}");
+    }
+
     struct Declared(&'static Facts);
 
     #[async_trait::async_trait]
@@ -1706,6 +1839,7 @@ ALPACA_API_SECRET=s
                 |_| false,
                 |_| false,
                 |_, _| word,
+                |_| Vec::new(),
             )["data"]["databento"]
                 .clone()
         };

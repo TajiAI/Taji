@@ -16,6 +16,7 @@ use taji_types::Adjustment;
 
 use super::Hub;
 use super::grants::{self, Grants};
+use super::plugin::{OptionState, SourceOption};
 use super::plugin::{bars_cap, capped};
 use super::products::{self, Span};
 
@@ -99,7 +100,8 @@ impl Hub {
         judge(g, span, class, policy, &self.held(g, span, class))
     }
 
-    /// Each linked provider whose source is down, whatever it reads.
+    /// Each linked provider whose source is down, whatever it reads; else whose first option is
+    /// down, scoped to that option's products.
     #[must_use]
     pub fn downs(&self) -> Vec<Down> {
         let sources = self.sources();
@@ -107,15 +109,44 @@ impl Hub {
             .into_iter()
             .filter_map(|provider| {
                 let source = sources.iter().find(|s| s.facts().id == provider.wire())?;
-                let downed = source.down()?;
+                let (downed, products) = match source.down() {
+                    Some(downed) => (downed, None),
+                    None => source.facts().options.iter().find_map(|option| {
+                        match source.option_state(option.key)? {
+                            OptionState::Down(downed) => Some((downed, Some(option.products))),
+                            OptionState::Note(_) => None,
+                        }
+                    })?,
+                };
                 Some(Down {
                     provider,
                     state: downed.state,
                     reason: downed.reason,
                     reopen: source.reopens(),
+                    products,
                 })
             })
             .collect()
+    }
+
+    /// How `p`'s `option` fares, its down as [`Hub::downs`] names one; `None` where `p` is not read
+    /// or its source says nothing.
+    #[must_use]
+    pub fn option_fares(&self, p: ProviderId, option: &'static SourceOption) -> Option<Fares> {
+        if !self.linked().contains(&p) {
+            return None;
+        }
+        let source = self.plugin(p).ok()?;
+        Some(match source.option_state(option.key)? {
+            OptionState::Down(downed) => Fares::Down(Down {
+                provider: p,
+                state: downed.state,
+                reason: downed.reason,
+                reopen: source.reopens(),
+                products: Some(option.products),
+            }),
+            OptionState::Note(note) => Fares::Note(note),
+        })
     }
 
     /// [`Hub::downs`] that read `class` bars, live or history.
@@ -130,7 +161,23 @@ impl Hub {
         };
         self.downs()
             .into_iter()
-            .filter(|down| reads(down.provider))
+            .filter(|down| down.reaches(class, DataProduct::Bars) && reads(down.provider))
+            .collect()
+    }
+
+    /// [`Hub::downs`] that would stream `class`'s `product`.
+    #[must_use]
+    pub fn down_streaming(&self, class: InstrumentClass, product: DataProduct) -> Vec<Down> {
+        let reads = |p: ProviderId| {
+            self.plugin(p)
+                .is_ok_and(|source| (source.facts().reads).contains(&(class, product, Span::Live)))
+        };
+        self.downs()
+            .into_iter()
+            .filter(|down| match down.products {
+                None => reads(down.provider),
+                Some(products) => products.contains(&(class, product)),
+            })
             .collect()
     }
 
@@ -147,7 +194,10 @@ impl Hub {
         };
         self.downs()
             .into_iter()
-            .filter(|down| serves(down.provider))
+            .filter(|down| match down.products {
+                None => serves(down.provider),
+                Some(products) => products.contains(&(class, DataProduct::Bars)),
+            })
             .collect()
     }
 
@@ -246,6 +296,25 @@ pub struct Down {
     pub reason: String,
     /// Its `Source::reopens`: `POST /verb/link/data/reopen` starts it again.
     pub reopen: bool,
+    /// An option's down: the products only that option serves; `None` where the source is down.
+    pub products: Option<&'static [(InstrumentClass, DataProduct)]>,
+}
+
+/// How an option that is on fares ([`Hub::option_fares`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fares {
+    Down(Down),
+    /// Its health sentence.
+    Note(String),
+}
+
+impl Down {
+    /// Whether it reaches an ask of `class`'s `product`: a source's always, an option's on its products.
+    #[must_use]
+    pub fn reaches(&self, class: InstrumentClass, product: DataProduct) -> bool {
+        self.products
+            .is_none_or(|products| products.contains(&(class, product)))
+    }
 }
 
 /// One provider a series may be pinned to ([`Hub::candidates`]).
@@ -3902,6 +3971,7 @@ mod tests {
                 state: crate::hub::plugin::DownState::Stopped,
                 reason: why.into(),
                 reopen: true,
+                products: None,
             }]
         );
         assert_eq!(hub.down(Forex), []);
@@ -4003,6 +4073,7 @@ mod tests {
             state: crate::hub::plugin::DownState::Stopped,
             reason: reason.into(),
             reopen: false,
+            products: None,
         };
         assert_eq!(
             downs,

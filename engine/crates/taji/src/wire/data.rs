@@ -5338,6 +5338,7 @@ pub(super) mod tests {
             state: taji_plugin::vendor::DownState::SignIn,
             reason: "Sign in first".into(),
             reopen: true,
+            products: None,
         };
         assert_eq!(
             serde_json::to_value(liveness(&[])).unwrap()["down"],
