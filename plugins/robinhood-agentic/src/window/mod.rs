@@ -640,6 +640,13 @@ impl Life {
             )
             .await?;
         let target = text(&made, "targetId")?;
+        // After our page is known, so only another's is handed over (`pump`).
+        self.call(
+            Method::TargetSetDiscoverTargets,
+            json!({"discover": true}),
+            None,
+        )
+        .await?;
         let attached = self
             .call(
                 Method::TargetAttachToTarget,
@@ -727,6 +734,20 @@ async fn io(
     life.gone.send_replace(true);
 }
 
+/// A page Taji did not open, 1 s on (`createTarget`'s reply may trail its `targetCreated`), given to the person's
+/// Chrome by the helper; the client refuses Taji's own.
+async fn hand_over(life: Arc<Life>, target: String) {
+    sleep(Duration::from_secs(1)).await;
+    match (life.cdp)
+        .call(Method::TajiHandOver, json!({"targetId": target}), None)
+        .await
+    {
+        Ok(_) => log::info!("robinhood: a page Taji did not open went to your Chrome"),
+        Err(CdpError::Refused(_)) => {}
+        Err(e) => log::warn!("robinhood: a page Taji did not open was not handed over: {e:?}"),
+    }
+}
+
 /// Each event through the tap: live rows and keepalives to the seated stream while ready, a layouts body fetched,
 /// a child session enabled once the tap is on, the page's detach or crash noted.
 async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<Event>) {
@@ -739,6 +760,11 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
             // A crashed renderer keeps its session attached; its page is as gone as a detached one.
             "Inspector.targetCrashed" if ev.session.as_deref().is_some_and(|s| life.is_page(s)) => {
                 life.detached.send_replace(true);
+            }
+            "Target.targetCreated" if ev.params["targetInfo"]["type"] == "page" => {
+                if let Some(target) = ev.params["targetInfo"]["targetId"].as_str() {
+                    tokio::spawn(hand_over(life.clone(), target.to_string()));
+                }
             }
             "Target.attachedToTarget" if life.net.load(Ordering::SeqCst) => {
                 if let Some(child) = session.map(str::to_string) {
@@ -1525,6 +1551,28 @@ mod tests {
             chrome.of("Target.createTarget").len(),
             2,
             "a new page in it, not the closed one's sign-in wait"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_page_target_is_handed_over_and_ours_is_not() {
+        let chrome = Chrome::at(LOGIN);
+        let (_shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            chrome.of("Target.setDiscoverTargets"),
+            [(json!({"discover": true}), Value::Null)]
+        );
+        for (id, kind) in [("T1", "page"), ("T2", "page"), ("W1", "service_worker")] {
+            let info = json!({"targetInfo": {"targetId": id, "type": kind, "url": ""}});
+            event(&chrome, "Target.targetCreated", info);
+        }
+        sleep(Duration::from_millis(900)).await;
+        assert!(chrome.of("Taji.handOver").is_empty(), "not before 1 s");
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            chrome.of("Taji.handOver"),
+            [(json!({"targetId": "T2"}), Value::Null)]
         );
     }
 

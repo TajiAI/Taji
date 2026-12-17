@@ -27,6 +27,7 @@ methods! {
     TargetCreateTarget => "Target.createTarget",
     TargetAttachToTarget => "Target.attachToTarget",
     TargetSetAutoAttach => "Target.setAutoAttach",
+    TargetSetDiscoverTargets => "Target.setDiscoverTargets",
     // This and `Browser.close` are on the closed list, refusal rules and all, though no M1 flow sends them.
     #[allow(dead_code)]
     TargetCloseTarget => "Target.closeTarget",
@@ -48,6 +49,8 @@ methods! {
     DomGetBoxModel => "DOM.getBoxModel",
     DomGetNodeForLocation => "DOM.getNodeForLocation",
     DomDescribeNode => "DOM.describeNode",
+    /// The helper's, not Chrome's: it opens the target's URL in the person's Chrome and closes the target.
+    TajiHandOver => "Taji.handOver",
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,6 +73,8 @@ struct State {
     next: u64,
     waiting: HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>,
     targets: HashSet<String>,
+    /// `page` targets learned from `targetCreated`, until destroyed.
+    pages: HashSet<String>,
     sessions: HashSet<String>,
     windows: HashSet<i64>,
     sent: BTreeMap<&'static str, u64>,
@@ -172,8 +177,22 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
                 "url": p["targetInfo"]["url"].as_str().map(visible),
             },
         }),
+        "Target.targetCreated" => {
+            let (id, kind) = (&p["targetInfo"]["targetId"], &p["targetInfo"]["type"]);
+            if kind == "page"
+                && let Some(id) = id.as_str()
+            {
+                s.pages.insert(id.to_string());
+            }
+            json!({"targetInfo": {"targetId": id, "type": kind}})
+        }
         "Target.detachedFromTarget" => pick(p, &["sessionId"]),
-        "Target.targetDestroyed" => pick(p, &["targetId"]),
+        "Target.targetDestroyed" => {
+            if let Some(id) = p["targetId"].as_str() {
+                s.pages.remove(id);
+            }
+            pick(p, &["targetId"])
+        }
         "Inspector.targetCrashed" if ev.session.is_some() => json!({}),
         "Network.webSocketCreated" => {
             let url = p["url"].as_str()?;
@@ -315,6 +334,18 @@ impl Cdp {
             }
             if m == Method::TargetSetAutoAttach && session.is_none() {
                 return refuse("browser-level auto-attach would attach to every tab");
+            }
+            if m == Method::TargetSetDiscoverTargets
+                && (session.is_some() || params != json!({"discover": true}))
+            {
+                return refuse("only browser-level discovery, unfiltered");
+            }
+            if m == Method::TajiHandOver
+                && !params["targetId"]
+                    .as_str()
+                    .is_some_and(|t| s.pages.contains(t) && !s.targets.contains(t))
+            {
+                return refuse("target not a page this client saw open and did not create");
             }
             if matches!(
                 m,
@@ -517,6 +548,16 @@ mod tests {
         ] {
             refused(cdp.call(m, json!({"windowId": 7}), None).await);
         }
+        for p in [
+            json!({"discover": false}),
+            json!({"discover": true, "filter": []}),
+        ] {
+            refused(cdp.call(Method::TargetSetDiscoverTargets, p, None).await);
+        }
+        refused(
+            cdp.call(Method::TajiHandOver, json!({"targetId": "user-tab"}), None)
+                .await,
+        );
         refused(
             cdp.call(Method::PageNavigate, json!({}), Some("nope"))
                 .await,
@@ -569,6 +610,45 @@ mod tests {
         };
         let (b, _) = tokio::join!(bounds, answer);
         b.unwrap();
+    }
+
+    #[tokio::test]
+    async fn target_created_reduces_to_id_and_type() {
+        let (cdp, mut ev, mut peer) = rig();
+        with_session(&cdp, &mut peer).await;
+        for (id, kind) in [("T1", "page"), ("T2", "page"), ("W1", "worker")] {
+            send(&peer, json!({"method": "Target.targetCreated", "params": {"targetInfo": {
+                "targetId": id, "type": kind, "url": "https://example.com/?secret=1", "title": "secret",
+                "openerId": "T1", "browserContextId": "C"}}}))
+            .await;
+            assert_eq!(
+                ev.recv().await.unwrap().params,
+                json!({"targetInfo": {"targetId": id, "type": kind}})
+            );
+        }
+        for id in ["T1", "W1", "T9"] {
+            let r = cdp
+                .call(Method::TajiHandOver, json!({"targetId": id}), None)
+                .await;
+            assert!(matches!(r, Err(CdpError::Refused(_))), "{id}: {r:?}");
+        }
+        assert!(peer.rx.try_recv().is_err());
+        let call = cdp.call(Method::TajiHandOver, json!({"targetId": "T2"}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({"opened": true})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
+        send(
+            &peer,
+            json!({"method": "Target.targetDestroyed", "params": {"targetId": "T2"}}),
+        )
+        .await;
+        ev.recv().await.unwrap();
+        let again = cdp
+            .call(Method::TajiHandOver, json!({"targetId": "T2"}), None)
+            .await;
+        assert!(matches!(again, Err(CdpError::Refused(_))), "{again:?}");
     }
 
     #[tokio::test]
