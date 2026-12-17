@@ -10033,8 +10033,11 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             std::iter::once(bun.display().to_string())
                 .chain(taji_bun::GUARDS.map(str::to_string))
                 .chain([state
-                    .join("adapters/claude-agent-acp@0.99.0/node_modules")
-                    .join("@agentclientprotocol/claude-agent-acp/dist/index.js")
+                    .join("adapters")
+                    .join("claude-agent-acp@0.99.0")
+                    .join("node_modules")
+                    .join("@agentclientprotocol/claude-agent-acp")
+                    .join("dist/index.js")
                     .display()
                     .to_string()])
                 .chain([script.to_string()])

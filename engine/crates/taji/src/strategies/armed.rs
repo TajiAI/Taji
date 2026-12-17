@@ -353,6 +353,8 @@ fn plugin(state_dir: &Path, dir: PathBuf, plugin: &str) -> Spec {
 }
 
 #[cfg(test)]
+// On Windows an armed child is refused, so most of what the tests share lies unused.
+#[cfg_attr(windows, allow(dead_code, unused_imports))]
 pub(crate) mod heavy_children {
     use std::sync::Arc;
     use std::sync::mpsc::Receiver;
@@ -559,6 +561,8 @@ while read -r line; do log "$line"; answer "$line"; done
     /// crypto market order rests on the kernel's sim until a live print,
     /// which a quiet hub never streams: so it stays working, and no fill
     /// reaches the child.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn killing_the_armed_child_with_an_order_working_places_nothing_twice() {
         let desk = Desk::new();
@@ -627,6 +631,8 @@ while read -r line; do log "$line"; answer "$line"; done
 
     /// A child's fifth exit in ten minutes holds its row `crashed`, signed
     /// into the index, its child stopped: nothing starts it again.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn five_exits_in_ten_minutes_hold_the_row() {
         let desk = Desk::new();
@@ -661,6 +667,8 @@ while read -r line; do log "$line"; answer "$line"; done
 
     /// A fifth exit under a locked vault still tells its hold, and the
     /// unlock that signs the crash into the index tells it no second time.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn a_crash_under_a_locked_vault_is_told_once_through_the_unlock() {
         let desk = Desk::new();
@@ -895,6 +903,8 @@ while read -r line; do log "$line"; answer "$line"; done
     /// Decision 12: `echo` uninstalled by `plugins/uninstall`'s own call
     /// disarms its armed row: out of the index, its child ended, its lane
     /// gone.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn an_uninstall_ends_its_armed_children() {
         let _one = crate::entitlements::vault::SESSION_LOCK
@@ -987,6 +997,8 @@ while read -r line; do log "$line"; answer "$line"; done
 
     /// A Person hold leaves its row in force (decision 12): its child runs
     /// on, unrestarted and counted no exit, and the lane refuses its place.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn a_person_held_rows_child_runs_on_and_places_nothing() {
         let desk = Desk::new();
@@ -1032,6 +1044,8 @@ while read -r line; do log "$line"; answer "$line"; done
 
     /// An apply for another row's change leaves a running child as it is:
     /// the same run, not started or hashed again.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn an_apply_for_another_row_leaves_a_running_child_be() {
         let desk = Desk::new();
@@ -1064,6 +1078,8 @@ while read -r line; do log "$line"; answer "$line"; done
 
     /// `resume` on a crashed row starts its off child again, its exits
     /// counted anew.
+    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+    #[cfg(not(windows))]
     #[test]
     fn resume_starts_an_off_child_again() {
         let desk = Desk::new();

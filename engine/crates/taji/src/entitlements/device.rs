@@ -395,7 +395,11 @@ mod os {
             KeyCredentialCreationOption::FailIfExists,
         )
         .map_err(|_| DeviceError::Unavailable)?)?;
-        status(created.Status().map_err(failed)?)?;
+        // At a create, `NotFound` is a machine with no Windows Hello sign-in to make the key under, not a slot.
+        match created.Status().map_err(failed)? {
+            KeyCredentialStatus::NotFound => return Err(DeviceError::Unavailable),
+            created => status(created)?,
+        }
         let secret = sign(&created.Credential().map_err(failed)?, &salt)?;
         Ok(DeviceSlot {
             credential_id: name.into_bytes(),

@@ -6,6 +6,9 @@
 //! with, which only a package installed from a signed registry, under an
 //! unlocked vault, can show.
 
+// On Windows an armed child is refused, so most of what the rows' tests share lies unused.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -454,6 +457,9 @@ impl Rig {
             command
                 .env("TAJI_CLOCK", CLOCK)
                 .env("TAJI_REGISTRY_KEY", public);
+            // A Windows runner has no isolation to start a process plugin in.
+            #[cfg(windows)]
+            command.env("TAJI_UNSANDBOXED", "1");
         })
     }
 
@@ -676,6 +682,8 @@ fn arm_local() {
 /// The armed child buys one FAKE at market on `taji_sim` and it fills,
 /// once: still one order of its key after the child is killed and started
 /// again, which reads its position and buys nothing more.
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(not(windows))]
 #[test]
 fn trade() {
     let rig = Rig::new();
@@ -718,6 +726,8 @@ fn conditioned(row: &Value, word: &str) -> bool {
 
 /// Your halt holds the row and leaves its child running; your resume arms
 /// it again, the same child still running.
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(not(windows))]
 #[test]
 fn halt_keeps_child() {
     let rig = Rig::new();
@@ -755,6 +765,8 @@ fn halt_keeps_child() {
 /// its log reads the park's 30 s deadline before its exit. It has traded by
 /// then: a child that has not said its hello is sent no call, and one alive
 /// may not have.
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(not(windows))]
 #[test]
 fn quit_parks() {
     let mut rig = Rig::new();
@@ -769,6 +781,8 @@ fn quit_parks() {
 /// Five exits of the armed child in ten minutes, each a kill, hold its row
 /// `crashed` with no sixth start; your resume starts it again. Meanwhile
 /// your own drafts stage and place on the account, each timed and printed.
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(not(windows))]
 #[test]
 fn crash_five() {
     let rig = Rig::new();
@@ -842,6 +856,8 @@ fn drafts(kernel: &Kernel, done: &std::sync::atomic::AtomicBool) -> [Vec<f64>; 2
 
 /// The armed child's program changed after you armed it: its next start
 /// hashes it, starts nothing and holds the row `program_changed`.
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(not(windows))]
 #[test]
 fn swap() {
     let rig = Rig::new();
@@ -863,6 +879,8 @@ fn swap() {
 /// An armed row's `row.json` edited while Taji is closed, its notional cap
 /// raised: at the next boot's unlock its MAC fails, it is held `failed` and
 /// its child never starts.
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(not(windows))]
 #[test]
 fn edit() {
     let mut rig = Rig::new();
@@ -887,6 +905,8 @@ fn edit() {
 /// A disarmed row's `row.json` and `snapshot/` put back while Taji is
 /// closed arm nothing: at the next boot's unlock the vault's index names
 /// its key no more, so it is held `failed` and its child never starts.
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(not(windows))]
 #[test]
 fn restore() {
     let mut rig = Rig::new();

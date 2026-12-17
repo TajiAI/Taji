@@ -1370,7 +1370,8 @@ pub(crate) mod tests {
 
 /// Arming starts the bytes armed, and only those: a heavy test, as it
 /// starts a program.
-#[cfg(test)]
+// `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
+#[cfg(all(test, not(windows)))]
 mod heavy_arm {
     use std::sync::Arc;
 
