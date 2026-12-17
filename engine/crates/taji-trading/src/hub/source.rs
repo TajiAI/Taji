@@ -1294,14 +1294,6 @@ mod tests {
         }
     }
 
-    /// `serving`'s providers that are among `want`, in its order.
-    fn serving_among(class: InstrumentClass, want: &[ProviderId]) -> Vec<ProviderId> {
-        serving(class)
-            .into_iter()
-            .filter(|p| want.contains(p))
-            .collect()
-    }
-
     /// A class a provider does not serve stops at the table: the ask never
     /// reaches that venue, and `serving` names who does. Crypto is Alpaca's
     /// (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's (`BTCUSD`),
@@ -1330,7 +1322,7 @@ mod tests {
             taji_ibkr::provider(),
             taji_yahoo::provider(),
         ];
-        assert_eq!(serving_among(InstrumentClass::Crypto, &listed), listed);
+        assert_eq!(serving(InstrumentClass::Crypto), listed);
 
         let index = DataRequest::new(
             &it("index:$SPX.X"),
@@ -1359,7 +1351,7 @@ mod tests {
             taji_schwab::provider(),
             taji_yahoo::provider(),
         ];
-        assert_eq!(serving_among(InstrumentClass::Index, &listed), listed);
+        assert_eq!(serving(InstrumentClass::Index), listed);
 
         let future = DataRequest::new(
             &it("continuous:ES1!"),
@@ -1384,7 +1376,7 @@ mod tests {
             taji_schwab::provider(),
             taji_yahoo::provider(),
         ];
-        assert_eq!(serving_among(InstrumentClass::Equity, &listed), listed);
+        assert_eq!(serving(InstrumentClass::Equity), listed);
     }
 
     /// Yahoo answers split-adjusted bars alone, free, after every free
