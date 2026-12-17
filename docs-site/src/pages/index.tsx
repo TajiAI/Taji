@@ -17,28 +17,50 @@ const shot: string = require('../../../docs/guide/examples/first-chart/shot.png'
 
 // Every recipe's capture, a hashed asset of the build: a new recipe adds no file under docs-site/.
 const shots = require.context('../../../docs/cookbook/examples', true, /^\.\/[^/]+\/shot\.png$/);
-// Each feature plugin's picture, in the order the home shows them: a recipe's capture where one exists, else the plugin's own test render.
-const FEATURE_SHOTS: Record<string, { shot: string; caption: string; recipe?: string }> = {
+// Each feature plugin's row, in the order the home shows them: its picture (a recipe's capture where one exists,
+// else the plugin's own test render) and its card copy, short by design; the catalog page holds the detail.
+type Look = { shot: string; width: number; height: number; alt: string; caption: string; summary: string; needs: string; recipe?: string };
+const FEATURES: Record<string, Look> = {
   'taji-orderflow': {
     shot: require('../../../docs/cookbook/examples/orderflow-heatmap/shot.png').default,
+    width: 1832,
+    height: 1052,
+    alt: 'An ESZ26 10-second chart: a liquidity heatmap of the resting book, trade bubbles on the best bid and ask, the book at the right edge and cumulative delta below',
     caption: "The plugin's generated futures sample, replayed",
+    summary: 'The live book and tape on your chart: liquidity heatmap, trade bubbles, footprint, volume profile and cumulative delta.',
+    needs: 'Live depth and trades: keyless on crypto, a linked broker for stocks and futures.',
     recipe: 'docs/cookbook/orderflow-heatmap.md',
   },
   'taji-gex': {
     shot: require('../../../docs/cookbook/examples/gex-profile/shot.png').default,
+    width: 1832,
+    height: 1052,
+    alt: 'An S&P 500 1-minute chart with a gamma profile by strike, magnet and flip levels, a short-gamma summary and gamma by expiry below',
     caption: "The plugin's made-up index option chains, replayed",
+    summary: "Dealer gamma exposure, with delta, vanna, charm and vega, computed from an option chain at the underlying's spot.",
+    needs: 'An option chain with implied volatility and open interest; Yahoo Finance serves one free.',
     recipe: 'docs/cookbook/gex-profile.md',
   },
   'taji-darkpool': {
     shot: require('../../static/img/darkpool-prints.png').default,
+    width: 678,
+    height: 492,
+    alt: 'A 1-minute stock chart with large off-exchange prints drawn as bubbles on the candles',
     caption: "The plugin's test render, on a generated sample",
+    summary: "A stock's large off-exchange prints as bubbles on the chart, with the off-exchange share of volume each minute.",
+    needs: 'Live stock trades that flag off-exchange prints, from a linked provider.',
   },
   'taji-sectors': {
     shot: require('../../static/img/sectors-map.png').default,
+    width: 678,
+    height: 492,
+    alt: "The S&P 500's members as tiles sized by index weight, grouped by sector and coloured green or red by the day's change",
     caption: "The plugin's test render, on a generated sample",
+    summary: "An index's members as a heatmap: each tile sized by index weight, grouped by sector, coloured by the day's change.",
+    needs: "An index's members and a quote for each; the S&P 500's are free.",
   },
 };
-const ORDER = Object.keys(FEATURE_SHOTS);
+const ORDER = Object.keys(FEATURES);
 const STEP: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
 
 const TASKS = ['docs/guide/app.md', 'docs/guide/first-session.md', 'docs/guide/fit-your-workflow.md', 'docs/guide/agent.md'];
@@ -206,6 +228,7 @@ export default function Home() {
   const provider = page('docs/plugins/provider.md');
   const csv = page('docs/cookbook/python-csv-source.md');
   const source = page('docs/plugins/source.md');
+  const coverage = page('docs/reference/coverage/data.md');
   const llms = useBaseUrl('/llms.txt');
   const llmsFull = useBaseUrl('/llms-full.txt');
 
@@ -326,13 +349,13 @@ export default function Home() {
           </p>
           <ul className={styles.features}>
             {[...features].sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id)).map((f) => {
-              const look = FEATURE_SHOTS[f.id];
-              if (!look) throw new Error(`${f.id}: no picture in FEATURE_SHOTS`);
+              const look = FEATURES[f.id];
+              if (!look) throw new Error(`${f.id}: no row in FEATURES`);
               return (
                 <li key={f.id}>
                   <article className={styles.feature}>
                     <figure>
-                      <img src={look.shot} alt={`${f.name}: ${look.caption}`} loading="lazy" />
+                      <img src={look.shot} alt={look.alt} width={look.width} height={look.height} loading="lazy" />
                       <figcaption>{look.caption}</figcaption>
                     </figure>
                     <div className={styles.featureBody}>
@@ -341,12 +364,15 @@ export default function Home() {
                           {f.name}
                         </Link>
                       </h3>
-                      <p>{f.summary}</p>
+                      <p>{look.summary}</p>
                       <p className={styles.needs}>
-                        <strong>Needs</strong> {f.needs}
+                        <strong>Needs</strong> {look.needs}{' '}
+                        <Link className={styles.quiet} to={coverage.to}>
+                          Coverage
+                        </Link>
                       </p>
                       {look.recipe && (
-                        <Link className={styles.recipeLink} to={page(look.recipe).to}>
+                        <Link className={styles.quiet} to={page(look.recipe).to}>
                           Recipe: {page(look.recipe).label}
                         </Link>
                       )}

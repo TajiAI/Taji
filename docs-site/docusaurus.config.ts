@@ -25,6 +25,13 @@ const page = (i: Item) => {
 };
 const routesOf = (tab: (typeof tabs)[number]) => itemsOf(tab).flatMap((i) => route(i.repoPath) ?? []);
 const headerTabs = tabs.filter((t) => t.label !== 'Contribute');
+// A header tab that lands on a page of another tab: Plugins opens on using them, not on building one.
+const LANDING: Record<string, string> = { Plugins: route('docs/guide/plugins.md') as string };
+const landing = (tab: (typeof tabs)[number]) => LANDING[tab.label] ?? routesOf(tab)[0];
+const activeRoutes = (tab: (typeof tabs)[number]) => {
+  const elsewhere = new Set(Object.entries(LANDING).filter(([label]) => label !== tab.label).map(([, to]) => to));
+  return [...(LANDING[tab.label] ? [LANDING[tab.label]] : []), ...routesOf(tab).filter((r) => !elsewhere.has(r))];
+};
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Mermaid reads only hex colours, so the card's is taken from the tokens: an edge label then sits on the card itself.
 const card = /--surface-card:\s*(#[0-9a-f]{6})/i.exec(fs.readFileSync(path.join(REPO, 'packages/kit/tokens.css'), 'utf8'))![1];
@@ -116,10 +123,10 @@ const config: Config = {
       logo: { alt: 'Taji', src: 'img/taji.png' },
       items: [
         ...headerTabs.map((t) => ({
-          to: routesOf(t)[0],
+          to: landing(t),
           label: t.label,
           position: 'left' as const,
-          activeBaseRegex: `^(${routesOf(t).map((r) => esc(baseUrl.replace(/\/$/, '') + r)).join('|')})$`,
+          activeBaseRegex: `^(${activeRoutes(t).map((r) => esc(baseUrl.replace(/\/$/, '') + r)).join('|')})$`,
         })),
         { type: 'search' as const, position: 'right' as const },
         { type: 'custom-agents', position: 'right' as const },
@@ -131,7 +138,7 @@ const config: Config = {
       links: [
         {
           title: 'Docs',
-          items: headerTabs.map((t) => ({ label: t.label, to: routesOf(t)[0] })),
+          items: headerTabs.map((t) => ({ label: t.label, to: landing(t) })),
         },
         { title: 'Contribute', items: tabs.filter((t) => t.label === 'Contribute').flatMap(itemsOf).map(page) },
         {

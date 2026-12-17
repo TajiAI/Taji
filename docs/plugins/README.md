@@ -1,4 +1,4 @@
-# Plugins
+# Build plugins
 
 **A plugin is the deepest way to fit Taji to your workflow: a manifest and the code behind it that add a backend, panes and chart layers, or indicators of your own, served on the same wire as Taji's.**
 

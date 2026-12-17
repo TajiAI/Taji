@@ -52,7 +52,7 @@ Each type is one of [Diátaxis](https://diataxis.fr/start-here/)'s four kinds: T
 
 1. `# <name>`: exactly the manifest's `name`, or a pane's window title. Then one to three sentences on what it gives you.
 2. `## Before you link` and `## Link`, when the manifest has `[[link]]`: the account, plan and cost; then every `form` as a code span and where to start it (the Connections page or `taji link <form>`).
-3. `## What it needs`, a feature plugin (`taji-*`) only: its first line the data it reads and which providers serve it, which the docs home shows; then the detail, linking `docs/reference/coverage/data.md`.
+3. `## What it needs`, a feature plugin (`taji-*`) only: its first line the data it reads and which providers serve it; then the detail, linking `docs/reference/coverage/data.md`.
 4. `## What you get`, linking `docs/reference/coverage/<id>.md`, when that page exists; otherwise `## Use` (tasks, as steps).
 5. `## Reads`, panes only: a link to each section of `docs/reference/coverage/panels.md` whose panel the pane draws; with no section of its own, `panels.md#first-paint` and its row.
 6. `## Behaviour and limits` and `## Open`, when the coverage page exists: first line, how and when the facts were measured, with the labels its entries carry (`P` the vendor's own page or spec, `D` its OpenAPI document, `S` a community source, `U` inferred, `M` measured); then each measured section as a `###`, verbatim; then what is unmeasured.
