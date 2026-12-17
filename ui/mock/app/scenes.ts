@@ -10470,7 +10470,7 @@ const SHIPPED_PLAYBOOKS = (
     ["gap-day", "It gapped this morning. What do days like this usually do?"],
     ["index-day-trade", "Where are the levels today, and do they hold?"],
     ["order-flow", "What is the tape and the book doing at this price?"],
-    ["premium", "When implied volatility was where it is now, did the stock move more than the options priced?"],
+    ["premium", "At today's implied volatility, did the stock move more than its options priced?"],
   ] as const
 ).map(([id, question]) => ({ id, question, params: { symbol: { about: null, default: "equity:SPY", fills: "symbol" } }, origin: "taji", needs: [], readiness: [] }));
 const asking = (frames: [string, unknown][], tree: Tree = {}) => ({
@@ -17321,11 +17321,11 @@ function catalogPage(): Tree {
     version: "0.3.0",
     needs: [{ product: "trades", span: "live" }],
     uses: [],
-    readiness: [{ class: "equity", missing: [{ product: "trades", providers: ["databento", "ibkr"], span: "live" }], sentence: "Needs trades on equities: link Databento or Interactive Brokers" }],
+    readiness: [{ class: "equity", missing: [{ product: "trades", providers: ["databento", "ibkr"], span: "live" }], sentence: "Needs trades on equities: link Databento or Interactive Brokers", short: "Needs a source · Databento, Interactive Brokers" }],
   };
   const plugin = { id: "acme-flow", kind: "plugin", title: "Acme Flow", about: "", origin: "plugin", plugin: "acme-flow", version: "0.3.0", needs: [], uses: [], readiness: [] };
   const custom = { ...customRow("tilt", "Tilt", { length: { type: "integer", default: 20, minimum: 2, maximum: 200 } }, [{ name: "tilt", title: "Tilt", kind: "line", color: "" }], "subplot"), uses: [], badge: { tested: false, text: "untested", study: null, at_utc: null } };
-  const playbook = { id: "opening-fade", kind: "playbook", title: "Opening fade", about: "Does a gap this size fill by the close?", origin: "yours", desk: false, needs: [{ product: "bars", span: "history" }], uses: [], readiness: [{ class: "equity", missing: [], sentence: "Ready: bars from Yahoo Finance" }] };
+  const playbook = { id: "opening-fade", kind: "playbook", title: "Opening fade", about: "Does a gap this size fill by the close?", origin: "yours", desk: false, needs: [{ product: "bars", span: "history" }], uses: [], readiness: [{ class: "equity", missing: [], sentence: "Ready: bars from Yahoo Finance", short: "Ready · Yahoo Finance" }] };
   return { ...deskScene("paper", 0), [`desk/${DESK}/catalog`]: [...(WIRE_CATALOG.rows as object[]), flow, plugin, custom, playbook] };
 }
 

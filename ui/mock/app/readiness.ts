@@ -9,20 +9,20 @@ import { layerDecl, pluginRow } from "./manifests";
 type Layer = { id: string; about: string; readiness: Readiness };
 type Feature = { id: string; layers: Layer[]; panes: { kind: string; label: string; readiness: Readiness }[] };
 
-/** A class's row, its `sentence` as the kernel words it (`plugin/readiness.rs`'s `words`) against `data-coverage.json`'s links. */
-const row = (cls: string, missing: Readiness[number]["missing"], sentence: string) => ({ class: cls, missing, sentence });
-/** Ready on each of `classes`, the sentence naming who is asked. */
-const ready = (said: string, ...classes: string[]): Readiness => classes.map((cls) => row(cls, [], said));
+/** A class's row, its `sentence` and `short` as the kernel words them (`plugin/readiness.rs`'s `words`) against `data-coverage.json`'s links. */
+const row = (cls: string, missing: Readiness[number]["missing"], sentence: string, short: string) => ({ class: cls, missing, sentence, short });
+/** Ready on each of `classes`, the sentence and short line naming who is asked. */
+const ready = (said: string, short: string, ...classes: string[]): Readiness => classes.map((cls) => row(cls, [], said, short));
 const depth = (providers: string[]) => [{ product: "depth", providers, span: "live" }];
 /** The order book layers' with no linked provider serving equities' or futures' book live; crypto's Alpaca serves. */
 const DEPTH: Readiness = [
-  row("equity", depth(["ibkr", "robinhood-agentic", "robinhood-web", "schwab", "tradestation"]), "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Robinhood Web, Schwab or TradeStation"),
-  row("future", depth(["ibkr", "robinhood-web", "tradestation"]), "Needs order book on futures: link Interactive Brokers, Robinhood Web or TradeStation"),
-  row("crypto", [], "Ready: order book from Alpaca"),
+  row("equity", depth(["ibkr", "robinhood-agentic", "robinhood-web", "schwab", "tradestation"]), "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Robinhood Web, Schwab or TradeStation", "Needs a source · Interactive Brokers, Robinhood Agentic +3"),
+  row("future", depth(["ibkr", "robinhood-web", "tradestation"]), "Needs order book on futures: link Interactive Brokers, Robinhood Web or TradeStation", "Needs a source · Interactive Brokers, Robinhood Web +1"),
+  row("crypto", [], "Ready: order book from Alpaca", "Ready · Alpaca"),
 ];
-const TRADES: Readiness = [row("equity", [], "Ready: trades from Alpaca or Yahoo Finance"), row("future", [{ product: "trades", providers: ["ibkr", "massive", "tradestation"], span: "live" }], "Needs trades on futures: link Interactive Brokers, Massive or TradeStation"), row("crypto", [], "Ready: trades from Alpaca")];
-const DARK = ready("Ready: trades from Alpaca", "equity");
-const CHAINS = ready("Ready: option chains from Alpaca or Yahoo Finance", "option");
+const TRADES: Readiness = [row("equity", [], "Ready: trades from Alpaca or Yahoo Finance", "Ready · Alpaca, Yahoo Finance"), row("future", [{ product: "trades", providers: ["ibkr", "massive", "tradestation"], span: "live" }], "Needs trades on futures: link Interactive Brokers, Massive or TradeStation", "Needs a source · Interactive Brokers, Massive +1"), row("crypto", [], "Ready: trades from Alpaca", "Ready · Alpaca")];
+const DARK = ready("Ready: trades from Alpaca", "Ready · Alpaca", "equity");
+const CHAINS = ready("Ready: option chains from Alpaca or Yahoo Finance", "Ready · Alpaca, Yahoo Finance", "option");
 const layer = (id: string, about: string, readiness: Readiness): Layer => ({ id, about, readiness });
 
 const FEATURES: Feature[] = [
@@ -54,18 +54,18 @@ const FEATURES: Feature[] = [
     ],
     panes: [],
   },
-  { id: "taji-sectors", layers: [], panes: [{ kind: "taji-sectors.map", label: "Sector heatmap", readiness: ready("Ready: index members from SSGA", "index") }] },
+  { id: "taji-sectors", layers: [], panes: [{ kind: "taji-sectors.map", label: "Sector heatmap", readiness: ready("Ready: index members from SSGA", "Ready · SSGA", "index") }] },
 ];
 
 /** With nothing linked but the keyless sources: crypto's book needs a link too. */
-const DEPTH_UNLINKED: Readiness = [...DEPTH.slice(0, 2), row("crypto", depth(["alpaca", "ibkr", "robinhood-web"]), "Needs order book on crypto: link Alpaca, Interactive Brokers or Robinhood Web")];
+const DEPTH_UNLINKED: Readiness = [...DEPTH.slice(0, 2), row("crypto", depth(["alpaca", "ibkr", "robinhood-web"]), "Needs order book on crypto: link Alpaca, Interactive Brokers or Robinhood Web", "Needs a source · Alpaca, Interactive Brokers +1")];
 export const NOTHING_LINKED_READINESS: Record<string, Readiness> = {
   "taji-orderflow.liquidity": DEPTH_UNLINKED,
   "taji-orderflow.bbo": DEPTH_UNLINKED,
   "taji-orderflow.book": DEPTH_UNLINKED,
 };
 /** SSGA, which alone serves index members, linked with its data off. */
-export const SSGA_OFF_READINESS: Record<string, Readiness> = { "taji-sectors.map": [row("index", [{ product: "constituents", providers: ["ssga"], span: "now" }], "Needs index members on indexes: turn on SSGA")] };
+export const SSGA_OFF_READINESS: Record<string, Readiness> = { "taji-sectors.map": [row("index", [{ product: "constituents", providers: ["ssga"], span: "now" }], "Needs index members on indexes: turn on SSGA", "Needs a source · SSGA")] };
 
 /** The four plugins' rows, a layer's or pane's readiness `over`'s where it names one. */
 export function featureRows(over: Record<string, Readiness> = {}) {

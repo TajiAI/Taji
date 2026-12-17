@@ -155,7 +155,7 @@ The `agent` routes that need no model: `GET /read/agent/adapters` is every agent
 | `plugin` | an enabled plugin | the plugin's id |
 | `indicator` | an indicator a plugin registers | what `add_indicator` takes |
 
-Each row also says what it `needs` and, per class, its `readiness`: a sentence saying whether a linked provider serves it now, or which to link. `kind=<kinds>` keeps those kinds and `q=<words>` the rows whose words match; `GET /read/catalog/<kind>/<id>` is one row.
+Each row also says what it `needs` and, per class, its `readiness`: a sentence saying whether a linked provider serves it now, or which to link, and the same in a list's few words, `short` (`Ready · Yahoo Finance`). `kind=<kinds>` keeps those kinds and `q=<words>` the rows whose words match; `GET /read/catalog/<kind>/<id>` is one row.
 
 The core products are `bars`, `trades`, `quotes`, `depth`, `chains`, `corporate_actions`, `news`, `screener`, `fundamentals`, `earnings`, `filings`, `filing_sections`, `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `search`, `statistics`, `imbalance`, `status`, `instrument`, `details`, `index_daily`, `constituents`, `option_flow`, `economic`, `series`, `ipos`, `taji.sessions` and `taji.paths`; an enabled plugin's follow them as `<plugin>.<name>`.
 

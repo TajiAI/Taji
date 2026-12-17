@@ -53,6 +53,10 @@ pub struct Readiness {
     /// a write of its id checks, and `mine@2: waiting for you to type its key`
     /// (or `to sign in`) while its `[sign_in]` is unlinked.
     pub sentence: String,
+    /// The same in a list's few words: `Ready · Yahoo Finance`,
+    /// `Needs a source · Alpaca, Databento +2` or `Not available`; a written
+    /// plugin's product checking or waiting for you, its `sentence`.
+    pub short: String,
 }
 
 /// A need no linked, on provider serves.
@@ -142,6 +146,9 @@ impl Writing {
             }
             (None, None, _) => words::written(&self.name, &r.sentence),
         };
+        if self.checking.is_some() || self.unlinked.is_some() {
+            r.short.clone_from(&r.sentence);
+        }
         r
     }
 }
@@ -364,6 +371,7 @@ impl World {
                     class: class.wire(),
                     missing,
                     sentence: self.sentence(&plans),
+                    short: self.short(&plans),
                 }
             })
             .collect()
@@ -373,15 +381,7 @@ impl World {
     /// else what readies each that asks no one.
     #[must_use]
     pub fn sentence(&self, plans: &[NeedPlan]) -> String {
-        let named = |ids: &[&str]| -> Vec<String> {
-            (ids.iter())
-                .map(|id| {
-                    (self.servers.iter())
-                        .find(|s| s.id == *id)
-                        .map_or_else(|| (*id).to_owned(), |s| s.name.clone())
-                })
-                .collect()
-        };
+        let named = |ids: &[&str]| self.named(ids);
         let mut clauses: Vec<String> = Vec::new();
         let mut push = |clause: String| {
             if !clauses.contains(&clause) {
@@ -418,6 +418,43 @@ impl World {
             ));
         }
         clauses.join("; ")
+    }
+
+    /// What `plans` say in a list's few words ([`Readiness::short`]): who is
+    /// asked where every one asks someone, else who would serve them.
+    fn short(&self, plans: &[NeedPlan]) -> String {
+        let mut ids: Vec<&str> = Vec::new();
+        let short: Vec<&NeedPlan> = plans.iter().filter(|plan| plan.asks.is_empty()).collect();
+        let (head, lists) = if short.is_empty() {
+            (
+                "Ready",
+                plans.iter().map(|plan| &plan.asks).collect::<Vec<_>>(),
+            )
+        } else if short.iter().any(|plan| plan.would.is_empty()) {
+            return words::NOT_AVAILABLE.to_owned();
+        } else {
+            (
+                "Needs a source",
+                short.iter().map(|plan| &plan.would).collect(),
+            )
+        };
+        for id in lists.into_iter().flatten().copied() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        words::few(head, &self.named(&ids))
+    }
+
+    /// Each provider of `ids` by its name.
+    fn named(&self, ids: &[&str]) -> Vec<String> {
+        (ids.iter())
+            .map(|id| {
+                (self.servers.iter())
+                    .find(|s| s.id == *id)
+                    .map_or_else(|| (*id).to_owned(), |s| s.name.clone())
+            })
+            .collect()
     }
 
     /// A `GET /get/<product>` route's need ([`Self::need`]).
@@ -729,6 +766,21 @@ pub mod words {
         format!("{} from {}", either(products, "and"), either(asks, "or"))
     }
 
+    /// A need some class misses that no provider serves, in a list's words.
+    pub const NOT_AVAILABLE: &str = "Not available";
+
+    /// `head` and at most two `names`, the rest counted:
+    /// `Needs a source · Alpaca, Databento +2`; no names, `head` alone.
+    #[must_use]
+    pub fn few(head: &str, names: &[String]) -> String {
+        match names {
+            [] => head.to_owned(),
+            [a] => format!("{head} · {a}"),
+            [a, b] => format!("{head} · {a}, {b}"),
+            [a, b, rest @ ..] => format!("{head} · {a}, {b} +{}", rest.len()),
+        }
+    }
+
     /// Every need asks someone: `Ready`, or `Ready: <from>; <from>`.
     #[must_use]
     pub fn ready(clauses: &[String]) -> String {
@@ -864,11 +916,13 @@ mod tests {
                     class: "equity",
                     missing: Vec::new(),
                     sentence: "Ready: order book from A".into(),
+                    short: "Ready · A".into(),
                 },
                 Readiness {
                     class: "future",
                     missing: vec![missing("depth", "live", &[])],
                     sentence: "Needs order book on futures: no provider serves it".into(),
+                    short: "Not available".into(),
                 },
             ]
         );
@@ -1095,6 +1149,7 @@ mod tests {
                 class: "equity",
                 missing: vec![missing("economic", "history", &["e"])],
                 sentence: "Needs economic calendar on equities: link E".into(),
+                short: "Needs a source · E".into(),
             }]
         );
         assert_eq!(w.plan(&study[1], None).would, ["e"]);
@@ -1115,7 +1170,7 @@ mod tests {
     /// A provider linked with its data off is worded apart from one unlinked;
     /// every ready need names who is asked.
     #[test]
-    fn the_sentence_says_link_or_turn_on_and_who_is_asked() {
+    fn the_sentence_says_link_or_turn_on_and_who_is_asked_and_short_names_two() {
         let (m, layer) = layered(DEPTH_LIVE);
         let mut off = server("off", false);
         off.linked = true;
@@ -1129,12 +1184,15 @@ mod tests {
             ready[0].missing,
             [missing("depth", "live", &["a", "b", "off"])]
         );
+        assert_eq!(ready[0].short, "Needs a source · A, B +1");
         let w = world(vec![server("a", true), server("b", true)]);
         assert_eq!(
             w.layer(&m, &layer)[0].sentence,
             "Ready: order book from A or B"
         );
+        assert_eq!(w.layer(&m, &layer)[0].short, "Ready · A, B");
         assert_eq!(words::ready(&[]), "Ready");
+        assert_eq!(words::few("Ready", &[]), "Ready");
     }
 
     /// Every core product has words of its own.
@@ -1198,6 +1256,7 @@ mod tests {
         let pane = UiPane {
             kind: "flow.map".into(),
             label: "Map".into(),
+            description: None,
             reads: vec!["/get/flow.p".into()],
             icon: None,
             page: false,
@@ -1443,6 +1502,7 @@ mod tests {
         let pane = UiPane {
             kind: "flow.map".into(),
             label: "Map".into(),
+            description: None,
             reads: vec!["/get/constituents".into(), "/read/desks".into()],
             icon: None,
             page: false,
@@ -1463,6 +1523,7 @@ mod tests {
                 class: "index",
                 missing: vec![missing("constituents", "now", &["s"])],
                 sentence: "Needs index members on indexes: link S".into(),
+                short: "Needs a source · S".into(),
             }]
         );
         assert_eq!(world(vec![members(true)]).pane(&m, &pane)[0].missing, []);

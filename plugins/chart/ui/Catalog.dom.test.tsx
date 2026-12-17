@@ -14,7 +14,7 @@ const { default: Catalog } = await import("./Catalog");
 const CHART = "desk/d/chart/1";
 const READY = "Ready: order book from Alpaca";
 const NEEDS = "Needs order book on options: link Schwab";
-const ready = (cls: string, providers?: string[]) => [{ class: cls, sentence: providers ? NEEDS : READY, missing: providers ? [{ product: "depth", span: "live", providers }] : [] }];
+const ready = (cls: string, providers?: string[]) => [{ class: cls, sentence: providers ? NEEDS : READY, short: "", missing: providers ? [{ product: "depth", span: "live", providers }] : [] }];
 const row = (id: string, title: string, category: string, readiness?: CatalogRow["readiness"]): CatalogRow => ({
   id,
   kind: category === "Plugins" ? "layer" : "indicator",
@@ -83,7 +83,7 @@ test("plugin rows sort by readiness; a link's Link is a button beside its option
 
 const SENTENCE = "tested on AAPL, MSFT, crosses above the 20-bar mean: Mean reversion: 61% hit over 5 bars, 214 signals";
 
-test("a row draws its badge's sentence as muted text with the whole of it in the tip; a row without a badge draws none", async () => {
+test("a tested row draws its badge's sentence as muted text with the whole of it in the tip; an untested row or one without a badge draws none", async () => {
   const client = new QueryClient();
   const rows = [
     { ...row("rsi@1", "Relative Strength Index", "Momentum"), badge: { tested: false, study: null, at_utc: null, text: "untested" } },
@@ -102,7 +102,7 @@ test("a row draws its badge's sentence as muted text with the whole of it in the
   await act(async () => document.querySelector<HTMLButtonElement>('[data-eid="open"]')!.click());
 
   const badge = (name: string) => document.querySelector(`[data-name="${name}"] .badge`);
-  expect(badge("rsi@1")!.textContent).toBe("untested");
+  expect(badge("rsi@1")).toBeNull();
   expect(badge("sma@1")!.textContent).toBe(SENTENCE);
   expect(badge("sma@1")!.getAttribute("data-tip")).toBe(SENTENCE);
   expect(badge("ema@1")).toBeNull();

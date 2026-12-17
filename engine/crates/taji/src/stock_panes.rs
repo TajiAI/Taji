@@ -1266,7 +1266,7 @@ mod tests {
         let words = |named| words(named, Some(dir.path()), &manifests);
         assert!(
             words(Named::Product("taji.sessions"))
-                .is_some_and(|d| d.starts_with("One row per regular session"))
+                .is_some_and(|d| d.starts_with("Each regular session's opening gap"))
         );
         assert!(words(Named::Product("bars")).is_some());
         assert_eq!(words(Named::Product("taji.nope")), None);

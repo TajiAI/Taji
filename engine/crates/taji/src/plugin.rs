@@ -7780,13 +7780,14 @@ renderer = "taji.levels"
                     "class": "equity",
                     "missing": [{ "product": "bars", "span": "history", "providers": ["barsy"] }],
                     "sentence": "Needs bars on equities: link Barsy",
+                    "short": "Needs a source · Barsy",
                 }],
                 "streams": false,
             }])
         );
         assert_eq!(
             row(true)["layers"][0]["readiness"],
-            json!([{ "class": "equity", "missing": [], "sentence": "Ready: bars from Barsy" }])
+            json!([{ "class": "equity", "missing": [], "sentence": "Ready: bars from Barsy", "short": "Ready · Barsy" }])
         );
 
         // The source table is the process's: a test that lists providers must not find it.

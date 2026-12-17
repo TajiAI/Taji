@@ -1,6 +1,6 @@
 // The Catalog page: every part a desk can be composed of, as the Desk's catalog serves it (`GET /read/desk/<id>/catalog`,
-// `catalog.rs`), one kind per tab and searched by the kernel's own `q`. A row says where it is from, the kernel's sentence for
-// its needs on the focused chart's class and its study badge; its one act adds a pane, a product's number column to the
+// `catalog.rs`), one kind per tab and searched by the kernel's own `q`. A row says where it is from, the kernel's short line for
+// its needs on the focused chart's class (its sentence in the tip) and its study badge; its one act adds a pane, a product's number column to the
 // watchlist, or opens a playbook's desk in the requirements sheet (`Plan`). With no desk open it reads the kernel's catalog,
 // which holds no desk's own rows.
 import { Menu } from "@base-ui/react/menu";
@@ -115,7 +115,8 @@ export default function CatalogPage({ deskId, chart }: { deskId: string | null; 
     );
   };
 
-  const badged = rows.some((row) => row.badge);
+  // Untested is every row's default: the column shows only a study's verdict.
+  const badged = rows.some((row) => row.badge?.tested);
   const columns = col.columns([
     col.accessor((row) => row.title, {
       id: "name",
@@ -149,16 +150,22 @@ export default function CatalogPage({ deskId, chart }: { deskId: string | null; 
           col.display({
             id: "ready",
             header: classTitle(cls),
-            meta: { width: badged ? "28%" : "40%", td: "cat-ready" },
+            meta: { width: badged ? "24%" : "36%", td: "cat-ready" },
             cell: (c) => {
               const ready = readyOn(c.row.original.readiness, cls);
-              return ready && <span data-state={ready.state}>{ready.sentence}</span>;
+              return (
+                ready && (
+                  <span data-state={ready.state} data-tip={ready.sentence} data-tip-tap="">
+                    {ready.short}
+                  </span>
+                )
+              );
             },
           }),
         ]
       : []),
-    ...(badged ? [col.display({ id: "badge", header: "Tested", meta: { width: "12%", td: "cat-badge" }, cell: (c) => c.row.original.badge?.text })] : []),
-    col.display({ id: "act", header: "", meta: { width: "12%", td: "cat-act" }, cell: (c) => act(c.row.original) }),
+    ...(badged ? [col.display({ id: "badge", header: "Tested", meta: { width: "12%", td: "cat-badge" }, cell: (c) => (c.row.original.badge?.tested ? c.row.original.badge.text : null) })] : []),
+    col.display({ id: "act", header: "", meta: { width: "16%", td: "cat-act" }, cell: (c) => act(c.row.original) }),
   ]);
 
   // The sheet sits outside the page: the page's descendant rules would reach its table.
@@ -172,7 +179,7 @@ export default function CatalogPage({ deskId, chart }: { deskId: string | null; 
                 Catalog
               </h1>
               <p className="purpose" data-eid="page.purpose">
-                Every pane, indicator, layer, data product and playbook a desk can hold, and what each needs.
+                Add charts, tables and tools to your desk.
               </p>
             </header>
             <div className="cat-find" role="search">

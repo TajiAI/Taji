@@ -9,5 +9,6 @@ reads = ["constituents"]
 [[ui.panes]]
 kind = "taji-sectors.map"
 label = "Sector heatmap"
+description = "An index's members by sector, sized by weight and coloured by the day's move."
 reads = ["/get/constituents"]
 icon = "ui/icon.svg"
