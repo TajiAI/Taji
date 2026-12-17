@@ -9,11 +9,11 @@
 use bytes::Bytes;
 use ibapi::contracts::tick_types::TickType;
 use ibapi::contracts::{
-    Contract, ContractDescription, ContractDetails, MarketRule, OptionChain, PriceIncrement,
-    SecurityType,
+    Contract, ContractDescription, ContractDetails, Expiry, MarketRule, OptionChain,
+    PriceIncrement, SecurityType,
 };
 use ibapi::market_data::historical::{BarSize, HistogramEntry, WhatToShow};
-use ibapi::news::{ArticleType, NewsArticle, NewsArticleBody, NewsProvider};
+use ibapi::news::{ArticleType, NewsArticleBody, NewsHeadline, NewsProvider};
 use ibapi::scanner::ScannerData;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ use taji_plugin::vendor::brokerage::traits::Raw;
 use taji_plugin::vendor::brokerage::{InstrumentClass, Subject};
 use time::OffsetDateTime;
 
+use crate::contract::expiry_text;
 use crate::data::{self, ChainAsk, IbkrData};
 use crate::{Generic, Greeks, IbkrError, Snapshot, Tws};
 
@@ -57,7 +58,7 @@ pub enum SearchFrame {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Description {
     pub contract: Contract,
-    pub derivative_security_types: Vec<String>,
+    pub derivative_security_types: Vec<SecurityType>,
 }
 
 impl From<ContractDescription> for Description {
@@ -173,15 +174,15 @@ impl Headline {
     ///
     /// # Errors
     /// `Api` for a time no instant has.
-    pub fn article(&self) -> Result<(NewsArticle, Option<NewsArticleBody>), IbkrError> {
+    pub fn article(&self) -> Result<(NewsHeadline, Option<NewsArticleBody>), IbkrError> {
         let time = OffsetDateTime::from_unix_timestamp(self.time)
             .map_err(|e| IbkrError::Api(format!("a headline's time: {e}")))?;
-        let article = NewsArticle {
-            time,
+        let article = NewsHeadline {
+            time: Some(time),
             provider_code: self.provider_code.clone(),
             article_id: self.article_id.clone(),
             headline: self.headline.clone(),
-            extra_data: self.extra_data.clone(),
+            extra_data: Some(self.extra_data.clone()).filter(|e| !e.is_empty()),
         };
         let body = self.body.as_ref().map(|body| NewsArticleBody {
             article_type: if body.binary {
@@ -210,7 +211,7 @@ pub struct Secdef {
     pub trading_class: String,
     pub multiplier: String,
     pub exchange: String,
-    pub expirations: Vec<String>,
+    pub expirations: Vec<Expiry>,
     pub strikes: Vec<f64>,
 }
 
@@ -285,7 +286,7 @@ fn contract_words(c: &Contract) -> Value {
         "conid": c.contract_id,
         "symbol": c.symbol.as_str(),
         "local_symbol": c.local_symbol,
-        "security_type": c.security_type.to_string(),
+        "security_type": security_type_text(c),
         "exchange": c.exchange.as_str(),
         "currency": c.currency.as_str(),
     })
@@ -356,12 +357,10 @@ impl IbkrData {
         let (details, rule, ticks) = self.instrument(item).await?;
         let words = contract_words(&details.contract);
         let mut request = vec![call("reqContractDetails", words.clone())];
-        if let Some(id) =
-            (details.market_rule_ids.first()).and_then(|id| id.trim().parse::<i32>().ok())
-        {
+        if let Some(id) = details.market_rule_ids.first() {
             request.push(call("reqMarketRule", json!({ "id": id })));
         }
-        if details.contract.security_type == SecurityType::Stock {
+        if details.contract.security_type == Some(SecurityType::Stock) {
             request.push(call(
                 "reqMktData",
                 json!({ "contract": words.clone(), "generic_ticks": "236" }),
@@ -503,9 +502,11 @@ impl IbkrData {
                         "total": limit }),
             ));
         }
+        // A headline IB stamped with no time is not kept.
         let headlines = headlines
             .into_iter()
-            .map(|(article, body)| {
+            .filter_map(|(article, body)| {
+                let time = article.time?.unix_timestamp();
                 if body.is_some() {
                     request.push(call(
                         "reqNewsArticle",
@@ -513,17 +514,17 @@ impl IbkrData {
                                 "article_id": article.article_id }),
                     ));
                 }
-                Headline {
-                    time: article.time.unix_timestamp(),
+                Some(Headline {
+                    time,
                     provider_code: article.provider_code,
                     article_id: article.article_id,
                     headline: article.headline,
-                    extra_data: article.extra_data,
+                    extra_data: article.extra_data.unwrap_or_default(),
                     body: body.map(|b| Body {
                         binary: b.article_type == ArticleType::Binary,
                         text: b.article_text,
                     }),
-                }
+                })
             })
             .collect();
         keep(
@@ -574,9 +575,17 @@ impl IbkrData {
     }
 }
 
+/// A contract's IB type code (`STK`), empty where it names none.
+fn security_type_text(c: &Contract) -> String {
+    c.security_type
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
 fn option_words(c: &Contract) -> Value {
     let mut words = contract_words(c);
-    words["expiry"] = c.last_trade_date_or_contract_month.clone().into();
+    words["expiry"] = expiry_text(c.last_trade_date_or_contract_month.as_ref()).into();
     words["right"] = c.right.map(|r| r.as_str()).into();
     words["trading_class"] = c.trading_class.clone().into();
     words
@@ -605,7 +614,7 @@ pub async fn chain_root_raw(
         call(
             "reqSecDefOptParams",
             json!({ "symbol": chain.underlying_contract.symbol.as_str(),
-                    "security_type": chain.underlying_contract.security_type.to_string(),
+                    "security_type": security_type_text(&chain.underlying_contract),
                     "conid": chain.conid }),
         ),
     ];
@@ -704,12 +713,12 @@ mod tests {
     #[test]
     fn a_headline_and_a_rule_round_trip() {
         let at = OffsetDateTime::from_unix_timestamp(1_704_205_800).unwrap();
-        let article = NewsArticle {
-            time: at,
+        let article = NewsHeadline {
+            time: Some(at),
             provider_code: "BRFG".into(),
             article_id: "BRFG$1".into(),
             headline: "h".into(),
-            extra_data: "x".into(),
+            extra_data: Some("x".into()),
         };
         let body = NewsArticleBody {
             article_type: ArticleType::Binary,

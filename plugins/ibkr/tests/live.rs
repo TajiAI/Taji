@@ -294,7 +294,9 @@ async fn matching_symbols_answers_a_pattern() {
             .map(|d| {
                 format!(
                     "{} {} {}",
-                    d.contract.symbol, d.contract.security_type, d.contract.primary_exchange
+                    d.contract.symbol,
+                    d.contract.security_type.as_ref().map_or("", |t| t.as_str()),
+                    d.contract.primary_exchange
                 )
             })
             .collect::<Vec<_>>()
@@ -323,11 +325,7 @@ async fn market_rule_answers_the_listings_ladder() {
         details.liquid_hours,
         details.trading_hours
     );
-    if let Some(id) = details
-        .market_rule_ids
-        .first()
-        .and_then(|id| id.parse().ok())
-    {
+    if let Some(id) = details.market_rule_ids.first().copied() {
         println!("market_rule {id} {:?}", tws.market_rule(id).await);
     }
     client.disconnect().await;
@@ -341,7 +339,7 @@ async fn depth_exchanges_list() {
     };
     let rows = tws.market_depth_exchanges().await.map(|rows| {
         rows.iter()
-            .map(|r| format!("{} {}", r.exchange_name, r.security_type))
+            .map(|r| format!("{} {:?}", r.exchange, r.security_type))
             .collect::<Vec<_>>()
     });
     read_cell("equity", "depth_exchanges", &rows);
@@ -383,16 +381,11 @@ async fn the_paper_gateway_lists_completed_rows_with_their_client_id() {
     };
     let completed = tws.completed_orders(true).await;
     read_cell("account", "completed_orders", &completed);
-    for row in completed.expect("completed") {
-        if let Orders::OrderData(data) = row {
-            println!(
-                "completed client_id {} perm_id {} order_ref {:?} status {:?}",
-                data.order.client_id,
-                data.order.perm_id,
-                data.order.order_ref,
-                data.order_state.status
-            );
-        }
+    for data in completed.expect("completed") {
+        println!(
+            "completed client_id {} perm_id {} order_ref {:?} status {:?}",
+            data.order.client_id, data.order.perm_id, data.order.order_ref, data.order_state.status
+        );
     }
     let week = (taji_plugin::clock::now() - jiff::SignedDuration::from_hours(7 * 24))
         .strftime("%Y%m%d-%H:%M:%S")
@@ -424,7 +417,7 @@ async fn open_rows_echo_their_constraint_words() {
     let open = tws.all_open_orders().await;
     read_cell("account", "open_orders", &open);
     for row in open.expect("open orders") {
-        if let Orders::OrderData(data) = row
+        if let Orders::OpenOrder(data) = row
             && only.as_ref().is_none_or(|r| {
                 let got = &data.order.order_ref;
                 got == r
@@ -440,7 +433,7 @@ async fn open_rows_echo_their_constraint_words() {
                 .collect();
             println!(
                 "open {} echo {} type {:?} aux {:?} percent {:?} oca {:?} {:?} adjust {:?} at {:?} stop {:?} limit {:?} \
-                 trail {:?} unit {} scale {:?} {:?} {:?} algo {:?} {:?} trigger {:?} conditions {:?} status {:?} \
+                 trail {:?} unit {:?} scale {:?} {:?} {:?} algo {:?} {:?} trigger {:?} conditions {:?} status {:?} \
                  lmt {:?} vol {:?} {:?} continuous {} reference {:?} range {:?} {:?} dn {:?} hedge {:?} block {} legs {}",
                 o.order_ref,
                 words.join(","),
@@ -470,7 +463,7 @@ async fn open_rows_echo_their_constraint_words() {
                 o.reference_price_type,
                 o.stock_range_lower,
                 o.stock_range_upper,
-                o.delta_neutral_order_type,
+                o.delta_neutral,
                 o.hedge_type,
                 o.block_order,
                 data.contract.combo_legs.len()
@@ -599,7 +592,7 @@ async fn a_what_if_answers_an_estimate_and_places_nothing() {
     let order = ibapi::orders::Order {
         action: ibapi::orders::Action::Buy,
         total_quantity: 1.0,
-        order_type: "LMT".into(),
+        order_type: Some(ibapi::orders::OrderType::Limit),
         limit_price: Some(1.0),
         account: accounts[0].clone(),
         transmit: true,
@@ -640,7 +633,7 @@ async fn the_aapl_chain_lists_expirations_and_strikes() {
                         r.trading_class,
                         r.multiplier,
                         r.expirations.len(),
-                        r.expirations.iter().min(),
+                        r.expirations.iter().map(ToString::to_string).min(),
                         r.strikes.len()
                     )
                 })
@@ -713,7 +706,7 @@ async fn implied_volatility_answers_greeks() {
         return;
     };
     let (contract, last) = near_call(tws.as_ref()).await;
-    let last = last.unwrap_or(contract.strike);
+    let last = last.unwrap_or(contract.strike.unwrap_or_default());
     let answer = tws.implied_volatility(contract, 5.0, last).await;
     read_cell("option", "implied_volatility", &answer);
     println!("calculate_implied_volatility at 5.00 under {last} {answer:?}");
@@ -727,7 +720,7 @@ async fn option_price_answers_a_price() {
         return;
     };
     let (contract, last) = near_call(tws.as_ref()).await;
-    let last = last.unwrap_or(contract.strike);
+    let last = last.unwrap_or(contract.strike.unwrap_or_default());
     let answer = tws.option_price(contract, 0.3, last).await;
     read_cell("option", "option_price", &answer);
     println!("calculate_option_price at 0.3 vol under {last} {answer:?}");
@@ -786,7 +779,7 @@ async fn the_paper_gateway_answers_a_future() {
         .flatten()
         .map(|d| {
             format!(
-                "{} {} conid {} {} x{} expiry {:?} month {}",
+                "{} {} conid {} {} x{:?} expiry {:?} month {:?}",
                 taji_ibkr::contract::spell(&d.contract),
                 d.contract.local_symbol,
                 d.contract.contract_id,
@@ -862,7 +855,7 @@ async fn a_future_what_if_answers_an_estimate_and_places_nothing() {
     let order = ibapi::orders::Order {
         action: ibapi::orders::Action::Buy,
         total_quantity: 1.0,
-        order_type: "LMT".into(),
+        order_type: Some(ibapi::orders::OrderType::Limit),
         limit_price: Some(limit),
         account: accounts[0].clone(),
         transmit: true,
@@ -948,7 +941,7 @@ async fn the_paper_gateway_answers_a_future_option() {
             taji_ibkr::contract::spell(&d.contract),
             d.contract.contract_id,
             d.contract.trading_class.clone(),
-            d.contract.multiplier.clone()
+            d.contract.multiplier
         ))
     );
     if let Ok(d) = listed {
@@ -1048,7 +1041,7 @@ async fn held_future_option_lookups() {
     let held: Vec<_> = positions
         .expect("positions")
         .into_iter()
-        .filter(|p| p.contract.security_type == SecurityType::FuturesOption)
+        .filter(|p| p.contract.security_type == Some(SecurityType::FuturesOption))
         .collect();
     println!(
         "accounts {:?}, {} future option row(s)",
@@ -1057,7 +1050,7 @@ async fn held_future_option_lookups() {
     );
     async fn ask(tws: &dyn Tws, label: &str, c: Contract) {
         println!(
-            "  ASK {label}: conid {} symbol {:?} sec {:?} ltd {:?} strike {} right {:?} class {:?} exchange {:?} currency {:?} multiplier {:?}",
+            "  ASK {label}: conid {} symbol {:?} sec {:?} ltd {:?} strike {:?} right {:?} class {:?} exchange {:?} currency {:?} multiplier {:?}",
             c.contract_id,
             c.symbol,
             c.security_type,
@@ -1079,7 +1072,7 @@ async fn held_future_option_lookups() {
                         d.contract.local_symbol,
                         d.contract.last_trade_date_or_contract_month,
                         d.contract_month,
-                        d.under_contract_id,
+                        d.underlying_contract_id,
                         d.contract.exchange,
                         d.contract.trading_class
                     );
@@ -1091,7 +1084,7 @@ async fn held_future_option_lookups() {
     for p in held {
         let o = &p.contract;
         println!(
-            "POSITION {} net {}: conid {} symbol {:?} local {:?} ltd {:?} strike {} right {:?} multiplier {:?} exchange {:?} primary {:?} currency {:?} class {:?} sec {:?}",
+            "POSITION {} net {}: conid {} symbol {:?} local {:?} ltd {:?} strike {:?} right {:?} multiplier {:?} exchange {:?} primary {:?} currency {:?} class {:?} sec {:?}",
             p.account,
             p.position,
             o.contract_id,
@@ -1109,7 +1102,7 @@ async fn held_future_option_lookups() {
         );
         let by_conid = |exchange: &str| Contract {
             contract_id: o.contract_id,
-            security_type: SecurityType::FuturesOption,
+            security_type: Some(SecurityType::FuturesOption),
             currency: "USD".into(),
             exchange: exchange.into(),
             ..Contract::default()
@@ -1124,7 +1117,7 @@ async fn held_future_option_lookups() {
         // Round 7's ask, as `future_option_spelling` builds it.
         let fields = |exchange: &str| Contract {
             symbol: o.symbol.clone(),
-            security_type: SecurityType::FuturesOption,
+            security_type: Some(SecurityType::FuturesOption),
             last_trade_date_or_contract_month: o.last_trade_date_or_contract_month.clone(),
             strike: o.strike,
             right: o.right,
@@ -1147,7 +1140,7 @@ async fn held_future_option_lookups() {
         )
         .await;
         let mut multiplied = fields("");
-        multiplied.multiplier = o.multiplier.clone();
+        multiplied.multiplier = o.multiplier;
         ask(
             tws.as_ref(),
             "6 fields + multiplier, exchange \"\"",
@@ -1158,9 +1151,8 @@ async fn held_future_option_lookups() {
         let mut month = fields("");
         month.last_trade_date_or_contract_month = o
             .last_trade_date_or_contract_month
-            .get(..6)
-            .unwrap_or_default()
-            .to_string();
+            .as_ref()
+            .and_then(|e| e.to_string().get(..6)?.parse().ok());
         ask(
             tws.as_ref(),
             "7 fields with YYYYMM (the resolver's shape)",
@@ -1181,7 +1173,7 @@ async fn held_future_option_lookups() {
                     .contract_details(c)
                     .await
                     .ok()
-                    .and_then(|rows| rows.first().map(|d| d.under_contract_id))
+                    .and_then(|rows| rows.first().map(|d| d.underlying_contract_id))
                     .filter(|id| *id != 0);
             }
         }
@@ -1189,25 +1181,25 @@ async fn held_future_option_lookups() {
             Some(under) => {
                 let future = |exchange: &str| Contract {
                     contract_id: under,
-                    security_type: SecurityType::Future,
+                    security_type: Some(SecurityType::Future),
                     currency: "USD".into(),
                     exchange: exchange.into(),
                     ..Contract::default()
                 };
                 ask(
                     tws.as_ref(),
-                    "8 the future by under_contract_id, exchange \"\"",
+                    "8 the future by underlying_contract_id, exchange \"\"",
                     future(""),
                 )
                 .await;
                 ask(
                     tws.as_ref(),
-                    "9 the future by under_contract_id, exchange CME",
+                    "9 the future by underlying_contract_id, exchange CME",
                     future("CME"),
                 )
                 .await;
             }
-            None => println!("  8/9 skipped: no ask answered an under_contract_id"),
+            None => println!("  8/9 skipped: no ask answered an underlying_contract_id"),
         }
         println!(
             "  future_option_spelling -> {:?}",
@@ -1323,7 +1315,7 @@ async fn crypto_what_if_measures_the_tifs() {
                 action: ibapi::orders::Action::Buy,
                 total_quantity: qty,
                 cash_qty: cash,
-                order_type: order_type.into(),
+                order_type: order_type.parse().ok(),
                 limit_price,
                 tif: tif.clone(),
                 good_till_date,
@@ -1630,7 +1622,7 @@ async fn matching_symbols_answers_crypto_and_index() {
                     format!(
                         "{} {} {} {} {}",
                         d.contract.symbol,
-                        d.contract.security_type,
+                        d.contract.security_type.as_ref().map_or("", |t| t.as_str()),
                         d.contract.exchange,
                         d.contract.primary_exchange,
                         d.contract.currency
@@ -1961,7 +1953,7 @@ async fn open_rows(tws: &dyn Tws, key: &str) -> Vec<OrderData> {
         .expect("open orders")
         .into_iter()
         .filter_map(|row| match row {
-            Orders::OrderData(data)
+            Orders::OpenOrder(data)
                 if data.order.order_ref == key
                     || data
                         .order
@@ -3028,7 +3020,10 @@ order_test!(equity_bracket_adjust, "equity", "adjust", |p| {
             .collect();
         assert!(words.contains(&"adjust"), "the :sl echoes {words:?}");
         assert!(
-            sl.order.adjusted_order_type.contains("TRAIL"),
+            sl.order
+                .adjusted_order_type
+                .as_ref()
+                .is_some_and(|t| t.as_str().contains("TRAIL")),
             "adjusted to {:?}",
             sl.order.adjusted_order_type
         );
@@ -3902,9 +3897,8 @@ async fn ladder(tws: &dyn Tws, contract: &str, exchange: &str) -> Vec<(f64, f64)
         .market_rule_ids
         .get(at)
         .or_else(|| details.market_rule_ids.first())
-        .expect("a market rule")
-        .parse()
-        .expect("a rule id");
+        .copied()
+        .expect("a market rule");
     let rule = tws.market_rule(id).await.expect("the market rule");
     println!(
         "{contract} min_tick {} exchanges {:?} rules {:?}: rule {id} {:?}",
@@ -4112,7 +4106,11 @@ async fn fop_ctx(tws: &Arc<dyn Tws>) -> Option<FopCtx> {
     )
     .await
     .expect("the chain");
-    let month = &front.contract_month;
+    let month = &front
+        .contract_month
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
     let in_month: Vec<_> = chain
         .rows
         .iter()
@@ -4168,7 +4166,7 @@ async fn fop_ctx(tws: &Arc<dyn Tws>) -> Option<FopCtx> {
                 } else {
                     0.25
                 },
-                point: details.contract.multiplier.parse().unwrap_or(20.0),
+                point: details.contract.multiplier.unwrap_or(20.0),
                 weekly,
             })
         }

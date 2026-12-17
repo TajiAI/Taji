@@ -351,7 +351,7 @@ version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.chrono]]
-version = "0.4.45"
+version = "0.4.46"
 criteria = "safe-to-deploy"
 
 [[exemptions.chrono-tz]]
@@ -627,7 +627,7 @@ version = "2.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.env_logger]]
-version = "0.11.12"
+version = "0.11.13"
 criteria = "safe-to-deploy"
 
 [[exemptions.equivalent]]
@@ -720,6 +720,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.getrandom]]
 version = "0.3.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.getrandom]]
+version = "0.4.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.ghash]]
@@ -823,7 +827,7 @@ version = "0.1.65"
 criteria = "safe-to-deploy"
 
 [[exemptions.ibapi]]
-version = "5.8.0"
+version = "6.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.icu_collections]]
@@ -903,7 +907,7 @@ version = "0.2.46"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff]]
-version = "1.1.0"
+version = "1.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-core]]
@@ -911,7 +915,7 @@ version = "0.1.8"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-core]]
-version = "1.1.0"
+version = "1.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-static]]
@@ -919,7 +923,7 @@ version = "0.2.46"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-static]]
-version = "1.1.0"
+version = "1.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-tzdb]]
@@ -1515,7 +1519,7 @@ version = "5.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.r-efi]]
-version = "6.0.0"
+version = "7.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rand]]
@@ -1527,7 +1531,7 @@ version = "0.9.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.rand]]
-version = "0.10.4"
+version = "0.10.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.rand_chacha]]
@@ -1547,7 +1551,7 @@ version = "1.12.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rcgen]]
-version = "0.14.11"
+version = "0.14.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.recursive]]
@@ -1659,7 +1663,7 @@ version = "1.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.48"
+version = "0.23.49"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-native-certs]]
@@ -1971,7 +1975,7 @@ version = "0.4.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio]]
-version = "1.54.1"
+version = "1.54.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-macros]]

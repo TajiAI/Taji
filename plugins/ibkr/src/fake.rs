@@ -10,7 +10,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ibapi::Notice;
 use ibapi::accounts::{AccountSummary, PnL, PnLSingle, Position};
 use ibapi::contracts::tick_types::TickType;
 use ibapi::contracts::{
@@ -22,12 +21,14 @@ use ibapi::market_data::historical::{
     WhatToShow,
 };
 use ibapi::market_data::realtime::{
-    Bar as RealtimeBar, DepthMarketDataDescription, MarketDepths, TickTypes, Trade,
+    Bar as RealtimeBar, DepthMarketDataDescription, MarketDepths, TickTypes,
 };
 use ibapi::market_data::{MarketDataType, TradingHours};
-use ibapi::news::{NewsArticle, NewsArticleBody, NewsProvider};
+use ibapi::news::{NewsArticleBody, NewsHeadline, NewsProvider};
+use ibapi::notices::Notice;
 use ibapi::orders::{
-    Executions, ExerciseAction, ExerciseOptions, Order, OrderData, OrderState, OrderUpdate, Orders,
+    CompletedOrder, Executions, ExerciseAction, Order, OrderData, OrderState, OrderUpdate, Orders,
+    PlaceOrder,
 };
 use ibapi::scanner::{ScannerData, ScannerSubscription};
 use ibapi::wsh::{WshEventData, WshMetadata};
@@ -76,7 +77,7 @@ pub fn option_key(contract: &Contract) -> String {
     format!(
         "{} {} {}",
         contract.symbol,
-        contract.last_trade_date_or_contract_month,
+        crate::contract::expiry_text(contract.last_trade_date_or_contract_month.as_ref()),
         contract.right.map_or("", |r| r.as_str())
     )
 }
@@ -121,7 +122,7 @@ pub struct FakeTws {
     pub exercised: Mutex<Vec<Exercised>>,
     /// What the next exercise's stream carries before it ends; empty is a
     /// Gateway that never answers.
-    pub exercise_frames: Mutex<Vec<Frame<ExerciseOptions>>>,
+    pub exercise_frames: Mutex<Vec<Frame<PlaceOrder>>>,
     /// What the next `cancel_order` answers instead of `Ok`; the attempt is
     /// still recorded.
     pub cancel_err: Mutex<Option<IbkrError>>,
@@ -183,7 +184,7 @@ pub struct FakeTws {
     pub streams: Mutex<Vec<String>>,
     bars: Mutex<Option<mpsc::UnboundedSender<Frame<RealtimeBar>>>>,
     ticks: Mutex<Option<mpsc::UnboundedSender<Frame<TickTypes>>>>,
-    trades: Mutex<Option<mpsc::UnboundedSender<Frame<Trade>>>>,
+    trades: Mutex<Option<mpsc::UnboundedSender<Frame<TickLast>>>>,
     books: Mutex<Option<mpsc::UnboundedSender<Frame<MarketDepths>>>>,
     /// Every option quote stream, by its contract's local symbol (a future
     /// option's Taji spelling where it has none).
@@ -193,7 +194,7 @@ pub struct FakeTws {
     displaced: Mutex<Vec<mpsc::UnboundedSender<Frame<TickTypes>>>>,
     pub providers: Mutex<Vec<NewsProvider>>,
     /// `historical_news`' headlines, and each ask as `(conid, codes, total)`.
-    pub articles: Mutex<Vec<NewsArticle>>,
+    pub articles: Mutex<Vec<NewsHeadline>>,
     pub news_asked: Mutex<Vec<(i32, Vec<String>, u8)>>,
     /// Bodies by `(provider code, article id)`; one absent never answers.
     pub bodies: Mutex<BTreeMap<(String, String), NewsArticleBody>>,
@@ -261,7 +262,7 @@ impl FakeTws {
             .is_some_and(|(_, tx)| tx.send(frame).is_ok())
     }
 
-    pub fn push_trade(&self, frame: Frame<Trade>) -> bool {
+    pub fn push_trade(&self, frame: Frame<TickLast>) -> bool {
         push(&self.trades, frame)
     }
 
@@ -371,7 +372,7 @@ impl Tws for FakeTws {
         let key = option_key(&contract);
         let keyed = matches!(
             contract.security_type,
-            SecurityType::Option | SecurityType::FuturesOption
+            Some(SecurityType::Option | SecurityType::FuturesOption)
         )
         .then(|| {
             lock(&self.option_details)
@@ -380,7 +381,9 @@ impl Tws for FakeTws {
                 .map(|(_, rows)| {
                     // IB answers the one strike asked, every strike for none.
                     rows.iter()
-                        .filter(|r| contract.strike == 0.0 || r.contract.strike == contract.strike)
+                        .filter(|r| {
+                            contract.strike.is_none() || r.contract.strike == contract.strike
+                        })
                         .cloned()
                         .collect()
                 })
@@ -467,7 +470,10 @@ impl Tws for FakeTws {
             .map(
                 |(contract, derivative_security_types)| ContractDescription {
                     contract: contract.clone(),
-                    derivative_security_types: derivative_security_types.clone(),
+                    derivative_security_types: derivative_security_types
+                        .iter()
+                        .map(|t| t.parse().expect("a wire security type"))
+                        .collect(),
                 },
             )
             .collect();
@@ -489,7 +495,11 @@ impl Tws for FakeTws {
                 trading_class: row.trading_class.clone(),
                 multiplier: row.multiplier.clone(),
                 exchange: row.exchange.clone(),
-                expirations: row.expirations.clone(),
+                expirations: row
+                    .expirations
+                    .iter()
+                    .map(|e| e.parse().expect("an expiry"))
+                    .collect(),
                 strikes: row.strikes.clone(),
             })
             .collect();
@@ -538,8 +548,8 @@ impl Tws for FakeTws {
         let rows = lock(&self.depth)
             .iter()
             .map(|(exchange, kind)| DepthMarketDataDescription {
-                exchange_name: exchange.clone(),
-                security_type: kind.clone(),
+                exchange: exchange.clone(),
+                security_type: kind.parse().ok(),
                 ..DepthMarketDataDescription::default()
             })
             .collect();
@@ -562,7 +572,7 @@ impl Tws for FakeTws {
         Box::pin(async move {
             let (daily_pnl, unrealized_pnl, realized_pnl) = held.ok_or_else(silent)?;
             Ok(PnL {
-                daily_pnl,
+                daily_pnl: Some(daily_pnl),
                 unrealized_pnl,
                 realized_pnl,
             })
@@ -580,10 +590,10 @@ impl Tws for FakeTws {
                 held.ok_or_else(silent)?;
             Ok(PnLSingle {
                 position,
-                daily_pnl,
-                unrealized_pnl,
-                realized_pnl,
-                value,
+                daily_pnl: Some(daily_pnl),
+                unrealized_pnl: Some(unrealized_pnl),
+                realized_pnl: Some(realized_pnl),
+                value: Some(value),
             })
         })
     }
@@ -627,7 +637,9 @@ impl Tws for FakeTws {
             .iter()
             .map(|row| match row {
                 Executions::ExecutionData(e) => Executions::ExecutionData(e.clone()),
-                Executions::CommissionReport(c) => Executions::CommissionReport(c.clone()),
+                Executions::CommissionAndFeesReport(c) => {
+                    Executions::CommissionAndFeesReport(c.clone())
+                }
             })
             .collect();
         Box::pin(async move { Ok(rows) })
@@ -674,7 +686,6 @@ impl Tws for FakeTws {
         if let Some(state) = &held {
             self.push(OrderEvent::Update(Box::new(OrderUpdate::OpenOrder(
                 OrderData {
-                    order_id,
                     contract,
                     order: Order {
                         order_id,
@@ -697,7 +708,7 @@ impl Tws for FakeTws {
         qty: i32,
         account: String,
         ovrd: bool,
-    ) -> TwsFut<'_, Frames<ExerciseOptions>> {
+    ) -> TwsFut<'_, Frames<PlaceOrder>> {
         self.ids.fetch_add(1, Ordering::SeqCst);
         lock(&self.exercised).push((contract.contract_id, action, qty, account, ovrd));
         let (tx, rx) = mpsc::unbounded_channel();
@@ -719,7 +730,7 @@ impl Tws for FakeTws {
             .iter()
             .flat_map(|(data, status)| {
                 [
-                    Orders::OrderData(data.clone()),
+                    Orders::OpenOrder(data.clone()),
                     ibapi::orders::Orders::OrderStatus(status.clone()),
                 ]
             })
@@ -727,13 +738,14 @@ impl Tws for FakeTws {
         Box::pin(async move { Ok(rows) })
     }
 
-    fn completed_orders(&self, _api_only: bool) -> TwsFut<'_, Vec<Orders>> {
+    fn completed_orders(&self, _api_only: bool) -> TwsFut<'_, Vec<CompletedOrder>> {
         let rows = lock(&self.completed)
             .iter()
             .cloned()
-            .map(|mut data| {
-                data.order_id = -1;
-                Orders::OrderData(data)
+            .map(|data| CompletedOrder {
+                contract: data.contract,
+                order: data.order,
+                order_state: data.order_state,
             })
             .collect();
         Box::pin(async move { Ok(rows) })
@@ -828,7 +840,7 @@ impl Tws for FakeTws {
     ) -> TwsFut<'_, Frames<TickTypes>> {
         if matches!(
             contract.security_type,
-            SecurityType::Option | SecurityType::FuturesOption
+            Some(SecurityType::Option | SecurityType::FuturesOption)
         ) {
             // A future option built off a chain has no local symbol: its
             // Taji spelling keys it.
@@ -852,7 +864,7 @@ impl Tws for FakeTws {
         self.open(&self.ticks, asked)
     }
 
-    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<Trade>> {
+    fn tick_by_tick_last(&self, contract: Contract) -> TwsFut<'_, Frames<TickLast>> {
         let asked = format!("tick_by_tick {}", contract.symbol);
         self.open(&self.trades, asked)
     }
@@ -875,7 +887,7 @@ impl Tws for FakeTws {
         _start: OffsetDateTime,
         _end: OffsetDateTime,
         total: u8,
-    ) -> TwsFut<'_, Vec<NewsArticle>> {
+    ) -> TwsFut<'_, Vec<NewsHeadline>> {
         lock(&self.news_asked).push((conid, codes, total));
         let articles = lock(&self.articles).clone();
         Box::pin(async move { Ok(articles) })
