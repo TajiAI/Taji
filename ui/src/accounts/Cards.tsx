@@ -26,13 +26,20 @@ function Cell({ label, value, cls, caption, tip, eid }: { label: string; value: 
   );
 }
 
-/** Net liquidation, today, open risk to stops, cash and buying power, across the accounts in scope. */
+/** Net liquidation, today, open risk to stops, cash and buying power, across the accounts in scope; one line while none is stated. */
 export function Totals({ book }: { book: BookNode }) {
   const { totals } = book;
   const one = book.accounts.length === 1 ? book.accounts[0]! : null;
   const held = book.positions.filter((p) => Number(p.gross) !== 0);
   // The kernel's own cover per position, `400 of 600 AMD stopped`: the first stopped one, the rest in its tip.
   const stopped = held.filter((p) => Number(p.stopped) !== 0).map((p) => `${stopWords(p.stopped, p.gross)} ${p.symbol} stopped`);
+  // Every tile would be a dash: one line in their place.
+  if ([totals.equity, totals.day_pnl, totals.open_risk, totals.cash, one ? one.buying_power : ""].every((v) => v === null))
+    return (
+      <p className="ac-none" data-eid="accounts.totals.empty">
+        Your {book.stage} book is empty. Place a trade from the chart.
+      </p>
+    );
   return (
     <div className="ac-totals" data-eid="accounts.totals">
       <Cell eid="accounts.totals.equity" label="Net liquidation" value={money(totals.equity)} tip={leftOut(book, totals.unstated.equity)} />

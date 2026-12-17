@@ -4017,7 +4017,7 @@ const AGENT_MANY = [
   { id: "claude", name: "Claude Code", installed: true, why: null, last: false },
   { id: "codex", name: "Codex", installed: true, why: null, last: true },
   { id: "antigravity", name: "Antigravity", installed: false, why: "Antigravity is not installed on this device.", last: false },
-  { id: "grok", name: "Grok", installed: false, why: "Grok is not installed on this device.", last: false },
+  { id: "grok", name: "Grok Build", installed: false, why: "Grok Build is not installed on this device.", last: false },
   { id: "cursor", name: "Cursor", installed: true, why: null, last: false },
   { id: "muse", name: "Muse", installed: true, why: null, last: false },
 ];
@@ -10118,7 +10118,7 @@ const AGENTS = [
   { id: "claude", name: "Claude Code", installed: true, why: null, last: true },
   { id: "codex", name: "Codex", installed: true, why: null, last: false },
   { id: "antigravity", name: "Antigravity", installed: true, why: null, last: false },
-  { id: "grok", name: "Grok", installed: true, why: null, last: false },
+  { id: "grok", name: "Grok Build", installed: true, why: null, last: false },
 ];
 /** Claude Code's options as claude-agent-acp 0.99.0 serves them (three of its models), less bypass. */
 const CLAUDE_CONFIG = [
@@ -10487,7 +10487,7 @@ const asking = (frames: [string, unknown][], tree: Tree = {}) => ({
 SCENES.push(
   {
     id: "agent-picker",
-    title: "The AI Agent open for the first time: New chat, Claude Code and Codex to pick, the composer waiting",
+    title: "The AI Agent open for the first time: one sentence, Connect Claude Code, Codex behind Other apps",
     url: "?view=desk",
     tree: { ...axisScene(TICKER), "agent/adapters": AGENTS.map((one) => ({ ...one, last: false })) },
     book: PAPER,
@@ -10495,7 +10495,7 @@ SCENES.push(
   },
   {
     id: "agent-missing",
-    title: "The picker with Claude Code not installed: its chip disabled, its reason under the agents, Codex to pick",
+    title: "The picker with Claude Code not installed: Connect Codex, Claude Code behind Other apps with its reason",
     url: "?view=desk",
     tree: { ...axisScene(TICKER), "agent/adapters": [{ ...AGENTS[0], installed: false, why: "Claude Code is not installed on this device." }, AGENTS[1]] },
     book: PAPER,
@@ -14997,7 +14997,7 @@ SCENES.push(
   withBook({ id: "trading-stalled", title: "The book pane before `ui` and its books answer: the figures blank, the tabs' heads over no rows, no empty line", url: "?view=desk", tree: watchlistScene(), book: PAPER, settings: tradingOpen("positions"), stall: { [`/${PAST_LAYOUT}/`]: Infinity } }),
   withBook({ id: "trading-refused", title: "The book pane when `ui` is refused: the kernel's words in the figures' strip, the heads over no rows", url: "?view=desk", tree: watchlistScene(), book: PAPER, settings: tradingOpen("positions"), refuse: "^ui$" }),
   panelAt("alertspanel-refused", "The Alerts pane when the desk's alerts are refused: Alerts | Log over the kernel's words", { refuse: "^desk/[^/]+/watches$" }),
-  { id: "agent-agents-refused", title: "The AI Agent when its agent list is refused: Which agent should help? over the kernel's words", url: "?view=desk", tree: { ...axisScene(TICKER), "agent/adapters": AGENTS }, book: PAPER, settings: { "taji.agent": "float" }, refuse: "^agent/adapters$" },
+  { id: "agent-agents-refused", title: "The AI Agent when its agent list is refused: its sentence over the kernel's words", url: "?view=desk", tree: { ...axisScene(TICKER), "agent/adapters": AGENTS }, book: PAPER, settings: { "taji.agent": "float" }, refuse: "^agent/adapters$" },
   { id: "symbol-info-refused", title: "Symbol info when SPY's details are refused: the kernel's words in the groups' place, the session bar beneath", url: "?view=desk", tree: axisScene(TICKER), book: PAPER, hover: '[data-eid="pane.legend.identity"]', press: ["More for SPY", "Symbol info…"], refuse: "get/details" },
   { id: "chart-view-refused", title: "A chart whose view is refused: the pane says Taji could not read this chart and the kernel's line", url: "?view=desk", tree: watchlistScene(), book: PAPER, refuse: "desk/[^/]+/chart(/\\d+)?/view$" },
   advancedScene("advanced-details-refused", "The Advanced view when every details read is refused: each row's name says the kernel's words, its market cap and ratios blank", { refuse: "get/details" }),

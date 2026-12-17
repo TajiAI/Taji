@@ -1,6 +1,6 @@
 // Chapter 4, "Measured in the open", on the storyboard's clock: from chapter 3's desk, the call wall's touches replayed, the
 // card taking the code's place, the replays fanned on the chart, the card's badge and Levels' count flipping to tested as the verdict posts.
-// The kernel strip reads the study's run: running as it is asked, done as its card lands.
+// The readout reads the study's run: running as it is asked, done as its card lands.
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { SCENES } from "../scenes";
 import { said } from "../site";
