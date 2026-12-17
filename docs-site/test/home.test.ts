@@ -75,12 +75,11 @@ test('providers: each brokerage and data provider from its manifest, linked to i
   for (const x of Object.values(p).flat()) assert.match(x.to, /^\/catalog\//);
 });
 
-test('features: every taji-* plugin with its opening sentence and what it needs', () => {
+test('features: every taji-* plugin with its title, linked to its catalog page', () => {
   const f = features();
   assert.deepEqual(f.map((x) => x.id), ['taji-darkpool', 'taji-gex', 'taji-orderflow', 'taji-sectors']);
   for (const x of f) {
-    assert.match(x.summary, /\.$/);
-    assert.ok(x.needs.length > 0);
+    assert.ok(x.name && !x.name.startsWith('#'), x.id);
     assert.match(x.to, /^\/catalog\/taji-/);
   }
 });

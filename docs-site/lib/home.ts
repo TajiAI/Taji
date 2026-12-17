@@ -72,25 +72,18 @@ export function providers(): Record<(typeof PROVIDER_GROUPS)[number], Provider[]
   return out;
 }
 
-export type Feature = { id: string; name: string; summary: string; needs: string; to: string };
+export type Feature = { id: string; name: string; to: string };
 
-// Taji's own feature plugins (`plugins/taji-*`), each from its README: the title, the first sentence,
-// and the first line under "## What it needs".
+// Taji's own feature plugins (`plugins/taji-*`), each named by its README's title; the home writes its card copy.
 export function features(): Feature[] {
   return fs
     .globSync('taji-*/README.md', { cwd: path.join(REPO, 'plugins') })
     .sort()
     .map((file) => {
       const id = path.dirname(file);
-      const lines = fs.readFileSync(path.join(REPO, 'plugins', file), 'utf8').split('\n');
-      const after = (i: number) => lines.slice(i + 1).find((l) => l.trim())?.trim();
-      const name = lines[0].replace(/^# /, '');
-      const summary = after(0)?.split(/(?<=\.) /)[0];
-      const needs = after(lines.indexOf('## What it needs'));
+      const name = fs.readFileSync(path.join(REPO, 'plugins', file), 'utf8').split('\n')[0].replace(/^# /, '');
       const to = route(`plugins/${id}/README.md`);
-      if (!summary || !to || !needs || lines.indexOf('## What it needs') < 0) {
-        throw new Error(`plugins/${file}: a feature plugin opens with a sentence and has a "## What it needs" line`);
-      }
-      return { id, name, summary, needs, to };
+      if (!to) throw new Error(`plugins/${file}: no route`);
+      return { id, name, to };
     });
 }
