@@ -3,7 +3,7 @@
 // `stdio.test.ts`, one line per field.
 import { expect, test } from "bun:test";
 import linkedNode from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
-import { choose, type Credential, dataLink, FORMS, type Link, linked, menu, remoteForm, voiceLink } from "./link";
+import { choose, type Credential, dataLink, FORMS, formState, type Link, linked, menu, remoteForm, voiceLink } from "./link";
 import type { Wire } from "./wire";
 
 /** One account row, as `link.accounts` holds it. `tail` is the venue's last four. */
@@ -41,14 +41,15 @@ test("the menu numbers every form in declaration order and ends with done", () =
     "3  databento          not linked",
     "4  massive            not linked",
     "5  alpaca-live",
-    "6  robinhood-agentic",
-    "7  ibkr-paper",
-    "8  ibkr-live",
-    "9  schwab",
-    "10  tradovate-demo",
-    "11  tradovate-live",
-    "12  alias              rename an account",
-    "13  remote             set up in Taji's window",
+    "6  tradestation-live",
+    "7  robinhood-agentic",
+    "8  ibkr-paper",
+    "9  ibkr-live",
+    "10  schwab",
+    "11  tradovate-demo",
+    "12  tradovate-live",
+    "13  alias              rename an account",
+    "14  remote             set up in Taji's window",
     "0  done",
   ]);
 });
@@ -68,15 +69,25 @@ test("the menu says what is linked beside the form that linked it", () => {
   expect(live[4]).toContain("linked · 999000001");
 });
 
+test("each TradeStation form lists only its own env's accounts", () => {
+  const link = {
+    ...NOTHING,
+    venues: { tradestation: { provider: "tradestation", method: "oauth", tier: null, sealed: { paper: true, live: true }, source: "vault" } },
+    accounts: [row("tradestation", false, "SIM1", "paper"), row("tradestation", true, "LIVE1", "live")],
+  } as Link;
+  expect(formState(link, FORMS["tradestation-sim"]!)).toBe("linked · SIM1");
+  expect(formState(link, FORMS["tradestation-live"]!)).toBe("linked · LIVE1");
+});
+
 test("the schwab row lists its live accounts and says when the sign-in is due", () => {
   const schwab = (relink: boolean) =>
     menu({
       ...NOTHING,
       venues: { schwab: { provider: "schwab", method: "oauth", tier: null, sealed: { paper: false, live: true }, source: "vault", refresh_by_utc: 1_790_000_000, relink } },
       accounts: [row("schwab", true, "999000002", "live")],
-    }).split("\n")[8];
-  expect(schwab(false)).toBe("9  schwab             linked · 999000002");
-  expect(schwab(true)).toBe("9  schwab             linked · 999000002 · sign in again");
+    }).split("\n")[9];
+  expect(schwab(false)).toBe("10  schwab             linked · 999000002");
+  expect(schwab(true)).toBe("10  schwab             linked · 999000002 · sign in again");
 });
 
 test("the databento row says whether its key is sealed", () => {
@@ -90,15 +101,16 @@ test("a number is its form; done, an empty line and anything else end the loop",
   expect(choose("3")).toBe("databento");
   expect(choose("4")).toBe("massive");
   expect(choose("5")).toBe("alpaca-live");
-  expect(choose("6")).toBe("robinhood-agentic");
-  expect(choose("7")).toBe("ibkr-paper");
-  expect(choose("8")).toBe("ibkr-live");
-  expect(choose("9")).toBe("schwab");
-  expect(choose("10")).toBe("tradovate-demo");
-  expect(choose("11")).toBe("tradovate-live");
-  expect(choose("12")).toBe("alias");
-  expect(choose("13")).toBe("remote");
-  for (const line of ["0", "", "14", "-1", "q"]) expect(choose(line)).toBeNull();
+  expect(choose("6")).toBe("tradestation-live");
+  expect(choose("7")).toBe("robinhood-agentic");
+  expect(choose("8")).toBe("ibkr-paper");
+  expect(choose("9")).toBe("ibkr-live");
+  expect(choose("10")).toBe("schwab");
+  expect(choose("11")).toBe("tradovate-demo");
+  expect(choose("12")).toBe("tradovate-live");
+  expect(choose("13")).toBe("alias");
+  expect(choose("14")).toBe("remote");
+  for (const line of ["0", "", "15", "-1", "q"]) expect(choose(line)).toBeNull();
 });
 
 /**

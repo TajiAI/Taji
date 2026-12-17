@@ -1248,6 +1248,7 @@ const BROKERAGE_VALUES = [
   "alpaca_live",
   "robinhood_agentic",
   "tradestation",
+  "tradestation_live",
   "tradovate_demo",
   "tradovate_live",
   "ibkr_paper",
@@ -1263,6 +1264,7 @@ const BROKERAGE_NAMES = [
   "Alpaca · live — a funded account's API key · real money",
   "Robinhood Agentic · live — Robinhood's official agent account · real money · long only",
   "TradeStation · SIM — sign in with a browser · fake money",
+  "TradeStation · live — a funded account; sign in with a browser · real money",
   "Tradovate · demo — your login and API key, on the demo account · fake money",
   "Tradovate · live — your login and API key, on a funded account · real money",
   "IBKR · paper — the IB Gateway you run, logged into paper · fake money",
@@ -1434,6 +1436,7 @@ test("link_choose with no picker lists the options as text and asks nothing", as
     expect(answer).toContain("Ask the user which to link, then make the matching call:");
     expect(answer).toContain(ALPACA_LINE);
     expect(answer).toContain("`ui_open` with form `tradestation-sim`");
+    expect(answer).toMatch(/`ui_open` with form `tradestation-live`, only after the user's yes/);
     expect(answer).toContain("`ui_open` with form `databento`");
     expect(answer).toContain("`ui_open` with form `tradovate-demo`");
     expect(answer).toMatch(/`ui_open` with form `tradovate-live`, only after the user's yes/);
@@ -2714,7 +2717,7 @@ test("a form the menu runs that is refused, or an account number mistyped, leave
     ["> ", "1\r"],
     ["API key ", `${BAD_KEY}\r`],
     ["API secret ", `${SECRET}\r`],
-    ["> ", "12\r"],
+    ["> ", "13\r"],
     ["Account ", "9\r"],
     ["> ", "0\r"],
   ]);

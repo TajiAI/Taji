@@ -63,6 +63,7 @@ const BROKERAGES: [string, string][] = [
   ["alpaca_live", "Alpaca · live — a funded account's API key · real money"],
   ["robinhood_agentic", "Robinhood Agentic · live — Robinhood's official agent account · real money · long only"],
   ["tradestation", "TradeStation · SIM — sign in with a browser · fake money"],
+  ["tradestation_live", "TradeStation · live — a funded account; sign in with a browser · real money"],
   ["tradovate_demo", "Tradovate · demo — your login and API key, on the demo account · fake money"],
   ["tradovate_live", "Tradovate · live — your login and API key, on a funded account · real money"],
   ["ibkr_paper", "IBKR · paper — the IB Gateway you run, logged into paper · fake money"],
@@ -91,6 +92,10 @@ const CONSEQUENCES: Record<string, string> = {
     "bars. Then `wait` on `link` to hear the link land.",
   tradestation:
     "Call `ui_open` with form `tradestation-sim`. The user pastes their own TradeStation API key " +
+    "and secret in Taji's window, then signs in in their browser; neither comes back here. Then " +
+    "`wait` on `link` to hear the link land.",
+  tradestation_live:
+    "Call `ui_open` with form `tradestation-live`, only after the user's yes. The user pastes their own TradeStation API key " +
     "and secret in Taji's window, then signs in in their browser; neither comes back here. Then " +
     "`wait` on `link` to hear the link land.",
   tradovate_demo:
@@ -193,7 +198,10 @@ export function createTajiServer(opts: Options): Server {
     const alpaca = link.venues?.alpaca;
     if (alpaca?.sealed?.paper) linked.add("alpaca_paper");
     if (alpaca?.sealed?.live) linked.add("alpaca_live");
-    if (link.venues?.tradestation) linked.add("tradestation");
+    if (link.venues?.tradestation) {
+      linked.add("tradestation");
+      linked.add("tradestation_live");
+    }
     if (link.venues?.["robinhood-agentic"]) linked.add("robinhood_agentic");
     if (link.venues?.schwab) linked.add("schwab");
     const tradovate = link.venues?.tradovate;
