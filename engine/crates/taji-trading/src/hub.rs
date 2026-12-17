@@ -3839,12 +3839,13 @@ impl Hub {
             *held = off;
             (newly, again)
         };
-        let wanted = lock(&self.wanted).clone();
+        let (wanted, seats) = (lock(&self.wanted).clone(), lock(&self.seats).clone());
         for (p, on) in
             (newly.iter().map(|p| (*p, false))).chain(again.into_iter().map(|p| (p, true)))
         {
             if wanted.contains(&p) {
-                self.switch(p, on);
+                // A provider its row wants and its seat does not read stays off.
+                self.switch(p, on && seats.contains(&p));
             }
         }
         drop(seating);

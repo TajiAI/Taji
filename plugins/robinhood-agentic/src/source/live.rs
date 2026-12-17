@@ -88,7 +88,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = robinhood(&launch, dir.path());
         assert_eq!(source.option_state("window"), None);
-        assert!(source.reopens());
+        assert!(!source.reopens(), "nothing to reopen while off");
 
         let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
         source.option(&cx, "other", true);
@@ -105,6 +105,7 @@ mod tests {
             starting().as_deref(),
             Some("Robinhood's window is starting")
         );
+        assert!(source.reopens(), "a down window reopens");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(launch.starts.load(Ordering::SeqCst), 1, "one window");
         assert_eq!(
@@ -116,15 +117,19 @@ mod tests {
         assert_eq!(source.option_state("window"), None);
     }
 
-    /// A reopen lets the window's sidecar start again.
-    #[test]
-    fn a_reopen_lets_the_sidecar_start_again() {
+    /// A reopen of a down window lets its sidecar start again; one while off does nothing.
+    #[tokio::test]
+    async fn a_reopen_lets_the_sidecar_start_again() {
         let launch = std::sync::Arc::new(Unanswered::default());
         let dir = tempfile::tempdir().unwrap();
         let source = robinhood(&launch, dir.path());
-        assert_eq!(launch.anew.load(Ordering::SeqCst), 0);
         source.reopen();
-        assert_eq!(launch.anew.load(Ordering::SeqCst), 1);
+        assert_eq!(launch.anew.load(Ordering::SeqCst), 0, "off");
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        source.option(&cx, "window", true);
+        source.reopen();
+        assert_eq!(launch.anew.load(Ordering::SeqCst), 1, "down");
+        source.option(&cx, "window", false);
     }
 
     /// The option declares what only it serves, and each is a read.

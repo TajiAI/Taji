@@ -27450,6 +27450,44 @@ async fn an_option_of_an_unseated_provider_is_told_off() {
     assert_eq!(*lock(&source.2), [("window".to_string(), false)]);
 }
 
+/// Data switched back on for a provider its row wants and its seat does not read starts none of its options.
+#[tokio::test]
+async fn data_back_on_for_an_unseated_provider_starts_no_option() {
+    static FACTS: plugin::Facts = optioned("unseated-data-on");
+    static VENUE: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
+        name: "Unseated data on",
+        handle: "unseateddataon",
+        ..taji_plugin::vendor::VenueFacts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let source = Arc::new(Optioned(&FACTS, false, Mutex::default()));
+    let vendors = Vendors::of(vec![source.clone()], Vec::new());
+    let venue = crate::venues::standin::venue(FACTS.id, &VENUE);
+    let p = ProviderId::from_wire(FACTS.id).expect("registered");
+    let row = Account::new(
+        Brokerage::of(venue),
+        true,
+        "1234".into(),
+        "hash".into(),
+        String::new(),
+        FACTS.id.into(),
+        &[],
+    );
+    let hub = Hub::boot(
+        &config_on(dir.path(), None, &[row], Egress::new()),
+        tokio::runtime::Handle::current(),
+        &vendors,
+    );
+    hub.options_on(vec![(p, "window")]);
+    hub.data_off(vec![p]);
+    hub.data_off(Vec::new());
+    assert!(
+        !lock(&source.2).iter().any(|(_, on)| *on),
+        "{:?}",
+        lock(&source.2)
+    );
+}
+
 /// A class with its own cap reports its own row beside its product's.
 #[tokio::test(flavor = "multi_thread")]
 async fn slots_name_a_class_row() {
