@@ -14,7 +14,7 @@ const { queryClient } = await import("@taji/plugin/window");
 // The welcome's art draws on a canvas 2D context, which no test DOM has.
 mock.module("../art/exchange", () => ({ mountExchange: () => ({ dispose() {} }) }));
 // The board's Connections reads half the kernel; this file is about the stage around it.
-mock.module("../connections/Page", () => ({ default: ({ step }: { step: string }) => createElement("i", { "data-eid": "test.board", "data-step": step }) }));
+mock.module("../connections/Page", () => ({ default: () => createElement("i", { "data-eid": "test.board" }) }));
 const { default: First } = await import("./First");
 const { default: LinkSheet, closeLink, openLink } = await import("../link/Sheet");
 
@@ -166,7 +166,7 @@ test("the steps one at a time: Agents' Not now, Vault's form in the view until i
   await act(async () => find("first.enter")!.click());
   expect(steps()).toEqual(["Agents:now", "Vault:next", "Accounts:next", "Plugins:next"]);
   expect(find("first.progress.agents")?.getAttribute("aria-current")).toBe("step");
-  expect(find("test.board")?.dataset.step).toBe("agent");
+  expect(find("test.board")).not.toBeNull();
   expect(find("first.continue")?.textContent).toBe("Not now");
   await act(async () => find("first.continue")!.click());
   expect(steps()).toEqual(["Agents:done", "Vault:now", "Accounts:next", "Plugins:next"]);
@@ -177,7 +177,9 @@ test("the steps one at a time: Agents' Not now, Vault's form in the view until i
   expect(steps()[1]).toBe("Vault:now");
   await viewCloses();
   expect(steps()).toEqual(["Agents:done", "Vault:done", "Accounts:now", "Plugins:next"]);
-  expect(find("test.board")?.dataset.step).toBe("link");
+  expect(find("test.board")).toBeNull();
+  expect(find("first.accounts")).not.toBeNull();
+  expect(find("first.continue")?.textContent).toBe("Skip for now");
   await act(async () => find("first.continue")!.click());
   expect(steps()[3]).toBe("Plugins:now");
   expect([...document.querySelectorAll('[data-eid="first.plugins"] li')].map((row) => row.textContent)).toEqual(["Order flow", "GEX", "Sector heatmap"]);
@@ -209,7 +211,7 @@ test("an Agents step is not listed for a build with no agent apps, nor a Vault s
   queryClient.setQueryData(["read", "agent"], { platforms: null });
   await draw(vault("unlocked"));
   expect(steps()).toEqual(["Accounts:now", "Plugins:next"]);
-  expect(find("first.continue")?.textContent).toBe("Continue");
+  expect(find("first.continue")?.textContent).toBe("Skip for now");
 });
 
 test("an agent app connected makes Agents' act Continue", async () => {

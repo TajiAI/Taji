@@ -6,7 +6,6 @@
 // view, draws the hero and, locked, says where to unlock.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { agentWindow, onAskedOut } from "../agent/popout";
-import TermsLink from "../connections/Terms";
 import { vaultOf } from "../link/forms";
 import { bridge, useLinkOpen, useView, welcomeUp, welcoming } from "../link/Sheet";
 import { Button } from "@taji/kit/liquikit/button";
@@ -14,6 +13,7 @@ import Mark from "@taji/kit/shell/Mark";
 import { QuitButton } from "../shell/Quit";
 import { nextStep, stepsFor, type Step } from "../shell/first";
 import { keep, type LinkNode, useNode } from "@taji/plugin";
+import Accounts from "./Accounts";
 import { Art, Lead } from "./Hero";
 import Progress from "./Progress";
 
@@ -158,6 +158,8 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
                 </div>
               )}
             </div>
+          ) : at === "accounts" ? (
+            <Accounts link={link} onContinue={go} />
           ) : at === "plugins" ? (
             <ul className="first-plugins" data-eid="first.plugins">
               {builtIn.map((row) => (
@@ -169,7 +171,7 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
           ) : (
             at !== null && (
               <Suspense fallback={null}>
-                <Connections link={link} board step={at === "agents" ? "agent" : "link"} onAgent={popOut} />
+                <Connections link={link} board onAgent={popOut} />
               </Suspense>
             )
           )}
@@ -182,9 +184,8 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
               . Until then Taji refuses those; nothing runs unconfined.
             </p>
           )}
-          {at !== null && at !== "seal" && (
+          {at !== null && at !== "seal" && at !== "accounts" && (
             <div className="first-next">
-              <span className="first-status">{at === "accounts" && <TermsLink eid="first.terms" />}</span>
               <Button variant="prominent" data-eid="first.continue" onClick={go}>
                 {at === "agents" ? (agent.data?.platforms?.some((row) => row.current) ? "Continue" : "Not now") : at === "plugins" ? "Open my desk" : "Continue"}
               </Button>

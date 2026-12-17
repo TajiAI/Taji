@@ -1,5 +1,5 @@
-// The first run's board, one step at a time: Connect your AI app (the likely apps first, the rest behind More apps, whose
-// Connect posts `agent/connect`), then a few providers; the vendors' terms only on the Terms & disclosures page.
+// The first run's agent step: Connect your AI app, the likely apps first, the rest behind More apps, whose Connect posts
+// `agent/connect`.
 import { afterEach, expect, test } from "bun:test";
 import { press, registerDom } from "@taji/kit/test/dom";
 import coverage from "../../../engine/crates/taji/tests/fixtures/wire/data-coverage.json";
@@ -19,7 +19,6 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: Connections } = await import("../connections/Page");
-const { default: TermsLink } = await import("../connections/Terms");
 
 let mounted: ReturnType<typeof createRoot> | null = null;
 afterEach(async () => {
@@ -30,7 +29,7 @@ afterEach(async () => {
 });
 
 const find = (eid: string) => document.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
-async function board(agent: unknown, step: "agent" | "link" = "agent") {
+async function board(agent: unknown) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity, staleTime: Infinity } } });
   client.setQueryData(["read", "agent"], agent);
   client.setQueryData(["read", "link/forms"], forms);
@@ -41,8 +40,7 @@ async function board(agent: unknown, step: "agent" | "link" = "agent") {
   await act(async () =>
     mounted!.render(
       <QueryClientProvider client={client}>
-        <Connections link={none} board step={step} onAgent={() => {}} />
-        <TermsLink eid="first.terms" />
+        <Connections link={none} board onAgent={() => {}} />
       </QueryClientProvider>,
     ),
   );
@@ -73,18 +71,4 @@ test("the apps set up or likeliest come first, four of them; More apps shows the
 test("no agent app found: the step says so", async () => {
   await board({ ...root.agent, platforms: [] });
   expect(find("agentapps.step")!.textContent).toContain("Taji found no agent app on this device.");
-});
-
-test("Data terms opens Terms & disclosures: each source that states terms, by name, with its text", async () => {
-  await board(root.agent, "link");
-  expect(find("terms.page")).toBeNull();
-  await press(find("first.terms")!);
-  const page = find("terms.page")!;
-  expect(page.querySelector("h2")!.textContent).toBe("Terms & disclosures");
-  const stated = (root.plugins as { id: string; terms?: string }[]).filter((row) => row.terms);
-  expect([...page.querySelectorAll("dt")].map((one) => one.textContent)).toEqual(["SSGA", "Kraken", "Yahoo Finance"]);
-  expect([...page.querySelectorAll("dd")].map((one) => one.textContent)).toEqual(stated.map((row) => row.terms!));
-  // Nowhere but this page: the board under it draws none.
-  const under = find("connections")!.textContent!;
-  for (const row of stated) expect(under).not.toContain(row.terms!);
 });
