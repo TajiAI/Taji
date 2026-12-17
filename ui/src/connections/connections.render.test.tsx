@@ -409,6 +409,23 @@ test("a keyless provider's page says its down reason as its status line while do
   expect(page("yahoo")).toMatch(/data-eid="prov.page.status"[^>]*>On · no key needed</);
 });
 
+test("a keyless provider switched off says Off on its page", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  for (const [path, data] of Object.entries({ "link/forms": forms, plugins: root.plugins, "data/coverage": coverage, "data/panels": panels })) client.setQueryData(["read", path], data);
+  const off = { ...linked, data: { ...linked.data, yahoo: { tier: null, expired: false, enabled: false } } };
+  pick({ kind: "provider", key: "yahoo" });
+  try {
+    const page = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <Connections link={off as unknown as LinkNode} onAgent={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(page).toMatch(/data-eid="prov.page.status"[^>]*>Off · no key needed</);
+  } finally {
+    pick(null);
+  }
+});
+
 const arm = (patch: Partial<ChannelRow>): ChannelRow => ({ id: "discord", name: "Discord", fields: ["token"], inbound: true, state: "unlinked", error: null, qr: null, code: null, pair: null, owner: null, last_sent_utc: null, ...patch });
 const ET = "America/New_York";
 
