@@ -519,20 +519,15 @@ mod tests {
     /// keeps its sizes.
     #[test]
     fn a_sampled_tapes_second_writes_no_size() {
-        let registry = crate::wire::fixture::composed();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let _hub = taji_trading::hub::Hub::sourced(
-            Vec::new(),
-            registry.vendors().seat().0,
-            runtime.handle().clone(),
-            taji_trading::hub::store::Store::temp(),
-        );
-        let robinhood = taji_robinhood_web::provider();
+        static SAMPLED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+            id: "sampled-tape",
+            sampled: &[(InstrumentClass::Equity, DataProduct::Trades)],
+            ..taji_plugin::vendor::Facts::NONE
+        };
+        taji_trading::hub::fake::admit(&SAMPLED);
+        let sampler = ProviderId::register(SAMPLED.id).expect("a provider id");
         assert!(sampled(
-            robinhood,
+            sampler,
             InstrumentClass::Equity,
             DataProduct::Trades
         ));
@@ -547,7 +542,7 @@ mod tests {
             fold.apply(&Update::Trade(tick));
             fold.advance(105)
         };
-        let rows = sized(robinhood);
+        let rows = sized(sampler);
         assert_eq!(
             json(&rows[0]),
             json!({"n": 1, "open": "10", "high": "10", "low": "10", "close": "10",

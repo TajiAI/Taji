@@ -934,12 +934,10 @@ pub fn class_coverage(
             let mut sources = Vec::new();
             let mut extend = Vec::new();
             for (provider, cap) in capped() {
-                let serves = match interval {
-                    Some(interval) => {
+                let serves = products::reads(provider).contains(&(class, product, Span::History))
+                    && interval.is_none_or(|interval| {
                         cap.classes.contains(&class) && cap.intervals_of(class).contains(&interval)
-                    }
-                    None => products::reads(provider).contains(&(class, product, Span::History)),
-                };
+                    });
                 if !serves {
                     continue;
                 }
@@ -2797,7 +2795,6 @@ mod tests {
                     (Some("robinhood-agentic"), Some("equity")) => {
                         json!(["analyst", "float", "income"])
                     }
-                    (Some("robinhood-web"), Some("equity")) => json!(["float"]),
                     (Some("edgar"), Some("equity")) => {
                         json!(["income", "balance", "cash_flow", "ratios"])
                     }
@@ -2980,9 +2977,14 @@ mod tests {
     /// not `not measured` over a product it sends.
     #[test]
     fn a_provider_with_no_offer_prints_what_it_reads() {
-        let _vendors = crate::wire::fixture::composed();
-        let node = node();
-        let page = render_provider(&node, "robinhood-web");
+        let node = serde_json::json!({
+            "classes": ["equity"],
+            "data": [{
+                "class": "equity", "provider": "src", "offered_data": null,
+                "reads": {"history": ["bars"], "live": ["bars"], "realtime": []},
+            }],
+        });
+        let page = render_provider(&node, "src");
         assert!(page.contains("| bars | sent"), "{page}");
         assert!(!page.contains("| bars | not measured"), "{page}");
     }

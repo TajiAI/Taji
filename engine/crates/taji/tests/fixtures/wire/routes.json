@@ -1,5 +1,5 @@
 {
-  "api": "0.10.0",
+  "api": "0.11.0",
   "refusals": [
     {
       "code": "bad_ask",
@@ -4713,7 +4713,7 @@
       "summary": "200 `Upstreams`"
     },
     {
-      "doc": "200 `Liveness` — whether the feed is up, folded off those rows. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
+      "doc": "200 `Liveness` — whether the feed is up, folded off those rows, and `down` `[{provider, reason, reopen}]` each linked provider whose source is down, whatever class it reads, as a bars `status` names it. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
       "effect": "read",
       "method": "GET",
       "refusals": [],
@@ -15917,7 +15917,7 @@
       "summary": "`DataSource`"
     },
     {
-      "doc": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen. The `agent` token's call parks for the user's approval (any verb, below)",
+      "doc": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below)",
       "effect": "asks",
       "method": "POST",
       "refusals": [

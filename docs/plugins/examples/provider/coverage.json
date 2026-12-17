@@ -21,12 +21,6 @@
           "history": "range"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "range"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -60,12 +54,6 @@
         },
         {
           "link": "tradestation",
-          "from": null,
-          "cost": "free",
-          "history": "range"
-        },
-        {
-          "link": "robinhood-web",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -110,6 +98,18 @@
         },
         {
           "link": "ibkr",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "coinbase",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "kraken",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -175,12 +175,6 @@
           "history": "today"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -225,12 +219,6 @@
           "history": "today"
         },
         {
-          "link": "robinhood-web",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -270,12 +258,6 @@
         },
         {
           "link": "robinhood-agentic",
-          "from": null,
-          "cost": "free",
-          "history": "today"
-        },
-        {
-          "link": "robinhood-web",
           "from": null,
           "cost": "free",
           "history": "today"

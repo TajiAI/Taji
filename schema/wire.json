@@ -13721,10 +13721,21 @@
           "reopen": {
             "description": "Whether `POST /verb/link/data/reopen` `{provider}` starts it again.",
             "type": "boolean"
+          },
+          "state": {
+            "description": "Who acts: `starting` (nobody yet), `sign_in` (the person signs in), `retrying` (the provider, on its own) or `stopped` (the person reopens).",
+            "enum": [
+              "starting",
+              "sign_in",
+              "retrying",
+              "stopped"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "provider",
+          "state",
           "reason",
           "reopen"
         ],
@@ -25338,6 +25349,13 @@
       "Liveness": {
         "description": "Whether the feed is up, folded off `data/hub`: the worst state any upstream\nis in, and the newest instant any of them delivered. Staleness is the\nreader's subtraction, not a classification made here.",
         "properties": {
+          "down": {
+            "description": "Each linked provider whose source is down, whatever class it reads.",
+            "items": {
+              "$ref": "#/components/schemas/DownProvider"
+            },
+            "type": "array"
+          },
           "last_tick_utc": {
             "description": "The newest wall second any upstream delivered, `null` for none.",
             "format": "int64",
@@ -25360,7 +25378,8 @@
         "required": [
           "state",
           "last_tick_utc",
-          "upstreams"
+          "upstreams",
+          "down"
         ],
         "type": "object"
       },
@@ -50371,7 +50390,7 @@
   "info": {
     "description": "The kernel's one interface: HTTP and WebSockets on `127.0.0.1`, used by the window, the MCP bridge, `taji ui` and scripts. Send `x-taji-token` on every request, read from `wire-token` in the state directory, where `wire-port` holds the port. Conventions, scopes, refusals and feeds: [Wire](https://docs.taji.is/reference/wire/).",
     "title": "Taji wire",
-    "version": "0.10.0"
+    "version": "0.11.0"
   },
   "openapi": "3.1.1",
   "paths": {
@@ -52026,7 +52045,6 @@
           "only": {
             "expiry": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "from": [
@@ -52034,17 +52052,14 @@
             ],
             "right": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "strike_max": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "strike_min": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "to": [
@@ -55467,7 +55482,6 @@
               "edgar",
               "massive",
               "robinhood-agentic",
-              "robinhood-web",
               "yahoo"
             ]
           },
@@ -62385,6 +62399,7 @@
               "application/json": {
                 "example": {
                   "about": "The Desk's notes.",
+                  "forkable": false,
                   "id": "notes",
                   "kind": "pane",
                   "needs": [],
@@ -62675,12 +62690,6 @@
                           "cost": "free",
                           "from": null,
                           "history": "range",
-                          "link": "robinhood-web"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "range",
                           "link": "massive"
                         },
                         {
@@ -62714,12 +62723,6 @@
                           "from": null,
                           "history": "range",
                           "link": "tradestation"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "range",
-                          "link": "robinhood-web"
                         },
                         {
                           "cost": "free",
@@ -62764,6 +62767,18 @@
                           "from": null,
                           "history": "range",
                           "link": "ibkr"
+                        },
+                        {
+                          "cost": "free",
+                          "from": null,
+                          "history": "range",
+                          "link": "coinbase"
+                        },
+                        {
+                          "cost": "free",
+                          "from": null,
+                          "history": "range",
+                          "link": "kraken"
                         }
                       ],
                       "from": null,
@@ -62829,12 +62844,6 @@
                           "cost": "free",
                           "from": null,
                           "history": "today",
-                          "link": "robinhood-web"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "today",
                           "link": "massive"
                         },
                         {
@@ -62879,12 +62888,6 @@
                           "cost": "free",
                           "from": null,
                           "history": "today",
-                          "link": "robinhood-web"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "today",
                           "link": "massive"
                         },
                         {
@@ -62924,12 +62927,6 @@
                           "from": null,
                           "history": "today",
                           "link": "robinhood-agentic"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "today",
-                          "link": "robinhood-web"
                         },
                         {
                           "cost": "free",
@@ -63289,7 +63286,7 @@
     },
     "/read/data/liveness": {
       "get": {
-        "description": "200 `Liveness` — whether the feed is up, folded off those rows. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
+        "description": "200 `Liveness` — whether the feed is up, folded off those rows, and `down` `[{provider, reason, reopen}]` each linked provider whose source is down, whatever class it reads, as a bars `status` names it. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
         "operationId": "read.data.liveness",
         "parameters": [],
         "responses": {
@@ -66805,7 +66802,11 @@
                     },
                     "fred": null,
                     "massive": null,
-                    "robinhood-web": null,
+                    "robinhood-web": {
+                      "enabled": false,
+                      "expired": false,
+                      "tier": null
+                    },
                     "unusual-whales": null
                   },
                   "data_budget": null,
@@ -81482,7 +81483,7 @@
     },
     "/verb/link/data/reopen": {
       "post": {
-        "description": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen. The `agent` token's call parks for the user's approval (any verb, below)",
+        "description": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below)",
         "operationId": "verb.link.data.reopen",
         "parameters": [],
         "requestBody": {

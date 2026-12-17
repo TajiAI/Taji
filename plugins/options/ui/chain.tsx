@@ -19,6 +19,7 @@ import {
   refusalLine,
   rereadChain,
   textOf,
+  Unserved,
   Updown,
   useChain,
   useChainEach,
@@ -327,7 +328,7 @@ export function ChainTable({
         </p>
       )}
       {listing.error ? (
-        <p className="ox-said">{listing.error instanceof Refused ? refusalLine(listing.error.status, listing.refusal) : listing.error.message}</p>
+        <Unserved label="The option chain" product="chains" cls="option" error={listing.error} eid="options.unserved" />
       ) : (
         <div className="ox-table" data-eid="options.table" ref={setTable}>
           <div className="ox-head">

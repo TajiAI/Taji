@@ -17,7 +17,7 @@ In a kernel built from a source checkout (`make dev`), a copy of the same id in 
 
 - **The pane gallery.** The dock's All panes lists each pane a plugin adds in a section named for the plugin: Sector heatmap's is under its own name. The gallery's **Get more plugins…** opens the Plugins sheet.
 - **The Indicators dialog.** A chart's Indicators list holds every plugin layer and script under a **Plugins** group, each marked with its plugin's name. Rows the chart can draw now come first; a row that a link would ready says what it needs, in the kernel's sentence (`Needs order book on equities: link <provider>`). Rows for another class of symbol fold into a last group, `Not for <class>`.
-- **The Plugins sheet.** The left bar's **Plugins** opens "Add panes and commands to Taji": **Installed** (plugins you installed), **Yours** (plugins your agent wrote, each with its `<id>@N`, the hosts that version reaches and its switch), **Development** (plugins from `TAJI_PLUGINS`), **Built in** and **Available** (the registry's offers). The four bundled plugins are cards under **Built in**, each naming the panes and layers it adds. So is a compiled-in plugin that runs a helper beside it, the card naming the helper and saying when it runs outside the sandbox: **Tailscale** (`Runs beside it: tailscale (outside the sandbox)`). A bundled plugin that runs from boot (none of the four does) reads `Waits for your consent` until you turn it on, and its card has **Turn on** or **Turn off**, which opens the sheet's list. A card of a plugin that may buy data, GEX's among them, shows its data budget and spend and has **Set budget** ([below](#a-plugins-data-budget)); no other Built in card has a control.
+- **The Plugins sheet.** The left bar's **Plugins** opens it: "Panes, chart layers and tools for your desk." Its sections are **Installed** (plugins you installed), **Yours** (plugins your agent wrote, each with its `<id>@N`, the hosts that version reaches and its switch), **Development** (plugins from `TAJI_PLUGINS`), **Built in** (what ships with Taji) and **Available** (the registry's offers); a section with no card is not drawn, and with no registry set up a line at the sheet's foot says so where Available would stand. Each card wears its plugin's mark, or a plain glyph for one with none; its name over the publisher and version (`<id>@N` under Yours, no version under Built in); its description, the manifest's `[card]` `value` or else its `about`; and one line of what it adds, such as `3 chart layers · GEX levels, GEX profile, GEX curve`. A card with a switch says `On` or `Off`, and one off for a reason other than your switch says why. Under **Built in**, the Taji card holds the panes and chart layers that ship with Taji, and the four bundled plugins are cards beside it. So is a compiled-in plugin that runs a helper program, its card naming the helper and saying when it runs outside Taji's sandbox: **Robinhood Web** (`Runs a helper program with your access, outside Taji's sandbox: window.`). A bundled plugin that runs from boot (none of the four does) reads `Off` and `Waits for your consent` until you turn it on, and its card has **Turn on** or **Turn off**, which opens the sheet's list. A card of a plugin that may buy data, GEX's among them, shows its data budget and spend and has **Set budget** ([below](#a-plugins-data-budget)); no other Built in card has a control.
 
 ![A 1-minute chart of the replayed S&P 500 with GEX's three layers bound: the legend lists GEX levels, GEX profile and GEX curve, the levels drawn as lines tagged on the price axis and the profile and curve docked at the right](../cookbook/examples/gex-profile/shot.png)
 
@@ -48,6 +48,11 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
         "iv",
         "open_interest"
       ]
+    },
+    {
+      "product": "bars",
+      "span": "history",
+      "optional": true
     }
   ],
   "uses": [],
@@ -62,7 +67,6 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
             "alpaca",
             "massive",
             "robinhood-agentic",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "unusual-whales",
@@ -70,7 +74,8 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "short": "Needs a source · Alpaca, Massive +5"
     },
     {
       "class": "index",
@@ -82,7 +87,6 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
             "alpaca",
             "massive",
             "robinhood-agentic",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "unusual-whales",
@@ -90,7 +94,8 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "short": "Needs a source · Alpaca, Massive +5"
     },
     {
       "class": "future",
@@ -101,7 +106,8 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           "providers": []
         }
       ],
-      "sentence": "Needs option chains on future options: no provider serves it"
+      "sentence": "Needs option chains on future options: no provider serves it",
+      "short": "Not available"
     }
   ],
   "schema": {

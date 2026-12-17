@@ -2416,19 +2416,19 @@ mod tests {
         );
     }
 
-    /// robinhood-web's crypto snapshot cut at its row count holds only its
+    /// TradeStation's crypto answer cut at its row count holds only its
     /// newer days: the older span passes to Alpaca, which also fetches the
     /// join's window once, and a repeat read asks neither.
     #[tokio::test]
     async fn a_cut_crypto_answer_passes_its_older_span_to_the_next_member() {
         let all: Vec<i64> = (day(0)..day(4)).step_by(60).collect();
         let cut: Vec<i64> = (day(2)..day(4)).step_by(60).collect();
-        let (web, alpaca) = (Tape::of(&cut, 100), Tape::of(&all, 100));
+        let (ts, alpaca) = (Tape::of(&cut, 100), Tape::of(&all, 100));
         let (_tmp, store) = store();
         let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
-        hub.seat(taji_robinhood_web::provider(), web.clone());
+        hub.seat(taji_tradestation::provider(), ts.clone());
         hub.seat(taji_alpaca::provider(), alpaca.clone());
-        *lock(&hub.wanted) = vec![taji_robinhood_web::provider(), taji_alpaca::provider()];
+        *lock(&hub.wanted) = vec![taji_tradestation::provider(), taji_alpaca::provider()];
         let g = ask_item("crypto:BTC/USD", day(0), day(4));
         let part = read(&hub, &g).await.expect("both");
         assert_eq!(times(&part), all);
@@ -2436,16 +2436,16 @@ mod tests {
             part.segments,
             [
                 segment(taji_alpaca::provider(), day(0), day(2)),
-                segment(taji_robinhood_web::provider(), day(2), day(4)),
+                segment(taji_tradestation::provider(), day(2), day(4)),
             ]
         );
-        assert_eq!(web.asked().len(), 1, "{:?}", web.asked());
+        assert_eq!(ts.asked().len(), 1, "{:?}", ts.asked());
         let asks = alpaca.asked();
         assert_eq!(asks.len(), 2, "{asks:?}");
         assert_eq!(asks[0], (day(0), day(2)));
         assert!(asks[1].0 < day(2) && day(2) < asks[1].1, "{asks:?}");
         assert_eq!(times(&read(&hub, &g).await.expect("the store's")), all);
-        assert_eq!((web.asked().len(), alpaca.asked().len()), (1, 2));
+        assert_eq!((ts.asked().len(), alpaca.asked().len()), (1, 2));
     }
 
     /// A thin name's first quiet minutes pass down once; the next read asks

@@ -245,11 +245,11 @@ export const PLUGIN_ROWS = [...root.plugins.filter((row) => row.source === "buil
 
 /** The Plugins dialog's rows: the build's, the four shipped beside it, Brief installed with a pane, and Hello from a development directory. */
 const UI = (id: string, name: string, panes: { kind: string; label: string }[]) => ({ frame: `/plugin/${id}/frame`, name, panes: panes.map((pane) => ({ ...pane, icon: null })), items: [], reads: [] });
-/** A plugin shipped beside the build (`TAJI_BUNDLED`): a `build` row with the manifest's `layers` named, or its pane. */
+/** A plugin shipped beside the build (`TAJI_BUNDLED`): a `build` row with the manifest's `layers` named, or its pane, and its `[card]`. */
 const shipped = (id: string, layers: string[], ui: ReturnType<typeof UI> | null = null) => {
   const manifest = pluginRow(id, { layers });
   const { publisher: _, ...row } = installedRow({ id, name: manifest.name, version: manifest.version, publisher: "" } as Offer, true);
-  return { ...row, source: "build", layers: manifest.layers, ...(ui ? { ui } : {}) };
+  return { ...row, source: "build", card: manifest.card, layers: manifest.layers, ...(ui ? { ui } : {}) };
 };
 export const APPS_ROWS = [
   ...root.plugins.filter((row) => row.source === "build"),
@@ -259,6 +259,11 @@ export const APPS_ROWS = [
   shipped("taji-sectors", [], UI("taji-sectors", "Sector heatmap", [{ kind: "taji-sectors.map", label: "Sector heatmap" }])),
   { ...installedRow(BRIEF, true), ui: UI("brief", "Brief", [{ kind: "brief.today", label: "Today's brief" }]) },
   (({ publisher: _, ...rest }) => ({ ...rest, id: "hello", name: "Hello", source: "dev", version: "0.1.0", ui: UI("hello", "Hello", [{ kind: "hello.hello", label: "Hello" }]) }))(installedRow(PING, true)),
+];
+/** `APPS_ROWS` with Brief opted in to trade live and granted trades, and Echo installed, off, with one pane. */
+export const APPS_STATES = [
+  ...APPS_ROWS.map((row) => (row.id === "brief" && "ui" in row ? { ...row, live: true, ui: { ...row.ui, trades: true } } : row)),
+  { ...installedRow(ECHO, false), ui: UI("echo", "Echo", [{ kind: "echo.said", label: "Echo" }]) },
 ];
 /** Levels, a source the agent wrote, as `GET /read/plugins` lists it: on, its version `seated` reaching `hosts`, `added` by that seat. */
 export const writtenRow = (seated: number, hosts: string[], added: string[] = []) => {

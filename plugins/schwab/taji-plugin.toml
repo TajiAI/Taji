@@ -8,7 +8,7 @@ mark = { file = "ui/mark.svg" }
 value = "Your Schwab account, weekly sign-in"
 cost = "Free"
 needs = "Schwab API app"
-feed = "Real-time"
+feed = "Real-time if entitled"
 
 [[sources]]
 id = "schwab"

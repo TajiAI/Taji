@@ -43,7 +43,7 @@ export const STAGE_LOADING: string;
 export type DraftVerb = "stage" | "edit" | "clear" | "place";
 export function draft(account: string, verb: DraftVerb, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
 export function trackTerms(): { track?: "bid" | "mid" | "ask" };
-export function Unserved(p: { label: string; product?: string | null; kind?: string; error?: unknown; eid?: string }): ReactElement;
+export function Unserved(p: { label: string; product?: string | null; cls?: string; kind?: string; error?: unknown; eid?: string }): ReactElement;
 
 export type ChainRow = {
   contract: string; root: string; expiry: string; strike: string; right: "call" | "put"; listed?: boolean; tradable?: boolean; multiplier?: string;

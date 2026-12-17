@@ -16,7 +16,6 @@ src/mcp/
   boot.ts       boots Taji detached when nothing answers `TAJI_WIRE`
   skill.ts      lays the skill again when the home's digest differs
   link.ts       `taji link <form>`: the terminal door for a credential
-  robinhood.ts  the Robinhood web sign-in `taji link` uses
   cli.ts        `taji-cli`: the catalog tools from a shell
 src/register.ts `taji register`: registers the bridge and copies the skill
 skills/taji/    the skill a consumer agent loads

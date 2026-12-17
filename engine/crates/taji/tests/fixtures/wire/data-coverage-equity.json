@@ -18,12 +18,6 @@
         },
         {
           "cost": "free",
-          "from": null,
-          "history": "range",
-          "link": "robinhood-web"
-        },
-        {
-          "cost": "free",
           "from": "2003-09-10",
           "history": "range",
           "link": "massive"
@@ -91,12 +85,6 @@
           "from": null,
           "history": "range",
           "link": "robinhood-agentic"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "range",
-          "link": "robinhood-web"
         },
         {
           "cost": "free",
@@ -305,12 +293,6 @@
           "cost": "free",
           "from": null,
           "history": "range",
-          "link": "robinhood-web"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "range",
           "link": "massive"
         },
         {
@@ -411,15 +393,6 @@
           "from": null,
           "history": "today",
           "kinds": [
-            "float"
-          ],
-          "link": "robinhood-web"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "today",
-          "kinds": [
             "income",
             "balance",
             "cash_flow",
@@ -469,12 +442,6 @@
           "from": null,
           "history": "today",
           "link": "robinhood-agentic"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "today",
-          "link": "robinhood-web"
         },
         {
           "cost": "free",
@@ -596,12 +563,6 @@
           "cost": "free",
           "from": null,
           "history": "today",
-          "link": "robinhood-web"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "today",
           "link": "massive"
         },
         {
@@ -647,12 +608,6 @@
           "from": null,
           "history": "range",
           "link": "tradestation"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "range",
-          "link": "robinhood-web"
         },
         {
           "cost": "free",
@@ -738,12 +693,6 @@
           "cost": "free",
           "from": null,
           "history": "today",
-          "link": "robinhood-web"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "today",
           "link": "massive"
         },
         {
@@ -795,12 +744,6 @@
           "from": null,
           "history": "today",
           "link": "robinhood-agentic"
-        },
-        {
-          "cost": "free",
-          "from": null,
-          "history": "today",
-          "link": "robinhood-web"
         },
         {
           "cost": "free",

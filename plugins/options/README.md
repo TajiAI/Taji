@@ -29,7 +29,8 @@ The chain's reads are [Option chain](../../docs/reference/coverage/panels.md#opt
 
 ## If it fails
 
-- A refused listing, expiry, preset, payoff, finder or surface read shows the kernel's words in its place; a refused expiry leaves the others drawn.
+- A listing no source serves says "The option chain is not served by your linked providers", the kernel's reason and the unlinked providers that would serve it.
+- A refused expiry, preset, payoff, finder or surface read shows the kernel's words in its place; a refused expiry leaves the others drawn.
 - While the stage loads, the chain's quotes and the builder's writes are disabled with "Paper or Live is still loading"; with no account at the stage that trades options, the builder's controls are disabled with "No paper account trades option" (or live).
 - A staging or ticket write the kernel refuses is reported under it in the kernel's words; Submit stays disabled while the ticket cannot send, saying why.
 - A preset card the chain lists no strikes for, or that holds shares, is disabled with the kernel's note.

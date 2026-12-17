@@ -4,7 +4,11 @@
     "databento": null,
     "fred": null,
     "massive": null,
-    "robinhood-web": null,
+    "robinhood-web": {
+      "enabled": false,
+      "expired": false,
+      "tier": null
+    },
     "unusual-whales": null
   },
   "data_budget": null,

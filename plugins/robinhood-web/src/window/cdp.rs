@@ -2,7 +2,7 @@
 //! [`Method`] from a closed list, so no `Runtime.*`, `Fetch.*`, cookie or emulation method can be sent, and is
 //! refused before anything is written when it names a target, session or window this client did not learn.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,6 +35,7 @@ methods! {
     NetworkGetResponseBody => "Network.getResponseBody",
     PageNavigate => "Page.navigate",
     PageReload => "Page.reload",
+    PageBringToFront => "Page.bringToFront",
     PageGetLayoutMetrics => "Page.getLayoutMetrics",
     InputDispatchKeyEvent => "Input.dispatchKeyEvent",
     InputDispatchMouseEvent => "Input.dispatchMouseEvent",
@@ -75,9 +76,14 @@ struct State {
     closed: bool,
     /// `requestId` -> url, from `requestWillBeSent`.
     requests: HashMap<String, String>,
+    /// `requests` ids, oldest first.
+    request_order: VecDeque<String>,
     /// `requestId` -> whether the socket is the market-data stream, from `webSocketCreated`.
     sockets: HashMap<String, bool>,
 }
+
+/// Allowed requests kept; Chrome's own response buffer drops old bodies too.
+const REQUESTS_KEPT: usize = 512;
 
 /// Body reads are allowed only for these (host, path prefix): market data, never the account's.
 const BODY_ALLOW: &[(&str, &str)] = &[
@@ -110,6 +116,14 @@ fn body_allowed(url: &str) -> bool {
             .iter()
             .any(|(ah, ap)| h == *ah && p.starts_with(ap))
     })
+}
+
+/// The url as plugin code may see it: its query and fragment cut unless a body read of it is allowed.
+fn visible(url: &str) -> &str {
+    if body_allowed(url) {
+        return url;
+    }
+    &url[..url.find(['?', '#']).unwrap_or(url.len())]
 }
 
 fn url_ok(params: &Value) -> bool {
@@ -152,18 +166,22 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
     let params = match ev.method.as_str() {
         "Target.attachedToTarget" => json!({
             "sessionId": p["sessionId"],
-            "targetInfo": pick(&p["targetInfo"], &["targetId", "type", "url"]),
+            "targetInfo": {
+                "targetId": p["targetInfo"]["targetId"],
+                "type": p["targetInfo"]["type"],
+                "url": p["targetInfo"]["url"].as_str().map(visible),
+            },
         }),
         "Target.detachedFromTarget" => pick(p, &["sessionId"]),
         "Target.targetDestroyed" => pick(p, &["targetId"]),
         "Inspector.targetCrashed" if ev.session.is_some() => json!({}),
         "Network.webSocketCreated" => {
             let url = p["url"].as_str()?;
-            s.sockets.insert(
-                rid?,
-                host_path(url).is_some_and(|(_, path)| path.contains("/marketdata/streaming")),
-            );
-            pick(p, &["requestId", "url"])
+            let rid = rid?;
+            if host_path(url).is_some_and(|(_, path)| path.contains("/marketdata/streaming")) {
+                s.sockets.insert(rid, true);
+            }
+            json!({"requestId": p["requestId"], "url": visible(url)})
         }
         "Network.webSocketClosed" => {
             s.sockets.remove(rid.as_deref()?);
@@ -180,14 +198,31 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
             json!({"requestId": p["requestId"], "response": pick(&p["response"], &["opcode", "payloadData"])})
         }
         "Network.requestWillBeSent" => {
-            s.requests
-                .insert(rid?, p["request"]["url"].as_str()?.to_string());
-            json!({"requestId": p["requestId"], "request": pick(&p["request"], &["url", "method"]), "type": p["type"]})
+            let rid = rid?;
+            let url = p["request"]["url"].as_str()?;
+            if body_allowed(url) {
+                if s.requests.insert(rid.clone(), url.to_string()).is_none() {
+                    s.request_order.push_back(rid);
+                }
+                while s.requests.len() > REQUESTS_KEPT {
+                    let old = s.request_order.pop_front()?;
+                    s.requests.remove(&old);
+                }
+            }
+            json!({"requestId": p["requestId"], "request": {"url": visible(url), "method": p["request"]["method"]}, "type": p["type"]})
         }
         "Network.responseReceived" => {
             json!({"requestId": p["requestId"], "response": pick(&p["response"], &["status", "mimeType"])})
         }
-        "Network.loadingFinished" | "Network.loadingFailed" => pick(p, &["requestId"]),
+        "Network.loadingFinished" => pick(p, &["requestId"]),
+        "Network.loadingFailed" => {
+            if let Some(r) = rid.as_deref()
+                && s.requests.remove(r).is_some()
+            {
+                s.request_order.retain(|o| o != r);
+            }
+            pick(p, &["requestId"])
+        }
         _ => return None,
     };
     Some(Event { params, ..ev })
@@ -693,6 +728,116 @@ mod tests {
             peer.reply(&m["id"], json!({"body": "{}"})).await;
         };
         tokio::join!(call, answer).0.unwrap();
+    }
+
+    fn will_be_sent(id: &str, url: &str) -> Event {
+        Event {
+            method: "Network.requestWillBeSent".into(),
+            params: json!({"requestId": id, "type": "XHR", "request": {"url": url, "method": "GET"}}),
+            session: None,
+        }
+    }
+
+    #[test]
+    fn unallowed_requests_are_not_kept() {
+        let mut s = State::default();
+        for i in 0..10_000 {
+            reduce(
+                &mut s,
+                will_be_sent(&format!("r{i}"), "https://api.robinhood.com/positions/"),
+            );
+        }
+        assert!(s.requests.is_empty());
+        reduce(
+            &mut s,
+            will_be_sent("ok", "https://api.robinhood.com/marketdata/x"),
+        );
+        let failed = Event {
+            method: "Network.loadingFailed".into(),
+            params: json!({"requestId": "ok"}),
+            session: None,
+        };
+        reduce(&mut s, failed);
+        assert!(s.requests.is_empty());
+    }
+
+    #[test]
+    fn non_market_sockets_are_not_kept() {
+        let mut s = State::default();
+        let ws = Event {
+            method: "Network.webSocketCreated".into(),
+            params: json!({"requestId": "acct", "url": "wss://api-streaming.robinhood.com/wss/connect"}),
+            session: None,
+        };
+        reduce(&mut s, ws);
+        assert!(s.sockets.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_newest_512_allowed_requests_are_kept() {
+        let (cdp, mut ev, mut peer) = rig();
+        for i in 0..600 {
+            send(&peer, json!({"method": "Network.requestWillBeSent", "params": {"requestId": format!("r{i}"),
+                "type": "XHR", "request": {"url": "https://api.robinhood.com/marketdata/x", "method": "GET"}}})).await;
+            ev.recv().await.unwrap();
+        }
+        assert_eq!(cdp.st.lock().unwrap().requests.len(), 512);
+        let old = cdp
+            .call(
+                Method::NetworkGetResponseBody,
+                json!({"requestId": "r87"}),
+                None,
+            )
+            .await;
+        assert!(matches!(old, Err(CdpError::Refused(_))), "{old:?}");
+        let call = cdp.call(
+            Method::NetworkGetResponseBody,
+            json!({"requestId": "r88"}),
+            None,
+        );
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({"body": "{}"})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
+    }
+
+    #[test]
+    fn plugin_code_sees_a_query_only_on_market_data_urls() {
+        let mut s = State::default();
+        let seen = reduce(
+            &mut s,
+            will_be_sent("a", "https://robinhood.com/login?code=SECRET#frag"),
+        )
+        .unwrap();
+        assert_eq!(seen.params["request"]["url"], "https://robinhood.com/login");
+        let seen = reduce(
+            &mut s,
+            will_be_sent("b", "https://api.robinhood.com/marketdata/q/?ids=1"),
+        )
+        .unwrap();
+        assert_eq!(
+            seen.params["request"]["url"],
+            "https://api.robinhood.com/marketdata/q/?ids=1"
+        );
+        let ws = Event {
+            method: "Network.webSocketCreated".into(),
+            params: json!({"requestId": "w", "url": "wss://x.robinhood.com/s?token=SECRET"}),
+            session: None,
+        };
+        assert_eq!(
+            reduce(&mut s, ws).unwrap().params["url"],
+            "wss://x.robinhood.com/s"
+        );
+        let att = Event {
+            method: "Target.attachedToTarget".into(),
+            params: json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page", "url": "https://robinhood.com/x?a=SECRET#h"}}),
+            session: None,
+        };
+        assert_eq!(
+            reduce(&mut s, att).unwrap().params["targetInfo"]["url"],
+            "https://robinhood.com/x"
+        );
     }
 
     #[tokio::test]

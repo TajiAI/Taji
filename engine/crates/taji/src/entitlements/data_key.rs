@@ -162,6 +162,53 @@ pub(in crate::entitlements) fn present_at(state_dir: &Path, provider: ProviderId
     }
 }
 
+/// Deletes each record sealed under the id of a source in `seats` that is seated on no credential and
+/// signs in nowhere: a sign-in the source no longer reads. A refused delete is logged and retried at the
+/// next unlock. Returns the sources whose record went.
+pub(crate) fn remove_unseated(
+    state_dir: &Path,
+    vault: &UnlockedVault,
+    seats: &[(ProviderId, Seat)],
+) -> Vec<ProviderId> {
+    remove_unseated_over(state_dir, vault, seats, |p| {
+        crate::plugin::signs_in(p).is_some()
+    })
+}
+
+fn remove_unseated_over(
+    state_dir: &Path,
+    vault: &UnlockedVault,
+    seats: &[(ProviderId, Seat)],
+    signs_in: impl Fn(ProviderId) -> bool,
+) -> Vec<ProviderId> {
+    let Ok(handle) = VaultHandle::open(state_dir) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for &(p, seat) in seats {
+        if !seat.keyless() || signs_in(p) {
+            continue;
+        }
+        let Ok(record) = taji_secrets::ProviderId::new(p.wire()) else {
+            continue;
+        };
+        if !handle.present(&record) {
+            continue;
+        }
+        match vault.delete(&record) {
+            Ok(()) => {
+                log::info!(
+                    "link: removed {}'s stored sign-in; it now reads through its own window",
+                    p.wire()
+                );
+                removed.push(p);
+            }
+            Err(err) => log::warn!("link: {}'s stored sign-in not removed: {err}", p.wire()),
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::PoisonError;
@@ -228,6 +275,42 @@ mod tests {
         assert!(egress.login(provider.wire(), provider.wire()).is_some());
         delete_at(dir.path(), provider, &open(dir.path())).expect("delete");
         assert!(egress.login(provider.wire(), provider.wire()).is_none());
+    }
+
+    #[test]
+    fn a_stored_sign_in_no_source_seats_on_is_removed_once() {
+        let _vendors = crate::wire::fixture::composed();
+        let dir = tempfile::tempdir().unwrap();
+        let (keyless, keyed) = (taji_yahoo::provider(), taji_fred::provider());
+        let vault = open(dir.path());
+        let record = |p: ProviderId| taji_secrets::ProviderId::new(p.wire()).unwrap();
+        for p in [keyless, keyed] {
+            vault
+                .store(&record(p), &SecretBytes::from_slice(KEY.as_bytes()))
+                .expect("seal");
+        }
+        let seats = [(keyless, Seat::Keyless), (keyed, Seat::Key { anew: false })];
+        let present = |p: ProviderId| VaultHandle::open(dir.path()).unwrap().present(&record(p));
+
+        assert_eq!(remove_unseated(dir.path(), &vault, &seats), vec![keyless]);
+        assert!(!present(keyless), "the keyless source's record went");
+        assert!(present(keyed), "a keyed source's key stays");
+        assert!(remove_unseated(dir.path(), &vault, &seats).is_empty());
+    }
+
+    #[test]
+    fn a_signing_in_plugins_record_stays() {
+        let _vendors = crate::wire::fixture::composed();
+        let dir = tempfile::tempdir().unwrap();
+        let signer = cboe_daily::provider();
+        let vault = open(dir.path());
+        let record = taji_secrets::ProviderId::new(signer.wire()).unwrap();
+        vault
+            .store(&record, &SecretBytes::from_slice(KEY.as_bytes()))
+            .expect("seal");
+        let removed = remove_unseated_over(dir.path(), &vault, &[(signer, Seat::Asked)], |_| true);
+        assert!(removed.is_empty());
+        assert!(VaultHandle::open(dir.path()).unwrap().present(&record));
     }
 
     #[test]

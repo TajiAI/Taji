@@ -43,14 +43,13 @@ test("the menu numbers every form in declaration order and ends with done", () =
     "5  alpaca-live",
     "6  tradestation-live",
     "7  robinhood-agentic",
-    "8  robinhood-web      not linked",
-    "9  ibkr-paper",
-    "10  ibkr-live",
-    "11  schwab",
-    "12  tradovate-demo",
-    "13  tradovate-live",
-    "14  alias              rename an account",
-    "15  remote             set up in Taji's window",
+    "8  ibkr-paper",
+    "9  ibkr-live",
+    "10  schwab",
+    "11  tradovate-demo",
+    "12  tradovate-live",
+    "13  alias              rename an account",
+    "14  remote             set up in Taji's window",
     "0  done",
   ]);
 });
@@ -86,9 +85,9 @@ test("the schwab row lists its live accounts and says when the sign-in is due", 
       ...NOTHING,
       venues: { schwab: { provider: "schwab", method: "oauth", tier: null, sealed: { paper: false, live: true }, source: "vault", refresh_by_utc: 1_790_000_000, relink } },
       accounts: [row("schwab", true, "999000002", "live")],
-    }).split("\n")[10];
-  expect(schwab(false)).toBe("11  schwab             linked · 999000002");
-  expect(schwab(true)).toBe("11  schwab             linked · 999000002 · sign in again");
+    }).split("\n")[9];
+  expect(schwab(false)).toBe("10  schwab             linked · 999000002");
+  expect(schwab(true)).toBe("10  schwab             linked · 999000002 · sign in again");
 });
 
 test("the databento row says whether its key is sealed", () => {
@@ -104,15 +103,14 @@ test("a number is its form; done, an empty line and anything else end the loop",
   expect(choose("5")).toBe("alpaca-live");
   expect(choose("6")).toBe("tradestation-live");
   expect(choose("7")).toBe("robinhood-agentic");
-  expect(choose("8")).toBe("robinhood-web");
-  expect(choose("9")).toBe("ibkr-paper");
-  expect(choose("10")).toBe("ibkr-live");
-  expect(choose("11")).toBe("schwab");
-  expect(choose("12")).toBe("tradovate-demo");
-  expect(choose("13")).toBe("tradovate-live");
-  expect(choose("14")).toBe("alias");
-  expect(choose("15")).toBe("remote");
-  for (const line of ["0", "", "16", "-1", "q"]) expect(choose(line)).toBeNull();
+  expect(choose("8")).toBe("ibkr-paper");
+  expect(choose("9")).toBe("ibkr-live");
+  expect(choose("10")).toBe("schwab");
+  expect(choose("11")).toBe("tradovate-demo");
+  expect(choose("12")).toBe("tradovate-live");
+  expect(choose("13")).toBe("alias");
+  expect(choose("14")).toBe("remote");
+  for (const line of ["0", "", "15", "-1", "q"]) expect(choose(line)).toBeNull();
 });
 
 /**
@@ -219,20 +217,6 @@ test("a data link whose budget is never set exits 1 and posts once", async () =>
     dataLink(taji, DATABENTO, { key: "db-key" }, async () => {}, async () => false, async () => {}),
   ).rejects.toMatchObject({ code: 1, message: expect.stringContaining("No data budget") });
   expect(posts()).toBe(1);
-});
-
-test("the robinhood-web form posts the captured pair as a data link", async () => {
-  const posted: unknown[] = [];
-  const taji: Wire = {
-    ...fake({ status: 200, body: null }).taji,
-    async verb(node: string, verb: string, body: unknown) {
-      posted.push([node, verb, body]);
-      return { status: 200, body: { node: "link" } };
-    },
-  };
-  const web = FORMS["robinhood-web"] as Credential & { provider: string };
-  expect(await dataLink(taji, web, { key: "refresh", secret: "device" })).toMatchObject({ ok: true });
-  expect(posted).toEqual([["link/data", "link", { provider: "robinhood-web", key: "refresh", secret: "device" }]]);
 });
 
 test("a voice form posts its provider and the key to voice/link, and carries the arm's refusal", async () => {

@@ -10,33 +10,33 @@ Adapter: built
 
 | Data | equity | index | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|---|
-| bars | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | not measured | not measured |
-| trades | — / sent / — | — / sent / — | — / sent / — | — / sent / — | — / sent / — | not measured | not measured |
-| quotes | — / sent / sent | — / sent / sent | — / sent / — | — / sent / sent | — / sent / sent | not measured | not measured |
-| depth | — / sent / — | — / — / — | — / sent / — | — / — / — | — / sent / — | not measured | not measured |
-| chains | — / — / — | — / — / — | — / — / — | sent / sent / — | — / — / — | not measured | not measured |
+| bars | offered / sent / — | offered / offered / — | offered / sent / — | offered / offered / — | offered / sent / — | not measured | not measured |
+| trades | — / offered / — | — / offered / — | — / offered / — | — / offered / — | — / offered / — | not measured | not measured |
+| quotes | — / offered / offered | — / offered / offered | — / offered / — | — / offered / offered | — / offered / offered | not measured | not measured |
+| depth | — / offered / — | — / — / — | — / offered / — | — / — / — | — / offered / — | not measured | not measured |
+| chains | — / — / — | — / — / — | — / — / — | offered / offered / — | — / — / — | not measured | not measured |
 | corporate_actions | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
-| news | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
+| news | offered / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | screener | offered / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
-| fundamentals | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
-| earnings | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
+| fundamentals | offered / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
+| earnings | offered / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | filings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | filing_sections | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | insider_trades | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
-| search | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | not measured | not measured |
-| statistics | sent / sent / — | sent / sent / — | — / sent / — | — / sent / — | — / — / — | not measured | not measured |
+| search | offered / — / — | offered / — / — | offered / — / — | — / — / — | offered / — / — | not measured | not measured |
+| statistics | offered / offered / — | offered / offered / — | — / offered / — | — / offered / — | — / — / — | not measured | not measured |
 | imbalance | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | status | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
-| instrument | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | not measured | not measured |
-| details | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | not measured | not measured |
+| instrument | offered / — / — | — / — / — | offered / — / — | offered / — / — | offered / — / — | not measured | not measured |
+| details | offered / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | not measured | not measured |
 | index_daily | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | constituents | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
 | option_flow | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | not measured | not measured |
-| bars session=extended | sent | — | — | — | — | not measured | not measured |
-| bars session=24h | sent | — | — | — | — | not measured | not measured |
+| bars session=extended | offered | — | — | — | — | not measured | not measured |
+| bars session=24h | offered | — | — | — | — | not measured | not measured |
 | trades session=24h | offered | — | — | — | — | not measured | not measured |
 | chains live expiry | — | — | — | — | — | not measured | not measured |
 | trades live from | — | — | — | — | — | not measured | not measured |
@@ -51,7 +51,7 @@ Adapter: built
 | depth continuous: | — | — | — | — | — | not measured | not measured |
 | statistics continuous: | — | — | — | — | — | not measured | not measured |
 | statistics parent: | — | — | — | — | — | not measured | not measured |
-| fundamentals kind | sent | — | — | — | — | not measured | not measured |
+| fundamentals kind | offered | — | — | — | — | not measured | not measured |
 | screener scan | — | — | — | — | — | not measured | not measured |
 | statistics kind | — | — | — | — | — | not measured | not measured |
 | statistics period | — | — | — | — | — | not measured | not measured |
@@ -62,11 +62,11 @@ Adapter: built
 | chains live strike_max | — | — | — | — | — | not measured | not measured |
 | filings text | — | — | — | — | — | not measured | not measured |
 
-- equity: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · depth 1h rolling 285 days, 1m rolling 43 days, 30m rolling 89 days, 4h rolling 285 days, 5m rolling 89 days, D not measured · intervals 1m, 5m, 30m, 1h, 4h, D · quotes true · live trades sampled, after every whole tape
-- index: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · depth 1h rolling 285 days, 1m rolling 43 days, 30m rolling 89 days, 4h rolling 285 days, 5m rolling 89 days, D not measured · intervals 1m, 5m, 30m, 1h, 4h, D · quotes true
-- future: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · depth 1h rolling 285 days, 1m not measured, 30m rolling 89 days, 4h rolling 285 days, 5m rolling 89 days, D not measured · intervals 1m, 5m, 30m, 1h, 4h, D · quotes true
-- option: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · depth 1h rolling 285 days, 1m rolling 43 days, 30m rolling 89 days, 4h rolling 285 days, 5m rolling 89 days, D not measured · intervals 1m, 5m, 30m, 1h, 4h, D · quotes true
-- crypto: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · depth 1h rolling 285 days, 1m not measured, 30m rolling 89 days, 4h rolling 285 days, 5m rolling 89 days, D not measured · intervals 1m, 5m, 30m, 1h, 4h, D · quotes true
+- equity: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · intervals 1m · quotes true
+- index: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · quotes true
+- future: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · intervals 1m · quotes true
+- option: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · quotes true
+- crypto: measured plugins/robinhood-web/README.md · offered off `the web app's network requests, HARs of 2026-11-04 and 2026-11-05` as of 2026-11-06 · cost free · rate_per_min 0 · intervals 1m · quotes true
 - future_option: not measured · cost free · rate_per_min 0
 - forex: not measured · cost free · rate_per_min 0
 
@@ -75,37 +75,5 @@ Adapter: built
 The optional columns of a product's rows it fills, where it has declared them; any other it leaves null. A product not listed has not been declared yet.
 
 - equity bars: vwap, trade_count
-- equity depth: side, price, size
-- equity details: name, country, tradable, shortable, fractionable, sector, ceo, employees, founded_year, market_cap, pe, float
-- equity earnings: eps_actual, eps_estimate, fiscal_period, fiscal_year, report_date, timing, verified
-- equity fundamentals: none
-- equity instrument: class, tradable, shortable, fractionable, halted
-- equity news: source, summary, url
-- equity quotes: bid, ask, last
-- equity search: name, class, provider
-- equity statistics: iv, hv, iv_percentile, iv_high_52w, iv_low_52w, call_volume, put_volume, put_call_volume, open, high, low, close, expiry_iv
-- equity trades: size
-- index bars: none
-- index quotes: last
-- index search: class, provider
-- index statistics: iv, hv, iv_percentile, iv_high_52w, iv_low_52w, call_volume, put_volume, put_call_volume, open, high, low, close, expiry_iv
-- index trades: none
 - future bars: vwap, trade_count
-- future instrument: class, kind, exchange
-- future quotes: bid, ask, last
-- future search: provider, name, kind, exchange, expiry_date
-- future statistics: open, high, low, close
-- future trades: none
-- option bars: vwap, trade_count
-- option chains: tradable, multiplier, ticks, spread_ticks, bid, ask, last, volume, open_interest, iv, delta, gamma, theta, vega, rho
-- option instrument: class, multiplier, tradable
-- option quotes: bid, ask, bid_size, ask_size, last
-- option statistics: open, high, low, close
-- option trades: none
 - crypto bars: vwap, trade_count
-- crypto depth: side, price, size
-- crypto details: name, tradable
-- crypto instrument: class, currency, tick_size, quantity_step, min_quantity, tradable
-- crypto quotes: bid, ask, last
-- crypto search: name, class, provider
-- crypto trades: none

@@ -14,6 +14,11 @@
         "iv",
         "open_interest"
       ]
+    },
+    {
+      "product": "bars",
+      "span": "history",
+      "optional": true
     }
   ],
   "uses": [],
@@ -28,7 +33,6 @@
             "alpaca",
             "massive",
             "robinhood-agentic",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "unusual-whales",
@@ -36,7 +40,8 @@
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "short": "Needs a source · Alpaca, Massive +5"
     },
     {
       "class": "index",
@@ -48,7 +53,6 @@
             "alpaca",
             "massive",
             "robinhood-agentic",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "unusual-whales",
@@ -56,7 +60,8 @@
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "short": "Needs a source · Alpaca, Massive +5"
     },
     {
       "class": "future",
@@ -67,7 +72,8 @@
           "providers": []
         }
       ],
-      "sentence": "Needs option chains on future options: no provider serves it"
+      "sentence": "Needs option chains on future options: no provider serves it",
+      "short": "Not available"
     }
   ],
   "schema": {

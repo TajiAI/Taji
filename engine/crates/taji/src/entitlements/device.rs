@@ -90,6 +90,13 @@ pub(crate) fn kind() -> Option<Kind> {
     *KIND.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Ends the prompt in flight, if any: its ask then fails, and a link cancel
+/// has already let it go. Windows Hello's prompt stays to its own end.
+pub(crate) fn dismiss() {
+    #[cfg(target_os = "macos")]
+    os::dismiss();
+}
+
 /// A new credential and its secret: one prompt.
 pub(super) fn enroll() -> Result<DeviceSlot, DeviceError> {
     os::enroll()
@@ -137,12 +144,28 @@ mod os {
     use std::io::{Read as _, Write as _};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::mpsc;
+    use std::sync::{Mutex, PoisonError, mpsc};
     use std::time::Duration;
 
     use zeroize::Zeroizing;
 
     use super::{ASK, DeviceError, DeviceSlot, Kind};
+
+    /// The asking helper's pid, cleared before it is reaped: until then the
+    /// pid is still the child's, so [`dismiss`] never signals a stranger.
+    static ASKING: Mutex<Option<u32>> = Mutex::new(None);
+
+    pub(super) fn dismiss() {
+        if let Some(pid) = *ASKING.lock().unwrap_or_else(PoisonError::into_inner) {
+            // SAFETY: a plain signal to our own unreaped child.
+            unsafe { libc::kill(pid.cast_signed(), libc::SIGKILL) };
+        }
+    }
+
+    fn reap(child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+        *ASKING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        child.wait()
+    }
 
     fn helper() -> (Option<PathBuf>, Duration) {
         #[cfg(test)]
@@ -185,6 +208,7 @@ mod os {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| DeviceError::Unavailable)?;
+        *ASKING.lock().unwrap_or_else(PoisonError::into_inner) = Some(child.id());
         let mut stdin = child.stdin.take().ok_or(DeviceError::Failed)?;
         // Far under a pipe's buffer, so this never waits on the helper. A
         // helper that exited unread is answered by its exit code below.
@@ -192,7 +216,7 @@ mod os {
             && err.kind() != std::io::ErrorKind::BrokenPipe
         {
             child.kill().map_err(|_| DeviceError::Failed)?;
-            child.wait().map_err(|_| DeviceError::Failed)?;
+            reap(&mut child).map_err(|_| DeviceError::Failed)?;
             return Err(DeviceError::Failed);
         }
         drop(stdin);
@@ -206,10 +230,10 @@ mod os {
         });
         let Ok(read) = out.recv_timeout(ask) else {
             child.kill().map_err(|_| DeviceError::Failed)?;
-            child.wait().map_err(|_| DeviceError::Failed)?;
+            reap(&mut child).map_err(|_| DeviceError::Failed)?;
             return Err(DeviceError::Cancelled);
         };
-        let code = child.wait().map_err(|_| DeviceError::Failed)?.code();
+        let code = reap(&mut child).map_err(|_| DeviceError::Failed)?.code();
         let bytes = read.map_err(|_| DeviceError::Failed)?;
         match code {
             Some(0) => Ok(bytes),

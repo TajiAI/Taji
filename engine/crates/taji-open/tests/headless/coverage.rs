@@ -64,7 +64,7 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "link/data/unlink",
         Why::Elsewhere("taji-open --test heavy_signs_in"),
     ),
-    // No source this kernel holds reopens: Robinhood Web's does only under `TAJI_ROBINHOOD_WINDOW=1`.
+    // No source this kernel reads reopens: Robinhood Web's is off until its switch is on.
     (
         "link/data/reopen",
         Why::Elsewhere(

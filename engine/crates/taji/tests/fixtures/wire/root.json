@@ -182,7 +182,11 @@
       },
       "fred": null,
       "massive": null,
-      "robinhood-web": null,
+      "robinhood-web": {
+        "enabled": false,
+        "expired": false,
+        "tier": null
+      },
       "unusual-whales": null
     },
     "data_budget": null,
@@ -328,7 +332,7 @@
       "card": {
         "cost": "Free",
         "feed": "Real-time",
-        "needs": "Robinhood sign-in",
+        "needs": "Robinhood Agentic account",
         "value": "Agentic Trading account"
       },
       "claims": [
@@ -365,7 +369,12 @@
       "written": null
     },
     {
-      "card": null,
+      "card": {
+        "cost": "Free",
+        "feed": "Live",
+        "needs": "Robinhood web sign-in",
+        "value": "Your Robinhood market data, no orders"
+      },
       "claims": [
         "robinhood-web"
       ],
@@ -447,7 +456,7 @@
     {
       "card": {
         "cost": "Free",
-        "feed": "Real-time",
+        "feed": "Real-time if entitled",
         "needs": "Schwab API app",
         "value": "Your Schwab account, weekly sign-in"
       },

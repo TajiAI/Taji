@@ -17,7 +17,8 @@
     {
       "class": "equity",
       "missing": [],
-      "sentence": "Ready: bars from CSV source or Samplefeed"
+      "sentence": "Ready: bars from CSV source or Samplefeed",
+      "short": "Ready · CSV source, Samplefeed"
     },
     {
       "class": "future",
@@ -29,14 +30,14 @@
             "databento",
             "ibkr",
             "massive",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "yahoo"
           ]
         }
       ],
-      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Robinhood Web, Schwab or TradeStation or turn on Yahoo Finance"
+      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Schwab or TradeStation or turn on Yahoo Finance",
+      "short": "Needs a source · Databento, Interactive Brokers +4"
     }
   ],
   "schema": {

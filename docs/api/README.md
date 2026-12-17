@@ -180,7 +180,7 @@ The product row: `schema` holds the words `get/ipos` takes (`from` and `to`, bot
   "id": "ipos",
   "kind": "product",
   "title": "IPOs",
-  "about": "The market's IPOs listing in `[from, to)` (both required, read as `get/earnings` reads them, 31 days at most; `class` 400), as `ipos` rows by listing day, unpi…",
+  "about": "Upcoming and recent IPOs by listing day.",
   "origin": "taji",
   "needs": [
     {
@@ -271,7 +271,8 @@ The pane row, the notes pane, which needs no data:
   "origin": "taji",
   "needs": [],
   "uses": [],
-  "readiness": []
+  "readiness": [],
+  "forkable": false
 }
 ```
 
@@ -297,7 +298,8 @@ The layer row: `taji.session_levels` draws over `bars`, ready on equities here, 
     {
       "class": "equity",
       "missing": [],
-      "sentence": "Ready: bars from CSV source or Samplefeed"
+      "sentence": "Ready: bars from CSV source or Samplefeed",
+      "short": "Ready · CSV source, Samplefeed"
     },
     {
       "class": "future",
@@ -309,14 +311,14 @@ The layer row: `taji.session_levels` draws over `bars`, ready on equities here, 
             "databento",
             "ibkr",
             "massive",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "yahoo"
           ]
         }
       ],
-      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Robinhood Web, Schwab or TradeStation or turn on Yahoo Finance"
+      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Schwab or TradeStation or turn on Yahoo Finance",
+      "short": "Needs a source · Databento, Interactive Brokers +4"
     }
   ],
   "schema": {
