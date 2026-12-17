@@ -17,7 +17,7 @@ An entry that cannot apply does nothing and shows as an error on its row in the 
 | Window | `dock` | ⌘ ⌥ B | Show the dock | yes |
 | Window | `dockApp` | ⌥ 1–9 | Open the dock's app | no: Each dock app has its own number |
 | Window | `bar` | ⌘ B | Show or hide the sidebar | yes |
-| Window | `settings` | ⌘ , | Open Connections | no: The app menu names it |
+| Window | `settings` | ⌘ , | Open Settings | no: The app menu names it |
 | Window | `catalog` | ⌘ ⇧ C | Open the catalog | yes |
 | Window | `shortcuts` | ⌘ / | Keyboard shortcuts | no: The app menu names it |
 | Window | `shortcutsAsk` | ? | Keyboard shortcuts | yes |

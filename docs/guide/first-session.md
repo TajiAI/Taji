@@ -234,7 +234,7 @@ You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 
 - It locks at each restart and, unless you turn that off, 12 hours after an unlock. Your agent cannot unlock it. While it is locked, the chart and `taji_sim` still work.
-- To link a provider, click **Link** on its card in Connections and follow its steps. Taji checks a key with its provider before storing it, and a refused key is not stored.
+- To link a provider, click **Link** on its row in **Connections** and follow its steps. Taji checks a key with its provider before storing it, and a refused key is not stored.
 
 ## If something goes wrong
 
