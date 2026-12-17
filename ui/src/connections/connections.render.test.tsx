@@ -662,6 +662,6 @@ test("a row's open is described by its chips, sub line and trailing state, which
   expect(described).toHaveLength(3);
   for (const [id, words] of described.map((id, i) => [id, ["Paper", "Free paper trading", "Linked"][i]] as const)) expect(markup).toMatch(new RegExp(`id="${id}"[^>]*>(<[^>]+>)*${words}`));
   const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
-  expect(css).toContain(":is(.connections,.first-accounts) .cx-chips{position:relative;z-index:1;display:inline-flex;flex-wrap:wrap;gap:var(--sp-4);pointer-events:none}");
-  expect(css).toContain(":is(.connections,.first-accounts) .cx-chips [data-tip]{pointer-events:auto}");
+  expect(css).toContain(":is(.connections,.first-accounts,.brokerage-pick) .cx-chips{position:relative;z-index:1;display:inline-flex;flex-wrap:wrap;gap:var(--sp-4);pointer-events:none}");
+  expect(css).toContain(":is(.connections,.first-accounts,.brokerage-pick) .cx-chips [data-tip]{pointer-events:auto}");
 });
