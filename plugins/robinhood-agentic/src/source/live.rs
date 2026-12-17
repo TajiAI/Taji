@@ -6,27 +6,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use taji_plugin::vendor::brokerage::traits::LiveStream;
-use taji_plugin::vendor::brokerage::{BarEvent, BrokerageError, Instrument, StreamStatus, Subject};
+use taji_plugin::vendor::brokerage::{BarEvent, BrokerageError, StreamStatus, Subject};
 use taji_plugin::vendor::types::Timeframe;
 use tokio::sync::broadcast;
 
 use crate::mcp::poll::RhPoller;
 use crate::window::Shared;
-use crate::window::stream::WindowStream;
+use crate::window::stream::{WindowStream, windowed};
 
 pub(crate) struct Live {
     pub(crate) poll: Arc<RhPoller>,
     pub(crate) window: Arc<WindowStream>,
     pub(crate) shared: Arc<Shared>,
-}
-
-/// Whether the window's stream, not the poll, serves `item`'s bars.
-fn windowed(item: &Subject) -> bool {
-    matches!(
-        item,
-        Subject::Continuous { .. }
-            | Subject::Instrument(Instrument::Future { .. } | Instrument::Crypto { .. })
-    )
 }
 
 type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
@@ -85,9 +76,12 @@ mod tests {
     use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
     use taji_plugin::vendor::{self as plugin, OptionState, Source};
 
+    use super::Live;
     use crate::source::{FACTS, RobinhoodAgentic};
     use crate::window::dxlink;
+    use crate::window::stream::WindowStream;
     use crate::window::stream::tests::{Unanswered, shared};
+    use taji_plugin::vendor::brokerage::traits::LiveStream;
 
     fn robinhood(launch: &std::sync::Arc<Unanswered>, dir: &std::path::Path) -> RobinhoodAgentic {
         RobinhoodAgentic::with_window(shared(launch, dir))
@@ -163,6 +157,104 @@ mod tests {
                 .find(|row| row.0 == InstrumentClass::Future),
             Some(&(InstrumentClass::Future, DataProduct::Bars, 1))
         );
+    }
+
+    /// A hub over the Robinhood source alone, its live client `live`.
+    fn hub_of(
+        source: std::sync::Arc<RobinhoodAgentic>,
+        live: std::sync::Arc<dyn LiveStream>,
+    ) -> std::sync::Arc<taji_trading::hub::Hub> {
+        taji_trading::hub::Hub::sourced(
+            vec![(crate::provider(), live)],
+            vec![source],
+            tokio::runtime::Handle::current(),
+            taji_trading::hub::store::Store::temp(),
+        )
+    }
+
+    fn bars_1m(item: &str) -> taji_plugin::vendor::brokerage::StreamAsk {
+        taji_plugin::vendor::brokerage::StreamAsk {
+            product: DataProduct::Bars,
+            symbols: vec![item.parse().expect("an item")],
+            timeframe: Some(taji_plugin::vendor::types::Timeframe::OneMinute),
+            since_utc: None,
+            session: None,
+            words: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Seated with its window not ready, the plan refuses `/MES`'s 1m bars, so routing passes Robinhood over; AAPL's
+    /// are the MCP poll's.
+    #[tokio::test]
+    async fn a_window_not_ready_passes_mes_over_and_keeps_aapl() {
+        use taji_plugin::vendor::brokerage::ReadError;
+
+        let launch = std::sync::Arc::new(Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let window = shared(&launch, dir.path());
+        let source = std::sync::Arc::new(RobinhoodAgentic::with_window(window.clone()));
+        let (poll, fake) = crate::mcp::poll::tests::poller(|_| Ok(Vec::new()), true);
+        let live = std::sync::Arc::new(Live {
+            poll,
+            window: std::sync::Arc::new(WindowStream::window(window.end())),
+            shared: window,
+        });
+        let hub = hub_of(source.clone(), live);
+        let cx = taji_trading::hub::fake::cx(&hub, crate::provider());
+        assert!(source.seat(&cx).is_none(), "no grant");
+
+        let policy = taji_plugin::vendor::brokerage::Policy::default();
+        match hub.stream(&bars_1m("continuous:@MES"), &policy) {
+            Err(ReadError::NotServed { skipped, .. }) => assert_eq!(
+                (skipped.iter())
+                    .map(|s| (s.provider, s.reason.as_str()))
+                    .collect::<Vec<_>>(),
+                [(crate::provider(), "your plan refuses future bars")]
+            ),
+            other => panic!("{:?}", other.map(|feed| feed.provider())),
+        }
+        let feed = hub
+            .stream(&bars_1m("equity:AAPL"), &policy)
+            .expect("served");
+        assert_eq!(feed.provider(), crate::provider());
+        for _ in 0..50 {
+            if crate::mcp::poll::tests::calls(&fake).contains(&vec!["AAPL".to_string()]) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the poll never asked AAPL's minutes");
+    }
+
+    /// With `/MES` on the chart, a `BTC/USD` bars ask is refused naming it; once `/MES` is let go, it is not.
+    #[tokio::test]
+    async fn a_second_chart_symbol_is_passed_over_with_the_held_one_named() {
+        use taji_plugin::vendor::brokerage::{Get, Subject};
+        use taji_plugin::vendor::types::Timeframe;
+
+        let launch = std::sync::Arc::new(Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let window = WindowStream::window(shared(&launch, dir.path()).end());
+        let mes: Subject = "continuous:@MES".parse().unwrap();
+        let rx = (window
+            .subscribe_bars(&mes, Timeframe::OneMinute, None)
+            .await)
+            .unwrap();
+        let btc = Get::new(
+            DataProduct::Bars,
+            vec!["crypto:BTC/USD".parse().unwrap()],
+            0,
+        );
+        assert_eq!(
+            (FACTS.refuses)(DataProduct::Bars, &btc).as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        let held = Get::new(DataProduct::Bars, vec![mes.clone()], 0);
+        assert_eq!((FACTS.refuses)(DataProduct::Bars, &held), None, "its own");
+
+        drop(rx);
+        (window.unsubscribe(&mes, Timeframe::OneMinute).await).unwrap();
+        assert_eq!((FACTS.refuses)(DataProduct::Bars, &btc), None);
     }
 
     /// A candle's bar per class, off the web app's rows (the 2026-11-04 HAR's shape, figures made up), fills what
