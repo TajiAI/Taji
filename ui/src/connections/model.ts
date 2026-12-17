@@ -291,8 +291,8 @@ export function unlocks(
   }).filter((one) => one.orders > 0 || one.data || one.features.length > 0);
 }
 
-/** What the page's right column shows besides the matrix. */
-export type Picked = { kind: "vault" } | { kind: "recorder" } | { kind: "provider"; key: string } | null;
+/** What the page's right column shows besides its Compare coverage act: a page, or the matrix. */
+export type Picked = { kind: "vault" } | { kind: "recorder" } | { kind: "provider"; key: string } | { kind: "compare" } | null;
 
 /** `GET /read/recorder`. */
 export type RecordingsNode = Schemas["Recordings"];

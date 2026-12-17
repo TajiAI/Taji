@@ -17,11 +17,12 @@ import { named } from "@taji/kit/link/forms";
 // The page reads its address at import; a server render has none.
 const held = globalThis.location;
 let Connections: typeof import("./Page").default;
+let pick: typeof import("./Page").pick;
 let ProviderPage: typeof import("./Provider").default;
 let caption: typeof import("./Channels").caption;
 beforeAll(async () => {
   Object.assign(globalThis, { location: { search: "", hash: "" } });
-  Connections = (await import("./Page")).default;
+  ({ default: Connections, pick } = await import("./Page"));
   ProviderPage = (await import("./Provider")).default;
   caption = (await import("./Channels")).caption;
 });
@@ -31,8 +32,11 @@ afterAll(() => void Object.assign(globalThis, { location: held }));
  * answered and asked again (`fetching`: the `hello` refetch). */
 type Read = { data: unknown; error?: Error; fetching?: true } | { error: Error };
 
-/** The page over a kernel whose reads hold `reads` (a path absent: still on its way), its plugin rows and, while `served`, its link forms. */
-function shown(reads: Record<string, Read>, served = true) {
+/**
+ * The page over a kernel whose reads hold `reads` (a path absent: still on its way), its plugin rows and, while `served`,
+ * its link forms; Compare open unless `compare` is false.
+ */
+function shown(reads: Record<string, Read>, served = true, compare = true) {
   // A server render runs no effect, so an unseeded key is never fetched and stays pending; a refused one stays refused
   // (`retryOnMount` off: the page mounting is not a new ask).
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
@@ -42,16 +46,35 @@ function shown(reads: Record<string, Read>, served = true) {
     if ("fetching" in read) client.getQueryCache().find({ queryKey: ["read", path] })!.setState({ fetchStatus: "fetching" });
     if (read.error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: read.error, fetchStatus: "idle" });
   }
-  return renderToStaticMarkup(
-    <QueryClientProvider client={client}>
-      <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
-    </QueryClientProvider>,
-  );
+  pick(compare ? { kind: "compare" } : null);
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+      </QueryClientProvider>,
+    );
+  } finally {
+    pick(null);
+  }
 }
+
+test("with nothing picked the right column is the Compare coverage act, no matrix", () => {
+  const markup = shown({ "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } }, true, false);
+  expect(markup).toContain('data-eid="prov.compare"');
+  expect(markup).toContain(">Compare coverage<");
+  for (const eid of ["compare", "tabs", "view.flip", "data.equity"]) expect(markup).not.toContain(`data-eid="${eid}"`);
+});
+
+test("Compare names each column under its mark and leads with Back", () => {
+  const markup = shown({ "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } });
+  expect(markup.indexOf('data-eid="compare.back"')).toBeLessThan(markup.indexOf('data-eid="tabs"'));
+  const head = markup.slice(markup.indexOf('data-eid="head.alpaca"'));
+  expect(head.slice(0, head.indexOf("</th>"))).toContain(`<span class="prov-head-name">${named("alpaca")}</span>`);
+});
 
 test("while what the providers offer is on its way the head, the vault, the class bar and Orders | Data draw, each class panel an empty frame, and no count", () => {
   const markup = shown({});
-  for (const eid of ["page.title", "vault.list", "prov.list", "tabs", "view.flip", "cap.equity.frame", "cap.option.frame"]) expect(markup).toContain(`data-eid="${eid}"`);
+  for (const eid of ["page.title", "vault.list", "prov.list", "compare", "tabs", "view.flip", "cap.equity.frame", "cap.option.frame"]) expect(markup).toContain(`data-eid="${eid}"`);
   expect(markup).not.toContain('data-eid="data.equity"');
   expect(markup).not.toContain("0 linked");
   expect(markup).not.toContain("Nothing linked yet");

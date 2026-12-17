@@ -4984,7 +4984,7 @@ export const SCENES: Scene[] = [
     height: 900,
   },
   { id: "connections-provider-tip", title: "Connections: Alpaca's logo hovered, its liquid-glass tip", url: "?view=connections", tree: CONNECTIONS, height: 900, hover: '[data-eid="prov.alpaca.logo"]' },
-  { id: "connections-head-tip", title: "Connections: the Data matrix's Alpaca head hovered, the same tip under it", url: "?view=connections", tree: CONNECTIONS, height: 1500, hover: '[data-eid="head.alpaca"]' },
+  { id: "connections-head-tip", title: "Connections › Compare coverage: the Data matrix's Alpaca head hovered, its tip under it", url: "?view=connections&compare=1", tree: CONNECTIONS, height: 1500, hover: '[data-eid="head.alpaca"]' },
   { id: "connections-unlink", title: "Connections: Alpaca's switch flipped off, the unlink confirm open", url: "?view=connections", tree: CONNECTIONS, height: 900, click: { at: '[data-eid="prov.alpaca.link"]' } },
   { id: "connections-provider-tip-opaque", title: "Connections: Alpaca's tip under reduced transparency, solid", url: "?view=connections", tree: CONNECTIONS, height: 900, hover: '[data-eid="prov.alpaca.logo"]' },
   {
@@ -5231,6 +5231,9 @@ export const SCENES: Scene[] = [
   },
   { id: "connections-vault-forget", title: "The vault's Forget everything pressed: the link sheet's Forget everything pane opens at the page's edge, Cancel focused", url: "?view=connections&vault=1", tree: CONNECTIONS, press: ["Forget everything"] },
   { id: "connections-vault-narrow", title: "The vault's page at 940: the list above the page", url: "?view=connections&vault=1", tree: CONNECTIONS, width: 940 },
+  { id: "connections-compare", title: "Connections › Compare coverage: Back, the class bar, Equities' data sheet, each column head a mark over its name", url: "?view=connections&compare=1", tree: CONNECTIONS, height: 1500 },
+  { id: "connections-compare-options", title: "Connections › Compare coverage on Options: Alpaca and Databento linked, each column named", url: "?view=connections&compare=1&class=option", tree: CONNECTIONS, height: 1500 },
+  { id: "connections-compare-narrow", title: "Connections › Compare coverage at 800: the matrix scrolls sideways under its row names, N more → for the hidden columns", url: "?view=connections&compare=1", tree: CONNECTIONS, width: 800, height: 1500 },
   { id: "connections-options", title: "Connections, Options: Alpaca and Databento linked", url: "?view=connections&class=option", tree: CONNECTIONS },
   { id: "connections-futures", title: "Connections, Futures: nothing linked trades futures", url: "?view=connections&class=future", tree: CONNECTIONS },
   { id: "connections-ibkr", title: "Connections, Futures filtered on IBKR, not linked", url: "?view=connections&class=future&provider=ibkr", tree: CONNECTIONS },
@@ -6396,8 +6399,8 @@ export const SCENES: Scene[] = [
   },
   {
     id: "connections-tab-press",
-    title: "Connections: Equities held, the class bar's glass lifted into clear glass",
-    url: "?view=connections",
+    title: "Connections › Compare coverage: Equities held, the class bar's glass lifted into clear glass",
+    url: "?view=connections&compare=1",
     tree: CONNECTIONS,
     height: 1300,
     drag: ['[data-eid="tab.equity"]', [0, 0]],
@@ -14374,7 +14377,7 @@ SCENES.push(
 );
 // Connections at 960×640 with the Watchlist open, the page's column narrower than the class tabs: the tabs
 // scroll sideways inside their column, as the ticket's kinds do (`.tk-tabs`), and every tab is reachable.
-SCENES.push({ id: "connections-narrow-tabs", title: "Connections at 960×640 with the Watchlist open: the class tabs scroll inside their column", url: "?view=connections", tree: CONNECTIONS, width: 960, height: 640 });
+SCENES.push({ id: "connections-narrow-tabs", title: "Connections › Compare coverage at 960×640 with the Watchlist open: the class tabs scroll inside their column", url: "?view=connections&compare=1", tree: CONNECTIONS, width: 960, height: 640 });
 // Connections' open with what its providers offer still on its way: `data/coverage` and every class's sheet held.
 SCENES.push({ id: "connections-stalled", title: "Connections while what its providers offer is still on its way: data/coverage and every class's sheet held", url: "?view=connections", tree: CONNECTIONS, height: 900, stall: { "data/coverage": Infinity } });
 // Live frames on the pane's pair (three ticks of the forming bar, a fill, then the next bar): no rebuild,

@@ -88,7 +88,6 @@
 .rc-why{display:block;max-width:280px;padding:var(--sp-4) var(--sp-8) var(--sp-8)}
 /* a phone's sessions sit under it */
 .rc-phone.rc-session{padding-left:var(--sp-24)}
-.connections .prov-head{display:inline-flex;align-items:center;justify-content:center}
 /* a destructive act's confirm (ProviderSwitch.tsx): words, the act on glass (`.confirm-go`, base.css), and Keep */
 .tb-menu.confirm-pop{max-width:32ch;padding:var(--sp-12) var(--sp-16)}
 .confirm-title{font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
@@ -142,20 +141,24 @@
 .connections .glyph.ring{border:1px solid var(--ink-3)}
 .connections .glyph.unmeasured{border:1px dotted var(--ink-3)}
 
-/* A status, not an act: the class bar's picked pill at its options' height, not liquikit's 30px small */
-.connections .filter-chip{align-self:flex-start;margin-bottom:var(--sp-16)}
-.connections .filter-chip .glass-ui-button__label{height:28px;padding:0 var(--sp-12);font:500 var(--fs-table-2)/1 var(--sans);color:var(--ink)}
-.connections .features{margin:calc(-1 * var(--sp-8)) 0 var(--sp-16);font-size:var(--fs-table-2);color:var(--ink-2)}
+/* the right column with nothing picked: what the matrix is, and its act */
+.connections .compare-open{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-12)}
+.connections .compare-say{margin:0;color:var(--ink-2)}
+.connections .compare-open .glass-ui-button__label{font-size:var(--fs-table-2)}
+/* Compare: Back, then the class bar */
+.connections .compare{display:flex;flex-direction:column;min-width:0}
 .connections .class-orders{display:flex;flex-direction:column;gap:var(--sp-12);margin-bottom:var(--sp-32)}
 .connections .tabs{margin-bottom:var(--sp-16)}
 .connections .sec-head{display:flex;align-items:center;gap:var(--sp-12);margin:var(--sp-8) 0 var(--sp-12)}
 .connections .flip-title{margin:0;font-size:var(--fs-figure);font-weight:500;letter-spacing:-0.03em;line-height:1.2;color:var(--ink)}
 .connections .node{font:var(--fs-table-3) var(--sans);color:var(--ink-2)}
 .connections .node:hover{color:var(--ink-2);text-decoration:underline}
-/* a provider's column head is its mark alone */
+/* a provider's column head is its mark over its name */
 .connections th.c{height:auto;padding-block:var(--sp-8);text-align:center}
 .connections th.c .prov-logo{display:block;margin-inline:auto}
 .connections th.c .prov-mark{justify-content:center}
+.connections .prov-head{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-4)}
+.connections .prov-head-name{font-size:var(--fs-dense);font-weight:400;white-space:nowrap;color:var(--ink-2)}
 /* columns hidden past a matrix's right edge: the table's own mask fades it, and the chip above the heads scrolls to them */
 .connections .wide{display:flex;flex-direction:column;min-width:0}
 .connections .wide .more{align-self:flex-end;margin-bottom:var(--sp-8);font-size:var(--fs-table-3)}

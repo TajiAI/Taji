@@ -93,6 +93,38 @@ test("opening a provider moves focus to its page's heading; closing it returns f
   expect(host.querySelector<HTMLElement>('[data-eid="prov.alpaca.link"]')?.getAttribute("role")).toBe("switch");
 });
 
+test("Compare coverage opens the matrix in the right column; Back and Escape close it, focus back on the act", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/coverage/equity"], equity);
+  client.setQueryData(["read", "data/panels"], panels);
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <QueryClientProvider client={client}>
+        <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  const find = (eid: string) => host!.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
+  expect(find("compare")).toBeNull();
+  await act(async () => find("prov.compare")!.click());
+  expect(find("compare")).not.toBeNull();
+  expect(find("data.equity")).not.toBeNull();
+  await act(async () => find("compare.back")!.click());
+  expect(find("compare")).toBeNull();
+  expect(document.activeElement === find("prov.compare")).toBe(true);
+
+  await act(async () => find("prov.compare")!.click());
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })));
+  expect(find("compare")).toBeNull();
+  expect(document.activeElement === find("prov.compare")).toBe(true);
+});
+
 const HELD = { off: false, bytes: 48_300_000, rows: [{ product: "chains", symbol: "equity:SPY", provider: "alpaca", refused: null, rows: 61_240, since: "2026-09-02", words: {} }] };
 
 /** Connections mounted over the fixtures and a recorder read, at `columns` grid columns. */
