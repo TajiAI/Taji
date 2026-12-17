@@ -18,7 +18,7 @@
 // Add `-e TAJI_STATE_DIR=<dir>` when Taji runs on one: the token is read there.
 // No tool takes a secret: keys and the vault's backup password go in on Taji's own
 // window's link sheet (`ui_open` with a `form`) or through `taji-link` (`link.ts`);
-// the device (Touch ID) is asked by the kernel itself.
+// the device (Touch ID, Windows Hello) is asked by the kernel itself.
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { boot } from "./boot";
 import { serveTaji } from "./server";

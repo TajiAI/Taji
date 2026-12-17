@@ -129,6 +129,9 @@ rustix = { version = "1.1.6", features = ["fs"] }
 # skill, which needs no privilege where a directory symlink needs Developer Mode.
 [target.'cfg(target_os = "windows")'.dependencies]
 junction = "2.1.0"
+# Windows Hello's `KeyCredentialManager`, through the generated `entitlements/hello.rs`.
+windows-core = "0.101"
+windows-future = "0.101"
 windows-sys = { version = "0.101", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_Packaging_Appx",
@@ -207,5 +210,7 @@ wiremock.workspace = true
 jsonschema = { version = "0.66", default-features = false }
 # `wire::remote`'s ceremonies, made by a software authenticator.
 webauthn-authenticator-rs = { version = "0.6.2", features = ["softpasskey"] }
+# `tests/hello_bindings.rs` writes `entitlements/hello.rs`.
+windows-bindgen = "0.104"
 [lints]
 workspace = true

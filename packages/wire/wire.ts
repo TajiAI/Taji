@@ -14316,7 +14316,7 @@ export interface components {
             bound: boolean;
             /** Whether the vault holds a device slot, read without a prompt. */
             enrolled: boolean;
-            /** `touchid` where this device's sensor can seal and open the vault (probed once at boot), `null` before then, with no sensor or no `taji-unlock` beside the kernel binary. */
+            /** `touchid` (macOS, `taji-unlock` beside the kernel binary) or `hello` (Windows Hello, Windows 11 24H2 or later), where this device can seal and open the vault (probed once at boot); `null` before then, on Linux, or with no sensor or helper. */
             kind: (string | null);
         };
         /** What `vault/mint` answers: the backup password, the one answer that ever carries a secret. */

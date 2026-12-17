@@ -198,9 +198,9 @@ pub(super) fn route(
             Code::Hand,
             "a written pane's fault is reported by Taji's window on your device",
         ),
-        // Touch ID prompts on this machine, not the phone.
+        // Touch ID and Windows Hello prompt on this machine, not the phone.
         "/verb/link/vault/unlock_device" | "/verb/link/vault/enroll_device" => {
-            Reply::refusal(Code::Hand, "Touch ID is at your device")
+            Reply::refusal(Code::Hand, "the device unlock is at your computer")
         }
         // Consent to a plugin that runs from boot is given in Taji's own window alone.
         "/verb/plugins/enable"
