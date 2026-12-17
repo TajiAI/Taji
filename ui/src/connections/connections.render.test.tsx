@@ -340,15 +340,13 @@ test("a coverage row carrying unseated draws Not running with its reason as the 
 });
 
 const DOWN = { state: "live", last_tick_utc: null, upstreams: [], down: [{ provider: "edgar", reason: "Sign in to EDGAR in its window", reopen: true }] };
-const text = (markup: string) => markup.replace(/<[^>]*>/g, "");
-
 test("a keyless row on and down says the kernel's reason as a status, with Reopen where it reopens; Yahoo's row is unchanged", () => {
   const reads = { "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } };
   const markup = shown({ ...reads, "data/liveness": { data: DOWN } }, true, false);
   const edgar = rowOf(markup, "edgar");
   expect(edgar).toMatch(/role="status"[^>]*>Sign in to EDGAR in its window/);
   expect(edgar).toContain('data-eid="prov.edgar.reopen"');
-  expect(text(rowOf(markup, "yahoo"))).toBe(text(rowOf(shown(reads, true, false), "yahoo")));
+  expect(rowOf(markup, "yahoo")).toBe(rowOf(shown(reads, true, false), "yahoo"));
   const noReopen = shown({ ...reads, "data/liveness": { data: { ...DOWN, down: [{ ...DOWN.down[0]!, reopen: false }] } } }, true, false);
   expect(rowOf(noReopen, "edgar")).toContain("Sign in to EDGAR in its window");
   expect(rowOf(noReopen, "edgar")).not.toContain('data-eid="prov.edgar.reopen"');
