@@ -215,7 +215,7 @@ test("the paper hint shows only over a paper-offering board, every form card is 
   expect(all).not.toContain('data-form="tradovate-live"');
   expect(all).not.toContain("Live only");
   const buttonMatches = [...all.matchAll(/<button[^>]*data-form="[^"]*"[^>]*>/g)];
-  expect(buttonMatches.length).toBe(11);
+  expect(buttonMatches.length).toBe(10);
 
   // a tile is a name and a Link; what it offers is its tip's, never the card's.
   expect(all).not.toContain("<dl");
