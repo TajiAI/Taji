@@ -49,6 +49,7 @@ fn window() -> (
     let end = WindowEnd {
         orders,
         down: down.clone(),
+        refusals: Box::leak(Box::default()),
     };
     (WindowStream::window(end), rx, down)
 }

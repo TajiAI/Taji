@@ -142,7 +142,7 @@ async fn crypto_bars_1m() {
     shared.seat(&stream);
     let btc: Subject = "crypto:BTC/USD".parse().expect("a subject");
 
-    shared.start(|task| tokio::spawn(task).abort_handle(), || {});
+    shared.start(|task| tokio::spawn(task).abort_handle(), || {}, |_| {});
     let deadline = Instant::now() + BAR;
     let mut why = None;
     let bar = loop {

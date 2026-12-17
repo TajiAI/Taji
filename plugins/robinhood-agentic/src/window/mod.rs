@@ -2,14 +2,15 @@
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
-//! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the hub reads
-//! to pass the provider over, and lapses the stream. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
+//! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
+//! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; a layout cap waits for Reopen alone, and Reopen while signed out brings the
 //! shown window to the front.
 
 pub(crate) mod cdp;
 pub(crate) mod dxlink;
 pub(crate) mod legend;
+pub(crate) mod refusals;
 pub(crate) mod stream;
 pub(crate) mod tap;
 
@@ -144,6 +145,9 @@ impl From<Miss> for Health {
     }
 }
 
+/// What [`Shared`] tells of each change of ready.
+type Ready = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// What the source, the window task and the Reopen verb share, built once in `Plugin::build`.
 pub(crate) struct Shared {
     sidecar: Sidecar,
@@ -162,6 +166,8 @@ pub(crate) struct Shared {
     task: Mutex<Option<AbortHandle>>,
     /// Told that `down` changed.
     moved: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Told whether the window is ready, at each change.
+    ready: Mutex<Option<Ready>>,
     /// The state last set and since when, so each change is logged once.
     health: Mutex<Option<(Health, Instant)>>,
 }
@@ -180,6 +186,7 @@ impl Shared {
             front: Notify::new(),
             task: Mutex::default(),
             moved: Mutex::default(),
+            ready: Mutex::default(),
             health: Mutex::default(),
         }
     }
@@ -189,6 +196,7 @@ impl Shared {
         WindowEnd {
             orders: self.orders.clone(),
             down: self.down.clone(),
+            refusals: &refusals::REFUSALS,
         }
     }
 
@@ -232,18 +240,20 @@ impl Shared {
         self.reopen.notify_one();
     }
 
-    /// Down as starting at once, then [`run`] through `spawn`, `moved` told each later change of `down`; nothing while
-    /// a task runs.
+    /// Down as starting at once, then [`run`] through `spawn`, `moved` told each later change of `down` and `ready`
+    /// each change of [`Shared::ready`], before the stream lapses; nothing while a task runs.
     pub(crate) fn start(
         self: &Arc<Self>,
         spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortHandle,
         moved: impl Fn() + Send + Sync + 'static,
+        ready: impl Fn(bool) + Send + Sync + 'static,
     ) {
         let mut task = locked(&self.task);
         if task.is_some() {
             return;
         }
         *locked(&self.moved) = Some(Arc::new(moved));
+        *locked(&self.ready) = Some(Arc::new(ready));
         *locked(&self.down) = Health::Starting.down();
         *task = Some(spawn(Box::pin(run(self.clone()))));
     }
@@ -256,9 +266,12 @@ impl Shared {
             return;
         };
         running.abort();
-        *locked(&self.down) = None;
+        let was = locked(&self.down).take().is_none();
         *locked(&self.health) = None;
         drop(task);
+        if was {
+            self.told_ready(false);
+        }
         if let Some(stream) = self.stream() {
             stream.lapse();
         }
@@ -269,8 +282,16 @@ impl Shared {
         locked(&self.stream).upgrade()
     }
 
-    fn ready(&self) -> bool {
-        locked(&self.down).is_none()
+    /// Whether the window streams: running and not down.
+    pub(crate) fn ready(&self) -> bool {
+        let task = locked(&self.task);
+        task.is_some() && locked(&self.down).is_none()
+    }
+
+    fn told_ready(&self, ready: bool) {
+        if let Some(told) = locked(&self.ready).clone() {
+            told(ready);
+        }
     }
 
     /// Ready for [`STEADY`] or longer.
@@ -286,6 +307,7 @@ impl Shared {
         if task.is_none() {
             return;
         }
+        let was = locked(&self.down).is_none();
         *locked(&self.down) = health.down();
         let mut last = locked(&self.health);
         let changed = last.as_ref().is_none_or(|(was, _)| *was != health);
@@ -294,6 +316,10 @@ impl Shared {
             log::info!("robinhood: window {}", health.name());
         }
         drop((last, task));
+        let ready = health == Health::Ready;
+        if was != ready {
+            self.told_ready(ready);
+        }
         if changed && let Some(moved) = locked(&self.moved).clone() {
             moved();
         }
@@ -1196,6 +1222,7 @@ mod tests {
             move || {
                 moved.fetch_add(1, Ordering::SeqCst);
             },
+            |_| {},
         );
     }
 
@@ -1715,6 +1742,41 @@ mod tests {
             clicks(&chrome) > before,
             "steered within a second, before the ready tick: the order was read"
         );
+    }
+
+    /// The source's plan, seated not ready, is seated again at each change of ready: Refused, Realtime, Refused.
+    #[tokio::test(start_paused = true)]
+    async fn ready_reseats_the_plan() {
+        use taji_plugin::vendor::Source;
+        use taji_plugin::vendor::brokerage::data_request::Access;
+        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = window(&chrome);
+        keep_layout(&dir);
+        let source = Arc::new(crate::source::RobinhoodAgentic::with_window(shared.clone()));
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![source.clone()],
+            tokio::runtime::Handle::current(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        let p = crate::provider();
+        let cx = taji_trading::hub::fake::cx(&hub, p);
+        let access = || {
+            [InstrumentClass::Future, InstrumentClass::Crypto]
+                .map(|class| hub.grants().access(p, class, Some(DataProduct::Bars)))
+        };
+        let _ = source.seat(&cx);
+        assert_eq!(access(), [Some(Access::Refused); 2], "seated not ready");
+        source.option(&cx, "window", true);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(access(), [Some(Access::Realtime); 2], "ready");
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(access(), [Some(Access::Refused); 2], "closed");
     }
 
     #[tokio::test(start_paused = true)]

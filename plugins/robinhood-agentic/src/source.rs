@@ -17,7 +17,9 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::EquitySession;
 use taji_plugin::vendor::brokerage::chain::ChainRow;
-use taji_plugin::vendor::brokerage::data_request::{CostClass, Depth, Interval, ProviderCap};
+use taji_plugin::vendor::brokerage::data_request::{
+    Access, CostClass, Depth, Interval, ProviderCap,
+};
 use taji_plugin::vendor::brokerage::reference::{self, FundamentalKind};
 use taji_plugin::vendor::brokerage::traits::{LiveStream, Raw};
 use taji_plugin::vendor::brokerage::{DataProduct, HistoricalData, InstrumentClass, Subject};
@@ -347,6 +349,38 @@ static CAP: ProviderCap = ProviderCap {
     forms_day: true,
 };
 
+/// The Legend window, and the products only it serves.
+const WINDOW: plugin::SourceOption = plugin::SourceOption {
+    key: "window",
+    label: "Robinhood Legend",
+    caption: "Faster quotes, futures, depth, a live option chain and news from Robinhood Legend. You sign in once.\nAdds a Taji layout (1 of your 8) and two \"Taji\" watchlists to your account, which stay if you remove Taji.",
+    products: &[
+        (InstrumentClass::Future, DataProduct::Bars),
+        (InstrumentClass::Crypto, DataProduct::Bars),
+    ],
+};
+
+/// The window's products, `Realtime` while it is ready, else `Refused`, which routing passes over unasked. Each class
+/// names all it governs, since a seat replaces a class's grant whole; the class's other products keep its default.
+fn plan(window_ready: bool) -> Plan {
+    let access = if window_ready {
+        Access::Realtime
+    } else {
+        Access::Refused
+    };
+    let mut plan = Plan::new();
+    for &(class, product) in WINDOW.products {
+        let grant = plan
+            .entry(class)
+            .or_insert_with(|| Some(plugin::ClassGrant::default()));
+        grant
+            .get_or_insert_default()
+            .products
+            .insert(product, access);
+    }
+    plan
+}
+
 /// What Robinhood agentic declares.
 pub static FACTS: plugin::Facts = plugin::Facts {
     id: "robinhood-agentic",
@@ -397,15 +431,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (InstrumentClass::Index, DataProduct::Bars, 10),
         (InstrumentClass::Option, DataProduct::Bars, 10),
     ],
-    options: &[plugin::SourceOption {
-        key: "window",
-        label: "Robinhood Legend",
-        caption: "Faster quotes, futures, depth, a live option chain and news from Robinhood Legend. You sign in once.\nAdds a Taji layout (1 of your 8) and two \"Taji\" watchlists to your account, which stay if you remove Taji.",
-        products: &[
-            (InstrumentClass::Future, DataProduct::Bars),
-            (InstrumentClass::Crypto, DataProduct::Bars),
-        ],
-    }],
+    options: &[WINDOW],
     overnight_live: true,
     now_only: &[
         DataProduct::Search,
@@ -437,6 +463,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
             venues: None,
         },
     )],
+    refuses: crate::window::refusals::refuses,
     ..plugin::Facts::NONE
 };
 
@@ -581,8 +608,9 @@ impl Source for RobinhoodAgentic {
 
     /// The poll on the login's one session, built anew at each seat, the
     /// host behind it kept warm while it lives: its one host serves the
-    /// orders too. No grant, nothing.
+    /// orders too. No grant, nothing. The window's plan is seated first, its products refused until it is ready.
     fn seat(&self, cx: &Cx) -> Option<Seated> {
+        cx.seat_grants(plan(self.window.as_ref().is_some_and(|w| w.ready())));
         let mut seated = lock(&self.seated);
         let Some(login) = cx.login(Some(Env::Live)) else {
             log::warn!("hub: robinhood-agentic streams nothing (no grant)");
@@ -631,14 +659,18 @@ impl Source for RobinhoodAgentic {
         }
     }
 
-    /// The window runs while its option is on; its Chrome closes when it stops.
+    /// The window runs while its option is on; its Chrome closes when it stops. Each change of ready seats its plan.
     fn option(&self, cx: &Cx, key: &str, on: bool) {
         let (Some(window), "window") = (&self.window, key) else {
             return;
         };
         if on {
-            let moved = cx.clone();
-            window.start(|task| cx.spawn(task), move || moved.moved());
+            let (moved, seat) = (cx.clone(), cx.clone());
+            window.start(
+                |task| cx.spawn(task),
+                move || moved.moved(),
+                move |ready| seat.seat_grants(plan(ready)),
+            );
         } else {
             window.stop();
         }
