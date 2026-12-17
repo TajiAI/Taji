@@ -2557,12 +2557,8 @@ impl taji_plugin::launch::Launch for Unanswered {
     }
 }
 
-/// `launch`'s window under `dir`, on.
+/// `launch`'s window under `dir`, not started.
 pub(crate) fn shared(launch: &Arc<Unanswered>, dir: &std::path::Path) -> Arc<window::Shared> {
     let sidecar = taji_plugin::launch::Sidecar::new("window", launch.clone());
-    Arc::new(window::Shared::new(
-        sidecar,
-        dir.join("robinhood-window"),
-        true,
-    ))
+    Arc::new(window::Shared::new(sidecar, dir.join("robinhood-window")))
 }

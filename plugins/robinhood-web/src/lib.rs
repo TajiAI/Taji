@@ -63,9 +63,9 @@ impl taji_plugin::Plugin for Plugin {
     fn build(&self, b: &mut taji_plugin::Build) {
         let on = std::env::var_os("TAJI_ROBINHOOD_WINDOW").is_some_and(|v| v == "1");
         let dir = taji_plugin::state_dir().join("robinhood-window");
-        let window = Arc::new(window::Shared::new(b.sidecar("window"), dir, on));
+        let window = Arc::new(window::Shared::new(b.sidecar("window"), dir));
         b.source(move || {
-            if window.on() {
+            if on {
                 source::RobinhoodWeb::windowed(window.clone())
             } else {
                 source::RobinhoodWeb::default()

@@ -1,5 +1,6 @@
 //! Robinhood's window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
-//! `<state dir>/robinhood-window/profile`, for the kernel's life. It waits for the user's own sign-in, turns the tap
+//! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
+//! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the hub reads
 //! to pass the provider over, and lapses the stream. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
@@ -16,9 +17,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use taji_plugin::BoxFuture;
 use taji_plugin::launch::{Refused, Run, Sidecar};
 use tokio::sync::{Notify, mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::{Control, RhWebStream, WindowEnd, locked};
@@ -126,38 +128,36 @@ pub(crate) struct Shared {
     sidecar: Sidecar,
     /// `<state dir>/robinhood-window`.
     dir: PathBuf,
-    on: bool,
     down: Arc<Mutex<Option<String>>>,
     orders: mpsc::UnboundedSender<Control>,
-    /// The orders' reader, until the task takes it.
-    inbox: Mutex<Option<mpsc::UnboundedReceiver<Control>>>,
+    /// The orders' reader, held by the running task for its life, so the next task reads the orders sent since.
+    inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Control>>,
     stream: Mutex<Weak<RhWebStream>>,
     reopen: Notify,
-    started: AtomicBool,
+    /// The running task; `None` while stopped. Held across each write of `down`, so a write by a task being aborted
+    /// cannot land after [`Shared::stop`] cleared it.
+    task: Mutex<Option<AbortHandle>>,
+    /// Told that `down` changed.
+    moved: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The state last set and since when, so each change is logged once.
     health: Mutex<Option<(Health, Instant)>>,
 }
 
 impl Shared {
-    /// With `on`, down as starting until the task is ready.
-    pub(crate) fn new(sidecar: Sidecar, dir: PathBuf, on: bool) -> Self {
+    pub(crate) fn new(sidecar: Sidecar, dir: PathBuf) -> Self {
         let (orders, inbox) = mpsc::unbounded_channel();
         Self {
             sidecar,
             dir,
-            on,
-            down: Arc::new(Mutex::new(on.then(|| Health::Starting.down()).flatten())),
+            down: Arc::default(),
             orders,
-            inbox: Mutex::new(Some(inbox)),
+            inbox: tokio::sync::Mutex::new(inbox),
             stream: Mutex::default(),
             reopen: Notify::new(),
-            started: AtomicBool::new(false),
+            task: Mutex::default(),
+            moved: Mutex::default(),
             health: Mutex::default(),
         }
-    }
-
-    pub(crate) fn on(&self) -> bool {
-        self.on
     }
 
     /// A window stream's end of the task.
@@ -189,9 +189,37 @@ impl Shared {
         self.reopen.notify_one();
     }
 
-    /// True once: the caller spawns [`run`].
-    pub(crate) fn start(&self) -> bool {
-        !self.started.swap(true, Ordering::SeqCst)
+    /// Down as starting at once, then [`run`] through `spawn`, `moved` told each later change of `down`; nothing while
+    /// a task runs.
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortHandle,
+        moved: impl Fn() + Send + Sync + 'static,
+    ) {
+        let mut task = locked(&self.task);
+        if task.is_some() {
+            return;
+        }
+        *locked(&self.moved) = Some(Arc::new(moved));
+        *locked(&self.down) = Health::Starting.down();
+        *task = Some(spawn(Box::pin(run(self.clone()))));
+    }
+
+    /// The task aborted, so its `Run` drops and the supervisor closes Chrome; not down, the stream lapsed. The
+    /// profile stays, so the next start needs no sign-in.
+    pub(crate) fn stop(&self) {
+        let mut task = locked(&self.task);
+        let Some(running) = task.take() else {
+            return;
+        };
+        running.abort();
+        *locked(&self.down) = None;
+        *locked(&self.health) = None;
+        drop(task);
+        if let Some(stream) = self.stream() {
+            stream.lapse();
+        }
+        log::info!("robinhood-web: window off");
     }
 
     fn stream(&self) -> Option<Arc<RhWebStream>> {
@@ -209,14 +237,23 @@ impl Shared {
             .is_some_and(|(health, since)| *health == Health::Ready && since.elapsed() >= STEADY)
     }
 
+    /// `health` as the window's, "moved" told when it changed; nothing once stopped.
     fn set(&self, health: Health) {
+        let task = locked(&self.task);
+        if task.is_none() {
+            return;
+        }
         *locked(&self.down) = health.down();
         let mut last = locked(&self.health);
-        if last.as_ref().is_none_or(|(was, _)| *was != health) {
+        let changed = last.as_ref().is_none_or(|(was, _)| *was != health);
+        if changed {
             *last = Some((health.clone(), Instant::now()));
             log::info!("robinhood-web: window {}", health.name());
         }
-        drop(last);
+        drop((last, task));
+        if changed && let Some(moved) = locked(&self.moved).clone() {
+            moved();
+        }
         if let Some(stream) = self.stream() {
             match health {
                 Health::Ready => stream.up(),
@@ -295,9 +332,7 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
 /// The window task: one Chrome life after another, each run again after a wait or by Reopen. A dropped task drops
 /// its `Run`, and the supervisor closes Chrome.
 pub(crate) async fn run(shared: Arc<Shared>) {
-    let Some(mut orders) = locked(&shared.inbox).take() else {
-        return;
-    };
+    let mut orders = shared.inbox.lock().await;
     let mut tries = 0;
     loop {
         shared.set(Health::Starting);
@@ -445,6 +480,26 @@ impl Life {
             .to_string())
     }
 
+    /// Where the URL is, re-read each second until `want` takes it or `within` passes.
+    async fn until(
+        &self,
+        ids: &Ids,
+        within: Duration,
+        want: impl Fn(&At) -> bool,
+    ) -> Result<Option<At>, Health> {
+        let end = Instant::now() + within;
+        loop {
+            let now = at(&self.url(ids).await?);
+            if want(&now) {
+                return Ok(Some(now));
+            }
+            if Instant::now() >= end {
+                return Ok(None);
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     /// The URL's layout id, re-read each second until `want` takes it or `within` passes.
     async fn layout(
         &self,
@@ -452,18 +507,13 @@ impl Life {
         within: Duration,
         want: impl Fn(&str) -> bool,
     ) -> Result<Option<String>, Health> {
-        let end = Instant::now() + within;
-        loop {
-            if let At::Layout(id) = at(&self.url(ids).await?)
-                && want(&id)
-            {
-                return Ok(Some(id));
-            }
-            if Instant::now() >= end {
-                return Ok(None);
-            }
-            sleep(Duration::from_secs(1)).await;
-        }
+        let found = self
+            .until(ids, within, |now| matches!(now, At::Layout(id) if want(id)))
+            .await?;
+        Ok(found.and_then(|now| match now {
+            At::Layout(id) => Some(id),
+            _ => None,
+        }))
     }
 
     /// The window moved to the rectangle, restored first when minimized, maximized or fullscreen: Chrome refuses
@@ -707,7 +757,12 @@ async fn flow(
         .await?;
 
     // The sign-in is the user's, by hand, in the shown window; Taji only reads the URL.
-    if life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {
+    let landed = life
+        .until(&ids, SIGN_IN, |now| {
+            matches!(now, At::Layout(_) | At::Login)
+        })
+        .await?;
+    if !matches!(landed, Some(At::Layout(_))) {
         shared.set(Health::SignedOut);
         life.bounds(&ids, SHOWN).await?;
         while life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {}
@@ -896,6 +951,7 @@ mod tests {
     const LOGIN: &str = "https://robinhood.com/login?redirect_to=%2Flegend";
     const LAYOUT: &str = "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
     const CLOSED: &str = "Robinhood's window closed";
+    const SIGNED_OUT: &str = "Sign in to Robinhood in Taji's Chrome window";
 
     const LAYOUT_ID: &str = "0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
 
@@ -932,6 +988,8 @@ mod tests {
         anew: AtomicUsize,
         /// The chart's symbol button on the fake Legend page; none, no chart.
         symbol: Arc<Mutex<String>>,
+        /// Programs whose stdin or stdout closed.
+        ended: Arc<AtomicUsize>,
     }
 
     impl Launch for Chrome {
@@ -957,6 +1015,7 @@ mod tests {
             let sent = self.sent.clone();
             let state = self.state.clone();
             let symbol = self.symbol.clone();
+            let ended = self.ended.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(program_in).lines();
                 loop {
@@ -1021,6 +1080,7 @@ mod tests {
                     }
                 }
                 drop(program_out);
+                ended.fetch_add(1, Ordering::SeqCst);
                 let _ = exited.send(Ended {
                     status: Some(3),
                     why: None,
@@ -1066,18 +1126,74 @@ mod tests {
         json!({"windowId": 7, "bounds": {"left": left, "top": top, "width": width, "height": height}})
     }
 
-    /// The window on, over `chrome`, its task running; the directory lives as long as the test.
-    fn rig(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
+    /// The window over `chrome`, not started; the directory lives as long as the test.
+    fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", chrome.clone());
-        let shared = Arc::new(Shared::new(
-            sidecar,
-            dir.path().join("robinhood-window"),
-            true,
-        ));
-        assert!(shared.start() && !shared.start(), "true once");
-        tokio::spawn(run(shared.clone()));
+        let shared = Arc::new(Shared::new(sidecar, dir.path().join("robinhood-window")));
         (shared, dir)
+    }
+
+    /// `shared` started on the test's runtime, each "moved" counted in `moved`.
+    fn start(shared: &Arc<Shared>, moved: &Arc<AtomicUsize>) {
+        let moved = moved.clone();
+        shared.start(
+            |task| tokio::spawn(task).abort_handle(),
+            move || {
+                moved.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+    }
+
+    /// The window on, over `chrome`, its task running.
+    fn rig(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
+        let (shared, dir) = window(chrome);
+        start(&shared, &Arc::default());
+        (shared, dir)
+    }
+
+    /// Taji's layout as stored by an earlier build.
+    fn keep_layout(dir: &tempfile::TempDir) {
+        std::fs::create_dir_all(dir.path().join("robinhood-window")).unwrap();
+        std::fs::write(
+            dir.path().join("robinhood-window/layout"),
+            format!("{LAYOUT_ID}\n"),
+        )
+        .unwrap();
+    }
+
+    fn event(chrome: &Chrome, method: &str, params: Value) {
+        chrome.say(Say::Event(json!({"method": method, "params": params})));
+    }
+
+    /// One poll of Legend's groups, the page's sign of being visible, then 5.1 s.
+    async fn poll(chrome: &Chrome, n: usize) {
+        let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
+            "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
+        event(chrome, "Network.requestWillBeSent", poll);
+        sleep(Duration::from_millis(5_100)).await;
+    }
+
+    /// A page on Taji's layout read to ready: its layouts listed, then polled.
+    async fn to_ready(chrome: &Chrome) {
+        sleep(Duration::from_secs(1)).await;
+        let layouts = json!({"requestId": "L1", "request": {"method": "GET",
+            "url": "https://api.robinhood.com/hippo/bw/layouts/"}});
+        event(chrome, "Network.requestWillBeSent", layouts);
+        event(
+            chrome,
+            "Network.loadingFinished",
+            json!({"requestId": "L1"}),
+        );
+        for n in 0..5 {
+            poll(chrome, n).await;
+        }
+    }
+
+    fn clicks(chrome: &Chrome) -> usize {
+        (chrome.of("Input.dispatchMouseEvent").iter())
+            .filter(|(p, _)| p["type"] == "mousePressed")
+            .count()
     }
 
     /// A window stream seated on `shared`, holding AAPL's bars.
@@ -1096,18 +1212,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_login_url_is_signed_out_and_shows_the_window() {
+    async fn a_login_url_is_signed_out_and_shows_the_window_within_2_s() {
         let chrome = Chrome::at(LOGIN);
         let (shared, _dir) = rig(&chrome);
         assert_eq!(
             shared.down().as_deref(),
             Some("Robinhood's window is starting")
         );
-        sleep(Duration::from_secs(25)).await;
-        assert_eq!(
-            shared.down().as_deref(),
-            Some("Sign in to Robinhood in Taji's Chrome window")
-        );
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
         let set = chrome.of("Browser.setWindowBounds");
         assert_eq!(set.first().map(|s| &s.0), Some(&bounds(PARKED)));
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
@@ -1186,10 +1299,7 @@ mod tests {
         sleep(Duration::from_millis(200)).await;
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
         assert_eq!(chrome.anew.load(Ordering::SeqCst), 0, "no Reopen");
-        assert_eq!(
-            shared.down().as_deref(),
-            Some("Robinhood's window is starting")
-        );
+        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1252,7 +1362,7 @@ mod tests {
     async fn layout_cap_waits_for_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", Chrome::at(LOGIN));
-        let shared = Shared::new(sidecar, dir.path().to_path_buf(), true);
+        let shared = Shared::new(sidecar, dir.path().to_path_buf());
         let mut tries = 0;
         let rested = rest(&shared, &Health::LayoutCap, &mut tries);
         tokio::pin!(rested);
@@ -1332,10 +1442,7 @@ mod tests {
             2,
             "a new page in it"
         );
-        assert_eq!(
-            shared.down().as_deref(),
-            Some("Robinhood's window is starting")
-        );
+        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1350,10 +1457,7 @@ mod tests {
         sleep(Duration::from_secs(1)).await;
         assert_eq!(chrome.anew.load(Ordering::SeqCst), 1);
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
-        assert_eq!(
-            shared.down().as_deref(),
-            Some("Robinhood's window is starting")
-        );
+        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
         assert_eq!(
             chrome.of("Target.createTarget").len(),
             2,
@@ -1402,43 +1506,103 @@ mod tests {
         let chrome = Chrome::at(LAYOUT);
         *chrome.symbol.lock().unwrap() = "AAPL".into();
         let (shared, dir) = rig(&chrome);
-        std::fs::create_dir_all(dir.path().join("robinhood-window")).unwrap();
-        std::fs::write(
-            dir.path().join("robinhood-window/layout"),
-            format!("{LAYOUT_ID}\n"),
-        )
-        .unwrap();
-        sleep(Duration::from_secs(1)).await;
-        let event = |method: &str, params: Value| {
-            chrome.say(Say::Event(json!({"method": method, "params": params})));
-        };
-        let layouts = json!({"requestId": "L1", "request": {"method": "GET",
-            "url": "https://api.robinhood.com/hippo/bw/layouts/"}});
-        event("Network.requestWillBeSent", layouts);
-        event("Network.loadingFinished", json!({"requestId": "L1"}));
-        let mut polls = 0;
-        let mut poll = async || {
-            polls += 1;
-            let poll = json!({"requestId": format!("G{polls}"), "request": {"method": "GET",
-                "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
-            event("Network.requestWillBeSent", poll);
-            sleep(Duration::from_millis(5_100)).await;
-        };
-        for _ in 0..5 {
-            poll().await;
-        }
+        keep_layout(&dir);
+        to_ready(&chrome).await;
         assert!(shared.ready(), "{:?}", shared.down());
         let (_stream, _rx) = seated(&shared).await;
-        let clicks = || {
-            (chrome.of("Input.dispatchMouseEvent").iter())
-                .filter(|(p, _)| p["type"] == "mousePressed")
-                .count()
-        };
-        poll().await;
-        assert_eq!(clicks(), 0, "a chart on the wanted symbol is left alone");
+        poll(&chrome, 5).await;
+        assert_eq!(
+            clicks(&chrome),
+            0,
+            "a chart on the wanted symbol is left alone"
+        );
         *chrome.symbol.lock().unwrap() = "MSFT".into();
-        poll().await;
+        poll(&chrome, 6).await;
         sleep(Duration::from_secs(1)).await;
-        assert!(clicks() > 0, "the switched chart was steered back");
+        assert!(clicks(&chrome) > 0, "the switched chart was steered back");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_drops_the_helpers_run_and_clears_down() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        assert!(shared.down().is_some());
+        shared.stop();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.ended.load(Ordering::SeqCst), 1, "the helper ended");
+        assert_eq!(shared.down(), None);
+        sleep(Duration::from_secs(60)).await;
+        assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "no start while off");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn start_after_stop_launches_a_new_helper_and_reaches_ready() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        shared.stop();
+        sleep(Duration::from_secs(1)).await;
+        start(&shared, &Arc::default());
+        assert_eq!(
+            shared.down().as_deref(),
+            Some("Robinhood's window is starting")
+        );
+        to_ready(&chrome).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
+        assert!(shared.ready(), "{:?}", shared.down());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn start_twice_launches_one_helper() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        start(&shared, &Arc::default());
+        sleep(Duration::from_secs(2)).await;
+        start(&shared, &Arc::default());
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_ordered_after_a_restart_is_steered() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "MSFT".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        shared.stop();
+        start(&shared, &Arc::default());
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let before = clicks(&chrome);
+        let (_stream, _rx) = seated(&shared).await;
+        sleep(Duration::from_secs(1)).await;
+        assert!(
+            clicks(&chrome) > before,
+            "steered within a second, before the ready tick: the order was read"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_health_change_calls_moved_once() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = window(&chrome);
+        let moved = Arc::new(AtomicUsize::new(0));
+        start(&shared, &moved);
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(moved.load(Ordering::SeqCst), 2, "starting, then signed out");
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(moved.load(Ordering::SeqCst), 3, "closed");
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(
+            moved.load(Ordering::SeqCst),
+            5,
+            "starting, then signed out again"
+        );
     }
 }

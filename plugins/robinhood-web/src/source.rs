@@ -788,15 +788,12 @@ impl Source for RobinhoodWeb {
 
     /// One stream over the client a link proved, else over the login the
     /// host admitted; the one it replaces ends and every upstream on it
-    /// lapses. No login, nothing. With the window on, a window stream, the window started at the first seat so
-    /// `down` holds before the hub first picks; nothing lands in `seated`, so no budget or expiry is read.
+    /// lapses. No login, nothing. With the window, a window stream, whose window [`Source::switch`] starts; nothing
+    /// lands in `seated`, so no budget or expiry is read.
     fn seat(&self, cx: &Cx) -> Option<Seated> {
         if let Some(window) = &self.window {
             let stream = Arc::new(RhWebStream::window(window.end()));
             window.seat(&stream);
-            if window.start() {
-                cx.spawn(crate::window::run(window.clone()));
-            }
             return Some(Seated {
                 history: None,
                 live: Some(stream),
@@ -927,6 +924,19 @@ impl Source for RobinhoodWeb {
     fn reopen(&self) {
         if let Some(window) = &self.window {
             window.reopen();
+        }
+    }
+
+    /// The window runs while the hub reads the provider; its Chrome closes when it stops.
+    fn switch(&self, cx: &Cx, on: bool) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        if on {
+            let moved = cx.clone();
+            window.start(|task| cx.spawn(task), move || moved.moved());
+        } else {
+            window.stop();
         }
     }
 }

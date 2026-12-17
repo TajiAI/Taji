@@ -3002,11 +3002,12 @@ fn a_contracts_statistics_are_its_summarys_day_figures() {
     assert_eq!(statistics_feeds(InstrumentClass::Crypto), None);
 }
 
-/// With the window on: keyless, live 1m equity, crypto and front future bars alone, one symbol, no host; a seat on no login is a window
-/// stream, live and kept, whose window starts once, at the first seat; down, with its Reopen, until ready. No hub:
-/// facts are admitted once per id per process, and every other test here admits [`FACTS`].
+/// With the window on: keyless, live 1m equity, crypto and front future bars alone, one symbol, no host; a seat on no
+/// login is a window stream, live and kept, and starts nothing; the switch on starts the window once, down with its
+/// Reopen until ready; off, it is not down. No hub: facts are admitted once per id per process, and every other test
+/// here admits [`FACTS`].
 #[tokio::test]
-async fn a_windowed_source_seats_keyless_reads_live_equity_bars_and_is_down_until_ready() {
+async fn a_windowed_source_seats_keyless_reads_live_equity_bars_and_runs_while_switched_on() {
     use std::sync::atomic::Ordering;
 
     let launch = Arc::new(crate::tests::Unanswered::default());
@@ -3024,8 +3025,7 @@ async fn a_windowed_source_seats_keyless_reads_live_equity_bars_and_is_down_unti
     );
     assert_eq!(facts.capacity, [(DataProduct::Bars, 1)]);
     assert!(web.hosts().is_empty());
-    let starting = Some("Robinhood's window is starting");
-    assert_eq!(web.down().as_deref(), starting);
+    assert_eq!(web.down(), None);
     assert!(web.reopens());
 
     let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
@@ -3038,10 +3038,19 @@ async fn a_windowed_source_seats_keyless_reads_live_equity_bars_and_is_down_unti
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         launch.starts.load(Ordering::SeqCst),
-        1,
-        "one window, started at the first seat"
+        0,
+        "a seat starts nothing"
     );
+
+    web.switch(&cx, true);
+    web.switch(&cx, true);
+    let starting = Some("Robinhood's window is starting");
     assert_eq!(web.down().as_deref(), starting);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(launch.starts.load(Ordering::SeqCst), 1, "one window");
+    assert_eq!(web.down().as_deref(), starting);
+    web.switch(&cx, false);
+    assert_eq!(web.down(), None);
 }
 
 #[test]
