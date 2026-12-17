@@ -1,0 +1,41 @@
+[
+  {
+    "definition": {
+      "id": "taji-darkpool.levels",
+      "pane": "overlay",
+      "params": {},
+      "source": "Off-exchange levels"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000008",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000008",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-darkpool.prints",
+      "pane": "overlay",
+      "params": {},
+      "source": "Off-exchange prints"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000007",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000007",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "volume@1",
+      "pane": "overlay",
+      "params": {
+        "ma_length": 20,
+        "prev_close": false
+      },
+      "source": "Vol"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000006",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000006",
+    "series": [
+      "volume",
+      "ma"
+    ]
+  }
+]

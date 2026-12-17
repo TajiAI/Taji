@@ -26,5 +26,5 @@
   {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"volume_imbalance\") | .id}"}},
   {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"bar_delta\") | .id}"}},
   {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"vpoc\") | .id}"}},
-  {"method": "POST", "route": "/verb/desk/{desk}/chart/set_visible_range", "body": {"from": "{pin+120}", "to": "{pin+540}"}, "shot": true}
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/set_visible_range", "body": {"from": "{pin+120}", "to": "{pin+540}"}, "shot": true, "clean": true}
 ]

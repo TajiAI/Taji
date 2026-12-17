@@ -7,14 +7,18 @@
 // that instant with timers running, `<instant>@<unix seconds>` starts at the instant's moment now and flows.
 // A pane showing a fault (`.lg-fault`) or a stale layer is refused, naming each mark: no picture of a failure is taken.
 // Both pages prefer reduced motion, so an animation (the orb) is one still frame and a recapture draws it the same.
+// `clean` shoots what a reader can use, at scale 2 in the window too: the page is sized so the pane less its head and range bar is
+// 1200 by 700, the shot cropped to that, and the controls in it hidden (`CHIPS`, `CONTROLS`); the marks, axes and delay marks stay.
 //
-//   bun ui/walk/shot.ts <base url> <token> <out png> <pane id>   (a pane not a chart: env TAJI_WIRE, TAJI_STATE_DIR, TAJI_BIN)
+//   bun ui/walk/shot.ts <base url> <token> <out png> <pane id> [clean]   (a pane not a chart: env TAJI_WIRE, TAJI_STATE_DIR, TAJI_BIN)
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { _electron, chromium, type Locator } from "playwright-core";
 import { within } from "./within";
 
-const [base, token, out, paneId] = process.argv.slice(2) as [string, string, string, string];
+const [base, token, out, paneId, look] = process.argv.slice(2) as [string, string, string, string, string?];
+if (look !== undefined && look !== "clean") throw new Error(`${look}: the one look is clean`);
+const clean = look === "clean";
 const ROOT = join(import.meta.dir, "../..");
 const pin = process.env.TAJI_CLOCK;
 type Clock = Pick<import("playwright-core").Page["clock"], "install" | "setFixedTime">;
@@ -31,6 +35,43 @@ const refuseMarks = async (pane: Locator) => {
     els.map((el) => (el.getAttribute("aria-label") ?? el.textContent ?? "") + (el.getAttribute("data-tip") ? `: ${el.getAttribute("data-tip")}` : "")),
   );
   if (marks.length) throw new Error(`pane ${paneId} shows ${marks.length} fault or stale mark(s), no picture taken:\n${marks.join("\n")}`);
+};
+// A clean shot's controls: the legend's chips beyond each name, its fold and the series' menu, taken out so each row
+// closes up; the drawing tools and the axes' buttons, hidden in place. The bars' source stays: it says a replay is one.
+const eids = (...names: string[]) => names.map((eid) => `[data-eid="${eid}"]`).join(", ");
+const CHIPS = eids("pane.legend.plugin", "pane.legend.model", "pane.legend.provider", "pane.legend.versions", "pane.legend.series.acts", "pane.legend.fold", "pane.legend.folded");
+const CONTROLS = `${eids("strip", "pane.scale", "pane.corner")}, .axis-foot`;
+const PLOT = { width: 1200, height: 700 };
+// The pane less its head and, on a chart, its range bar: what a clean shot keeps.
+const plotOf = (pane: Locator) =>
+  pane.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const top = el.querySelector('[data-eid="pane.head"]')?.getBoundingClientRect().bottom ?? box.top;
+    const bottom = el.querySelector('[data-eid="bottom"]')?.getBoundingClientRect().top ?? box.bottom;
+    const [x, y] = [Math.round(box.left), Math.round(top)];
+    return { x, y, width: Math.round(box.right) - x, height: Math.round(bottom) - y };
+  });
+// Resizes the page until the plot is `PLOT` to a pixel, each step what the plot lacks over how much the last step grew
+// it: a desk splits its space by fractions.
+const fit = async (pane: Locator, size: { width: number; height: number }, resize: (width: number, height: number) => Promise<unknown>) => {
+  let plot = await plotOf(pane);
+  const gain = { width: 1, height: 1 };
+  for (let tries = 0; tries < 8; tries++) {
+    const step = { width: Math.round((PLOT.width - plot.width) / gain.width), height: Math.round((PLOT.height - plot.height) / gain.height) };
+    if (Math.abs(PLOT.width - plot.width) <= 1 && Math.abs(PLOT.height - plot.height) <= 1) return;
+    size = { width: size.width + step.width, height: size.height + step.height };
+    await resize(size.width, size.height);
+    await pane.page().waitForTimeout(500);
+    const next = await plotOf(pane);
+    for (const k of ["width", "height"] as const) if (step[k]) gain[k] = Math.max(0.1, (next[k] - plot[k]) / step[k]);
+    plot = next;
+  }
+  throw new Error(`pane ${paneId} is not ${PLOT.width} by ${PLOT.height} after 8 resizes: ${JSON.stringify(plot)}`);
+};
+const hideChrome = async (pane: Locator) => {
+  await pane.locator(CHIPS).evaluateAll((els) => els.forEach((el) => ((el as HTMLElement).style.display = "none")));
+  await pane.locator(CONTROLS).evaluateAll((els) => els.forEach((el) => ((el as HTMLElement).style.visibility = "hidden")));
+  await pane.page().waitForTimeout(300);
 };
 const asked = async (method: string, path: string, body: object = {}) => {
   const answer = await fetch(`${base}${path}`, { method, headers: { "x-taji-token": token, "content-type": "application/json" }, ...(method === "POST" && { body: JSON.stringify(body) }) });
@@ -53,12 +94,21 @@ if (kind === "chart") {
   // then take a second each, and a pane is never still across the two frames an element shot waits for.
   const browser = await chromium.launch({ headless: true, args: ["--enable-gpu"] });
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, reducedMotion: "reduce" });
+    const viewport = { width: 1440, height: 900 };
+    const page = await browser.newPage({ viewport, deviceScaleFactor: 2, reducedMotion: "reduce" });
     page.on("pageerror", (e) => console.error("pageerror:", e.message));
     if (pin) await pinClock(page.clock, pin);
     await page.goto(`${url}&view=desk`, { waitUntil: "domcontentloaded" });
     const pane = page.locator(PANE);
     await pane.locator("canvas[data-bars]").first().waitFor({ timeout: 30_000 });
+    if (clean) {
+      await fit(pane, viewport, (width, height) => page.setViewportSize({ width, height }));
+      // A chart keeps its bar spacing as it grows, so the visible range holds only at the size it opened at: open it again,
+      // on a fresh nonce, at this one.
+      await page.goto(`${((await asked("POST", "/verb/ui/open")) as { url: string }).url}&view=desk`, { waitUntil: "domcontentloaded" });
+      await pane.locator("canvas[data-bars]").first().waitFor({ timeout: 30_000 });
+      await fit(pane, viewport, () => Promise.reject(new Error(`pane ${paneId} opened again at another size`)));
+    }
     await page.waitForFunction(
       (sel) => Number(document.querySelector(sel)?.getAttribute("data-bars") ?? 0) > 0 && document.querySelector("[data-pending]") === null,
       `${PANE} canvas[data-bars]`,
@@ -81,7 +131,10 @@ if (kind === "chart") {
     // The last frame lands after the bars count: one more beat before the picture.
     await page.waitForTimeout(1500);
     await refuseMarks(pane);
-    await pane.screenshot({ path: out });
+    if (clean) {
+      await hideChrome(pane);
+      await page.screenshot({ path: out, clip: await plotOf(pane) });
+    } else await pane.screenshot({ path: out });
   } finally {
     await browser.close();
   }
@@ -90,7 +143,7 @@ if (kind === "chart") {
   await asked("POST", "/verb/ui/settings/set", { key: "taji.welcomed", value: true });
   const electron = createRequire(join(ROOT, "window/package.json"))("electron") as string;
   // `chromiumSandbox`: as `window.ts` launches it, for the reason it gives.
-  const app = await within(_electron.launch({ executablePath: electron, args: [join(ROOT, "window")], chromiumSandbox: true, env: { ...process.env } as Record<string, string> }), 60_000, "Electron's launch");
+  const app = await within(_electron.launch({ executablePath: electron, args: [...(clean ? ["--force-device-scale-factor=2"] : []), join(ROOT, "window")], chromiumSandbox: true, env: { ...process.env } as Record<string, string> }), 60_000, "Electron's launch");
   try {
     const page = await within(app.firstWindow(), 60_000, "the first window");
     page.on("pageerror", (e) => console.error("pageerror:", e.message));
@@ -107,9 +160,13 @@ if (kind === "chart") {
     const pane = page.locator(PANE);
     await pane.waitFor({ timeout: 30_000 });
     await page.waitForFunction(() => document.querySelector("[data-pending]") === null, null, { timeout: 30_000 });
+    if (clean) await fit(pane, { width: 1440, height: 900 }, (width, height) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [width, height]));
     if (framed) await (await pane.locator("iframe.framed").elementHandle({ timeout: 30_000 }))!.contentFrame().then((frame) => frame!.waitForSelector("#root > *", { timeout: 30_000 }));
     await refuseMarks(pane);
-    await pane.screenshot({ path: out });
+    if (clean) {
+      await page.waitForTimeout(1500);
+      await page.screenshot({ path: out, clip: await plotOf(pane) });
+    } else await pane.screenshot({ path: out });
   } finally {
     await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
   }

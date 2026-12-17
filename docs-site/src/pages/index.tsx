@@ -30,7 +30,7 @@ const FEATURE_SHOTS: Record<string, { shot: string; caption: string; recipe?: st
     recipe: 'docs/cookbook/gex-profile.md',
   },
   'taji-darkpool': {
-    shot: require('../../static/img/darkpool-prints.png').default,
+    shot: require('../../../docs/guide/examples/darkpool-prints/shot.png').default,
     caption: "The plugin's test render, on a generated sample",
   },
   'taji-sectors': {
