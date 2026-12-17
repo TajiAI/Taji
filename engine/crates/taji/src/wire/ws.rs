@@ -2190,8 +2190,8 @@ pub(super) struct Sourced {
 impl Sourced {
     /// [`status`] with `draws` (the scopes each provider that answered
     /// spends, as `link/rate_limits` names them), `providers` (the hub's
-    /// candidates for the key), `down` (the hub's down providers of the
-    /// key's class) and `pin`.
+    /// candidates for the key), `down` (the hub's down providers that would serve
+    /// the key's interval and session) and `pin`.
     fn status(&self, record: &Provenance) -> Sourcing {
         let hub = self.hub.as_deref();
         let class = self.key.symbol.class();
@@ -2201,7 +2201,18 @@ impl Sourced {
             hub.map(|hub| candidates(hub, &self.key))
                 .unwrap_or_default(),
             hub.zip(class)
-                .map(|(hub, class)| hub.down(class).iter().map(down).collect())
+                .map(|(hub, class)| {
+                    let g = taji_brokerage::Get {
+                        timeframe: Some(self.key.timeframe),
+                        session: Some(self.key.session),
+                        ..taji_brokerage::Get::new(
+                            DataProduct::Bars,
+                            vec![self.key.symbol.clone()],
+                            crate::data::now_secs(),
+                        )
+                    };
+                    hub.down_serving(&g, class).iter().map(down).collect()
+                })
                 .unwrap_or_default(),
             self.key.provider,
         )

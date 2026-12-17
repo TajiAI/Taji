@@ -132,6 +132,23 @@ impl Hub {
             .collect()
     }
 
+    /// [`Hub::down`] narrowed to the providers that would serve bars ask `g`, live or from
+    /// history, were they up.
+    #[must_use]
+    pub fn down_serving(&self, g: &Get, class: InstrumentClass) -> Vec<Down> {
+        let (interval, session) = bars_shape(g, class);
+        let serves = |p| {
+            [Span::Live, Span::History].into_iter().any(|span| {
+                products::why_not(p, class, DataProduct::Bars, interval, session, span, &[])
+                    .is_none()
+            })
+        };
+        self.downs()
+            .into_iter()
+            .filter(|down| serves(down.provider))
+            .collect()
+    }
+
     /// `p`'s source started again where it [`super::plugin::Source::reopens`]; false where it does
     /// not, where this hub does not read `p` (unseated or its data off), or no source is `p`'s.
     pub fn reopen(&self, p: ProviderId) -> bool {
@@ -754,6 +771,15 @@ fn request(g: &Get, class: InstrumentClass, provider: ProviderId) -> Option<Data
     })
 }
 
+/// The interval and session `g` asks of `class`'s bars.
+fn bars_shape(g: &Get, class: InstrumentClass) -> (Option<Interval>, EquitySession) {
+    let calendar = (g.symbols.first()).and_then(taji_brokerage::calendar::SessionCalendar::of_item);
+    (
+        g.timeframe.map(|tf| Interval::of(tf, calendar)),
+        g.session_for(class),
+    )
+}
+
 /// Why `p` does not answer `g`, `None` where it does.
 fn why_not(
     g: &Get,
@@ -785,9 +811,7 @@ fn why_not(
     {
         return Some(format!("reads no market-wide {}", g.product.wire()));
     }
-    let session = g.session_for(class);
-    let calendar = (g.symbols.first()).and_then(taji_brokerage::calendar::SessionCalendar::of_item);
-    let interval = g.timeframe.map(|tf| Interval::of(tf, calendar));
+    let (interval, session) = bars_shape(g, class);
     if let Some(req) = &request(g, class, p) {
         // A future's default view is its whole tape, which every provider of
         // its bars serves: a provider of none is refused for its class below.
@@ -3821,6 +3845,51 @@ mod tests {
             }]
         );
         assert_eq!(hub.down(Forex), []);
+    }
+
+    static LIVE_1M: ProviderCap = ProviderCap {
+        intervals: &[Interval::OneMinute],
+        classes: &[Equity],
+        ..crypto_bars(data_request::CostClass::Free)
+    };
+    static LIVE_1M_DOWN: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "live-1m-down",
+        reads: &[(Equity, DataProduct::Bars, Span::Live)],
+        bars_cap: Some(&LIVE_1M),
+        ..crate::hub::plugin::Facts::NONE
+    };
+
+    /// A down source that streams 1m bars only is named on a 1m ask and not on a 1D one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_down_source_is_named_only_where_it_would_serve_the_ask() {
+        let _table = crate::hub::plugin::TABLE.write().await;
+        let _retract = Retract(&["live-1m-down"]);
+        crate::hub::plugin::admit(&[&LIVE_1M_DOWN]).expect("admitted");
+        let p = ProviderId::register(LIVE_1M_DOWN.id).expect("an id");
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![std::sync::Arc::new(TestSource {
+                facts: &LIVE_1M_DOWN,
+                down: Some("its window closed"),
+                reopens: true,
+            })],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        hub.reseat(p);
+        let spy: Subject = "equity:SPY".parse().expect("an item");
+        let ask = |timeframe| Get {
+            timeframe: Some(timeframe),
+            ..Get::new(DataProduct::Bars, vec![spy.clone()], AT)
+        };
+        let named = |timeframe| {
+            hub.down_serving(&ask(timeframe), Equity)
+                .iter()
+                .map(|down| down.provider)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(Timeframe::OneMinute), [p]);
+        assert_eq!(named(Timeframe::Daily), []);
     }
 
     static BARS_TWO_CLASSES: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
