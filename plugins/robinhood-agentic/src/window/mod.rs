@@ -3,7 +3,8 @@
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
-//! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
+//! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
+//! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; a layout cap waits for Reopen alone, and Reopen while signed out brings the
 //! shown window to the front.
 
@@ -33,6 +34,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use cdp::{Cdp, CdpError, Event, Method};
 use legend::{Miss, Page};
+use refusals::Blocked;
 use stream::{Control, WindowEnd, WindowStream, locked};
 use tap::{At, Out, Tap, at};
 
@@ -170,6 +172,8 @@ pub(crate) struct Shared {
     ready: Mutex<Option<Ready>>,
     /// The state last set and since when, so each change is logged once.
     health: Mutex<Option<(Health, Instant)>>,
+    /// Where the stream's holds and what blocks a steer are written: [`refusals::REFUSALS`], a test's own.
+    refusals: &'static refusals::Refusals,
 }
 
 impl Shared {
@@ -188,6 +192,7 @@ impl Shared {
             moved: Mutex::default(),
             ready: Mutex::default(),
             health: Mutex::default(),
+            refusals: &refusals::REFUSALS,
         }
     }
 
@@ -196,7 +201,7 @@ impl Shared {
         WindowEnd {
             orders: self.orders.clone(),
             down: self.down.clone(),
-            refusals: &refusals::REFUSALS,
+            refusals: self.refusals,
         }
     }
 
@@ -518,6 +523,12 @@ impl Life {
             _ = gone.wait_for(|g| *g) => {}
             _ = detached.wait_for(|d| *d) => {}
         }
+    }
+
+    /// What blocks a steer this tick: a page the tap reads as hidden; too few polls to tell is visible.
+    fn blocked(&self) -> Option<Blocked> {
+        let hidden = locked(&self.tap).visible(self.now_ms()) == Some(false);
+        hidden.then_some(Blocked::Hidden)
     }
 
     fn visible_now(&self) -> bool {
@@ -924,22 +935,38 @@ async fn flow(
         if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == taji) {
             return Err(Health::LayoutMissing);
         }
+        let blocked = life.blocked();
+        shared.refusals.block(blocked);
         let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
             continue;
         };
         // Read off the page: a chart someone else switched is steered back like any other miss.
         let nodes = p.nodes().await?;
-        if legend::shows(&legend::symbol_button(&nodes)?.1.name, &want) {
+        if blocked.is_some() || legend::shows(&legend::symbol_button(&nodes)?.1.name, &want) {
             continue;
         }
         if let Some(last) = last {
             sleep(STEER_GAP.saturating_sub(last.elapsed())).await;
         }
-        life.visible().await?;
-        last = Some(Instant::now());
-        if steer(life, &p, &want).await? {
-            misses = (String::new(), 0);
-            continue;
+        // Hidden while ready blocks the steer, not the stream.
+        let steered = match life.visible().await {
+            Ok(()) => {
+                last = Some(Instant::now());
+                steer(life, &p, &want).await
+            }
+            Err(hidden) => Err(hidden),
+        };
+        match steered {
+            Ok(true) => {
+                misses = (String::new(), 0);
+                continue;
+            }
+            Ok(false) => {}
+            Err(Health::Hidden) => {
+                shared.refusals.block(Some(Blocked::Hidden));
+                continue;
+            }
+            Err(health) => return Err(health),
         }
         if misses.0 == want {
             misses.1 += 1;
@@ -1210,7 +1237,10 @@ mod tests {
     fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", chrome.clone());
-        let shared = Arc::new(Shared::new(sidecar, dir.path().join("robinhood-window")));
+        let shared = Arc::new(Shared {
+            refusals: Box::leak(Box::default()),
+            ..Shared::new(sidecar, dir.path().join("robinhood-window"))
+        });
         (shared, dir)
     }
 
@@ -1677,6 +1707,85 @@ mod tests {
         poll(&chrome, 6).await;
         sleep(Duration::from_secs(1)).await;
         assert!(clicks(&chrome) > 0, "the switched chart was steered back");
+    }
+
+    /// Legend's md socket with `symbol`'s deep 1m series live: opened, added, its snapshot ended.
+    fn md_live(chrome: &Chrome, symbol: &str) {
+        event(
+            chrome,
+            "Network.webSocketCreated",
+            json!({"requestId": "WS",
+            "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+        );
+        let add = json!({"type": "FEED_SUBSCRIPTION", "channel": 2,
+            "add": [{"type": "Candle", "symbol": symbol, "fromTime": 10_000_000_000_i64}]});
+        let sent =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": add.to_string()}});
+        event(chrome, "Network.webSocketFrameSent", sent);
+        md_row(chrome, symbol, 0, 0x04 | 0x08);
+    }
+
+    /// One md frame of `symbol`'s candle at `time_ms`.
+    fn md_row(chrome: &Chrome, symbol: &str, time_ms: i64, flags: u64) {
+        let row = json!({"eventType": "Candle", "eventSymbol": symbol, "eventFlags": flags, "time": time_ms,
+            "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 100.0});
+        let frame = json!({"type": "FEED_DATA", "channel": 2, "data": [row]});
+        let got =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": frame.to_string()}});
+        event(chrome, "Network.webSocketFrameReceived", got);
+    }
+
+    /// One groups poll 6 s apart, as a hidden page polls.
+    async fn hidden_poll(chrome: &Chrome, n: usize) {
+        let poll = json!({"requestId": format!("H{n}"), "request": {"method": "GET",
+            "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
+        event(chrome, "Network.requestWillBeSent", poll);
+        sleep(Duration::from_secs(6)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_window_streams_on_and_refuses_a_new_symbol_with_its_sentence() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "BTC".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let btc: Subject = "crypto:BTC/USD".parse().unwrap();
+        let mut rx = (stream
+            .subscribe_bars(&btc, Timeframe::OneMinute, None)
+            .await)
+            .unwrap();
+        md_live(&chrome, "BTC/USD:CXBITS{=m,a=m}");
+        for n in 0..6 {
+            hidden_poll(&chrome, n).await;
+        }
+        let why = |symbol: &str| shared.refusals.why(DataProduct::Bars, symbol);
+        assert_eq!(
+            why("/MES").as_deref(),
+            Some("Robinhood Legend is hidden and cannot switch symbols")
+        );
+        assert_eq!(why("BTC/USD:CXBITS"), None, "the held symbol");
+        assert!(shared.ready(), "{:?}", shared.down());
+        md_row(&chrome, "BTC/USD:CXBITS{=m,a=m}", 60_000, 0);
+        let Ok(BarEvent::Live(bar)) = timeout(Duration::from_secs(1), rx.recv()).await.unwrap()
+        else {
+            panic!("no live bar");
+        };
+        assert_eq!(bar.bar.time, 60, "the minute after the snapshot");
+        assert_eq!(chrome.of("Page.reload").len(), 1, "flow's reload alone");
+        assert_eq!(clicks(&chrome), 0);
+        for n in 6..12 {
+            poll(&chrome, n).await;
+        }
+        assert_eq!(
+            why("/MES").as_deref(),
+            Some("Robinhood Legend's chart is showing BTC/USD for another pane"),
+            "visible again"
+        );
     }
 
     #[tokio::test(start_paused = true)]
