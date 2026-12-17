@@ -2556,6 +2556,8 @@ pub struct Hub {
     /// seated, a venue a row linked since at an
     /// unlock, and less a venue [`Hub::relink_venue`] found no row linking.
     wanted: Mutex<Vec<ProviderId>>,
+    /// The providers whose source holds a seat [`Hub::file`] filed.
+    seats: Mutex<Vec<ProviderId>>,
     /// [`Hub::locked`], taken at boot and at each unlock.
     locked: Mutex<Vec<ProviderId>>,
     /// Each provider whose last worker ask made none, or whose plugin was
@@ -2920,6 +2922,7 @@ impl Hub {
             vault: Mutex::default(),
             egress: Egress::new(),
             wanted: Mutex::new(clients.iter().map(|(provider, _)| *provider).collect()),
+            seats: Mutex::new(clients.iter().map(|(provider, _)| *provider).collect()),
             locked: Mutex::default(),
             unseated: Mutex::default(),
             off: Mutex::default(),
@@ -3036,6 +3039,7 @@ impl Hub {
             vault: Mutex::new(records.vault),
             egress: config.egress.clone(),
             wanted: Mutex::new(venues),
+            seats: Mutex::default(),
             locked: Mutex::default(),
             unseated: Mutex::new(held.refused.clone()),
             off: Mutex::new(off),
@@ -3081,9 +3085,9 @@ impl Hub {
     /// ([`Hub::file`]) first, so neither a new read nor [`Hub::carries`] finds
     /// `p` wanted while its source goes; then its wires and tick upstreams
     /// lapsed in `why` ([`Hub::lapse`]), its daily closer aborted, its source
-    /// and gate dropped, its grants (`grants.json` included) and behind-read
-    /// ledger forgotten, and its place in `locked` and `off` removed. A read
-    /// in flight keeps the source it took.
+    /// and gate dropped, its grants (`grants.json` and its options' included)
+    /// and behind-read ledger forgotten, and its place in `locked` and `off`
+    /// removed. A read in flight keeps the source it took.
     fn unseat_source(&self, p: ProviderId, why: &str) {
         let _seating = lock(&self.seating);
         self.file(p, None);
@@ -3097,7 +3101,7 @@ impl Hub {
         (self.gates.write())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&p);
-        self.forget_grants(p);
+        grants::forget(&self.grants, &self.state_dir, p, &[]);
         self.behind.forget(p);
         lock(&self.locked).retain(|q| *q != p);
         lock(&self.off).retain(|q| *q != p);
@@ -3429,6 +3433,7 @@ impl Hub {
     /// [`Hub::file`]'s seat, before its source is told whether it is read.
     fn filed_seat(&self, p: ProviderId, seated: Option<plugin::Seated>) -> Option<bool> {
         let Some(seated) = seated else {
+            lock(&self.seats).retain(|q| *q != p);
             lock(&self.rest).remove(&p);
             lock(&self.clients).retain(|(provider, _)| *provider != p);
             lock(&self.wanted).retain(|provider| *provider != p);
@@ -3448,6 +3453,11 @@ impl Hub {
         clients.retain(|(provider, _)| *provider != p);
         clients.extend(seated.live.map(|live| (p, live)));
         drop(clients);
+        let mut seats = lock(&self.seats);
+        if !seats.contains(&p) {
+            seats.push(p);
+        }
+        drop(seats);
         let mut wanted = lock(&self.wanted);
         if !wanted.contains(&p) {
             // The linked order breaks rank ties (`source::judge`'s live tie).
@@ -3760,13 +3770,21 @@ impl Hub {
         grants::forget_learned(&self.grants, p);
     }
 
-    /// Everything known of `p`'s plan dropped, written under the state dir.
+    /// Everything known of `p`'s key's plan dropped, written under the state
+    /// dir: the grants of the products only its options serve are its
+    /// source's, which seats them as each option fares, so they stay.
     pub fn forget_grants(&self, p: ProviderId) {
-        grants::forget(&self.grants, &self.state_dir, p);
+        grants::forget(
+            &self.grants,
+            &self.state_dir,
+            p,
+            &grants::option_products(p),
+        );
     }
 
-    /// Every provider's grants dropped from memory, nothing written: a
+    /// Every provider's key's grants dropped from memory, nothing written: a
     /// Forget took the file they were in, and the next probe seats them.
+    /// Those its source seats for its options stay ([`Hub::forget_grants`]).
     pub fn forget_every_grant(&self) {
         grants::forget_every(&self.grants);
     }
@@ -3836,8 +3854,9 @@ impl Hub {
     }
 
     /// The options switched on now, each `(provider, key)`
-    /// ([`plugin::Facts::options`]): each seated source one entered or left the
-    /// list of is told its option is on where its data is on too.
+    /// ([`plugin::Facts::options`]): each source one entered or left the list
+    /// of is told its option is on where it is read ([`Hub::file`]'s seat
+    /// filed, its data on), else off.
     pub fn options_on(&self, on: Vec<(ProviderId, &'static str)>) {
         let seating = lock(&self.seating);
         let moved: Vec<_> = {
@@ -3849,16 +3868,11 @@ impl Hub {
             held.clone_from(&on);
             moved
         };
-        let (wanted, off) = (lock(&self.wanted).clone(), self.off());
+        let (seats, off) = (lock(&self.seats).clone(), self.off());
         for (p, key) in moved {
-            if wanted.contains(&p)
-                && let Ok(source) = self.plugin(p)
-            {
-                source.option(
-                    &self.cx(p),
-                    key,
-                    !off.contains(&p) && on.contains(&(p, key)),
-                );
+            if let Ok(source) = self.plugin(p) {
+                let read = seats.contains(&p) && !off.contains(&p);
+                source.option(&self.cx(p), key, read && on.contains(&(p, key)));
             }
         }
         drop(seating);
@@ -5813,7 +5827,7 @@ fn spawn_relay(
                 return; // every consumer detached: the ordered stop
             };
             let why = e.to_string();
-            log::warn!("hub: {item} {timeframe} LAPSED and nothing restarts it: {why}");
+            log::warn!("hub: {item} {timeframe} LAPSED; its series re-opens through routing unless refused: {why}");
             // Under the lock `Hub::open` subscribes under: a consumer it is
             // attaching hears the lapse, or finds the wire lapsed and opens anew.
             let held = hub.upgrade();

@@ -11,13 +11,11 @@ use taji_plugin::vendor::types::Timeframe;
 use tokio::sync::broadcast;
 
 use crate::mcp::poll::RhPoller;
-use crate::window::Shared;
 use crate::window::stream::{WindowStream, windowed};
 
 pub(crate) struct Live {
     pub(crate) poll: Arc<RhPoller>,
     pub(crate) window: Arc<WindowStream>,
-    pub(crate) shared: Arc<Shared>,
 }
 
 type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
@@ -31,11 +29,6 @@ impl LiveStream for Live {
     ) -> Fut<'_, broadcast::Receiver<BarEvent>> {
         if !windowed(item) {
             return self.poll.subscribe_bars(item, timeframe, from_time);
-        }
-        if !self.shared.running() {
-            return Box::pin(async {
-                Err(BrokerageError::Provider("Robinhood Legend is off".into()))
-            });
         }
         self.window.subscribe_bars(item, timeframe, from_time)
     }
@@ -183,12 +176,14 @@ mod tests {
         }
     }
 
-    /// Seated with its window not ready, the plan refuses `/MES`'s 1m bars, so routing passes Robinhood over; AAPL's
-    /// are the MCP poll's.
+    /// Seated with its window not ready, the plan refuses `/MES`'s 1m bars, so routing passes Robinhood over naming
+    /// the window; AAPL's are the MCP poll's.
     #[tokio::test]
     async fn a_window_not_ready_passes_mes_over_and_keeps_aapl() {
         use taji_plugin::vendor::brokerage::ReadError;
 
+        // As registration admits it, so the refusal reads the venue's name.
+        let _ = taji_trading::venues::standin::venue(FACTS.id, &crate::venue::FACTS);
         let launch = std::sync::Arc::new(Unanswered::default());
         let dir = tempfile::tempdir().unwrap();
         let window = shared(&launch, dir.path());
@@ -197,7 +192,6 @@ mod tests {
         let live = std::sync::Arc::new(Live {
             poll,
             window: std::sync::Arc::new(WindowStream::window(window.end())),
-            shared: window,
         });
         let hub = hub_of(source.clone(), live);
         let cx = taji_trading::hub::fake::cx(&hub, crate::provider());
@@ -209,7 +203,10 @@ mod tests {
                 (skipped.iter())
                     .map(|s| (s.provider, s.reason.as_str()))
                     .collect::<Vec<_>>(),
-                [(crate::provider(), "your plan refuses future bars")]
+                [(
+                    crate::provider(),
+                    "Robinhood serves this with Robinhood Legend on"
+                )]
             ),
             other => panic!("{:?}", other.map(|feed| feed.provider())),
         }

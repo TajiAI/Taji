@@ -1283,7 +1283,8 @@ pub(crate) fn tiered(
         state_dir: dir.to_path_buf(),
         vault: Mutex::default(),
         egress: Egress::new(),
-        wanted: Mutex::new(providers),
+        wanted: Mutex::new(providers.clone()),
+        seats: Mutex::new(providers),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
@@ -5218,6 +5219,7 @@ fn a_rest_client_builds_on_a_thread_inside_no_runtime() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(Vec::new()),
+        seats: Mutex::new(Vec::new()),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
@@ -5369,6 +5371,7 @@ async fn a_carried_hub_keeps_its_upstream() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(vec![taji_alpaca::provider()]),
+        seats: Mutex::new(vec![taji_alpaca::provider()]),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
@@ -6412,6 +6415,7 @@ fn databento_unlinked_answering(
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(vec![taji_alpaca::provider()]),
+        seats: Mutex::new(vec![taji_alpaca::provider()]),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
@@ -6468,6 +6472,7 @@ fn a_client_built_after_the_unlock_reads_the_vault() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(Vec::new()),
+        seats: Mutex::new(Vec::new()),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
@@ -6533,6 +6538,7 @@ fn a_hub_booted_locked_does_not_carry_its_unbuilt_venue_across_the_unlock() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(vec![taji_tradestation::provider()]),
+        seats: Mutex::new(vec![taji_tradestation::provider()]),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
@@ -10450,6 +10456,7 @@ fn locked_hub(
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(Vec::new()),
+        seats: Mutex::new(Vec::new()),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
@@ -27328,6 +27335,119 @@ async fn data_off_tells_nothing_to_a_provider_it_does_not_toggle() {
     hub.data_off(vec![taji_yahoo::provider()]);
     hub.data_off(Vec::new());
     assert_eq!(source.told(), [true]);
+}
+
+/// The products only [`Optioned`]'s option serves.
+const WINDOWED: &[(InstrumentClass, DataProduct)] = &[(InstrumentClass::Future, DataProduct::Bars)];
+
+/// A source declaring option `window` that seats [`WINDOWED`] refused at each
+/// seat, as a window not ready does, and records each option it is told; its
+/// seat is a new key's, or none.
+struct Optioned(&'static plugin::Facts, bool, Mutex<Vec<(String, bool)>>);
+
+#[async_trait::async_trait]
+impl plugin::Source for Optioned {
+    fn facts(&self) -> &'static plugin::Facts {
+        self.0
+    }
+
+    fn seat(&self, cx: &plugin::Cx) -> Option<plugin::Seated> {
+        let refused = grants::ClassGrant {
+            products: [(DataProduct::Bars, Access::Refused)].into(),
+            ..grants::ClassGrant::default()
+        };
+        cx.seat_grants([(InstrumentClass::Future, Some(refused))].into());
+        self.1.then_some(plugin::Seated {
+            history: None,
+            live: None,
+            kept: false,
+        })
+    }
+
+    async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+        None
+    }
+
+    async fn read(&self, _: &plugin::Cx, _: &Unit) -> Result<Value, VendorError> {
+        Err(VendorError::NoSource("no reads".into()))
+    }
+
+    fn option(&self, _: &plugin::Cx, key: &str, on: bool) {
+        lock(&self.2).push((key.to_string(), on));
+    }
+}
+
+/// `id`'s facts declaring option `window` over [`WINDOWED`].
+const fn optioned(id: &'static str) -> plugin::Facts {
+    plugin::Facts {
+        id,
+        options: &[plugin::SourceOption {
+            key: "window",
+            label: "Window",
+            caption: "",
+            products: WINDOWED,
+        }],
+        ..plugin::Facts::NONE
+    }
+}
+
+/// The plan a source seated for its option's products is not the key's: a
+/// relink to a new key and a Forget keep it.
+#[tokio::test]
+async fn a_seated_plan_survives_relink_and_forget() {
+    static FACTS: plugin::Facts = optioned("plan-seated");
+    let dir = tempfile::tempdir().expect("a state dir");
+    let source = Arc::new(Optioned(&FACTS, true, Mutex::default()));
+    let vendors = Vendors::of(vec![source], Vec::new());
+    let p = ProviderId::from_wire(FACTS.id).expect("registered");
+    let hub = Hub::boot(
+        &config_on(dir.path(), None, &[], Egress::new()),
+        tokio::runtime::Handle::current(),
+        &vendors,
+    );
+    let refused = |hub: &Hub| {
+        hub.grants()
+            .access(p, InstrumentClass::Future, Some(DataProduct::Bars))
+    };
+    assert_eq!(refused(&hub), Some(Access::Refused));
+    hub.link(p, None, BTreeMap::new());
+    assert_eq!(refused(&hub), Some(Access::Refused), "relinked");
+    hub.forget_every_grant();
+    assert_eq!(refused(&hub), Some(Access::Refused), "forgotten");
+}
+
+/// A venue's provider its row wants and its seat does not read (the vault
+/// locked at boot) is told its option is off when it is switched on.
+#[tokio::test]
+async fn an_option_of_an_unseated_provider_is_told_off() {
+    static FACTS: plugin::Facts = optioned("unseated-window");
+    static VENUE: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
+        name: "Unseated",
+        handle: "unseatedwindow",
+        ..taji_plugin::vendor::VenueFacts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let source = Arc::new(Optioned(&FACTS, false, Mutex::default()));
+    let vendors = Vendors::of(vec![source.clone()], Vec::new());
+    let venue = crate::venues::standin::venue(FACTS.id, &VENUE);
+    let p = ProviderId::from_wire(FACTS.id).expect("registered");
+    let row = Account::new(
+        Brokerage::of(venue),
+        true,
+        "1234".into(),
+        "hash".into(),
+        String::new(),
+        FACTS.id.into(),
+        &[],
+    );
+    let hub = Hub::boot(
+        &config_on(dir.path(), None, &[row], Egress::new()),
+        tokio::runtime::Handle::current(),
+        &vendors,
+    );
+    assert!(lock(&hub.wanted).contains(&p), "its row wants it");
+    hub.options_on(vec![(p, "window")]);
+    assert_eq!(*lock(&source.2), [("window".to_string(), false)]);
 }
 
 /// A class with its own cap reports its own row beside its product's.
