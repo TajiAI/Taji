@@ -72,9 +72,14 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Search, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::Live),
-    // The Legend window's, with its option on.
+    // The Legend window's, with its option on: a future's instrument is the front contract its chart shows.
     (InstrumentClass::Future, DataProduct::Bars, Span::Live),
     (InstrumentClass::Crypto, DataProduct::Bars, Span::Live),
+    (
+        InstrumentClass::Future,
+        DataProduct::Instrument,
+        Span::History,
+    ),
     (InstrumentClass::Index, DataProduct::Search, Span::History),
     (InstrumentClass::Crypto, DataProduct::Search, Span::History),
     (InstrumentClass::Option, DataProduct::Bars, Span::History),
@@ -197,6 +202,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Instrument,
         &["class", "tradable", "shortable", "fractionable", "halted"],
     ),
+    (InstrumentClass::Future, DataProduct::Instrument, &["class"]),
     (
         InstrumentClass::Crypto,
         DataProduct::Instrument,
@@ -271,19 +277,18 @@ const BOOK_LAG_SECS: i64 = 60;
 /// Robinhood agentic's bars row.
 static CAP: ProviderCap = ProviderCap {
     // `get_equity_historicals`, `get_index_historicals` on a `$` index and
-    // `get_option_historicals` on an OCC contract; the last two unmeasured.
+    // `get_option_historicals` on an OCC contract; the last two unmeasured. The window's crypto and future bars are
+    // live alone, its `READS` rows.
     classes: &[
         InstrumentClass::Equity,
         InstrumentClass::Index,
         InstrumentClass::Option,
-        InstrumentClass::Crypto,
-        InstrumentClass::Future,
     ],
     // `minute` measured on an option contract and an equity; an index takes it
     // per `get_index_historicals`' schema, unmeasured.
     intervals: &Interval::FROM_MINUTE,
     first: &[],
-    // The window's candles are 1m alone.
+    // The window's live candles are 1m alone.
     narrowed: &[
         (InstrumentClass::Crypto, &[Interval::OneMinute]),
         (InstrumentClass::Future, &[Interval::OneMinute]),
@@ -356,6 +361,7 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
     caption: "Faster quotes, futures, depth, a live option chain and news from Robinhood Legend. You sign in once.\nAdds a Taji layout (1 of your 8) and two \"Taji\" watchlists to your account, which stay if you remove Taji.",
     products: &[
         (InstrumentClass::Future, DataProduct::Bars),
+        (InstrumentClass::Future, DataProduct::Instrument),
         (InstrumentClass::Crypto, DataProduct::Bars),
     ],
 };
@@ -473,7 +479,11 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         depth_rows, earnings_rows, fundamentals_rows, instrument_rows, screener_rows, search_rows,
     };
     match product {
-        DataProduct::Instrument => plugin::Rows::Instrument(instrument_rows(raw, seen)),
+        DataProduct::Instrument => {
+            let mut rows = instrument_rows(raw, seen);
+            rows.extend(front_rows(raw, seen));
+            plugin::Rows::Instrument(rows)
+        }
         DataProduct::Search => plugin::Rows::Search(search_rows(raw, seen, crate::provider())),
         DataProduct::Fundamentals => plugin::Rows::Fundamentals(fundamentals_rows(raw, seen)),
         DataProduct::Earnings => plugin::Rows::Earnings(earnings_rows(raw, seen)),
@@ -648,13 +658,14 @@ impl Source for RobinhoodAgentic {
         })
     }
 
-    /// The window's sidecar may start again, and its task runs the page again, or a new Chrome.
+    /// While the window is on and down: its sidecar may start again, and its task runs the page again, or a new
+    /// Chrome.
     fn reopens(&self) -> bool {
-        self.window.is_some()
+        (self.window.as_ref()).is_some_and(|window| window.running() && window.down().is_some())
     }
 
     fn reopen(&self) {
-        if let Some(window) = &self.window {
+        if let Some(window) = self.window.as_ref().filter(|_| self.reopens()) {
             window.reopen();
         }
     }
@@ -848,6 +859,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     let now = taji_plugin::clock::now().as_second();
     let symbol = &ask.asked.as_ref().and_then(spell).unwrap_or_default();
     match (ask.product, ask.class) {
+        (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
         (Quotes, Equity | Opt | Index | Crypto) if ask.from.is_none() => {}
         (Depth | Earnings, Equity) => {}
         _ => return Err(VendorError::NoSource(ask.product.wire().to_string())),
@@ -893,6 +905,50 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     }
     body["vendor"] = frames.into();
     Ok(body)
+}
+
+/// The `instrument` row of the continuous future the window's chart holds: it trades as the dated contract the chart's
+/// symbol button shows, through no stated date. Any other future, or the window not ready, is refused.
+fn front_contract(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, VendorError> {
+    let item = ask
+        .asked
+        .as_ref()
+        .filter(|item| matches!(item, Subject::Continuous { .. }));
+    let refused = || {
+        VendorError::NoSource(format!(
+            "Robinhood's window states the front contract of the continuous future its chart holds alone, not {}",
+            item.map_or_else(|| "this ask".to_string(), Subject::to_string)
+        ))
+    };
+    let item = item.ok_or_else(refused)?;
+    let shown = (crate::window::stream::spell(item).ok())
+        .zip(rh.window.as_ref())
+        .and_then(|(root, window)| window.front_contract(&root))
+        .ok_or_else(refused)?;
+    let contract = Subject::of_row(InstrumentClass::Future, shown.trim_start_matches('/'))
+        .map_err(|why| VendorError::Vendor(format!("Robinhood Legend's {shown}: {why}")))?;
+    Ok(json!({ "rows": [{
+        "symbol": item.key(),
+        "knowable_utc": now,
+        "trades_as": contract.to_string(),
+        "until": null,
+        "raw": { "continuous": item.to_string(), "button": shown },
+    }] }))
+}
+
+/// The window's `instrument` rows in `raw` ([`front_contract`]'s), each the continuous it names; the hub states what
+/// each trades as off its native row.
+fn front_rows(raw: &Value, seen: i64) -> Vec<reference::instrument::Row> {
+    (raw["results"].as_array().into_iter().flatten())
+        .filter_map(|r| r["continuous"].as_str()?.parse::<Subject>().ok())
+        .map(|item| reference::instrument::Row {
+            symbol: item.key(),
+            item: item.to_string(),
+            knowable_utc: reference::knowable(None, None, seen),
+            class: Some(InstrumentClass::Future.wire().into()),
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// [`Raw::format`]s [`parse`] reads: every product [`raw_read`] keeps.

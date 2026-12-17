@@ -158,6 +158,8 @@ pub(crate) struct Shared {
     /// The orders' reader, held by the running task for its life, so the next task reads the orders sent since.
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Control>>,
     stream: Mutex<Weak<WindowStream>>,
+    /// The symbol the chart was last read showing as held, and its button's text (`/MES`, `/MESH27`).
+    shown: Mutex<Option<(String, String)>>,
     reopen: Notify,
     /// Reopen while signed out: the shown window to the front.
     front: Notify,
@@ -182,6 +184,7 @@ impl Shared {
             orders,
             inbox: tokio::sync::Mutex::new(inbox),
             stream: Mutex::default(),
+            shown: Mutex::default(),
             reopen: Notify::new(),
             front: Notify::new(),
             task: Mutex::default(),
@@ -227,17 +230,17 @@ impl Shared {
     }
 
     /// While signed out, the shown window to the front; otherwise an off sidecar may start again, and the task runs
-    /// the page again, or a new Chrome if it is gone.
+    /// the page again, or a new Chrome if it is gone. Only a task waiting now is woken: none is left a stored permit.
     pub(crate) fn reopen(&self) {
         let signed_out = locked(&self.health)
             .as_ref()
             .is_some_and(|(health, _)| *health == Health::SignedOut);
         if signed_out {
-            self.front.notify_one();
+            self.front.notify_waiters();
             return;
         }
         self.sidecar.anew();
-        self.reopen.notify_one();
+        self.reopen.notify_waiters();
     }
 
     /// Down as starting at once, then [`run`] through `spawn`, `moved` told each later change of `down` and `ready`
@@ -268,6 +271,7 @@ impl Shared {
         running.abort();
         let was = locked(&self.down).take().is_none();
         *locked(&self.health) = None;
+        *locked(&self.shown) = None;
         drop(task);
         if was {
             self.told_ready(false);
@@ -286,6 +290,19 @@ impl Shared {
     pub(crate) fn ready(&self) -> bool {
         let task = locked(&self.task);
         task.is_some() && locked(&self.down).is_none()
+    }
+
+    /// The dated contract (`/MESH27`) the chart's button shows for the continuous it holds, spelled `root` (`/MES`);
+    /// `None` for any other symbol, or while not ready.
+    pub(crate) fn front_contract(&self, root: &str) -> Option<String> {
+        let held = self.stream()?.wanted_bars()?;
+        let shown = locked(&self.shown).clone()?;
+        (self.ready()
+            && root.starts_with('/')
+            && held == root
+            && shown.0 == root
+            && shown.1 != root)
+            .then_some(shown.1)
     }
 
     fn told_ready(&self, ready: bool) {
@@ -929,7 +946,9 @@ async fn flow(
         };
         // Read off the page: a chart someone else switched is steered back like any other miss.
         let nodes = p.nodes().await?;
-        if legend::shows(&legend::symbol_button(&nodes)?.1.name, &want) {
+        let button = &legend::symbol_button(&nodes)?.1.name;
+        if legend::shows(button, &want) {
+            *locked(&shared.shown) = Some((want, button.clone()));
             continue;
         }
         if let Some(last) = last {
@@ -1777,6 +1796,98 @@ mod tests {
         chrome.say(Say::Quit);
         sleep(Duration::from_secs(1)).await;
         assert_eq!(access(), [Some(Access::Refused); 2], "closed");
+    }
+
+    /// A continuous future's `instrument` row trades as the dated contract the chart's button shows, through no stated
+    /// date, while the window is ready and holds it; before it holds it, another future, or the window off, refused.
+    #[tokio::test(start_paused = true)]
+    async fn the_window_states_the_front_contract_a_continuous_trades_as() {
+        use taji_plugin::vendor::Unit;
+        use taji_plugin::vendor::brokerage::reference::instrument::Row;
+        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let source = Arc::new(crate::source::RobinhoodAgentic::with_window(shared.clone()));
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![source.clone()],
+            tokio::runtime::Handle::current(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        let cx = taji_trading::hub::fake::cx(&hub, crate::provider());
+        let instrument = |item: &str| Unit {
+            product: DataProduct::Instrument,
+            class: InstrumentClass::Future,
+            asked: Some(item.parse().unwrap()),
+            from: None,
+            to: None,
+            limit: None,
+            words: std::collections::BTreeMap::new(),
+            refresh: false,
+        };
+        let (mes, es) = (instrument("continuous:@MES"), instrument("continuous:@ES"));
+        let read = |ask| crate::source::read(&source, &cx, ask);
+        assert!(read(&mes).await.is_err(), "not held");
+
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let _rx = (stream.subscribe_bars(
+            &"continuous:@MES".parse().unwrap(),
+            Timeframe::OneMinute,
+            None,
+        ))
+        .await
+        .unwrap();
+        poll(&chrome, 5).await;
+        let body = read(&mes).await.expect("stated");
+        let stated = &body["rows"][0];
+        assert_eq!(
+            (&stated["trades_as"], &stated["until"]),
+            (&json!("future:MESH27"), &Value::Null)
+        );
+        let facts = &crate::source::FACTS;
+        let rows: Vec<Row> = ((facts.inputs)(DataProduct::Instrument, &body).iter())
+            .flat_map(|raw| match (facts.rows)(DataProduct::Instrument, raw, 7) {
+                taji_plugin::vendor::Rows::Instrument(rows) => rows,
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (&row.symbol, &row.item))
+                .collect::<Vec<_>>(),
+            [(
+                &stated["symbol"].as_str().unwrap().to_string(),
+                &"continuous:@MES".to_string()
+            )]
+        );
+        crate::source::tests::holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
+        assert!(read(&es).await.is_err(), "another future");
+        shared.stop();
+        assert!(read(&mes).await.is_err(), "the window off");
+    }
+
+    /// With its option off the window does not reopen, and an asked reopen leaves no permit: the first start's wait
+    /// runs whole.
+    #[tokio::test(start_paused = true)]
+    async fn reopen_is_refused_while_the_window_is_off() {
+        use taji_plugin::vendor::Source;
+
+        let chrome = refusing();
+        let (shared, _dir) = window(&chrome);
+        let source = crate::source::RobinhoodAgentic::with_window(shared.clone());
+        assert!(!source.reopens(), "off");
+        source.reopen();
+        shared.reopen();
+        start(&shared, &Arc::default());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "in the 5 s wait");
+        assert!(source.reopens(), "on and down");
     }
 
     #[tokio::test(start_paused = true)]

@@ -48,8 +48,10 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
         InstrumentClass::Index => (vec![Bars, Search], vec![Quotes], Some(DOC)),
         // The BTC-USD pair's `instrument`, read 2026-09-28.
         InstrumentClass::Crypto => (vec![Search, Instrument], vec![Quotes], Some(DOC)),
-        // No tool in `tools/list` names a future; its live bars are the Legend window's.
-        InstrumentClass::Future | InstrumentClass::FutureOption => (Vec::new(), Vec::new(), None),
+        // No tool in `tools/list` names a future; its live bars, and the front contract a continuous trades as, are
+        // the Legend window's.
+        InstrumentClass::Future => (vec![Instrument], Vec::new(), None),
+        InstrumentClass::FutureOption => (Vec::new(), Vec::new(), None),
         // No tool in `tools/list` names a currency pair's quote or bars
         // (2026-10-31); `search` takes `currency_pair` alone.
         InstrumentClass::Forex => (Vec::new(), Vec::new(), None),

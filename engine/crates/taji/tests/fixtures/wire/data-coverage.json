@@ -2309,26 +2309,27 @@
       "by_order": false,
       "class": "future",
       "cost": "free",
-      "depth": {
-        "1m": null
-      },
+      "depth": {},
       "fills": {
         "bars": [
           "vwap",
           "trade_count"
+        ],
+        "instrument": [
+          "class"
         ]
       },
       "grant": null,
-      "intervals": [
-        "1m"
-      ],
+      "intervals": [],
       "kinds": [],
       "linked": false,
       "live_1m": null,
       "measured": "not measured",
       "offered_data": {
         "as_of": "2026-10-31",
-        "history": [],
+        "history": [
+          "instrument"
+        ],
         "live": [
           "bars"
         ],
@@ -2341,7 +2342,9 @@
       "quotes": null,
       "rate_per_min": 960,
       "reads": {
-        "history": [],
+        "history": [
+          "instrument"
+        ],
         "live": [
           "bars"
         ],
@@ -2352,7 +2355,8 @@
       "serves": true,
       "unseated": null,
       "with_option": {
-        "bars": "with Robinhood Legend on"
+        "bars": "with Robinhood Legend on",
+        "instrument": "with Robinhood Legend on"
       }
     },
     {
@@ -2454,9 +2458,7 @@
       "by_order": false,
       "class": "crypto",
       "cost": "free",
-      "depth": {
-        "1m": null
-      },
+      "depth": {},
       "fills": {
         "bars": [
           "vwap",
@@ -2485,9 +2487,7 @@
         ]
       },
       "grant": null,
-      "intervals": [
-        "1m"
-      ],
+      "intervals": [],
       "kinds": [],
       "linked": false,
       "live_1m": null,

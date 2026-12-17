@@ -361,7 +361,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | search | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | statistics | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — |
 | status | — / — / — | — / — / — | offered / offered / — | — / — / — | — / — / sent | — / — / — | — / — / — | — / — / — | — / — / — |
-| instrument | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
+| instrument | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | details | — / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — |
 
 ## future bars fields
@@ -443,21 +443,21 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## future instrument fields
 
-| Field | tradestation | databento | massive | ibkr | schwab | yahoo | tradovate |
-|---|---|---|---|---|---|---|---|
-| class | filled | filled | filled | filled | filled | filled | filled |
-| kind | filled | filled | filled | filled | filled | filled | filled |
-| exchange | filled | filled | filled | filled | — | filled | filled |
-| currency | filled | — | — | filled | — | filled | filled |
-| tick_size | filled | filled | filled | filled | — | — | filled |
-| multiplier | filled | filled | — | filled | — | — | filled |
-| quantity_step | filled | — | — | — | — | — | — |
-| min_quantity | filled | — | filled | — | — | — | — |
-| tradable | — | — | filled | — | — | — | — |
-| listed_date | — | — | filled | — | — | — | — |
-| expiry_date | filled | filled | filled | filled | — | filled | filled |
-| underlying | filled | — | — | — | — | — | — |
-| first_notice_date | — | — | — | — | — | — | filled |
+| Field | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo | tradovate |
+|---|---|---|---|---|---|---|---|---|
+| class | filled | filled | filled | filled | filled | filled | filled | filled |
+| kind | filled | filled | — | filled | filled | filled | filled | filled |
+| exchange | filled | filled | — | filled | filled | — | filled | filled |
+| currency | filled | — | — | — | filled | — | filled | filled |
+| tick_size | filled | filled | — | filled | filled | — | — | filled |
+| multiplier | filled | filled | — | — | filled | — | — | filled |
+| quantity_step | filled | — | — | — | — | — | — | — |
+| min_quantity | filled | — | — | filled | — | — | — | — |
+| tradable | — | — | — | filled | — | — | — | — |
+| listed_date | — | — | — | filled | — | — | — | — |
+| expiry_date | filled | filled | — | filled | filled | — | filled | filled |
+| underlying | filled | — | — | — | — | — | — | — |
+| first_notice_date | — | — | — | — | — | — | — | filled |
 
 ## future details fields
 
