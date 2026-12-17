@@ -529,7 +529,7 @@
 .feature {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
   align-items: center;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -538,7 +538,7 @@
   transition: background-color var(--dur-1), border-color var(--dur-1);
 }
 .features > li:nth-child(even) .feature {
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
 }
 .features > li:nth-child(even) figure {
   order: 1;
@@ -556,7 +556,7 @@
   margin: 0;
   background: var(--ground);
 }
-.feature img {
+.feature video {
   display: block;
   inline-size: 100%;
   block-size: auto;
