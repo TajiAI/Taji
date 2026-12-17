@@ -235,21 +235,28 @@ impl Shared {
     }
 }
 
-/// The install's DevTools port, picked at random the first time.
+/// The install's DevTools port: the stored one while `127.0.0.1` can bind it, else a new random one, stored.
 fn port(dir: &Path) -> std::io::Result<u16> {
     let path = dir.join("port");
+    let free = |port: u16| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
     if let Some(port) = std::fs::read_to_string(&path)
         .ok()
         .and_then(|text| text.trim().parse::<u16>().ok())
-        .filter(|port| PORTS.contains(port))
+        .filter(|port| PORTS.contains(port) && free(*port))
     {
         return Ok(port);
     }
     let span = u128::from(PORTS.end - PORTS.start);
-    // Random bits for a port, not an id.
-    #[allow(clippy::disallowed_methods)]
-    let bits = uuid::Uuid::new_v4().as_u128();
-    let port = PORTS.start + u16::try_from(bits % span).unwrap_or(0);
+    let pick = || {
+        // Random bits for a port, not an id.
+        #[allow(clippy::disallowed_methods)]
+        let bits = uuid::Uuid::new_v4().as_u128();
+        PORTS.start + u16::try_from(bits % span).unwrap_or(0)
+    };
+    let port = (0..8)
+        .map(|_| pick())
+        .find(|p| free(*p))
+        .unwrap_or_else(pick);
     std::fs::create_dir_all(dir)?;
     std::fs::write(&path, format!("{port}\n"))?;
     Ok(port)
@@ -765,9 +772,8 @@ async fn flow(
     }
     if legend::check(&nodes).is_err() {
         life.visible().await?;
-        nodes = p.unlinked().await?;
+        p.unlinked().await?;
     }
-    let mut shown = legend::symbol_button(&nodes)?.1.name.clone();
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
@@ -786,7 +792,9 @@ async fn flow(
         let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
             continue;
         };
-        if legend::shows(&shown, &want) {
+        // Read off the page: a chart someone else switched is steered back like any other miss.
+        let nodes = p.nodes().await?;
+        if legend::shows(&legend::symbol_button(&nodes)?.1.name, &want) {
             continue;
         }
         if let Some(last) = last {
@@ -795,7 +803,6 @@ async fn flow(
         life.visible().await?;
         last = Some(Instant::now());
         if steer(life, &p, &want).await? {
-            shown = want;
             misses = (String::new(), 0);
             continue;
         }
@@ -890,6 +897,20 @@ mod tests {
     const LAYOUT: &str = "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
     const CLOSED: &str = "Robinhood's window closed";
 
+    const LAYOUT_ID: &str = "0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    /// Legend's tree with one unlinked chart on `symbol`; no tree for an empty one.
+    fn ax(symbol: &str) -> Value {
+        let node = |id: i64, name: &str| {
+            json!({"nodeId": id.to_string(), "ignored": false, "backendDOMNodeId": id,
+                "role": {"type": "role", "value": "button"}, "name": {"type": "computedString", "value": name}})
+        };
+        if symbol.is_empty() {
+            return json!({"nodes": []});
+        }
+        json!({"nodes": [node(10, "Secondary Foreground"), node(11, symbol)]})
+    }
+
     /// A message to the fake Chrome: an event line to write, or its end (exit 3, as the helper's on Chrome's).
     enum Say {
         Event(Value),
@@ -909,6 +930,8 @@ mod tests {
         /// Every start asked for, refused ones too.
         asked: AtomicUsize,
         anew: AtomicUsize,
+        /// The chart's symbol button on the fake Legend page; none, no chart.
+        symbol: Arc<Mutex<String>>,
     }
 
     impl Launch for Chrome {
@@ -933,6 +956,7 @@ mod tests {
             let url = self.url.lock().unwrap().clone();
             let sent = self.sent.clone();
             let state = self.state.clone();
+            let symbol = self.symbol.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(program_in).lines();
                 loop {
@@ -975,6 +999,17 @@ mod tests {
                                 "Target.getTargetInfo" => {
                                     json!({"targetInfo": {"targetId": "T1", "type": "page", "url": url}})
                                 }
+                                "Network.getResponseBody" => {
+                                    json!({"body": format!("[{{\"id\":\"{LAYOUT_ID}\"}}]"), "base64Encoded": false})
+                                }
+                                "Accessibility.getFullAXTree" => ax(&symbol.lock().unwrap()),
+                                "DOM.getBoxModel" => {
+                                    json!({"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10]}})
+                                }
+                                "Page.getLayoutMetrics" => json!({"cssVisualViewport":
+                                    {"scale": 1.0, "zoom": 1.0, "clientWidth": 800.0, "clientHeight": 600.0}}),
+                                "DOM.describeNode" => json!({"node": {"backendNodeId": 1000}}),
+                                "DOM.getNodeForLocation" => json!({"backendNodeId": 1000}),
                                 _ => json!({}),
                             };
                             json!({"id": m["id"], "result": result})
@@ -1340,5 +1375,70 @@ mod tests {
             Some(format!("Robinhood's window closed: {off}"))
         );
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_stored_port_127_0_0_1_cannot_bind_is_replaced_and_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (held, listener) = PORTS
+            .clone()
+            .find_map(|p| {
+                std::net::TcpListener::bind(("127.0.0.1", p))
+                    .ok()
+                    .map(|l| (p, l))
+            })
+            .unwrap();
+        std::fs::write(dir.path().join("port"), format!("{held}\n")).unwrap();
+        let got = port(dir.path()).unwrap();
+        assert_ne!(got, held, "a held port is not handed on");
+        assert!(PORTS.contains(&got));
+        let stored = std::fs::read_to_string(dir.path().join("port")).unwrap();
+        assert_eq!(stored.trim(), got.to_string());
+        drop(listener);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chart_someone_else_switched_is_steered_back_within_a_tick() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        std::fs::create_dir_all(dir.path().join("robinhood-window")).unwrap();
+        std::fs::write(
+            dir.path().join("robinhood-window/layout"),
+            format!("{LAYOUT_ID}\n"),
+        )
+        .unwrap();
+        sleep(Duration::from_secs(1)).await;
+        let event = |method: &str, params: Value| {
+            chrome.say(Say::Event(json!({"method": method, "params": params})));
+        };
+        let layouts = json!({"requestId": "L1", "request": {"method": "GET",
+            "url": "https://api.robinhood.com/hippo/bw/layouts/"}});
+        event("Network.requestWillBeSent", layouts);
+        event("Network.loadingFinished", json!({"requestId": "L1"}));
+        let mut polls = 0;
+        let mut poll = async || {
+            polls += 1;
+            let poll = json!({"requestId": format!("G{polls}"), "request": {"method": "GET",
+                "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
+            event("Network.requestWillBeSent", poll);
+            sleep(Duration::from_millis(5_100)).await;
+        };
+        for _ in 0..5 {
+            poll().await;
+        }
+        assert!(shared.ready(), "{:?}", shared.down());
+        let (_stream, _rx) = seated(&shared).await;
+        let clicks = || {
+            (chrome.of("Input.dispatchMouseEvent").iter())
+                .filter(|(p, _)| p["type"] == "mousePressed")
+                .count()
+        };
+        poll().await;
+        assert_eq!(clicks(), 0, "a chart on the wanted symbol is left alone");
+        *chrome.symbol.lock().unwrap() = "MSFT".into();
+        poll().await;
+        sleep(Duration::from_secs(1)).await;
+        assert!(clicks() > 0, "the switched chart was steered back");
     }
 }
