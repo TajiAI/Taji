@@ -242,3 +242,39 @@ test("arrow keys rove a card's rows: one tab stop per card, ↑/↓ and Home/End
     expect(document.activeElement).toBe(stop(broker[at + 1]!));
   }
 });
+
+test("a row's Delayed chip is the kernel's delays: late on every class it serves, Delayed; on some, those classes", async () => {
+  const { FRESHNESS } = await import("../../mock/fixtures");
+  const { setProviders } = await import("@taji/kit/link/forms");
+  // The window names providers off `plugins` (`followPlugins`).
+  setProviders(root.plugins as Parameters<typeof setProviders>[0]);
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity } } });
+  activeClient = client;
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  client.setQueryData(["read", "data/coverage"], coverage);
+  client.setQueryData(["read", "data/panels"], panels);
+  client.setQueryData(["read", "data/freshness"], FRESHNESS);
+  host = document.body.appendChild(document.createElement("div"));
+  mounted = createRoot(host);
+  await act(async () =>
+    mounted!.render(
+      <QueryClientProvider client={client}>
+        <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => host!.querySelector<HTMLElement>('[data-eid="cx.data.free.show"]')!.click());
+  const chip = (key: string) => host!.querySelector<HTMLElement>(`[data-eid="prov.${key}.delayed"]`);
+  // Yahoo: equities live, futures 600 s.
+  expect(chip("yahoo")!.textContent).toBe("D· Futures 10m");
+  expect(chip("yahoo")!.dataset.tip).toBe("Delayed data: Yahoo Finance is 10 min delayed on futures");
+  // Alpaca: equities 900 s, crypto live.
+  expect(chip("alpaca")!.textContent).toBe("D· Equities 15m");
+  // Late on every class it serves: Delayed.
+  client.setQueryData(["read", "data/freshness"], { ...FRESHNESS, delays: { ...FRESHNESS.delays, yahoo: [{ class: "equity", lag_s: 900 }, { class: "future", lag_s: 600 }] } });
+  await act(async () => new Promise((tick) => setTimeout(tick)));
+  expect(chip("yahoo")!.textContent).toBe("D· Delayed 10m");
+  // Absent from `delays`: no chip.
+  expect(chip("databento")).toBeNull();
+});

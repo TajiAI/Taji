@@ -10,7 +10,7 @@ import type { components } from "@taji/wire";
 import { Button } from "@taji/kit/liquikit/button";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import DelayedChip from "@taji/kit/ui/DelayedChip";
-import { delayOf, type FreshRow } from "@taji/kit/connections/fresh";
+import type { Freshness, FreshRow } from "@taji/kit/connections/fresh";
 import { openLink } from "../link/Sheet";
 import Ask, { useAgents } from "../link/Ask";
 import { handedOf, type FlowsNode, type Hand } from "../link/flows";
@@ -22,7 +22,7 @@ import { useConnectedApp, type Platform } from "./apps";
 import Channels, { useChannels } from "./Channels";
 import Remote, { type RemoteNode } from "./Remote";
 import { Alert, Feeds, PhonePicture, Positions } from "./Pictures";
-import { aboutOf, accountsOf, formFor, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
+import { aboutOf, accountsOf, CLASSES, formFor, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
 import RowState, { HandRow } from "./RowState";
 import Row, { ProviderLogo, RowList } from "./Row";
 import { refusedLine } from "./Matrix";
@@ -106,6 +106,7 @@ export type CardsData = {
   plugins: Carded[] | undefined;
   panels: PanelsNode | undefined;
   fresh: FreshRow[];
+  delays: Freshness["delays"];
   onOpen: (key: string) => void;
 };
 
@@ -123,14 +124,20 @@ function Rows({ data, some }: { data: CardsData; some: ProviderRow[] }) {
 }
 
 function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsData; keyless?: boolean }) {
-  const { link, forms, plugins, panels, fresh } = data;
+  const { link, forms, plugins, panels, fresh, delays } = data;
   const flows = useNode<FlowsNode>("flows").data;
   const card = plugins?.find((one) => one.id === row.key)?.card ?? null;
   const stages = stagesOf(link, row.key, forms);
   const state = rowsState(accountsOf(link, row.key));
   const inFlight = link?.linking?.verb != null && link.linking.record === row.key;
   const hand = handedOf(flows, row.key);
-  const delay = delayOf(fresh, row.key);
+  // The kernel's lateness: on every class the provider serves, `Delayed`; on some, the chip names them.
+  const late = delays[row.key] ?? [];
+  const delay = late.length ? { provider: row.key, delay_s: Math.min(...late.map((one) => one.lag_s)) } : null;
+  const served = new Set(fresh.filter((one) => one.sources.some((source) => source.source === row.key)).map((one) => one.class));
+  const lateOn = [...served].every((cls) => late.some((one) => one.class === cls))
+    ? undefined
+    : late.map((one) => CLASSES.find((c) => c.id === one.class)?.name ?? one.class).join(", ");
   const env = link?.venues?.[row.key]?.source === "env";
 
   const about = row.unseated ?? (keyless ? (row.on ? "On" : "Off") : (card?.value ?? (panels ? aboutOf(panels, row.key) : "")));
@@ -145,7 +152,7 @@ function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsDat
             {chip}
           </span>
         ))}
-        {delay && <DelayedChip eid={`prov.${row.key}.delayed`} delay={delay} />}
+        {delay && <DelayedChip eid={`prov.${row.key}.delayed`} delay={delay} on={lateOn} />}
       </>
     ) : null;
 

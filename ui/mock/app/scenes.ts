@@ -39,7 +39,7 @@ import type { Flow, FlowAt, FlowStep, FlowsNode } from "../../src/link/flows";
 import type { Coverage } from "../../src/data/model";
 import type { Ended, Role, Status } from "../../src/agent/voiceState";
 import type { CardOrder } from "../../src/agent/transcript";
-import type { FreshRow } from "@taji/kit/connections/fresh";
+import type { Freshness } from "@taji/kit/connections/fresh";
 import { COVERAGE, FRESHNESS } from "../fixtures";
 import { clockOf, fold, GLOBEX, RTH, type Hours } from "./fold";
 import { barsPath, chainPath, earningsAnswer, economicAnswer, plain, type DayJson, type Quarter } from "@taji/plugin/test/data";
@@ -348,12 +348,17 @@ function linkedLanes(cov: Coverage): Coverage {
   };
 }
 
-function linkedFresh(rows: FreshRow[]): FreshRow[] {
-  return rows.flatMap((row) => {
-    const sources = row.sources.filter((s) => LINKED.includes(s.source));
-    const best = [...sources].sort((a, b) => a.lag_s - b.lag_s)[0];
-    return best ? [{ ...row, sources, freshest: { source: best.source, lag_s: best.lag_s } }] : [];
-  });
+/** `data/freshness` over the linked sources: the keyed ones, and keyless Yahoo, which serves unlinked. */
+function linkedFresh({ rows, delays }: Freshness): Freshness {
+  const serving = [...LINKED, "yahoo"];
+  return {
+    rows: rows.flatMap((row) => {
+      const sources = row.sources.filter((s) => serving.includes(s.source));
+      const best = [...sources].sort((a, b) => a.lag_s - b.lag_s)[0];
+      return best ? [{ ...row, sources, freshest: { source: best.source, lag_s: best.lag_s } }] : [];
+    }),
+    delays: Object.fromEntries(Object.entries(delays).filter(([source]) => serving.includes(source))),
+  };
 }
 
 /** `get/details` on `symbol` as the kernel answers it: one flat row, every column the details schema holds (`kernel.ts`
@@ -381,7 +386,7 @@ export const BASE: Tree = {
     { market_cap: "3000000000000", pe: "30.0", float: "15000000000", avg_volume_30d: "50000000", dividend_yield: "0.5", next_earnings: "2026-10-29" },
   ),
   ...Object.fromEntries(CLASSES.map((c) => [`data/coverage/${c.id}`, linkedLanes(COVERAGE[c.id]!)])),
-  "data/freshness": { rows: linkedFresh(FRESHNESS.rows) },
+  "data/freshness": linkedFresh(FRESHNESS),
   "data/liveness": { state: "none", last_tick_utc: null, upstreams: [] },
   [`desk/${DESK}/watches`]: [],
   // Quit reads the exits Taji holds once an account is bound: none held.

@@ -1,4 +1,4 @@
-// Settings: the vault's and the Recorder's rows open their pages in place; Back and Escape return focus to the row.
+// Settings: the vault's and the Recorder's rows, each its section's h2, open their pages in place; Back and Escape return focus to the row.
 import { afterEach, expect, test } from "bun:test";
 import { registerDom } from "@taji/kit/test/dom";
 import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
@@ -58,6 +58,14 @@ test("the page is Settings' one card, its sections in order, each under its h2, 
   const card = host!.querySelector(".settings-card")!;
   for (const eid of sections) expect(card.contains(find(eid!))).toBe(true);
   expect(sections.map((eid) => find(eid!)!.querySelector("h2")!.textContent)).toEqual(["Vault", "Recorder", "Voice"]);
+  // A one-row section's name shows once: its row's name is the h2, which names the section.
+  for (const eid of ["vault", "recorder"]) {
+    const section = find(`settings.${eid}`)!;
+    expect(section.querySelectorAll("h2").length).toBe(1);
+    expect(find(`${eid}.row`)!.contains(section.querySelector("h2"))).toBe(true);
+    expect(document.getElementById(section.getAttribute("aria-labelledby")!)).toBe(section.querySelector("h2"));
+  }
+  expect(find("settings.voice")!.querySelector("h2")!.className).toBe("settings-grp-title");
   expect(find("settings.vault")!.querySelector('[data-eid="vault.row"]')).not.toBeNull();
   expect(find("vault.settings")!.textContent).toBe("Manage");
   expect(find("settings.recorder")!.querySelector('[data-eid="recorder.row"]')).not.toBeNull();

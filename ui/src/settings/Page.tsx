@@ -65,7 +65,7 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
           ) : (
             <>
               <Card className="settings-card">
-                <Group eid="settings.vault" title="Vault">
+                <Group eid="settings.vault">
                   <div data-eid="vault.list">
                     <Table
                       columns={vaultColumns}
@@ -77,7 +77,7 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
                     />
                   </div>
                 </Group>
-                <Group eid="settings.recorder" title="Recorder">
+                <Group eid="settings.recorder">
                   <RecorderRow selected={false} onPick={() => show("recorder")} />
                 </Group>
                 {canOpenAtLogin() && (
@@ -97,13 +97,16 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
   );
 }
 
-/** One setting's section in the page's one card, a hairline above it: its `h2`, then its rows. */
-function Group({ eid, title, children }: { eid: string; title: string; children: ReactNode }) {
+/** One setting's section in the page's one card, a hairline above it: its `h2`, then its rows. With no `title` its one
+ *  row's name, the section's own, is the `h2` (`${eid}.title`), so the name shows once. */
+function Group({ eid, title, children }: { eid: string; title?: string; children: ReactNode }) {
   return (
     <section className="settings-grp" data-eid={eid} aria-labelledby={`${eid}.title`}>
-      <h2 className="settings-grp-title" id={`${eid}.title`}>
-        {title}
-      </h2>
+      {title && (
+        <h2 className="settings-grp-title" id={`${eid}.title`}>
+          {title}
+        </h2>
+      )}
       <div className="settings-grp-body">{children}</div>
     </section>
   );
@@ -118,7 +121,9 @@ const vaultColumns = vaultCol.columns([
     header: "",
     cell: (c) => (
       <span className="prov-id">
-        <span className="prov-name">Vault</span>
+        <h2 className="prov-name" id="settings.vault.title">
+          Vault
+        </h2>
         <span className="prov-cap" data-eid="vault.row.state">
           {c.row.original.line}
         </span>

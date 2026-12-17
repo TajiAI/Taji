@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Agent from "../data/Agent";
 import type { Coverage } from "../data/model";
-import type { FreshRow } from "@taji/kit/connections/fresh";
+import type { Freshness } from "@taji/kit/connections/fresh";
 import type { FormsNode } from "../link/forms";
 import { useLinkOpen } from "../link/Sheet";
 import { useNode, type LinkNode } from "@taji/plugin";
@@ -53,7 +53,7 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
     };
   }, []);
   const panels = useNode<PanelsNode>("data/panels");
-  const fresh = useNode<{ rows: FreshRow[] }>("data/freshness");
+  const fresh = useNode<Freshness>("data/freshness");
   const main = useRef<HTMLDivElement>(null);
 
   const asked = OPENED.get("class");
@@ -129,6 +129,7 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
     plugins,
     panels: panels.data,
     fresh: fresh.data?.rows ?? [],
+    delays: fresh.data?.delays ?? {},
     onOpen: (key) => pick({ kind: "provider", key }),
   };
 

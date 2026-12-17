@@ -10,6 +10,8 @@
 .settings-grp{padding-block:var(--sp-8)}
 .settings-grp+.settings-grp{border-top:1px solid var(--line)}
 .settings .settings-grp-title{margin:var(--sp-8) 0 0;font-size:var(--fs-page-caption);font-weight:600;color:var(--ink-2)}
+/* a one-row section's h2 is its row's name (Vault, Recorder): the name's look, no heading margin */
+.settings h2.prov-name{margin:0}
 /* a section whose part draws nothing (Voice with no voice provider served, the Recorder pending) is not drawn */
 .settings-grp:has(>.settings-grp-body:empty){display:none}
 /* every row starts at the card's inset: Open Taji at login and Voice's rows drop the 8px their lists keep */

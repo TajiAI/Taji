@@ -57,13 +57,21 @@ export const doorOf = (route: string, key: keyof NonNullable<LinkForm["post"]>["
 
 type Shown = { row: ChannelRow; door: string | null; zone: string };
 
-/** A table row's name cell: its name, and under it the bound owner (when set) and the caption, or `error` behind the alert
- *  mark, or `warn` behind it uncoloured. */
-export function RowName({ name, eid, caption, error, warn, owner }: { name: string; eid: string; caption: string; error?: string | null; warn?: string | null; owner?: string | null }) {
+/** A table row's name cell: its name (an `h2` of id `heading` where the row is its section's one row and its name the
+ *  section's), and under it the bound owner (when set) and the caption, or `error` behind the alert mark, or `warn` behind
+ *  it uncoloured. */
+export function RowName(props: { name: string; eid: string; caption: string; error?: string | null; warn?: string | null; owner?: string | null; heading?: string }) {
+  const { name, eid, caption, error, warn, owner, heading } = props;
   const alert = error || warn;
   return (
     <span className="prov-id">
-      <span className="prov-name">{name}</span>
+      {heading ? (
+        <h2 className="prov-name" id={heading}>
+          {name}
+        </h2>
+      ) : (
+        <span className="prov-name">{name}</span>
+      )}
       {owner && (
         <span className="prov-cap" data-eid={`${eid}.owner`}>
           Bound to {owner}

@@ -70,9 +70,9 @@ export function Feeds() {
   return (
     <Sample eid="cx.data.picture">
       <div className="cx-feeds">
-        <Strip title="SPY · Yahoo Finance" chip={<DelayedChip eid="cx.data.picture.delayed" delay={{ provider: "yahoo", delay_s: 900 }} />} />
+        <Strip title="ES · Yahoo Finance" chip={<DelayedChip eid="cx.data.picture.delayed" delay={{ provider: "yahoo", delay_s: 600 }} />} />
         <Strip
-          title="SPY · Databento"
+          title="ES · Databento"
           chip={
             <span className="cx-rt">
               <span className="cx-rt-dot" />
