@@ -23,7 +23,7 @@ The bind probes the plan (`probe_tier`): equity, index, future and option real-t
 
 ## Link
 
-Start `tradestation-sim` from Connections in the window, or run `taji link tradestation-sim`. It takes the API key and secret, which Taji seals in the vault, then you sign in in your browser; signing in also lists your funded accounts, where orders are real.
+Start `tradestation-sim` (paper) or `tradestation-live` from Connections in the window, or run `taji link tradestation-sim`. It takes the API key and secret, which Taji seals in the vault, then you sign in in your browser; signing in also lists your funded accounts, where orders are real.
 
 ### Linking
 

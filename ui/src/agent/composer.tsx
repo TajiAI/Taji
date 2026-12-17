@@ -36,6 +36,7 @@ import { chatsOf, type Chat } from "./chats";
 import FlowCard from "./FlowCard";
 import { useConnectedApp } from "../connections/apps";
 import { askAgentApps } from "../shell/asked";
+import BrokeragePick from "../connections/BrokeragePick";
 
 /** The kernel's cap on a question's mentions; `Chat.tsx` holds their sizes'. */
 export const MENTIONS_MAX = 5;
@@ -483,7 +484,7 @@ function Reading() {
 /** The first prompts an empty desk offers: `agent` an agent app is connected, `broker` a non-sim account is linked. */
 const Starting = createContext<{ shown: boolean; agent: boolean; broker: boolean; ask: (words: string) => void }>({ shown: false, agent: false, broker: false, ask: () => {} });
 
-type Start = { eid: string; Icon: typeof Plus; title: string; sub: string; press?: () => void };
+type Start = { eid: string; Icon: typeof Plus; title: string; sub: string; press?: () => void; pick?: true };
 
 /** The box of the composer `inside` lies in. */
 const boxOf = (inside: Element | null) => inside?.closest('[data-slot="aui_composer-shell"]')?.querySelector("textarea") ?? null;
@@ -508,7 +509,7 @@ function Starters() {
             openView("connections");
           },
         },
-        { eid: "brokerage", Icon: Link2, title: "Link a brokerage", sub: "Trade your real account from this chart", press: () => openView("connections") },
+        { eid: "brokerage", Icon: Link2, title: "Link a brokerage", sub: "Trade your real account from this chart", pick: true },
       ];
   // Shift+Tab in the box picks the mode, so ↑ in the empty box reaches the prompts; ↑/↓ step through them, ↓ past the last
   // and Escape return to the box, and a sent prompt leaves the keys there.
@@ -534,9 +535,9 @@ function Starters() {
   };
   return (
     <ul ref={list} className="cp-starters" data-eid="agent.starters" aria-label="First prompts" onKeyDown={onKeyDown}>
-      {rows.map(({ eid, Icon, title, sub, press }) => (
-        <li key={eid}>
-          <button type="button" className="cp-starter" data-eid={`agent.starter.${eid}`} onClick={press ?? (() => (ask(title), boxOf(list.current)?.focus()))}>
+      {rows.map(({ eid, Icon, title, sub, press, pick }) => {
+        const button = (
+          <button type="button" className="cp-starter" data-eid={`agent.starter.${eid}`} onClick={pick ? undefined : (press ?? (() => (ask(title), boxOf(list.current)?.focus())))}>
             <span className="cp-starter-icon" aria-hidden="true">
               <Icon size={16} strokeWidth={1.75} />
             </span>
@@ -546,8 +547,9 @@ function Starters() {
             </span>
             <ChevronRight className="cp-starter-go" size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
-        </li>
-      ))}
+        );
+        return <li key={eid}>{pick ? <BrokeragePick trigger={button} /> : button}</li>;
+      })}
     </ul>
   );
 }
