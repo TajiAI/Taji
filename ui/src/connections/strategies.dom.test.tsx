@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { press, registerDom } from "@taji/kit/test/dom";
-import coverage from "../../../engine/crates/taji/tests/fixtures/wire/data-coverage.json";
 import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
-import panels from "../../../engine/crates/taji/tests/fixtures/wire/data-panels.json";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 import type { LinkNode } from "@taji/plugin";
+import { pageProps } from "./testPage";
 import type { components } from "@taji/wire";
 
 registerDom("http://localhost/app/");
@@ -78,7 +77,7 @@ async function page(strategies: Strategy[]) {
   await act(async () =>
     mounted!.render(
       <QueryClientProvider client={client}>
-        <ProviderPage provider="alpaca" kind="venue" link={{ ...linked, accounts } as unknown as LinkNode} node={coverage as never} panels={panels as never} onBack={() => {}} onMatrix={() => {}} />
+        <ProviderPage {...pageProps("alpaca", { ...linked, accounts } as unknown as LinkNode)} onBack={() => {}} />
       </QueryClientProvider>,
     ),
   );

@@ -16,7 +16,7 @@ import { Refused } from "./state/wire";
 export type DockProps = { deskId: string | null; chart: string | null };
 
 /** The window's view. */
-export type View = "desk" | "connections" | "accounts" | "catalog" | "first";
+export type View = "desk" | "connections" | "settings" | "accounts" | "catalog" | "first";
 
 /** `place` is `<desk>/<pane>`: a body keys per-pane settings by it, so two panes of one kind keep each its own. `props` is a stock pane's whole props value off its layout row; absent where it has none. */
 export type PaneProps = DockProps & { place: string; paneId: number; props?: unknown; active: boolean; maximized: boolean; onMaximize: (() => void) | null; /** The pane is in a link group with a chart on this layout: a body's `chart` is then that group's, not the focused one; a chart pane is a member and keeps the focused chart. */ linked: boolean };
@@ -114,7 +114,7 @@ export function definePlugin(p: Plugin): Plugin {
 const PLUGINS: Plugin[] = [];
 
 /** The shell's own view words, which a page may not take. */
-const SHELL_VIEWS = new Set(["desk", "connections", "accounts", "catalog", "first"]);
+const SHELL_VIEWS = new Set(["desk", "connections", "settings", "accounts", "catalog", "first"]);
 
 /** Adds the compiled-in plugins; throws on an id, pane kind, item or command already taken. */
 export function register(plugins: Plugin[]): void {

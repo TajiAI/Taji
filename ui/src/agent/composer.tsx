@@ -485,6 +485,9 @@ const Starting = createContext<{ shown: boolean; agent: boolean; broker: boolean
 
 type Start = { eid: string; Icon: typeof Plus; title: string; sub: string; press?: () => void };
 
+/** The box of the composer `inside` lies in. */
+const boxOf = (inside: Element | null) => inside?.closest('[data-slot="aui_composer-shell"]')?.querySelector("textarea") ?? null;
+
 /** A desk with no chats yet: three first prompts, each sent as if typed; with no agent app connected, where to connect one and where to link a brokerage. */
 function Starters() {
   const { agent, broker, ask } = useContext(Starting);
@@ -507,11 +510,33 @@ function Starters() {
         },
         { eid: "brokerage", Icon: Link2, title: "Link a brokerage", sub: "Trade your real account from this chart", press: () => openView("connections") },
       ];
+  // Shift+Tab in the box picks the mode, so ↑ in the empty box reaches the prompts; ↑/↓ step through them, ↓ past the last
+  // and Escape return to the box, and a sent prompt leaves the keys there.
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const box = boxOf(list.current);
+    if (!box) return;
+    const up = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "ArrowUp" || box.value !== "" || event.defaultPrevented) return;
+      event.preventDefault();
+      list.current?.querySelector<HTMLButtonElement>("li:last-child .cp-starter")?.focus();
+    };
+    box.addEventListener("keydown", up);
+    return () => box.removeEventListener("keydown", up);
+  }, []);
+  const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".cp-starter")];
+    const at = buttons.indexOf(event.target as HTMLButtonElement);
+    if (at < 0 || !["ArrowDown", "ArrowUp", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "ArrowDown" ? buttons[at + 1] : event.key === "ArrowUp" ? buttons[Math.max(at - 1, 0)] : undefined;
+    (next ?? boxOf(list.current))?.focus();
+  };
   return (
-    <ul className="cp-starters" data-eid="agent.starters" aria-label="First prompts">
+    <ul ref={list} className="cp-starters" data-eid="agent.starters" aria-label="First prompts" onKeyDown={onKeyDown}>
       {rows.map(({ eid, Icon, title, sub, press }) => (
         <li key={eid}>
-          <button type="button" className="cp-starter" data-eid={`agent.starter.${eid}`} onClick={press ?? (() => ask(title))}>
+          <button type="button" className="cp-starter" data-eid={`agent.starter.${eid}`} onClick={press ?? (() => (ask(title), boxOf(list.current)?.focus()))}>
             <span className="cp-starter-icon" aria-hidden="true">
               <Icon size={16} strokeWidth={1.75} />
             </span>

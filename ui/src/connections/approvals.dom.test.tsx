@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
 import { press, registerDom, until } from "@taji/kit/test/dom";
-import coverage from "../../../engine/crates/taji/tests/fixtures/wire/data-coverage.json";
 import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
-import panels from "../../../engine/crates/taji/tests/fixtures/wire/data-panels.json";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 import type { LinkNode } from "@taji/plugin";
+import { pageProps } from "./testPage";
 
 registerDom();
 const posts: [string, unknown][] = [];
@@ -33,7 +32,7 @@ test("Agent approvals posts on at once; off asks first and posts only on Turn of
   client.setQueryData(["read", "plugins"], root.plugins);
   await mountIn(
     <QueryClientProvider client={client}>
-      <ProviderPage provider={base.brokerage} kind="venue" link={{ ...linked, accounts: rows } as unknown as LinkNode} node={coverage as never} panels={panels as never} onBack={() => {}} onMatrix={() => {}} />
+      <ProviderPage {...pageProps(base.brokerage, { ...linked, accounts: rows } as unknown as LinkNode)} onBack={() => {}} />
     </QueryClientProvider>,
   );
 

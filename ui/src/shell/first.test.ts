@@ -34,11 +34,12 @@ test("a first run is over once the welcome was continued past", async () => {
   }
 });
 
-const doors = (over: Partial<Doors> = {}): Doors => ({ first: false, connections: false, accounts: false, catalog: false, ...over });
+const doors = (over: Partial<Doors> = {}): Doors => ({ first: false, connections: false, settings: false, accounts: false, catalog: false, ...over });
 
 test("the welcome is the opening view on a first run, else the doors in order", () => {
   expect(opening(doors({ first: true, connections: true }))).toBe("first");
   expect(opening(doors({ connections: true }))).toBe("connections");
+  expect(opening(doors({ settings: true }))).toBe("settings");
   expect(opening(doors({ accounts: true }))).toBe("accounts");
   expect(opening(doors({ catalog: true }))).toBe("catalog");
   expect(opening(doors())).toBe("desk");

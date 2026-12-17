@@ -11,7 +11,6 @@ import Act from "@taji/kit/ui/Act";
 import { Dropdown } from "@taji/kit/ui/Select";
 import Switch from "@taji/kit/ui/Switch";
 import Table, { features } from "@taji/kit/table/Table";
-import Card from "@taji/kit/ui/Card";
 import "@taji/kit/chart/sheet.css";
 import { useCalling } from "../agent/VoiceLayer";
 import VoicePicker from "../agent/VoicePicker";
@@ -35,7 +34,7 @@ const columns = col.columns([
     header: "",
     cell: (c) => {
       const { row } = c.row.original;
-      return <RowName mark={null} name={row.name} eid={`voice.${row.id}`} caption={CAPTION[row.state]} error={row.state === "linked" ? row.error : null} />;
+      return <RowName name={row.name} eid={`voice.${row.id}`} caption={CAPTION[row.state]} error={row.state === "linked" ? row.error : null} />;
     },
   }),
   col.display({
@@ -45,7 +44,7 @@ const columns = col.columns([
   }),
 ]);
 
-/** The Voice card and its hint; nothing while the build has no voice provider or the link forms have not answered. */
+/** Voice's rows, its settings and its hint, a group of Settings' card; nothing while the build has no voice provider or the link forms have not answered. */
 export default function Voice() {
   const read = useNode<VoiceRow[]>("voice");
   const forms = useNode<FormsNode>("link/forms").data?.forms;
@@ -57,34 +56,31 @@ export default function Voice() {
   const linked = rows.find((one) => one.row.state === "linked")?.row;
   return (
     <>
-      <Card>
-        <div className="arms" data-eid="voice.list">
-          <Table
-            columns={columns}
-            rows={rows}
-            rowKey={(one) => one.row.id}
-            empty={read.error ? `Taji could not read its voice providers: ${read.error.message}` : ""}
-            group={() => "Voice"}
-            onRow={({ row, door }) => (row.state === "locked" ? unlockAgain() : openLink(door!))}
-            picks={({ row, door }) => row.state === "locked" || door !== null}
-            rowProps={({ row }) => ({ className: "prov", "data-eid": `voice.${row.id}` })}
-          />
+      <div className="arms" data-eid="voice.list">
+        <Table
+          columns={columns}
+          rows={rows}
+          rowKey={(one) => one.row.id}
+          empty={read.error ? `Taji could not read its voice providers: ${read.error.message}` : ""}
+          onRow={({ row, door }) => (row.state === "locked" ? unlockAgain() : openLink(door!))}
+          picks={({ row, door }) => row.state === "locked" || door !== null}
+          rowProps={({ row }) => ({ className: "prov", "data-eid": `voice.${row.id}` })}
+        />
+      </div>
+      {/* Not table rows: their controls would narrow the providers' names to the card's width less theirs. */}
+      {linked && (
+        <div className="vc-set" data-eid="voice.settings">
+          <Setting name="Voice" eid="voice.set.voice" help={calling ? "Applies to the next call." : `The voice Taji speaks in. AI-generated, from ${linked.name}.`}>
+            <VoicePick provider={linked} />
+          </Setting>
+          <Setting name="Microphone" eid="voice.set.microphone">
+            <Microphone />
+          </Setting>
+          <Setting name="Volume" eid="voice.set.volume">
+            <Volume />
+          </Setting>
         </div>
-        {/* Not table rows: their controls would narrow the providers' names to the card's width less theirs. */}
-        {linked && (
-          <div className="vc-set" data-eid="voice.settings">
-            <Setting name="Voice" eid="voice.set.voice" help={calling ? "Applies to the next call." : `The voice Taji speaks in. AI-generated, from ${linked.name}.`}>
-              <VoicePick provider={linked} />
-            </Setting>
-            <Setting name="Microphone" eid="voice.set.microphone">
-              <Microphone />
-            </Setting>
-            <Setting name="Volume" eid="voice.set.volume">
-              <Volume />
-            </Setting>
-          </div>
-        )}
-      </Card>
+      )}
       <div className="hint" data-eid="voice.hint">
         While voice is on the microphone is open, and what it hears goes to the first linked provider here.
       </div>

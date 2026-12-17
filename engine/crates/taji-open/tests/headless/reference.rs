@@ -265,7 +265,10 @@ fn data_reads() {
         "{line}"
     );
 
-    assert_eq!(read(&kernel, "/read/data/freshness"), json!({"rows": []}));
+    assert_eq!(
+        read(&kernel, "/read/data/freshness"),
+        json!({"rows": [], "delays": {}})
+    );
 
     let panels = read(&kernel, "/read/data/panels");
     let about = (panels["providers"].as_array().unwrap().iter())

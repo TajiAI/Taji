@@ -33,7 +33,7 @@ import type { Form } from "@taji/kit/link/forms";
 import { FieldRow, Refusal, type Phase } from "../link/FieldRow";
 import Ask, { useAgents, type AgentRow } from "../link/Ask";
 import { markOf } from "@taji/kit/book/AccountFace";
-import { CLASSES, aboutOf, caps, providers, unlocks, type CoverageNode, type PanelsNode, type PluginKind } from "../connections/model";
+import { CLASSES, aboutOf, addsLine, type CoverageNode, type PanelsNode, type PluginKind } from "../connections/model";
 import type { ChannelRow } from "../connections/Channels";
 import type { RemoteNode } from "../connections/Remote";
 import { money } from "@taji/kit/book/rows";
@@ -85,10 +85,6 @@ export function posted(form: LinkForm, typed: Typed, sealed: boolean, carried: r
   const { route, body } = linkPost(form, typed);
   return { route, body: Object.fromEntries(Object.entries(body).filter(([name]) => !carried.includes(name))) };
 }
-
-/** Whether `data/coverage` names `plugin`: a plugin it does not (a channel) adds nothing the brief could say. */
-const named = (node: CoverageNode, plugin: string) =>
-  node.economic?.provider === plugin || node.data.some((one) => one.provider === plugin) || node.execution.some((one) => one.venue === plugin);
 
 /** A pairing code lives ten minutes: the sheet asks the next a minute before. */
 const RENEW = 9 * 60_000;
@@ -661,25 +657,7 @@ function Body({
   const connecting = provider !== null && own.length === 0 && step === "provider" && !pairing;
   // A served form no seat links in this build: its act stays, disabled.
   const unseated = step === "provider" && provider!.post === null;
-  let adds = "";
-  if (brief && coverage.data && plugins && named(coverage.data, provider!.plugin)) {
-    const found = unlocks(coverage.data, caps(coverage.data), providers(coverage.data, link, forms, plugins), provider!.plugin, plugins);
-    const covers = found.filter((one) => one.orders > 0 || one.data);
-    const readied = found.filter((one) => one.features.length > 0);
-    adds =
-      coverage.data.economic?.provider === provider!.plugin
-        ? "The economic calendar."
-        : found.length > 0
-          ? [
-              covers.length > 0 &&
-                `Adds what you don't have yet: ${covers.map(({ name, orders, data }) => [name, orders > 0 ? `${orders} orders` : "", data ? "data" : ""].filter(Boolean).join(" ")).join(" · ")}`,
-              readied.length > 0 &&
-                `Plugin features it adds: ${[...Map.groupBy(readied, (one) => one.features.join(", "))].map(([features, classes]) => `${features} · ${classes.map((one) => one.name.toLowerCase()).join(", ")}`).join("; ")}`,
-            ]
-              .filter(Boolean)
-              .join(". ")
-          : "Everything it offers is already covered by what you linked.";
-  }
+  const adds = brief && coverage.data && plugins ? addsLine(coverage.data, link, forms, plugins, provider!.plugin) : null;
 
   const openStep = async (id: string) => {
     setUnopened(null);

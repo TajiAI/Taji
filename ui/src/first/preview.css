@@ -1,0 +1,15 @@
+/* The sample desk (Preview.tsx): a chart, and the composer centred under it with the ask being typed; the Sample chip. */
+.fa-preview{margin:0;min-width:0}
+.fa-preview figcaption{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:var(--fs-dense);color:var(--ink-2)}
+.fa-chip{padding:1px 6px;border-radius:var(--r-chip);background:var(--well);box-shadow:var(--rim-well)}
+.fa-mini{display:grid;grid-template-rows:minmax(0,1fr) 40px;aspect-ratio:16 / 10.4;max-height:calc(100cqh - 120px);width:100%;padding:5px;gap:5px;border-radius:var(--r-chrome);background:var(--gutter);box-shadow:var(--glass-shadow);overflow:hidden}
+.fa-chart{position:relative;min-height:0;border-radius:var(--r-control);background:var(--surface-1);overflow:hidden}
+.fa-sym{position:absolute;left:10px;top:7px;font-size:var(--fs-micro);color:var(--ink-2)}
+.fa-chart svg{position:absolute;inset:22px 0 0;width:100%;height:calc(100% - 22px)}
+.fa-chart .up{fill:var(--up);stroke:var(--up);vector-effect:non-scaling-stroke}
+.fa-chart .down{fill:var(--down);stroke:var(--down);vector-effect:non-scaling-stroke}
+.fa-composer{justify-self:center;align-self:center;width:64%;height:28px;display:flex;align-items:center;padding:0 10px;border-radius:var(--r-control);background:var(--composer);box-shadow:var(--rim-well);font-size:var(--fs-caption);white-space:nowrap;overflow:hidden}
+.fa-caret{display:inline-block;width:1px;height:13px;margin-left:1px;background:var(--accent);animation:fa-blink var(--dur-blink) steps(1) infinite}
+@keyframes fa-blink{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.fa-caret{animation:none}}
+@media (forced-colors:active){.fa-chip,.fa-mini,.fa-composer{outline:1px solid CanvasText;outline-offset:-1px}}

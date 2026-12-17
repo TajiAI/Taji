@@ -331,8 +331,8 @@ export function More({ onView }: { onView: (view: View) => void }) {
     { eid: "connections", word: "Connections", go: () => onView("connections") },
     { eid: "catalog", word: "Catalog", go: () => onView("catalog") },
     { eid: "plugins", word: "Plugins", go: openApps },
-    // Settings and Remote Control live on Connections, as the window's settings key opens it.
-    { eid: "settings", word: "Settings", go: () => onView("connections") },
+    // Remote Control lives on Connections; Settings is its own view, as the window's settings key opens it.
+    { eid: "settings", word: "Settings", go: () => onView("settings") },
     { eid: "remote", word: "Remote Control", sub: "Your device stays awake while plugged in", go: () => onView("connections") },
   ];
   return (

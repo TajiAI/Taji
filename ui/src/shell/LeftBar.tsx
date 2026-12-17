@@ -877,7 +877,7 @@ function NewDesk({ say, onMade }: { say: (text: string | null) => void; onMade: 
   );
 }
 
-/** The account's menu, opening up, its trigger carrying the link's dot: Accounts, Connections (its dot and lines), then Watchlist, Alerts, the Drawings panel switch, the Accent submenu and Quit. */
+/** The account's menu, opening up, its trigger carrying the link's dot: Accounts, Settings, Connections (its dot and lines), then Watchlist, Alerts, the Drawings panel switch, the Accent submenu and Quit. */
 function Account({ deskId, go, status }: { deskId: string | null; go: (view: View) => void; status: Props["status"] }) {
   useKeymap();
   const { ask: quit, confirm } = useQuit();
@@ -897,6 +897,10 @@ function Account({ deskId, go, status }: { deskId: string | null; go: (view: Vie
           <Menu.Item className="tb-item" data-eid="side.account.accounts" onClick={() => go("accounts")}>
             Accounts
           </Menu.Item>
+          <Menu.Item className="tb-item" data-eid="side.account.settings" onClick={() => go("settings")}>
+            Settings
+            <span className="tb-kb">{keyLabel("settings")}</span>
+          </Menu.Item>
           <Menu.Item
             className="tb-item"
             data-eid="side.account.connections"
@@ -905,7 +909,6 @@ function Account({ deskId, go, status }: { deskId: string | null; go: (view: Vie
           >
             Connections
             <i className="sd-dot" data-eid="side.account.connections.dot" data-state={status.dot} style={{ background: `var(--${status.dot})` }} />
-            <span className="tb-kb">{keyLabel("settings")}</span>
           </Menu.Item>
           <Menu.Item className="tb-item" data-eid="side.account.shortcuts" onClick={toggleShortcuts}>
             {SHORTCUTS.shortcuts.label}

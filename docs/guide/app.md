@@ -129,7 +129,7 @@ Each launch records its version in `version` inside the state dir and refuses to
 
 ## Open at login
 
-Closing Taji's window leaves Taji running in the tray, or the menu bar on macOS: recording, alerts, held exits, the turns your agent is set to start and Remote Control go on. A restart of your computer stops them until you open Taji again. To have Taji start when you log in, turn on **Open Taji at login** in **Connections**, under the recorder. It is off until you do.
+Closing Taji's window leaves Taji running in the tray, or the menu bar on macOS: recording, alerts, held exits, the turns your agent is set to start and Remote Control go on. A restart of your computer stops them until you open Taji again. To have Taji start when you log in, turn on **Open Taji at login** in **Settings**. It is off until you do.
 
 It starts with no window, only its tray or menu bar item; open the window from that item, or open Taji as you always do. On GNOME the item shows only with the AppIndicator extension, so open Taji from the app menu.
 

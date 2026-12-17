@@ -1,5 +1,82 @@
 [
  {
+  "name": "add_legend_drawing",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "chart_id": {
+     "type": "string"
+    },
+    "points": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "price": {
+        "type": "string"
+       },
+       "time": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "scope": {
+     "type": "string"
+    },
+    "style": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "color": {
+       "type": "string"
+      },
+      "line_style": {
+       "type": "string"
+      },
+      "line_width": {
+       "type": [
+        "null",
+        "integer"
+       ]
+      },
+      "opacity": {
+       "type": [
+        "null",
+        "number"
+       ]
+      },
+      "text_size": {
+       "type": [
+        "null",
+        "integer"
+       ]
+      }
+     },
+     "additionalProperties": false
+    },
+    "text": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "chart_id",
+    "type",
+    "points"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
   "name": "add_legend_indicator",
   "inputSchema": {
    "type": "object",
@@ -119,7 +196,6 @@
     }
    },
    "required": [
-    "account_number",
     "order_id"
    ],
    "additionalProperties": false
@@ -138,7 +214,6 @@
     }
    },
    "required": [
-    "rhs_account_number",
     "order_id"
    ],
    "additionalProperties": false
@@ -157,7 +232,6 @@
     }
    },
    "required": [
-    "account_number",
     "order_id"
    ],
    "additionalProperties": false
@@ -176,7 +250,6 @@
     }
    },
    "required": [
-    "account_number",
     "option_id"
    ],
    "additionalProperties": false
@@ -195,7 +268,6 @@
     }
    },
    "required": [
-    "account_number",
     "order_id"
    ],
    "additionalProperties": false
@@ -255,6 +327,31 @@
    "required": [
     "symbol",
     "condition_type"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "create_legend_custom_indicator",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "chart_id": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "script": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "script",
+    "name"
    ],
    "additionalProperties": false
   }
@@ -415,6 +512,21 @@
   }
  },
  {
+  "name": "delete_legend_drawing",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "drawing_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "drawing_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
   "name": "exercise_option",
   "inputSchema": {
    "type": "object",
@@ -439,7 +551,6 @@
     }
    },
    "required": [
-    "account_number",
     "option_id",
     "quantity"
    ],
@@ -745,6 +856,15 @@
     },
     "start_date": {
      "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
     }
    },
    "additionalProperties": false
@@ -867,17 +987,29 @@
     "cursor": {
      "type": "string"
     },
+    "limit": {
+     "type": "integer"
+    },
     "order_id": {
      "type": "string"
     },
     "placed_agent": {
      "type": "string"
     },
-    "state": {
+    "side": {
      "type": "string"
     },
     "state_group": {
      "type": "string"
+    },
+    "states": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
     },
     "symbol": {
      "type": "string"
@@ -902,6 +1034,12 @@
     },
     "cursor": {
      "type": "string"
+    },
+    "nonzero": {
+     "type": [
+      "null",
+      "boolean"
+     ]
     }
    },
    "required": [
@@ -1184,9 +1322,74 @@
   }
  },
  {
+  "name": "get_legend_chart_values",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "chart_id": {
+     "type": "string"
+    },
+    "end_time": {
+     "type": "string"
+    },
+    "interval": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "amount": {
+       "type": "integer"
+      },
+      "unit": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "amount",
+      "unit"
+     ],
+     "additionalProperties": false
+    },
+    "max_candles": {
+     "type": "integer"
+    },
+    "start_time": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
   "name": "get_legend_charts",
   "inputSchema": {
    "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_legend_custom_indicators",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_legend_drawings",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "symbol": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "symbol"
+   ],
    "additionalProperties": false
   }
  },
@@ -1206,6 +1409,13 @@
  },
  {
   "name": "get_legend_layouts",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_legend_script_reference",
   "inputSchema": {
    "type": "object",
    "additionalProperties": false
@@ -1451,6 +1661,15 @@
    "properties": {
     "account_number": {
      "type": "string"
+    },
+    "asset_classes": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
     },
     "cursor": {
      "type": "string"
@@ -1807,7 +2026,6 @@
     }
    },
    "required": [
-    "account_number",
     "symbol",
     "side",
     "quantity",
@@ -1876,7 +2094,6 @@
     }
    },
    "required": [
-    "rhs_account_number",
     "symbol",
     "side",
     "type"
@@ -1946,7 +2163,6 @@
     }
    },
    "required": [
-    "account_number",
     "symbol",
     "side",
     "type"
@@ -2017,7 +2233,6 @@
     }
    },
    "required": [
-    "account_number",
     "legs",
     "quantity"
    ],
@@ -2080,7 +2295,6 @@
     }
    },
    "required": [
-    "rhs_account_number",
     "symbol",
     "side",
     "type"
@@ -2291,7 +2505,6 @@
     }
    },
    "required": [
-    "account_number",
     "symbol",
     "side",
     "quantity",
@@ -2360,7 +2573,6 @@
     }
    },
    "required": [
-    "account_number",
     "symbol",
     "side",
     "type"
@@ -2434,7 +2646,6 @@
     }
    },
    "required": [
-    "account_number",
     "legs",
     "quantity"
    ],
@@ -2588,6 +2799,108 @@
    },
    "required": [
     "alert_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_legend_custom_indicator",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "custom_indicator_id": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "script": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "custom_indicator_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_legend_drawing",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "chart_id": {
+     "type": "string"
+    },
+    "drawing_id": {
+     "type": "string"
+    },
+    "points": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "price": {
+        "type": "string"
+       },
+       "time": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "scope": {
+     "type": "string"
+    },
+    "style": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "color": {
+       "type": "string"
+      },
+      "line_style": {
+       "type": "string"
+      },
+      "line_width": {
+       "type": [
+        "null",
+        "integer"
+       ]
+      },
+      "opacity": {
+       "type": [
+        "null",
+        "number"
+       ]
+      },
+      "text_size": {
+       "type": [
+        "null",
+        "integer"
+       ]
+      }
+     },
+     "additionalProperties": false
+    },
+    "text": {
+     "type": [
+      "null",
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "drawing_id"
    ],
    "additionalProperties": false
   }

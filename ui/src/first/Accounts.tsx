@@ -1,7 +1,6 @@
 // The first run's Accounts step: each brokerage and data vendor whose manifest carries a `card`, in two panels, each row
 // what it gives and needs and one Link to its sheet; every one is optional.
 import { useState } from "react";
-import { markOf } from "@taji/kit/book/AccountFace";
 import { Button } from "@taji/kit/liquikit/button";
 import Mark from "@taji/kit/shell/Mark";
 import { useNode, type LinkNode } from "@taji/plugin";
@@ -9,6 +8,7 @@ import type { components } from "@taji/wire";
 import TermsLink from "../connections/Terms";
 import { formFor, providers, stagesOf, type CoverageNode, type PluginKind, type ProviderRow } from "../connections/model";
 import { useConnectedApp } from "../connections/apps";
+import Row, { ProviderLogo } from "../connections/Row";
 import type { FormsNode } from "../link/forms";
 import { openLink } from "../link/Sheet";
 
@@ -47,36 +47,30 @@ export default function Accounts({ link, onContinue }: { link: LinkNode | undefi
     const card = cardOf(one.key)!;
     const stages = stagesOf(link, one.key, served!);
     const form = stages.length ? formFor(one.key, stages[0]!.env, served!) : one.form;
-    const logo = markOf(one.key);
     const name = nameOf(one);
     const chips = [card.cost, card.needs, ...stages.map((stage) => (stage.env === "paper" ? "Paper" : "Live")), card.feed].filter((chip): chip is string => chip !== null);
     return (
-      <li key={one.key} className="acc-row" data-eid={`first.account.${one.key}`}>
-        <span className="acc-mark">{logo ? <img src={logo.src} style={{ height: logo.height }} alt="" /> : <Mark size={20} />}</span>
-        <span className="acc-what">
-          <span className="acc-line">
-            <span className="acc-name">{name}</span>
-            <span className="acc-value">{card.value}</span>
-          </span>
-          <span className="acc-chips">
-            {chips.map((chip, i) => (
-              <span key={i} className={chip === "Live" ? "acc-chip live" : "acc-chip"}>
-                {chip}
+      <li key={one.key}>
+        <Row
+          eid={`first.account.${one.key}`}
+          logo={<ProviderLogo provider={one.key} />}
+          name={name}
+          sub={card.value}
+          chips={chips}
+          trailing={
+            one.linked ? (
+              <span className="acc-linked" data-eid={`first.account.${one.key}.linked`}>
+                Linked
               </span>
-            ))}
-          </span>
-        </span>
-        {one.linked ? (
-          <span className="acc-linked" data-eid={`first.account.${one.key}.linked`}>
-            Linked
-          </span>
-        ) : (
-          form && (
-            <Button variant="glass" size="small" data-eid={`first.account.${one.key}.link`} data-form={form} aria-label={`Link ${name}`} onClick={() => openLink(form)}>
-              Link
-            </Button>
-          )
-        )}
+            ) : (
+              form && (
+                <Button variant="glass" size="small" data-eid={`first.account.${one.key}.link`} data-form={form} aria-label={`Link ${name}`} onClick={() => openLink(form)}>
+                  Link
+                </Button>
+              )
+            )
+          }
+        />
       </li>
     );
   };

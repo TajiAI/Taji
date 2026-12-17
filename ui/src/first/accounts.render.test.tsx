@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 const find = (eid: string) => document.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
-const rows = (panel: string) => [...document.querySelectorAll<HTMLElement>(`[data-eid="${panel}"] li`)].map((row) => row.dataset.eid!.replace("first.account.", ""));
+const rows = (panel: string) => [...document.querySelectorAll<HTMLElement>(`[data-eid="${panel}"] .cx-row`)].map((row) => row.dataset.eid!.replace("first.account.", ""));
 /** The offer with only `linked` linked among the vendors a form links; the keyless sources as served. */
 const keyed = new Set(forms.forms.map((form) => form.plugin));
 const offer = (linked: string[]) =>
@@ -62,12 +62,12 @@ test("two panels of the carded vendors in the step's order, each row its card's 
   expect(rows("first.brokerages")).toEqual(["alpaca", "ibkr", "schwab", "robinhood-agentic", "tradestation", "tradovate"]);
   expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred"]);
   const alpaca = find("first.account.alpaca")!;
-  expect(alpaca.querySelector(".acc-value")!.textContent).toBe("Free paper trading, stocks to crypto");
+  expect(alpaca.querySelector(".cx-sub")!.textContent).toBe("Free paper trading, stocks to crypto");
   expect([...alpaca.querySelectorAll(".acc-chip")].map((chip) => chip.textContent)).toEqual(["Free", "Email signup", "Paper", "Live", "Real-time IEX"]);
   expect([...find("first.account.databento")!.querySelectorAll(".acc-chip")].map((chip) => chip.textContent)).toEqual(["$125 credit, then per use", "API key", "Live on a paid plan"]);
   const link = find("first.account.alpaca.link")!;
   expect(link.getAttribute("aria-label")).toBe("Link Alpaca");
-  expect(alpaca.querySelector(".acc-name")!.textContent).toBe("Alpaca");
+  expect(alpaca.querySelector(".cx-name")!.textContent).toBe("Alpaca");
   expect(link.dataset.form).toBe("alpaca-paper");
   expect(find("first.keyless")!.textContent).toMatch(/^Already on, no key: [^,]+, [^,]+, [^,]+, [^,]+ and \d+ more$/);
   expect(find("first.sim")!.textContent).toBe("Taji simulator: paper orders, no account");

@@ -334,7 +334,7 @@ export function VoiceNotice() {
 /** The one act an end offers: the way back from its reason. */
 function EndedAct({ reason, toggle, choose }: { reason: Ended["reason"]; toggle: () => void; choose: () => void }) {
   const [word, act] =
-    reason === "not_linked" ? ["Open Connections", () => openView("connections")] : reason === "vault_locked" ? ["Unlock", unlockAgain] : reason === "voice" ? ["Choose a voice", choose] : ["Turn voice on", toggle];
+    reason === "not_linked" ? ["Open Settings", () => openView("settings")] : reason === "vault_locked" ? ["Unlock", unlockAgain] : reason === "voice" ? ["Choose a voice", choose] : ["Turn voice on", toggle];
   return (
     <Act eid="agent.voice.act" onClick={act}>
       {word}

@@ -1,22 +1,9 @@
-// The `data/freshness` shape: each source's lag and how it is served, with the words a lag takes.
+// The `data/freshness` shape, the wire's own, and the words a lag takes.
+import type { components } from "@taji/wire";
 
-export type FreshSource = {
-  source: string;
-  lag_s: number;
-  how: "stream" | "poll";
-  every_s: number | null;
-  symbols_at_once: number | "any";
-  hours: string | null;
-  why: string | null;
-};
-
-export type FreshRow = {
-  class: string;
-  product: string;
-  granularity: string | null;
-  freshest: { source: string; lag_s: number };
-  sources: FreshSource[];
-};
+export type FreshSource = components["schemas"]["FreshSource"];
+export type FreshRow = components["schemas"]["FreshnessRow"];
+export type Freshness = components["schemas"]["Freshness"];
 
 /** A lag in seconds as a cell says it. */
 export const lagWords = (lag: number): string =>

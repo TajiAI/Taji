@@ -1,6 +1,6 @@
 # Robinhood Agentic: how it works
 
-Robinhood's Agentic Trading gives an AI agent its own funded brokerage account and one hosted MCP endpoint, `https://agent.robinhood.com/mcp/trading`. Taji signs in to that endpoint as an OAuth public client and uses it for two things. It trades the account: equity, single-leg option and crypto orders, an equity OCO, and option exercise. It also reads Robinhood's market data; what Taji reads, down to each field, is [the coverage page](../../docs/reference/coverage/robinhood-agentic.md). The plugin is one Rust crate, `taji-robinhood`, at `plugins/robinhood-agentic/`. It registers a data source, a venue arm and a link auth under the one id `robinhood-agentic`. It shares its response decoders with Robinhood web through the library crate `plugins/robinhood-reads`, which [Robinhood web's page](../robinhood-web/ARCHITECTURE.md) describes.
+Robinhood's Agentic Trading gives an AI agent its own funded brokerage account and one hosted MCP endpoint, `https://agent.robinhood.com/mcp/trading`. Taji signs in to that endpoint as an OAuth public client and uses it for two things. It trades the account: equity, option (1 to 4 legs) and crypto orders, an equity OCO, and option exercise. It also reads Robinhood's market data; what Taji reads, down to each field, is [the coverage page](../../docs/reference/coverage/robinhood-agentic.md). The plugin is one Rust crate, `taji-robinhood`, at `plugins/robinhood-agentic/`. It registers a data source, a venue arm and a link auth under the one id `robinhood-agentic`. It shares its response decoders with Robinhood web through the library crate `plugins/robinhood-reads`, which [Robinhood web's page](../robinhood-web/ARCHITECTURE.md) describes.
 
 ## The vendor
 
@@ -13,7 +13,7 @@ The consent screen is `https://robinhood.com/oauth`. There is one environment, l
 
 **Account model.** An Agentic account is "a type of self-directed individual investing account". You open it beside a primary individual account that must be in good standing, and it counts toward Robinhood's limit of 10 self-directed accounts. The agent trades only with funds you deposit into that account. A connected agent can read all of your Robinhood accounts: account numbers, positions, balances and order history. It can place trades only in the Agentic one ([onboarding an external agent](https://robinhood.com/us/en/support/articles/onboarding-an-external-agent/), fetched 2026-12-02). In the account listing, the row an agent may trade carries `agentic_allowed: true`.
 
-Robinhood lets agents place long equity, option and crypto orders: market (by shares or by dollars), limit, stop limit and stop market. Agents cannot place multi-leg option orders ([trading with your agent](https://robinhood.com/us/en/support/articles/trading-with-your-agent/), fetched 2026-12-02). Crypto needs a matching Robinhood Crypto account and is unavailable in some states, New York among them (same page).
+Robinhood lets agents place long equity, option and crypto orders: market (by shares or by dollars), limit, stop limit and stop market. That page says agents cannot place multi-leg option orders ([trading with your agent](https://robinhood.com/us/en/support/articles/trading-with-your-agent/), fetched 2026-12-02), but `place_option_order`'s own description now offers 2 to 4 legs at option level 3 on a margin or limited-margin account, and none on a cash or retirement account (`tools/list`, 2026-12-17). Crypto needs a matching Robinhood Crypto account and is unavailable in some states, New York among them (same page).
 
 **Trade approvals.** With approvals on, the agent proposes and you place each order in the app. They default off for an external (MCP) agent and on for Robinhood's built-in agent. Robinhood adds that "certain trades may still require your approval even when trade approvals are turned off" (same page). The account reports the setting as `data.setting.human_must_approve_trades`.
 
@@ -25,13 +25,12 @@ Robinhood lets agents place long equity, option and crypto orders: market (by sh
 
 `TOKEN_REFRESH_MARGIN` in `src/mcp/mod.rs` refreshes one hour before expiry. A grant's `expires_in` is read; one with no positive value is taken as 5.0 days, an assumed floor under the lifetimes measured (README, [The credential](README.md#the-credential)).
 
-**The API family.** One API: MCP over Streamable HTTP, protocol `2025-06-18` ([MCP transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports), fetched 2026-12-02). Each message is a JSON-RPC 2.0 POST. A request is answered as `text/event-stream`, and a notification as 202. A session id is optional, and a server that forgets one answers 404. A `tools/call` answer carries `structuredContent.data`. The server lists 95 tools in its `tools/list`, each with an `inputSchema` that sets `additionalProperties: false`. `tests/fixtures/tools-list.json` holds that list as read on 2026-11-19. The tool families are accounts and portfolio, equity, options, crypto, market data, watchlists, alerts, scans, banking, and eight `*_legend_*` tools for Robinhood's own web charts. The [trading with your agent](https://robinhood.com/us/en/support/articles/trading-with-your-agent/) page lists them. Robinhood publishes no separate API reference, so the tool list is the contract.
+**The API family.** One API: MCP over Streamable HTTP, protocol `2025-06-18` ([MCP transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports), fetched 2026-12-02). Each message is a JSON-RPC 2.0 POST. A request is answered as `text/event-stream`, and a notification as 202. A session id is optional, and a server that forgets one answers 404. A `tools/call` answer carries `structuredContent.data`. The server lists 104 tools in its `tools/list`, each with an `inputSchema` that sets `additionalProperties: false`. `tests/fixtures/tools-list.json` holds that list as read on 2026-12-17. The tool families are accounts and portfolio, equity, options, crypto, market data, watchlists, alerts, scans, banking, and seventeen `*_legend_*` tools for Robinhood's own web charts: layouts, charts and the bars they draw, indicators, custom indicator scripts and drawings. The [trading with your agent](https://robinhood.com/us/en/support/articles/trading-with-your-agent/) page lists them. Robinhood publishes no separate API reference, so the tool list is the contract.
 
-**Stated limits.** Robinhood states three caps, all in tool descriptions: real-time quotes for up to 20 equity symbols, a "Level 2 order book … for up to 4 stocks", and 10 symbols per `get_equity_historicals` call. It publishes no rate limit and no concurrency limit. The ones Taji uses are measured: see [MCP rate limit](README.md#mcp-rate-limit).
+**Stated limits.** Robinhood states three caps, all in tool descriptions: real-time quotes for up to 20 equity symbols, a "Level 2 order book … for up to 4 stocks", and 75 symbols per `get_equity_historicals` call with an interval, 20 without (76 refused, 2026-12-17). Taji always sends an interval. It publishes no rate limit and no concurrency limit. The ones Taji uses are measured: see [MCP rate limit](README.md#mcp-rate-limit).
 
 **What Taji does not use, and why:**
 
-- **Multi-leg option orders.** `place_option_order` refuses them, though `review_option_order` accepts 2- and 4-leg previews ([Trades](README.md#trades)).
 - **Watchlist, alert and scan writes** (`AGENT_TOOLS`). Taji spells and dispatches them, but no engine node calls them: not yet built.
 - **`decline_trade_approval`.** Taji refuses to place an order while approvals are on rather than driving the approval queue (see [Why it is built this way](#why-it-is-built-this-way)).
 - **Disconnecting.** Robinhood's app is the only place a grant is revoked; a disconnect from Taji is not yet built.
@@ -52,9 +51,9 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/robin
 | A scan's result columns, which are the user's own words: `screener` rows state rank and symbol alone. `get_scanner_datapoints` and `get_scanner_filter_specs` list the columns and filters a scan can take | `run_scan`, `get_scanner_datapoints`, `get_scanner_filter_specs` | Page ("get data points returned by a scanner"), 2026-12-04; `screener_rows` |
 | Technical indicators ("RSI, MACD, Bollinger Bands, moving averages, and more"): spelled in `DataCall`, read by nothing, Taji computes its own | `get_equity_technical_indicators` | Page, 2026-12-04 |
 | SEC filings and the facts extracted from them; disclosed US politician trades: spelled, read by nothing | `get_sec_filing_index`, `get_sec_filing`, `get_sec_filing_facts`, `get_sec_filing_facts_catalog`, `get_politician_trades` | Page, 2026-12-04 |
-| The account's tax lots, realized P&L and trade-by-trade P&L history, margin and options upgrade info, bank and credit card accounts and activity, the approval queue, watchlists and alerts and their log: spelled, read by nothing. The page also lists `get_crypto_tax_lots`, which the `tools/list` of 2026-11-19 does not | `get_equity_tax_lots`, `get_realized_pnl`, `get_pnl_trade_history`, `get_limited_margin_upgrade_info`, `get_option_level_upgrade_info`, `get_bank_accounts`, `get_banking_transactions`, `get_credit_card_account`, `get_credit_transactions`, `get_trade_approvals`, `get_watchlists`, `get_watchlist_items`, `get_popular_watchlists`, `get_option_watchlist`, `get_alerts`, `get_alert_log` | Page, 2026-12-04 |
-| News and earnings call transcripts, which the page shows with a single check, so for built-in agents alone; `get_equity_news` answers `unknown tool`, and the `tools/list` of 2026-11-19 has no transcript tool | `get_equity_news`, `get_earnings_transcript` | Page, 2026-12-04; README [MCP has no read-only scope](README.md#mcp-has-no-read-only-scope) |
-| Robinhood's own web charts, eight `*_legend_*` tools, listed for built-in agents alone; `tests/official_schema.rs` names them as not Taji's | `get_legend_charts` and the other seven | Page, 2026-12-04 |
+| The account's tax lots, realized P&L and trade-by-trade P&L history, margin and options upgrade info, bank and credit card accounts and activity, the approval queue, watchlists and alerts and their log: spelled, read by nothing. The page also lists `get_crypto_tax_lots`, which the `tools/list` of 2026-12-17 does not | `get_equity_tax_lots`, `get_realized_pnl`, `get_pnl_trade_history`, `get_limited_margin_upgrade_info`, `get_option_level_upgrade_info`, `get_bank_accounts`, `get_banking_transactions`, `get_credit_card_account`, `get_credit_transactions`, `get_trade_approvals`, `get_watchlists`, `get_watchlist_items`, `get_popular_watchlists`, `get_option_watchlist`, `get_alerts`, `get_alert_log` | Page, 2026-12-04 |
+| News and earnings call transcripts, which the page shows with a single check, so for built-in agents alone; `get_equity_news` answers `unknown tool`, and the `tools/list` of 2026-12-17 has no transcript tool | `get_equity_news`, `get_earnings_transcript` | Page, 2026-12-04; README [MCP has no read-only scope](README.md#mcp-has-no-read-only-scope) |
+| Robinhood's own web charts, seventeen `*_legend_*` tools: the user's layouts and charts, the bars a chart draws, indicators, custom indicator scripts and drawings. `tests/official_schema.rs` names them as not Taji's | `get_legend_charts`, `get_legend_chart_values` and the other fifteen | `tools/list`, 2026-12-17 |
 
 ## Code map
 
@@ -111,7 +110,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 
 **Statics.**
 
-- `source::FACTS` (`plugin::Facts`, seat `Venue`) lists every `(class, product, span)` the source answers in `READS` and the optional columns it fills of each in `FILLS`, held by the tests' decoded rows. It also sets per-call capacities of 10 bars symbols, 20 quote symbols and 4 book symbols, `overnight_live: true`, a polled book, and `live_lag_s: Some(1)`.
+- `source::FACTS` (`plugin::Facts`, seat `Venue`) lists every `(class, product, span)` the source answers in `READS` and the optional columns it fills of each in `FILLS`, held by the tests' decoded rows. It also sets per-call capacities of 75 bars symbols, 20 quote symbols and 4 book symbols, `overnight_live: true`, a polled book, and `live_lag_s: Some(1)`.
 - `CAP` is the bars row:
   - classes equity, index and option;
   - basis `SplitSpinoff` alone;
@@ -140,7 +139,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 | `POST /verb/trading/orders/<class>/preview` | `review_equity_order`, `review_option_order`, `preview_crypto_order` | `src/mcp/broker.rs` |
 | `POST /verb/trading/<acct>/orders/<id>/cancel` | `cancel_equity_order`, `cancel_option_order`, `cancel_crypto_order`, `cancel_advanced_order` | `src/mcp/broker.rs` |
 | `POST /verb/trading/<acct>/positions/<contract>/exercise` | `exercise_option` | `src/mcp/broker/option.rs` |
-| `GET /get/bars` (history) | `get_equity_historicals` (10 symbols a call), `get_index_historicals`, `get_option_historicals` | `src/mcp/history.rs` |
+| `GET /get/bars` (history) | `get_equity_historicals` (75 symbols a call), `get_index_historicals`, `get_option_historicals` | `src/mcp/history.rs` |
 | live bars and quotes (the hub's ticks) | `get_equity_historicals` `minute`, `get_equity_quotes`, `get_crypto_quotes`, `get_index_quotes` (an index's 1m bar is Taji's fold of these), `get_option_historicals`, `get_option_quotes`, `get_equity_price_book` | `src/mcp/poll.rs`, `src/mcp/venue_reads.rs` |
 | `GET /get/quotes`, `GET /get/depth` | the same quote tools; `get_equity_price_book` | `src/source.rs`, `src/mcp/market.rs` |
 | `GET /get/chains` | `get_option_chains`, `get_option_instruments`, `get_option_quotes` | `src/source/chain.rs` |
@@ -167,7 +166,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 
 If the send died in transport, was throttled, or came back with no readable ack, the broker never re-POSTs. `readback_equity` waits out any throttle hold, reads `get_equity_orders`, and adopts the one row opened since the place that matches the symbol, side, quantity and limit. With no match or several, the place fails as `AckedUnconfirmed`, which calls for manual reconciliation.
 
-A live row binds as any venue's does. No live order has run here, so `FACTS.unwalked` keeps its order cells `offered`, as Schwab's are.
+A live row binds as any venue's does. One live order has run here, a two-leg option spread placed, read back and cancelled (2026-12-17), so the option cells read `sent`; no equity or crypto order has, so `FACTS.unwalked` keeps those cells `offered`.
 
 ## Why it is built this way
 
@@ -194,13 +193,14 @@ A live row binds as any venue's does. No live order has run here, so `FACTS.unwa
 - **Per-call caps.**
   - `get_equity_quotes`: 20 symbols. Above that, every row loses `closes`, and unknown symbols are dropped silently. `venue_reads::quotes` checks that each asked symbol came back.
   - `get_equity_price_book`: 4 symbols.
-  - `get_equity_historicals`: 10 symbols (11 is refused) and 5,000 bars per symbol; Taji chunks a longer window.
+  - `get_equity_historicals`: 75 symbols (76 is refused, 2026-12-17) and 5,000 bars per symbol; Taji chunks a longer window.
+  - `get_option_historicals` and `get_index_historicals`: 10 ids; the poller holds index quotes to 10 too.
   - `get_index_historicals`: the tool states 1,500 intervals. Taji chunks at the measured 1,440.
-- **Account.** One Agentic account per grant, live only, cash, no margin. Equity and crypto are long only. Crypto routes on the numeric `rhs_account_number`, so an account row without one trades no crypto.
+- **Account.** One Agentic account per grant, live only, cash or margin as its `get_accounts` row's `type` says. Equity and crypto are long only. Crypto routes on the numeric `rhs_account_number`, so an account row without one trades no crypto.
 - **Orders.** These are the venue's rules, listed in the [coverage page](../../docs/reference/coverage/robinhood-agentic.md) and [Order handling](README.md#order-handling):
   - Sessions are `regular_hours`, `extended_hours` and `all_day_hours`. Outside regular hours only a plain limit is accepted.
   - `Pre` and `Post` alone have no venue word and are refused.
-  - An option order is single-leg, in whole contracts, in the regular session or `regular_curb_overnight_hours`, never extended.
+  - An option order is 1 to 4 legs in whole contracts, in the regular session or `regular_curb_overnight_hours`, never extended. A spread is one `place_option_order` of its legs: a limit at its net, sent as `price` with its `direction`. Opening more than one leg needs option level 3 on a margin or limited-margin account; the kernel refuses a spread below level 3.
   - An OCO goes over held shares only, in regular hours, one deep. A bracket's entry goes plain, and the kernel seats its nearest pair as that OCO once the entry is done, over the whole shares filled; any farther pair Taji holds (`SeatOnFill` in `substrate/taji-brokerage/src/residency.rs`).
 - **Symbology.**
   - An equity is its ticker.

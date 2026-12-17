@@ -17,7 +17,7 @@ An entry that cannot apply does nothing and shows as an error on its row in the 
 | Window | `dock` | ⌘ ⌥ B | Show the dock | yes |
 | Window | `dockApp` | ⌥ 1–9 | Open the dock's app | no: Each dock app has its own number |
 | Window | `bar` | ⌘ B | Show or hide the sidebar | yes |
-| Window | `settings` | ⌘ , | Open Connections | no: The app menu names it |
+| Window | `settings` | ⌘ , | Open Settings | no: The app menu names it |
 | Window | `catalog` | ⌘ ⇧ C | Open the catalog | yes |
 | Window | `shortcuts` | ⌘ / | Keyboard shortcuts | no: The app menu names it |
 | Window | `shortcutsAsk` | ? | Keyboard shortcuts | yes |
@@ -117,3 +117,4 @@ An entry that cannot apply does nothing and shows as an error on its row in the 
 | Agent | `voice` | ⌘ ⇧ V | Voice on or off | yes |
 | Agent | `voiceMic` | ⌥ M | Mute or unmute the microphone | no: Its list owns its keys |
 | Agent | `voiceSound` | ⌥ ⇧ M | Mute or unmute the voice | no: Its list owns its keys |
+| Agent | `agentLens` | ⌘ ⇧ A | Show what your agent reads | no: Its list owns its keys |

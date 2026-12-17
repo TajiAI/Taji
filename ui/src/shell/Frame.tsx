@@ -54,6 +54,7 @@ import { showTab, useTab, type Tab } from "./tab";
 
 // Loaded when first shown: the first load stays without the page.
 const Connections = lazy(() => import("../connections/Page"));
+const Settings = lazy(() => import("../settings/Page"));
 
 /** The stage under a page: out of the flow at the card's own size, so no pane resizes. */
 const UNDER: CSSProperties = { position: "absolute", inset: 0, visibility: "hidden" };
@@ -148,7 +149,7 @@ export default function Frame({
   const enabled = desk && active !== null;
   // While the view is undecided, the frame holds nothing of a desk.
   const bare = undecided;
-  const named = desk ? active?.name : ({ connections: "Connections", accounts: "Accounts", catalog: "Catalog" } as Record<string, string>)[view];
+  const named = desk ? active?.name : ({ connections: "Connections", settings: "Settings", accounts: "Accounts", catalog: "Catalog" } as Record<string, string>)[view];
   useEffect(() => {
     document.title = named ? `${named} · Taji` : "Taji";
   }, [named]);
@@ -310,7 +311,7 @@ export default function Frame({
           if (deskId && layout && pane != null) void splitRightAct(deskId, layout, pane).then((line) => line && say(line));
         },
         newLayout: () => now.current.deskId && void addLayout(now.current.deskId).then((line) => line && say(line)),
-        settings: () => now.current.onView("connections"),
+        settings: () => now.current.onView("settings"),
         catalog: () => now.current.onView("catalog"),
         shortcuts: toggleShortcuts,
         newConversation: () => {
@@ -386,6 +387,10 @@ export default function Frame({
           {view === "connections" ? (
             <Suspense fallback={null}>
               <Connections link={link} onAgent={showConversation} />
+            </Suspense>
+          ) : view === "settings" ? (
+            <Suspense fallback={null}>
+              <Settings link={link} />
             </Suspense>
           ) : view === "accounts" ? (
             <AccountsPage chart={focusedChart} onView={onView} />

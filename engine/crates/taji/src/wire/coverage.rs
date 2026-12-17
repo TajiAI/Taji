@@ -795,7 +795,7 @@ fn execution_rows(linked: &[Venue], accounts: &[Account]) -> Vec<VenueCoverage> 
             // An index routes no order — options on it are the `option` row —
             // so it has no capability cell to read.
             let cell = class.orderable().then(|| declared.capabilities.get(class));
-            let walked = !taji_trading::venues::facts(venue).unwalked;
+            let walked = !taji_trading::venues::facts(venue).unwalked.contains(&class);
             let orders = cell.filter(|_| walked).map(|cell| Orders::of(&cell.orders));
             rows.push(VenueCoverage {
                 venue: venue.wire(),
@@ -1075,6 +1075,18 @@ pub fn class_line(linked: &[ProviderId], grants: &Grants) -> String {
 #[derive(Serialize, JsonSchema)]
 pub struct Freshness {
     pub rows: Vec<FreshnessRow>,
+    /// Per source, each class whose least lag over its products is 60 s or
+    /// more, in `rows`' class order; a source within the minute on every class is absent.
+    pub delays: BTreeMap<&'static str, Vec<ClassDelay>>,
+}
+
+/// A class a source serves a minute or more late.
+#[derive(Serialize, JsonSchema)]
+pub struct ClassDelay {
+    /// One of `classes` on `data/coverage`.
+    pub class: &'static str,
+    /// The source's least `lag_s` over the class's products.
+    pub lag_s: i64,
 }
 
 /// One class and product's live paths.
@@ -1194,7 +1206,32 @@ pub fn freshness(
             });
         }
     }
-    Freshness { rows }
+    Freshness {
+        delays: delays(&rows),
+        rows,
+    }
+}
+
+/// `Freshness::delays` off its rows.
+#[must_use]
+pub fn delays(rows: &[FreshnessRow]) -> BTreeMap<&'static str, Vec<ClassDelay>> {
+    let mut least: Vec<(&'static str, &'static str, i64)> = Vec::new();
+    for row in rows {
+        for source in &row.sources {
+            match (least.iter_mut()).find(|(s, c, _)| *s == source.source && *c == row.class) {
+                Some(at) => at.2 = at.2.min(source.lag_s),
+                None => least.push((source.source, row.class, source.lag_s)),
+            }
+        }
+    }
+    let mut delays: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (source, class, lag_s) in least.into_iter().filter(|(_, _, lag_s)| *lag_s >= 60) {
+        delays
+            .entry(source)
+            .or_default()
+            .push(ClassDelay { class, lag_s });
+    }
+    delays
 }
 
 /// `data/freshness` in one clause per class: each row's freshest lag and how

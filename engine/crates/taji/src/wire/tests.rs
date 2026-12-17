@@ -19897,7 +19897,7 @@ fn freshness_is_every_linked_live_path() {
 
     assert_eq!(
         super::to_wire(coverage::freshness(None, &[], &basic, &[])),
-        json!({"rows": []})
+        json!({"rows": [], "delays": {}})
     );
     let linked = [
         taji_alpaca::provider(),
@@ -19927,7 +19927,10 @@ fn freshness_is_every_linked_live_path() {
         "Basic plan; a paid plan is as it happens"
     );
     assert_eq!(sources[1]["how"], "poll");
-    assert_eq!(sources[1]["symbols_at_once"], 10);
+    assert_eq!(
+        sources[1]["symbols_at_once"],
+        taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL
+    );
 
     let paid = super::to_wire(coverage::freshness(
         Some(InstrumentClass::Equity),
@@ -19947,6 +19950,52 @@ fn freshness_is_every_linked_live_path() {
         &[],
     ));
     assert_eq!(crypto["rows"][0]["freshest"]["lag_s"], 0, "{crypto}");
+}
+
+/// `delays` is each source's least lag per class at or past the minute: real
+/// time on equities and 900 s on options is one option entry; a source within
+/// the minute everywhere is absent.
+#[test]
+fn freshness_delays_are_each_sources_late_classes() {
+    use super::coverage::{self, Any, AtOnce, FreshSource, Freshest, FreshnessRow};
+    use taji_plugin::vendor::offer::Arrival;
+
+    let source = |source, lag_s| FreshSource {
+        source,
+        lag_s,
+        how: Arrival::Stream,
+        every_s: None,
+        symbols_at_once: AtOnce::Any(Any::Any),
+        hours: None,
+        why: None,
+    };
+    let row = |class, product, sources: Vec<FreshSource>| FreshnessRow {
+        class,
+        product,
+        granularity: None,
+        freshest: Freshest {
+            source: sources[0].source,
+            lag_s: sources[0].lag_s,
+        },
+        sources,
+    };
+    let rows = vec![
+        row(
+            "equity",
+            "quotes",
+            vec![source("late", 0), source("live", 0)],
+        ),
+        row(
+            "option",
+            "quotes",
+            vec![source("late", 900), source("live", 30)],
+        ),
+        row("option", "trades", vec![source("late", 1200)]),
+    ];
+    assert_eq!(
+        super::to_wire(coverage::delays(&rows)),
+        json!({"late": [{"class": "option", "lag_s": 900}]})
+    );
 }
 
 /// Keyless Yahoo is listed as the others are: its futures quotes and prints 600 s late with
@@ -20024,7 +20073,7 @@ fn coverage_reads_the_declaration() {
             let orders = &declared.capabilities.get(class).orders;
             // An order path not exercised against the venue reads `offered` alone; routing still reads
             // the declaration.
-            if taji_trading::venues::facts(venue).unwalked {
+            if taji_trading::venues::facts(venue).unwalked.contains(&class) {
                 for cell in [
                     "order_kinds",
                     "tif",
@@ -20086,8 +20135,12 @@ fn coverage_reads_the_declaration() {
             assert_eq!(json!(can.short), at["short"], "{at}");
         }
     }
-    // Pinned where the declaration is the claim a user reads: Robinhood orders
-    // stay offered (not sent) while unwalked.
+    // Pinned where the declaration is the claim a user reads: Robinhood's
+    // equity orders stay offered (not sent) while unwalked; its walked option
+    // spreads are sent.
+    let spreads = row(taji_robinhood::venue(), InstrumentClass::Option);
+    assert_eq!(spreads["multi_leg"], json!(true), "{spreads}");
+    assert!(!spreads["order_kinds"].is_null(), "{spreads}");
     let robinhood = row(taji_robinhood::venue(), InstrumentClass::Equity);
     assert!(robinhood["order_kinds"].is_null(), "{robinhood}");
     assert!(robinhood["sessions"].is_null(), "{robinhood}");

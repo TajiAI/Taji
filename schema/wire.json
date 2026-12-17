@@ -9976,6 +9976,25 @@
         ],
         "type": "object"
       },
+      "ClassDelay": {
+        "description": "A class a source serves a minute or more late.",
+        "properties": {
+          "class": {
+            "description": "One of `classes` on `data/coverage`.",
+            "type": "string"
+          },
+          "lag_s": {
+            "description": "The source's least `lag_s` over the class's products.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "class",
+          "lag_s"
+        ],
+        "type": "object"
+      },
       "Classed": {
         "description": "An item of a class.",
         "properties": {
@@ -20355,6 +20374,16 @@
       "Freshness": {
         "description": "What each linked source's live path can give, per class and product; nothing linked is `rows: []`.",
         "properties": {
+          "delays": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ClassDelay"
+              },
+              "type": "array"
+            },
+            "description": "Per source, each class whose least lag over its products is 60 s or\nmore, in `rows`' class order; a source within the minute on every class is absent.",
+            "type": "object"
+          },
           "rows": {
             "items": {
               "$ref": "#/components/schemas/FreshnessRow"
@@ -20363,7 +20392,8 @@
           }
         },
         "required": [
-          "rows"
+          "rows",
+          "delays"
         ],
         "type": "object"
       },
@@ -63044,7 +63074,7 @@
     },
     "/read/data/freshness": {
       "get": {
-        "description": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. Nothing linked is `rows: []`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
+        "description": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. `delays` `{<source>: [{class, lag_s}]}` is, per source, each class whose least `lag_s` over its products is 60 or more, in `rows`' class order; a source within the minute on every class is absent. Nothing linked is `rows: []`, `delays: {}`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
         "operationId": "read.data.freshness",
         "parameters": [],
         "responses": {
@@ -63079,7 +63109,7 @@
     },
     "/read/data/freshness/{class}": {
       "get": {
-        "description": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. Nothing linked is `rows: []`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
+        "description": "200 `Freshness` — what each linked source's live path CAN give, per class and product off its `READS` `Live` side and `plugins/<provider>/src/offer.rs` `FRESH`: the key-and-secret venue's `lag_s` is 900 on equities and options unless its `link.venues.<id>.tier` is `atp` (`why` saying so), a metered source's 0, present on a `plan` tier alone, the agentic venue's 1 (a twice-a-second poll), the refresh-token venue's 0, keyless Yahoo's 600 on futures quotes and trades. `delays` `{<source>: [{class, lag_s}]}` is, per source, each class whose least `lag_s` over its products is 60 or more, in `rows`' class order; a source within the minute on every class is absent. Nothing linked is `rows: []`, `delays: {}`; nothing is chosen (`prefer_set {kind: data}` is). `data/liveness` is the feed now; this is the ceiling. `/describe` is one clause per class",
         "operationId": "read.data.freshness.by_class",
         "parameters": [
           {
@@ -63096,6 +63126,14 @@
             "content": {
               "application/json": {
                 "example": {
+                  "delays": {
+                    "alpaca": [
+                      {
+                        "class": "equity",
+                        "lag_s": 900
+                      }
+                    ]
+                  },
                   "rows": [
                     {
                       "class": "equity",

@@ -85,11 +85,12 @@ function ratio(a: string, b: string): number {
 
 const contrast = (ink: string, fill: string) => ratio(hexOf(ink), hexOf(fill));
 
-// --ink-3 is exempt: hints only, never the only carrier of a fact; a fact is --ink-2, held where it rests (the panels,
-// Taji glass, menus) and on the hover and pressed fills under it.
+// A fact is --ink-2, held where it rests (the panels, Taji glass, menus) and on the hover and pressed fills under it; a
+// hint, --ink-3, where it rests: the page's grounds, the cards and Taji glass.
 const pairs: [string, string][] = [
   ...["--ground", "--surface-1", "--surface-2", "--surface-3", "--surface-card", "--menu-bg", "--composer"].map((fill): [string, string] => ["--ink", fill]),
   ...["--ground", "--surface-1", "--surface-2", "--surface-3", "--surface-card", "--menu-bg", "--glass-tint", "--composer"].map((fill): [string, string] => ["--ink-2", fill]),
+  ...["--ground", "--gutter", "--surface-1", "--surface-card", "--composer", "--glass-tint"].map((fill): [string, string] => ["--ink-3", fill]),
   ["--up", "--surface-1"],
   ["--down", "--surface-1"],
   ...["--surface-1", "--menu-bg", "--glass-tint"].map((fill): [string, string] => ["--money", fill]),

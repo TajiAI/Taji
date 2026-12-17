@@ -35,7 +35,7 @@ Every provider against every class and data product in one grid: `docs/reference
 |---|---|---|---|---|---|---|
 | alpaca | sent | — | sent | sent | not measured | — |
 | tradestation | sent | sent | sent | — | offered | offered |
-| robinhood-agentic | offered | — | offered | offered | not measured | — |
+| robinhood-agentic | offered | — | sent | offered | not measured | — |
 | ibkr | sent | sent | sent | sent | sent | not measured |
 | schwab | offered | — | offered | — | — | — |
 | tradovate | not measured | sent | not measured | not measured | not measured | not measured |
