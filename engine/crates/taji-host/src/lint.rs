@@ -87,8 +87,8 @@ impl Step {
 }
 
 /// The `.py` files in `dir` held to `ruff check --isolated --select E9,F`,
-/// then `ty check` against `rt`'s interpreter, its SDK and `env`, the
-/// version's environment if it has one, both on [`PYTHON`], neither honouring
+/// then `ty check` against `rt`'s interpreter (but on Windows), its SDK and
+/// `env`, the version's environment if it has one, both on [`PYTHON`], neither honouring
 /// `# noqa` or `# type: ignore`; each `# ty: ignore` and `no_type_check`,
 /// which ty honours whatever it is told, is itself a finding. `checkers` is
 /// the environment of `taji_python::CHECKERS`, laid: this never lays it.
@@ -133,8 +133,6 @@ pub fn python(
     let mut typed = vec![
         text(&ty),
         "check".into(),
-        "--python".into(),
-        home,
         "--python-version".into(),
         PYTHON.into(),
         "--extra-search-path".into(),
@@ -143,6 +141,11 @@ pub fn python(
         "-c".into(),
         "analysis.respect-type-ignore-comments=false".into(),
     ];
+    // Windows: the container refuses a path's full name off the system drive, which ends ty on `--python` alone; the
+    // home is bare, so it holds no package ty would find there.
+    if !cfg!(windows) {
+        typed.extend(["--python".into(), home]);
+    }
     if let Some(env) = env {
         let env = resolved(env)?;
         typed.extend(["--extra-search-path".into(), text(&env)]);
