@@ -1,22 +1,29 @@
-// The Plugins sheet, opened by the left bar's Plugins (`side.apps`): what Taji can add, in cards. The page's token cannot
-// post `plugins/*` (the link sheet's alone), so every act closes this and opens it: Turn off, Turn on and Remove at its
-// own list, Install at the offer's consent page, Set budget at the plugin's own budget page (`ui/src/sheet/Install.tsx`).
-// A plugin the agent wrote is Yours: its seated `<id>@N`, the hosts that version reaches and its switch; it has no Remove
-// (`plugins/uninstall` refuses it). A card names the helpers its plugin runs beside it, one outside the sandbox said so; a
-// plugin shipped with Taji that runs from boot has its switch, which the sheet turns on through your consent. A plugin
-// with verbs, which may buy data while one runs, shows its data budget and what it has spent. A plugin granted trades
-// (`[ui] trades`) says what its panes may do with your accounts and orders.
+// The Plugins sheet, opened by the left bar's Plugins (`side.apps`): a directory of what Taji can add, equal cards under
+// section heads, a section with nothing in it not drawn. A card is its plugin's mark (`markOf`, else a muted glyph of how
+// it came: agent-written, development, installed or offered), its name over a by-line, its state where it has a switch,
+// its one-line description (`card.value`, else its manifest's `about` off `data/panels`), why it is off when not by your
+// switch, one line of what it adds, its helpers, trades grant and data budget, and its acts at its foot.
+// The build's own row (one whose window half is compiled in: `panes` on the wire) is no card: its chart layers join the
+// Taji card's. The page's token cannot post `plugins/*` (the link sheet's alone), so every act closes this and opens it:
+// Turn off, Turn on and Remove at its own list, Install at the offer's consent page, Set budget at the plugin's own budget
+// page (`ui/src/sheet/Install.tsx`). A plugin the agent wrote is Yours: its seated `<id>@N`, the hosts that version
+// reaches and its switch; it has no Remove (`plugins/uninstall` refuses it). A plugin shipped with Taji that runs from
+// boot has its switch, which the sheet turns on through your consent. An index refused `no_registry` is a foot line.
 import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { Blocks, FlaskConical, Sparkles, type LucideIcon } from "lucide-react";
 import { Refused, useNode } from "@taji/plugin";
 import { Button } from "@taji/kit/liquikit/button";
+import { markOf } from "@taji/kit/book/AccountFace";
 import { money } from "@taji/kit/book/rows";
+import Mark from "@taji/kit/shell/Mark";
 import Float from "@taji/kit/ui/Float";
 import { Close } from "@taji/kit/ui/IconAct";
+import { aboutOf, type PanelsNode } from "../connections/model";
 import { refusal } from "../link/forms";
 import { openLink, useLinkOpen } from "../link/Sheet";
 import { KINDS } from "./layout";
-import { helpersOf, stateOf, type Sidecar } from "./plugins";
+import { helpersOf, type Sidecar } from "./plugins";
 import LiveMark from "@taji/kit/ui/LiveMark";
 import "./apps.css";
 
@@ -32,7 +39,10 @@ type Row = {
   live?: boolean | null;
   enabled: boolean;
   reason: string | null;
+  card?: { value?: string } | null;
   ui?: { panes: { label: string }[]; trades?: boolean } | null;
+  /** The panes its window half draws where that half is compiled into the window: the build's own row's. */
+  panes?: { label: string }[];
   layers?: { label: string }[];
   written?: { head: number | null; seated: number | null; hosts: string[] } | null;
   /** Set on a plugin shipped with Taji that runs from boot, waiting for your consent or seated on it. */
@@ -46,7 +56,16 @@ type Row = {
   spent_usd?: string;
 };
 /** A row of `GET /read/plugins/index`, as far as the cards read it. */
-type Offer = { id: string; name: string; version: string; publisher: string; panes: string[]; refused: { error: string; reason: string } | null; installed: unknown };
+type Offer = {
+  id: string;
+  name: string;
+  version: string;
+  publisher: string;
+  panes: string[];
+  layers?: { label: string }[];
+  refused: { error: string; reason: string } | null;
+  installed: unknown;
+};
 
 let open = false;
 const waiting = new Set<() => void>();
@@ -80,12 +99,33 @@ const TRADES = "Trades: reads every account, stages orders in your ticket and as
 /** What an unreadable index says: the kernel's own sentence. */
 const reasonOf = (error: Error) => (error instanceof Refused ? refusal(error.status, error.body) : error.message);
 
+const labels = (list: { label: string }[] | undefined) => (list ?? []).map((one) => one.label);
+const counted = (n: number, word: string) => (n === 0 ? null : `${n} ${word}${n === 1 ? "" : "s"}`);
+
+/** What a card adds: its panes' labels, then its chart layers'. */
+type Adds = { panes: string[]; layers: string[] };
+
+/** A held card's state, said once: On where it has a switch, Off whenever it is off, and why when not by your switch. */
+const stateOf = (row: Row, switched: boolean) => ({
+  state: row.enabled ? (switched ? ("On" as const) : null) : ("Off" as const),
+  why: row.enabled || row.reason === "disabled" ? null : row.reason === "consent" ? "Waits for your consent" : row.reason,
+});
+
+/** A card's tile: the mark file the window holds of a plugin (`plugins/<id>/ui/mark.*`), else `glyph`, muted. */
+const tileOf = (id: string, Glyph: LucideIcon) => {
+  const src = markOf(id)?.src;
+  return src ? <img src={src} alt="" /> : <Glyph size={16} strokeWidth={1.75} />;
+};
+
 function Card({
   eid,
   name,
+  tile,
   by,
-  line,
-  panes,
+  state = null,
+  why = null,
+  say,
+  adds,
   hosts = [],
   helpers = null,
   trades = false,
@@ -95,9 +135,12 @@ function Card({
 }: {
   eid: string;
   name: string;
-  by: string;
-  line: string;
-  panes: string[];
+  tile: ReactNode;
+  by?: string;
+  state?: "On" | "Off" | null;
+  why?: string | null;
+  say?: string | null;
+  adds: Adds;
   hosts?: string[];
   helpers?: string | null;
   /** Its `[ui] trades` grant: its panes read every account, stage orders and ask to send them. */
@@ -109,16 +152,42 @@ function Card({
   children?: React.ReactNode;
 }) {
   const budget = spend && buys(spend) ? spend : null;
+  const counts = [counted(adds.panes.length, "pane"), counted(adds.layers.length, "chart layer")].filter(Boolean).join(", ");
+  const names = [...adds.panes, ...adds.layers].join(", ");
   return (
     <li className="pl-card" data-eid={eid}>
       <div className="pl-head">
-        <span className="pl-name">
-          {name}
-          {live && <LiveMark eid={`${eid}.live`} />}
+        <span className="pl-mark" aria-hidden="true">
+          {tile}
         </span>
-        <span className="pl-by">{by}</span>
+        <div className="pl-who">
+          <h4 className="pl-name">
+            <span className="pl-name-text">{name}</span>
+            {live && <LiveMark eid={`${eid}.live`} />}
+          </h4>
+          {by && <div className="pl-by">{by}</div>}
+        </div>
+        {state && (
+          <span className={state === "On" ? "st yours pl-state" : "pl-state"} data-eid={`${eid}.state`}>
+            {state}
+          </span>
+        )}
       </div>
-      <div className="pl-line">{line}</div>
+      {say && (
+        <p className="pl-say" data-eid={`${eid}.say`}>
+          {say}
+        </p>
+      )}
+      {why && (
+        <div className="pl-line" data-eid={`${eid}.why`}>
+          {why}
+        </div>
+      )}
+      {counts && (
+        <div className="pl-adds" data-eid={`${eid}.adds`} data-tip={names}>
+          {counts} · {names}
+        </div>
+      )}
       {helpers && (
         <div className="pl-line" data-eid={`${eid}.helpers`}>
           {helpers}
@@ -133,15 +202,6 @@ function Card({
         <div className="pl-line" data-eid={`${eid}.budget`}>
           Data budget {money(budget.data_budget)} · {money(budget.spent_usd)} spent
         </div>
-      )}
-      {panes.length > 0 && (
-        <ul className="pl-panes" aria-label="What it adds">
-          {panes.map((label) => (
-            <li key={label} className="pl-pane">
-              {label}
-            </li>
-          ))}
-        </ul>
       )}
       {hosts.length > 0 && (
         <ul className="pl-hosts" aria-label="What it reaches">
@@ -166,15 +226,17 @@ function Card({
   );
 }
 
-function Held({ row }: { row: Row }) {
+function Held({ row, say }: { row: Row; say: string | null }) {
   const dev = row.source === "dev";
   return (
     <Card
       eid={`apps.${row.id}`}
       name={row.name}
-      by={dev ? "Development" : (row.publisher ?? "")}
-      line={`${row.version} · ${stateOf(row)}${dev ? " · loaded from your development folder" : ""}`}
-      panes={(row.ui?.panes ?? []).map((pane) => pane.label)}
+      tile={tileOf(row.id, dev ? FlaskConical : Blocks)}
+      by={dev ? row.version : [row.publisher, row.version].filter(Boolean).join(" · ")}
+      {...stateOf(row, !dev)}
+      say={say}
+      adds={{ panes: labels(row.ui?.panes), layers: labels(row.layers) }}
       helpers={helpersOf(row.sidecars)}
       trades={row.ui?.trades}
       spend={row}
@@ -195,15 +257,17 @@ function Held({ row }: { row: Row }) {
 }
 
 /** A plugin the agent wrote: its seated version, else its newest, the hosts the seated one reaches, and its switch. */
-function Yours({ row }: { row: Row }) {
+function Yours({ row, say }: { row: Row; say: string | null }) {
   const n = row.written?.seated ?? row.written?.head;
   return (
     <Card
       eid={`apps.${row.id}`}
       name={row.name}
-      by="Yours"
-      line={`${row.id}@${n ?? ""} · ${stateOf(row)}`}
-      panes={[...(row.ui?.panes ?? []), ...(row.layers ?? [])].map((one) => one.label)}
+      tile={tileOf(row.id, Sparkles)}
+      by={`${row.id}@${n ?? ""}`}
+      {...stateOf(row, true)}
+      say={say}
+      adds={{ panes: labels(row.ui?.panes), layers: labels(row.layers) }}
       hosts={row.written?.hosts ?? []}
       trades={row.ui?.trades}
     >
@@ -214,10 +278,36 @@ function Yours({ row }: { row: Row }) {
   );
 }
 
-function Section({ name, eid, children }: { name: string; eid: string; children: React.ReactNode }) {
+/** A plugin shipped with Taji: its switch where it runs from boot on your consent, its budget where it may buy data. */
+function Feature({ row, say }: { row: Row; say: string | null }) {
+  return (
+    <Card
+      eid={`apps.${row.id}`}
+      name={row.name}
+      tile={tileOf(row.id, Blocks)}
+      {...stateOf(row, row.consent != null)}
+      say={say}
+      adds={{ panes: labels(row.ui?.panes), layers: labels(row.layers) }}
+      helpers={helpersOf(row.sidecars)}
+      trades={row.ui?.trades}
+      spend={row}
+    >
+      {row.consent ? (
+        <Button size="small" data-eid={`apps.${row.id}.turn`} onClick={hand("plugins")}>
+          {row.reason === "consent" ? "Turn on" : "Turn off"}
+        </Button>
+      ) : null}
+    </Card>
+  );
+}
+
+function Section({ name, eid, say, children }: { name: string; eid: string; say?: string; children: React.ReactNode }) {
   return (
     <section className="pl-sec" data-eid={`apps.sec.${eid}`}>
-      <h3 className="pl-sec-name">{name}</h3>
+      <div className="pl-sec-head">
+        <h3 className="pl-sec-name">{name}</h3>
+        {say && <span className="pl-sec-say">{say}</span>}
+      </div>
       {children}
     </section>
   );
@@ -233,93 +323,97 @@ export default function Apps() {
   }, [linking]);
   const rows = useNode<Row[]>(shown ? "plugins" : null);
   const index = useNode<Offer[]>(shown ? "plugins/index" : null);
+  const panels = useNode<PanelsNode>(shown ? "data/panels" : null);
+  /** Its `[card]` line, else its manifest's `about`, as Connections says it. */
+  const sayOf = (row: Row) => row.card?.value || (panels.data ? aboutOf(panels.data, row.id) : "") || null;
   const held = (source: Row["source"]) => (rows.data ?? []).filter((row) => row.source === source);
   const installed = held("installed");
   const dev = held("dev");
   const yours = held("written");
+  const build = held("build");
+  const own = build.filter((row) => (row.panes?.length ?? 0) > 0);
   // A plugin shipped with Taji that adds a pane or a chart layer, runs a helper, runs from boot or may buy data; the
   // compiled-in providers do none of these.
-  const features = held("build").filter((row) => (row.ui?.panes.length ?? 0) + (row.layers?.length ?? 0) + (row.sidecars?.length ?? 0) > 0 || row.consent || buys(row));
+  const features = build.filter((row) => !own.includes(row) && ((row.ui?.panes.length ?? 0) + (row.layers?.length ?? 0) + (row.sidecars?.length ?? 0) > 0 || row.consent || buys(row)));
   const available = (index.data ?? []).filter((offer) => offer.installed === null);
+  const unset = index.error instanceof Refused && (index.error.body as { error?: unknown } | null)?.error === "no_registry";
   return (
     <Dialog.Root open={shown} onOpenChange={(next) => !next && closeApps()}>
       <Dialog.Portal>
         <Dialog.Backdrop className="pl-scrim" data-eid="apps.scrim" />
         <Dialog.Popup className="apps" data-eid="apps" render={(props) => <Float {...props} corner="--r-glass-dialog" />}>
           <div className="pl-top">
-            <Dialog.Title className="pl-title">Add panes and commands to Taji</Dialog.Title>
+            <div>
+              <Dialog.Title className="pl-title">Plugins</Dialog.Title>
+              <Dialog.Description className="pl-sub" data-eid="apps.say">
+                Panes, chart layers and tools for your desk.
+              </Dialog.Description>
+            </div>
             <Close eid="apps.close" />
           </div>
           <div className="pl-body">
-            <Section name="Installed" eid="installed">
-              {installed.length === 0 ? (
-                <p className="pl-none" data-eid="apps.none">
-                  Nothing installed yet.
-                </p>
-              ) : (
+            {installed.length > 0 && (
+              <Section name="Installed" eid="installed">
                 <ul className="pl-grid">
                   {installed.map((row) => (
-                    <Held key={row.id} row={row} />
+                    <Held key={row.id} row={row} say={sayOf(row)} />
                   ))}
                 </ul>
-              )}
-            </Section>
+              </Section>
+            )}
             {yours.length > 0 && (
-              <Section name="Yours" eid="yours">
+              <Section name="Yours" eid="yours" say="Written by your agent.">
                 <ul className="pl-grid">
                   {yours.map((row) => (
-                    <Yours key={row.id} row={row} />
+                    <Yours key={row.id} row={row} say={sayOf(row)} />
                   ))}
                 </ul>
               </Section>
             )}
             {dev.length > 0 && (
-              <Section name="Development" eid="development">
+              <Section name="Development" eid="development" say="Loaded from your development folder.">
                 <ul className="pl-grid">
                   {dev.map((row) => (
-                    <Held key={row.id} row={row} />
+                    <Held key={row.id} row={row} say={sayOf(row)} />
                   ))}
                 </ul>
               </Section>
             )}
-            <Section name="Built in" eid="builtin">
+            <Section name="Built in" eid="builtin" say="Ships with Taji.">
               <ul className="pl-grid">
-                <Card eid="apps.taji" name="Taji" by="Built in" line="The panes that ship with Taji." panes={KINDS.map((one) => one.word)} />
+                <Card
+                  eid="apps.taji"
+                  name="Taji"
+                  tile={<Mark size={22} />}
+                  say="The panes and chart layers that ship with Taji."
+                  adds={{ panes: KINDS.map((one) => one.word), layers: own.flatMap((row) => labels(row.layers)) }}
+                />
                 {features.map((row) => (
-                  <Card
-                    key={row.id}
-                    eid={`apps.${row.id}`}
-                    name={row.name}
-                    by="Built in"
-                    line={`${row.version} · ${stateOf(row)}`}
-                    panes={[...(row.ui?.panes ?? []), ...(row.layers ?? [])].map((one) => one.label)}
-                    helpers={helpersOf(row.sidecars)}
-                    trades={row.ui?.trades}
-                    spend={row}
-                  >
-                    {row.consent ? (
-                      <Button size="small" data-eid={`apps.${row.id}.turn`} onClick={hand("plugins")}>
-                        {row.reason === "consent" ? "Turn on" : "Turn off"}
-                      </Button>
-                    ) : null}
-                  </Card>
+                  <Feature key={row.id} row={row} say={sayOf(row)} />
                 ))}
               </ul>
             </Section>
-            {index.error ? (
+            {index.error && !unset ? (
               <Section name="Available" eid="available">
-                <p className="pl-none" role="alert" data-eid="apps.index.refused">
+                <p className="pl-line" role="alert" data-eid="apps.index.refused">
                   The plugin index could not be read: {reasonOf(index.error)}
                 </p>
               </Section>
             ) : (
               available.length > 0 && (
-                <Section name="Available" eid="available">
+                <Section name="Available" eid="available" say="From the plugin registry.">
                   <ul className="pl-grid">
                     {available.map((offer) => {
                       const unsupported = offer.refused?.error === "unsupported";
                       return (
-                        <Card key={`${offer.id} ${offer.version}`} eid={`apps.offer.${offer.id}`} name={offer.name} by={offer.publisher} line={offer.version} panes={offer.panes}>
+                        <Card
+                          key={`${offer.id} ${offer.version}`}
+                          eid={`apps.offer.${offer.id}`}
+                          name={offer.name}
+                          tile={tileOf(offer.id, Blocks)}
+                          by={`${offer.publisher} · ${offer.version}`}
+                          adds={{ panes: offer.panes, layers: labels(offer.layers) }}
+                        >
                           <Button
                             size="small"
                             disabled={unsupported}
@@ -335,6 +429,11 @@ export default function Apps() {
                   </ul>
                 </Section>
               )
+            )}
+            {unset && (
+              <p className="pl-foot" data-eid="apps.foot">
+                No plugin registry is set up. Ask your agent to write a plugin.
+              </p>
             )}
           </div>
         </Dialog.Popup>
