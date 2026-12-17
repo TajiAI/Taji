@@ -128,6 +128,15 @@ export function refusal(status: number, body: unknown): string {
   return `HTTP ${status}`;
 }
 
+/** A live link's refusal by `device`, which the kernel asks before it dials or seals anything; null for a word that is not the device's. */
+export function deviceRefused(body: unknown, device: string): string | null {
+  const word = (body as { error?: unknown } | null)?.error;
+  if (word === "cancelled") return `${device} was cancelled. Nothing was linked.`;
+  if (word === "device_unavailable") return `${device} isn't available now. Try again.`;
+  if (word === "device_invalid") return `${device} changed on this device. Turn it on again in the vault, then try again.`;
+  return null;
+}
+
 /** A link verb's refusal: a tagged 409 `{error, reason, record}` is the flow's `at` to say, on its step (null here);
  *  any other (a link in flight, a malformed ask, a channel's 502) as `refusal` prints it. */
 export function linkFailed(status: number, body: unknown): string | null {

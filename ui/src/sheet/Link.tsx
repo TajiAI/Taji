@@ -2,7 +2,7 @@
 // this component's state until they are posted and are cleared on the post; nothing here logs them or writes them to
 // the DOM beyond the input that holds them.
 import { Dialog } from "@base-ui/react/dialog";
-import { ArrowUpRight, Check, CircleAlert, EyeOff, ShieldCheck } from "lucide-react";
+import { ArrowLeftRight, ArrowUpRight, Check, CircleAlert, EyeOff, ShieldCheck } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type LinkNode, invalidate, useNode, verb } from "@taji/plugin";
@@ -14,6 +14,7 @@ import { Close } from "@taji/kit/ui/IconAct";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import {
   deviceOnly,
+  deviceRefused,
   isFree,
   linkFailed,
   linkPost,
@@ -267,6 +268,9 @@ function Body({
   // The unlock by the backup password, asked for or forced by the device.
   const [backup, setBackup] = useState(false);
   const since = useRef(0);
+  // A live link's tick that its orders use real money, and the user's own Cancel of it, which is no device's refusal.
+  const [ack, setAck] = useState(false);
+  const stopped = useRef(false);
   // What the step asks for first takes the focus, never the close box.
   const first = useRef<HTMLElement | null>(null);
 
@@ -486,6 +490,7 @@ function Body({
     const { route, body } = again ? linkPost(provider, typed, true) : posted(provider, typed, sealed || pairing, carried);
     setTyped(kept(provider, typed));
     hear(null);
+    stopped.current = false;
     since.current = Date.now();
     setPhase("posting");
     const answer = await verb(route, body);
@@ -501,14 +506,15 @@ function Body({
       await invalidate(remote ? "remote" : "channels");
     }
     if (answer.status === 200) return setPhase("done");
-    refuse(linkFailed(answer.status, answer.body));
+    const proof = proves && !stopped.current && answer.status === 409 ? deviceRefused(answer.body, device!) : null;
+    refuse(proof ?? linkFailed(answer.status, answer.body));
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (phase === "posting" || phase === "done" || minted !== null) return;
     if (step === "provider" && provider!.post !== null) {
-      if (Date.now() - movedAt.current < STAND) return;
+      if (Date.now() - movedAt.current < STAND || (live && !ready)) return;
       void linkIt(provider!);
     } else if (step === "mint") void sealIt();
     else if (step === "unlock" && !typing) void unlockDevice();
@@ -522,6 +528,15 @@ function Body({
   const done = phase === "done";
   // While the standing step is the agent's, the body is its title and the strip; the user's acts come back with Take over.
   const driving = hand !== null && stand !== null && !yoursOf(stand) && !done;
+  // A live form ends on what turning live means, ticked before its press. The kernel asks the device itself before a
+  // live `venue/link` or `venue/start` dials anything, so the press names it there.
+  const live = provider?.env === "live" && step === "provider" && !brief && !done && !driving;
+  const proves = live && device !== null && link?.vault?.device?.enrolled === true && ["link/venue/link", "link/venue/start"].includes(provider!.post?.route ?? "");
+  const ready = ack && own.every((one) => carried.includes(one.name) || one.default !== null || (typed[one.name] ?? "").trim() !== "");
+  const liveAct = proves ? `Turn on live with ${device}` : "Turn on live trading";
+  const maker = hand?.name ?? null;
+  // What the link's press says while its post waits.
+  const waits = provider?.waiting ?? (flow?.steps.some((one) => one.kind === "sign_in") ? `Waiting for ${provider?.title}` : "Linking…");
 
   let fields: ReactNode = null;
   if (!done && step === "rekey") {
@@ -586,14 +601,14 @@ function Body({
         {own.some((one) => one.kind === "secret") && <Named form={form} />}
         {own.map(({ name, label, kind, help }, n) =>
           carried.includes(name) ? (
-            <Carried key={name} label={label} act={provider!.act} eid={`link.sheet.${name}`} onDiscard={() => void discard(name, label)} />
+            <Carried key={name} label={label} act={provider!.act} from={live ? (maker ?? "your agent") : null} eid={`link.sheet.${name}`} onDiscard={() => void discard(name, label)} />
           ) : (
             <FieldRow
               key={name}
               label={label}
-              error={n === 0 ? error : null}
+              error={n === 0 && !live ? error : null}
               note={help ?? undefined}
-              invalid={phase === "refused" || (refusedAt !== null && name === typedFirst)}
+              invalid={(phase === "refused" && !live) || (refusedAt !== null && name === typedFirst)}
             >
               <Input
                 className={kind === "secret" ? "key" : undefined}
@@ -728,7 +743,9 @@ function Body({
             {clock}
           </p>
         )}
+        {live && submit && <LivePane title={provider!.title} paper={link?.venues?.[provider!.plugin]?.sealed?.paper === true} ack={ack} onAck={setAck} />}
         <div className="ls-foot">
+          {live && submit && <Refusal phase={phase} said={said} />}
           {/* Open stays live while the post waits: what it opens is often what the post waits on. */}
           {doing.open && (
             <Button type="button" {...act("open")} data-eid="link.sheet.open" onClick={() => void openStep(doing.id)}>
@@ -742,9 +759,15 @@ function Body({
             </Button>
           )}
           {submit && (
-            <Button type="submit" {...act("submit")} disabled={phase === "posting" || unseated} data-eid="link.sheet.submit">
-              {phase === "posting" && <i className="spin" aria-hidden="true" />}
-              {unseated ? `This build cannot link ${provider!.title} yet` : phase === "posting" ? busy : word ? "Check again" : provider!.act}
+            <Button
+              type="submit"
+              {...act("submit")}
+              tint={live ? "var(--money)" : undefined}
+              disabled={phase === "posting" || unseated || (live && !ready)}
+              data-eid="link.sheet.submit"
+            >
+              {phase === "posting" ? <i className="spin" aria-hidden="true" /> : live && proves && !word && <DeviceIcon size={16} strokeWidth={1.75} aria-hidden="true" />}
+              {unseated ? `This build cannot link ${provider!.title} yet` : phase === "posting" ? busy : word ? "Check again" : live ? liveAct : provider!.act}
             </Button>
           )}
           {waiting && (
@@ -940,7 +963,18 @@ function Body({
             {vaultStep && !done && rail === null && (
               <p className="t-body ls-lede">{step === "rekey" && link?.vault?.ttl_hours === null ? LOCK_OFF : vaultStep.lede}</p>
             )}
-            {fields}
+            {live ? (
+              <LivePane title={provider!.title} paper={link?.venues?.[provider!.plugin]?.sealed?.paper === true} ack={ack} onAck={setAck}>
+                {fields}
+                {carried.length > 0 && (
+                  <p className="t-body ls-note" data-eid="link.sheet.live.made">
+                    {maker ?? "Your agent"} made this key, so it has seen it. Taji never shows it again.
+                  </p>
+                )}
+              </LivePane>
+            ) : (
+              fields
+            )}
             {pairing && !done && row?.pair && (
               <p className="ls-pair" data-eid="link.sheet.pair">
                 {row.pair}
@@ -987,7 +1021,9 @@ function Body({
             )}
             <div className="ls-foot">
               {footText !== null && <span className="t-body">{footText}</span>}
-              {(connecting || pairing) && phase === "refused" && error}
+              {(connecting || pairing) && !live && phase === "refused" && error}
+              {/* A live refusal is the device's or the link's, never a field's: it stands beside the press, past any kept failure's well. */}
+              {live && <Refusal phase={phase} said={said} />}
               {remote && done && <Said className="ls-err" data-eid="link.sheet.error" said={lapse} />}
               {vaultStep && !typing && phase === "refused" && error}
               {/* A handoff's sign-in is `link.ts`'s, closed there: no kernel link to cancel. */}
@@ -997,7 +1033,10 @@ function Body({
                   type="button"
                  
                   data-eid="link.sheet.cancel"
-                  onClick={() => void verb("link/venue/cancel", {})}
+                  onClick={() => {
+                    stopped.current = true;
+                    void verb("link/venue/cancel", {});
+                  }}
                 >
                   Cancel
                 </Button>
@@ -1007,9 +1046,32 @@ function Body({
                   Use backup password
                 </button>
               )}
+              {live && phase !== "posting" && (
+                <Button
+                  size="small"
+                  type="button"
+                  data-eid="link.sheet.paper"
+                  ref={typedFirst === undefined ? (el) => void (first.current = el) : undefined}
+                  onClick={() => leave()}
+                >
+                  Stay on paper
+                </Button>
+              )}
               {done ? (
                 <Button variant="prominent" type="button" className="ls-go" onClick={() => leave()}>
                   Done
+                </Button>
+              ) : live ? (
+                <Button
+                  variant="prominent"
+                  tint="var(--money)"
+                  className="ls-go"
+                  type="submit"
+                  disabled={phase === "posting" || unseated || !ready}
+                  data-eid="link.sheet.live"
+                >
+                  {phase === "posting" ? <i className="spin" aria-hidden="true" /> : proves && <DeviceIcon size={16} strokeWidth={1.75} aria-hidden="true" />}
+                  {unseated ? `This build cannot link ${provider!.title} yet` : phase === "posting" ? waits : liveAct}
                 </Button>
               ) : step === "rekey" ? (
                 <Dialog.Close render={<Button size="small" />}>Done</Dialog.Close>
@@ -1047,7 +1109,7 @@ function Body({
                     : phase === "posting"
                     ? vaultStep
                       ? vaultStep.busy
-                      : (provider!.waiting ?? (flow?.steps.some((one) => one.kind === "sign_in") ? `Waiting for ${provider!.title}` : "Linking…"))
+                      : waits
                     : vaultStep
                       ? typing || device === null
                         ? vaultStep.act
@@ -1157,8 +1219,47 @@ function Hand({ flow, rows, onHand }: { flow: Flow; rows: AgentRow[] | undefined
   );
 }
 
-/** A field an agent filled through `flow/secret`, in its input's place: its label and who filled it, never its value. */
-function Carried({ label, act, eid, onDiscard }: { label: string; act: string; eid: string; onDiscard: () => void }) {
+/** What turning a live link on means, with the key it seals (`children`) and the tick its press waits for. */
+function LivePane({ title, paper, ack, onAck, children }: { title: string; paper: boolean; ack: boolean; onAck: (ack: boolean) => void; children?: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="ls-live" aria-labelledby={id} data-eid="link.sheet.live.pane">
+      <h3 id={id} className="ls-live-title">
+        Trade real money with {title}?
+      </h3>
+      {paper && <p className="t-body ls-lede">Paper stays linked. You can switch back any time.</p>}
+      <ul className="ls-live-facts" data-eid="link.sheet.live.facts">
+        <li>
+          <CircleAlert className="ls-live-money" size={16} strokeWidth={1.75} aria-hidden="true" />
+          <span>
+            <b>Orders are real.</b> Each one spends real money.
+          </span>
+        </li>
+        <li>
+          <ShieldCheck className="ls-live-yes" size={16} strokeWidth={1.75} aria-hidden="true" />
+          <span>
+            <b>Your agent asks first.</b> Every live order waits for you.
+          </span>
+        </li>
+        <li>
+          <ArrowLeftRight size={16} strokeWidth={1.75} aria-hidden="true" />
+          <span>
+            <b>Taji never moves money.</b> No deposits, no withdrawals.
+          </span>
+        </li>
+      </ul>
+      {children}
+      <label className="ls-ack">
+        <input type="checkbox" checked={ack} onChange={(event) => onAck(event.target.checked)} data-eid="link.sheet.live.ack" />
+        <span>I understand orders on this account use real money.</span>
+      </label>
+    </section>
+  );
+}
+
+/** A field an agent filled through `flow/secret`, in its input's place: its label and who filled it, never its value;
+ *  on a live form masked, `from` the agent that made it. */
+function Carried({ label, act, from, eid, onDiscard }: { label: string; act: string; from: string | null; eid: string; onDiscard: () => void }) {
   const id = useId();
   return (
     <div role="group" className="ls-field" aria-labelledby={`${id}-label`} aria-describedby={`${id}-line`} data-eid={`${eid}.carried`}>
@@ -1166,9 +1267,18 @@ function Carried({ label, act, eid, onDiscard }: { label: string; act: string; e
         {label}
       </span>
       <span className="ls-row ls-carried">
-        <span id={`${id}-line`} className="t-body">
-          Filled by your agent. Taji does not show it. {act} seals it in your vault.
-        </span>
+        {from !== null ? (
+          <span id={`${id}-line`} className="t-body">
+            <span className="key ls-mask" aria-hidden="true">
+              ••••••••
+            </span>
+            <span className="ls-from">from {from}</span>
+          </span>
+        ) : (
+          <span id={`${id}-line`} className="t-body">
+            Filled by your agent. Taji does not show it. {act} seals it in your vault.
+          </span>
+        )}
         <Button size="small" type="button" id={`${id}-discard`} aria-labelledby={`${id}-discard ${id}-label`} data-eid={`${eid}.discard`} onClick={onDiscard}>
           Discard
         </Button>
