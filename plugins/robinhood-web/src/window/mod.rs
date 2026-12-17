@@ -4,7 +4,8 @@
 //! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the hub reads
 //! to pass the provider over, and lapses the stream. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
-//! the page again, or a new Chrome; a layout cap waits for Reopen alone.
+//! the page again, or a new Chrome; a layout cap waits for Reopen alone, and Reopen while signed out brings the
+//! shown window to the front.
 
 pub(crate) mod cdp;
 pub(crate) mod legend;
@@ -19,6 +20,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use taji_plugin::BoxFuture;
 use taji_plugin::launch::{Refused, Run, Sidecar};
+use taji_plugin::vendor::{DownState, Downed};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
@@ -94,6 +96,20 @@ impl Health {
             Health::Ready => return None,
         })
     }
+
+    /// Its `down` with who acts.
+    fn downed(&self) -> Option<Downed> {
+        let state = match self {
+            Health::Starting => DownState::Starting,
+            Health::SignedOut => DownState::SignIn,
+            Health::LayoutCap => DownState::Stopped,
+            _ => DownState::Retrying,
+        };
+        Some(Downed {
+            state,
+            reason: self.down()?,
+        })
+    }
 }
 
 impl From<CdpError> for Health {
@@ -134,6 +150,8 @@ pub(crate) struct Shared {
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Control>>,
     stream: Mutex<Weak<RhWebStream>>,
     reopen: Notify,
+    /// Reopen while signed out: the shown window to the front.
+    front: Notify,
     /// The running task; `None` while stopped. Held across each write of `down`, so a write by a task being aborted
     /// cannot land after [`Shared::stop`] cleared it.
     task: Mutex<Option<AbortHandle>>,
@@ -154,6 +172,7 @@ impl Shared {
             inbox: tokio::sync::Mutex::new(inbox),
             stream: Mutex::default(),
             reopen: Notify::new(),
+            front: Notify::new(),
             task: Mutex::default(),
             moved: Mutex::default(),
             health: Mutex::default(),
@@ -178,13 +197,27 @@ impl Shared {
         }
     }
 
-    /// Why the window is down; `None` while ready, and always with the switch off.
-    pub(crate) fn down(&self) -> Option<String> {
-        locked(&self.down).clone()
+    /// Why the window is down and who acts; `None` while ready, and always with the switch off.
+    pub(crate) fn down(&self) -> Option<Downed> {
+        let task = locked(&self.task);
+        locked(&self.down).as_ref()?;
+        let health = locked(&self.health)
+            .as_ref()
+            .map_or(Health::Starting, |(health, _)| health.clone());
+        drop(task);
+        health.downed()
     }
 
-    /// An off sidecar may start again, and the task runs the page again, or a new Chrome if it is gone.
+    /// While signed out, the shown window to the front; otherwise an off sidecar may start again, and the task runs
+    /// the page again, or a new Chrome if it is gone.
     pub(crate) fn reopen(&self) {
+        let signed_out = locked(&self.health)
+            .as_ref()
+            .is_some_and(|(health, _)| *health == Health::SignedOut);
+        if signed_out {
+            self.front.notify_one();
+            return;
+        }
         self.sidecar.anew();
         self.reopen.notify_one();
     }
@@ -765,7 +798,16 @@ async fn flow(
     if !matches!(landed, Some(At::Layout(_))) {
         shared.set(Health::SignedOut);
         life.bounds(&ids, SHOWN).await?;
-        while life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {}
+        loop {
+            tokio::select! {
+                found = life.layout(&ids, SIGN_IN, |_| true) => if found?.is_some() {
+                    break;
+                },
+                () = shared.front.notified() => {
+                    life.call(Method::PageBringToFront, json!({}), session).await?;
+                }
+            }
+        }
         shared.set(Health::Starting);
     }
 
@@ -1207,6 +1249,11 @@ mod tests {
         (stream, rx)
     }
 
+    /// The words of `shared`'s `down`.
+    fn reason(shared: &Shared) -> Option<String> {
+        shared.down().map(|down| down.reason)
+    }
+
     fn aapl() -> Subject {
         "equity:AAPL".parse().unwrap()
     }
@@ -1216,16 +1263,60 @@ mod tests {
         let chrome = Chrome::at(LOGIN);
         let (shared, _dir) = rig(&chrome);
         assert_eq!(
-            shared.down().as_deref(),
+            reason(&shared).as_deref(),
             Some("Robinhood's window is starting")
         );
         sleep(Duration::from_secs(2)).await;
-        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
         let set = chrome.of("Browser.setWindowBounds");
         assert_eq!(set.first().map(|s| &s.0), Some(&bounds(PARKED)));
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
         assert_eq!(chrome.of("Page.navigate")[0].0, json!({"url": LEGEND}));
         assert!(chrome.of("Network.enable").is_empty(), "the tap stays off");
+    }
+
+    #[test]
+    fn each_health_says_who_acts() {
+        let state = |health: Health| health.downed().map(|down| down.state);
+        assert_eq!(state(Health::Starting), Some(DownState::Starting));
+        assert_eq!(state(Health::SignedOut), Some(DownState::SignIn));
+        assert_eq!(state(Health::LayoutCap), Some(DownState::Stopped));
+        for health in [
+            Health::Hidden,
+            Health::LayoutMissing,
+            Health::Drift("x".into()),
+            Health::Closed(None),
+            Health::Closed(Some("off".into())),
+        ] {
+            assert_eq!(
+                state(health.clone()),
+                Some(DownState::Retrying),
+                "{health:?}"
+            );
+        }
+        assert_eq!(state(Health::Ready), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_out_reopen_brings_the_shown_window_forward_once() {
+        let chrome = Chrome::at(LOGIN);
+        let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            shared.down().map(|down| down.state),
+            Some(DownState::SignIn)
+        );
+        let navigated = chrome.of("Page.navigate").len();
+        shared.reopen();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.of("Page.bringToFront"), [(json!({}), json!("S1"))]);
+        assert_eq!(chrome.of("Page.navigate").len(), navigated, "not run again");
+        assert_eq!(
+            chrome.of("Browser.setWindowBounds").last().map(|s| &s.0),
+            Some(&bounds(SHOWN))
+        );
+        assert_eq!(chrome.anew.load(Ordering::SeqCst), 0);
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1265,7 +1356,7 @@ mod tests {
             "a child attached once the tap is on is enabled too"
         );
         assert_eq!(
-            shared.down().as_deref(),
+            reason(&shared).as_deref(),
             Some("Robinhood's window is starting")
         );
     }
@@ -1278,7 +1369,7 @@ mod tests {
         let (stream, mut rx) = seated(&shared).await;
         chrome.say(Say::Quit);
         sleep(Duration::from_secs(1)).await;
-        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
         assert!(matches!(
             rx.recv().await,
             Err(broadcast::error::RecvError::Closed)
@@ -1294,12 +1385,16 @@ mod tests {
         sleep(Duration::from_secs(2)).await;
         chrome.say(Say::Quit);
         sleep(Duration::from_millis(4900)).await;
-        assert_eq!(shared.down().as_deref(), Some(CLOSED), "down while waiting");
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some(CLOSED),
+            "down while waiting"
+        );
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 1);
         sleep(Duration::from_millis(200)).await;
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
         assert_eq!(chrome.anew.load(Ordering::SeqCst), 0, "no Reopen");
-        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1308,7 +1403,7 @@ mod tests {
         let (shared, _dir) = rig(&chrome);
         sleep(Duration::from_millis(24_500)).await;
         assert_eq!(
-            shared.down().as_deref(),
+            reason(&shared).as_deref(),
             Some("Robinhood Legend changed: no layouts were read")
         );
         assert_eq!(chrome.of("Page.navigate").len(), 1);
@@ -1342,7 +1437,7 @@ mod tests {
             assert_eq!(chrome.asked.load(Ordering::SeqCst), asked, "at {at_ms} ms");
         }
         assert_eq!(
-            shared.down().as_deref(),
+            reason(&shared).as_deref(),
             Some("Robinhood's window closed: off")
         );
     }
@@ -1384,7 +1479,7 @@ mod tests {
         chrome.say(Say::Event(json!({"method": "Target.detachedFromTarget",
             "params": {"sessionId": "S1", "targetId": "T1"}})));
         sleep(Duration::from_secs(1)).await;
-        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
         sleep(Duration::from_secs(5)).await;
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "the same Chrome");
         assert_eq!(
@@ -1418,7 +1513,7 @@ mod tests {
             "{set:?}"
         );
         assert_eq!(
-            shared.down().as_deref(),
+            reason(&shared).as_deref(),
             Some("Robinhood's window is starting"),
             "not drift"
         );
@@ -1433,7 +1528,7 @@ mod tests {
             json!({"method": "Inspector.targetCrashed", "params": {}, "sessionId": "S1"}),
         ));
         sleep(Duration::from_secs(1)).await;
-        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
         shared.reopen();
         sleep(Duration::from_secs(1)).await;
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "the same Chrome");
@@ -1442,7 +1537,7 @@ mod tests {
             2,
             "a new page in it"
         );
-        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1452,12 +1547,12 @@ mod tests {
         sleep(Duration::from_secs(2)).await;
         chrome.say(Say::Quit);
         sleep(Duration::from_secs(1)).await;
-        assert_eq!(shared.down().as_deref(), Some(CLOSED));
+        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
         shared.reopen();
         sleep(Duration::from_secs(1)).await;
         assert_eq!(chrome.anew.load(Ordering::SeqCst), 1);
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
-        assert_eq!(shared.down().as_deref(), Some(SIGNED_OUT));
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
         assert_eq!(
             chrome.of("Target.createTarget").len(),
             2,
@@ -1475,7 +1570,7 @@ mod tests {
         let (shared, _dir) = rig(&chrome);
         sleep(Duration::from_secs(1)).await;
         assert_eq!(
-            shared.down(),
+            reason(&shared),
             Some(format!("Robinhood's window closed: {off}"))
         );
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 0);
@@ -1548,7 +1643,7 @@ mod tests {
         sleep(Duration::from_secs(1)).await;
         start(&shared, &Arc::default());
         assert_eq!(
-            shared.down().as_deref(),
+            reason(&shared).as_deref(),
             Some("Robinhood's window is starting")
         );
         to_ready(&chrome).await;

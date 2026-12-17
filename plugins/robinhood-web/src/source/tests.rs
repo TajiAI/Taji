@@ -86,10 +86,10 @@ async fn a_seat_starts_nothing_and_the_window_runs_while_switched_on() {
     web.switch(&cx, true);
     web.switch(&cx, true);
     let starting = Some("Robinhood's window is starting");
-    assert_eq!(web.down().as_deref(), starting);
+    assert_eq!(web.down().map(|down| down.reason).as_deref(), starting);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(launch.starts.load(Ordering::SeqCst), 1, "one window");
-    assert_eq!(web.down().as_deref(), starting);
+    assert_eq!(web.down().map(|down| down.reason).as_deref(), starting);
     web.switch(&cx, false);
     assert_eq!(web.down(), None);
 }

@@ -5335,6 +5335,7 @@ pub(super) mod tests {
         let _vendors = crate::wire::fixture::composed();
         let down = source::Down {
             provider: taji_yahoo::provider(),
+            state: taji_plugin::vendor::DownState::SignIn,
             reason: "Sign in first".into(),
             reopen: true,
         };
@@ -5344,7 +5345,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             serde_json::to_value(liveness(&[]).with_down(&[down])).unwrap()["down"],
-            json!([{"provider": "yahoo", "reason": "Sign in first", "reopen": true}])
+            json!([{"provider": "yahoo", "state": "sign_in", "reason": "Sign in first", "reopen": true}])
         );
     }
 

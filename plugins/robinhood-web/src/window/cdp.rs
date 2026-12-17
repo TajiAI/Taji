@@ -35,6 +35,7 @@ methods! {
     NetworkGetResponseBody => "Network.getResponseBody",
     PageNavigate => "Page.navigate",
     PageReload => "Page.reload",
+    PageBringToFront => "Page.bringToFront",
     PageGetLayoutMetrics => "Page.getLayoutMetrics",
     InputDispatchKeyEvent => "Input.dispatchKeyEvent",
     InputDispatchMouseEvent => "Input.dispatchMouseEvent",

@@ -113,7 +113,7 @@ impl Source for RobinhoodWeb {
         )))
     }
 
-    fn down(&self) -> Option<String> {
+    fn down(&self) -> Option<plugin::Downed> {
         self.window.down()
     }
 
