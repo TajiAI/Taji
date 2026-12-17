@@ -43,7 +43,7 @@ Your agent reads the quote from Taji and answers with the price. If Taji is not 
 You can also talk to your agent inside Taji's window.
 
 1. Click the agent's orb at the canvas's foot or press `⌘K` (`Ctrl+K` on Windows and Linux). Enter starts the desk's chat; **New conversation** in the left bar starts another.
-2. Pick an agent in the composer: Claude Code, Codex, Antigravity (`agy`), Grok (`grok`), Cursor (`cursor-agent`) or Muse (`muse`). Claude Code and Codex need nothing installed; another missing from `PATH` is disabled, with its reason.
+2. Pick an agent in the composer: it offers the first installed app, and **Other apps** lists the rest (Claude Code, Codex, Antigravity (`agy`), Grok Build (`grok`), Cursor (`cursor-agent`), Muse (`muse`)). Claude Code and Codex need nothing installed; another missing from `PATH` shows its reason.
 3. Type `/` for commands such as `/open`, `/split`, `/layout`, `/symbol` and `/alert`, which need no agent. A pane's **Ask** orb, or `⌘⇧K`, puts that pane in your draft.
 4. Or [talk](#talk-to-it): press Voice or `⌘⇧V` and speak.
 
