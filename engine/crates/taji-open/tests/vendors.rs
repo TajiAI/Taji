@@ -86,7 +86,10 @@ fn cboe_daily_links_in_the_keyless_tail() {
         signed_holds: Vec::new(),
         carry: None,
     };
-    let hub = Hub::boot(&config, rt.handle().clone(), &composed::vendors(dir.path()));
+    let vendors = composed::vendors(dir.path());
+    // As the kernel boots it: an opt-in source (Robinhood Web's window) is off on a fresh state.
+    let off = taji::wire::settings::data_off(dir.path());
+    let hub = Hub::boot_off(&config, rt.handle().clone(), &vendors, off);
     // EDGAR seats only where the embedded Python is (`make setup`).
     let edgar: Vec<ProviderId> = (fake::linked(&hub).contains(&taji_edgar::provider()))
         .then_some(taji_edgar::provider())

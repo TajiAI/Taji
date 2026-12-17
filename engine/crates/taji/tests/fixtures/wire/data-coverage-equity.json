@@ -88,12 +88,6 @@
         },
         {
           "cost": "free",
-          "from": null,
-          "history": "range",
-          "link": "robinhood-web"
-        },
-        {
-          "cost": "free",
           "from": "2003-09-10",
           "history": "range",
           "link": "massive"
