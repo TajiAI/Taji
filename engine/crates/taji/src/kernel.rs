@@ -243,6 +243,13 @@ const PREFETCH_LEAD_BARS: usize = 3 * PREFETCH_CHUNK_BARS;
 /// The most deep-history chunks one wire `set_visible_range` may load before
 /// it is answered `range_unavailable`.
 const WIRE_RANGE_CHUNKS: u8 = 8;
+/// What the Desk a fresh boot lays lists, in order.
+const FIRST_WATCHLIST: [&str; 4] = [
+    "equity:SPY",
+    "equity:QQQ",
+    "crypto:BTC/USD",
+    "crypto:ETH/USD",
+];
 
 /// What the window says a pane shows: the bars its plot holds in its default
 /// frame (`set_width`, kept with the pane's view; 0 until a window says), and
@@ -6280,7 +6287,7 @@ impl App {
             let desks = std::mem::take(&mut self.loaded_desks);
             self.restore_desks(desks, active_id, chart_w, chart_h);
         } else if std::env::var_os("TAJI_SNAPSHOT").is_none()
-            && let Err(e) = self.found_desk(None, None, crate::wire::Founded::Plain, false)
+            && let Err(e) = self.first_desk()
         {
             let why = String::from_utf8_lossy(&e.body);
             log::warn!("boot: the first desk was not laid ({}: {why})", e.status);
@@ -7288,6 +7295,25 @@ impl App {
         let founding = self.founding(name, instructions, founded, dry)?;
         let checked = founding.check(crate::recipe::check);
         self.founded(founding, checked)
+    }
+
+    /// The Desk a fresh boot lays: a plain one listing [`FIRST_WATCHLIST`].
+    fn first_desk(&mut self) -> Result<(), crate::wire::Reply> {
+        let founded = self.found_desk(None, None, crate::wire::Founded::Plain, false)?;
+        let Some(desk) = founded.desk.and_then(|id| id.parse::<DeskId>().ok()) else {
+            return Ok(());
+        };
+        let row = self.desks.get_mut(desk).ok_or_else(|| no_desk(desk))?;
+        for symbol in FIRST_WATCHLIST {
+            let edit = crate::watchlist::Edit::Add {
+                row: crate::watchlist::listed(symbol)?,
+                at: None,
+                list: None,
+            };
+            crate::watchlist::apply(&mut row.watchlist, &mut row.watchlists, edit)?;
+        }
+        self.changed(&format!("desk/{desk}/watchlist"));
+        Ok(())
     }
 
     /// `desks/new` as [`Self::found_desk`], its recipe's check (each custom
@@ -15974,6 +16000,21 @@ schema = { type = "object" }
             reply.status,
             serde_json::from_slice(&reply.body).expect("json"),
         )
+    }
+
+    /// A fresh boot's Desk lists the first watchlist; a `desks/new` one lists nothing.
+    #[test]
+    fn the_first_desk_lists_the_first_watchlist() {
+        let mut rig = app_fixture::app(Desks::empty());
+        rig.app.first_desk().expect("the first Desk");
+        let listed = |rig: &app_fixture::Rig| -> Vec<String> {
+            let desk = rig.app.desks.active().expect("an active Desk");
+            desk.watchlist.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(listed(&rig), FIRST_WATCHLIST);
+        let plain = crate::wire::Founded::Plain;
+        (rig.app.found_desk(None, None, plain, false)).expect("a plain Desk");
+        assert_eq!(listed(&rig), Vec::<String>::new());
     }
 
     /// A Desk with no directory is in the registry's set: its verbs answer.

@@ -63,7 +63,7 @@ fn named(value: &str, field: &str) -> Result<String, Reply> {
 }
 
 /// One item (`equity:AAPL`), or a `###` section keeping its name as written.
-fn listed(raw: &str) -> Result<Listed, Reply> {
+pub(crate) fn listed(raw: &str) -> Result<Listed, Reply> {
     let raw = Some(raw.trim())
         .filter(|symbol| !symbol.is_empty())
         .ok_or_else(|| Reply::refusal(Code::BadAsk, "symbol is an item, not blank"))?;
