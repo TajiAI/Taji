@@ -72,6 +72,11 @@ const LINKED = { ready: ["ibkr"], mixed: ["alpaca", "ibkr"], partial: ["massive"
 
 const NAMES: Record<string, string> = { alpaca: "Alpaca", databento: "Databento", ibkr: "Interactive Brokers", massive: "Massive", "robinhood-web": "Robinhood Web", tradestation: "TradeStation" };
 const list = (ids: string[], last: string) => ids.map((id) => NAMES[id]!).reduce((so, one, at) => (at === 0 ? one : at === ids.length - 1 ? `${so} ${last} ${one}` : `${so}, ${one}`), "");
+/** `head` and at most two names, the rest counted, as the kernel's `words::few`. */
+const few = (head: string, ids: string[]) => {
+  const names = ids.map((id) => NAMES[id]!);
+  return names.length === 0 ? head : `${head} · ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}`;
+};
 
 /** `catalog/product/statistics`: its readiness on each class `covered`'s providers state statistics on, as the kernel words it (`plugin/readiness.rs`). */
 export function statsRow(covered: Coverage): Tree {
@@ -80,10 +85,10 @@ export function statsRow(covered: Coverage): Tree {
     const ids = (linked: boolean) => on.filter((row) => row.linked === linked).map((row) => row.provider).sort();
     const [asked, would] = [ids(true), ids(false)];
     const words = cls === "equity" ? "equities" : "indexes";
-    if (asked.length > 0) return { class: cls, missing: [], sentence: `Ready: option statistics from ${list(asked, "or")}` };
-    return { class: cls, missing: [{ product: "statistics", providers: would, span: "now" }], sentence: `Needs option statistics on ${words}: link ${list(would, "or")}` };
+    if (asked.length > 0) return { class: cls, missing: [], sentence: `Ready: option statistics from ${list(asked, "or")}`, short: few("Ready", asked) };
+    return { class: cls, missing: [{ product: "statistics", providers: would, span: "now" }], sentence: `Needs option statistics on ${words}: link ${list(would, "or")}`, short: few("Needs a source", would) };
   });
-  return { id: "statistics", kind: "product", title: "Option statistics", about: "Option statistics for a symbol: implied and historical volatility, volume and open interest.", origin: "taji", needs: [], schema: null, columns: null, readiness };
+  return { id: "statistics", kind: "product", title: "Option statistics", about: "Open interest, settlement prices and other figures an exchange publishes.", origin: "taji", needs: [], schema: null, columns: null, readiness };
 }
 
 /** The strip's scene `state` over `tree` (the SPY chain under its chart) and `base` coverage. */

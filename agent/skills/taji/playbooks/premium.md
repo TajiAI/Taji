@@ -1,6 +1,6 @@
 ---
 id: premium
-question: When implied volatility was where it is now, did the stock move more than the options priced?
+question: At today's implied volatility, did the stock move more than its options priced?
 params: {"symbol": {"about": "The underlying", "fills": "symbol", "default": "equity:SPY"},
   "within": {"about": "How near today's implied volatility a past day's must be, a fraction of it: 0.2 beside 30% keeps 24% to 36%", "default": 0.2},
   "horizons": {"about": "Sessions after each like day", "default": [20]}}

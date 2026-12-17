@@ -174,8 +174,8 @@ const linkable = () => {
 
 test("an installed row says its readiness in one line: ready, or its first need with Link; a plugin off says none", () => {
   const held = { version: "0.1.0", source: "installed" as const, publisher: "Taji", reason: null };
-  const flow = { ...held, id: "flow", enabled: true, layers: [{ label: "Liquidity", readiness: [{ class: "equity", sentence: NEEDS, missing: depth(["schwab", "ibkr"]) }, { class: "crypto", sentence: "Ready: order book from Alpaca", missing: [] }] }, { label: "Prints", readiness: [{ class: "equity", sentence: "Ready: trades from Alpaca", missing: [] }] }] };
-  const pool = { ...held, id: "pool", enabled: true, layers: [{ label: "Levels", readiness: [{ class: "equity", sentence: "Ready: trades from Alpaca", missing: [] }, { class: "future", sentence: "Ready: trades from Yahoo Finance", missing: [] }] }] };
+  const flow = { ...held, id: "flow", enabled: true, layers: [{ label: "Liquidity", readiness: [{ class: "equity", sentence: NEEDS, short: "", missing: depth(["schwab", "ibkr"]) }, { class: "crypto", sentence: "Ready: order book from Alpaca", short: "", missing: [] }] }, { label: "Prints", readiness: [{ class: "equity", sentence: "Ready: trades from Alpaca", short: "", missing: [] }] }] };
+  const pool = { ...held, id: "pool", enabled: true, layers: [{ label: "Levels", readiness: [{ class: "equity", sentence: "Ready: trades from Alpaca", short: "", missing: [] }, { class: "future", sentence: "Ready: trades from Yahoo Finance", short: "", missing: [] }] }] };
   const off = { ...pool, id: "off", enabled: false, reason: "disabled" };
   const markup = drawn(<List rows={[flow, pool, off]} offers={[]} refused={null} onOffer={() => {}} onShipped={() => {}} onUninstall={() => {}} onLink={() => {}} onLive={() => {}} />, linkable());
   expect(markup).toContain(`data-eid="plugins.row.flow.ready" data-ready="link">${NEEDS}</div>`);
@@ -186,7 +186,7 @@ test("an installed row says its readiness in one line: ready, or its first need 
 });
 
 test("the consent page lists what it needs, a line per class, before the kernel's lines; Link only where a form readies it", () => {
-  const offer: Offer = { ...BARE, layers: [{ label: "Liquidity", readiness: [{ class: "equity", sentence: "Needs order book on equities: link Schwab", missing: depth(["schwab"]) }, { class: "future", sentence: "Needs order book on futures: turn on Interactive Brokers", missing: depth(["ibkr"]) }, { class: "crypto", sentence: "Ready: order book from Alpaca", missing: [] }] }] };
+  const offer: Offer = { ...BARE, layers: [{ label: "Liquidity", readiness: [{ class: "equity", sentence: "Needs order book on equities: link Schwab", short: "", missing: depth(["schwab"]) }, { class: "future", sentence: "Needs order book on futures: turn on Interactive Brokers", short: "", missing: depth(["ibkr"]) }, { class: "crypto", sentence: "Ready: order book from Alpaca", short: "", missing: [] }] }] };
   const markup = drawn(<Consent offered={offer} onBack={() => {}} onLink={() => {}} />, linkable());
   const rows = [...markup.matchAll(/<li data-eid="plugins\.needs\.(\w+)" data-ready="(\w+)">(.*?)<\/li>/gs)].map(([, cls, state, inner]) => [cls, state, inner!.replace(/<[^>]+>/g, "|")]);
   expect(rows.map(([cls, state]) => [cls, state])).toEqual([

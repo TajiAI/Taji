@@ -519,6 +519,7 @@ Schema types `Ui`, `UiPane`, `UiItem` and `UiLayer`. The window half: panes and 
 |---|---|---|---|
 | `kind` | string | required | the pane kind's word |
 | `label` | string | required | the name the window shows |
+| `description` | string | none | what the pane shows, one sentence of at most 200 characters, no control character: the catalog's line under its label |
 | `reads` | string list | none | the `GET` routes the pane draws as the wire's route table spells them (`/get/bars`, `/read/desk/<id>/layout`), unique, `^/[^\s?#]+$`. `GET /read/desk/<id>/layout` carries them per pane; install refuses 400 `reads` unless the table or the plugin's own products (`/get/<id>.<name>`) hold each |
 | `icon` | string | none | the dock's and the gallery's glyph: `ui/<name>.svg` or `.png` |
 | `page` | bool | `false` | the left bar opens the pane on the active desk under its own icon and label, as it opens Taji's own views, and a phone shows none; more than 4 of a plugin's panes is refused. Installing asks your consent to each with the line `Adds “<label>” to Taji's left bar as a page.`; a plugin your agent writes adds its pages with no consent asked, as it starts with none ([P6](../architecture/constraints.md#p6-installing-a-plugin-is-your-act-a-plugin-your-agent-writes-starts-named-and-you-stop-it)) |

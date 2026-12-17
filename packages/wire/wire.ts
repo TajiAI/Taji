@@ -2489,6 +2489,12 @@ export interface components {
                  * (or `to sign in`) while its `[sign_in]` is unlinked.
                  */
                 sentence: string;
+                /**
+                 * The same in a list's few words: `Ready · Yahoo Finance`,
+                 * `Needs a source · Alpaca, Databento +2` or `Not available`; a written
+                 * plugin's product checking or waiting for you, its `sentence`.
+                 */
+                short: string;
             }[];
             /** An indicator's or layer's settings, a pane's props, a product's query words, a playbook's params, as a JSON Schema. */
             schema?: components["schemas"]["Schema"];
@@ -9418,6 +9424,12 @@ export interface components {
                  * (or `to sign in`) while its `[sign_in]` is unlinked.
                  */
                 sentence: string;
+                /**
+                 * The same in a list's few words: `Ready · Yahoo Finance`,
+                 * `Needs a source · Alpaca, Databento +2` or `Not available`; a written
+                 * plugin's product checking or waiting for you, its `sentence`.
+                 */
+                short: string;
             }[];
             /** What the answer must state, gaps included. */
             say: string;
@@ -9462,6 +9474,12 @@ export interface components {
                  * (or `to sign in`) while its `[sign_in]` is unlinked.
                  */
                 sentence: string;
+                /**
+                 * The same in a list's few words: `Ready · Yahoo Finance`,
+                 * `Needs a source · Alpaca, Databento +2` or `Not available`; a written
+                 * plugin's product checking or waiting for you, its `sentence`.
+                 */
+                short: string;
             }[];
         };
         /** A playbook's run: the params it is given. */
@@ -9832,6 +9850,12 @@ export interface components {
                  * (or `to sign in`) while its `[sign_in]` is unlinked.
                  */
                 sentence: string;
+                /**
+                 * The same in a list's few words: `Ready · Yahoo Finance`,
+                 * `Needs a source · Alpaca, Databento +2` or `Not available`; a written
+                 * plugin's product checking or waiting for you, its `sentence`.
+                 */
+                short: string;
             }[];
             /** A stock renderer of the product's shape (`taji.marks` drawing its `marks`), or `ui/<name>.js`. */
             renderer: string;
@@ -9923,6 +9947,12 @@ export interface components {
                  * (or `to sign in`) while its `[sign_in]` is unlinked.
                  */
                 sentence: string;
+                /**
+                 * The same in a list's few words: `Ready · Yahoo Finance`,
+                 * `Needs a source · Alpaca, Databento +2` or `Not available`; a written
+                 * plugin's product checking or waiting for you, its `sentence`.
+                 */
+                short: string;
             }[];
         };
         /** A pane kind whose window half is compiled in. */
@@ -9966,6 +9996,12 @@ export interface components {
                  * (or `to sign in`) while its `[sign_in]` is unlinked.
                  */
                 sentence: string;
+                /**
+                 * The same in a list's few words: `Ready · Yahoo Finance`,
+                 * `Needs a source · Alpaca, Databento +2` or `Not available`; a written
+                 * plugin's product checking or waiting for you, its `sentence`.
+                 */
+                short: string;
             }[];
         };
         /** One program of the plugin. */

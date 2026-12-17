@@ -1088,6 +1088,9 @@ pub struct UiPane {
     pub kind: String,
     /// The name the window shows for the pane, 1 to 40 characters.
     pub label: String,
+    /// What the pane shows, one sentence of at most 200 characters: the catalog's line under its label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The `GET` routes it draws, as the wire's route table spells them
     /// (`/get/bars`, `/read/desk/<id>/layout`): what an agent reads to see it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1232,17 +1235,21 @@ impl UiDecl {
                 item.id, item.slot
             ));
         }
-        for item in &self.items {
-            let why = match item.hint.as_deref() {
-                Some(hint) if hint.chars().count() > 200 => Some("is over 200 characters"),
-                Some(hint) if hint.chars().any(char::is_control) => {
-                    Some("holds a control character")
-                }
-                _ => None,
-            };
-            if let Some(why) = why {
-                return Err(format!("[[ui.items]] `{}`: `hint` {why}", item.id));
-            }
+        // A pane's description and an item's hint: a line of at most 200 characters.
+        let line = |text: Option<&str>| match text {
+            Some(text) if text.chars().count() > 200 => Some("is over 200 characters"),
+            Some(text) if text.chars().any(char::is_control) => Some("holds a control character"),
+            _ => None,
+        };
+        if let Some((pane, why)) =
+            (self.panes.iter()).find_map(|p| Some((p, line(p.description.as_deref())?)))
+        {
+            return Err(format!("[[ui.panes]] `{}`: `description` {why}", pane.kind));
+        }
+        if let Some((item, why)) =
+            (self.items.iter()).find_map(|i| Some((i, line(i.hint.as_deref())?)))
+        {
+            return Err(format!("[[ui.items]] `{}`: `hint` {why}", item.id));
         }
         for layer in &self.layers {
             let at = &layer.id;
@@ -5768,6 +5775,7 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
 [[ui.panes]]
 kind = "hi.levels"
 label = "Levels"
+description = "Each session's levels."
 reads = ["/get/bars", "/read/desk/<id>/layout"]
 icon = "ui/levels.svg"
 
@@ -5799,6 +5807,7 @@ hint = "a symbol or two"
                     UiPane {
                         kind: "hi.levels".into(),
                         label: "Levels".into(),
+                        description: Some("Each session's levels.".into()),
                         reads: vec!["/get/bars".into(), "/read/desk/<id>/layout".into()],
                         icon: Some("ui/levels.svg".into()),
                         page: false,
@@ -5806,6 +5815,7 @@ hint = "a symbol or two"
                     UiPane {
                         kind: "hi.say".into(),
                         label: "Say".into(),
+                        description: None,
                         reads: vec![],
                         icon: None,
                         page: false,
@@ -5861,7 +5871,7 @@ hint = "a symbol or two"
         let plain = Manifest::parse(&windowed(UI)).ui.unwrap();
         assert_eq!(
             serde_json::to_string(&plain.panes).unwrap(),
-            r#"[{"kind":"hi.levels","label":"Levels","reads":["/get/bars","/read/desk/<id>/layout"],"icon":"ui/levels.svg"},{"kind":"hi.say","label":"Say"}]"#,
+            r#"[{"kind":"hi.levels","label":"Levels","description":"Each session's levels.","reads":["/get/bars","/read/desk/<id>/layout"],"icon":"ui/levels.svg"},{"kind":"hi.say","label":"Say"}]"#,
             "absent is false, and serializes as before"
         );
     }
@@ -5969,6 +5979,7 @@ hint = "a symbol or two"
         }
         assert!(Manifest::try_parse(&windowed(&iconed("ui/say-2.png"))).is_ok());
         let hinted = |hint: &str| format!("{}hint = \"{hint}\"\n", item("composer.command@1"));
+        let described = |text: &str| format!("{}description = \"{text}\"\n", pane("hi.say", "Say"));
         for (hint, why) in [
             ("a\\tb", "holds a control character"),
             (&"x".repeat(201), "is over 200 characters"),
@@ -5977,7 +5988,12 @@ hint = "a symbol or two"
                 &windowed(&hinted(hint)),
                 &format!("[[ui.items]] `hi.mark`: `hint` {why}"),
             );
+            refused(
+                &windowed(&described(hint)),
+                &format!("[[ui.panes]] `hi.say`: `description` {why}"),
+            );
         }
+        assert!(Manifest::try_parse(&windowed(&described(&"é".repeat(200)))).is_ok());
         assert!(Manifest::try_parse(&windowed(&hinted(&"é".repeat(200)))).is_ok());
         for slot in [
             "chart.menu",

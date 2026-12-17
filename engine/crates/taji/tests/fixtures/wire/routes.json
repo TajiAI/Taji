@@ -19588,7 +19588,7 @@
       "summary": "200 `PluginHealth` (`crate::written::health`), any plugin Taji runs: `state` `off` (disabled, or not seated), `starting` (seated, its process not past its hell…"
     },
     {
-      "doc": "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels.\nColumns: ts_utc int, open decimal, prior_close decimal, prior_high decimal, prior_low decimal, week_high decimal?, week_low decimal?, month_high decimal?, month_low decimal?, swing_above decimal?, swing_below decimal?, gap_pct float, gap_atr float?, outside string, basis string",
+      "doc": "Each regular session's opening gap and the prior session's, week's, month's and swing levels.\nColumns: ts_utc int, open decimal, prior_close decimal, prior_high decimal, prior_low decimal, week_high decimal?, week_low decimal?, month_high decimal?, month_low decimal?, swing_above decimal?, swing_below decimal?, gap_pct float, gap_atr float?, outside string, basis string",
       "effect": "read",
       "method": "GET",
       "plugin": "taji",
@@ -19653,10 +19653,10 @@
         "page",
         "sheet"
       ],
-      "summary": "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels."
+      "summary": "Each regular session's opening gap and the prior session's, week's, month's and swing levels."
     },
     {
-      "doc": "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path.\nColumns: ts_utc int, p10 float, p25 float, median float, p75 float, p90 float, n int, inside int, lines list<float>, near int",
+      "doc": "A path study's price bands and past paths, one row per bar from today's entry.\nColumns: ts_utc int, p10 float, p25 float, median float, p75 float, p90 float, n int, inside int, lines list<float>, near int",
       "effect": "read",
       "method": "GET",
       "plugin": "taji",
@@ -19715,7 +19715,7 @@
         "page",
         "sheet"
       ],
-      "summary": "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path."
+      "summary": "A path study's price bands and past paths, one row per bar from today's entry."
     }
   ],
   "version": "[VERSION]"

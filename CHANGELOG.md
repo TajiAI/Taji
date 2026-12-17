@@ -6,6 +6,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Added
 
+- Wire 0.10.0, additive: each class of a `readiness` carries `short`, the sentence in a list's few words (`Ready · Yahoo Finance`, `Needs a source · Alpaca, Databento +2`, `Not available`); the Catalog shows it, the sentence in its tip.
+- Plugin API 0.4.0, additive: a `[[ui.panes]]` row may carry `description`, one sentence of at most 200 characters, the catalog's line under its label (`UiPane.description` in taji.json).
 - Wire 0.10.0, additive: an approval carries `stakes` (`Stakes`: the act's verb, one sentence, side, cost, share of buying power, stops, risk, fee and rows), a strategy's arm and resume too; an agent permission's `acts` carries `stakes` and `waits`, and where `waits` names a later approval the kernel answers the permission `allow_once` unframed; `GET /read/trading/<acct>/awaiting` lists the orders waiting for approval on an account (`AwaitingOrders`), framed `changed trading/<acct>/awaiting`.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `AwaitingOrder` and `AwaitingOrders`, and a pane with `[ui] trades` may read `trading/<acct>/awaiting`; the chart draws an order waiting for approval faded at its prices, each pill `Awaiting approval`.
 - Wire 0.10.0, additive: an alert's fire, a fault of a tool your agent wrote and a strategy Taji held can each start a turn of your agent on a chat of its own, only where you opted in (`notify.agent` on a watch; the setting `taji.agent.wakes`), which on the agent's token waits for your approval. `GET /read/agent/wakes` lists those turns (`WakeLog`) and `POST /verb/agent/wakes/read` marks them read; the refusal code `wake` is new.
