@@ -18294,7 +18294,11 @@ schema = { type = "object" }
         }
 
         fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
-            None
+            Some(taji_plugin::vendor::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
         }
 
         async fn probe(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Plan> {
@@ -18343,6 +18347,10 @@ schema = { type = "object" }
             rig.app.tokio_handle.clone(),
             taji_trading::hub::store::Store::temp(),
         );
+        for id in ["reopens-src", "stays-src"] {
+            let p = taji_brokerage::ProviderId::from_wire(id).expect("registered");
+            taji_trading::hub::fake::reseat(&hub, p);
+        }
         rig.app.trading.hold(hub);
         let mut posted = |provider: &str| {
             let body = json!({ "provider": provider });
@@ -20380,8 +20388,9 @@ mod vault_derive_tests {
     fn a_web_start_while_its_child_runs_is_refused_linking() {
         let _sealed = Sealed::new();
         let mut rig = rig();
-        rig.app.linking.web_spawned(taji_robinhood_web::provider());
-        let start = json!({ "venue": "robinhood-web" });
+        let captured = crate::wire::fixture::captured();
+        rig.app.linking.web_spawned(captured);
+        let start = json!({ "venue": captured.wire() });
         let reply = rig
             .app
             .answer_wire(&ask("POST", "/verb/link/venue/start", &start.to_string()))
@@ -20392,20 +20401,21 @@ mod vault_derive_tests {
             (
                 409,
                 json!({ "error": "linking", "reason": "a link is in flight",
-                    "record": "robinhood-web", "verb": "venue/start" })
+                    "record": "captured-web", "verb": "venue/start" })
             )
         );
     }
 
     /// `taji-link`, not the window, posts the web sign-in's pair, so the
-    /// window settles on `link.last` and a frame naming `robinhood-web`; a
+    /// window settles on `link.last` and a frame naming its provider; a
     /// refusal carries its word in both.
     #[test]
     fn a_refused_web_pair_is_last_and_framed_under_its_record() {
         let _sealed = Sealed::new();
         let mut rig = rig();
         let mut heard = rig.app.changes.subscribe();
-        let pair = json!({ "provider": "robinhood-web", "key": "k", "secret": "s" });
+        let captured = crate::wire::fixture::captured();
+        let pair = json!({ "provider": captured.wire(), "key": "k", "secret": "s" });
         let reply = rig
             .app
             .answer_wire(&ask("POST", "/verb/link/data/link", &pair.to_string()))
@@ -20414,7 +20424,7 @@ mod vault_derive_tests {
         let last = rig.app.linking.node().1;
         assert_eq!(
             (&last["record"], &last["ok"], &last["err"]),
-            (&json!("robinhood-web"), &json!(false), &json!("vault"))
+            (&json!("captured-web"), &json!(false), &json!("vault"))
         );
         let framed: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
             .map(|crate::wire::ws::Stamped(_, event)| event)
@@ -20422,7 +20432,7 @@ mod vault_derive_tests {
         assert_eq!(
             framed,
             [taji_trading::ModelEvent::Link {
-                record: "robinhood-web".into(),
+                record: "captured-web".into(),
                 err: Some("vault".into()),
             }]
         );

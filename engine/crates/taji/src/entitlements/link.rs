@@ -1193,8 +1193,9 @@ mod tests {
         assert_eq!(locked_providers_at(dir.path()), [taji_alpaca::provider()]);
     }
 
-    /// A run with nothing linked: no venue entry, no account row, and each
-    /// provider seated on its own record `null` rather than absent.
+    /// A run with nothing linked: no venue entry, no account row, each
+    /// provider seated on its own record `null` rather than absent, and an
+    /// opt-in keyless provider off.
     #[test]
     fn nothing_linked_is_an_empty_venues_map() {
         let dir = tempfile::tempdir().unwrap();
@@ -1203,7 +1204,13 @@ mod tests {
         assert_eq!(link["accounts"], json!([]), "{link}");
         assert_eq!(
             link["data"],
-            json!({ "databento": null, "fred": null, "massive": null, "robinhood-web": null, "unusual-whales": null }),
+            json!({
+                "databento": null,
+                "fred": null,
+                "massive": null,
+                "robinhood-web": {"enabled": false, "expired": false, "tier": null},
+                "unusual-whales": null
+            }),
             "{link}"
         );
         assert_eq!(link["data_budget"], Value::Null, "{link}");
@@ -1405,6 +1412,7 @@ ALPACA_API_SECRET=s
             data_linked_at(dir.path()),
             [
                 taji_alpaca::provider(),
+                taji_robinhood_web::provider(),
                 taji_edgar::provider(),
                 cboe_daily::provider(),
                 ssga::provider(),
@@ -1453,40 +1461,57 @@ ALPACA_API_SECRET=s
         );
     }
 
-    /// A sealed Robinhood web sign-in's row has no tier, and is not expired
-    /// while no seated chain was refused as spent.
+    /// A sealed captured sign-in's row has no tier, and is not expired while
+    /// no seated chain was refused as spent.
     #[test]
-    fn a_robinhood_web_sign_in_reads_its_sources_row() {
-        let plugins = crate::wire::fixture::composed();
+    fn a_captured_sign_in_reads_its_sources_row() {
+        static CAPTURED: Facts = Facts {
+            id: "row-captured",
+            seat: Seat::Captured,
+            ..Facts::NONE
+        };
+        static VENDORS: std::sync::OnceLock<taji_trading::hub::Vendors> =
+            std::sync::OnceLock::new();
+        let vendors = VENDORS.get_or_init(|| {
+            let make: Make = Arc::new(|| Arc::new(Declared(&CAPTURED)) as Arc<dyn Source>);
+            let mut vendors = taji_trading::hub::Vendors::default();
+            vendors
+                .add(vec![make], Vec::new(), Vec::new())
+                .expect("admitted");
+            vendors
+        });
         let dir = tempfile::tempdir().unwrap();
         let vault = taji_secrets::VaultHandle::open(dir.path())
-            .and_then(|h| h.unlock(&taji_secrets::SecretBytes::from_slice(b"web-link-test")))
+            .and_then(|h| {
+                h.unlock(&taji_secrets::SecretBytes::from_slice(
+                    b"captured-link-test",
+                ))
+            })
             .unwrap();
         assert!(taji_secrets::pair::store(
             Some(&vault),
-            taji_robinhood_web::provider().wire(),
+            "row-captured",
             "refresh-FAKE",
             "device-FAKE"
         ));
-        let web = overlay(
-            &skeleton_at(dir.path(), &[], plugins.vendors(), Vec::new),
+        let row = overlay(
+            &skeleton_at(dir.path(), &[], vendors, Vec::new),
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             &std::collections::BTreeSet::new(),
-            plugins.vendors(),
+            vendors,
             taji_trading::hub::grants::Grants::default,
             Vec::new,
             |_| false,
             |_| false,
-            |p, grants| taji_trading::hub::link_tier(plugins.vendors(), None, p, grants),
-        )["data"]["robinhood-web"]
+            |_, _| None,
+        )["data"]["row-captured"]
             .clone();
         assert_eq!(
-            web,
+            row,
             json!({"enabled": true, "tier": null, "expired": false})
         );
-        assert!(data_linked_at(dir.path()).contains(&taji_robinhood_web::provider()));
     }
 
     /// A source that declares its facts and reads nothing.
