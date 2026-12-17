@@ -206,7 +206,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -246,7 +247,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -286,7 +288,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -411,7 +414,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -560,7 +564,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -600,7 +605,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -640,7 +646,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -774,7 +781,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -890,7 +898,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1024,7 +1033,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1169,7 +1179,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1266,7 +1277,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1372,7 +1384,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1440,7 +1453,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1567,7 +1581,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1642,7 +1657,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1780,7 +1796,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1890,7 +1907,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -1927,7 +1945,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2001,7 +2020,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2030,7 +2050,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2200,7 +2221,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2277,7 +2299,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2327,7 +2350,10 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {
+        "bars": "with Robinhood Legend on"
+      }
     },
     {
       "adjustments": [
@@ -2418,7 +2444,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2502,7 +2529,10 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {
+        "bars": "with Robinhood Legend on"
+      }
     },
     {
       "adjustments": [
@@ -2539,7 +2569,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2576,7 +2607,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2812,7 +2844,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -2927,7 +2960,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -3068,7 +3102,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -3220,7 +3255,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -3343,7 +3379,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -3381,7 +3418,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -3464,7 +3502,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -3522,7 +3561,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -3559,7 +3599,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -3598,7 +3639,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -3666,7 +3708,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -3693,7 +3736,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -3720,7 +3764,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -3747,7 +3792,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -3943,7 +3989,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4053,7 +4100,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4188,7 +4236,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4337,7 +4386,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4461,7 +4511,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4592,7 +4643,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4658,7 +4710,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4801,7 +4854,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4881,7 +4935,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -4974,7 +5029,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -5084,7 +5140,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -5121,7 +5178,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -5176,7 +5234,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -5213,7 +5272,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5240,7 +5300,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5267,7 +5328,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5345,7 +5407,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5372,7 +5435,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5399,7 +5463,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5442,7 +5507,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5469,7 +5535,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5529,7 +5596,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5556,7 +5624,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5583,7 +5652,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5610,7 +5680,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5637,7 +5708,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5664,7 +5736,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5691,7 +5764,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5718,7 +5792,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5745,7 +5820,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5772,7 +5848,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5799,7 +5876,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5826,7 +5904,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5853,7 +5932,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -5880,7 +5960,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -6056,7 +6137,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -6147,7 +6229,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -6245,7 +6328,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -6316,7 +6400,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -6411,7 +6496,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -6448,7 +6534,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [
@@ -6508,7 +6595,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6535,7 +6623,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6585,7 +6674,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6612,7 +6702,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6639,7 +6730,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6666,7 +6758,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6693,7 +6786,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6720,7 +6814,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6747,7 +6842,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6781,7 +6877,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6808,7 +6905,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6835,7 +6933,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6862,7 +6961,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6889,7 +6989,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6916,7 +7017,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6951,7 +7053,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -6986,7 +7089,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7021,7 +7125,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7056,7 +7161,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7110,7 +7216,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7145,7 +7252,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7180,7 +7288,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7207,7 +7316,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7234,7 +7344,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7261,7 +7372,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7288,7 +7400,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7343,7 +7456,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7370,7 +7484,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7397,7 +7512,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7432,7 +7548,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7467,7 +7584,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7502,7 +7620,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7537,7 +7656,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7589,7 +7709,8 @@
       },
       "sampled": [],
       "serves": true,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7624,7 +7745,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     },
     {
       "adjustments": [],
@@ -7659,7 +7781,8 @@
       },
       "sampled": [],
       "serves": false,
-      "unseated": null
+      "unseated": null,
+      "with_option": {}
     }
   ],
   "economic": {

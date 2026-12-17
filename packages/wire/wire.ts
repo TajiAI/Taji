@@ -12510,6 +12510,8 @@ export interface components {
             serves: boolean;
             /** Why a source whose data is on did not seat (`<provider> is not running: <why>`, the words a read of it is refused 501 in); `null` where it seated or was never asked. */
             unseated: (string | null);
+            /** Per product only an option serves for the class, by product word, `with <option label> on`; empty where none. */
+            with_option: { [key: string]: string };
         };
         /**
          * A figure a Desk custom, a written plugin or a process plugin computed:
