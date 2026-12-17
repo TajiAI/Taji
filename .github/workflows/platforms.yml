@@ -266,8 +266,10 @@ jobs:
         env:
           WRITTEN_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/written_gate.sh "$RUNNER_TEMP/stage"
-      # Yahoo and the crypto venues, keyless.
+      # Yahoo and the crypto venues, keyless; Seatbelt admits their plugins.
       - if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        env:
+          PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh "$RUNNER_TEMP/stage"
       - *sccache-stats
 
@@ -527,8 +529,10 @@ jobs:
         env:
           WRITTEN_GATE_SANDBOX: refused
         run: bash engine/crates/taji/scripts/written_gate.sh "$STAGE"
-      # Yahoo and the crypto venues, keyless.
+      # The same refusal shuts Yahoo's and the crypto venues' plugins, and the gate holds it.
       - if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        env:
+          PACKAGE_GATE_SANDBOX: refused
         run: bash engine/crates/taji/scripts/package_gate.sh "$STAGE"
 
   sandbox-windows:
