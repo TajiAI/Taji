@@ -13721,10 +13721,21 @@
           "reopen": {
             "description": "Whether `POST /verb/link/data/reopen` `{provider}` starts it again.",
             "type": "boolean"
+          },
+          "state": {
+            "description": "Who acts: `starting` (nobody yet), `sign_in` (the person signs in), `retrying` (the provider, on its own) or `stopped` (the person reopens).",
+            "enum": [
+              "starting",
+              "sign_in",
+              "retrying",
+              "stopped"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "provider",
+          "state",
           "reason",
           "reopen"
         ],
@@ -25338,6 +25349,13 @@
       "Liveness": {
         "description": "Whether the feed is up, folded off `data/hub`: the worst state any upstream\nis in, and the newest instant any of them delivered. Staleness is the\nreader's subtraction, not a classification made here.",
         "properties": {
+          "down": {
+            "description": "Each linked provider whose source is down, whatever class it reads.",
+            "items": {
+              "$ref": "#/components/schemas/DownProvider"
+            },
+            "type": "array"
+          },
           "last_tick_utc": {
             "description": "The newest wall second any upstream delivered, `null` for none.",
             "format": "int64",
@@ -25360,7 +25378,8 @@
         "required": [
           "state",
           "last_tick_utc",
-          "upstreams"
+          "upstreams",
+          "down"
         ],
         "type": "object"
       },
@@ -50371,7 +50390,7 @@
   "info": {
     "description": "The kernel's one interface: HTTP and WebSockets on `127.0.0.1`, used by the window, the MCP bridge, `taji ui` and scripts. Send `x-taji-token` on every request, read from `wire-token` in the state directory, where `wire-port` holds the port. Conventions, scopes, refusals and feeds: [Wire](https://docs.taji.is/reference/wire/).",
     "title": "Taji wire",
-    "version": "0.10.0"
+    "version": "0.11.0"
   },
   "openapi": "3.1.1",
   "paths": {
@@ -52026,7 +52045,6 @@
           "only": {
             "expiry": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "from": [
@@ -52034,17 +52052,14 @@
             ],
             "right": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "strike_max": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "strike_min": [
               "ibkr",
-              "robinhood-web",
               "tradestation"
             ],
             "to": [
@@ -55467,7 +55482,6 @@
               "edgar",
               "massive",
               "robinhood-agentic",
-              "robinhood-web",
               "yahoo"
             ]
           },
@@ -62385,6 +62399,7 @@
               "application/json": {
                 "example": {
                   "about": "The Desk's notes.",
+                  "forkable": false,
                   "id": "notes",
                   "kind": "pane",
                   "needs": [],
@@ -62675,12 +62690,6 @@
                           "cost": "free",
                           "from": null,
                           "history": "range",
-                          "link": "robinhood-web"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "range",
                           "link": "massive"
                         },
                         {
@@ -62714,12 +62723,6 @@
                           "from": null,
                           "history": "range",
                           "link": "tradestation"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "range",
-                          "link": "robinhood-web"
                         },
                         {
                           "cost": "free",
@@ -62764,6 +62767,18 @@
                           "from": null,
                           "history": "range",
                           "link": "ibkr"
+                        },
+                        {
+                          "cost": "free",
+                          "from": null,
+                          "history": "range",
+                          "link": "coinbase"
+                        },
+                        {
+                          "cost": "free",
+                          "from": null,
+                          "history": "range",
+                          "link": "kraken"
                         }
                       ],
                       "from": null,
@@ -62829,12 +62844,6 @@
                           "cost": "free",
                           "from": null,
                           "history": "today",
-                          "link": "robinhood-web"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "today",
                           "link": "massive"
                         },
                         {
@@ -62879,12 +62888,6 @@
                           "cost": "free",
                           "from": null,
                           "history": "today",
-                          "link": "robinhood-web"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "today",
                           "link": "massive"
                         },
                         {
@@ -62924,12 +62927,6 @@
                           "from": null,
                           "history": "today",
                           "link": "robinhood-agentic"
-                        },
-                        {
-                          "cost": "free",
-                          "from": null,
-                          "history": "today",
-                          "link": "robinhood-web"
                         },
                         {
                           "cost": "free",
@@ -63289,7 +63286,7 @@
     },
     "/read/data/liveness": {
       "get": {
-        "description": "200 `Liveness` — whether the feed is up, folded off those rows. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
+        "description": "200 `Liveness` — whether the feed is up, folded off those rows, and `down` `[{provider, reason, reopen}]` each linked provider whose source is down, whatever class it reads, as a bars `status` names it. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
         "operationId": "read.data.liveness",
         "parameters": [],
         "responses": {
@@ -66805,7 +66802,11 @@
                     },
                     "fred": null,
                     "massive": null,
-                    "robinhood-web": null,
+                    "robinhood-web": {
+                      "enabled": false,
+                      "expired": false,
+                      "tier": null
+                    },
                     "unusual-whales": null
                   },
                   "data_budget": null,
@@ -81482,7 +81483,7 @@
     },
     "/verb/link/data/reopen": {
       "post": {
-        "description": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen. The `agent` token's call parks for the user's approval (any verb, below)",
+        "description": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below)",
         "operationId": "verb.link.data.reopen",
         "parameters": [],
         "requestBody": {
@@ -82311,7 +82312,7 @@
     },
     "/verb/link/venue/cancel": {
       "post": {
-        "description": "`Nothing`; ends the link in flight: its blocked call answers 409 `cancelled` (framed `failed link`, read at `last.err`) and this one 200 `LinkCancelled`; 409 `idle` when nothing is in flight. The one credential verb the lock admits",
+        "description": "`Nothing`; ends the link in flight, a live one still waiting on the device's proof included: its blocked call answers 409 `cancelled` (framed `failed link`, read at `last.err`) and this one 200 `LinkCancelled`; 409 `idle` when nothing is in flight. The one credential verb the lock admits",
         "operationId": "verb.link.venue.cancel",
         "parameters": [],
         "requestBody": {
@@ -82376,7 +82377,7 @@
     },
     "/verb/link/venue/link": {
       "post": {
-        "description": "`VenueLink` — `live` seals the pair under the venue's live record and mints a live account row; on the agentic venue it is live either way (the venue has no paper account) and the pair is the grant's `{key: refresh token, secret: DCR client id}`; on a gateway venue there is no pair and `live?: bool` is the live-intent rule's (`env: live` without `live: true` 409 `live_intent`, `live: true` on paper 409 `not_live`, before the vault): the ceremony walks this env's ports on 127.0.0.1 (paper 4002 then 7497, live 4001 then 7496) and client ids 1701, 1703, 1705 on 326, and seals the Gateway whose login lists the env's accounts as `{key: host:port, secret: client id}` (under its live record for live); a typed `key`+`secret` is the scripted override; it fails `not_running` (no port accepted TCP), `unreachable` (the handshake or the listing failed), `client_id` (every id 326), `no_accounts`, or `env` when the login's accounts are not the env's (`DU` is paper); on a futures venue the body is `{name, password, cid, sec}` in place of a pair (a missing field is 400 naming it): the kernel logs in on the env's host (demo for paper), lists the accounts and seals `{method: login, name, password, cid, sec, device_id}` (under its live record for live; `device_id` minted once and kept across relinks), a refused login answering 409 `{\"error\": \"denied\", \"reason\": <the venue's errorText>, \"record\"}` and a locked-out one `captcha` or `penalized`; 409 `vault` before any dial on a vault that is not open (any venue), 400 `bad_ask` for a venue word this build does not have, for an `env` of any other word, `live` on a venue whose live credential is not a pasted pair (the refresh-token venue signs in), or `paper` on a venue with no paper account. A body that seals a live record (`env: live`, `live: true` on a gateway venue, the agentic venue) while `link.vault.device.enrolled` is `true` has the kernel ask the device itself after that `vault` check, before any dial (one prompt, as `vault/unlock_device` asks): 409 `cancelled`, `device_unavailable` or `device_invalid` dial and seal nothing; while it asks, every other credential verb but `lock` is 409 `vault_busy`, and a `lock` wins, the link answering 409 `vault`. It BLOCKS until the link ends (90 s at most, counted after that proof, then `timeout`), never for the boot it starts: 200 `VenueLinked` once the record is sealed and its rows minted, each row as `link.accounts` says it then (on a first link or a rotation `state` `connecting`, `bound` false, `reason` `connecting to <venue>`, while the boot it started brings the row up; `bound` only where nothing boots, `settling` true on a row an earlier flight still carries), and the venue's tier (`null` for none), or 409 `{error, reason, record}` with the tag word; `changed link`/`failed link` frame the same, and the row's `bound` arrives on a later `changed link` frame or a read of `link/accounts`. Every credential verb (`vault/*`, `venue/*` but `cancel`, `data/*`) is 409 `{\"error\": \"linking\", \"record\", \"verb\"}` while a link is in flight. On a venue that is already linked, `venue/link` REPLACES the stored pair and boots the order path again on it — the rotation is the same act as the first link. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`; 409 `gateway`, `captcha`, `client_id`, `env_mismatch`, `no_accounts`, `not_running`, `penalized` or `record` as the venue refuses, 502 `unreachable` where it does not answer",
+        "description": "`VenueLink` — `live` seals the pair under the venue's live record and mints a live account row; on the agentic venue it is live either way (the venue has no paper account) and the pair is the grant's `{key: refresh token, secret: DCR client id}`; on a gateway venue there is no pair and `live?: bool` is the live-intent rule's (`env: live` without `live: true` 409 `live_intent`, `live: true` on paper 409 `not_live`, before the vault): the ceremony walks this env's ports on 127.0.0.1 (paper 4002 then 7497, live 4001 then 7496) and client ids 1701, 1703, 1705 on 326, and seals the Gateway whose login lists the env's accounts as `{key: host:port, secret: client id}` (under its live record for live); a typed `key`+`secret` is the scripted override; it fails `not_running` (no port accepted TCP), `unreachable` (the handshake or the listing failed), `client_id` (every id 326), `no_accounts`, or `env` when the login's accounts are not the env's (`DU` is paper); on a futures venue the body is `{name, password, cid, sec}` in place of a pair (a missing field is 400 naming it): the kernel logs in on the env's host (demo for paper), lists the accounts and seals `{method: login, name, password, cid, sec, device_id}` (under its live record for live; `device_id` minted once and kept across relinks), a refused login answering 409 `{\"error\": \"denied\", \"reason\": <the venue's errorText>, \"record\"}` and a locked-out one `captcha` or `penalized`; 409 `vault` before any dial on a vault that is not open (any venue), 400 `bad_ask` for a venue word this build does not have, for an `env` of any other word, `live` on a venue whose live credential is not a pasted pair (the refresh-token venue signs in), or `paper` on a venue with no paper account. A body that seals a live record (`env: live`, `live: true` on a gateway venue, the agentic venue) while `link.vault.device.enrolled` is `true` has the kernel ask the device itself after that `vault` check, before any dial (one prompt, as `vault/unlock_device` asks): 409 `cancelled`, `device_unavailable` or `device_invalid` dial and seal nothing; while it asks, every other credential verb but `lock` and `venue/cancel` is 409 `vault_busy`, a `lock` wins, the link answering 409 `vault`, and a `venue/cancel` ends the link as it ends any (the prompt stays until answered or timed out, and lands nothing). It BLOCKS until the link ends (90 s at most, counted after that proof, then `timeout`), never for the boot it starts: 200 `VenueLinked` once the record is sealed and its rows minted, each row as `link.accounts` says it then (on a first link or a rotation `state` `connecting`, `bound` false, `reason` `connecting to <venue>`, while the boot it started brings the row up; `bound` only where nothing boots, `settling` true on a row an earlier flight still carries), and the venue's tier (`null` for none), or 409 `{error, reason, record}` with the tag word; `changed link`/`failed link` frame the same, and the row's `bound` arrives on a later `changed link` frame or a read of `link/accounts`. Every credential verb (`vault/*`, `venue/*` but `cancel`, `data/*`) is 409 `{\"error\": \"linking\", \"record\", \"verb\"}` while a link is in flight. On a venue that is already linked, `venue/link` REPLACES the stored pair and boots the order path again on it — the rotation is the same act as the first link. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`; 409 `gateway`, `captcha`, `client_id`, `env_mismatch`, `no_accounts`, `not_running`, `penalized` or `record` as the venue refuses, 502 `unreachable` where it does not answer",
         "operationId": "verb.link.venue.link",
         "parameters": [],
         "requestBody": {
@@ -82460,7 +82461,7 @@
     },
     "/verb/link/venue/oauth": {
       "post": {
-        "description": "`VenueSignIn` — `callback` an OAuth venue's alone, whose loopback serves TLS on one leaf certificate kept in the state dir, which macOS asks once to trust (the browser warns only where it is not trusted); that venue's rows are live, it has no paper; on it a body with neither `key` nor `secret` signs in again on the sealed record's key, secret and callback (a `callback` given wins), 409 `key` with none sealed. The kernel opens the venue's sign-in page itself (`link.linking.url` carries it), holds a loopback listener for the redirect, and BLOCKS for the sign-in, five minutes at most: `venue/link`'s 200 once the record, key and secret with it, is sealed and its rows minted, or 409 `denied`/`exchange`/`invalid_key`/`cancelled`, 504 `timeout`. 409 `vault` while the vault is not open; 400 `bad_ask` for a venue word this build does not have, a venue that takes a key instead, any other callback or one on a venue that fixes its own, a `key`/`secret` missing, a `callback` not a string. On the refresh-token venue, `refresh_token` given skips the sign-in page and the loopback: the kernel mints a token off it, lists the accounts and seals the same record, 409 `exchange` (the grant refused) or `invalid_key` (the accounts read refused) with nothing sealed; 400 `bad_ask` for `refresh_token` on any other venue, with a `callback`, or not a string; it crosses in the request only. The key and secret cross in the request only, never in an answer or a frame. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
+        "description": "`VenueSignIn` — `callback` an OAuth venue's alone, whose loopback serves TLS on one leaf certificate kept in the state dir, which macOS asks once to trust (the browser warns only where it is not trusted), and which has a live record alone; on it a body with neither `key` nor `secret` signs in again on the sealed record's key, secret and callback (a `callback` given wins), 409 `key` with none sealed. A sign-in mints a row for each account the venue lists, paper and live alike where its one record serves both envs, so on any venue that declares a live record it asks the device first as `venue/link` does, the same refusals before the page opens or a token is minted, nothing sealed. The kernel opens the venue's sign-in page itself (`link.linking.url` carries it), holds a loopback listener for the redirect, and BLOCKS for the sign-in, five minutes at most, counted after that proof: `venue/link`'s 200 once the record, key and secret with it, is sealed and its rows minted, or 409 `denied`/`exchange`/`invalid_key`/`cancelled`, 504 `timeout`. 409 `vault` while the vault is not open; 400 `bad_ask` for a venue word this build does not have, a venue that takes a key instead, any other callback or one on a venue that fixes its own, a `key`/`secret` missing, a `callback` not a string. On the refresh-token venue, `refresh_token` given skips the sign-in page and the loopback: the kernel mints a token off it, lists the accounts and seals the same record, 409 `exchange` (the grant refused) or `invalid_key` (the accounts read refused) with nothing sealed; 400 `bad_ask` for `refresh_token` on any other venue, with a `callback`, or not a string; it crosses in the request only. The key and secret cross in the request only, never in an answer or a frame. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
         "operationId": "verb.link.venue.oauth",
         "parameters": [],
         "requestBody": {

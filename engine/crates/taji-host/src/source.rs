@@ -32,8 +32,9 @@ use taji_plugin::vendor::chain::{ChainWindow, chain_body};
 use taji_plugin::vendor::types::canonical::ValidationError;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, validate_bars};
 use taji_plugin::vendor::{
-    Facts, KeyVerdict, OrderAction, OrderEvent, Pair, Plan, ProductKey, Rows, Seated, Source, Span,
-    TickAsk, TickEvent, TickTx, Unit, VendorError, Words, read, ticks, vendor_error,
+    DownState, Downed, Facts, KeyVerdict, OrderAction, OrderEvent, Pair, Plan, ProductKey, Rows,
+    Seated, Source, Span, TickAsk, TickEvent, TickTx, Unit, VendorError, Words, read, ticks,
+    vendor_error,
 };
 use taji_plugin::{
     ColumnType, Manifest, ProductDecl, Refusal, Shape, SignInDecl, SourceDecl, WordType,
@@ -1403,8 +1404,12 @@ impl Source for Remote {
         self.streams.as_ref()?.shut(self.provider, ask)
     }
 
-    fn down(&self) -> Option<String> {
-        self.process.status().err()
+    fn down(&self) -> Option<Downed> {
+        let reason = self.process.status().err()?;
+        Some(Downed {
+            state: DownState::Stopped,
+            reason,
+        })
     }
 }
 
@@ -4672,7 +4677,13 @@ pub(crate) mod tests {
             }
             let off = process.status().unwrap_err();
             assert!(off.contains("5th exit"), "{off}");
-            assert_eq!(remote.down().as_deref(), Some(off.as_str()));
+            assert_eq!(
+                remote.down(),
+                Some(Downed {
+                    state: DownState::Stopped,
+                    reason: off
+                })
+            );
         });
     }
 

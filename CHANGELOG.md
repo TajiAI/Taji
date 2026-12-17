@@ -6,9 +6,15 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Added
 
+- TradeStation live: a funded TradeStation account links from its own form in Connections or `taji link tradestation-live`, and your agent's link picker offers it, opening the form only after your yes. It is TradeStation sim's sign-in, so one sign-in links both.
+- Link a brokerage, the empty desk's starter, opens a picker of the brokerages Connections lists, each opening its link form.
+- Wire 0.10.0, additive: `data/freshness` carries `delays` (`ClassDelay`: `class`, `lag_s`), each linked source's classes a minute or more late; Connections' Delayed chip reads it and names the late classes of a provider late on only some (Yahoo `D · Futures 10m`, Alpaca `D · Equities 15m`, its crypto being real-time).
+- Plugin SDK, unversioned while 0.x: `@taji/plugin`'s `Unserved` takes `cls`, the class whose coverage it names, and `View` may be `settings`.
 - Wire 0.10.0, additive: `POST /verb/link/data/reopen` (`DataReopened`, `Reopening`, refusal `not_reopenable`) starts a provider's feed again; a bars `status` frame's `down` (`DownProvider`: provider, reason, `reopen`) names a provider whose feed is down, and the chart's status card offers Reopen.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `DownProvider`, and a chart's bars state carries `down`.
-- With `TAJI_ROBINHOOD_WINDOW=1`, Robinhood Web reads live 1m bars for stocks (a `24h` chart included), crypto pairs and a future's front contract from a Robinhood Legend window Taji keeps in its own Chrome profile, parked in a screen corner; Taji calls no Robinhood API itself.
+- Robinhood Web is Robinhood's Legend window and nothing else: off on a new install, switched on in Connections (or `ui/settings/set data.robinhood-web`), where Taji opens its own Chrome for your Robinhood sign-in, parks it in a screen corner and keeps it running; the switch off closes Chrome. It serves live 1m bars for stocks (a `24h` chart included), crypto pairs and a future's front contract, one symbol at a time, and nothing else for now: history, quotes and options come from your other providers. Taji holds no Robinhood token and calls no Robinhood API itself. Not officially supported by Robinhood; it can stop without notice.
+- Wire 0.11.0, additive: `data/liveness` carries `down` (`DownProvider`: provider, reason, `reopen` and `state`, one of `starting`, `sign_in`, `retrying` or `stopped`, who acts) for each linked provider whose feed is down, and a bars `status` frame's `down` carries `state`; Connections shows a provider's reason under its row with Reopen, and the chart's card is titled by `state`.
+- Plugin SDK, unversioned while 0.x: `Facts::opt_in` (the provider's data is off until its setting is `true`), `Source::switch` (the hub tells a source whether it is read now) and `Cx::moved` (a source tells the hub its `down` changed).
 - A `24h` stock chart no provider has overnight history for shows its extended hours, the overnight as a gap, and streams.
 - Wire 0.10.0, additive: each class of a `readiness` carries `short`, the sentence in a list's few words (`Ready · Yahoo Finance`, `Needs a source · Alpaca, Databento +2`, `Not available`); the Catalog shows it, the sentence in its tip.
 - Plugin API 0.4.0, additive: a `[[ui.panes]]` row may carry `description`, one sentence of at most 200 characters, the catalog's line under its label (`UiPane.description` in taji.json).
@@ -62,15 +68,23 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Changed
 
+- Connections is a directory: Your agent at its head, cards for Brokerages, Market data and Channels, a page for every provider, linked or not, with its coverage, and Compare coverage. Each card is one tab stop, and ↑/↓, Home and End move between rows. Settings (⌘,) is a page of its own: Vault, Recorder, Startup and Voice.
+- On the phone every touch target is at least 44 px.
+- The Plugins sheet is a directory of equal cards: each plugin's mark (GEX, Order flow, Dark pool and Sector heatmap have their own), its description, one line of what it adds, its state once (`● On` or `Off`) and why it is off; Taji is one card, and a registry not set up is a line at the foot, not an error.
+- Corners are at most 12 px: floats, menus, dialogs, the ticket, the link sheet, alerts, the composer and page cards; pills, switches and the dock stay round.
+- Faint text (`--ink-3`) reads at least 4.5:1 on grounds, cards and glass; it read 4.47:1 on cards and the composer.
+- Opening the ticket takes 40 ms at p95, was about 50: a switch between mouse and keyboard restyled the whole window, and now restyles only the focused element.
+- An option chain no linked source serves says what would serve it and why, on desktop and phone, in place of a bare `501` line.
+- Connections' cards: Schwab's feed reads Real-time if entitled, Robinhood Agentic says it needs a Robinhood Agentic account, and Robinhood Web has a card.
 - What Taji computes off delayed data carries the D too: the strategy builder's payoff and what-ifs, and a card's product row (an implied move) the kernel marks delayed, each with how late; the option chain's D says how many minutes; `data/freshness` lists keyless Yahoo, its futures 10 min late.
 - A chart plugin layer whose newest row is delayed, or whose stream is, draws the D with its minutes in its legend row (`Delayed 15 min`), in place of the `15 min delayed` pill.
 - Delayed data is marked wherever it shows, as TradingView marks it: an orange D in the chart legend's status pill and beside the last price, on each watchlist row, in the DOM's head and on a delayed last print's rung, after the ticket's symbol, beside the phone's header price, and once in the option chain's head (and its surface, finder and builder) when its feed is delayed; its tip names the provider and how late (`Delayed data: Yahoo Finance is 10 min delayed`), and a tap or the keyboard reaches it. The DOM no longer arms its market buttons off a delayed print.
 - The first run leads with Connect your agent: the board lists the agent apps Taji finds, each with Connect, and Get started is a plain primary button. An empty agent chat always offers the playbooks; the generic starter questions are gone.
 - The API reference's descriptions say what each field and route means in plain words; Rust links and design notes no longer leak into `wire.json`.
 - Robinhood Agentic places orders: its link is no longer refused until a live walk.
+- Robinhood Agentic places option spreads of up to 4 legs (options level 3 on a margin account), and its bars read 75 symbols a call, was 10.
 - The packages carry ruff, ty, tsc and Biome, so a written plugin declaring no packages is checked at its first write without reaching PyPI or npm; the installed size grows 163 MB on macOS and 206 MB on Windows.
 - The Agent panel runs Claude Code and Codex on the Bun Taji ships, so neither needs Node, npm, `claude` or `codex` installed.
-- Robinhood Web's link signs in with Google Chrome alone, on macOS, Windows and Linux; with no Chrome installed the link says so.
 - Wire 0.10.0, breaking: automations are strategies: `/read/strategies` and `/verb/strategies/…` replace `/read/automations` and `/verb/automations/…`, the `Automation*` types are `Strategy*`, the event kind `automation_held` is `strategy_held`, a link account's `automations` is `strategies`, and the frame's change path is `strategies`. Armed rows stay armed; the plugin lane, the child's hello and the Rust SDK's `automation` module keep their names.
 - O4 (decision 0013 replaces 0012): a pane may stage an order draft into Taji's ticket and ask to place it; a pane's place always waits for the person's approval, whatever the account's approvals setting, and the approval names the pane. A pane never approves its own order.
 - Wire 0.10.0, breaking: a draft's `actor` may be a pane's (`Actor` gains `Pane`); its proposal names the pane in `pane`, its `chip` reads `STAGED · <who>'s pane` and its `verbatim` `<who>'s pane staged this; sending is yours.`, and a chart's staged line wears `pane`.
@@ -86,10 +100,16 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Removed
 
+- Wire 0.11.0, additive: `robinhood-web` is in no request `enum` (it leaves only the `x-taji.only` provider lists), its link form leaves `GET /read/link/forms`, and `link.data."robinhood-web"` is listed only while it is off. `link/data/reopen`'s 409 `not_reopenable` also names a provider that is off or not seated.
+- Robinhood Web's link, its stored sign-in, its direct client and its environment switch; `taji link robinhood-web` and the agent's Chrome capture; a Robinhood Web sign-in already in your vault is deleted once, at the next unlock, logging `link: removed robinhood-web's stored sign-in; it now reads through its own window`.
 - Plugin SDK, unversioned while 0.x: compiled-in plugin pages and forms (`Plugin.forms`, `formOf`, a compiled-in plugin's `pages`, the `window@1` slot), `TAJI_UI_PLUGINS`, `TAJI_UI_SOURCES` and `TAJI_UI_OUT`; a page is an installed plugin's `[[ui.panes]]` row with `page = true`.
 
 ### Fixed
 
+- The kernel no longer hangs at boot on Windows where reused process ids form a parent cycle: the compiler watch walked each process's parents upward, forever, at the first compile.
+- Cancel on a live link waiting on Touch ID ends the link and closes the macOS prompt: it answered that nothing was in flight, and the prompt stayed up until answered or 60 s passed. Windows Hello's prompt still runs to its own end.
+- A strategy that places an order and at once reprices or cancels it is no longer refused as not its own, nor your replace of an order just placed as not an order on the account.
+- ↑ in the agent's empty composer reaches the starter prompts, ↑/↓ step through them, and ↓ past the last or Escape returns to the box: no key reached them.
 - A quit in Taji's first seconds ends at once: the sandbox check a source's first worker runs at boot held it for 10 s.
 - A plugin product's read over a span answers the rows live pushed there where its `history` is refused `not_served`: Order flow's `prints`, `delta` and `footprint` read history from trades, so on a source with no trades history, `taji plugin dev`'s replay included, every such read answered `501 not_served`.
 - Order flow's Liquidity layer is ready on any live book: its history is the kernel's book tape, so it no longer asks a provider's depth history and told every futures link but Databento's to link Databento.
@@ -119,11 +139,14 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Security
 
+- A sign-in on any venue with a live record asks your device (Touch ID or Windows Hello) first: TradeStation's one sign-in lists funded and simulated accounts, so its funded accounts linked with no check.
 - A plugin that replaces its data directory with a link can no longer grant a child write access outside it: the child's spawn is refused, `500 spawn`.
 - Electron 45.8.1, its line's latest Chromium security fixes.
 
 ### Known limits
 
+- If you linked Robinhood Web before, it is now off: its token is gone from the vault, your charts read the next provider (Yahoo Finance keyless, or another you linked) and a `prefer` entry naming it is kept and skipped while it is off. Switch it on in Connections and sign in once in the Chrome window. Taji's removal of the token does not end that session at Robinhood: Robinhood's own device list does.
+- A `data.robinhood-web` of `true` saved from switching the old provider's data off and on turns the window on at the first start after upgrading: that value is your own on.
 - A fresh chart's order-flow history walks Coinbase's trades five minutes at a time, one piece after another at 4 to 12 s each: the newest minutes draw first, the last hour fills in about 3 minutes and a day in about 15. A span already recorded reads in seconds. A session study over it (Cumulative delta from the session start) shows no value until its whole span has landed.
 - A written indicator reading `taji-orderflow.delta` draws on a fresh chart only once that history has filled to its first bar, about 11 minutes for BTC-USD.
 

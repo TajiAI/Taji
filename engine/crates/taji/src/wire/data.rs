@@ -5065,6 +5065,17 @@ pub struct Liveness {
     /// The newest wall second any upstream delivered, `null` for none.
     pub last_tick_utc: Option<i64>,
     pub upstreams: Vec<Fed>,
+    /// Each linked provider whose source is down, whatever class it reads.
+    pub down: Vec<super::ws::DownProvider>,
+}
+
+impl Liveness {
+    /// This fold with `down` the hub's down providers ([`taji_trading::hub::Hub::downs`]).
+    #[must_use]
+    pub fn with_down(mut self, down: &[source::Down]) -> Self {
+        self.down = down.iter().map(super::ws::down).collect();
+        self
+    }
 }
 
 /// Whether the feed is up: `live`, `dialing`, `lapsed`, or `none` with no upstream.
@@ -5129,6 +5140,7 @@ pub fn liveness(hub: &[Upstream]) -> Liveness {
                 last_tick_utc: row.last_tick_utc,
             })
             .collect(),
+        down: Vec::new(),
     }
 }
 
@@ -5314,6 +5326,27 @@ pub(super) mod tests {
 
     fn plane_of(hub: impl HistoryPlane + 'static) -> std::sync::Arc<dyn HistoryPlane> {
         std::sync::Arc::new(hub)
+    }
+
+    /// `data/liveness` names each down provider with its reason and whether a
+    /// reopen starts it again.
+    #[test]
+    fn liveness_carries_each_down_provider() {
+        let _vendors = crate::wire::fixture::composed();
+        let down = source::Down {
+            provider: taji_yahoo::provider(),
+            state: taji_plugin::vendor::DownState::SignIn,
+            reason: "Sign in first".into(),
+            reopen: true,
+        };
+        assert_eq!(
+            serde_json::to_value(liveness(&[])).unwrap()["down"],
+            json!([])
+        );
+        assert_eq!(
+            serde_json::to_value(liveness(&[]).with_down(&[down])).unwrap()["down"],
+            json!([{"provider": "yahoo", "state": "sign_in", "reason": "Sign in first", "reopen": true}])
+        );
     }
 
     pub(in crate::wire) fn get(path: &str) -> Request {

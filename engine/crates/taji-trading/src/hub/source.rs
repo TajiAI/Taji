@@ -99,33 +99,64 @@ impl Hub {
         judge(g, span, class, policy, &self.held(g, span, class))
     }
 
-    /// Each linked provider whose source is down and reads `class` bars, live
-    /// or history.
+    /// Each linked provider whose source is down, whatever it reads.
     #[must_use]
-    pub fn down(&self, class: InstrumentClass) -> Vec<Down> {
+    pub fn downs(&self) -> Vec<Down> {
         let sources = self.sources();
         self.linked()
             .into_iter()
             .filter_map(|provider| {
                 let source = sources.iter().find(|s| s.facts().id == provider.wire())?;
-                let reads = source.facts().reads;
-                if !reads.contains(&(class, DataProduct::Bars, Span::Live))
-                    && !reads.contains(&(class, DataProduct::Bars, Span::History))
-                {
-                    return None;
-                }
+                let downed = source.down()?;
                 Some(Down {
                     provider,
-                    reason: source.down()?,
+                    state: downed.state,
+                    reason: downed.reason,
                     reopen: source.reopens(),
                 })
             })
             .collect()
     }
 
+    /// [`Hub::downs`] that read `class` bars, live or history.
+    #[must_use]
+    pub fn down(&self, class: InstrumentClass) -> Vec<Down> {
+        let reads = |p: ProviderId| {
+            self.plugin(p).is_ok_and(|source| {
+                let reads = source.facts().reads;
+                reads.contains(&(class, DataProduct::Bars, Span::Live))
+                    || reads.contains(&(class, DataProduct::Bars, Span::History))
+            })
+        };
+        self.downs()
+            .into_iter()
+            .filter(|down| reads(down.provider))
+            .collect()
+    }
+
+    /// [`Hub::down`] narrowed to the providers that would serve bars ask `g`, live or from
+    /// history, were they up.
+    #[must_use]
+    pub fn down_serving(&self, g: &Get, class: InstrumentClass) -> Vec<Down> {
+        let (interval, session) = bars_shape(g, class);
+        let serves = |p| {
+            [Span::Live, Span::History].into_iter().any(|span| {
+                products::why_not(p, class, DataProduct::Bars, interval, session, span, &[])
+                    .is_none()
+            })
+        };
+        self.downs()
+            .into_iter()
+            .filter(|down| serves(down.provider))
+            .collect()
+    }
+
     /// `p`'s source started again where it [`super::plugin::Source::reopens`]; false where it does
-    /// not, or no source is `p`'s.
+    /// not, where this hub does not read `p` (unseated or its data off), or no source is `p`'s.
     pub fn reopen(&self, p: ProviderId) -> bool {
+        if !self.linked().contains(&p) {
+            return false;
+        }
         let Ok(source) = self.plugin(p) else {
             return false;
         };
@@ -155,7 +186,7 @@ impl Hub {
             .iter()
             .filter_map(|&p| {
                 let source = sources.iter().find(|s| s.facts().id == p.wire())?;
-                Some((p, source.down()?))
+                Some((p, source.down()?.reason))
             })
             .collect();
         Held {
@@ -209,7 +240,9 @@ impl Hub {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Down {
     pub provider: ProviderId,
-    /// Its `Source::down`.
+    /// Who acts: its `Source::down`'s state.
+    pub state: super::plugin::DownState,
+    /// Its `Source::down`'s words.
     pub reason: String,
     /// Its `Source::reopens`: `POST /verb/link/data/reopen` starts it again.
     pub reopen: bool,
@@ -742,6 +775,15 @@ fn request(g: &Get, class: InstrumentClass, provider: ProviderId) -> Option<Data
     })
 }
 
+/// The interval and session `g` asks of `class`'s bars.
+fn bars_shape(g: &Get, class: InstrumentClass) -> (Option<Interval>, EquitySession) {
+    let calendar = (g.symbols.first()).and_then(taji_brokerage::calendar::SessionCalendar::of_item);
+    (
+        g.timeframe.map(|tf| Interval::of(tf, calendar)),
+        g.session_for(class),
+    )
+}
+
 /// Why `p` does not answer `g`, `None` where it does.
 fn why_not(
     g: &Get,
@@ -773,9 +815,7 @@ fn why_not(
     {
         return Some(format!("reads no market-wide {}", g.product.wire()));
     }
-    let session = g.session_for(class);
-    let calendar = (g.symbols.first()).and_then(taji_brokerage::calendar::SessionCalendar::of_item);
-    let interval = g.timeframe.map(|tf| Interval::of(tf, calendar));
+    let (interval, session) = bars_shape(g, class);
     if let Some(req) = &request(g, class, p) {
         // A future's default view is its whole tape, which every provider of
         // its bars serves: a provider of none is refused for its class below.
@@ -1237,26 +1277,6 @@ mod tests {
         assert_eq!(depth(taji_ibkr::provider(), Equity, Interval::Daily), None);
     }
 
-    /// Robinhood web's time caps, measured 2026-11-07: 5m 89 days, 1h 285, on
-    /// every class, an option's 1m 43, and a contract's daily has no row.
-    #[test]
-    fn robinhood_web_reaches_89_days_at_5m_and_285_at_1h_on_an_option_and_a_future() {
-        use InstrumentClass::{Future, Option as Opt};
-        let web = taji_robinhood_web::provider();
-        assert_eq!(
-            depth(web, Opt, Interval::OneMinute),
-            Some(Depth::Rolling(43))
-        );
-        for class in [Opt, Future] {
-            assert_eq!(
-                depth(web, class, Interval::FiveMinute),
-                Some(Depth::Rolling(89))
-            );
-            assert_eq!(depth(web, class, Interval::Hour), Some(Depth::Rolling(285)));
-            assert_eq!(depth(web, class, Interval::Daily), None);
-        }
-    }
-
     /// Only an equity has a corporate-action basis: every other class's ask,
     /// at the default basis and an interval its row serves, reaches every
     /// provider whose row lists the class.
@@ -1305,7 +1325,7 @@ mod tests {
     /// A class a provider does not serve stops at the table: the ask never
     /// reaches that venue, and `serving` names who does. Crypto is Alpaca's
     /// (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's (`BTCUSD`),
-    /// Robinhood web's, Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
+    /// Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
     /// `plugins/tradestation/README.md`).
     #[test]
     fn a_class_a_provider_does_not_serve_is_refused() {
@@ -1323,17 +1343,14 @@ mod tests {
             [taji_tradestation::provider(), taji_alpaca::provider()]
         );
         assert!(capable(&crypto, taji_databento::provider()).is_none());
-        assert_eq!(
-            serving(InstrumentClass::Crypto),
-            [
-                taji_alpaca::provider(),
-                taji_tradestation::provider(),
-                taji_robinhood_web::provider(),
-                taji_massive::provider(),
-                taji_ibkr::provider(),
-                taji_yahoo::provider()
-            ]
-        );
+        let listed = [
+            taji_alpaca::provider(),
+            taji_tradestation::provider(),
+            taji_massive::provider(),
+            taji_ibkr::provider(),
+            taji_yahoo::provider(),
+        ];
+        assert_eq!(serving(InstrumentClass::Crypto), listed);
 
         let index = DataRequest::new(
             &it("index:$SPX.X"),
@@ -1353,19 +1370,16 @@ mod tests {
             ]
         );
         assert!(capable(&index, taji_alpaca::provider()).is_none());
-        assert_eq!(
-            serving(InstrumentClass::Index),
-            [
-                taji_tradestation::provider(),
-                taji_databento::provider(),
-                taji_robinhood::provider(),
-                taji_robinhood_web::provider(),
-                taji_massive::provider(),
-                taji_ibkr::provider(),
-                taji_schwab::provider(),
-                taji_yahoo::provider()
-            ]
-        );
+        let listed = [
+            taji_tradestation::provider(),
+            taji_databento::provider(),
+            taji_robinhood::provider(),
+            taji_massive::provider(),
+            taji_ibkr::provider(),
+            taji_schwab::provider(),
+            taji_yahoo::provider(),
+        ];
+        assert_eq!(serving(InstrumentClass::Index), listed);
 
         let future = DataRequest::new(
             &it("continuous:ES1!"),
@@ -1380,20 +1394,17 @@ mod tests {
             bars_rank(&future, &all(), &BUILD),
             [taji_tradestation::provider(), taji_databento::provider()]
         );
-        assert_eq!(
-            serving(InstrumentClass::Equity),
-            [
-                taji_alpaca::provider(),
-                taji_tradestation::provider(),
-                taji_databento::provider(),
-                taji_robinhood::provider(),
-                taji_robinhood_web::provider(),
-                taji_massive::provider(),
-                taji_ibkr::provider(),
-                taji_schwab::provider(),
-                taji_yahoo::provider()
-            ]
-        );
+        let listed = [
+            taji_alpaca::provider(),
+            taji_tradestation::provider(),
+            taji_databento::provider(),
+            taji_robinhood::provider(),
+            taji_massive::provider(),
+            taji_ibkr::provider(),
+            taji_schwab::provider(),
+            taji_yahoo::provider(),
+        ];
+        assert_eq!(serving(InstrumentClass::Equity), listed);
     }
 
     /// Yahoo answers split-adjusted bars alone, free, after every free
@@ -2612,31 +2623,6 @@ mod tests {
         );
     }
 
-    /// A real-time TradeStation streams a future ahead of Robinhood Web; a
-    /// delayed or unprobed one behind it.
-    #[test]
-    fn a_realtime_tradestation_streams_ahead_of_robinhood_web() {
-        let ts = taji_tradestation::provider();
-        let web = taji_robinhood_web::provider();
-        let first = |grant: Option<Access>| {
-            let mut set = held(&[web, ts]);
-            set.grants = match grant {
-                Some(grant) => seated(alpaca(true), ts, &[(Future, access(grant))]),
-                None => Grants::tier(taji_alpaca::provider(), "atp"),
-            };
-            streamed(
-                &live(DataProduct::Trades, "future:MNQZ26"),
-                Future,
-                &Policy::default(),
-                &set,
-            )
-            .expect("streamed")[0]
-        };
-        assert_eq!(first(Some(Access::Realtime)), ts);
-        assert_eq!(first(Some(Access::Delayed { late_s: 600 })), web);
-        assert_eq!(first(None), web);
-    }
-
     #[test]
     fn a_databento_plan_outranks_link_prefer_data_on_live_alone() {
         let mut set = held(&[taji_tradestation::provider(), taji_databento::provider()]);
@@ -3004,274 +2990,6 @@ mod tests {
         );
     }
 
-    /// Robinhood's web socket streams ahead of its agentic poll, both ahead of
-    /// IBKR, behind Massive's licensed feed and an entitled TradeStation.
-    #[test]
-    fn robinhood_web_streams_after_massive_and_before_agentic() {
-        let mut set = held(&[
-            taji_tradestation::provider(),
-            taji_ibkr::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-        ]);
-        let realtime = [(Equity, access(Access::Realtime))];
-        set.grants = seated(granted(&realtime), taji_ibkr::provider(), &realtime);
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Quotes, "AAPL"),
-                Equity,
-                &Policy::default(),
-                &set
-            ),
-            Ok(vec![
-                taji_massive::provider(),
-                taji_tradestation::provider(),
-                taji_robinhood_web::provider(),
-                taji_robinhood::provider(),
-                taji_ibkr::provider()
-            ])
-        );
-    }
-
-    /// A live option chain ranks by the stream ranks as a quote does: an
-    /// entitled TradeStation, then Robinhood's web socket, then IBKR; neither
-    /// Massive nor agentic streams one.
-    #[test]
-    fn a_live_option_chain_ranks_robinhood_web_by_its_stream_rank() {
-        let mut set = held(&[
-            taji_tradestation::provider(),
-            taji_ibkr::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-        ]);
-        let realtime = [(InstrumentClass::Option, access(Access::Realtime))];
-        set.grants = seated(granted(&realtime), taji_ibkr::provider(), &realtime);
-        let chain = Get {
-            words: [("expiry".to_string(), "2026-12-08".to_string())].into(),
-            ..live(DataProduct::Chains, "index:$SPX")
-        };
-        assert_eq!(
-            streamed(&chain, InstrumentClass::Option, &Policy::default(), &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_robinhood_web::provider(),
-                taji_ibkr::provider()
-            ])
-        );
-    }
-
-    /// A pair's live quotes take web's 250 ms push ahead of agentic's poll,
-    /// and the others keep their order.
-    #[test]
-    fn a_pairs_live_quotes_rank_web_ahead_of_agentic_and_move_no_other() {
-        let pair = Get::new(
-            DataProduct::Quotes,
-            vec!["crypto:BTC/USD".parse().unwrap()],
-            AT,
-        );
-        let all = [
-            taji_alpaca::provider(),
-            taji_tradestation::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-        ];
-        let order = |linked: &[ProviderId]| {
-            streamed(&pair, Crypto, &Policy::default(), &held(linked)).expect("streamed")
-        };
-        let with = order(&all);
-        let at = |p| with.iter().position(|q| *q == p).expect("ranked");
-        assert!(
-            at(taji_robinhood_web::provider()) < at(taji_robinhood::provider()),
-            "{with:?}"
-        );
-        let without: Vec<ProviderId> = all
-            .into_iter()
-            .filter(|p| *p != taji_robinhood_web::provider())
-            .collect();
-        assert_eq!(
-            with.iter()
-                .copied()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect::<Vec<_>>(),
-            order(&without),
-            "no other provider moves"
-        );
-    }
-
-    /// Robinhood web's history stands after agentic's (`place` 1, agentic's
-    /// 0) and moves no other provider: an index's daily bars.
-    #[test]
-    fn robinhood_web_history_ranks_after_agentic_and_moves_no_other() {
-        let all = [
-            taji_tradestation::provider(),
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_schwab::provider(),
-            taji_yahoo::provider(),
-        ];
-        let daily = bars_from("$SPX", Timeframe::Daily, AT - 30 * 86_400);
-        let order = |linked: &[ProviderId]| {
-            ordered(
-                &daily,
-                InstrumentClass::Index,
-                &Policy::default(),
-                &held(linked),
-            )
-            .expect("served")
-        };
-        let with = order(&all);
-        let at = |p| with.iter().position(|q| *q == p);
-        assert!(
-            at(taji_robinhood::provider()) < at(taji_robinhood_web::provider()),
-            "{with:?}"
-        );
-        let without: Vec<ProviderId> = all
-            .into_iter()
-            .filter(|p| *p != taji_robinhood_web::provider())
-            .collect();
-        assert_eq!(
-            with.iter()
-                .copied()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect::<Vec<_>>(),
-            order(&without),
-            "no other provider moves"
-        );
-        assert_eq!(
-            order(&[
-                taji_yahoo::provider(),
-                taji_robinhood_web::provider(),
-                taji_databento::provider(),
-                taji_robinhood::provider()
-            ]),
-            [
-                taji_robinhood::provider(),
-                taji_robinhood_web::provider(),
-                taji_yahoo::provider(),
-                taji_databento::provider()
-            ]
-        );
-        assert_eq!(
-            order(&[taji_robinhood_web::provider()]),
-            [taji_robinhood_web::provider()]
-        );
-    }
-
-    /// Robinhood web's reference reads stand after agentic's and move no
-    /// other provider: an equity's float fundamentals, an equity search and
-    /// an option chain; web alone serves each.
-    #[test]
-    fn robinhood_web_reference_reads_rank_after_agentic_and_move_no_other() {
-        let all = [
-            taji_tradestation::provider(),
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_robinhood_web::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_schwab::provider(),
-            taji_alpaca::provider(),
-            taji_edgar::provider(),
-            taji_yahoo::provider(),
-        ];
-        let word = |key: &str, value: &str| (key.to_string(), value.to_string());
-        let asks = [
-            (
-                Get {
-                    words: [word("kind", "float")].into(),
-                    ..ask(DataProduct::Fundamentals, None, AT)
-                },
-                Equity,
-            ),
-            (
-                Get {
-                    class: Some(Equity),
-                    words: [word("search", "apple")].into(),
-                    ..Get::new(DataProduct::Search, Vec::new(), AT)
-                },
-                Equity,
-            ),
-            (ask(DataProduct::Chains, None, AT), InstrumentClass::Option),
-        ];
-        for (g, class) in &asks {
-            let order = |linked: &[ProviderId]| {
-                ordered(g, *class, &Policy::default(), &held(linked)).expect("served")
-            };
-            let with = order(&all);
-            let at = |p| with.iter().position(|q| *q == p);
-            assert!(
-                at(taji_robinhood::provider()).is_some()
-                    && at(taji_robinhood::provider()) < at(taji_robinhood_web::provider()),
-                "{:?}: {with:?}",
-                g.product
-            );
-            let without: Vec<ProviderId> = all
-                .into_iter()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect();
-            assert_eq!(
-                with.iter()
-                    .copied()
-                    .filter(|p| *p != taji_robinhood_web::provider())
-                    .collect::<Vec<_>>(),
-                order(&without),
-                "{:?}: no other provider moves",
-                g.product
-            );
-            assert_eq!(
-                order(&[taji_robinhood_web::provider()]),
-                [taji_robinhood_web::provider()],
-                "{:?}",
-                g.product
-            );
-        }
-    }
-
-    /// Web's `news` stands after every other news provider but Yahoo (which
-    /// stands last everywhere) and moves none of them.
-    #[test]
-    fn robinhood_web_news_ranks_after_the_news_providers_and_moves_none() {
-        let all = [
-            taji_alpaca::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_robinhood_web::provider(),
-            taji_yahoo::provider(),
-            taji_robinhood::provider(),
-        ];
-        let g = ask(DataProduct::News, Some(AT - 86_400), AT);
-        let order = |linked: &[ProviderId]| ordered(&g, Equity, &Policy::default(), &held(linked));
-        let with = order(&all).expect("served");
-        let without: Vec<ProviderId> = all
-            .into_iter()
-            .filter(|p| *p != taji_robinhood_web::provider())
-            .collect();
-        let at = |p| with.iter().position(|q| *q == p).expect("served");
-        assert!(
-            at(taji_ibkr::provider()) < at(taji_robinhood_web::provider())
-                && at(taji_robinhood_web::provider()) < at(taji_yahoo::provider()),
-            "{with:?}"
-        );
-        assert_eq!(
-            with.iter()
-                .copied()
-                .filter(|p| *p != taji_robinhood_web::provider())
-                .collect::<Vec<_>>(),
-            order(&without).expect("served"),
-            "no other provider moves"
-        );
-        assert_eq!(
-            order(&[taji_robinhood_web::provider()]),
-            Ok(vec![taji_robinhood_web::provider()])
-        );
-    }
-
     /// Robinhood's polled book streams only where no streamed book serves.
     #[test]
     fn a_polled_book_streams_after_every_streamed_one() {
@@ -3312,53 +3030,6 @@ mod tests {
             streamed(&quotes, Equity, &lagged, &held(&[taji_yahoo::provider()])),
             Ok(vec![taji_yahoo::provider()])
         );
-    }
-
-    /// A front continuous's quotes and book skip web for the next ranked
-    /// streamer; web still streams its trades and bars, its root's series,
-    /// as it does a dated contract's quotes, after an entitled TradeStation.
-    #[test]
-    fn a_continuouss_quotes_skip_web_for_the_next_ranked_provider() {
-        let set = held(&[
-            taji_robinhood_web::provider(),
-            taji_tradestation::provider(),
-        ]);
-        let none = Policy::default();
-        let of = |product, item: &str| Get::new(product, vec![item.parse().unwrap()], AT);
-        for product in [DataProduct::Quotes, DataProduct::Depth] {
-            let (order, skipped) = judge(
-                &of(product, "continuous:@MNQ"),
-                Span::Live,
-                Future,
-                &none,
-                &set,
-            )
-            .expect("an order");
-            assert_eq!(order, [taji_tradestation::provider()], "{product:?}");
-            let why = format!(
-                "streams a continuous's bars and trades, not its {}",
-                product.wire()
-            );
-            assert_eq!(
-                skipped,
-                [(taji_robinhood_web::provider(), why)],
-                "{product:?}"
-            );
-        }
-        for (product, item) in [
-            (DataProduct::Trades, "continuous:@MNQ"),
-            (DataProduct::Bars, "continuous:@MNQ"),
-            (DataProduct::Quotes, "future:MNQZ26"),
-        ] {
-            assert_eq!(
-                streamed(&of(product, item), Future, &none, &set),
-                Ok(vec![
-                    taji_tradestation::provider(),
-                    taji_robinhood_web::provider()
-                ]),
-                "{product:?} {item}"
-            );
-        }
     }
 
     /// A delayed Massive socket takes no bars, so a lagged bars stream opens
@@ -4045,8 +3716,11 @@ mod tests {
             Err(VendorError::Vendor("unused".into()))
         }
 
-        fn down(&self) -> Option<String> {
-            self.down.map(str::to_string)
+        fn down(&self) -> Option<taji_plugin::vendor::Downed> {
+            self.down.map(|reason| taji_plugin::vendor::Downed {
+                state: crate::hub::plugin::DownState::Stopped,
+                reason: reason.into(),
+            })
         }
 
         fn reopens(&self) -> bool {
@@ -4173,11 +3847,210 @@ mod tests {
             hub.down(Equity),
             [Down {
                 provider: bars_down,
+                state: crate::hub::plugin::DownState::Stopped,
                 reason: why.into(),
                 reopen: true,
             }]
         );
         assert_eq!(hub.down(Forex), []);
+    }
+
+    static LIVE_1M: ProviderCap = ProviderCap {
+        intervals: &[Interval::OneMinute],
+        classes: &[Equity],
+        ..crypto_bars(data_request::CostClass::Free)
+    };
+    static LIVE_1M_DOWN: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "live-1m-down",
+        reads: &[(Equity, DataProduct::Bars, Span::Live)],
+        bars_cap: Some(&LIVE_1M),
+        ..crate::hub::plugin::Facts::NONE
+    };
+
+    /// A down source that streams 1m bars only is named on a 1m ask and not on a 1D one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_down_source_is_named_only_where_it_would_serve_the_ask() {
+        let _table = crate::hub::plugin::TABLE.write().await;
+        let _retract = Retract(&["live-1m-down"]);
+        crate::hub::plugin::admit(&[&LIVE_1M_DOWN]).expect("admitted");
+        let p = ProviderId::register(LIVE_1M_DOWN.id).expect("an id");
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![std::sync::Arc::new(TestSource {
+                facts: &LIVE_1M_DOWN,
+                down: Some("its window closed"),
+                reopens: true,
+            })],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        hub.reseat(p);
+        let spy: Subject = "equity:SPY".parse().expect("an item");
+        let ask = |timeframe| Get {
+            timeframe: Some(timeframe),
+            ..Get::new(DataProduct::Bars, vec![spy.clone()], AT)
+        };
+        let named = |timeframe| {
+            hub.down_serving(&ask(timeframe), Equity)
+                .iter()
+                .map(|down| down.provider)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(Timeframe::OneMinute), [p]);
+        assert_eq!(named(Timeframe::Daily), []);
+    }
+
+    static BARS_TWO_CLASSES: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "downs-two-classes",
+        reads: &[
+            (Equity, DataProduct::Bars, Span::Live),
+            (Crypto, DataProduct::Bars, Span::Live),
+        ],
+        ..crate::hub::plugin::Facts::NONE
+    };
+    static DOWNS_NO_BARS: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "downs-no-bars",
+        ..DOWN_SRC
+    };
+    static DOWNS_UP: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "downs-up",
+        ..BARS_TWO_CLASSES
+    };
+
+    /// `Hub::downs` lists each linked down source once, whatever classes and
+    /// products it reads; not one up.
+    #[tokio::test]
+    async fn downs_lists_a_down_source_once_whatever_it_reads() {
+        let two = ProviderId::register(BARS_TWO_CLASSES.id).expect("an id");
+        let no_bars = ProviderId::register(DOWNS_NO_BARS.id).expect("an id");
+        let up = ProviderId::register(DOWNS_UP.id).expect("an id");
+        let source = |facts, down| -> std::sync::Arc<dyn crate::hub::plugin::Source> {
+            std::sync::Arc::new(TestSource {
+                facts,
+                down,
+                reopens: false,
+            })
+        };
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![
+                source(&BARS_TWO_CLASSES, Some("two down")),
+                source(&DOWNS_NO_BARS, Some("no bars down")),
+                source(&DOWNS_UP, None),
+            ],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        for p in [two, no_bars, up] {
+            hub.reseat(p);
+        }
+        let mut downs = hub.downs();
+        downs.sort_by_key(|down| down.provider.wire());
+        let down = |provider, reason: &str| Down {
+            provider,
+            state: crate::hub::plugin::DownState::Stopped,
+            reason: reason.into(),
+            reopen: false,
+        };
+        assert_eq!(
+            downs,
+            [down(no_bars, "no bars down"), down(two, "two down")]
+        );
+    }
+
+    static REOPENING: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
+        id: "reopen-read-only",
+        ..BARS_DOWN_SRC
+    };
+
+    /// A down source that reopens, counting each `reopen` it is asked.
+    struct Reopening(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::hub::plugin::Source for Reopening {
+        fn facts(&self) -> &'static crate::hub::plugin::Facts {
+            &REOPENING
+        }
+
+        fn seat(&self, _: &crate::hub::plugin::Cx) -> Option<crate::hub::plugin::Seated> {
+            Some(crate::hub::plugin::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+
+        async fn probe(&self, _: &crate::hub::plugin::Cx) -> Option<crate::hub::plugin::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &crate::hub::plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<serde_json::Value, VendorError> {
+            Err(VendorError::Vendor("unused".into()))
+        }
+
+        fn down(&self) -> Option<taji_plugin::vendor::Downed> {
+            Some(taji_plugin::vendor::Downed {
+                state: crate::hub::plugin::DownState::Stopped,
+                reason: "closed".into(),
+            })
+        }
+
+        fn reopens(&self) -> bool {
+            true
+        }
+
+        fn reopen(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// `Hub::reopen` refuses a provider it does not read, unseated or off,
+    /// before asking its source; once read, it reopens.
+    #[tokio::test]
+    async fn reopen_refuses_a_provider_not_seated_or_off() {
+        let p = ProviderId::register(REOPENING.id).expect("an id");
+        let source = std::sync::Arc::new(Reopening(std::sync::atomic::AtomicUsize::new(0)));
+        let reopened = || source.0.load(std::sync::atomic::Ordering::SeqCst);
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![source.clone()],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        assert!(!hub.reopen(p), "not seated");
+        assert_eq!(reopened(), 0);
+        hub.reseat(p);
+        hub.data_off(vec![p]);
+        assert!(!hub.reopen(p), "off");
+        assert_eq!(reopened(), 0);
+        hub.data_off(Vec::new());
+        assert!(hub.reopen(p), "on");
+        assert_eq!(reopened(), 1);
+    }
+
+    /// A source's `Cx::moved` runs the hub's `on_moved` hook once.
+    #[tokio::test]
+    async fn a_sources_moved_runs_the_hook_once() {
+        let p = ProviderId::register(REOPENING.id).expect("an id");
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![std::sync::Arc::new(Reopening(
+                std::sync::atomic::AtomicUsize::new(0),
+            ))],
+            tokio::runtime::Handle::current(),
+            crate::hub::store::Store::temp(),
+        );
+        let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = told.clone();
+        hub.on_moved(std::sync::Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        hub.cx(p).moved();
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     const EQUITY_TAPE: &[(InstrumentClass, DataProduct, Span)] =
@@ -4320,7 +4193,6 @@ mod tests {
     #[test]
     fn equity_trades_history_order_is_unchanged() {
         let linked = [
-            taji_robinhood_web::provider(),
             taji_alpaca::provider(),
             taji_ibkr::provider(),
             taji_tradestation::provider(),

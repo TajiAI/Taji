@@ -38,7 +38,7 @@ mkdir -p "$R/state" "$R/store" "$R/home" "$R/user" "$R/plugins/taji-orderflow" "
 FLOW=$ROOT/plugins/taji-orderflow
 PROGRAM=$(dirname "$TAJI_BIN")/taji-orderflow
 [ -x "$PROGRAM" ] || { echo "no plugin program at $PROGRAM: cargo build --locked -p taji-open" >&2; exit 1; }
-cp -R "$FLOW/taji-plugin.toml" "$FLOW/SKILL.md" "$FLOW/indicators" "$PROGRAM" "$R/plugins/taji-orderflow/"
+cp -R "$FLOW/taji-plugin.toml" "$FLOW/SKILL.md" "$FLOW/indicators" "$FLOW/ui" "$PROGRAM" "$R/plugins/taji-orderflow/"
 taji_boot "$R/state" "$R/boot.log" env HOME="$R/user" USERPROFILE="$R/user" UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}" \
   TAJI_STORE_DIR="$R/store" TAJI_HOME="$R/home" TAJI_PLUGINS="$R/plugins" TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 \
   TAJI_UI_DIR="$ROOT/ui/dist" TAJI_PYTHON="$TAJI_PYTHON" "$TAJI_BIN" || exit 1

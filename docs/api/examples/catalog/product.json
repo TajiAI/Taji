@@ -2,7 +2,7 @@
   "id": "ipos",
   "kind": "product",
   "title": "IPOs",
-  "about": "The market's IPOs listing in `[from, to)` (both required, read as `get/earnings` reads them, 31 days at most; `class` 400), as `ipos` rows by listing day, unpi…",
+  "about": "Upcoming and recent IPOs by listing day.",
   "origin": "taji",
   "needs": [
     {

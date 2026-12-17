@@ -2365,15 +2365,19 @@ impl App {
     /// A ceremony verb: take the lock, run the ceremony bounded, and answer the
     /// pending reply the connection thread blocks on until the commit sends
     /// the verdict. A refusal before the ceremony is the answer at once. A
-    /// live `venue/{link,start}` on a vault with a device slot asks the device
+    /// live `venue/{link,oauth,start}` on a vault with a device slot asks the device
     /// first ([`Self::link_proven`]), so every caller, the window, an approved
     /// agent and `taji link`, meets the same proof.
     fn link_ceremony(&mut self, verb: LinkVerb) -> crate::wire::Reply {
         use crate::entitlements::linking::{PROBE, SIGN_IN};
         let live = match &verb {
             LinkVerb::Venue { env, .. } => *env == taji_trading::Env::Live,
-            LinkVerb::VenueStart { venue } => {
-                crate::entitlements::record_env(*venue) == taji_trading::Env::Live
+            // One sign-in can list live accounts beside paper ones under one
+            // record, so any live record makes it live.
+            LinkVerb::VenueOauth { venue, .. } | LinkVerb::VenueStart { venue } => {
+                (taji_trading::venues::facts(*venue).records)
+                    .iter()
+                    .any(|(env, _)| *env == taji_trading::Env::Live)
             }
             _ => false,
         };
@@ -2490,8 +2494,20 @@ impl App {
     }
 
     /// `link/venue/cancel`: the ceremony in flight ends `cancelled`, its
-    /// blocked caller answered 409; 409 `idle` with none.
+    /// blocked caller answered 409; 409 `idle` with none. A live link the
+    /// device still proves takes the lock to end in it, and the proof that
+    /// lands after holds no slot, so lands nothing.
     fn cancel_link(&mut self) -> Result<serde_json::Value, crate::wire::Reply> {
+        if let Some(Proving { record, url, .. }) = self.proving.take() {
+            crate::entitlements::device::dismiss();
+            let held = self
+                .vaulting
+                .abandon()
+                .expect("a proof holds the vault slot");
+            self.linking
+                .begin_answering(held.verb, &record, url, held.into_answer())
+                .expect("no link in flight");
+        }
         let record = self.linking.cancel()?;
         self.link_slots.abort();
         self.link_frame(&record, Some("cancelled"));
@@ -11122,6 +11138,9 @@ impl crate::wire::RootSource for LazyRoot<'_, '_> {
         let link = self.link();
         self.fill(&self.data, |app| app.root_data(link))
     }
+    fn down(&self) -> Vec<taji_trading::hub::source::Down> {
+        (self.app().trading.plane().held()).map_or_else(Vec::new, |hub| hub.downs())
+    }
     fn trading(&self) -> Option<&crate::tree::TradingNode> {
         self.fill(&self.trading, App::trading_node).as_ref()
     }
@@ -12440,10 +12459,10 @@ mod link_venue_tests {
         }
     }
 
-    /// `link/venue/link` of `body`, settled while the loop passes.
+    /// `link/venue/<verb>` of `body`, settled while the loop passes.
     #[cfg(target_os = "macos")]
-    fn linked(rig: &mut app_fixture::Rig, body: &Value) -> (u16, Value) {
-        let ask = app_fixture::ask("POST", "/verb/link/venue/link", body);
+    fn linked(rig: &mut app_fixture::Rig, verb: &str, body: &Value) -> (u16, Value) {
+        let ask = app_fixture::ask("POST", &format!("/verb/link/venue/{verb}"), body);
         let reply = rig.app.answer_wire(&ask);
         let asker = std::thread::spawn(move || {
             let reply = reply.settled();
@@ -12473,7 +12492,7 @@ mod link_venue_tests {
         let device = Device::answering(Device::TOUCH);
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, &body);
+        let (status, answered) = linked(&mut rig, "link", &body);
         assert_eq!(status, 200, "{answered}");
         assert_eq!(answered["record"], json!(LIVE));
         assert_eq!(device.asks(), 1);
@@ -12490,7 +12509,7 @@ mod link_venue_tests {
         let device = Device::answering("exit 2");
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, &body);
+        let (status, answered) = linked(&mut rig, "link", &body);
         assert_eq!(
             (status, &answered["error"]),
             (409, &json!("cancelled")),
@@ -12514,7 +12533,7 @@ mod link_venue_tests {
         let device = Device::answering(Device::TOUCH);
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, &body);
+        let (status, answered) = linked(&mut rig, "link", &body);
         assert_eq!(status, 200, "{answered}");
         assert_eq!(device.asks(), 0);
     }
@@ -12527,10 +12546,112 @@ mod link_venue_tests {
         let device = Device::answering(Device::TOUCH);
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, &body);
+        let (status, answered) = linked(&mut rig, "link", &body);
         assert_eq!(status, 200, "{answered}");
         assert_eq!(device.asks(), 0);
         assert!(sealed(LIVE));
+    }
+
+    /// A cancel while the device asks ends the live link as any cancel
+    /// does: its call 409 `cancelled`, read at `last.err`, nothing dialed or
+    /// sealed, the slot free, and the helper, so the OS prompt, gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_cancel_while_the_device_asks_ends_the_live_link() {
+        use crate::entitlements::device;
+        let _vault = Open::with_device();
+        let device = Device::answering(&format!(
+            "echo $$ > \"${{0%/*}}/pid\"\nwhile [ ! -e \"${{0%/*}}/touched\" ]; do /bin/sleep 0.05; done\n{}",
+            Device::TOUCH
+        ));
+        // Past the hang guard, so only the cancel can end the helper in time.
+        device::set_test_helper(
+            Some(&device.0.path().join("taji-unlock")),
+            taji_types::testing::HANG * 2,
+        );
+        let mut rig = stand_in_rig();
+        let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
+        let reply = rig
+            .app
+            .answer_wire(&app_fixture::ask("POST", "/verb/link/venue/link", &body));
+        taji_types::testing::until("the device asks", || device.asks() == 1);
+        let cancelled = rig.app.answer_wire(&app_fixture::ask(
+            "POST",
+            "/verb/link/venue/cancel",
+            &json!({}),
+        ));
+        let cancelled = cancelled.settled();
+        assert_eq!(
+            cancelled.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&cancelled.body)
+        );
+        let asker = std::thread::spawn(move || {
+            let reply = reply.settled();
+            (reply.status, serde_json::from_slice::<Value>(&reply.body))
+        });
+        let (status, answered) = super::vault_derive_tests::drive(&mut rig, asker);
+        let answered = answered.expect("json");
+        assert_eq!(
+            (status, &answered["error"]),
+            (409, &json!("cancelled")),
+            "{answered}"
+        );
+        let (linking, last) = rig.app.linking.node();
+        assert_eq!(linking["verb"], Value::Null, "no link in flight");
+        assert_eq!(
+            [&last["verb"], &last["err"]],
+            [&json!("venue/link"), &json!("cancelled")]
+        );
+        assert!(!sealed(LIVE));
+        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+        let pid: libc::pid_t = std::fs::read_to_string(device.0.path().join("pid"))
+            .expect("the helper's pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        // SAFETY: signal 0 sends nothing; it only asks whether `pid` lives.
+        taji_types::testing::until("the helper is gone", || unsafe { libc::kill(pid, 0) != 0 });
+    }
+
+    /// `link/venue/oauth` on `id`'s stand-in, the device dismissing its ask:
+    /// 409 `cancelled`, one ask, nothing exchanged or sealed, the slot free.
+    #[cfg(target_os = "macos")]
+    fn an_oauth_sign_in_the_device_cancels(id: &'static str, facts: &'static VenueFacts) {
+        let _vault = Open::with_device();
+        let device = Device::answering("exit 2");
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let mut rig = app_fixture::app(desks);
+        let mut registry = crate::plugin::Registry::default();
+        registry.add(Arc::new(Given(id, facts)), &rig.app.wake, None);
+        rig.app.plugins = Arc::new(registry);
+        let body =
+            json!({"venue": id, "key": "toy", "secret": "first", "refresh_token": "toy-refresh"});
+        let (status, answered) = linked(&mut rig, "oauth", &body);
+        assert_eq!(
+            (status, &answered["error"]),
+            (409, &json!("cancelled")),
+            "{id}: {answered}"
+        );
+        assert_eq!(device.asks(), 1, "{id}");
+        assert!(!sealed(id), "{id}");
+        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+    }
+
+    /// A live OAuth sign-in asks the device as a live pair does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_oauth_sign_in_asks_the_device_first() {
+        an_oauth_sign_in_the_device_cancels("toy-given", &TOY_GIVEN);
+    }
+
+    /// A sign-in whose one record also holds paper asks the device too: it
+    /// can mint live rows.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sign_in_whose_record_holds_live_asks_the_device_first() {
+        an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
     }
 
     /// A key venue re-detects on the pair sealed under its first record,
@@ -12613,6 +12734,50 @@ mod link_venue_tests {
                 client_auth: Some(taji_plugin::ClientAuth::Form),
                 pkce: false,
             })
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    static GIVEN: LinkFacts = LinkFacts {
+        refresh_given: true,
+        ..LinkFacts::of(LinkMethod::Oauth)
+    };
+    #[cfg(target_os = "macos")]
+    static TOY_GIVEN: VenueFacts = VenueFacts {
+        name: "Toy given",
+        handle: "toygiven",
+        records: &[(Env::Live, "toy-given")],
+        link: Some(&GIVEN),
+        ..VenueFacts::NONE
+    };
+
+    /// One sign-in that lists paper and live accounts alike, so one record.
+    #[cfg(target_os = "macos")]
+    static TOY_BOTH: VenueFacts = VenueFacts {
+        name: "Toy both",
+        handle: "toyboth",
+        records: &[(Env::Paper, "toy-both"), (Env::Live, "toy-both")],
+        link: Some(&GIVEN),
+        ..VenueFacts::NONE
+    };
+
+    /// The plugin a build registers an OAuth venue through, which takes a
+    /// refresh token given and so opens no sign-in page.
+    #[cfg(target_os = "macos")]
+    struct Given(&'static str, &'static VenueFacts);
+
+    #[cfg(target_os = "macos")]
+    impl taji_plugin::Plugin for Given {
+        fn manifest(&self) -> taji_plugin::Manifest {
+            taji_plugin::Manifest::parse("id = \"given\"\nname = \"Given\"\nversion = \"0.1.0\"\n")
+        }
+        fn build(&self, b: &mut taji_plugin::Build) {
+            b.venue(Toy(self.0, self.1));
+            b.auth(SignsIn {
+                id: self.0,
+                token: "http://toy.invalid/token".into(),
+                callback: "http://localhost:1/cb".into(),
+            });
         }
     }
 
@@ -18291,7 +18456,11 @@ schema = { type = "object" }
         }
 
         fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
-            None
+            Some(taji_plugin::vendor::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
         }
 
         async fn probe(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Plan> {
@@ -18340,6 +18509,10 @@ schema = { type = "object" }
             rig.app.tokio_handle.clone(),
             taji_trading::hub::store::Store::temp(),
         );
+        for id in ["reopens-src", "stays-src"] {
+            let p = taji_brokerage::ProviderId::from_wire(id).expect("registered");
+            taji_trading::hub::fake::reseat(&hub, p);
+        }
         rig.app.trading.hold(hub);
         let mut posted = |provider: &str| {
             let body = json!({ "provider": provider });
@@ -20377,8 +20550,9 @@ mod vault_derive_tests {
     fn a_web_start_while_its_child_runs_is_refused_linking() {
         let _sealed = Sealed::new();
         let mut rig = rig();
-        rig.app.linking.web_spawned(taji_robinhood_web::provider());
-        let start = json!({ "venue": "robinhood-web" });
+        let captured = crate::wire::fixture::captured();
+        rig.app.linking.web_spawned(captured);
+        let start = json!({ "venue": captured.wire() });
         let reply = rig
             .app
             .answer_wire(&ask("POST", "/verb/link/venue/start", &start.to_string()))
@@ -20389,20 +20563,21 @@ mod vault_derive_tests {
             (
                 409,
                 json!({ "error": "linking", "reason": "a link is in flight",
-                    "record": "robinhood-web", "verb": "venue/start" })
+                    "record": "captured-web", "verb": "venue/start" })
             )
         );
     }
 
     /// `taji-link`, not the window, posts the web sign-in's pair, so the
-    /// window settles on `link.last` and a frame naming `robinhood-web`; a
+    /// window settles on `link.last` and a frame naming its provider; a
     /// refusal carries its word in both.
     #[test]
     fn a_refused_web_pair_is_last_and_framed_under_its_record() {
         let _sealed = Sealed::new();
         let mut rig = rig();
         let mut heard = rig.app.changes.subscribe();
-        let pair = json!({ "provider": "robinhood-web", "key": "k", "secret": "s" });
+        let captured = crate::wire::fixture::captured();
+        let pair = json!({ "provider": captured.wire(), "key": "k", "secret": "s" });
         let reply = rig
             .app
             .answer_wire(&ask("POST", "/verb/link/data/link", &pair.to_string()))
@@ -20411,7 +20586,7 @@ mod vault_derive_tests {
         let last = rig.app.linking.node().1;
         assert_eq!(
             (&last["record"], &last["ok"], &last["err"]),
-            (&json!("robinhood-web"), &json!(false), &json!("vault"))
+            (&json!("captured-web"), &json!(false), &json!("vault"))
         );
         let framed: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
             .map(|crate::wire::ws::Stamped(_, event)| event)
@@ -20419,7 +20594,7 @@ mod vault_derive_tests {
         assert_eq!(
             framed,
             [taji_trading::ModelEvent::Link {
-                record: "robinhood-web".into(),
+                record: "captured-web".into(),
                 err: Some("vault".into()),
             }]
         );

@@ -2563,111 +2563,20 @@
       "class": "equity",
       "cost": "free",
       "depth": {
-        "1h": {
-          "rolling_days": 285
-        },
-        "1m": {
-          "rolling_days": 43
-        },
-        "30m": {
-          "rolling_days": 89
-        },
-        "4h": {
-          "rolling_days": 285
-        },
-        "5m": {
-          "rolling_days": 89
-        },
-        "D": null
+        "1m": null
       },
       "fills": {
         "bars": [
           "vwap",
           "trade_count"
-        ],
-        "depth": [
-          "side",
-          "price",
-          "size"
-        ],
-        "details": [
-          "name",
-          "country",
-          "tradable",
-          "shortable",
-          "fractionable",
-          "sector",
-          "ceo",
-          "employees",
-          "founded_year",
-          "market_cap",
-          "pe",
-          "float"
-        ],
-        "earnings": [
-          "eps_actual",
-          "eps_estimate",
-          "fiscal_period",
-          "fiscal_year",
-          "report_date",
-          "timing",
-          "verified"
-        ],
-        "fundamentals": [],
-        "instrument": [
-          "class",
-          "tradable",
-          "shortable",
-          "fractionable",
-          "halted"
-        ],
-        "news": [
-          "source",
-          "summary",
-          "url"
-        ],
-        "quotes": [
-          "bid",
-          "ask",
-          "last"
-        ],
-        "search": [
-          "name",
-          "class",
-          "provider"
-        ],
-        "statistics": [
-          "iv",
-          "hv",
-          "iv_percentile",
-          "iv_high_52w",
-          "iv_low_52w",
-          "call_volume",
-          "put_volume",
-          "put_call_volume",
-          "open",
-          "high",
-          "low",
-          "close",
-          "expiry_iv"
-        ],
-        "trades": [
-          "size"
         ]
       },
       "grant": null,
       "intervals": [
-        "1m",
-        "5m",
-        "30m",
-        "1h",
-        "4h",
-        "D"
+        "1m"
       ],
-      "kinds": [
-        "float"
-      ],
-      "linked": false,
+      "kinds": [],
+      "linked": true,
       "live_1m": null,
       "measured": "plugins/robinhood-web/README.md",
       "offered_data": {
@@ -2706,35 +2615,14 @@
       "quotes": true,
       "rate_per_min": 0,
       "reads": {
-        "history": [
-          "bars",
-          "fundamentals",
-          "earnings",
-          "news",
-          "search",
-          "instrument",
-          "details",
-          "statistics"
-        ],
+        "history": [],
         "live": [
-          "bars",
-          "quotes",
-          "trades",
-          "depth",
-          "statistics"
+          "bars"
         ],
-        "more": [
-          "bars session=extended",
-          "bars session=24h",
-          "fundamentals kind"
-        ],
-        "realtime": [
-          "quotes"
-        ]
+        "more": [],
+        "realtime": []
       },
-      "sampled": [
-        "trades"
-      ],
+      "sampled": [],
       "serves": true,
       "unseated": null
     },
@@ -2745,61 +2633,12 @@
       "by_order": false,
       "class": "index",
       "cost": "free",
-      "depth": {
-        "1h": {
-          "rolling_days": 285
-        },
-        "1m": {
-          "rolling_days": 43
-        },
-        "30m": {
-          "rolling_days": 89
-        },
-        "4h": {
-          "rolling_days": 285
-        },
-        "5m": {
-          "rolling_days": 89
-        },
-        "D": null
-      },
-      "fills": {
-        "bars": [],
-        "quotes": [
-          "last"
-        ],
-        "search": [
-          "class",
-          "provider"
-        ],
-        "statistics": [
-          "iv",
-          "hv",
-          "iv_percentile",
-          "iv_high_52w",
-          "iv_low_52w",
-          "call_volume",
-          "put_volume",
-          "put_call_volume",
-          "open",
-          "high",
-          "low",
-          "close",
-          "expiry_iv"
-        ],
-        "trades": []
-      },
+      "depth": {},
+      "fills": {},
       "grant": null,
-      "intervals": [
-        "1m",
-        "5m",
-        "30m",
-        "1h",
-        "4h",
-        "D"
-      ],
+      "intervals": [],
       "kinds": [],
-      "linked": false,
+      "linked": true,
       "live_1m": null,
       "measured": "plugins/robinhood-web/README.md",
       "offered_data": {
@@ -2826,24 +2665,13 @@
       "quotes": true,
       "rate_per_min": 0,
       "reads": {
-        "history": [
-          "bars",
-          "search",
-          "statistics"
-        ],
-        "live": [
-          "bars",
-          "quotes",
-          "trades",
-          "statistics"
-        ],
+        "history": [],
+        "live": [],
         "more": [],
-        "realtime": [
-          "quotes"
-        ]
+        "realtime": []
       },
       "sampled": [],
-      "serves": true,
+      "serves": false,
       "unseated": null
     },
     {
@@ -2854,62 +2682,20 @@
       "class": "future",
       "cost": "free",
       "depth": {
-        "1h": {
-          "rolling_days": 285
-        },
-        "1m": null,
-        "30m": {
-          "rolling_days": 89
-        },
-        "4h": {
-          "rolling_days": 285
-        },
-        "5m": {
-          "rolling_days": 89
-        },
-        "D": null
+        "1m": null
       },
       "fills": {
         "bars": [
           "vwap",
           "trade_count"
-        ],
-        "instrument": [
-          "class",
-          "kind",
-          "exchange"
-        ],
-        "quotes": [
-          "bid",
-          "ask",
-          "last"
-        ],
-        "search": [
-          "provider",
-          "name",
-          "kind",
-          "exchange",
-          "expiry_date"
-        ],
-        "statistics": [
-          "open",
-          "high",
-          "low",
-          "close"
-        ],
-        "trades": []
+        ]
       },
       "grant": null,
       "intervals": [
-        "1m",
-        "5m",
-        "30m",
-        "1h",
-        "4h",
-        "D"
+        "1m"
       ],
       "kinds": [],
-      "linked": false,
+      "linked": true,
       "live_1m": null,
       "measured": "plugins/robinhood-web/README.md",
       "offered_data": {
@@ -2935,17 +2721,9 @@
       "quotes": true,
       "rate_per_min": 0,
       "reads": {
-        "history": [
-          "bars",
-          "instrument",
-          "search"
-        ],
+        "history": [],
         "live": [
-          "bars",
-          "quotes",
-          "trades",
-          "depth",
-          "statistics"
+          "bars"
         ],
         "more": [],
         "realtime": []
@@ -2961,77 +2739,12 @@
       "by_order": false,
       "class": "option",
       "cost": "free",
-      "depth": {
-        "1h": {
-          "rolling_days": 285
-        },
-        "1m": {
-          "rolling_days": 43
-        },
-        "30m": {
-          "rolling_days": 89
-        },
-        "4h": {
-          "rolling_days": 285
-        },
-        "5m": {
-          "rolling_days": 89
-        },
-        "D": null
-      },
-      "fills": {
-        "bars": [
-          "vwap",
-          "trade_count"
-        ],
-        "chains": [
-          "tradable",
-          "multiplier",
-          "ticks",
-          "spread_ticks",
-          "bid",
-          "ask",
-          "last",
-          "volume",
-          "open_interest",
-          "iv",
-          "delta",
-          "gamma",
-          "theta",
-          "vega",
-          "rho"
-        ],
-        "instrument": [
-          "class",
-          "multiplier",
-          "tradable"
-        ],
-        "quotes": [
-          "bid",
-          "ask",
-          "bid_size",
-          "ask_size",
-          "last"
-        ],
-        "statistics": [
-          "open",
-          "high",
-          "low",
-          "close"
-        ],
-        "trades": []
-      },
+      "depth": {},
+      "fills": {},
       "grant": null,
-      "intervals": [
-        "1m",
-        "5m",
-        "30m",
-        "1h",
-        "4h",
-        "D"
-      ],
+      "intervals": [],
       "kinds": [],
-      "linked": false,
+      "linked": true,
       "live_1m": null,
       "measured": "plugins/robinhood-web/README.md",
       "offered_data": {
@@ -3059,25 +2772,13 @@
       "quotes": true,
       "rate_per_min": 0,
       "reads": {
-        "history": [
-          "bars",
-          "instrument",
-          "chains"
-        ],
-        "live": [
-          "bars",
-          "quotes",
-          "trades",
-          "chains",
-          "statistics"
-        ],
+        "history": [],
+        "live": [],
         "more": [],
-        "realtime": [
-          "quotes"
-        ]
+        "realtime": []
       },
       "sampled": [],
-      "serves": true,
+      "serves": false,
       "unseated": null
     },
     {
@@ -3088,66 +2789,20 @@
       "class": "crypto",
       "cost": "free",
       "depth": {
-        "1h": {
-          "rolling_days": 285
-        },
-        "1m": null,
-        "30m": {
-          "rolling_days": 89
-        },
-        "4h": {
-          "rolling_days": 285
-        },
-        "5m": {
-          "rolling_days": 89
-        },
-        "D": null
+        "1m": null
       },
       "fills": {
         "bars": [
           "vwap",
           "trade_count"
-        ],
-        "depth": [
-          "side",
-          "price",
-          "size"
-        ],
-        "details": [
-          "name",
-          "tradable"
-        ],
-        "instrument": [
-          "class",
-          "currency",
-          "tick_size",
-          "quantity_step",
-          "min_quantity",
-          "tradable"
-        ],
-        "quotes": [
-          "bid",
-          "ask",
-          "last"
-        ],
-        "search": [
-          "name",
-          "class",
-          "provider"
-        ],
-        "trades": []
+        ]
       },
       "grant": null,
       "intervals": [
-        "1m",
-        "5m",
-        "30m",
-        "1h",
-        "4h",
-        "D"
+        "1m"
       ],
       "kinds": [],
-      "linked": false,
+      "linked": true,
       "live_1m": null,
       "measured": "plugins/robinhood-web/README.md",
       "offered_data": {
@@ -3175,22 +2830,12 @@
       "quotes": true,
       "rate_per_min": 0,
       "reads": {
-        "history": [
-          "bars",
-          "search",
-          "instrument",
-          "details"
-        ],
+        "history": [],
         "live": [
-          "bars",
-          "quotes",
-          "trades",
-          "depth"
+          "bars"
         ],
         "more": [],
-        "realtime": [
-          "quotes"
-        ]
+        "realtime": []
       },
       "sampled": [],
       "serves": true,
@@ -3208,7 +2853,7 @@
       "grant": null,
       "intervals": [],
       "kinds": [],
-      "linked": false,
+      "linked": true,
       "live_1m": null,
       "measured": "not measured",
       "offered_data": null,
@@ -3237,7 +2882,7 @@
       "grant": null,
       "intervals": [],
       "kinds": [],
-      "linked": false,
+      "linked": true,
       "live_1m": null,
       "measured": "not measured",
       "offered_data": null,

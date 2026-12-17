@@ -1,5 +1,5 @@
 // What a panel shows where nothing it can draw was served: the product, the kernel's own reason, and the unlinked
-// providers that would serve it (`data/coverage/equity`'s row for the product: its `extend`). A linked one was asked and
+// providers that would serve it (`data/coverage/<cls>`'s row for the product: its `extend`). A linked one was asked and
 // served none, so it is never listed.
 import { named } from "@taji/kit/link/forms";
 import { useNode } from "../state/store";
@@ -26,8 +26,8 @@ export function unservedWords(label: string, error: unknown, product: string | n
 }
 
 /** The words for a read nothing served: which providers serve it, or why it failed. */
-export default function Unserved({ label, product = null, kind, error = null, eid }: { label: string; product?: string | null; kind?: string; error?: unknown; eid?: string }) {
-  const coverage = useNode<Coverage>("data/coverage/equity").data;
+export default function Unserved({ label, product = null, cls = "equity", kind, error = null, eid }: { label: string; product?: string | null; cls?: string; kind?: string; error?: unknown; eid?: string }) {
+  const coverage = useNode<Coverage>(`data/coverage/${cls}`).data;
   const { head, reason, by } = unservedWords(label, error, product, coverage, kind);
   return (
     <div className="unserved" data-eid={eid}>

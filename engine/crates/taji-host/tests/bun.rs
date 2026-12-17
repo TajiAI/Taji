@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[allow(dead_code, unused_imports)]
+mod common;
+
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use taji_host::registry::{Fail, Runs};
@@ -568,10 +571,10 @@ fn a_process_allocating_without_end_is_killed_at_its_ceiling() {
     let (r, log) = ceiled(json!({ "do": "allocate" }));
     let said = "exited (ceiling: memory past 256 MiB)";
     assert_eq!(
-        (r.status, r.error.as_str(), r.reason),
+        (r.status, r.error.as_str(), common::unmeasured(&r.reason)),
         (502, "plugin_exited", format!("bt {said}"))
     );
-    assert!(log.contains(said), "{log}");
+    assert!(common::unmeasured(&log).contains(said), "{log}");
 }
 
 #[test]
@@ -609,11 +612,15 @@ plugin().run();
     let r = block_on(p.call("read", ask(json!({})))).unwrap_err();
     let said = "not started: ceiling: memory past 256 MiB";
     assert_eq!(
-        (r.status, r.error.as_str(), r.reason.as_str()),
+        (
+            r.status,
+            r.error.as_str(),
+            common::unmeasured(&r.reason).as_str()
+        ),
         (403, "plugin_disabled", said)
     );
     let log = std::fs::read_to_string(root.path().join("state/plugins/bt/log")).unwrap();
-    assert!(log.contains(said), "{log}");
+    assert!(common::unmeasured(&log).contains(said), "{log}");
 }
 
 /// What the written plugins here declare: ESM with its own types, and two

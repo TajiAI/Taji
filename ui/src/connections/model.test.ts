@@ -37,7 +37,7 @@ test("providers are every venue and data provider, in the kernel's order, each w
   const rows = providers(NODE, LINK, FORMS, PLUGINS);
   expect(rows.map((row) => row.key)).toEqual(["alpaca", "tradestation", "robinhood-agentic", "robinhood-web", "ibkr", "schwab", "tradovate", "databento", "massive", "unusual-whales", "edgar", "fred", "cboe-daily", "ssga", "coinbase", "kraken", "bitstamp", "yahoo"]);
   expect(rows[0]).toMatchObject({ label: "Alpaca", form: "alpaca-paper", linked: true, tier: "basic", kind: "venue" });
-  expect(rows[3]).toMatchObject({ key: "robinhood-web", form: "robinhood-web", linked: false, tier: null, kind: "data" });
+  expect(rows[3]).toMatchObject({ key: "robinhood-web", form: null, linked: true, tier: null, kind: "data" });
   expect(rows[4]).toMatchObject({ key: "ibkr", label: "Interactive Brokers", form: "ibkr-paper", linked: false, tier: null });
   expect(rows[5]).toMatchObject({ key: "schwab", label: "Schwab", form: "schwab", linked: false, tier: null });
   expect(rows[7]).toMatchObject({ key: "databento", linked: false, tier: "plan" });
@@ -53,8 +53,8 @@ test("a class's columns: offered or unmeasured venues, linked first; offered fal
 
 test("servers split linked from not", () => {
   // Every kernel reads EDGAR and Yahoo, keyless.
-  expect(serversOf(NODE, ROWS, "equity")).toEqual({ linked: ["alpaca", "edgar", "yahoo"], others: ["tradestation", "robinhood-agentic", "robinhood-web", "ibkr", "schwab", "databento", "massive", "unusual-whales"] });
-  expect(serversOf(NODE, ROWS, "future").linked).toEqual(["yahoo"]);
+  expect(serversOf(NODE, ROWS, "equity")).toEqual({ linked: ["alpaca", "robinhood-web", "edgar", "yahoo"], others: ["tradestation", "robinhood-agentic", "ibkr", "schwab", "databento", "massive", "unusual-whales"] });
+  expect(serversOf(NODE, ROWS, "future").linked).toEqual(["robinhood-web", "yahoo"]);
 });
 
 test("only a linked row covers a cell", () => {
@@ -192,6 +192,15 @@ test("offerOf and offerLine list every class traded and every class served, with
   expect(offerLine(node, "yahoo")).toBe("Data for Futures");
   expect(offerLine(node, "fred")).toBe("Data for Economic calendar");
   expect(offerLine(node, "nobody")).toBeNull();
+});
+
+test("a row on carries its `down` entry off `data/liveness`; the same row off, or one not down, carries none", () => {
+  const down = [{ provider: "edgar", reason: "Sign in to EDGAR in its window", reopen: true, state: "sign_in" as const }];
+  const rows = providers(NODE, LINK, FORMS, PLUGINS, down);
+  expect(rows.find((row) => row.key === "edgar")!.down).toEqual({ reason: "Sign in to EDGAR in its window", reopen: true });
+  expect(rows.find((row) => row.key === "yahoo")!.down).toBeNull();
+  const off = providers(NODE, { ...LINK, data: { ...LINK.data, edgar: { tier: null, expired: false, enabled: false } } }, FORMS, PLUGINS, down);
+  expect(off.find((row) => row.key === "edgar")!.down).toBeNull();
 });
 
 test("addsLine counts orders in number: 1 order, 7 orders", () => {

@@ -1248,6 +1248,7 @@ const BROKERAGE_VALUES = [
   "alpaca_live",
   "robinhood_agentic",
   "tradestation",
+  "tradestation_live",
   "tradovate_demo",
   "tradovate_live",
   "ibkr_paper",
@@ -1263,6 +1264,7 @@ const BROKERAGE_NAMES = [
   "Alpaca · live — a funded account's API key · real money",
   "Robinhood Agentic · live — Robinhood's official agent account · real money · long only",
   "TradeStation · SIM — sign in with a browser · fake money",
+  "TradeStation · live — a funded account; sign in with a browser · real money",
   "Tradovate · demo — your login and API key, on the demo account · fake money",
   "Tradovate · live — your login and API key, on a funded account · real money",
   "IBKR · paper — the IB Gateway you run, logged into paper · fake money",
@@ -1270,7 +1272,7 @@ const BROKERAGE_NAMES = [
   "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money",
   "Databento API key: a paid bars provider, priced per request against the data budget",
   "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time",
-  "Robinhood web sign-in: live quotes, prints, 1m bars and the book off your own Robinhood login in your browser; market data only",
+  "Robinhood Legend window: live 1m bars (equities, crypto, futures) in Taji's own Chrome, after one sign-in; history, quotes and options come from your other providers",
   "Nothing yet — show me around",
 ];
 const PICKER = {
@@ -1356,25 +1358,14 @@ test("link_choose leaves out what is linked already", async () => {
   }
 });
 
-test("link_choose offers robinhood-web as a data source, and not once it is linked", async () => {
+test("link_choose offers robinhood-web as a data source, turned on by its setting", async () => {
   const picked = await picking({ action: "accept", content: { brokerage: "robinhood_web" } });
   try {
     const line = await picked.text();
-    expect(line).toStartWith("Call `ui_open` with form `robinhood-web`.");
+    expect(line).toContain('"data.robinhood-web"');
     expect(line).not.toMatch(/account|real money|fake money|order/);
   } finally {
     await picked.picker.close();
-  }
-  NODES.link = { ...linkUnlocked, data: { "robinhood-web": { enabled: true, tier: null, expired: false } } };
-  const linked = await picking({ action: "decline" });
-  try {
-    await linked.text();
-    const request = linked.asked.find((one) => one.method === "elicitation/create");
-    const brokerage = (request?.params as typeof PICKER).requestedSchema.properties.brokerage;
-    expect(brokerage.oneOf.map((one) => one.const)).not.toContain("robinhood_web");
-  } finally {
-    NODES.link = linkUnlocked;
-    await linked.picker.close();
   }
 });
 
@@ -1445,6 +1436,7 @@ test("link_choose with no picker lists the options as text and asks nothing", as
     expect(answer).toContain("Ask the user which to link, then make the matching call:");
     expect(answer).toContain(ALPACA_LINE);
     expect(answer).toContain("`ui_open` with form `tradestation-sim`");
+    expect(answer).toMatch(/`ui_open` with form `tradestation-live`, only after the user's yes/);
     expect(answer).toContain("`ui_open` with form `databento`");
     expect(answer).toContain("`ui_open` with form `tradovate-demo`");
     expect(answer).toMatch(/`ui_open` with form `tradovate-live`, only after the user's yes/);

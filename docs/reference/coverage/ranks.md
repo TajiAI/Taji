@@ -7,59 +7,57 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | Class | Product | Span | Interval | Order |
 |---|---|---|---|---|
 | equity | bars | history | 1s | massive, ibkr, databento |
-| equity | bars | history | 1m | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, databento |
-| equity | bars | history | 5m | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, databento |
-| equity | bars | history | 30m | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, databento |
-| equity | bars | history | 1h | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, databento |
-| equity | bars | history | 4h | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, databento |
-| equity | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, databento |
+| equity | bars | history | 1m | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
+| equity | bars | history | 5m | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
+| equity | bars | history | 30m | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
+| equity | bars | history | 1h | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
+| equity | bars | history | 4h | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
+| equity | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | equity | bars | live | — | databento, massive, tradestation, robinhood-web, robinhood-agentic, ibkr, schwab, alpaca |
 | equity | trades | history | — | massive, ibkr, alpaca, databento |
-| equity | trades | live | — | massive, tradestation, ibkr, alpaca, yahoo, robinhood-web |
+| equity | trades | live | — | massive, tradestation, ibkr, alpaca, yahoo |
 | equity | quotes | history | — | massive, ibkr, alpaca, databento |
-| equity | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, robinhood-web, ibkr, alpaca, yahoo |
-| equity | quotes | live | — | massive, tradestation, robinhood-web, robinhood-agentic, ibkr, schwab, alpaca, yahoo |
+| equity | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
+| equity | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca, yahoo |
 | equity | depth | history | — | databento |
 | equity | depth | now | — | robinhood-agentic |
-| equity | depth | live | — | tradestation, robinhood-web, ibkr, schwab, robinhood-agentic |
+| equity | depth | live | — | tradestation, ibkr, schwab, robinhood-agentic |
 | equity | corporate_actions | history | — | massive, alpaca, ibkr, yahoo |
-| equity | news | history | — | alpaca, massive, ibkr, robinhood-web, yahoo |
+| equity | news | history | — | alpaca, massive, ibkr, yahoo |
 | equity | screener | history | — | robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
 | equity | fundamentals | history | — | edgar, massive, robinhood-agentic, yahoo |
-| equity | earnings | history | — | robinhood-agentic, massive, robinhood-web, yahoo |
+| equity | earnings | history | — | robinhood-agentic, massive, yahoo |
 | equity | filings | history | — | edgar |
 | equity | filing_sections | history | — | edgar |
 | equity | insider_trades | history | — | edgar |
 | equity | holdings | history | — | edgar |
 | equity | ownership_stakes | history | — | edgar |
 | equity | executive_comp | history | — | edgar |
-| equity | search | history | — | tradestation, robinhood-agentic, massive, schwab, robinhood-web, ibkr, alpaca, yahoo |
-| equity | statistics | history | — | databento, alpaca, ibkr, massive, unusual-whales, tradestation, robinhood-web |
-| equity | statistics | live | — | robinhood-web |
+| equity | search | history | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
+| equity | statistics | history | — | databento, alpaca, ibkr, massive, unusual-whales, tradestation |
 | equity | imbalance | history | — | databento |
 | equity | imbalance | live | — | massive, ibkr |
 | equity | status | now | — | ibkr |
 | equity | status | live | — | massive, ibkr, alpaca |
-| equity | instrument | history | — | tradestation, robinhood-agentic, massive, schwab, robinhood-web, ibkr, alpaca, yahoo |
-| equity | details.identity | history | — | tradestation, alpaca, schwab, ibkr, massive, robinhood-agentic, robinhood-web, yahoo, listings |
-| equity | details.profile | history | — | robinhood-agentic, robinhood-web, massive, ibkr, yahoo, listings |
-| equity | details.contract | history | — | tradestation, ibkr, alpaca, schwab, massive, robinhood-agentic, robinhood-web, yahoo |
-| equity | details.stats | history | — | robinhood-agentic, robinhood-web, schwab, massive, tradestation, yahoo |
+| equity | instrument | history | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
+| equity | details.identity | history | — | tradestation, alpaca, schwab, ibkr, massive, robinhood-agentic, yahoo, listings |
+| equity | details.profile | history | — | robinhood-agentic, massive, ibkr, yahoo, listings |
+| equity | details.contract | history | — | tradestation, ibkr, alpaca, schwab, massive, robinhood-agentic, yahoo |
+| equity | details.stats | history | — | robinhood-agentic, schwab, massive, tradestation, yahoo |
 | index | bars | history | 1s | massive, ibkr, databento |
-| index | bars | history | 1m | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| index | bars | history | 5m | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| index | bars | history | 30m | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| index | bars | history | 1h | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| index | bars | history | 4h | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| index | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| index | bars | live | — | massive, tradestation, robinhood-web, robinhood-agentic, ibkr |
-| index | trades | live | — | robinhood-web, yahoo |
-| index | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, robinhood-web, ibkr, yahoo |
-| index | quotes | live | — | massive, tradestation, robinhood-web, robinhood-agentic, ibkr, schwab, yahoo |
+| index | bars | history | 1m | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
+| index | bars | history | 5m | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
+| index | bars | history | 30m | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
+| index | bars | history | 1h | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
+| index | bars | history | 4h | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
+| index | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
+| index | bars | live | — | massive, tradestation, robinhood-agentic, ibkr |
+| index | trades | live | — | yahoo |
+| index | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, yahoo |
+| index | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, yahoo |
 | index | screener | history | — | massive, ibkr |
-| index | search | history | — | tradestation, robinhood-agentic, massive, robinhood-web, ibkr, yahoo |
-| index | statistics | history | — | cboe-daily, tradestation, robinhood-web |
-| index | statistics | live | — | robinhood-web |
+| index | search | history | — | tradestation, robinhood-agentic, massive, ibkr, yahoo |
+| index | statistics | history | — | cboe-daily, tradestation |
 | index | instrument | history | — | tradestation, massive, ibkr, yahoo |
 | index | details.identity | history | — | tradestation, ibkr, massive, yahoo, listings |
 | index | details.profile | history | — | listings |
@@ -68,76 +66,74 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | index | index_daily | history | — | cboe-daily |
 | index | constituents | now | — | ssga |
 | future | bars | history | 1s | massive, ibkr, databento |
-| future | bars | history | 1m | schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| future | bars | history | 5m | schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| future | bars | history | 30m | schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| future | bars | history | 1h | schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| future | bars | history | 4h | schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
-| future | bars | history | D | schwab, tradestation, massive, ibkr, robinhood-web, yahoo, databento |
+| future | bars | history | 1m | schwab, tradestation, massive, ibkr, yahoo, databento |
+| future | bars | history | 5m | schwab, tradestation, massive, ibkr, yahoo, databento |
+| future | bars | history | 30m | schwab, tradestation, massive, ibkr, yahoo, databento |
+| future | bars | history | 1h | schwab, tradestation, massive, ibkr, yahoo, databento |
+| future | bars | history | 4h | schwab, tradestation, massive, ibkr, yahoo, databento |
+| future | bars | history | D | schwab, tradestation, massive, ibkr, yahoo, databento |
 | future | bars | live | — | massive, tradestation, robinhood-web, ibkr, schwab |
 | future | trades | history | — | massive, ibkr, databento |
-| future | trades | live | — | massive, tradestation, robinhood-web, ibkr, yahoo |
+| future | trades | live | — | massive, tradestation, ibkr, yahoo |
 | future | quotes | history | — | massive, ibkr, databento |
 | future | quotes | now | — | tradestation, massive, schwab, ibkr, yahoo |
-| future | quotes | live | — | massive, tradestation, robinhood-web, ibkr, schwab, yahoo |
+| future | quotes | live | — | massive, tradestation, ibkr, schwab, yahoo |
 | future | depth | history | — | databento |
-| future | depth | live | — | tradestation, robinhood-web, ibkr |
+| future | depth | live | — | tradestation, ibkr |
 | future | screener | history | — | massive |
 | future | search | history | — | massive, tradovate, ibkr, yahoo |
 | future | statistics | history | — | databento, ibkr, massive, tradestation, yahoo |
-| future | statistics | live | — | robinhood-web |
 | future | status | now | — | massive |
-| future | instrument | history | — | tradestation, massive, schwab, tradovate, robinhood-web, ibkr, yahoo |
+| future | instrument | history | — | tradestation, massive, schwab, tradovate, ibkr, yahoo |
 | future | details.identity | history | — | tradestation, tradovate, ibkr, massive, yahoo, listings |
 | future | details.profile | history | — | listings |
 | future | details.contract | history | — | tradestation, tradovate, ibkr, massive, yahoo |
 | future | details.stats | history | — | tradestation, yahoo |
 | option | bars | history | 1s | massive, ibkr |
-| option | bars | history | 1m | schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, robinhood-agentic, databento |
-| option | bars | history | 5m | schwab, tradestation, massive, ibkr, robinhood-web, alpaca, robinhood-agentic, databento |
-| option | bars | history | 30m | schwab, tradestation, massive, ibkr, robinhood-web, alpaca, robinhood-agentic, databento |
-| option | bars | history | 1h | schwab, tradestation, massive, ibkr, robinhood-web, alpaca, robinhood-agentic, databento |
-| option | bars | history | 4h | schwab, tradestation, massive, ibkr, robinhood-web, alpaca, robinhood-agentic, databento |
-| option | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, robinhood-web, alpaca, yahoo, databento |
-| option | bars | live | — | massive, tradestation, robinhood-web, robinhood-agentic, ibkr |
+| option | bars | history | 1m | schwab, tradestation, massive, ibkr, alpaca, yahoo, robinhood-agentic, databento |
+| option | bars | history | 5m | schwab, tradestation, massive, ibkr, alpaca, robinhood-agentic, databento |
+| option | bars | history | 30m | schwab, tradestation, massive, ibkr, alpaca, robinhood-agentic, databento |
+| option | bars | history | 1h | schwab, tradestation, massive, ibkr, alpaca, robinhood-agentic, databento |
+| option | bars | history | 4h | schwab, tradestation, massive, ibkr, alpaca, robinhood-agentic, databento |
+| option | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
+| option | bars | live | — | massive, tradestation, robinhood-agentic, ibkr |
 | option | trades | history | — | massive, ibkr, alpaca, databento |
-| option | trades | live | — | massive, robinhood-web, alpaca |
+| option | trades | live | — | massive, alpaca |
 | option | quotes | history | — | massive, ibkr, databento |
-| option | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, robinhood-web, ibkr, alpaca, yahoo |
-| option | quotes | live | — | massive, tradestation, robinhood-web, robinhood-agentic, ibkr, schwab, alpaca |
+| option | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
+| option | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca |
 | option | depth | live | — | tradestation, schwab |
-| option | chains | history | — | tradestation, robinhood-agentic, massive, unusual-whales, schwab, robinhood-web, ibkr, alpaca, databento, yahoo |
-| option | chains | live | — | tradestation, robinhood-web, ibkr |
+| option | chains | history | — | tradestation, robinhood-agentic, massive, unusual-whales, schwab, ibkr, alpaca, databento, yahoo |
+| option | chains | live | — | tradestation, ibkr |
 | option | search | history | — | massive, ibkr |
 | option | statistics | history | — | databento, massive, yahoo |
-| option | statistics | live | — | robinhood-web |
-| option | instrument | history | — | tradestation, massive, robinhood-web, ibkr, alpaca |
+| option | instrument | history | — | tradestation, massive, ibkr, alpaca |
 | option | details.identity | history | — | tradestation, ibkr, massive, listings |
 | option | details.profile | history | — | listings |
 | option | details.contract | history | — | tradestation, ibkr, massive |
 | option | option_flow | history | — | massive, databento, unusual-whales |
 | option | option_flow | live | — | unusual-whales |
 | crypto | bars | history | 1s | massive, ibkr |
-| crypto | bars | history | 1m | tradestation, massive, ibkr, robinhood-web, alpaca, yahoo |
-| crypto | bars | history | 5m | tradestation, massive, ibkr, robinhood-web, alpaca, yahoo |
-| crypto | bars | history | 30m | tradestation, massive, ibkr, robinhood-web, alpaca, yahoo |
-| crypto | bars | history | 1h | tradestation, massive, ibkr, robinhood-web, alpaca, yahoo |
-| crypto | bars | history | 4h | tradestation, massive, ibkr, robinhood-web, alpaca, yahoo |
-| crypto | bars | history | D | tradestation, massive, ibkr, robinhood-web, alpaca, yahoo |
+| crypto | bars | history | 1m | tradestation, massive, ibkr, alpaca, yahoo |
+| crypto | bars | history | 5m | tradestation, massive, ibkr, alpaca, yahoo |
+| crypto | bars | history | 30m | tradestation, massive, ibkr, alpaca, yahoo |
+| crypto | bars | history | 1h | tradestation, massive, ibkr, alpaca, yahoo |
+| crypto | bars | history | 4h | tradestation, massive, ibkr, alpaca, yahoo |
+| crypto | bars | history | D | tradestation, massive, ibkr, alpaca, yahoo |
 | crypto | bars | live | — | massive, tradestation, robinhood-web, ibkr, alpaca |
 | crypto | trades | history | — | massive, ibkr, coinbase, kraken, alpaca |
-| crypto | trades | live | — | massive, robinhood-web, ibkr, coinbase, kraken, bitstamp, alpaca, yahoo |
+| crypto | trades | live | — | massive, ibkr, coinbase, kraken, bitstamp, alpaca, yahoo |
 | crypto | quotes | history | — | ibkr, alpaca |
-| crypto | quotes | now | — | tradestation, robinhood-agentic, massive, robinhood-web, ibkr, alpaca, yahoo |
-| crypto | quotes | live | — | massive, tradestation, robinhood-web, robinhood-agentic, ibkr, alpaca, yahoo |
+| crypto | quotes | now | — | tradestation, robinhood-agentic, massive, ibkr, alpaca, yahoo |
+| crypto | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, yahoo |
 | crypto | depth | now | — | alpaca |
-| crypto | depth | live | — | robinhood-web, ibkr, coinbase, kraken, bitstamp, alpaca |
+| crypto | depth | live | — | ibkr, coinbase, kraken, bitstamp, alpaca |
 | crypto | screener | history | — | massive, alpaca |
-| crypto | search | history | — | tradestation, robinhood-agentic, massive, robinhood-web, ibkr, yahoo |
-| crypto | instrument | history | — | robinhood-agentic, robinhood-web, massive, ibkr, alpaca, tradestation, yahoo |
-| crypto | details.identity | history | — | alpaca, robinhood-agentic, robinhood-web, ibkr, massive, tradestation, yahoo, listings |
+| crypto | search | history | — | tradestation, robinhood-agentic, massive, ibkr, yahoo |
+| crypto | instrument | history | — | robinhood-agentic, massive, ibkr, alpaca, tradestation, yahoo |
+| crypto | details.identity | history | — | alpaca, robinhood-agentic, ibkr, massive, tradestation, yahoo, listings |
 | crypto | details.profile | history | — | yahoo, listings |
-| crypto | details.contract | history | — | alpaca, ibkr, massive, robinhood-agentic, robinhood-web, tradestation, yahoo |
+| crypto | details.contract | history | — | alpaca, ibkr, massive, robinhood-agentic, tradestation, yahoo |
 | crypto | details.stats | history | — | yahoo |
 | future_option | bars | history | 1s | ibkr, databento |
 | future_option | bars | history | 1m | tradestation, ibkr, databento |

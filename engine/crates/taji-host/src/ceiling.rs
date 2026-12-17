@@ -81,11 +81,13 @@ impl Ceiling {
 type Key = (u32, u64);
 
 /// A process's CPU so far in ms: its own, and its waited-for descendants'
-/// (`reaped`), `None` where not read.
+/// (`reaped`), `None` where not read; and whether its bytes are its resident
+/// size, its footprint not having been read.
 #[derive(Debug, Clone, Copy)]
 struct Cpu {
     own: u64,
     reaped: Option<u64>,
+    resident: bool,
 }
 
 /// One sample of a process: who, its physical footprint in bytes, its CPU.
@@ -118,8 +120,18 @@ impl Tally {
     /// what its reaper's `reaped` grows by counts past what was counted of it.
     fn take(&mut self, at: Instant, tree: &[Seen]) -> Option<String> {
         let Ceiling { footprint, cpu } = self.ceiling;
-        if tree.iter().map(|&(_, bytes, _)| bytes).sum::<u64>() > footprint {
-            return Some(format!("ceiling: memory past {}", size(footprint)));
+        let held = tree.iter().map(|&(_, bytes, _)| bytes).sum::<u64>();
+        if held > footprint {
+            let resident = tree.iter().filter(|(_, _, cpu)| cpu.resident).count();
+            let counted = match resident {
+                0 => String::new(),
+                n => format!(" (resident size counted for {n} processes)"),
+            };
+            return Some(format!(
+                "ceiling: memory {} past {}{counted}",
+                measured(held),
+                size(footprint)
+            ));
         }
         let CpuWindow { s: cpu_s, window } = cpu?;
         let (mut own, mut reaped) = (0, 0);
@@ -148,6 +160,17 @@ impl Tally {
         let within: u64 = self.spent.iter().map(|&(_, ms)| ms).sum();
         (within > cpu_s.saturating_mul(1000))
             .then(|| format!("ceiling: {cpu_s} s of CPU in {}", seconds(window)))
+    }
+}
+
+/// What was measured, `4.3 GiB`, `256.5 MiB`, or bytes.
+fn measured(bytes: u64) -> String {
+    let tenth = |unit: u64| (u128::from(bytes) * 10 + u128::from(unit) / 2) / u128::from(unit);
+    let fixed = |unit: u64, name: &str| format!("{}.{} {name}", tenth(unit) / 10, tenth(unit) % 10);
+    match bytes {
+        b if b >= 1 << 30 => fixed(1 << 30, "GiB"),
+        b if b >= 1 << 20 => fixed(1 << 20, "MiB"),
+        b => format!("{b} bytes"),
     }
 }
 
@@ -195,12 +218,14 @@ fn tree(system: &System, root: Pid) -> Vec<Seen> {
         if p.start_time() < after || !taken.insert(pid) {
             continue;
         }
+        let read = footprint(pid);
         let cpu = Cpu {
             own: p.accumulated_cpu_time(),
             reaped: reaped(pid),
+            resident: read.is_none(),
         };
         // Not read (a Linux before 4.14 has no `smaps_rollup`): its resident size.
-        let bytes = footprint(pid).unwrap_or_else(|| p.memory());
+        let bytes = read.unwrap_or_else(|| p.memory());
         tree.push(((pid.as_u32(), p.start_time()), bytes, cpu));
         let started = p.start_time();
         next.extend((children.get(&pid).into_iter().flatten()).map(|&c| (c, started)));
@@ -405,6 +430,7 @@ mod tests {
         Cpu {
             own: ms,
             reaped: None,
+            resident: false,
         }
     }
 
@@ -413,6 +439,7 @@ mod tests {
         Cpu {
             own,
             reaped: Some(reaped),
+            resident: false,
         }
     }
 
@@ -422,7 +449,7 @@ mod tests {
         let start = Instant::now();
         assert_eq!(
             tally.take(start, &[((7, 1), (2 << 30) + 1, own(0))]),
-            Some("ceiling: memory past 2 GiB".into())
+            Some("ceiling: memory 2.0 GiB past 2 GiB".into())
         );
         assert_eq!(
             tally.take(start, &[((7, 1), 1, own(240_001))]),
@@ -430,6 +457,35 @@ mod tests {
         );
         assert_eq!(size(256 << 20), "256 MiB");
         assert_eq!(size(1000), "1000 bytes");
+    }
+
+    #[test]
+    fn a_memory_kill_names_what_was_measured() {
+        let mut tally = Tally::new(Ceiling::SIDECAR);
+        let start = Instant::now();
+        let seen = (4 << 30) + (3 << 30) / 10;
+        assert_eq!(
+            tally.take(start, &[((7, 1), seen, own(0))]),
+            Some("ceiling: memory 4.3 GiB past 4 GiB".into())
+        );
+        let resident = |key| {
+            let mut cpu = own(0);
+            cpu.resident = true;
+            (key, 3 << 30, cpu)
+        };
+        assert_eq!(
+            tally.take(
+                start,
+                &[
+                    resident((1, 1)),
+                    resident((2, 1)),
+                    ((3, 1), 1 << 30, own(0))
+                ]
+            ),
+            Some(
+                "ceiling: memory 7.0 GiB past 4 GiB (resident size counted for 2 processes)".into()
+            )
+        );
     }
 
     #[test]
@@ -443,7 +499,7 @@ mod tests {
         }
         assert_eq!(
             tally.take(at(start, 60), &[((7, 1), (4 << 30) + 1, own(0))]),
-            Some("ceiling: memory past 4 GiB".into())
+            Some("ceiling: memory 4.0 GiB past 4 GiB".into())
         );
     }
 
@@ -461,7 +517,7 @@ mod tests {
                 at(start, 1),
                 &[((1, 1), half, own(0)), ((2, 1), half + 1, own(0))]
             ),
-            Some("ceiling: memory past 100 MiB".into())
+            Some("ceiling: memory 100.0 MiB past 100 MiB".into())
         );
     }
 

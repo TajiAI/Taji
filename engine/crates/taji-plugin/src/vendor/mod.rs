@@ -213,6 +213,8 @@ pub struct Facts {
     pub streams_spreads: bool,
     /// What it is seated on.
     pub seat: Seat,
+    /// Whether its data is off until its setting `data.<id>` is `true`.
+    pub opt_in: bool,
     /// What its vendor's docs and specs offer, for `data/coverage`; `None`
     /// declares none.
     pub offer: Option<&'static offer::Offer>,
@@ -331,6 +333,7 @@ impl Facts {
         live_lag_s: None,
         streams_spreads: false,
         seat: Seat::Keyless,
+        opt_in: false,
         offer: None,
         releases: None,
         process: false,
@@ -485,6 +488,41 @@ pub struct AccountRow<'a> {
     pub kind: &'a str,
     /// The record its login is admitted from.
     pub record: &'a str,
+}
+
+/// Why a source serves nothing now ([`Source::down`]): who acts, and the source's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downed {
+    /// Who acts.
+    pub state: DownState,
+    /// Why, in the source's words.
+    pub reason: String,
+}
+
+/// Who acts on a [`Downed`] source: nobody yet, the person signing in, the source on its own, or the person reopening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownState {
+    /// It is starting.
+    Starting,
+    /// It waits for the person's sign-in.
+    SignIn,
+    /// It tries again on its own.
+    Retrying,
+    /// It waits for a reopen or a restart.
+    Stopped,
+}
+
+impl DownState {
+    /// Its wire word.
+    #[must_use]
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::SignIn => "sign_in",
+            Self::Retrying => "retrying",
+            Self::Stopped => "stopped",
+        }
+    }
 }
 
 /// One data vendor's side of the hub: what it declares ([`Facts`]), what it seats and reads.
@@ -732,8 +770,8 @@ pub trait Source: Any + Send + Sync {
         None
     }
 
-    /// Why it serves nothing until restarted or re-enabled; routing passes it over unpinned.
-    fn down(&self) -> Option<String> {
+    /// Why it serves nothing now, and who acts; routing passes it over unpinned.
+    fn down(&self) -> Option<Downed> {
         None
     }
 
@@ -745,6 +783,11 @@ pub trait Source: Any + Send + Sync {
     /// It starts again where `down` says why, as `POST /verb/link/data/reopen` asks; only where it
     /// [`Source::reopens`].
     fn reopen(&self) {}
+
+    /// Whether the hub reads it now: `on` while it is seated and its data is not off. Told at each
+    /// seat and unseat and each time its data is switched, a repeat included; called under the
+    /// hub's seating lock, so it only sets a flag, spawns or aborts.
+    fn switch(&self, _cx: &Cx, _on: bool) {}
 }
 
 /// A plugin buying data inside one of its verb calls on a desk: its id, the
@@ -851,6 +894,14 @@ impl Cx {
     pub fn lapse(&self, why: &str) {
         if let Some(host) = self.host() {
             host.lapse(&self.id, why);
+        }
+    }
+
+    /// This provider's `down` changed ([`Source::down`]); nothing once the hub
+    /// is gone. Never called inside [`Source::switch`].
+    pub fn moved(&self) {
+        if let Some(host) = self.host() {
+            host.moved(&self.id);
         }
     }
 
@@ -1185,6 +1236,8 @@ pub trait Host: Any + Send + Sync {
     ) -> Option<String>;
     /// Every open wire and tick upstream on `id` lapsed with `why`.
     fn lapse(&self, id: &str, why: &str);
+    /// `id`'s `down` changed; a host that frames none ignores it.
+    fn moved(&self, _id: &str) {}
     /// `warm` run now and every `every` until it answers `None`, each a bulk
     /// call through `id`'s gate.
     fn keep_warm(&self, id: &str, every: Duration, warm: Warm);

@@ -77,8 +77,6 @@ test("each form posts its own verb", () => {
     "https://127.0.0.1:8443/cb",
   );
   expect(post("robinhood-agentic", {})).toEqual({ route: "link/venue/start", body: { venue: "robinhood-agentic" } });
-  expect(post("robinhood-web", {})).toEqual({ route: "link/venue/start", body: { venue: "robinhood-web" } });
-  expect(at("robinhood-web")).toMatchObject({ kind: "start", record: "robinhood-web", handoff: true });
   expect(post("ibkr-paper", {})).toEqual({ route: "link/venue/link", body: { venue: "ibkr", env: "paper" } });
   expect(post("ibkr-live", {})).toEqual({ route: "link/venue/link", body: { venue: "ibkr", env: "live", live: true } });
   expect(post("tradovate-demo", { name: "u", password: "p", cid: "7", sec: "s" })).toEqual({
@@ -120,15 +118,6 @@ test("a link settles off its own record's last outcome since the post, once it i
   expect(settled(at("tradestation-sim").record, link({}), posted)).toBeNull();
   // A data key is no ceremony: its answer is its verdict.
   expect(settled(at("databento").record, last("databento"), posted)).toBeNull();
-  // Robinhood web's post only opens Chrome; `link.ts` posts the pair, whose verdict is `last`.
-  expect(settled(at("robinhood-web").record, last("robinhood-web"), posted)).toEqual({ ok: true, err: null });
-  expect(settled(at("robinhood-web").record, last("robinhood-web", "rejected"), posted)).toEqual({ ok: false, err: "rejected" });
-  // A relink over a live sign-in waits for its own verdict, not the record already held.
-  const relink = link({
-    data: { databento: null, "robinhood-web": { enabled: true, tier: null, expired: false } },
-    last: { verb: "data/link", record: "robinhood-web", at_utc: "2026-09-25T23:00:00Z", ok: true, err: null, reason: null, accounts: [] },
-  });
-  expect(settled(at("robinhood-web").record, relink, posted)).toBeNull();
 });
 
 // The `plugins` rows a window reads, trimmed to what the map holds.
@@ -136,7 +125,6 @@ const ROWS = [
   { id: "schwab", name: "Schwab" },
   { id: "tradovate", name: "Tradovate" },
   { id: "robinhood-agentic", name: "Robinhood Agentic" },
-  { id: "robinhood-web", name: "Robinhood Web" },
   { id: "fred", name: "FRED", free: true },
 ];
 
@@ -151,9 +139,6 @@ test("board rows map to their doors and their names", () => {
   expect(named("tradovate")).toBe("Tradovate");
   expect(formOf("acme", FORMS)).toBeNull();
   expect(named("robinhood-agentic")).toBe("Robinhood Agentic");
-  expect(formOf("robinhood-web", FORMS)).toBe("robinhood-web");
-  expect(named("robinhood-web")).toBe("Robinhood Web");
-  expect(at("robinhood-web").waiting).toBe("Waiting for browser sign-in");
   expect(at("robinhood-agentic").waiting).toBe("Waiting for Robinhood");
   expect(at("ibkr-paper").waiting).toBe("Looking for IB Gateway");
   expect(at("schwab").waiting).toBeNull();
@@ -194,7 +179,7 @@ test("a failed link's tagged 409 is the flow's `at` to say, none here; any other
 
 test("a form whose sign-in returns to the device's browser is the device's alone, as is the pairing form", () => {
   const needing = FORMS.filter((one) => deviceOnly(one) === "sign_in").map((one) => one.form);
-  expect(needing.sort()).toEqual(["robinhood-agentic", "robinhood-web", "schwab", "tradestation-sim"]);
+  expect(needing.sort()).toEqual(["robinhood-agentic", "schwab", "tradestation-live", "tradestation-sim"]);
   expect(FORMS.filter((one) => !needing.includes(one.form)).every((one) => deviceOnly(one) === null)).toBe(true);
   expect(deviceOnly({ ...at("fred"), post: { route: "remote/link", body: {} } })).toBe("pair");
   expect(deviceOnly({ ...at("schwab"), post: { route: "remote/link", body: {} } })).toBe("pair");

@@ -251,7 +251,7 @@ impl TradingRoot {
         if let Some(released) = self.exits().release_activation(source, account, intent_id) {
             return released.map(|()| CancelOutcome::Canceled);
         }
-        self.owned_by(source, account, intent_id)?;
+        self.owned_by(source, account, intent_id).await?;
         self.chases().end(intent_id, "cancelled");
         self.exits().end_spread(intent_id, "cancelled");
         self.account_handle(account)?
@@ -282,7 +282,7 @@ impl TradingRoot {
         reason: &str,
     ) -> Result<ReplaceOutcome, TradingError> {
         unseated(source)?;
-        let (_, req) = self.replaced(source, account, intent_id, at, price)?;
+        let (_, req) = self.replaced(source, account, intent_id, at, price).await?;
         if at.is_none() {
             self.chases().end(intent_id, "repriced");
         }
@@ -306,7 +306,9 @@ impl TradingRoot {
         reason: &str,
     ) -> Result<ReplaceOutcome, TradingError> {
         let source = OrderSource::Seat(seat.to_string());
-        let (intent, req) = self.replaced(&source, account, intent_id, at, price)?;
+        let (intent, req) = self
+            .replaced(&source, account, intent_id, at, price)
+            .await?;
         if at.is_none() {
             let per_point = self.read_model().per_point(intent.kind.instrument());
             within_stamp(&intent, price, per_point)?;
@@ -320,7 +322,7 @@ impl TradingRoot {
 
     /// `intent_id`'s order on `account` and the request moving it to
     /// `price`, refused for one Taji holds or `source` does not own.
-    fn replaced(
+    async fn replaced(
         &self,
         source: &OrderSource,
         account: &str,
@@ -333,14 +335,9 @@ impl TradingRoot {
                 "held by Taji; cancel and place again".into(),
             ));
         }
-        self.owned_by(source, account, intent_id)?;
-        let intent = self
-            .read_model()
-            .account(account)
-            .and_then(|view| view.orders.get(&intent_id).map(|o| o.intent.clone()))
-            .ok_or_else(|| {
-                TradingError::Config(format!("{intent_id} is not an order on {account}"))
-            })?;
+        let intent = (self.owned_by(source, account, intent_id).await?).ok_or_else(|| {
+            TradingError::Config(format!("{intent_id} is not an order on {account}"))
+        })?;
         let req = replace_request(&intent.kind, at, price)?;
         Ok((intent, req))
     }
@@ -517,24 +514,22 @@ impl TradingRoot {
             .map(drop)
     }
 
-    /// A seat acts on its own intents alone; every other source on any.
-    fn owned_by(
+    /// `intent_id`'s intent on `account`, if any: a seat acts on its own
+    /// intents alone; every other source on any. Read off the view refolded
+    /// now, which holds an order placed an instant before.
+    async fn owned_by(
         &self,
         source: &OrderSource,
         account: &str,
         intent_id: Uuid,
-    ) -> Result<(), TradingError> {
-        let OrderSource::Seat(id) = source else {
-            return Ok(());
-        };
-        let owner = self
-            .read_model()
-            .account(account)
-            .and_then(|view| view.orders.get(&intent_id).map(|o| o.intent.source.clone()));
-        if owner.as_ref() == Some(source) {
-            Ok(())
-        } else {
-            Err(TradingError::Config(format!("{intent_id} is not {id}'s")))
+    ) -> Result<Option<OrderIntent>, TradingError> {
+        let intent = (self.read_model().refolded(account).await)
+            .and_then(|view| view.orders.get(&intent_id).map(|o| o.intent.clone()));
+        match source {
+            OrderSource::Seat(id) if intent.as_ref().map(|i| &i.source) != Some(source) => {
+                Err(TradingError::Config(format!("{intent_id} is not {id}'s")))
+            }
+            _ => Ok(intent),
         }
     }
 
@@ -1008,6 +1003,33 @@ mod tests {
             ref_price: Decimal::new(21240, 2),
             ref_price_asof: taji_types::clock::now(),
         }
+    }
+
+    /// A seat's order is its own the moment the journal holds it, before the
+    /// refold that append woke has run: on this one thread it has not.
+    #[tokio::test]
+    async fn a_seats_order_is_its_own_before_the_read_model_refolds() {
+        use crate::root::tests::{ACCOUNT, breakout, rows_root};
+        let dir = tempfile::tempdir().unwrap();
+        let root = rows_root(dir.path(), vec![breakout()]).await;
+        let seat = OrderSource::Seat("desk/breakout".into());
+        let id = taji_types::ids::mint("intent");
+        let intent = HumanOrder {
+            account: ACCOUNT.to_string(),
+            ..order()
+        }
+        .compose_with(seat.clone(), id)
+        .0;
+        let row = NewEvent::new(
+            ACCOUNT,
+            taji_types::clock::now(),
+            EventKind::IntentReceived { intent },
+        );
+        root.seed(&[row])
+            .await
+            .expect("the journal takes the intent");
+        let owned = root.owned_by(&seat, ACCOUNT, id).await;
+        assert!(owned.is_ok(), "{owned:?}");
     }
 
     /// A seat acts on its own intents alone: the human's resting limit

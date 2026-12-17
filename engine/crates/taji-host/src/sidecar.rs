@@ -879,7 +879,11 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(60), run.exited())
             .await
             .unwrap();
-        assert_eq!(ended.why.as_deref(), Some("ceiling: memory past 64 MiB"));
+        let why = ended.why.unwrap_or_default();
+        assert!(
+            why.starts_with("ceiling: memory ") && why.ends_with(" past 64 MiB"),
+            "{why}"
+        );
     }
 
     #[test]

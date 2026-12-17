@@ -9,7 +9,8 @@ const { StatusCard, statusOf } = await import("./Status");
 
 const reason = "Robinhood's window closed";
 
-async function shown(down?: { name: string; reason: string; reopen: (() => void) | null }[]) {
+type State = "starting" | "sign_in" | "retrying" | "stopped";
+async function shown(down?: { name: string; reason: string; state: State; reopen: (() => void) | null }[]) {
   const sections = statusOf({
     market: null, day: null, venue: null, now: 1_790_710_200, liveness: "live", simulated: false, late: null, why: null, feed: "Yahoo", symbol: "AAPL", tick: null, down,
   });
@@ -21,8 +22,8 @@ async function shown(down?: { name: string; reason: string; reopen: (() => void)
 
 test("a down row draws its title, its reason and a Reopen that runs once", async () => {
   let reopened = 0;
-  const { host, done } = await shown([{ name: "Robinhood Web", reason, reopen: () => void reopened++ }]);
-  expect(host.textContent).toContain("Robinhood Web: feed broken");
+  const { host, done } = await shown([{ name: "Robinhood Web", reason, state: "stopped", reopen: () => void reopened++ }]);
+  expect(host.textContent).toContain("Robinhood Web: Stopped");
   expect(host.textContent).toContain(`${reason}.`);
   const button = host.querySelector<HTMLButtonElement>('[data-eid="pane.legend.reopen"]')!;
   expect(button.textContent).toBe("Reopen");
@@ -32,8 +33,8 @@ test("a down row draws its title, its reason and a Reopen that runs once", async
 });
 
 test("a down row without reopen draws no button", async () => {
-  const { host, done } = await shown([{ name: "Robinhood Web", reason, reopen: null }]);
-  expect(host.textContent).toContain("Robinhood Web: feed broken");
+  const { host, done } = await shown([{ name: "Robinhood Web", reason, state: "stopped", reopen: null }]);
+  expect(host.textContent).toContain("Robinhood Web: Stopped");
   expect(host.querySelector('[data-eid="pane.legend.reopen"]')).toBeNull();
   await done();
 });
@@ -43,4 +44,20 @@ test("no down row, no section", async () => {
   expect(host.textContent).not.toContain("feed broken");
   expect(host.querySelector('[data-chip="down"]')).toBeNull();
   await done();
+});
+
+test("a down row's title and act follow its state, never \"feed broken\"", async () => {
+  const cases: [State, string, string | null][] = [
+    ["starting", "Starting", null],
+    ["sign_in", "Needs sign-in", "Reopen"],
+    ["retrying", "Reconnecting", "Retry now"],
+    ["stopped", "Stopped", "Reopen"],
+  ];
+  for (const [state, title, label] of cases) {
+    const { host, done } = await shown([{ name: "Robinhood Web", reason, state, reopen: () => {} }]);
+    expect(host.textContent).toContain(`Robinhood Web: ${title}`);
+    expect(host.textContent).not.toContain("feed broken");
+    expect(host.querySelector('[data-eid="pane.legend.reopen"]')?.textContent ?? null).toBe(label);
+    await done();
+  }
 });

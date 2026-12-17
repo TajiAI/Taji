@@ -4,7 +4,7 @@
 // `data/freshness`, `data/panels` and the root `plugins`; Channels (Channels.tsx's rows) and Your phone (Remote.tsx's).
 // Each ends in its picture (Pictures.tsx).
 import { useEffect, useState, type ReactNode } from "react";
-import { useNode, type LinkNode } from "@taji/plugin";
+import { useNode, verb, type LinkNode } from "@taji/plugin";
 import { rowsState } from "@taji/plugin/window";
 import type { components } from "@taji/wire";
 import { Button } from "@taji/kit/liquikit/button";
@@ -22,10 +22,12 @@ import { useConnectedApp, type Platform } from "./apps";
 import Channels, { useChannels } from "./Channels";
 import Remote, { type RemoteNode } from "./Remote";
 import { Alert, Feeds, PhonePicture, Positions } from "./Pictures";
-import { aboutOf, accountsOf, CLASSES, formFor, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
+import { aboutOf, accountsOf, brokerages, CLASSES, doorOf, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
 import RowState, { HandRow } from "./RowState";
 import Row, { ProviderLogo, RowList } from "./Row";
 import { refusedLine } from "./Matrix";
+import { switchData } from "./Provider";
+import { refusalLine } from "@taji/kit/trade/refusal";
 
 type Card = components["schemas"]["PluginCard"];
 export type Carded = PluginKind & { name?: string; card?: Card | null };
@@ -126,6 +128,7 @@ function Rows({ data, some }: { data: CardsData; some: ProviderRow[] }) {
 function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsData; keyless?: boolean }) {
   const { link, forms, plugins, panels, fresh, delays } = data;
   const flows = useNode<FlowsNode>("flows").data;
+  const [said, say] = useSaid();
   const card = plugins?.find((one) => one.id === row.key)?.card ?? null;
   const stages = stagesOf(link, row.key, forms);
   const state = rowsState(accountsOf(link, row.key));
@@ -156,7 +159,7 @@ function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsDat
       </>
     ) : null;
 
-  const form = stages.length ? formFor(row.key, stages[0]!.env, forms) : row.form;
+  const form = doorOf(link, row, forms);
   const trailing = row.unseated ? (
     <RowState state="not_running" />
   ) : hand ? (
@@ -165,6 +168,38 @@ function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsDat
     <RowState state="connecting" />
   ) : state === "locked" || state === "failed" ? (
     <RowState state={state} />
+  ) : row.down?.reopen ? (
+    <>
+      <Button
+        variant="glass"
+        size="small"
+        data-eid={`prov.${row.key}.reopen`}
+        aria-label={`Reopen ${row.label}`}
+        onClick={async (event) => {
+          // A press on Reopen is not a pick of the row.
+          event.stopPropagation();
+          say(null);
+          const answer = await verb("link/data/reopen", { provider: row.key });
+          if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+        }}
+      >
+        Reopen
+      </Button>
+      <Said data-eid={`prov.${row.key}.reopen.said`} said={said} />
+    </>
+  ) : !row.form && !row.on ? (
+    <Button
+      variant="glass"
+      size="small"
+      data-eid={`prov.${row.key}.on`}
+      aria-label={`Turn on ${row.label}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        void switchData(row.key, true, true);
+      }}
+    >
+      Turn on
+    </Button>
   ) : row.linked && row.form && !row.on ? (
     <span className="cx-off">Data off</span>
   ) : row.linked && row.form ? (
@@ -190,7 +225,13 @@ function ProviderLine({ row, data, keyless }: { row: ProviderRow; data: CardsDat
       eid={`prov.${row.key}`}
       logo={<ProviderLogo provider={row.key} />}
       name={row.label}
-      sub={sub || undefined}
+      sub={
+        row.down ? (
+          <Said data-eid={`prov.${row.key}.down`}>{row.down.reason}</Said>
+        ) : (
+          sub || undefined
+        )
+      }
       chips={chips}
       trailing={trailing}
       onOpen={() => data.onOpen(row.key)}
@@ -232,7 +273,7 @@ function useAgentAct(onAgent: () => void, say: (text: string) => void): ReactNod
 export function Brokerages({ data, onAgent, wide }: { data: CardsData; onAgent: () => void; wide?: boolean }) {
   const [said, say] = useSaid();
   const act = useAgentAct(onAgent, say);
-  const some = (data.rows ?? []).filter((row) => row.kind === "venue" && row.form !== null);
+  const some = brokerages(data.rows ?? []);
   return (
     <ShowCard
       eid="cx.brokerages"
@@ -254,9 +295,11 @@ export function Brokerages({ data, onAgent, wide }: { data: CardsData; onAgent: 
 export function MarketData({ data, onCompare }: { data: CardsData; onCompare: () => void }) {
   const [shown, setShown] = useState(false);
   const all = data.rows ?? [];
-  const some = all.filter((row) => row.kind === "data" && row.form !== null);
+  // A keyless source that wants you, off (Turn on) or down, is a row of its own, not the free line's.
+  const wants = (row: ProviderRow) => row.form === null && (!row.on || row.down !== null);
+  const some = all.filter((row) => (row.kind === "data" && row.form !== null) || wants(row));
   // Venues with no form (Coinbase, Kraken) serve free market data too.
-  const free = all.filter((row) => row.form === null);
+  const free = all.filter((row) => row.form === null && !wants(row));
   const on = free.filter((row) => row.linked && row.on).map((row) => row.label);
   const more = on.length - NAMED;
   return (

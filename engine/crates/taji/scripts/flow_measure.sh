@@ -39,7 +39,7 @@ trap 'for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2> /dev/null; done; wait 2>
 boot() {
   local d=$R/$1
   mkdir -p "$d/state" "$d/store" "$d/home" "$d/user" "$d/plugins/taji-orderflow"
-  (cd "$ROOT/plugins/taji-orderflow" && cp -R taji-plugin.toml SKILL.md indicators "$TARGET/release/taji-orderflow" "$d/plugins/taji-orderflow/")
+  (cd "$ROOT/plugins/taji-orderflow" && cp -R taji-plugin.toml SKILL.md indicators ui "$TARGET/release/taji-orderflow" "$d/plugins/taji-orderflow/")
   echo "$2" > "$d/state/settings.json"
   taji_boot "$d/state" "$d/boot.log" nice -n 10 env HOME="$d/user" USERPROFILE="$d/user" TAJI_STORE_DIR="$d/store" TAJI_HOME="$d/home" \
     TAJI_PLUGINS="$d/plugins" TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 "$KERNEL" || exit 1

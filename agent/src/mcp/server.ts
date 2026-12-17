@@ -63,6 +63,7 @@ const BROKERAGES: [string, string][] = [
   ["alpaca_live", "Alpaca · live — a funded account's API key · real money"],
   ["robinhood_agentic", "Robinhood Agentic · live — Robinhood's official agent account · real money · long only"],
   ["tradestation", "TradeStation · SIM — sign in with a browser · fake money"],
+  ["tradestation_live", "TradeStation · live — a funded account; sign in with a browser · real money"],
   ["tradovate_demo", "Tradovate · demo — your login and API key, on the demo account · fake money"],
   ["tradovate_live", "Tradovate · live — your login and API key, on a funded account · real money"],
   ["ibkr_paper", "IBKR · paper — the IB Gateway you run, logged into paper · fake money"],
@@ -70,7 +71,7 @@ const BROKERAGES: [string, string][] = [
   ["schwab", "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money"],
   ["databento", "Databento API key: a paid bars provider, priced per request against the data budget"],
   ["massive", "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time"],
-  ["robinhood_web", "Robinhood web sign-in: live quotes, prints, 1m bars and the book off your own Robinhood login in your browser; market data only"],
+  ["robinhood_web", "Robinhood Legend window: live 1m bars (equities, crypto, futures) in Taji's own Chrome, after one sign-in; history, quotes and options come from your other providers"],
   ["none", "Nothing yet — show me around"],
 ];
 /** What each pick means, one line: the tool call to make, and what the user does there. */
@@ -91,6 +92,10 @@ const CONSEQUENCES: Record<string, string> = {
     "bars. Then `wait` on `link` to hear the link land.",
   tradestation:
     "Call `ui_open` with form `tradestation-sim`. The user pastes their own TradeStation API key " +
+    "and secret in Taji's window, then signs in in their browser; neither comes back here. Then " +
+    "`wait` on `link` to hear the link land.",
+  tradestation_live:
+    "Call `ui_open` with form `tradestation-live`, only after the user's yes. The user pastes their own TradeStation API key " +
     "and secret in Taji's window, then signs in in their browser; neither comes back here. Then " +
     "`wait` on `link` to hear the link land.",
   tradovate_demo:
@@ -119,9 +124,10 @@ const CONSEQUENCES: Record<string, string> = {
     "Call `ui_open` with form `massive`. The user pastes the API key in Taji's own window; it " +
     "never comes back here. Then `wait` on `link` to hear the link land.",
   robinhood_web:
-    "Call `ui_open` with form `robinhood-web`. The user clicks Sign in on Taji's link sheet, Taji opens their own " +
-    "Google Chrome (the only browser it supports) on Robinhood's login, and they sign in there; the password and MFA stay in the browser and nothing " +
-    "comes back here. It reads market data only. Then `wait` on `link` to hear the link land.",
+    'Call `commit {route: "verb/ui/settings/set", body: {key: "data.robinhood-web", value: true}}` (the user can use the switch on ' +
+    "Connections instead). Taji then opens its own Chrome on Robinhood's login and the user signs in there; the password and MFA stay in " +
+    "the browser and nothing comes back here. Tell the user before turning it on: a Chrome window appears. It serves live 1m bars only, " +
+    "for now. It is on while `read/ui/settings` holds `data.robinhood-web: true`.",
   none: "Nothing linked. Taji runs on its own data until you link something.",
 };
 
@@ -192,7 +198,10 @@ export function createTajiServer(opts: Options): Server {
     const alpaca = link.venues?.alpaca;
     if (alpaca?.sealed?.paper) linked.add("alpaca_paper");
     if (alpaca?.sealed?.live) linked.add("alpaca_live");
-    if (link.venues?.tradestation) linked.add("tradestation");
+    if (link.venues?.tradestation) {
+      linked.add("tradestation");
+      linked.add("tradestation_live");
+    }
     if (link.venues?.["robinhood-agentic"]) linked.add("robinhood_agentic");
     if (link.venues?.schwab) linked.add("schwab");
     const tradovate = link.venues?.tradovate;
@@ -203,7 +212,6 @@ export function createTajiServer(opts: Options): Server {
     if (ibkr?.sealed?.live) linked.add("ibkr_live");
     if (link.data?.databento) linked.add("databento");
     if (link.data?.massive) linked.add("massive");
-    if (link.data?.["robinhood-web"]) linked.add("robinhood_web");
     const brokerages = BROKERAGES.filter(([value]) => !linked.has(value));
 
     const listed = [
