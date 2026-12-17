@@ -182,11 +182,6 @@
       },
       "fred": null,
       "massive": null,
-      "robinhood-web": {
-        "enabled": false,
-        "expired": false,
-        "tier": null
-      },
       "unusual-whales": null
     },
     "data_budget": null,
@@ -353,42 +348,7 @@
         "optical": null,
         "src": "/plugin/robinhood-agentic/mark"
       },
-      "name": "Robinhood Agentic",
-      "nodes": [],
-      "notices": false,
-      "orders": false,
-      "panes": [],
-      "products": [],
-      "reason": null,
-      "sidecars": [],
-      "skill": [],
-      "source": "build",
-      "spent_usd": "0",
-      "verbs": [],
-      "version": "0.1.0",
-      "written": null
-    },
-    {
-      "card": null,
-      "claims": [
-        "robinhood-web"
-      ],
-      "consent": null,
-      "data_budget": "0",
-      "desk_records": false,
-      "enabled": true,
-      "fields": [],
-      "free": false,
-      "id": "robinhood-web",
-      "indicators": [],
-      "kind": "data",
-      "layers": [],
-      "live": false,
-      "mark": {
-        "optical": null,
-        "src": "/plugin/robinhood-web/mark"
-      },
-      "name": "Robinhood Web",
+      "name": "Robinhood",
       "nodes": [],
       "notices": false,
       "orders": false,

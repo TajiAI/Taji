@@ -1785,13 +1785,13 @@ esac"#
         ]
     }
 
-    /// The `robinhood-web` record as `(key, secret)`.
+    /// The `robinhood-agentic` record as `(key, secret)`.
     fn web_pair_at(dir: &Path) -> Option<(String, String)> {
         let pair = taji_secrets::pair::read(dir, WEB, None, session().as_deref())?;
         Some((pair.key().to_string(), pair.secret().to_string()))
     }
 
-    const WEB: &str = "robinhood-web";
+    const WEB: &str = "robinhood-agentic";
 
     /// A captured sign-in's rotation is written into its pair, the device
     /// token unchanged.

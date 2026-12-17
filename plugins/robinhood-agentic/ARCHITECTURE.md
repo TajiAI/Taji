@@ -1,6 +1,6 @@
-# Robinhood Agentic: how it works
+# Robinhood: how it works
 
-Robinhood's Agentic Trading gives an AI agent its own funded brokerage account and one hosted MCP endpoint, `https://agent.robinhood.com/mcp/trading`. Taji signs in to that endpoint as an OAuth public client and uses it for two things. It trades the account: equity, option (1 to 4 legs) and crypto orders, an equity OCO, and option exercise. It also reads Robinhood's market data; what Taji reads, down to each field, is [the coverage page](../../docs/reference/coverage/robinhood-agentic.md). The plugin is one Rust crate, `taji-robinhood`, at `plugins/robinhood-agentic/`. It registers a data source, a venue arm and a link auth under the one id `robinhood-agentic`. It shares its response decoders with Robinhood web through the library crate `plugins/robinhood-reads`, which [Robinhood web's page](../robinhood-web/ARCHITECTURE.md) describes.
+Robinhood's Agentic Trading gives an AI agent its own funded brokerage account and one hosted MCP endpoint, `https://agent.robinhood.com/mcp/trading`. Taji signs in to that endpoint as an OAuth public client and uses it for two things. It trades the account: equity, option (1 to 4 legs) and crypto orders, an equity OCO, and option exercise. It also reads Robinhood's market data; what Taji reads, down to each field, is [the coverage page](../../docs/reference/coverage/robinhood-agentic.md). The plugin is one Rust crate, `taji-robinhood`, at `plugins/robinhood-agentic/`. It registers a data source, a venue arm and a link auth under the one id `robinhood-agentic`. Its source also owns the optional Legend window, the option `window`: Taji's own Chrome on Robinhood's Legend page, which feeds live 1m bars of a future and a crypto pair ([The Legend window](#the-legend-window)). The helper `taji-robinhood-window` (`window-helper/`) starts that Chrome. The library crate `plugins/robinhood-reads` holds the response decoders.
 
 ## The vendor
 
@@ -67,6 +67,14 @@ Paths below are under `plugins/robinhood-agentic/`.
 | `src/offer.rs` | `OFFER` and `VENUE_OFFER`, the `data/coverage` cells | `offered`, `orders` |
 | `src/source.rs` | `RobinhoodAgentic` as a `Source`: its `FACTS`, the bars `CAP`, the seat and poll, and the `get/<product>` reads | `READS`, `FILLS`, `Source::seat`, `raw` |
 | `src/source/chain.rs` | `ChainCalls` for the shared chain read | `AgenticChain` |
+| `src/source/live.rs` | `Live`, the seat's one `LiveStream`: a future's or a crypto pair's bars from the window while it runs, everything else from the poll | `Live::subscribe_bars` |
+| `src/window/mod.rs` | `Shared`, one task per switch-on: the helper's launch, the page flow, the health (`Health`) and its words, the retries; the layout found by its stored id | `run`, `taji_layout` |
+| `src/window/cdp.rs` | The only way the plugin talks to Chrome: `Method`, a closed list of DevTools calls, and the checks each passes (`reduce`, `body_allowed`, `url_ok`, `key_ok`) | `Method` |
+| `src/window/legend.rs` | Steering Legend by role and accessible name, each click against a closed list (`NEVER`, `clickable`) and hit-tested first | `clickable`, `check` |
+| `src/window/tap.rs` | What the page's own traffic says: its live `=m` rows, whether the page is visible, the latest layouts | `Tap` |
+| `src/window/stream.rs` | `WindowStream`, the window's live 1m bars as a `LiveStream`: one symbol at a time | `attach`, `deliver` |
+| `src/window/dxlink.rs` | The dxLink frame and candle row decoders the tap reads | `frame`, `candle` |
+| `window-helper/` | `taji-robinhood-window <profile dir> <port>`: starts your Chrome on a fixed DevTools port, checks the listener is that Chrome and relays one WebSocket as lines on stdin and stdout | `main` |
 | `src/mcp/mod.rs` | The containment rule, `HOSTS`, the endpoint constants and the three tool lists `ALLOWED_TOOLS`, `ORDER_TOOLS` and `AGENT_TOOLS` | the module doc |
 | `src/mcp/authorize.rs` | RFC 7591 registration of a public client; `AUTHORIZE_URL` and `SCOPE` | `register_at` |
 | `src/mcp/session.rs` | `McpSession`: the one session per login, the refresh grant, the handshake, the two rate budgets, the three private dispatches and order send-once | `send`, `exchange`, `order_raw` |
@@ -167,6 +175,17 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 If the send died in transport, was throttled, or came back with no readable ack, the broker never re-POSTs. `readback_equity` waits out any throttle hold, reads `get_equity_orders`, and adopts the one row opened since the place that matches the symbol, side, quantity and limit. With no match or several, the place fails as `AckedUnconfirmed`, which calls for manual reconciliation.
 
 A live row binds as any venue's does. One live order has run here, a two-leg option spread placed, read back and cancelled (2026-12-17), so the option cells read `sent`; no equity or crypto order has, so `FACTS.unwalked` keeps those cells `offered`.
+
+### The Legend window
+
+The window is the source's option `window` (`FACTS.options`), which `Source::option` starts and stops, off until `data.robinhood-agentic.window` is `true`. It is not officially supported by Robinhood and can stop without notice ([0009](../../docs/decisions/0009-robinhood-window-ships-unofficial.md)). Robinhood publishes no documentation for Legend's md socket or controls: what Taji reads comes from the web app's own traffic, captured as HARs on 2026-11-04 and 2026-11-05.
+
+- **One task per start.** `Shared::start` spawns `run`: it waits for the person's own sign-in in Chrome's profile (`<state dir>/robinhood-window/profile`), turns the tap on, brings Taji's layout (found by the id stored in `<state dir>/robinhood-window/layout`) and its one 1m chart to the front, steers that chart to the symbol the stream holds, and hands the page's live `Candle` rows to `WindowStream`. `Shared::stop` aborts it; its `Run` drops and the supervisor closes Chrome.
+- **What it serves.** Future and crypto live 1m bars (`READS`, `class_capacity` 1 each): `Live` routes those two classes to the window stream while the window runs and refuses them otherwise; every other product keeps the MCP poll. The window never sets `Source::down`: its health is `Source::option_state` (`OptionState::Down`), which reads `Shared::down`, and `Source::reopen` is `Shared::reopen`.
+- **No order, no token.** `Method` is a closed list with no `Runtime.*`, `Fetch.*`, cookie or emulation call, `key_ok` sends no key with Shift or Option, and `clickable` refuses any control named buy, sell, order, trade, ladder, position, account, auto-send or delete. Taji holds no Robinhood token for the window and sends Robinhood no request of its own through it.
+- **Timers.** The page flow's waits are constants at the head of `src/window/mod.rs`: `SIGN_IN` 20 s, `LAYOUTS` 20 s, `FRONT` 15 s, `NEW_LAYOUT` 10 s, `SEEN` 30 s, `READY_TICK` 5 s, `STEER_GAP` 3 s, `CONFIRM` 6 s; retries wait 5 s, 15 s, 60 s, then 300 s, and a life ready for 600 s resets them.
+- **The helper** exits 3 when Chrome ends or its socket closes and 4 when the port is taken or not Chrome's.
+- **Testing.** Offline, `cargo test -p taji-robinhood` answers every window test from a fake helper, a fake Chrome and a paused clock. Against Robinhood: `cargo build -p taji-robinhood-window`, then `TAJI_ROBINHOOD_WINDOW_STATE=<dir> cargo test -p taji-robinhood --lib window::live_tests -- --ignored --test-threads=1`, on a state dir of its own whose profile a person signed in to by hand; it reads BTC/USD's bars once the window is ready and checks Chrome is gone after the stop.
 
 ## Why it is built this way
 

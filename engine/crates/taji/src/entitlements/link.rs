@@ -1208,7 +1208,6 @@ mod tests {
                 "databento": null,
                 "fred": null,
                 "massive": null,
-                "robinhood-web": {"enabled": false, "expired": false, "tier": null},
                 "unusual-whales": null
             }),
             "{link}"
@@ -1412,7 +1411,6 @@ ALPACA_API_SECRET=s
             data_linked_at(dir.path()),
             [
                 taji_alpaca::provider(),
-                taji_robinhood_web::provider(),
                 taji_edgar::provider(),
                 cboe_daily::provider(),
                 ssga::provider(),

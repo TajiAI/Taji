@@ -4800,11 +4800,11 @@ function noLiveScene(rows: Listed[], error: string, code: string | null): Tree {
   };
 }
 
-/** AAPL 1m live off Alpaca after Robinhood's window closed: its status names robinhood-web down, and that it reopens. */
+/** AAPL 1m live off Alpaca after Robinhood's window closed: its status names robinhood-agentic down, and that it reopens. */
 function downScene(): Tree {
   const tree = chartScene("AAPL", "1m", walk(200, 60, 231, 0.6, 0.01), EQUITY, []);
   const bars = `desk/${DESK}/chart/1/series`;
-  return { ...tree, [bars]: { ...(tree[bars] as object), source: "alpaca", liveness: "live", down: [{ provider: "robinhood-web", reason: "Robinhood's window closed", reopen: true }] } };
+  return { ...tree, [bars]: { ...(tree[bars] as object), source: "alpaca", liveness: "live", down: [{ provider: "robinhood-agentic", reason: "Robinhood's window closed", reopen: true }] } };
 }
 
 /** Tradovate alone linked: nothing streams AAPL, SPY or NVDA, each stream refused `not_served`. */
@@ -7987,7 +7987,7 @@ export const SCENES: Scene[] = [
     url: "?view=desk",
     tree: downScene(),
     book: PAPER,
-    answers: { "link/data/reopen": { status: 200, body: { reopened: "robinhood-web" } } },
+    answers: { "link/data/reopen": { status: 200, body: { reopened: "robinhood-agentic" } } },
     // The press focuses the pill and Enter opens it: the legend reflows under the press, so its release clicks the legend.
     click: { at: '[data-eid="pane.legend.status"]' },
     key: "Enter",
@@ -15260,16 +15260,16 @@ SCENES.push(
   })(),
   (() => {
     const web: Login = {
-      provider: "robinhood-web",
+      provider: "robinhood-agentic",
       login: "00003",
       limits: [rate("data", ["quotes", "chains", "reference"], 6, 32, { window_s: 1, basis: "published", clears_utc: NOW + 1 }), { ...rate("stream", ["bars", "quotes", "trades", "depth"], 12, null, { basis: "unbounded" }), kind: "symbols", window_s: null }],
     };
-    const draws = [...drawsOf(web), { provider: "robinhood-web", login: "00003", limit: "stream" }];
+    const draws = [...drawsOf(web), { provider: "robinhood-agentic", login: "00003", limit: "stream" }];
     return {
       id: "limits-stream-symbols",
-      title: "Robinhood Web's one md socket carrying 12 symbols: the card's Stream · 12 symbols with no meter, its data limit 6 of 32 a second",
+      title: "Robinhood's one md socket carrying 12 symbols: the card's Stream · 12 symbols with no meter, its data limit 6 of 32 a second",
       url: "?view=desk",
-      tree: limitsScene({ source: "robinhood-web", draws, providers: [{ provider: "robinhood-web", serves: true, tier: "realtime", basis: "split-spinoff" }, ...CANDIDATES] }, [web]),
+      tree: limitsScene({ source: "robinhood-agentic", draws, providers: [{ provider: "robinhood-agentic", serves: true, tier: "realtime", basis: "split-spinoff" }, ...CANDIDATES] }, [web]),
       book: PAPER,
       click: CHIP,
     };
@@ -16943,8 +16943,8 @@ const SITE_BOOK = {
     ...emptyBook(SITE_RH),
     [`trading/${SITE_RH}/account`]: { ...(deskScene("paper", 0)[`trading/${PAPER}/account`] as object), account: SITE_RH },
     link: linkWith({
-      venues: { ...clone(root.link.venues), "robinhood-web": { ...ALPACA, provider: "robinhood-web" } },
-      accounts: [clone(ROWS[0]!), { ...PAPER_ROW, id: SITE_RH, brokerage: "robinhood-web", alias: "Robinhood ····4417", tail: "4417", record: "robinhood-web", classes: ["equity", "option", "future", "future_option"] }],
+      venues: { ...clone(root.link.venues), "robinhood-agentic": { ...ALPACA, provider: "robinhood-agentic" } },
+      accounts: [clone(ROWS[0]!), { ...PAPER_ROW, id: SITE_RH, brokerage: "robinhood-agentic", alias: "Robinhood ····4417", tail: "4417", record: "robinhood-agentic", classes: ["equity", "option", "future", "future_option"] }],
     }),
   },
 };

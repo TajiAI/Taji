@@ -19239,7 +19239,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     // TradeStation's index bars are measured on `$SPX.X`;
     // databento's by resolve, counts and cost;
     // schwab's by `pricehistory` on `$SPX`;
-    // robinhood-agentic, robinhood-web, massive, ibkr and yahoo serve them
+    // robinhood-agentic, massive, ibkr and yahoo serve them
     // unmeasured, and no other source claims any.
     let index_bars = row(data, "provider", "tradestation", "index");
     assert_eq!(index_bars["serves"], true, "{index_bars}");
@@ -19254,7 +19254,6 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
                 && row["provider"] != "tradestation"
                 && row["provider"] != "databento"
                 && row["provider"] != "robinhood-agentic"
-                && row["provider"] != "robinhood-web"
                 && row["provider"] != "massive"
                 && row["provider"] != "ibkr"
                 && row["provider"] != "schwab"

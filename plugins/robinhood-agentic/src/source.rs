@@ -11,13 +11,15 @@ use crate::mcp::calls::{
 };
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
+use crate::window::Shared;
+use crate::window::stream::WindowStream;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::EquitySession;
 use taji_plugin::vendor::brokerage::chain::ChainRow;
 use taji_plugin::vendor::brokerage::data_request::{CostClass, Depth, Interval, ProviderCap};
 use taji_plugin::vendor::brokerage::reference::{self, FundamentalKind};
-use taji_plugin::vendor::brokerage::traits::Raw;
+use taji_plugin::vendor::brokerage::traits::{LiveStream, Raw};
 use taji_plugin::vendor::brokerage::{DataProduct, HistoricalData, InstrumentClass, Subject};
 use taji_robinhood_reads::chain::{chain_answer, chains_raw};
 use taji_robinhood_reads::{
@@ -33,6 +35,7 @@ use taji_plugin::vendor::{
 };
 
 mod chain;
+mod live;
 
 /// Every product `read` answers, each off the tool's `inputSchema` and decoded
 /// against its frame.
@@ -67,6 +70,9 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Search, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::Live),
+    // The Legend window's, with its option on.
+    (InstrumentClass::Future, DataProduct::Bars, Span::Live),
+    (InstrumentClass::Crypto, DataProduct::Bars, Span::Live),
     (InstrumentClass::Index, DataProduct::Search, Span::History),
     (InstrumentClass::Crypto, DataProduct::Search, Span::History),
     (InstrumentClass::Option, DataProduct::Bars, Span::History),
@@ -94,10 +100,20 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
 
 /// The optional columns its decoders fill, per class and product; the tests
 /// hold each to its decoder ([`taji_plugin::vendor::assert_fills`]). Each field
-/// is one a tool's `outputSchema` states (`mcp::market`'s module doc). Bars fill
-/// none (no vwap or count), nor does a scan: its columns are the user's own, so
+/// is one a tool's `outputSchema` states (`mcp::market`'s module doc). Its bars fill
+/// none (no vwap or count), the window's candles do; nor does a scan: its columns are the user's own, so
 /// every `screener` figure stays null.
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
+    (
+        InstrumentClass::Crypto,
+        DataProduct::Bars,
+        &["vwap", "trade_count"],
+    ),
+    (
+        InstrumentClass::Future,
+        DataProduct::Bars,
+        &["vwap", "trade_count"],
+    ),
     (
         InstrumentClass::Equity,
         DataProduct::Quotes,
@@ -258,12 +274,18 @@ static CAP: ProviderCap = ProviderCap {
         InstrumentClass::Equity,
         InstrumentClass::Index,
         InstrumentClass::Option,
+        InstrumentClass::Crypto,
+        InstrumentClass::Future,
     ],
     // `minute` measured on an option contract and an equity; an index takes it
     // per `get_index_historicals`' schema, unmeasured.
     intervals: &Interval::FROM_MINUTE,
     first: &[],
-    narrowed: &[],
+    // The window's candles are 1m alone.
+    narrowed: &[
+        (InstrumentClass::Crypto, &[Interval::OneMinute]),
+        (InstrumentClass::Future, &[Interval::OneMinute]),
+    ],
     // Probed 2026-10-26: equity and index
     // day bars from 2000-01-03; equity minute bars real for about 41 days,
     // older ones `interpolated` flat fakes. Index and option minute and
@@ -366,6 +388,24 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (DataProduct::Quotes, crate::mcp::MAX_SYMBOLS_PER_QUOTE),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
+    // The window's chart holds one future's or one pair's bars; the poller's own limits for the rest.
+    class_capacity: &[
+        (InstrumentClass::Future, DataProduct::Bars, 1),
+        (InstrumentClass::Crypto, DataProduct::Bars, 1),
+        (InstrumentClass::Option, DataProduct::Quotes, 20),
+        (InstrumentClass::Index, DataProduct::Quotes, 10),
+        (InstrumentClass::Index, DataProduct::Bars, 10),
+        (InstrumentClass::Option, DataProduct::Bars, 10),
+    ],
+    options: &[plugin::SourceOption {
+        key: "window",
+        label: "Robinhood Legend",
+        caption: "Faster quotes, futures, depth, a live option chain and news from Robinhood Legend. You sign in once.\nAdds a Taji layout (1 of your 8) and two \"Taji\" watchlists to your account, which stay if you remove Taji.",
+        products: &[
+            (InstrumentClass::Future, DataProduct::Bars),
+            (InstrumentClass::Crypto, DataProduct::Bars),
+        ],
+    }],
     overnight_live: true,
     now_only: &[
         DataProduct::Search,
@@ -443,9 +483,19 @@ pub struct RobinhoodAgentic {
     /// The poll a test seats, which every tick open and `shut` take.
     #[cfg(any(test, feature = "test-endpoint"))]
     polled: Option<Arc<RhPoller>>,
+    /// The Legend window, which its option `window` runs; none under tests that seat no plugin.
+    window: Option<Arc<Shared>>,
 }
 
 impl RobinhoodAgentic {
+    /// A Robinhood agentic whose option `window` runs `window`.
+    pub(crate) fn with_window(window: Arc<Shared>) -> Self {
+        Self {
+            window: Some(window),
+            ..Self::default()
+        }
+    }
+
     /// A Robinhood agentic whose every read goes through `session`. Tests only.
     #[cfg(any(test, feature = "test-endpoint"))]
     pub fn on(session: McpSession) -> Self {
@@ -551,11 +601,52 @@ impl Source for RobinhoodAgentic {
             }
         });
         *seated = Some((Arc::downgrade(&poll), Arc::downgrade(&session)));
+        let live: Arc<dyn LiveStream> = match &self.window {
+            Some(shared) => {
+                let window = Arc::new(WindowStream::window(shared.end()));
+                shared.seat(&window);
+                Arc::new(live::Live {
+                    poll,
+                    window,
+                    shared: shared.clone(),
+                })
+            }
+            None => poll,
+        };
         Some(Seated {
             history: None,
-            live: Some(poll),
+            live: Some(live),
             kept: false,
         })
+    }
+
+    /// The window's sidecar may start again, and its task runs the page again, or a new Chrome.
+    fn reopens(&self) -> bool {
+        self.window.is_some()
+    }
+
+    fn reopen(&self) {
+        if let Some(window) = &self.window {
+            window.reopen();
+        }
+    }
+
+    /// The window runs while its option is on; its Chrome closes when it stops.
+    fn option(&self, cx: &Cx, key: &str, on: bool) {
+        let (Some(window), "window") = (&self.window, key) else {
+            return;
+        };
+        if on {
+            let moved = cx.clone();
+            window.start(|task| cx.spawn(task), move || moved.moved());
+        } else {
+            window.stop();
+        }
+    }
+
+    fn option_state(&self, key: &str) -> Option<plugin::OptionState> {
+        let window = self.window.as_ref().filter(|_| key == "window")?;
+        window.down().map(plugin::OptionState::Down)
     }
 
     /// The seated session's budgets, under its login's label: none while

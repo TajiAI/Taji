@@ -20597,7 +20597,7 @@ mod vault_derive_tests {
     }
 
     /// A window-started `taji-link` that ends before posting a pair, its own
-    /// exit or a SIGKILL, is refused under `robinhood-web` naming why, and
+    /// exit or a SIGKILL, is refused under `robinhood-agentic` naming why, and
     /// leaves neither Chrome's profile nor a Chrome: a shell stands in for
     /// it and a `sleep` in its group for the Chrome it spawned.
     #[cfg(unix)]
@@ -20623,7 +20623,7 @@ mod vault_derive_tests {
                 pid.display(),
             ));
             reap(child, rig.app.wake.clone()).expect("spawned");
-            rig.app.linking.web_spawned(taji_robinhood_web::provider());
+            rig.app.linking.web_spawned(taji_robinhood::provider());
             taji_types::testing::until("the refusal cleared", || {
                 rig.app.linking.web_refusal().is_none() || rig.app.pass(&rig.events).is_some()
             });
@@ -20636,7 +20636,7 @@ mod vault_derive_tests {
                 (&last["verb"], &last["record"], &last["ok"], &last["err"]),
                 (
                     &json!("venue/start"),
-                    &json!("robinhood-web"),
+                    &json!("robinhood-agentic"),
                     &json!(false),
                     &json!(why)
                 ),
@@ -20647,7 +20647,7 @@ mod vault_derive_tests {
                 .collect();
             assert!(
                 framed.contains(&taji_trading::ModelEvent::Link {
-                    record: "robinhood-web".into(),
+                    record: "robinhood-agentic".into(),
                     err: Some(why.into()),
                 }),
                 "{framed:?}"

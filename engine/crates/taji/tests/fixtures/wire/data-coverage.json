@@ -2286,10 +2286,19 @@
       "by_order": false,
       "class": "future",
       "cost": "free",
-      "depth": {},
-      "fills": {},
+      "depth": {
+        "1m": null
+      },
+      "fills": {
+        "bars": [
+          "vwap",
+          "trade_count"
+        ]
+      },
       "grant": null,
-      "intervals": [],
+      "intervals": [
+        "1m"
+      ],
       "kinds": [],
       "linked": false,
       "live_1m": null,
@@ -2297,7 +2306,9 @@
       "offered_data": {
         "as_of": "2026-10-31",
         "history": [],
-        "live": [],
+        "live": [
+          "bars"
+        ],
         "more": [],
         "note": null,
         "realtime": [],
@@ -2308,12 +2319,14 @@
       "rate_per_min": 960,
       "reads": {
         "history": [],
-        "live": [],
+        "live": [
+          "bars"
+        ],
         "more": [],
         "realtime": []
       },
       "sampled": [],
-      "serves": false,
+      "serves": true,
       "unseated": null
     },
     {
@@ -2414,8 +2427,14 @@
       "by_order": false,
       "class": "crypto",
       "cost": "free",
-      "depth": {},
+      "depth": {
+        "1m": null
+      },
       "fills": {
+        "bars": [
+          "vwap",
+          "trade_count"
+        ],
         "details": [
           "tradable"
         ],
@@ -2439,7 +2458,9 @@
         ]
       },
       "grant": null,
-      "intervals": [],
+      "intervals": [
+        "1m"
+      ],
       "kinds": [],
       "linked": false,
       "live_1m": null,
@@ -2451,6 +2472,7 @@
           "instrument"
         ],
         "live": [
+          "bars",
           "quotes"
         ],
         "more": [],
@@ -2470,7 +2492,8 @@
           "details"
         ],
         "live": [
-          "quotes"
+          "quotes",
+          "bars"
         ],
         "more": [],
         "realtime": [
@@ -2545,350 +2568,6 @@
       "provider": "robinhood-agentic",
       "quotes": null,
       "rate_per_min": 960,
-      "reads": {
-        "history": [],
-        "live": [],
-        "more": [],
-        "realtime": []
-      },
-      "sampled": [],
-      "serves": false,
-      "unseated": null
-    },
-    {
-      "adjustments": [
-        "split-spinoff"
-      ],
-      "by_order": false,
-      "class": "equity",
-      "cost": "free",
-      "depth": {
-        "1m": null
-      },
-      "fills": {
-        "bars": [
-          "vwap",
-          "trade_count"
-        ]
-      },
-      "grant": null,
-      "intervals": [
-        "1m"
-      ],
-      "kinds": [],
-      "linked": true,
-      "live_1m": null,
-      "measured": "plugins/robinhood-web/README.md",
-      "offered_data": {
-        "as_of": "2026-11-06",
-        "history": [
-          "bars",
-          "fundamentals",
-          "earnings",
-          "news",
-          "screener",
-          "search",
-          "instrument",
-          "details",
-          "statistics"
-        ],
-        "live": [
-          "bars",
-          "trades",
-          "quotes",
-          "depth",
-          "statistics"
-        ],
-        "more": [
-          "bars session=extended",
-          "bars session=24h",
-          "trades session=24h",
-          "fundamentals kind"
-        ],
-        "note": null,
-        "realtime": [
-          "quotes"
-        ],
-        "source": "the web app's network requests, HARs of 2026-11-04 and 2026-11-05"
-      },
-      "provider": "robinhood-web",
-      "quotes": true,
-      "rate_per_min": 0,
-      "reads": {
-        "history": [],
-        "live": [
-          "bars"
-        ],
-        "more": [],
-        "realtime": []
-      },
-      "sampled": [],
-      "serves": true,
-      "unseated": null
-    },
-    {
-      "adjustments": [
-        "split-spinoff"
-      ],
-      "by_order": false,
-      "class": "index",
-      "cost": "free",
-      "depth": {},
-      "fills": {},
-      "grant": null,
-      "intervals": [],
-      "kinds": [],
-      "linked": true,
-      "live_1m": null,
-      "measured": "plugins/robinhood-web/README.md",
-      "offered_data": {
-        "as_of": "2026-11-06",
-        "history": [
-          "bars",
-          "search",
-          "statistics"
-        ],
-        "live": [
-          "bars",
-          "trades",
-          "quotes",
-          "statistics"
-        ],
-        "more": [],
-        "note": null,
-        "realtime": [
-          "quotes"
-        ],
-        "source": "the web app's network requests, HARs of 2026-11-04 and 2026-11-05"
-      },
-      "provider": "robinhood-web",
-      "quotes": true,
-      "rate_per_min": 0,
-      "reads": {
-        "history": [],
-        "live": [],
-        "more": [],
-        "realtime": []
-      },
-      "sampled": [],
-      "serves": false,
-      "unseated": null
-    },
-    {
-      "adjustments": [
-        "split-spinoff"
-      ],
-      "by_order": false,
-      "class": "future",
-      "cost": "free",
-      "depth": {
-        "1m": null
-      },
-      "fills": {
-        "bars": [
-          "vwap",
-          "trade_count"
-        ]
-      },
-      "grant": null,
-      "intervals": [
-        "1m"
-      ],
-      "kinds": [],
-      "linked": true,
-      "live_1m": null,
-      "measured": "plugins/robinhood-web/README.md",
-      "offered_data": {
-        "as_of": "2026-11-06",
-        "history": [
-          "bars",
-          "search",
-          "instrument"
-        ],
-        "live": [
-          "bars",
-          "trades",
-          "quotes",
-          "depth",
-          "statistics"
-        ],
-        "more": [],
-        "note": null,
-        "realtime": [],
-        "source": "the web app's network requests, HARs of 2026-11-04 and 2026-11-05"
-      },
-      "provider": "robinhood-web",
-      "quotes": true,
-      "rate_per_min": 0,
-      "reads": {
-        "history": [],
-        "live": [
-          "bars"
-        ],
-        "more": [],
-        "realtime": []
-      },
-      "sampled": [],
-      "serves": true,
-      "unseated": null
-    },
-    {
-      "adjustments": [
-        "split-spinoff"
-      ],
-      "by_order": false,
-      "class": "option",
-      "cost": "free",
-      "depth": {},
-      "fills": {},
-      "grant": null,
-      "intervals": [],
-      "kinds": [],
-      "linked": true,
-      "live_1m": null,
-      "measured": "plugins/robinhood-web/README.md",
-      "offered_data": {
-        "as_of": "2026-11-06",
-        "history": [
-          "bars",
-          "chains",
-          "instrument"
-        ],
-        "live": [
-          "bars",
-          "trades",
-          "quotes",
-          "chains",
-          "statistics"
-        ],
-        "more": [],
-        "note": null,
-        "realtime": [
-          "quotes"
-        ],
-        "source": "the web app's network requests, HARs of 2026-11-04 and 2026-11-05"
-      },
-      "provider": "robinhood-web",
-      "quotes": true,
-      "rate_per_min": 0,
-      "reads": {
-        "history": [],
-        "live": [],
-        "more": [],
-        "realtime": []
-      },
-      "sampled": [],
-      "serves": false,
-      "unseated": null
-    },
-    {
-      "adjustments": [
-        "split-spinoff"
-      ],
-      "by_order": false,
-      "class": "crypto",
-      "cost": "free",
-      "depth": {
-        "1m": null
-      },
-      "fills": {
-        "bars": [
-          "vwap",
-          "trade_count"
-        ]
-      },
-      "grant": null,
-      "intervals": [
-        "1m"
-      ],
-      "kinds": [],
-      "linked": true,
-      "live_1m": null,
-      "measured": "plugins/robinhood-web/README.md",
-      "offered_data": {
-        "as_of": "2026-11-06",
-        "history": [
-          "bars",
-          "search",
-          "instrument",
-          "details"
-        ],
-        "live": [
-          "bars",
-          "trades",
-          "quotes",
-          "depth"
-        ],
-        "more": [],
-        "note": null,
-        "realtime": [
-          "quotes"
-        ],
-        "source": "the web app's network requests, HARs of 2026-11-04 and 2026-11-05"
-      },
-      "provider": "robinhood-web",
-      "quotes": true,
-      "rate_per_min": 0,
-      "reads": {
-        "history": [],
-        "live": [
-          "bars"
-        ],
-        "more": [],
-        "realtime": []
-      },
-      "sampled": [],
-      "serves": true,
-      "unseated": null
-    },
-    {
-      "adjustments": [
-        "split-spinoff"
-      ],
-      "by_order": false,
-      "class": "future_option",
-      "cost": "free",
-      "depth": {},
-      "fills": {},
-      "grant": null,
-      "intervals": [],
-      "kinds": [],
-      "linked": true,
-      "live_1m": null,
-      "measured": "not measured",
-      "offered_data": null,
-      "provider": "robinhood-web",
-      "quotes": null,
-      "rate_per_min": 0,
-      "reads": {
-        "history": [],
-        "live": [],
-        "more": [],
-        "realtime": []
-      },
-      "sampled": [],
-      "serves": false,
-      "unseated": null
-    },
-    {
-      "adjustments": [
-        "split-spinoff"
-      ],
-      "by_order": false,
-      "class": "forex",
-      "cost": "free",
-      "depth": {},
-      "fills": {},
-      "grant": null,
-      "intervals": [],
-      "kinds": [],
-      "linked": true,
-      "live_1m": null,
-      "measured": "not measured",
-      "offered_data": null,
-      "provider": "robinhood-web",
-      "quotes": null,
-      "rate_per_min": 0,
       "reads": {
         "history": [],
         "live": [],

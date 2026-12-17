@@ -41,7 +41,7 @@ The project's own, binary:
 
 The vendor and tool marks below belong to their owners, are used only to identify the service or tool, imply no affiliation or endorsement, and are not covered by the project's licence.
 
-- `plugins/*/ui/mark.*` (19: `alpaca`, `bitstamp`, `cboe-daily`, `coinbase`, `databento`, `discord`, `ibkr`, `kraken`, `massive`, `openai`, `robinhood-agentic`, `robinhood-web`, `schwab`, `slack`, `ssga`, `tradestation`, `tradovate`, `unusual-whales`, `yahoo`): each service's mark.
+- `plugins/*/ui/mark.*` (18: `alpaca`, `bitstamp`, `cboe-daily`, `coinbase`, `databento`, `discord`, `ibkr`, `kraken`, `massive`, `openai`, `robinhood-agentic`, `schwab`, `slack`, `ssga`, `tradestation`, `tradovate`, `unusual-whales`, `yahoo`): each service's mark.
 - `ui/src/art/logos/*.svg` (6): the marks of the agent tools they name.
 - `.github/readme/codex.svg`, `.github/readme/grok.svg`: light-mode copies of the Codex and Grok marks; `.github/readme/cboe.png`: a dark-theme copy of Cboe's.
 - Rust and LLVM, named by `bin/taji-rustc/` and its notices: the Rust Foundation's and the LLVM Foundation's marks.

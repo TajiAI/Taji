@@ -17,12 +17,11 @@ use taji_trading::hub::{Hub, capped, fake};
 
 /// Every provider with a bars row once the kernel is composed, in
 /// `capped`'s order.
-const CAPPED: [&str; 18] = [
+const CAPPED: [&str; 17] = [
     "alpaca",
     "tradestation",
     "databento",
     "robinhood-agentic",
-    "robinhood-web",
     "massive",
     "unusual-whales",
     "ibkr",
@@ -87,7 +86,7 @@ fn cboe_daily_links_in_the_keyless_tail() {
         carry: None,
     };
     let vendors = composed::vendors(dir.path());
-    // As the kernel boots it: an opt-in source (Robinhood Web's window) is off on a fresh state.
+    // As the kernel boots it: an opt-in source is off on a fresh state.
     let off = taji::wire::settings::data_off(dir.path());
     let hub = Hub::boot_off(&config, rt.handle().clone(), &vendors, off);
     // EDGAR seats only where the embedded Python is (`make setup`).

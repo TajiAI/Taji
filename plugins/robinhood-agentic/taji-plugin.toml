@@ -1,5 +1,5 @@
 id = "robinhood-agentic"
-name = "Robinhood Agentic"
+name = "Robinhood"
 version = "0.1.0"
 about = "Your Robinhood account, reached through the tools Robinhood gives agents: market data, account reads and orders."
 mark = { file = "ui/mark.svg" }
@@ -12,6 +12,10 @@ feed = "Real-time"
 
 [[sources]]
 id = "robinhood-agentic"
+
+[[sidecars]]
+name = "window"
+run = ["taji-robinhood-window"]
 
 [[link]]
 form = "robinhood-agentic"

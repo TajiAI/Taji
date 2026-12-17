@@ -300,15 +300,7 @@
     },
     "id": "robinhood-agentic",
     "layers": [],
-    "name": "Robinhood Agentic",
-    "products": [],
-    "version": "0.1.0"
-  },
-  "robinhood-web": {
-    "card": null,
-    "id": "robinhood-web",
-    "layers": [],
-    "name": "Robinhood Web",
+    "name": "Robinhood",
     "products": [],
     "version": "0.1.0"
   },

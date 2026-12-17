@@ -1255,7 +1255,6 @@ const BROKERAGE_VALUES = [
   "schwab",
   "databento",
   "massive",
-  "robinhood_web",
   "none",
 ];
 const BROKERAGE_NAMES = [
@@ -1270,7 +1269,6 @@ const BROKERAGE_NAMES = [
   "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money",
   "Databento API key: a paid bars provider, priced per request against the data budget",
   "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time",
-  "Robinhood Legend window: live 1m bars (equities, crypto, futures) in Taji's own Chrome, after one sign-in; history, quotes and options come from your other providers",
   "Nothing yet — show me around",
 ];
 const PICKER = {
@@ -1353,17 +1351,6 @@ test("link_choose leaves out what is linked already", async () => {
   } finally {
     NODES.link = linkUnlocked;
     await picker.close();
-  }
-});
-
-test("link_choose offers robinhood-web as a data source, turned on by its setting", async () => {
-  const picked = await picking({ action: "accept", content: { brokerage: "robinhood_web" } });
-  try {
-    const line = await picked.text();
-    expect(line).toContain('"data.robinhood-web"');
-    expect(line).not.toMatch(/account|real money|fake money|order/);
-  } finally {
-    await picked.picker.close();
   }
 });
 

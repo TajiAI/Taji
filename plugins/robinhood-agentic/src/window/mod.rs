@@ -1,4 +1,4 @@
-//! Robinhood's window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
+//! The Robinhood plugin's Legend window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
@@ -8,8 +8,13 @@
 //! shown window to the front.
 
 pub(crate) mod cdp;
+pub(crate) mod dxlink;
 pub(crate) mod legend;
+pub(crate) mod stream;
 pub(crate) mod tap;
+
+#[cfg(test)]
+mod live_tests;
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -25,9 +30,9 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::{Control, RhWebStream, WindowEnd, locked};
 use cdp::{Cdp, CdpError, Event, Method};
 use legend::{Miss, Page};
+use stream::{Control, WindowEnd, WindowStream, locked};
 use tap::{At, Out, Tap, at};
 
 const LEGEND: &str = "https://robinhood.com/legend";
@@ -148,7 +153,7 @@ pub(crate) struct Shared {
     orders: mpsc::UnboundedSender<Control>,
     /// The orders' reader, held by the running task for its life, so the next task reads the orders sent since.
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Control>>,
-    stream: Mutex<Weak<RhWebStream>>,
+    stream: Mutex<Weak<WindowStream>>,
     reopen: Notify,
     /// Reopen while signed out: the shown window to the front.
     front: Notify,
@@ -188,13 +193,18 @@ impl Shared {
     }
 
     /// `stream` is the one the task feeds; the one it replaces lapses.
-    pub(crate) fn seat(&self, stream: &Arc<RhWebStream>) {
+    pub(crate) fn seat(&self, stream: &Arc<WindowStream>) {
         let old = std::mem::replace(&mut *locked(&self.stream), Arc::downgrade(stream));
         if let Some(old) = old.upgrade()
             && !Arc::ptr_eq(&old, stream)
         {
             old.lapse();
         }
+    }
+
+    /// Whether the window runs: started and not stopped.
+    pub(crate) fn running(&self) -> bool {
+        locked(&self.task).is_some()
     }
 
     /// Why the window is down and who acts; `None` while ready, and always with the switch off.
@@ -252,10 +262,10 @@ impl Shared {
         if let Some(stream) = self.stream() {
             stream.lapse();
         }
-        log::info!("robinhood-web: window off");
+        log::info!("robinhood: window off");
     }
 
-    fn stream(&self) -> Option<Arc<RhWebStream>> {
+    fn stream(&self) -> Option<Arc<WindowStream>> {
         locked(&self.stream).upgrade()
     }
 
@@ -281,7 +291,7 @@ impl Shared {
         let changed = last.as_ref().is_none_or(|(was, _)| *was != health);
         if changed {
             *last = Some((health.clone(), Instant::now()));
-            log::info!("robinhood-web: window {}", health.name());
+            log::info!("robinhood: window {}", health.name());
         }
         drop((last, task));
         if changed && let Some(moved) = locked(&self.moved).clone() {
@@ -343,6 +353,13 @@ fn stored_layout(dir: &Path) -> Option<String> {
     .then(|| id.to_string())
 }
 
+/// Taji's layout in the account's `body` of layouts: the id stored at build, whatever the layout is named now; `None`
+/// where it was never built or is deleted, so it is built anew. A layout named alike, another install's or the
+/// person's, is never found by its name.
+fn taji_layout(dir: &Path, body: &str) -> Option<String> {
+    stored_layout(dir).filter(|id| body.contains(id.as_str()))
+}
+
 /// Until Reopen, or the next of [`WAITS`] unless `health` waits for the user: a layout cap, or a sign-in `page`
 /// already waits for.
 async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
@@ -352,7 +369,7 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
     let wait = WAITS[(*tries).min(WAITS.len() - 1)];
     *tries += 1;
     log::info!(
-        "robinhood-web: window {}; retry in {} s",
+        "robinhood: window {}; retry in {} s",
         health.name(),
         wait.as_secs()
     );
@@ -677,7 +694,7 @@ async fn io(
         () = write => unreachable!("the write loop never ends"),
     };
     log::info!(
-        "robinhood-web: the window's helper exited ({:?}{})",
+        "robinhood: the window's helper exited ({:?}{})",
         ended.status,
         ended.why.map(|why| format!(", {why}")).unwrap_or_default()
     );
@@ -718,11 +735,6 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         stream.deliver(rows);
                     }
                 }
-                Out::Keepalive if shared.ready() => {
-                    if let Some(stream) = shared.stream() {
-                        stream.beat();
-                    }
-                }
                 Out::Added { symbol, period } => {
                     if let Some(seen) = locked(&life.steering).as_mut() {
                         seen.push((symbol, period));
@@ -748,7 +760,7 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         }
                     });
                 }
-                Out::Bars(_) | Out::Keepalive => {}
+                Out::Bars(_) => {}
             }
         }
     }
@@ -841,7 +853,7 @@ async fn flow(
         cdp: &life.cdp,
         session: &ids.session,
     };
-    let taji = match stored_layout(&shared.dir).filter(|id| body.contains(id.as_str())) {
+    let taji = match taji_layout(&shared.dir, &body) {
         Some(id) => {
             if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == id) {
                 let url = format!("{LEGEND}/layout/{id}");
@@ -1239,8 +1251,8 @@ mod tests {
     }
 
     /// A window stream seated on `shared`, holding AAPL's bars.
-    async fn seated(shared: &Shared) -> (Arc<RhWebStream>, broadcast::Receiver<BarEvent>) {
-        let stream = Arc::new(RhWebStream::window(shared.end()));
+    async fn seated(shared: &Shared) -> (Arc<WindowStream>, broadcast::Receiver<BarEvent>) {
+        let stream = Arc::new(WindowStream::window(shared.end()));
         shared.seat(&stream);
         let rx = (stream
             .subscribe_bars(&aapl(), Timeframe::OneMinute, None)
@@ -1594,6 +1606,29 @@ mod tests {
         let stored = std::fs::read_to_string(dir.path().join("port")).unwrap();
         assert_eq!(stored.trim(), got.to_string());
         drop(listener);
+    }
+
+    #[test]
+    fn taji_layout_is_found_by_its_stored_id_never_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = "1a2b3c4d-0000-4000-8000-000000000001";
+        let body = |id: &str, name: &str| format!("[{{\"id\":\"{id}\",\"name\":\"{name}\"}}]");
+        assert_eq!(
+            taji_layout(dir.path(), &body(LAYOUT_ID, "taji")),
+            None,
+            "none built"
+        );
+        std::fs::write(dir.path().join("layout"), format!("{LAYOUT_ID}\n")).unwrap();
+        assert_eq!(
+            taji_layout(dir.path(), &body(LAYOUT_ID, "my own name")).as_deref(),
+            Some(LAYOUT_ID),
+            "a renamed layout is still Taji's"
+        );
+        assert_eq!(
+            taji_layout(dir.path(), &body(other, "taji")),
+            None,
+            "a deleted layout is built anew, not one named alike"
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -41,7 +41,7 @@ asked() { # <vendor>: named on the command line
   return 1
 }
 
-# leg <vendor> <package> <target> [exact test name...]
+# leg <vendor> <package> <target> [exact test name...]; target `lib` is the package's unit tests
 leg() {
   local vendor=$1 package=$2 target=$3
   shift 3
@@ -52,7 +52,9 @@ leg() {
   # A sign-in's URL reaches the person as it is printed.
   local shown=/dev/null
   [ "${TAJI_LIVE_SIGNIN:-}" != 1 ] || shown=/dev/stderr
-  CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0} cargo test -p "$package" --test "$target" \
+  local select=(--test "$target")
+  [ "$target" != lib ] || select=(--lib)
+  CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0} cargo test -p "$package" "${select[@]}" \
     -- --ignored --test-threads=1 ${exact[@]+"${exact[@]}"} 2>&1 | tee "$log" > "$shown"
   local code=${PIPESTATUS[0]} cells="$OUT/$vendor.cells"
   awk -v vendor="$vendor" '
@@ -144,10 +146,10 @@ leg robinhood-agentic taji-open robinhood_agentic_live \
   equity_extended_1h_4h equity_24h_1h_4h equity_regular_hours_refuse
 # Reads only: Chrome on a state dir a person signed in to Robinhood by hand
 # (`TAJI_ROBINHOOD_WINDOW_STATE`), its helper built for the test; SKIP without it.
-if [ -n "${TAJI_ROBINHOOD_WINDOW_STATE:-}" ] && { [ "${#ASKED[@]}" = 0 ] || asked robinhood-web; }; then
+if [ -n "${TAJI_ROBINHOOD_WINDOW_STATE:-}" ] && { [ "${#ASKED[@]}" = 0 ] || asked robinhood-window; }; then
   cargo build -q -p taji-robinhood-window
 fi
-leg robinhood-web taji-robinhood-web live
+leg robinhood-window taji-robinhood lib window::live_tests::crypto_bars_1m
 # Demo host, reads only: tests/tiers_live.rs and tests/chain_live.rs.
 leg tradovate taji-tradovate tiers_live native_tiers_on_tajis_grid
 leg tradovate taji-tradovate chain_live the_demo_chain_of_es_front_month_carries_its_contracts

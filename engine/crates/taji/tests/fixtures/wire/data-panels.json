@@ -13,10 +13,6 @@
       "provider": "robinhood-agentic"
     },
     {
-      "about": "Robinhood Legend in a Chrome window Taji opens, off until you turn on its switch in Connections: you sign in to Robinhood there once, Taji parks the window and reads the market data Legend's page receives, and no orders. Live 1-minute bars only, for now; history, quotes and options come from your other providers. It is not officially supported by Robinhood and can stop without notice.",
-      "provider": "robinhood-web"
-    },
-    {
       "about": "Interactive Brokers, reached through the Gateway or TWS you keep logged in: stocks, options, futures and more.",
       "provider": "ibkr"
     },

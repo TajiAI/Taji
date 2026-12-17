@@ -6701,7 +6701,6 @@ dependencies = [
  "taji-plugin",
  "taji-python",
  "taji-robinhood",
- "taji-robinhood-web",
  "taji-schwab",
  "taji-script",
  "taji-secrets",
@@ -7153,7 +7152,6 @@ dependencies = [
  "taji-plugin",
  "taji-python",
  "taji-robinhood",
- "taji-robinhood-web",
  "taji-schwab",
  "taji-secrets",
  "taji-slack",
@@ -7279,6 +7277,7 @@ dependencies = [
  "rust_decimal",
  "serde_json",
  "taji-brokerage",
+ "taji-live",
  "taji-plugin",
  "taji-robinhood-reads",
  "taji-trading",
@@ -7301,20 +7300,6 @@ dependencies = [
  "serde_json",
  "taji-plugin",
  "tokio",
-]
-
-[[package]]
-name = "taji-robinhood-web"
-version = "0.4.0"
-dependencies = [
- "log",
- "rust_decimal",
- "serde_json",
- "taji-live",
- "taji-plugin",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]

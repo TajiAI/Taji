@@ -74,7 +74,7 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
       "short": "Needs a source · Alpaca, Massive +5"
     },
     {
@@ -94,7 +94,7 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
       "short": "Needs a source · Alpaca, Massive +5"
     },
     {

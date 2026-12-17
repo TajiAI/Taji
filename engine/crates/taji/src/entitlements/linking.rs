@@ -634,14 +634,14 @@ mod tests {
     #[test]
     fn a_link_that_held_no_lock_lands_as_last_alone() {
         let mut linking = Linking::default();
-        linking.landed("data/link", "robinhood-web", Some("rejected"), None);
+        linking.landed("data/link", "robinhood-agentic", Some("rejected"), None);
         let (held, last) = linking.node();
         assert_eq!(held["record"], Value::Null);
         assert_eq!(
             (&last["verb"], &last["record"], &last["ok"], &last["err"]),
             (
                 &json!("data/link"),
-                &json!("robinhood-web"),
+                &json!("robinhood-agentic"),
                 &json!(false),
                 &json!("rejected")
             )
@@ -653,7 +653,7 @@ mod tests {
     #[test]
     fn a_web_child_ended_with_no_pair_since_its_spawn_is_refused() {
         let mut linking = Linking::default();
-        let web = taji_robinhood_web::provider();
+        let web = taji_robinhood::provider();
         linking.web_spawned(web);
         assert!(linking.web_refusal().is_some());
         assert!(linking.web_ended("ended").is_some(), "nothing landed");
@@ -663,7 +663,7 @@ mod tests {
             (&last["verb"], &last["record"], &last["err"]),
             (
                 &json!("venue/start"),
-                &json!("robinhood-web"),
+                &json!("robinhood-agentic"),
                 &json!("ended")
             )
         );

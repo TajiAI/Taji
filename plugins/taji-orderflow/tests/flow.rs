@@ -538,7 +538,7 @@ fn a_feeds_first_second_is_dropped() {
 #[test]
 fn tape_and_sampled_come_from_the_batch() {
     let mut batch = tape(&[(10_500, Some(3)), (11_500, Some(4))], 11_500, None);
-    batch.provider = Some("robinhood-web".into());
+    batch.provider = Some("robinhood-agentic".into());
     batch.sampled = true;
     let mut tally = Tally::<Delta>::default();
     let mut rows = seconds(&mut tally, &batch);
@@ -552,7 +552,7 @@ fn tape_and_sampled_come_from_the_batch() {
     {
         assert_eq!(
             (tape.as_deref(), sampled),
-            (Some("robinhood-web"), Some(true))
+            (Some("robinhood-agentic"), Some(true))
         );
     }
 

@@ -75,12 +75,12 @@ test("two panels of the carded vendors in the step's order, each row its card's 
 });
 
 test("a carded vendor the step does not name follows the named ones; one with no card is not listed", async () => {
-  await draw(reads({ plugins: withCards({ "robinhood-web": { value: "Your Robinhood positions", cost: null, needs: null, feed: null } }) }));
-  expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred", "robinhood-web"]);
+  await draw(reads({ plugins: withCards({ yahoo: { value: "Free quotes and bars", cost: null, needs: null, feed: null } }) }));
+  expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred", "yahoo"]);
   await act(async () => mounted!.unmount());
   mounted = null;
   await draw(reads({ plugins: withCards() }));
-  expect(rows("first.data")).not.toContain("robinhood-web");
+  expect(rows("first.data")).not.toContain("yahoo");
 });
 
 const app = (id: string, name: string, current: boolean) => ({ id, name, config: "~", registered: current, command: null, current });

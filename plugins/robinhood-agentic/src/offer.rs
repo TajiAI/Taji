@@ -29,7 +29,7 @@ const DOC: &str = "plugins/robinhood-agentic/README.md";
 const DATA_AUDITED: &str = "2026-10-31";
 const AUDITED: &str = "2026-12-17";
 
-/// The MCP is request and answer: nothing streams, so equity and option 1m
+/// The MCP is request and answer: nothing streams (but the Legend window's future and crypto 1m bars), so equity and option 1m
 /// bars and equity, crypto, option and index quotes are polled live
 /// (the plugin's `mcp::poll`), and a quote or the book is answered realtime
 /// on request. No tool answers a past quote or book.
@@ -48,7 +48,7 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
         InstrumentClass::Index => (vec![Bars, Search], vec![Quotes], Some(DOC)),
         // The BTC-USD pair's `instrument`, read 2026-09-28.
         InstrumentClass::Crypto => (vec![Search, Instrument], vec![Quotes], Some(DOC)),
-        // No tool in `tools/list` names a future.
+        // No tool in `tools/list` names a future; its live bars are the Legend window's.
         InstrumentClass::Future | InstrumentClass::FutureOption => (Vec::new(), Vec::new(), None),
         // No tool in `tools/list` names a currency pair's quote or bars
         // (2026-10-31); `search` takes `currency_pair` alone.
@@ -58,7 +58,9 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
     // option and index quotes are polled like the equity quote.
     let live = match class {
         InstrumentClass::Equity | InstrumentClass::Option => vec![Bars, Quotes],
-        InstrumentClass::Crypto | InstrumentClass::Index => vec![Quotes],
+        InstrumentClass::Crypto => vec![Bars, Quotes],
+        InstrumentClass::Index => vec![Quotes],
+        InstrumentClass::Future => vec![Bars],
         _ => Vec::new(),
     };
     Some(DataOffered {

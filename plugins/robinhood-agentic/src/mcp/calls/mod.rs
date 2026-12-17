@@ -1437,7 +1437,7 @@ mod tests {
     use super::*;
     use crate::mcp::{AGENT_TOOLS, ALLOWED_TOOLS, ORDER_TOOLS};
 
-    /// A REST body (robinhood-web's) is its own data; a frame is unwrapped.
+    /// A REST body (a web-app read's) is its own data; a frame is unwrapped.
     #[test]
     fn a_bare_body_is_its_own_data() {
         let body = json!({"results": [{"symbol": "ZZA"}]});

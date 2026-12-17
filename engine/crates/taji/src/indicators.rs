@@ -13631,7 +13631,7 @@ value: NumberColumn = d.number(p, "value");"#,
             price: rust_decimal::Decimal::from_f64_retain(price),
             ..Default::default()
         };
-        let (robinhood, ibkr) = (taji_robinhood_web::provider(), taji_ibkr::provider());
+        let (robinhood, ibkr) = (taji_robinhood::provider(), taji_ibkr::provider());
         let mut rows = Vec::new();
         for (k, at) in days.iter().enumerate() {
             let k = k as f64;
@@ -13656,7 +13656,7 @@ value: NumberColumn = d.number(p, "value");"#,
     }
 
     fn option_stats_order() -> [taji_brokerage::ProviderId; 2] {
-        [taji_ibkr::provider(), taji_robinhood_web::provider()]
+        [taji_ibkr::provider(), taji_robinhood::provider()]
     }
 
     #[async_trait::async_trait]
@@ -13732,7 +13732,7 @@ value: NumberColumn = d.number(p, "value");"#,
         let _vendors = crate::wire::fixture::composed();
         let plane = option_stats();
         let spy: Subject = "equity:SPY".parse().expect("an item");
-        let (robinhood, ibkr) = (taji_robinhood_web::provider(), taji_ibkr::provider());
+        let (robinhood, ibkr) = (taji_robinhood::provider(), taji_ibkr::provider());
         let from = (plane.0.iter())
             .filter(|(p, _)| *p == ibkr)
             .map(|(_, r)| r.ts_event / 1_000_000_000)

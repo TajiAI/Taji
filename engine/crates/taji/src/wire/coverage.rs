@@ -2055,7 +2055,7 @@ pub fn render_data_grid(node: &Value) -> String {
     let mut out = format!(
         "# Data coverage\n\n{GENERATED}\n\n\
          A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offered` (the vendor offers it and Taji does not send or read it) or `—` (the vendor does not offer it); \
-         `nm` alone is not measured. Only the providers with a column here are in the grid; `robinhood-web`, `cboe-daily` and `fred` are in `docs/reference/coverage/<provider>.md`. \
+         `nm` alone is not measured. Only the providers with a column here are in the grid; `cboe-daily` and `fred` are in `docs/reference/coverage/<provider>.md`. \
          Forex is left out and the SEC rows are `docs/reference/coverage/edgar.md`. \
          Under each class, a `<class> <product> fields` grid marks each optional column of the product's rows a provider fills (`filled`) or leaves null (`—`), as its code declares and its tests hold; a provider absent from a grid has not declared its fields yet.\n"
     );

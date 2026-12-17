@@ -786,13 +786,13 @@ mod tests {
         assert_eq!(ok, serde_json::json!({ "provider": "coinbase" }));
         let sampled = ipc_with(
             column(),
-            &[("provider", "robinhood-web"), ("sampled", "true")],
+            &[("provider", "robinhood-agentic"), ("sampled", "true")],
         );
         let mut ok = serde_json::json!({});
         decode(&sampled).unwrap().tape.stamp(&mut ok);
         assert_eq!(
             ok,
-            serde_json::json!({ "provider": "robinhood-web", "sampled": true })
+            serde_json::json!({ "provider": "robinhood-agentic", "sampled": true })
         );
         let mut ok = serde_json::json!({});
         decode(&ipc(column())).unwrap().tape.stamp(&mut ok);

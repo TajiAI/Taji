@@ -344,7 +344,6 @@ pub(crate) fn composed() -> crate::plugin::Registry {
         None,
     );
     registry.add(std::sync::Arc::new(taji_databento::Plugin), &wake, None);
-    registry.add(std::sync::Arc::new(taji_robinhood_web::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_schwab::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_robinhood::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_yahoo::Plugin), &wake, None);
