@@ -50,18 +50,14 @@ const rank = (row: Platform) => (row.current ? -2 : row.registered ? -1 : LIKELY
 /** `platforms` with the set-up apps first, then the likely ones, then the rest in the kernel's order. */
 export const rankApps = (platforms: Platform[]) => platforms.toSorted((a, b) => rank(a) - rank(b));
 
-/** `few`: the rows shown, set-up and likely apps first, the rest behind More apps. */
-export default function AgentApps({ few }: { few?: number }) {
+export default function AgentApps() {
   const read = useNode<{ platforms: Platform[] | null }>("agent");
   const [said, setSaid] = useState<Record<string, Said>>({});
   const [busy, setBusy] = useState(false);
-  const [all, setAll] = useState(false);
   useEffect(() => void verb("agent/detect", {}).then(() => invalidate("agent")), []);
   const found = read.data?.platforms;
   if (!read.error && !found) return null;
-  const ordered = few === undefined ? (found ?? []) : rankApps(found ?? []);
-  const platforms = all || few === undefined ? ordered : ordered.slice(0, few);
-  const more = ordered.length > platforms.length;
+  const platforms = found ?? [];
   const connect = async (row: Platform) => {
     setBusy(true);
     setSaid(({ [row.id]: _, ...rest }) => rest);
@@ -84,11 +80,6 @@ export default function AgentApps({ few }: { few?: number }) {
           rowProps={({ row }) => ({ className: "prov", "data-eid": `agentapp.${row.id}` })}
         />
       </div>
-      {more && (
-        <Act className="vr-act" eid="agentapps.more" onClick={() => setAll(true)}>
-          More apps
-        </Act>
-      )}
     </Card>
   );
 }

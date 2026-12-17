@@ -46,15 +46,13 @@ const columns = col.columns([
 ]);
 
 /** The Voice card and its hint; nothing while the build has no voice provider or the link forms have not answered. */
-export default function Voice({ board }: { board: boolean }) {
+export default function Voice() {
   const read = useNode<VoiceRow[]>("voice");
   const forms = useNode<FormsNode>("link/forms").data?.forms;
   const calling = useCalling();
   if (!forms) return null;
   const rows = (read.data ?? [])
-    .map((row) => ({ row, door: doorOf("voice/link", "provider", row.id, forms) }))
-    // The first run's board names no terminal.
-    .filter((one) => !board || one.door !== null);
+    .map((row) => ({ row, door: doorOf("voice/link", "provider", row.id, forms) }));
   if (!read.error && rows.length === 0) return null;
   const linked = rows.find((one) => one.row.state === "linked")?.row;
   return (

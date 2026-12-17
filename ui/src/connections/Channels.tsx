@@ -110,15 +110,13 @@ const columns = col.columns([
 ]);
 
 /** The Channels card and its hint; nothing while the build has no arm or the link forms have not answered. */
-export default function Channels({ board }: { board: boolean }) {
+export default function Channels() {
   const read = useNode<ChannelRow[]>("channels");
   const forms = useNode<FormsNode>("link/forms").data?.forms;
   const zone = useDisplayTz();
   if (!forms) return null;
   const rows = (read.data ?? [])
-    .map((row) => ({ row, door: doorOf("channels/link", "channel", row.id, forms), zone }))
-    // The first run's board names no terminal.
-    .filter((one) => !board || one.door !== null);
+    .map((row) => ({ row, door: doorOf("channels/link", "channel", row.id, forms), zone }));
   if (!read.error && rows.length === 0) return null;
   return (
     <>

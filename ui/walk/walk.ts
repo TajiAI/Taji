@@ -3226,21 +3226,29 @@ async function sliceFirst(browser: Browser) {
   }
   is("w5 Accounts is the current step", "step", await at(page, "first.progress.accounts").getAttribute("aria-current"));
 
-  // ── w6. the board, still without the shell ────────────────────────────────
-  await onConnections(page);
-  is("w6 Connections shows", true, await at(page, "connections").isVisible());
+  // ── w6. the Accounts step, still without the shell ─────────────────────────
+  await page.waitForSelector('[data-eid="first.account.tradestation.link"]', { timeout: 30_000 });
+  is("w6 the Accounts step shows", true, await at(page, "first.accounts").isVisible());
   is("w6 still no toolbar", 0, await at(page, "toolbar").count());
   // The cross-fade, done: a shot mid-fade shows the welcome through the board.
   await until(async () => ((await at(page, "first.welcome").evaluate((el) => getComputedStyle(el).opacity)) === "0" ? true : null), 5_000);
-  await shoot(page, "first-board");
-  // The board walks on with its cards (w7, w9): they fit, and the matrix stays for the fits slice.
-  await pageFits(page, "first", false);
+  await shoot(page, "first-accounts");
+  // The step fits each window unscrolled: its panels scroll their own lists.
+  for (const [width, height] of [[1440, 900], [1024, 700]] as const) {
+    await page.setViewportSize({ width, height });
+    await nap(300);
+    const over = await at(page, "first.accounts").evaluate((el) => Math.max(el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight));
+    is(`w6 the Accounts step fits ${width}×${height} unscrolled`, true, over <= 0 || `${over} px over`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   // ── w7. TradeStation's Link seals the vault, takes the user's key, then signs in ──
-  // Nothing linked: the board is the first link's pick, TradeStation's one card button its simulator's form.
-  is("w7 TradeStation's card says Link", "Link", ((await at(page, "first.tradestation.tradestation-sim").textContent()) ?? "").trim());
-  is("w7 no terminal command on the board", 0, await page.getByText("taji-link").count());
-  await at(page, "first.tradestation.tradestation-sim").click();
+  // Nothing linked: TradeStation's row's one button opens its simulator's form, paper first.
+  const tsLink = at(page, "first.account.tradestation.link");
+  is("w7 TradeStation's row says Link", "Link", ((await tsLink.textContent()) ?? "").trim());
+  is("w7 its Link is the simulator's form", "tradestation-sim", await tsLink.getAttribute("data-form"));
+  is("w7 no terminal command on the step", 0, await page.getByText("taji-link").count());
+  await tsLink.click();
   is("w7 Link opens tradestation-sim", true, (await paneOf(page, "tradestation-sim")) ?? false);
   const ts = await formOf("tradestation-sim");
   // ── w8. the first Link seals by a backup password, shown once ────────────
@@ -3281,7 +3289,8 @@ async function sliceFirst(browser: Browser) {
   await escaped(page, "w7 Escape closes the sheet");
 
   // ── w9. Link opens the brief, then the key pair ─────────────────────────
-  await at(page, "first.alpaca.alpaca-paper").click();
+  is("w9 Alpaca's Link is its paper form", "alpaca-paper", await at(page, "first.account.alpaca.link").getAttribute("data-form"));
+  await at(page, "first.account.alpaca.link").click();
   is("w9 Link opens alpaca-paper", true, (await paneOf(page, "alpaca-paper")) ?? false);
   const al = await formOf("alpaca-paper");
   const sheet = at(al, "link.sheet");
@@ -3306,7 +3315,7 @@ async function sliceFirst(browser: Browser) {
   is("w9 the Live tab does not brief again", true, (await sheet.getAttribute("data-step")) !== "brief");
   await al.close();
   await escaped(page, "w9 Escape closes the sheet");
-  await at(page, "first.alpaca.alpaca-paper").click();
+  await at(page, "first.account.alpaca.link").click();
   await paneOf(page, "alpaca-paper");
   const reopened = await formOf("alpaca-paper");
   // The brief draws only before any progress: the flow now stands on its key step.
@@ -3341,7 +3350,8 @@ async function sliceFirst(browser: Browser) {
   // ── w10. Accounts' Continue, then Plugins' Open my desk ───────────────────
   await nap(2_000);
   is("w10 the page stays on Accounts", "step", await at(page, "first.progress.accounts").getAttribute("aria-current"));
-  is("w10 Accounts' act is Continue", "Continue", ((await at(page, "first.continue").textContent()) ?? "").trim());
+  // Nothing was linked here (w7 cancelled, l4 refused), so the act still skips.
+  is("w10 Accounts' act is Skip for now", "Skip for now", ((await at(page, "first.continue").textContent()) ?? "").trim());
   await at(page, "first.continue").click();
   is("w10 Continue goes on to Plugins", "step", await at(page, "first.progress.plugins").getAttribute("aria-current"));
   is("w10 Plugins' act is Open my desk", "Open my desk", ((await at(page, "first.continue").textContent()) ?? "").trim());

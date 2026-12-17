@@ -21,7 +21,7 @@ export default function TermsLink({ eid }: { eid: string }) {
   return (
     <>
       <button type="button" className="terms-link" data-eid={eid} onClick={() => setOpen(true)}>
-        Data terms
+        Terms & disclosures
       </button>
       <Dialog.Root open={open} onOpenChange={setOpen}>
         <Dialog.Portal>

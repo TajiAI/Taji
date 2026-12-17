@@ -90,21 +90,8 @@ const listen = (wake: () => void) => {
   return () => void heard.delete(wake);
 };
 
-/** The board's agent step, the first run's ask before any provider. */
-const AGENT_STEP = { title: "Connect your AI app", say: "It reads Taji and asks before it places an order." };
-/** The board's link step's title, over its few picks or, after See all, the list. */
-const LINK_STEP = "Link a data source or broker";
-/** The board's picks, the first of these a form links; then the other brokerages, up to `PICKS`. */
-const PICKED = ["alpaca", "ibkr", "robinhood-agentic"];
-const PICKS = 3;
-
-/**
- * `board`: the first run's stage, where the agent is what the welcome just connected and no terminal is named; `step`,
- * which of its two it shows: the agent apps, or the providers with nothing the full page keeps besides (the vault, Remote
- * Control, the Recorder, channels, voice).
- * `onAgent`: the host's act that shows the Agent's chat, the one the sheet's Ask ends in.
- */
-export default function Connections({ link, board = false, step = "link", onAgent }: { link: LinkNode | undefined; board?: boolean; step?: "agent" | "link"; onAgent: () => void }) {
+/** `onAgent`: the host's act that shows the Agent's chat, the one the sheet's Ask ends in. */
+export default function Connections({ link, onAgent }: { link: LinkNode | undefined; onAgent: () => void }) {
   const node = useNode<CoverageNode>("data/coverage");
   const panels = useNode<PanelsNode>("data/panels");
   const fresh = useNode<{ rows: FreshRow[] }>("data/freshness");
@@ -245,24 +232,6 @@ export default function Connections({ link, board = false, step = "link", onAgen
     };
   }, [cls, bar]);
 
-  if (board && step === "agent") {
-    return (
-      <div className="connections" data-eid="connections">
-        <div className="connections-main">
-          <div className="connections-page agent-step" data-eid="agentapps.step">
-            <h1 tabIndex={-1} data-eid="page.title">
-              {AGENT_STEP.title}
-            </h1>
-            <p className="purpose" data-eid="page.purpose">
-              {AGENT_STEP.say}
-            </p>
-            <AgentApps few={4} />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   if (node.error) {
     return (
       <div className="center ground" data-eid="connections">
@@ -314,34 +283,28 @@ export default function Connections({ link, board = false, step = "link", onAgen
       <div className="connections-main" ref={main} style={clear !== null ? { paddingRight: clear } : undefined}>
         <div className="connections-page">
           <div className="connections-head" data-eid="connections.head">
-            <h1 tabIndex={-1} data-eid="page.title">{board ? LINK_STEP : "Connections"}</h1>
-            {!board && offered && (
+            <h1 tabIndex={-1} data-eid="page.title">Connections</h1>
+            {offered && (
               <span className="sum" data-eid="connections.sum">
                 {[linkedCount > 0 && `${linkedCount} linked`, freeOn > 0 && `${freeOn} free data ${freeOn === 1 ? "source" : "sources"} on`].filter(Boolean).join(" · ")}
               </span>
             )}
-            {!board && <TermsLink eid="connections.terms" />}
+            <TermsLink eid="connections.terms" />
           </div>
-          {!first && !board && (
+          {!first && (
             <p className="purpose" data-eid="page.purpose">
               Link a provider and what it unlocks turns green. Every mark is something your agent can read.
             </p>
           )}
           {first ? (
-            <FirstLink node={offered!} panels={panels.data} link={link} rows={rows} vault={vaultList} board={board} onAgent={onAgent} onCompare={() => setCompare(true)} />
+            <FirstLink node={offered!} panels={panels.data} link={link} rows={rows} vault={vaultList} onAgent={onAgent} onCompare={() => setCompare(true)} />
           ) : (
           <div className="grid">
             <section className="providers">
-              {!board && vaultList}
+              {vaultList}
               {linkedByUser(rows) === 0 && offered && (
                 <p className="none-linked" data-eid="prov.none">
-                  {board ? (
-                    "Nothing linked yet. Link one below, or ask your agent to."
-                  ) : (
-                    <>
-                      Nothing linked yet. Link one below, ask your agent to, or run <code className="code">taji-link</code> in a terminal.
-                    </>
-                  )}
+                  Nothing linked yet. Link one below, ask your agent to, or run <code className="code">taji-link</code> in a terminal.
                 </p>
               )}
               <Card>
@@ -363,16 +326,12 @@ export default function Connections({ link, board = false, step = "link", onAgen
                   />
                 </div>
               </Card>
-              {!board && (
-                <>
-                  <div className="hint" data-eid="prov.hint">
-                    Taji's own simulator is always yours.
-                  </div>
-                  <Channels board={board} />
-                  <Voice board={board} />
-                  <AgentApps />
-                </>
-              )}
+              <div className="hint" data-eid="prov.hint">
+                Taji's own simulator is always yours.
+              </div>
+              <Channels />
+              <Voice />
+              <AgentApps />
             </section>
             <Tabs.Root
               id="classes"
@@ -836,12 +795,12 @@ function ProviderLink({ row, state, env }: { row: ProviderRow; state: AccountRow
 
 /**
  * With nothing linked: a glass tile per provider (Brokerages, Data only, Already on), each the logo, the name (its tip
- * says what it trades and serves) and one Link, none on a keyless one; then the routes besides the window. On the first
- * run's board, only its few picks and See all. Compare (See all) shows the page's list and matrix. The title row ends in
+ * says what it trades and serves) and one Link, none on a keyless one; then the routes besides the window. Compare shows
+ * the page's list and matrix. The title row ends in
  * the agent's act on the kernel's `first` flow: Ask while it serves a prompt and nothing is handed, its pill once handed.
  */
-function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; link: LinkNode | undefined; rows: ProviderRow[]; vault: ReactNode; board: boolean; onAgent: () => void; onCompare: () => void }) {
-  const { node, panels, link, rows, vault, board, onAgent, onCompare } = props;
+function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; link: LinkNode | undefined; rows: ProviderRow[]; vault: ReactNode; onAgent: () => void; onCompare: () => void }) {
+  const { node, panels, link, rows, vault, onAgent, onCompare } = props;
   const served = useNode<FormsNode>("link/forms").data?.forms ?? [];
   const flows = useNode<FlowsNode>("flows").data;
   const first = flows?.first;
@@ -853,7 +812,7 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
   useEffect(() => {
     if (anyHanded) hold(null);
   }, [anyHanded]);
-  // One pill on the board: a hand-off on any form's flow stands on its card, so the head draws nothing.
+  // One pill: a hand-off on any form's flow stands on its card, so the head draws nothing.
   const act = first?.hand ? (
     <HandRow flow={first} onPress={onAgent} />
   ) : !first || anyHanded ? null : held ? (
@@ -907,29 +866,6 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
       </li>
     );
   };
-  const linkable = rows.filter((row) => row.form && row.kind === "venue");
-  const picks = [...PICKED.flatMap((key) => linkable.filter((row) => row.key === key)), ...linkable.filter((row) => !PICKED.includes(row.key))].slice(0, PICKS);
-  if (board) {
-    return (
-      <div className="first-link" data-eid="first.link">
-        {act && <div className="fl-head">{act}</div>}
-        <Said as="p" className="fl-sub" said={said}>
-          {anyPaper && "Start on paper where you can. "}Your keys stay sealed on this device.
-        </Said>
-        <ul className="fl-grid" data-eid="first.picks">
-          {picks.map(card)}
-        </ul>
-        <Button variant="glass" size="small" className="fl-compare" data-eid="first.compare" onClick={onCompare}>
-          See all
-        </Button>
-        {!act && (
-          <p className="hint" data-eid="first.route">
-            Or ask your agent to link one.
-          </p>
-        )}
-      </div>
-    );
-  }
   const groups = [
     { eid: "first.brokerages", title: "Brokerages", say: "Trade through one. Its market data comes with it.", some: rows.filter((row) => row.form && row.kind === "venue") },
     { eid: "first.data", title: "Data only", say: undefined, some: rows.filter((row) => row.form && row.kind === "data") },
@@ -958,8 +894,8 @@ function FirstLink(props: { node: CoverageNode; panels: PanelsNode | undefined; 
         Compare what each offers
       </Button>
       <div className="fl-chan">
-        <Channels board={board} />
-        <Voice board={board} />
+        <Channels />
+        <Voice />
         <AgentApps />
       </div>
       <p className="hint" data-eid="first.route">
