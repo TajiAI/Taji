@@ -158,7 +158,7 @@ Three steps are the exception: `test-linux`'s `registry`, and `platforms.yml`'s 
 
 So that tests read offline, what they need is fetched before the group starts:
 
-- Crates and the build itself: the `--no-run` build step compiles every test binary, and for `substrate/` and the wasm crate too, before any test runs.
+- Crates and the build itself: the `--no-run` build step compiles every test binary, and for `substrate/` and the wasm crate too, before any test runs. A workspace of its own that a test builds is fetched with `cargo fetch --locked` in its directory, or built where the test builds into that directory's own target, so its build is a no-op inside the test's timeout: `test-linux` builds `plugins/taji-gex` and `plugins/taji-orderflow` and fetches the strategy example, `test-extras` fetches the doc tests' crates, `substrate/taji-sdk` (taji-script's build script builds it for wasm) and the sidecars example.
 - Browsers: `make setup` installs Electron, the headless Chromium and WebKit. `ci.yml`'s jobs run `make deps`, which skips them; `test-ts`, whose tests drive headless Chromium alone, fetches it with its system libraries, and `release.yml`'s `scenes` WebKit's, the one job that runs it.
 - Pillow, for the clip tests: `make deps` runs `uv run --with pillow`, and `test-ts` sets `UV_OFFLINE=1` so uv reads that copy and never the index.
 - The Python runtime, Node packages and `rustup` targets: `make deps` too, which `make setup` runs first.

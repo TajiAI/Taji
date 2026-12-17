@@ -1,0 +1,110 @@
+[
+  {
+    "ts_utc": 1796398271,
+    "ts_ms": 1796398271834,
+    "price": 149.8,
+    "size": 683.0,
+    "notional": 102313.4,
+    "side": -1,
+    "knowable_utc": 1796398290,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398277,
+    "ts_ms": 1796398277846,
+    "price": 149.77,
+    "size": 992.0,
+    "notional": 148571.84,
+    "side": 1,
+    "knowable_utc": 1796398290,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398388,
+    "ts_ms": 1796398388560,
+    "price": 149.64,
+    "size": 3668.0,
+    "notional": 548879.52,
+    "side": 0,
+    "knowable_utc": 1796398410,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398444,
+    "ts_ms": 1796398444897,
+    "price": 149.78,
+    "size": 1387.0,
+    "notional": 207744.86,
+    "side": 1,
+    "knowable_utc": 1796398470,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398473,
+    "ts_ms": 1796398473505,
+    "price": 149.73,
+    "size": 3359.0,
+    "notional": 502943.07,
+    "side": 0,
+    "knowable_utc": 1796398500,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398509,
+    "ts_ms": 1796398509361,
+    "price": 149.75,
+    "size": 938.0,
+    "notional": 140465.5,
+    "side": 0,
+    "knowable_utc": 1796398530,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398554,
+    "ts_ms": 1796398554489,
+    "price": 149.85,
+    "size": 1097.0,
+    "notional": 164385.45,
+    "side": -1,
+    "knowable_utc": 1796398560,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398625,
+    "ts_ms": 1796398625622,
+    "price": 149.92,
+    "size": 729.0,
+    "notional": 109291.68,
+    "side": 0,
+    "knowable_utc": 1796398650,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398687,
+    "ts_ms": 1796398687106,
+    "price": 149.93,
+    "size": 4313.0,
+    "notional": 646648.09,
+    "side": 1,
+    "knowable_utc": 1796398710,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  }
+]

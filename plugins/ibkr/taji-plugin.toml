@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "Interactive Brokers, reached through the Gateway or TWS you keep logged in: stocks, options, futures and more."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Global stocks, options, futures"
+cost = "Funded IBKR Pro account"
+needs = "IB Gateway"
+feed = "Your data plan"
+
 [[sources]]
 id = "ibkr"
 

@@ -225,7 +225,7 @@ export function Saved({
           {copied ? <Check size={16} strokeWidth={1.75} /> : <Copy size={16} strokeWidth={1.75} />}
           {copied ? "Copied" : "Copy"}
         </button>
-        <Act variant="safe" className="vs-go" eid={`${eid}.saved`} disabled={busy} onClick={onSaved}>
+        <Act variant="prominent" className="vs-go" eid={`${eid}.saved`} disabled={busy} onClick={onSaved}>
           I saved it
         </Act>
         {children}
@@ -234,9 +234,6 @@ export function Saved({
     </div>
   );
 }
-
-/** The seal's way on without the device: the password slot alone, the device turned on later. */
-export const BY_PASSWORD = "Use a backup password only";
 
 const SOON = 10 * 60;
 

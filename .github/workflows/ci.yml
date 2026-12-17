@@ -147,6 +147,12 @@ jobs:
       - if: needs.changes.outputs.filter == ''
         run: cargo build --locked -p taji-open
       - run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-run
+      # The workspaces of their own that taji-open's heavy tests build offline (catalog, flow, strategies): the two plugins
+      # built here, so a test's own build is a no-op inside its timeout; the strategy example builds in its test's dir.
+      - if: needs.changes.outputs.warm != 'true'
+        run: |
+          for dir in plugins/taji-gex plugins/taji-orderflow; do (cd "$dir" && cargo build --locked); done
+          (cd docs/plugins/examples/strategy/strategy && cargo fetch --locked)
       # Egress refused to the group `offline <command>` runs in, loopback open: a test that dials out fails, while the
       # runner's own connections and the caches' saves, outside the group, stay up.
       - &offline
@@ -259,9 +265,10 @@ jobs:
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo test --locked --no-run
         working-directory: substrate/taji-sdk
-      # The doc tests' dependencies, which no build above fetched.
+      # The doc tests' dependencies, which no build above fetched, and the SDK's own workspace, which taji-script's
+      # build script builds for wasm.
       - if: needs.changes.outputs.code == 'true'
-        run: cargo fetch --locked
+        run: cargo fetch --locked && (cd substrate/taji-sdk && cargo fetch --locked)
       # The sidecars example's, which sidecar_gate.sh builds offline: its own workspace.
       - if: needs.changes.outputs.gates == 'true'
         run: cargo fetch --locked

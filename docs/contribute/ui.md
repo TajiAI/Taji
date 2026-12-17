@@ -73,7 +73,7 @@ Use the kit's part (liquikit: `packages/kit/liquikit/`); a hand-rolled twin is a
 
 ## Copy
 
-Say what the user gets in their words, not how Taji is built: "Seal your vault", not "Argon2id". Say "device", never "Mac". One line per idea; cut a sentence that loses nothing. Held by review.
+Say what the user gets in their words, not how Taji is built: "Seal your vault", not "Argon2id". Name the machine by its kind through `devicePlace` (this Mac, this PC, your device); never hard-code one OS. One line per idea; cut a sentence that loses nothing. Held by review.
 
 ## See also
 

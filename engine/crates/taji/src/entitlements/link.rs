@@ -59,7 +59,7 @@ pub struct Vault {
 /// The device slot of the vault.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct VaultDevice {
-    /// `touchid` where this device's sensor can seal and open the vault (probed once at boot), `null` before then, with no sensor or no `taji-unlock` beside the kernel binary.
+    /// `touchid` (macOS, `taji-unlock` beside the kernel binary) or `hello` (Windows Hello, Windows 11 24H2 or later), where this device can seal and open the vault (probed once at boot); `null` before then, on Linux, or with no sensor or helper.
     pub kind: Option<&'static str>,
     /// Whether the vault holds a device slot, read without a prompt.
     pub enrolled: bool,

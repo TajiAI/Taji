@@ -7628,12 +7628,17 @@
                 "sentence": {
                   "description": "What it says to a person: `Ready: bars from Yahoo`, or\n`Needs order book on equities: link Schwab or turn on Alpaca`. A\nwritten plugin's product leads with its seated `<id>@N`\n(`mine@2: Ready: bars from Yahoo`), and reads `mine@2: checking` while\na write of its id checks, and `mine@2: waiting for you to type its key`\n(or `to sign in`) while its `[sign_in]` is unlinked.",
                   "type": "string"
+                },
+                "short": {
+                  "description": "The same in a list's few words: `Ready · Yahoo Finance`,\n`Needs a source · Alpaca, Databento +2` or `Not available`; a written\nplugin's product checking or waiting for you, its `sentence`.",
+                  "type": "string"
                 }
               },
               "required": [
                 "class",
                 "missing",
-                "sentence"
+                "sentence",
+                "short"
               ],
               "type": "object"
             },
@@ -31101,12 +31106,17 @@
                 "sentence": {
                   "description": "What it says to a person: `Ready: bars from Yahoo`, or\n`Needs order book on equities: link Schwab or turn on Alpaca`. A\nwritten plugin's product leads with its seated `<id>@N`\n(`mine@2: Ready: bars from Yahoo`), and reads `mine@2: checking` while\na write of its id checks, and `mine@2: waiting for you to type its key`\n(or `to sign in`) while its `[sign_in]` is unlinked.",
                   "type": "string"
+                },
+                "short": {
+                  "description": "The same in a list's few words: `Ready · Yahoo Finance`,\n`Needs a source · Alpaca, Databento +2` or `Not available`; a written\nplugin's product checking or waiting for you, its `sentence`.",
+                  "type": "string"
                 }
               },
               "required": [
                 "class",
                 "missing",
-                "sentence"
+                "sentence",
+                "short"
               ],
               "type": "object"
             },
@@ -31215,12 +31225,17 @@
                 "sentence": {
                   "description": "What it says to a person: `Ready: bars from Yahoo`, or\n`Needs order book on equities: link Schwab or turn on Alpaca`. A\nwritten plugin's product leads with its seated `<id>@N`\n(`mine@2: Ready: bars from Yahoo`), and reads `mine@2: checking` while\na write of its id checks, and `mine@2: waiting for you to type its key`\n(or `to sign in`) while its `[sign_in]` is unlinked.",
                   "type": "string"
+                },
+                "short": {
+                  "description": "The same in a list's few words: `Ready · Yahoo Finance`,\n`Needs a source · Alpaca, Databento +2` or `Not available`; a written\nplugin's product checking or waiting for you, its `sentence`.",
+                  "type": "string"
                 }
               },
               "required": [
                 "class",
                 "missing",
-                "sentence"
+                "sentence",
+                "short"
               ],
               "type": "object"
             },
@@ -31541,6 +31556,17 @@
       "Plugin": {
         "description": "A plugin (`crate::plugin`, the registry of the one seam), seated or\nrefused.",
         "properties": {
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCard"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its manifest's `[card]`; `null` without one."
+          },
           "claims": {
             "description": "The paths it claims.",
             "items": {
@@ -31727,6 +31753,7 @@
           "free",
           "kind",
           "mark",
+          "card",
           "source",
           "enabled",
           "reason",
@@ -31790,6 +31817,43 @@
           "id",
           "data_budget",
           "spent_usd"
+        ],
+        "type": "object"
+      },
+      "PluginCard": {
+        "description": "What a plugin gives and needs, in a few words each, as its manifest's\n`[card]` says.",
+        "properties": {
+          "cost": {
+            "description": "What it costs; `null` unsaid.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "feed": {
+            "description": "Its market data's timeliness in the vendor's own words; `null` unsaid.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "needs": {
+            "description": "What linking it needs; `null` unsaid.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "What it gives.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "cost",
+          "needs",
+          "feed"
         ],
         "type": "object"
       },
@@ -32285,12 +32349,17 @@
                 "sentence": {
                   "description": "What it says to a person: `Ready: bars from Yahoo`, or\n`Needs order book on equities: link Schwab or turn on Alpaca`. A\nwritten plugin's product leads with its seated `<id>@N`\n(`mine@2: Ready: bars from Yahoo`), and reads `mine@2: checking` while\na write of its id checks, and `mine@2: waiting for you to type its key`\n(or `to sign in`) while its `[sign_in]` is unlinked.",
                   "type": "string"
+                },
+                "short": {
+                  "description": "The same in a list's few words: `Ready · Yahoo Finance`,\n`Needs a source · Alpaca, Databento +2` or `Not available`; a written\nplugin's product checking or waiting for you, its `sentence`.",
+                  "type": "string"
                 }
               },
               "required": [
                 "class",
                 "missing",
-                "sentence"
+                "sentence",
+                "short"
               ],
               "type": "object"
             },
@@ -32536,12 +32605,17 @@
                 "sentence": {
                   "description": "What it says to a person: `Ready: bars from Yahoo`, or\n`Needs order book on equities: link Schwab or turn on Alpaca`. A\nwritten plugin's product leads with its seated `<id>@N`\n(`mine@2: Ready: bars from Yahoo`), and reads `mine@2: checking` while\na write of its id checks, and `mine@2: waiting for you to type its key`\n(or `to sign in`) while its `[sign_in]` is unlinked.",
                   "type": "string"
+                },
+                "short": {
+                  "description": "The same in a list's few words: `Ready · Yahoo Finance`,\n`Needs a source · Alpaca, Databento +2` or `Not available`; a written\nplugin's product checking or waiting for you, its `sentence`.",
+                  "type": "string"
                 }
               },
               "required": [
                 "class",
                 "missing",
-                "sentence"
+                "sentence",
+                "short"
               ],
               "type": "object"
             },
@@ -32651,12 +32725,17 @@
                 "sentence": {
                   "description": "What it says to a person: `Ready: bars from Yahoo`, or\n`Needs order book on equities: link Schwab or turn on Alpaca`. A\nwritten plugin's product leads with its seated `<id>@N`\n(`mine@2: Ready: bars from Yahoo`), and reads `mine@2: checking` while\na write of its id checks, and `mine@2: waiting for you to type its key`\n(or `to sign in`) while its `[sign_in]` is unlinked.",
                   "type": "string"
+                },
+                "short": {
+                  "description": "The same in a list's few words: `Ready · Yahoo Finance`,\n`Needs a source · Alpaca, Databento +2` or `Not available`; a written\nplugin's product checking or waiting for you, its `sentence`.",
+                  "type": "string"
                 }
               },
               "required": [
                 "class",
                 "missing",
-                "sentence"
+                "sentence",
+                "short"
               ],
               "type": "object"
             },
@@ -33051,6 +33130,17 @@
       "PluginSummary": {
         "description": "A row of `GET /`'s `plugins`: its plugin row less each pane kind's\n`props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an\nindex the agent can read whole.",
         "properties": {
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCard"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its manifest's `[card]`; `null` without one."
+          },
           "claims": {
             "description": "The paths it claims.",
             "items": {
@@ -33236,6 +33326,7 @@
           "free",
           "kind",
           "mark",
+          "card",
           "source",
           "enabled",
           "reason",
@@ -46364,7 +46455,7 @@
             "type": "boolean"
           },
           "kind": {
-            "description": "`touchid` where this device's sensor can seal and open the vault (probed once at boot), `null` before then, with no sensor or no `taji-unlock` beside the kernel binary.",
+            "description": "`touchid` (macOS, `taji-unlock` beside the kernel binary) or `hello` (Windows Hello, Windows 11 24H2 or later), where this device can seal and open the vault (probed once at boot); `null` before then, on Linux, or with no sensor or helper.",
             "type": [
               "string",
               "null"
@@ -60616,7 +60707,7 @@
     },
     "/get/taji.paths": {
       "get": {
-        "description": "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path.\nColumns: ts_utc int, p10 float, p25 float, median float, p75 float, p90 float, n int, inside int, lines list<float>, near int",
+        "description": "A path study's price bands and past paths, one row per bar from today's entry.\nColumns: ts_utc int, p10 float, p25 float, median float, p75 float, p90 float, n int, inside int, lines list<float>, near int",
         "operationId": "get.taji.paths",
         "parameters": [
           {
@@ -60712,7 +60803,7 @@
             "$ref": "#/components/responses/Refusal"
           }
         },
-        "summary": "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path.",
+        "summary": "A path study's price bands and past paths, one row per bar from today's entry.",
         "tags": [
           "Market data"
         ],
@@ -60793,7 +60884,7 @@
     },
     "/get/taji.sessions": {
       "get": {
-        "description": "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels.\nColumns: ts_utc int, open decimal, prior_close decimal, prior_high decimal, prior_low decimal, week_high decimal?, week_low decimal?, month_high decimal?, month_low decimal?, swing_above decimal?, swing_below decimal?, gap_pct float, gap_atr float?, outside string, basis string",
+        "description": "Each regular session's opening gap and the prior session's, week's, month's and swing levels.\nColumns: ts_utc int, open decimal, prior_close decimal, prior_high decimal, prior_low decimal, week_high decimal?, week_low decimal?, month_high decimal?, month_low decimal?, swing_above decimal?, swing_below decimal?, gap_pct float, gap_atr float?, outside string, basis string",
         "operationId": "get.taji.sessions",
         "parameters": [
           {
@@ -60895,7 +60986,7 @@
             "$ref": "#/components/responses/Refusal"
           }
         },
-        "summary": "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels.",
+        "summary": "Each regular session's opening gap and the prior session's, week's, month's and swing levels.",
         "tags": [
           "Market data"
         ],
@@ -81651,7 +81742,7 @@
     },
     "/verb/link/vault/enroll_device": {
       "post": {
-        "description": "`Nothing` / `PasswordProof` — the device slot: the kernel asks the device itself (Touch ID, through `taji-unlock` beside its binary; one prompt each, `cancelled` once unanswered for 60 s), and the device's secret never crosses the wire. `unlock_device` opens the vault through the slot as `unlock` does with the password, and starts the TTL as it does, while unlocked too; `enroll_device` on an open vault proves `password`, the backup password, against the password slot (blank: 400; wrong or missing: 409 `wrong_password`, no prompt, nothing written; a session the device opened is not proof), then asks the device for a new slot and writes it over the open vault's, replacing any, a refused ask leaving the old one. No verb removes the slot. 200 `VaultStanding` and `changed link`; 409 `no_device` (no slot), `device_invalid` (the slot no longer derives: a changed enrolment or another device's file; the password opens it, then `enroll_device` again), `device_unavailable`, `cancelled`, `not_sealed` (`unlock_device`), `unsealed` (`enroll_device`), `locked` (a lock overtook it, or `enroll_device` with nothing open, before `password` is tried), `vault_busy`",
+        "description": "`Nothing` / `PasswordProof` — the device slot: the kernel asks the device itself (Touch ID through `taji-unlock` beside its binary; Windows Hello in the kernel, its prompt owned by the foreground window; one prompt each, two at a Windows Hello enrolment, `cancelled` once unanswered for 60 s), and the device's secret never crosses the wire. `unlock_device` opens the vault through the slot as `unlock` does with the password, and starts the TTL as it does, while unlocked too; `enroll_device` on an open vault proves `password`, the backup password, against the password slot (blank: 400; wrong or missing: 409 `wrong_password`, no prompt, nothing written; a session the device opened is not proof), then asks the device for a new slot and writes it over the open vault's, replacing any, a refused ask leaving the old one. No verb removes the slot. 200 `VaultStanding` and `changed link`; 409 `no_device` (no slot), `device_invalid` (the slot no longer derives: a changed enrolment or another device's file; the password opens it, then `enroll_device` again), `device_unavailable`, `cancelled`, `not_sealed` (`unlock_device`), `unsealed` (`enroll_device`), `locked` (a lock overtook it, or `enroll_device` with nothing open, before `password` is tried), `vault_busy`",
         "operationId": "verb.link.vault.enroll_device",
         "parameters": [],
         "requestBody": {
@@ -81822,7 +81913,7 @@
     },
     "/verb/link/vault/mint": {
       "post": {
-        "description": "`Sealing` — seals the vault under `password`, minted when absent, and with `device` `true` a device slot too, in one write: the kernel asks the device first (one prompt), so a refused ask seals nothing (without one the password alone opens it until `enroll_device`); 200 `VaultMinted` (the one answer that ever carries a secret) before the boot it started lands (a row it brings up reads `connecting` until then, one it carries stays `bound`, `settling`); 400 `bad_device` for any `device` but `true` or `false`; 409 `already_sealed`, `vault_busy`, `device_unavailable` (no sensor, no helper, or the OS will not ask now), `cancelled` (dismissed, or unanswered for 60 s), `vault`",
+        "description": "`Sealing` — seals the vault under `password`, minted when absent, and with `device` `true` a device slot too, in one write: the kernel asks the device first (one prompt; two with Windows Hello), so a refused ask seals nothing (without one the password alone opens it until `enroll_device`); 200 `VaultMinted` (the one answer that ever carries a secret) before the boot it started lands (a row it brings up reads `connecting` until then, one it carries stays `bound`, `settling`); 400 `bad_device` for any `device` but `true` or `false`; 409 `already_sealed`, `vault_busy`, `device_unavailable` (no sensor, no helper, or the OS will not ask now), `cancelled` (dismissed, or unanswered for 60 s), `vault`",
         "operationId": "verb.link.vault.mint",
         "parameters": [],
         "requestBody": {
@@ -82129,7 +82220,7 @@
     },
     "/verb/link/vault/unlock_device": {
       "post": {
-        "description": "`Nothing` / `PasswordProof` — the device slot: the kernel asks the device itself (Touch ID, through `taji-unlock` beside its binary; one prompt each, `cancelled` once unanswered for 60 s), and the device's secret never crosses the wire. `unlock_device` opens the vault through the slot as `unlock` does with the password, and starts the TTL as it does, while unlocked too; `enroll_device` on an open vault proves `password`, the backup password, against the password slot (blank: 400; wrong or missing: 409 `wrong_password`, no prompt, nothing written; a session the device opened is not proof), then asks the device for a new slot and writes it over the open vault's, replacing any, a refused ask leaving the old one. No verb removes the slot. 200 `VaultStanding` and `changed link`; 409 `no_device` (no slot), `device_invalid` (the slot no longer derives: a changed enrolment or another device's file; the password opens it, then `enroll_device` again), `device_unavailable`, `cancelled`, `not_sealed` (`unlock_device`), `unsealed` (`enroll_device`), `locked` (a lock overtook it, or `enroll_device` with nothing open, before `password` is tried), `vault_busy`",
+        "description": "`Nothing` / `PasswordProof` — the device slot: the kernel asks the device itself (Touch ID through `taji-unlock` beside its binary; Windows Hello in the kernel, its prompt owned by the foreground window; one prompt each, two at a Windows Hello enrolment, `cancelled` once unanswered for 60 s), and the device's secret never crosses the wire. `unlock_device` opens the vault through the slot as `unlock` does with the password, and starts the TTL as it does, while unlocked too; `enroll_device` on an open vault proves `password`, the backup password, against the password slot (blank: 400; wrong or missing: 409 `wrong_password`, no prompt, nothing written; a session the device opened is not proof), then asks the device for a new slot and writes it over the open vault's, replacing any, a refused ask leaving the old one. No verb removes the slot. 200 `VaultStanding` and `changed link`; 409 `no_device` (no slot), `device_invalid` (the slot no longer derives: a changed enrolment or another device's file; the password opens it, then `enroll_device` again), `device_unavailable`, `cancelled`, `not_sealed` (`unlock_device`), `unsealed` (`enroll_device`), `locked` (a lock overtook it, or `enroll_device` with nothing open, before `password` is tried), `vault_busy`",
         "operationId": "verb.link.vault.unlock_device",
         "parameters": [],
         "requestBody": {
@@ -82247,7 +82338,7 @@
     },
     "/verb/link/venue/link": {
       "post": {
-        "description": "`VenueLink` — `live` seals the pair under the venue's live record and mints a live account row; on the agentic venue it is live either way (the venue has no paper account) and the pair is the grant's `{key: refresh token, secret: DCR client id}`; on a gateway venue there is no pair and `live?: bool` is the live-intent rule's (`env: live` without `live: true` 409 `live_intent`, `live: true` on paper 409 `not_live`, before the vault): the ceremony walks this env's ports on 127.0.0.1 (paper 4002 then 7497, live 4001 then 7496) and client ids 1701, 1703, 1705 on 326, and seals the Gateway whose login lists the env's accounts as `{key: host:port, secret: client id}` (under its live record for live); a typed `key`+`secret` is the scripted override; it fails `not_running` (no port accepted TCP), `unreachable` (the handshake or the listing failed), `client_id` (every id 326), `no_accounts`, or `env` when the login's accounts are not the env's (`DU` is paper); on a futures venue the body is `{name, password, cid, sec}` in place of a pair (a missing field is 400 naming it): the kernel logs in on the env's host (demo for paper), lists the accounts and seals `{method: login, name, password, cid, sec, device_id}` (under its live record for live; `device_id` minted once and kept across relinks), a refused login answering 409 `{\"error\": \"denied\", \"reason\": <the venue's errorText>, \"record\"}` and a locked-out one `captcha` or `penalized`; 409 `vault` before any dial on a vault that is not open (any venue), 400 `bad_ask` for a venue word this build does not have, for an `env` of any other word, `live` on a venue whose live credential is not a pasted pair (the refresh-token venue signs in), or `paper` on a venue with no paper account. It BLOCKS until the link ends (90 s at most, then `timeout`), never for the boot it starts: 200 `VenueLinked` once the record is sealed and its rows minted, each row as `link.accounts` says it then (on a first link or a rotation `state` `connecting`, `bound` false, `reason` `connecting to <venue>`, while the boot it started brings the row up; `bound` only where nothing boots, `settling` true on a row an earlier flight still carries), and the venue's tier (`null` for none), or 409 `{error, reason, record}` with the tag word; `changed link`/`failed link` frame the same, and the row's `bound` arrives on a later `changed link` frame or a read of `link/accounts`. Every credential verb (`vault/*`, `venue/*` but `cancel`, `data/*`) is 409 `{\"error\": \"linking\", \"record\", \"verb\"}` while a link is in flight. On a venue that is already linked, `venue/link` REPLACES the stored pair and boots the order path again on it — the rotation is the same act as the first link. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`; 409 `gateway`, `captcha`, `client_id`, `env_mismatch`, `no_accounts`, `not_running`, `penalized` or `record` as the venue refuses, 502 `unreachable` where it does not answer",
+        "description": "`VenueLink` — `live` seals the pair under the venue's live record and mints a live account row; on the agentic venue it is live either way (the venue has no paper account) and the pair is the grant's `{key: refresh token, secret: DCR client id}`; on a gateway venue there is no pair and `live?: bool` is the live-intent rule's (`env: live` without `live: true` 409 `live_intent`, `live: true` on paper 409 `not_live`, before the vault): the ceremony walks this env's ports on 127.0.0.1 (paper 4002 then 7497, live 4001 then 7496) and client ids 1701, 1703, 1705 on 326, and seals the Gateway whose login lists the env's accounts as `{key: host:port, secret: client id}` (under its live record for live); a typed `key`+`secret` is the scripted override; it fails `not_running` (no port accepted TCP), `unreachable` (the handshake or the listing failed), `client_id` (every id 326), `no_accounts`, or `env` when the login's accounts are not the env's (`DU` is paper); on a futures venue the body is `{name, password, cid, sec}` in place of a pair (a missing field is 400 naming it): the kernel logs in on the env's host (demo for paper), lists the accounts and seals `{method: login, name, password, cid, sec, device_id}` (under its live record for live; `device_id` minted once and kept across relinks), a refused login answering 409 `{\"error\": \"denied\", \"reason\": <the venue's errorText>, \"record\"}` and a locked-out one `captcha` or `penalized`; 409 `vault` before any dial on a vault that is not open (any venue), 400 `bad_ask` for a venue word this build does not have, for an `env` of any other word, `live` on a venue whose live credential is not a pasted pair (the refresh-token venue signs in), or `paper` on a venue with no paper account. A body that seals a live record (`env: live`, `live: true` on a gateway venue, the agentic venue) while `link.vault.device.enrolled` is `true` has the kernel ask the device itself after that `vault` check, before any dial (one prompt, as `vault/unlock_device` asks): 409 `cancelled`, `device_unavailable` or `device_invalid` dial and seal nothing; while it asks, every other credential verb but `lock` is 409 `vault_busy`, and a `lock` wins, the link answering 409 `vault`. It BLOCKS until the link ends (90 s at most, counted after that proof, then `timeout`), never for the boot it starts: 200 `VenueLinked` once the record is sealed and its rows minted, each row as `link.accounts` says it then (on a first link or a rotation `state` `connecting`, `bound` false, `reason` `connecting to <venue>`, while the boot it started brings the row up; `bound` only where nothing boots, `settling` true on a row an earlier flight still carries), and the venue's tier (`null` for none), or 409 `{error, reason, record}` with the tag word; `changed link`/`failed link` frame the same, and the row's `bound` arrives on a later `changed link` frame or a read of `link/accounts`. Every credential verb (`vault/*`, `venue/*` but `cancel`, `data/*`) is 409 `{\"error\": \"linking\", \"record\", \"verb\"}` while a link is in flight. On a venue that is already linked, `venue/link` REPLACES the stored pair and boots the order path again on it — the rotation is the same act as the first link. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`; 409 `gateway`, `captcha`, `client_id`, `env_mismatch`, `no_accounts`, `not_running`, `penalized` or `record` as the venue refuses, 502 `unreachable` where it does not answer",
         "operationId": "verb.link.venue.link",
         "parameters": [],
         "requestBody": {
@@ -82298,7 +82389,7 @@
                 }
               }
             },
-            "description": "`live_intent`, `not_live`, `denied`, `vault`, `linking`, `gateway`, `captcha`, `client_id`, `env_mismatch`, `no_accounts`, `not_running`, `penalized`, `record`"
+            "description": "`live_intent`, `not_live`, `denied`, `vault`, `cancelled`, `device_unavailable`, `device_invalid`, `vault_busy`, `linking`, `gateway`, `captcha`, `client_id`, `env_mismatch`, `no_accounts`, `not_running`, `penalized`, `record`"
           },
           "502": {
             "content": {
@@ -82554,7 +82645,7 @@
     },
     "/verb/link/venue/start": {
       "post": {
-        "description": "`SignInStart`, 200 `VenueStart`; 400 `bad_ask` for a word neither the agentic venue nor a captured provider's. A captured provider starts `taji link <provider>` beside the kernel and answers 200 `WebStarted` at once (409 `linking` while an earlier one's `taji-link` still runs, 409 `vault` while the vault is not open, 500 `spawn` when it cannot start): it opens the user's own Chrome on the provider's login and posts the pair it captures to `link/data/link`, whose verdict is `link.last` (`verb` `data/link`) and a `changed link` or `failed link` frame naming the provider; one that ends without posting (no Chrome, Chrome closed, the sign-in left, a kill) is refused the same way, `verb` `venue/start` and `err` `taji link ended (<its exit status>)`, then `: ` and its last stderr line, and the kernel ends the Chrome it left and removes its temporary profile. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, five minutes at most: `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
+        "description": "`SignInStart`, 200 `VenueStart`; 400 `bad_ask` for a word neither the agentic venue nor a captured provider's. A captured provider starts `taji link <provider>` beside the kernel and answers 200 `WebStarted` at once (409 `linking` while an earlier one's `taji-link` still runs, 409 `vault` while the vault is not open, 500 `spawn` when it cannot start): it opens the user's own Chrome on the provider's login and posts the pair it captures to `link/data/link`, whose verdict is `link.last` (`verb` `data/link`) and a `changed link` or `failed link` frame naming the provider; one that ends without posting (no Chrome, Chrome closed, the sign-in left, a kill) is refused the same way, `verb` `venue/start` and `err` `taji link ended (<its exit status>)`, then `: ` and its last stderr line, and the kernel ends the Chrome it left and removes its temporary profile. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, five minutes at most, counted after the device's proof `venue/link` asks for a live record (409 `cancelled`, `device_unavailable` or `device_invalid` before the browser opens, nothing granted): `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
         "operationId": "verb.link.venue.start",
         "parameters": [],
         "requestBody": {
@@ -82605,7 +82696,7 @@
                 }
               }
             },
-            "description": "`linking`, `vault`, `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key`, `cancelled`"
+            "description": "`linking`, `vault`, `cancelled`, `device_unavailable`, `device_invalid`, `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key`"
           },
           "500": {
             "content": {

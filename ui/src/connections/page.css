@@ -119,6 +119,7 @@
 /* The title and the sum on one line. */
 .connections-head{display:flex;align-items:baseline;gap:var(--sp-12) var(--sp-24)}
 .connections-head h1{flex:none}
+.connections-head .terms-link{flex:none;font-size:var(--fs-page-caption);color:var(--ink-2)}
 .connections-head .sum{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-page-caption);color:var(--ink-2)}
 
 /* the class bar, and Orders | Data beside it on the right */
@@ -242,8 +243,8 @@
 /* With nothing linked: the first link's pick, a glass tile per provider this window links, its one Link at its end. */
 .connections .none-linked .code,.connections .first-link .code{color:var(--ink-2)}
 .connections .first-link{margin-top:clamp(var(--sp-16),4.5cqh,44px);max-width:960px}
-.connections :is(.fl-vault,.agent-step){max-width:420px;margin-bottom:var(--sp-32)}
-.connections .agent-step-head{margin-bottom:var(--sp-12)}
+.connections .fl-vault{max-width:420px;margin-bottom:var(--sp-32)}
+.connections .arms+.vr-act{margin-top:var(--sp-12)}
 .connections .fl-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-16)}
 .connections .fl-title{margin:0;font-size:var(--fs-page-body);font-weight:500;color:var(--ink)}
 .connections .fl-sub{margin:var(--sp-4) 0 0;color:var(--ink-2);font-size:var(--fs-page-caption)}
@@ -260,7 +261,7 @@
 .connections .fl-hand{grid-area:2/1/3/3;justify-self:start}
 .connections .first-link .hint{margin-top:var(--sp-24)}
 .connections .fl-compare{margin-top:var(--sp-12)}
-/* liquikit's label font falls back to inherit: the board's buttons at the Vault's Settings size, not the page's body */
+/* liquikit's label font falls back to inherit: the first link's buttons at the Vault's Settings size, not the page's body */
 .connections .first-link .glass-ui-button__label{font-size:var(--fs-table-2)}
 .connections .fl-chan{display:flex;flex-direction:column;gap:var(--sp-16);max-width:420px;margin-top:var(--sp-24)}
 .connections .fl-chan .hint{margin:0}

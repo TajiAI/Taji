@@ -185,6 +185,7 @@ fn tape(prints: &[(i64, Option<i64>)], knowable_ms: i64, gap: Option<Gap>) -> Ba
                 exchange: None,
                 conditions: vec![],
                 delayed: None,
+                delay_s: None,
                 aggressor: None,
                 off_exchange: None,
                 side: None,

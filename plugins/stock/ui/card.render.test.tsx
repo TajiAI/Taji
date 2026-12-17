@@ -401,7 +401,7 @@ test("the product form's row the kernel marks delayed carries its D with how lat
     shown({ product: "statistics", words: { symbols: "equity:AAPL" }, columns: ["implied_move"] }, { "get/statistics?symbols=equity%3AAAPL": { rows: [{ ts_utc: 1_790_000_000, implied_move: 0.06, ...row }], provider: "yahoo", lapsed: null, lost: 0 } });
   const late = read({ delayed: true, delay_s: 900 });
   expect(late).toContain('data-eid="stock.card.delayed"');
-  expect(late).toContain("Delayed 15 min");
+  expect(late).toContain("Delayed 15m");
   expect(read({ delayed: null, delay_s: null })).not.toContain('data-eid="stock.card.delayed"');
 });
 

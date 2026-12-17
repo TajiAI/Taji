@@ -102,3 +102,11 @@ test("a key pressed while recording reaches no window listener, even one there b
   window.removeEventListener("keydown", listener);
   expect(heard).toEqual([]);
 });
+
+test("the sheet opens on the common keys, and Show all lists the rest", async () => {
+  expect(at("shortcuts.key.prompt")).not.toBeNull();
+  expect(at("shortcuts.key.panLeftFar")).toBeNull();
+  await click("shortcuts.all");
+  expect(at("shortcuts.key.panLeftFar")).not.toBeNull();
+  expect(at("shortcuts.all")).toBeNull();
+});

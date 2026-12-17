@@ -143,9 +143,9 @@ let win: BrowserWindow | null = null;
 let sheet: ReturnType<typeof sheets> | null = null;
 /** The Agent's own window (`?view=agent`), and whether its closing docks the Agent back, else hides it (the chat runs on). */
 let agentWin: BrowserWindow | null = null;
-/** Where the main page can take the Agent (`"desk"` or `"board"`), or `null` when it has no place. */
-let docks: "desk" | "board" | null = null;
-const setDocks = (at: "desk" | "board" | null) => {
+/** Where the main page can take the Agent (`"desk"`), or `null` when it has no place. */
+let docks: "desk" | null = null;
+const setDocks = (at: "desk" | null) => {
   docks = at;
   agentWin?.webContents.send("agent.docks", at);
 };
@@ -807,7 +807,7 @@ proxied.then(() => {
     agentAsk = null;
     return held;
   });
-  ipcMain.handle("agent.docks", (e, at: unknown) => void (main(e) && setDocks(at === "desk" || at === "board" ? at : null)));
+  ipcMain.handle("agent.docks", (e, at: unknown) => void (main(e) && setDocks(at === "desk" ? at : null)));
   ipcMain.handle("agent.canDock", (e) => (from(agentWin, e) ? docks : null));
   ipcMain.handle("agent.close", (e, dock: unknown) => {
     if (!ours(e) || !agentWin) return;
@@ -823,7 +823,7 @@ proxied.then(() => {
   ipcMain.handle("sheet.place", (e, value) => void (main(e) && sheet?.place(rectOf(value))));
   ipcMain.handle("sheet.ready", (e) => void (theSheet(e) && sheet?.ready()));
   ipcMain.handle("sheet.close", (e) => void (theSheet(e) ? sheet?.close() : main(e) && sheet?.close("page")));
-  // A page with a place for the Agent decides where the sheet's ask lands; the welcome and a narrow first run have none, so the window opens here.
+  // A page with a place for the Agent decides where the sheet's ask lands; the welcome and the first run have none, so the window opens here.
   ipcMain.handle("sheet.agent", async (e) => {
     if (!theSheet(e)) return;
     if (docks !== null) win?.webContents.send("agent.out");

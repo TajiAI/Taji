@@ -93,7 +93,7 @@ test("the first float opens centred on the chart card, its foot a gap over the w
   }
 });
 
-test("the panel head names the picked agent with its mark, and AI Agent before one is picked", async () => {
+test("the panel head names the picked agent with its mark, and AI Agent over Connect and Other apps before one is picked", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", "agent/adapters"], [
     { id: "claude", name: "Claude Code", installed: true, why: null, last: false },
@@ -102,6 +102,7 @@ test("the panel head names the picked agent with its mark, and AI Agent before o
   client.setQueryData(["read", "desk/d1/layout"], { layout: { kind: "empty" }, panes: [], popup: null });
   client.setQueryData(["read", "agent/chats/d1"], []);
   client.setQueryData(["read", "desk/d1/playbooks"], []);
+  client.setQueryData(["read", "link"], { accounts: [], venues: {} });
   const prevFetch = globalThis.fetch;
   const prevWinFetch = window.fetch;
   const mockFetch = (async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;
@@ -114,13 +115,18 @@ test("the panel head names the picked agent with its mark, and AI Agent before o
       root.render(
         <QueryClientProvider client={client}>
           <Chat deskId="d1">
-            <Agent at="board" />
+            <Agent at="window" canDock={false} />
           </Chat>
         </QueryClientProvider>,
       ),
     );
     expect(host.querySelector(".cp-name")!.textContent).toBe("AI Agent");
     expect(host.querySelector(".cp-name .hand-mark")).toBeNull();
+    expect(host.querySelector(".cp-welcome-t")!.textContent).toBe("Connect an AI app to ask about this chart.");
+    expect(host.querySelector('[data-eid="agent.agent.claude"]')!.textContent).toBe("Connect Claude Code");
+    expect(host.querySelector('[data-eid="agent.agent.codex"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-eid="agent.more"]')!.click());
+    expect(host.querySelector('[data-eid="agent.agent.codex"]')!.textContent).toBe("Codex");
     await act(async () => host.querySelector<HTMLButtonElement>('[data-eid="agent.agent.claude"]')!.click());
     await until(() => host.querySelector(".cp-name")!.textContent === "Claude Code");
     expect(host.querySelector(".cp-name")!.textContent).toBe("Claude Code");

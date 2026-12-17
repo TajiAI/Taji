@@ -6,6 +6,9 @@ skill = ["SKILL.md", "levels.md"]
 desk_records = true
 notices = true
 
+[card]
+value = "Dealer gamma levels by strike."
+
 [process]
 run = ["taji-gex"]
 

@@ -21,6 +21,12 @@ beforeEach(() => {
 
 const mount = (element: React.ReactElement) => mountIn(createElement(QueryClientProvider, { client: queryClient }, element));
 const find = <T extends Element = HTMLElement>(eid: string) => document.querySelector<T>(`[data-eid="${eid}"]`);
+/** A field typed into as a person does: React hears the input event. */
+const typeInto = (input: HTMLElement, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 
 test("Link provider form uses type=url, name, required, autoCapitalize=none, autoCorrect=off, noValidate, aria-describedby on refusal, and <label> for Pasted", async () => {
   queryClient.setQueryData(["read", "link"], linked);
@@ -52,7 +58,11 @@ test("Link provider form uses type=url, name, required, autoCapitalize=none, aut
     forms: served.forms.map((f) => (f.form === "schwab" ? { ...f, paste: true, handoff: true } : f)),
   };
   queryClient.setQueryData(["read", "link/forms"], pasteForms);
-  await press(find("link.sheet.submit")!);
+  // Schwab is live: its press waits for the fields and the tick.
+  await typeInto(key, "k");
+  await typeInto(secret, "s");
+  await press(find("link.sheet.live.ack")!);
+  await press(find("link.sheet.live")!);
   const redirectWrap = find("link.sheet.redirect")!;
   const redirectInput = redirectWrap.querySelector("input")!;
   const redirectLabel = redirectWrap.querySelector("label");

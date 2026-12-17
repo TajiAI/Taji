@@ -17,8 +17,8 @@
   --ifm-color-primary-light: var(--accent);
   --ifm-color-primary-lighter: var(--accent);
   --ifm-color-primary-lightest: var(--accent);
-  --ifm-link-color: var(--accent);
-  --ifm-link-hover-color: var(--accent);
+  --ifm-link-color: var(--ink);
+  --ifm-link-hover-color: var(--ink);
   --ifm-hover-overlay: var(--surface-2);
   --ifm-hr-background-color: var(--line);
   --ifm-color-emphasis-200: var(--line);
@@ -143,7 +143,7 @@ html {
   background-size: 1.5rem;
 }
 
-/* The text column: at most 760 px and 72 characters; "On this page" 220 px */
+/* The text column: at most 680 px and 72 characters; "On this page" 220 px */
 @media (min-width: 997px) {
   .row:has(> .col > .theme-doc-toc-desktop) > .col:first-child {
     max-width: none;
@@ -159,7 +159,7 @@ html {
 .theme-doc-footer,
 .pagination-nav,
 .theme-doc-toc-mobile {
-  max-width: min(760px, 72ch);
+  max-width: min(680px, 72ch);
 }
 
 .breadcrumbs {
@@ -235,7 +235,7 @@ html {
 }
 .markdown a:not(.hash-link) {
   text-decoration: underline;
-  text-decoration-color: color-mix(in oklab, var(--accent) 45%, transparent);
+  text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
   text-decoration-thickness: 1px;
   text-underline-offset: 0.2em;
   overflow-wrap: anywhere;
@@ -399,10 +399,6 @@ code {
 }
 .theme-admonition > div:first-child svg {
   fill: var(--callout);
-}
-.theme-admonition a {
-  color: var(--accent);
-  text-decoration-color: currentColor;
 }
 
 /* Mermaid */

@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "Unusual Whales' options data on your own API plan: the day's full option tape, each underlying's chain with its greeks and open interest, and daily implied volatility."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Options flow and dark pool prints"
+cost = "Paid API plan"
+needs = "API token"
+feed = "Real-time"
+
 [[sources]]
 id = "unusual-whales"
 

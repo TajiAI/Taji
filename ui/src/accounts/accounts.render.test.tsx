@@ -153,6 +153,15 @@ test("the sim row wears Taji's own mark", () => {
   expect(markup).toContain("Paper · Taji&#x27;s simulator");
 });
 
+test("a book stating no figure: one line in place of the five dashed tiles", () => {
+  const none = { equity: null, cash: null, buying_power: null, margin: null, margin_used_pct: null, day: null, open_risk: null, share_pct: null, liveness: null };
+  const sim = { ...LIVE.accounts[0]!, ...none, id: "taji_sim", brokerage: "sim", alias: "sim", tail: "", live: false, kind: "" };
+  const totals = { ...LIVE.totals, equity: null, cash: null, day_pnl: null, day_pct: null, open_risk: null };
+  const markup = shown({ [bookPath("paper")]: { ...LIVE, stage: "paper", accounts: [sim], positions: [], placed: [], totals } }, "paper");
+  expect(markup).toContain("Your paper book is empty. Place a trade from the chart.");
+  expect(markup).not.toContain("accounts.totals.equity");
+});
+
 test("no account in the stage: one line pointing at Connections; refused, the kernel's words; pending, no figure", () => {
   expect(shown({ [bookPath("live")]: { ...LIVE, accounts: [], positions: [], placed: [] } })).toContain("No live account yet");
   expect(shown({ [bookPath("live")]: new Refused("trading/book", 500, { error: "io", reason: "book unreadable" }) })).toContain("500 · io: book unreadable");

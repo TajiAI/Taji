@@ -17,13 +17,13 @@ const classWord = (cls: string) => CLASS_WORDS[cls] ?? cls;
 /** `names` as a list: `a, b or c`. */
 const either = (names: string[], last: string) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${last} ${names.at(-1)}`);
 
-/** Where `readiness` leaves a layer or pane on `cls`, what it misses there and the kernel's sentence for it; null where the kernel serves none. */
-export function readyOn(readiness: Readiness | undefined, cls: string): { state: State; missing: Need[]; sentence: string } | null {
+/** Where `readiness` leaves a layer or pane on `cls`, what it misses there and the kernel's sentence and short line for it; null where the kernel serves none. */
+export function readyOn(readiness: Readiness | undefined, cls: string): { state: State; missing: Need[]; sentence: string; short: string } | null {
   if (!readiness) return null;
   const entry = readiness.find((one) => one.class === cls);
-  if (!entry) return { state: "none", missing: [], sentence: "" };
-  if (entry.missing.length === 0) return { state: "ready", missing: [], sentence: entry.sentence };
-  return { state: entry.missing.every((need) => need.providers.length > 0) ? "link" : "none", missing: entry.missing, sentence: entry.sentence };
+  if (!entry) return { state: "none", missing: [], sentence: "", short: "" };
+  const { missing, sentence, short } = entry;
+  return { state: missing.length === 0 ? "ready" : missing.every((need) => need.providers.length > 0) ? "link" : "none", missing, sentence, short };
 }
 
 /** A class as a line's head: `Equities`. */

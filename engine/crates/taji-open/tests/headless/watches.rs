@@ -163,10 +163,17 @@ fn watchlist_rows() {
     };
 
     let list = desk.read("watchlist");
+    assert_eq!(list["name"], "Watchlist");
     assert_eq!(
-        (&list["name"], &list["rows"]),
-        (&json!("Watchlist"), &json!([]))
+        symbols(&list),
+        [
+            "equity:SPY",
+            "equity:QQQ",
+            "crypto:BTC/USD",
+            "crypto:ETH/USD"
+        ]
     );
+    desk.ok("watchlist/clear", json!({}));
 
     desk.ok("watchlist/add", json!({"symbol": "equity:fake"}));
     desk.refused(
@@ -238,6 +245,7 @@ fn watchlist_lists() {
             .collect()
     };
 
+    desk.ok("watchlist/clear", json!({}));
     desk.ok("watchlist/add", json!({"symbol": "equity:FAKE"}));
     desk.ok("watchlist/create", json!({"name": "Futures"}));
     let list = desk.read("watchlist");

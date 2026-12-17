@@ -344,7 +344,7 @@ function figure(text: string): number {
 /** Equal to what the page's rounding can print: two decimals, or three digits behind a K, M or B. */
 const close = (shown: number, value: number) => Math.abs(shown - value) <= Math.max(0.0051, Math.abs(value) >= 1e4 ? Math.abs(value) * 0.006 : 0);
 
-/** The device the kernel probed, by name: its seal act is the device's, and the backup password's alone is a second act; null, the one act seals by the password. */
+/** The device the kernel probed, by name: the seal act is the device's; null, it seals by the password alone. */
 const device = async () => deviceName((await read("link")) as LinkNode);
 
 /** The middle of the price axis the page itself drew: a level sure to be seen. */
@@ -2651,6 +2651,26 @@ async function derived<T>(one: Page, verb: string, act: () => Promise<T>): Promi
   return done;
 }
 
+/**
+ * The seal by the backup password alone, from the vault's seal step: where a device would ask, nobody is here to
+ * answer its prompt, so the first mint answers `device_unavailable` and the act it leaves, "Seal vault", posts
+ * `device: false`. Returns the password the kernel minted.
+ */
+async function sealBare(one: Page, tag: string): Promise<string> {
+  const act = one.locator('[data-eid="link.sheet.submit"]');
+  if (await device()) {
+    const refusal = JSON.stringify({ error: "device_unavailable", reason: "device unavailable" });
+    await one.route("**/verb/link/vault/mint", (route) => route.fulfill({ status: 409, contentType: "application/json", body: refusal }), { times: 1 });
+    await act.click();
+    const bare = await until(async () => (((await act.textContent()) ?? "").trim() === "Seal vault" ? true : null), 5_000);
+    is(`${tag} a device that cannot ask leaves Seal vault`, true, bare ?? false);
+  }
+  return derived(one, "mint", async () => {
+    await act.click();
+    return savedOnce(one, tag, "link.sheet.saved");
+  });
+}
+
 /** The backup password a seal shows once at `eid`: its shape, its copy line, Copy, then "I saved it". Returns the password. */
 async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
   const shown = one.locator(`[data-eid="${eid}.password"]`);
@@ -2659,11 +2679,8 @@ async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
   GROUPS.test(password)
     ? pass(`${tag} the seal shows four groups of five`, "matches")
     : fail(`${tag} the seal shows four groups of five`, "XXXXX-XXXXX-XXXXX-XXXXX", password);
-  is(
-    `${tag} it says to save it`,
-    1,
-    await one.getByText("Your backup password always opens the vault. Save it in your password manager: Taji shows it once.", { exact: true }).count(),
-  );
+  is(`${tag} it says it shows once`, 1, await one.getByText(/^Shown once\. It opens your vault /).count());
+  is(`${tag} no close while it shows`, 0, await one.locator('[data-eid="link.sheet.close"]').count());
   await one.context().grantPermissions(["clipboard-write"]);
   await one.locator(`[data-eid="${eid}.copy"]`).click();
   const copied = await until(async () => ((((await one.locator(`[data-eid="${eid}.copy"]`).textContent()) ?? "").trim() === "Copied") ? true : null), 5_000);
@@ -2680,12 +2697,13 @@ async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
  */
 async function sliceLink(browser: Browser) {
   const noise: string[] = [];
-  // The wrong password is the walk's own act, and its answer is the one asked for.
+  // The wrong password and the stubbed device refusal (`sealBare`) are the walk's own acts, their answers the ones asked for.
   // The desk view's panes are the chart's own traffic, measured in its slices.
   const ours = (url: string) =>
     !url.endsWith("/favicon.ico") &&
     !noImport(url) &&
     !url.endsWith("/verb/link/vault/unlock") &&
+    !url.endsWith("/verb/link/vault/mint") &&
     !url.includes("/chart/");
   const heard = (one: Page) => {
     one.on("console", (said) => {
@@ -2742,10 +2760,9 @@ async function sliceLink(browser: Browser) {
   const seal = await sheet("alpaca-paper");
   // The flow stands on its vault step while the vault is unsealed (`at`), so the sheet opens there, past the brief.
   is("l0 an unsealed vault opens the flow on its vault step, not the brief", "mint", await sheetOf(seal).getAttribute("data-step"));
-  is("l0 the seal step comes first", sealer ? `Seal your vault with ${sealer}` : "Seal your vault", ((await seal.locator('[data-eid="link.sheet.submit"]').textContent()) ?? "").trim());
+  is("l0 the seal step comes first", sealer ? `Seal with ${sealer}` : "Seal vault", ((await seal.locator('[data-eid="link.sheet.submit"]').textContent()) ?? "").trim());
   is("l0 the seal step has no password field", 0, await seal.locator('[data-eid="link.sheet.password"]').count());
-  is("l0 the seal by a backup password alone is a second act beside a device", sealer ? 1 : 0, await seal.locator('[data-eid="link.sheet.bare"]').count());
-  is("l0 the seal step names no platform", false, /\bMac\b|computer/.test(await sheetOf(seal).innerText()));
+  is("l0 the seal step names the machine the vault lives on", true, /this (Mac|PC|computer)/.test(await sheetOf(seal).innerText()));
   // The key's fields come on a later step: none is drawn until the vault is sealed.
   is("l0 no key field while the vault step stands", 0, await seal.locator('[data-eid="link.sheet.key"]').count());
   await shoot(seal, "link-seal");
@@ -2771,12 +2788,8 @@ async function sliceLink(browser: Browser) {
   await shoot(minting, "link-vault");
 
   // ── l2. mint ──────────────────────────────────────────────────────────────
-  await minting.locator(`[data-eid="link.sheet.${sealer ? "bare" : "submit"}"]`).click();
-  const backup = await derived(minting, "mint", () => savedOnce(minting, "l2", "link.sheet.saved"));
-  const minted = await until(async () => ((await sheetOf(minting).getAttribute("data-state")) === "done" ? true : null));
-  is("l2 the mint lands done", true, minted ?? false);
+  const backup = await sealBare(minting, "l2");
   is("l2 the vault reads unlocked", "unlocked", await vault());
-  await shoot(minting, "link-sealed");
   await minting.close();
 
   // ── l3. locked on relaunch: the page opens the pane on the vault, the sheet on its unlock ──
@@ -3093,22 +3106,23 @@ async function sliceFits(browser: Browser) {
 
 /**
  * slice first — a first run's window on a forgotten vault: the welcome and its
- * Get started, the board with no shell, fitting the window, the seal at
- * TradeStation's Link and its sign-in, the provider toggle, no Continue while
- * nothing is linked, the board without an Agents entry, the update line, and the
- * unlock. The page here is a browser tab, which draws the hero; the locked welcome
+ * Get started, the steps with no shell, Agents' Not now, the Accounts step fitting
+ * the window, the seal at TradeStation's Link and its sign-in, the provider toggle,
+ * Plugins' Open my desk, Connections without an Agents entry, the update line, and
+ * the unlock. The page here is a browser tab, which draws the hero; the locked welcome
  * and the link forms are each the sheet's own page on a bought nonce, as Taji's
  * window loads its view.
  */
 async function sliceFirst(browser: Browser) {
   const noise: string[] = [];
-  // The wrong password is the walk's own act, and its 409 is the answer asked for, as are
-  // w7's stubbed TradeStation refusal and l4's bogus pair. w10's desk view mounts panes, whose chart traffic is
+  // The wrong password is the walk's own act, and its 409 is the answer asked for, as are `sealBare`'s stubbed device
+  // refusal, w7's stubbed TradeStation refusal and l4's bogus pair. w10's desk view mounts panes, whose chart traffic is
   // measured in their own slices.
   const ours = (url: string) =>
     !url.endsWith("/favicon.ico") &&
     !noImport(url) &&
     !url.endsWith("/verb/link/vault/unlock") &&
+    !url.endsWith("/verb/link/vault/mint") &&
     !url.endsWith("/verb/link/venue/oauth") &&
     !url.endsWith("/verb/link/venue/link") &&
     !url.includes("/chart/");
@@ -3193,36 +3207,56 @@ async function sliceFirst(browser: Browser) {
   // ── w4. no door to the charts ─────────────────────────────────────────────
   is("w4 no door to the charts: the strip's one button is Quit Taji", "first.top.quit", (await page.locator('[data-eid="first.top"] button').evaluateAll((all) => all.map((one) => one.getAttribute("data-eid")))).join());
 
-  // ── w5. Get started opens the board, sealing nothing ─────────────────────
+  // ── w5. Get started opens the steps, sealing nothing ─────────────────────
   await at(page, "first.enter").click();
   is("w5 Get started fades the welcome out", true, (await stageOf(page, "board")) ?? false);
   is("w5 the vault still reads unsealed", "unsealed", await vault());
+  // A tab has no view to seal in, so no Vault step; Agents only where this kernel can register apps.
+  await page.waitForSelector('[data-eid="first.progress"]', { timeout: 10_000 });
+  const listed = await page.locator('[data-eid="first.progress"] li').evaluateAll((all) => all.map((one) => one.textContent));
+  const agents = listed[0] === "Agents";
+  is("w5 the steps", agents ? "Agents,Accounts,Plugins" : "Accounts,Plugins", listed.join());
+  if (agents) {
+    is("w5 Agents is the current step", "step", await at(page, "first.progress.agents").getAttribute("aria-current"));
+    is("w5 the Agents title", "Bring your agents", ((await at(page, "first.agents.title").textContent()) ?? "").trim());
+    await shoot(page, "first-agents");
+    // Never Connect: it writes the person's own agent apps' configs.
+    await at(page, "first.agents.skip").click();
+    is("w5 Not now goes on to Accounts", "done", await at(page, "first.progress.agents").getAttribute("data-state"));
+  }
+  is("w5 Accounts is the current step", "step", await at(page, "first.progress.accounts").getAttribute("aria-current"));
 
-  // ── w6. the board, still without the shell ────────────────────────────────
-  await onConnections(page);
-  is("w6 Connections shows", true, await at(page, "connections").isVisible());
+  // ── w6. the Accounts step, still without the shell ─────────────────────────
+  await page.waitForSelector('[data-eid="first.account.tradestation.link"]', { timeout: 30_000 });
+  is("w6 the Accounts step shows", true, await at(page, "first.accounts").isVisible());
   is("w6 still no toolbar", 0, await at(page, "toolbar").count());
   // The cross-fade, done: a shot mid-fade shows the welcome through the board.
   await until(async () => ((await at(page, "first.welcome").evaluate((el) => getComputedStyle(el).opacity)) === "0" ? true : null), 5_000);
-  await shoot(page, "first-board");
-  // The board walks on with its cards (w7, w9): they fit, and the matrix stays for the fits slice.
-  await pageFits(page, "first", false);
+  await shoot(page, "first-accounts");
+  // The step fits each window unscrolled: its panels scroll their own lists.
+  for (const [width, height] of [[1440, 900], [1024, 700]] as const) {
+    await page.setViewportSize({ width, height });
+    await nap(300);
+    const over = await at(page, "first.accounts").evaluate((el) => Math.max(el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight));
+    is(`w6 the Accounts step fits ${width}×${height} unscrolled`, true, over <= 0 || `${over} px over`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   // ── w7. TradeStation's Link seals the vault, takes the user's key, then signs in ──
-  // Nothing linked: the board is the first link's pick, TradeStation's one card button its simulator's form.
-  is("w7 TradeStation's card says Link", "Link", ((await at(page, "first.tradestation.tradestation-sim").textContent()) ?? "").trim());
-  is("w7 no terminal command on the board", 0, await page.getByText("taji-link").count());
-  await at(page, "first.tradestation.tradestation-sim").click();
+  // Nothing linked: TradeStation's row's one button opens its simulator's form, paper first.
+  const tsLink = at(page, "first.account.tradestation.link");
+  is("w7 TradeStation's row says Link", "Link", ((await tsLink.textContent()) ?? "").trim());
+  is("w7 its Link is the simulator's form", "tradestation-sim", await tsLink.getAttribute("data-form"));
+  is("w7 no terminal command on the step", 0, await page.getByText("taji-link").count());
+  await tsLink.click();
   is("w7 Link opens tradestation-sim", true, (await paneOf(page, "tradestation-sim")) ?? false);
   const ts = await formOf("tradestation-sim");
   // ── w8. the first Link seals by a backup password, shown once ────────────
   const sealer = await device();
   is("w8 the first Link opens on the vault's seal", "mint", await at(ts, "link.sheet").getAttribute("data-step"));
-  is("w8 the seal is the device's act", sealer ? `Seal your vault with ${sealer}` : "Seal your vault", ((await at(ts, "link.sheet.submit").textContent()) ?? "").trim());
+  is("w8 the seal is the device's act", sealer ? `Seal with ${sealer}` : "Seal vault", ((await at(ts, "link.sheet.submit").textContent()) ?? "").trim());
   is("w8 no password field at seal", 0, await at(ts, "link.sheet.password").count());
-  // Never the device's own act: its prompt has no one to answer it here.
-  await at(ts, sealer ? "link.sheet.bare" : "link.sheet.submit").click();
-  const generated = await derived(ts, "mint", () => savedOnce(ts, "w8", "link.sheet.saved"));
+  const generated = await sealBare(ts, "w8");
   is("w8 the vault reads unlocked", "unlocked", await vault());
   is("w8 the page never holds the password", false, (await page.content()).includes(generated));
   // The sign-in blocks the post until it ends; the kernel, not the page, opens the browser.
@@ -3255,7 +3289,8 @@ async function sliceFirst(browser: Browser) {
   await escaped(page, "w7 Escape closes the sheet");
 
   // ── w9. Link opens the brief, then the key pair ─────────────────────────
-  await at(page, "first.alpaca.alpaca-paper").click();
+  is("w9 Alpaca's Link is its paper form", "alpaca-paper", await at(page, "first.account.alpaca.link").getAttribute("data-form"));
+  await at(page, "first.account.alpaca.link").click();
   is("w9 Link opens alpaca-paper", true, (await paneOf(page, "alpaca-paper")) ?? false);
   const al = await formOf("alpaca-paper");
   const sheet = at(al, "link.sheet");
@@ -3280,7 +3315,7 @@ async function sliceFirst(browser: Browser) {
   is("w9 the Live tab does not brief again", true, (await sheet.getAttribute("data-step")) !== "brief");
   await al.close();
   await escaped(page, "w9 Escape closes the sheet");
-  await at(page, "first.alpaca.alpaca-paper").click();
+  await at(page, "first.account.alpaca.link").click();
   await paneOf(page, "alpaca-paper");
   const reopened = await formOf("alpaca-paper");
   // The brief draws only before any progress: the flow now stands on its key step.
@@ -3312,15 +3347,16 @@ async function sliceFirst(browser: Browser) {
   await reopened.close();
   await escaped(page, "w9 Escape closes it again");
 
-  // ── w10. no Continue unlinked ──────────────────────────────────────────────
+  // ── w10. Accounts' Continue, then Plugins' Open my desk ───────────────────
   await nap(2_000);
-  is("w10 with no agent the page stays on the board", "board", await at(page, "first").getAttribute("data-stage"));
-  await nap(2_000);
-  is("w10 the page stays on the board", "board", await at(page, "first").getAttribute("data-stage"));
-  // Nothing linked, the cards say it once: no foot under them.
-  // The keyless providers on are the board's foot and its Continue (`boardFoot`): nothing of the user's is linked.
-  is("w10 the board says what is on once", "1,1", `${await at(page, "first.link").count()},${await at(page, "first.status").count()}`);
-  is("w10 Continue with only the keyless providers on", 1, await at(page, "first.continue").count());
+  is("w10 the page stays on Accounts", "step", await at(page, "first.progress.accounts").getAttribute("aria-current"));
+  // Nothing was linked here (w7 cancelled, l4 refused), so the act still skips.
+  is("w10 Accounts' act is Skip for now", "Skip for now", ((await at(page, "first.continue").textContent()) ?? "").trim());
+  await at(page, "first.continue").click();
+  is("w10 Continue goes on to Plugins", "step", await at(page, "first.progress.plugins").getAttribute("aria-current"));
+  is("w10 Plugins' act is Open my desk", "Open my desk", ((await at(page, "first.continue").textContent()) ?? "").trim());
+  await at(page, "first.continue").click();
+  is("w10 Open my desk ends the first run", true, (await until(async () => ((await at(page, "first").count()) === 0 ? true : null), 10_000)) ?? false);
   // The strip is the focused chart's (`Pane.tsx` `{active && <LeftStrip />}`), and the slices before
   // leave a book pane focused: the desk view opens on the driven chart focused.
   await post(`desk/${desk}/layout/focus_pane`, { pane_id: driven });
@@ -3395,9 +3431,9 @@ async function sliceFirst(browser: Browser) {
   await lost.close();
   // Sealed again on the sheet's vault form, so the slices after this one meet an open vault.
   const reseal = await formOf("vault");
-  await at(reseal, `link.sheet.${(await device()) ? "bare" : "submit"}`).click();
-  await derived(reseal, "mint", () => savedOnce(reseal, "w13", "link.sheet.saved"));
-  is("w13 the vault seals again", true, (await until(async () => ((await at(reseal, "link.sheet").getAttribute("data-state")) === "done" ? true : null))) ?? false);
+  await sealBare(reseal, "w13");
+  is("w13 I saved it closes the view", true, (await until(async () => ((await reseal.evaluate(() => (window as unknown as { closed_itself?: boolean }).closed_itself)) ? true : null), 5_000)) ?? false);
+  is("w13 the vault seals again", "unlocked", await vault());
   await reseal.close();
 
   // ── w14. the slice said nothing on the console ────────────────────────────

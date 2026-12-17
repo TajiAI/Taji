@@ -3,11 +3,15 @@ name = "Sector heatmap"
 version = "0.1.0"
 taji = ">=0.4, <0.5"
 
+[card]
+value = "Today's moves, sector by sector."
+
 [grants]
 reads = ["constituents"]
 
 [[ui.panes]]
 kind = "taji-sectors.map"
 label = "Sector heatmap"
+description = "An index's members by sector, sized by weight and coloured by the day's move."
 reads = ["/get/constituents"]
 icon = "ui/icon.svg"

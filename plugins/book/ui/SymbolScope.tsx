@@ -1,6 +1,6 @@
 // The book scoped to the charted symbol: one line of the kernel's merged row across every account of the stage
-// (net, the blended average, unrealized, realized today, the shares a stop holds of all held) and Flatten, then three
-// columns, each row naming its account: the symbol held by account, the working orders on it, each cancelable behind the panel's confirm, and today's fills of it.
+// (net, the blended average, unrealized, realized today, the shares a stop holds of all held) and Flatten, then, unless
+// nothing is held, working or filled, three columns, each row naming its account: the symbol held by account, the working orders on it, each cancelable behind the panel's confirm, and today's fills of it.
 // The merged figures and the legs are the kernel's (`trading/book`), one read so the legs always sum to the line above
 // them; a list is the book's (`trading/book/orders`, `…/fills`) narrowed by the kernel to the charted item.
 import { X } from "lucide-react";
@@ -83,7 +83,7 @@ export default function SymbolScope({
   const face = (id: string) => <AccountShort row={named(id)} />;
   const clock = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const name = positionName(symbol);
-  const where = stage === "live" ? "live" : "paper";
+  const empty = book && !merged && working.length === 0 && !fills?.length;
 
   /** Every frozen leg closed at its own account, in the stage's order, Flatten held off until the last answers; a leg
    *  refused or unanswered says its account and the words. */
@@ -125,9 +125,7 @@ export default function SymbolScope({
       </span>
     </>
   ) : book ? (
-    <span className="tp-sym-none">
-      No {name} position in any {where} account
-    </span>
+    <span className="tp-sym-none">No {name} position yet.</span>
   ) : null;
 
   return (
@@ -146,119 +144,121 @@ export default function SymbolScope({
           </Act>
         )}
       </div>
-      <div className="tp-sym-cols">
-        <Col eid="trading.symbol.held" label="Held, by account">
-          <h3 className="tp-sym-h">Held, by account</h3>
-          <table className="tp-table tp-mini">
-            <thead>
-              <tr>
-                <th>Account</th>
-                <th className="n">Qty</th>
-                <th className="n">Avg</th>
-                <th className="n">Unrealized</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {legs.map((leg) => {
-                const acct = rowOf(leg.account);
-                return (
-                  <tr key={leg.account} data-account={leg.account}>
-                    <td>{face(leg.account)}</td>
-                    <td className="n num">{signedQty(leg.net)}</td>
-                    <td className="n num">{price(leg.basis)}</td>
-                    <td className="n">
-                      <Pnl text={leg.unrealized} note={markNote(leg)} />
-                    </td>
-                    <td className="n">
-                      {acct && (
-                        <button
-                          type="button"
-                          className="tp-act"
-                          aria-label={`Close at ${accountName(acct)}`}
-                          data-tip={`Close at ${accountName(acct)}`}
-                          onClick={() => onAsk(exitConfirm("close", leg.symbol, leg.net, leg.basis), { acct, symbol: leg.symbol }, closePosition(acct.id, leg.symbol, acct.live, leg.net))}
-                        >
-                          <X size={16} strokeWidth={1.75} aria-hidden />
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </Col>
-        <Col eid="trading.symbol.working" label="Working">
-          <h3 className="tp-sym-h">Working</h3>
-          <table className="tp-table tp-mini">
-            <thead>
-              <tr>
-                <th>Order</th>
-                <th>Account</th>
-                <th className="n">Price</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {working.map((one) => {
-                const acct = rowOf(one.account);
-                return (
-                  <tr key={`${one.account}/${one.key}`} data-account={one.account}>
-                    <td>
-                      <span className="tp-side" data-side={one.side.toLowerCase()}>
-                        {one.side}
-                      </span>{" "}
-                      {qty(one.resting)} {one.type}
-                    </td>
-                    <td>{face(one.account)}</td>
-                    <td className="n num">{orderAt(one)}</td>
-                    <td className="n">
-                      {acct && one.cancelable && (
-                        <button
-                          type="button"
-                          className="tp-act"
-                          aria-label={`Cancel ${one.symbol} ${one.side.toLowerCase()}`}
-                          data-tip={`Cancel ${one.symbol} ${one.side.toLowerCase()}`}
-                          onClick={() => onAsk(cancelConfirm(one), { acct, symbol: one.symbol }, cancelOrder(acct.id, one.key))}
-                        >
-                          <X size={16} strokeWidth={1.75} aria-hidden />
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </Col>
-        <Col eid="trading.symbol.fills" label="Today's fills">
-          <h3 className="tp-sym-h">Today's fills</h3>
-          <table className="tp-table tp-mini">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Fill</th>
-                <th>Account</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...(fills ?? [])].reverse().map((fill, i) => (
-                <tr key={`${fill.account}/${fill.execution_id ?? i}`} data-account={fill.account}>
-                  <td className="ink2 num">{clock.format(fill.at * 1000)}</td>
-                  <td className="num">
-                    <span className="tp-side" data-side={fill.side.toLowerCase()}>
-                      {fill.side}
-                    </span>{" "}
-                    {qty(fill.qty)} @ {price(fill.price)}
-                  </td>
-                  <td>{face(fill.account)}</td>
+      {!empty && (
+        <div className="tp-sym-cols">
+          <Col eid="trading.symbol.held" label="Held, by account">
+            <h3 className="tp-sym-h">Held, by account</h3>
+            <table className="tp-table tp-mini">
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th className="n">Qty</th>
+                  <th className="n">Avg</th>
+                  <th className="n">Unrealized</th>
+                  <th />
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </Col>
-      </div>
+              </thead>
+              <tbody>
+                {legs.map((leg) => {
+                  const acct = rowOf(leg.account);
+                  return (
+                    <tr key={leg.account} data-account={leg.account}>
+                      <td>{face(leg.account)}</td>
+                      <td className="n num">{signedQty(leg.net)}</td>
+                      <td className="n num">{price(leg.basis)}</td>
+                      <td className="n">
+                        <Pnl text={leg.unrealized} note={markNote(leg)} />
+                      </td>
+                      <td className="n">
+                        {acct && (
+                          <button
+                            type="button"
+                            className="tp-act"
+                            aria-label={`Close at ${accountName(acct)}`}
+                            data-tip={`Close at ${accountName(acct)}`}
+                            onClick={() => onAsk(exitConfirm("close", leg.symbol, leg.net, leg.basis), { acct, symbol: leg.symbol }, closePosition(acct.id, leg.symbol, acct.live, leg.net))}
+                          >
+                            <X size={16} strokeWidth={1.75} aria-hidden />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </Col>
+          <Col eid="trading.symbol.working" label="Working">
+            <h3 className="tp-sym-h">Working</h3>
+            <table className="tp-table tp-mini">
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Account</th>
+                  <th className="n">Price</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {working.map((one) => {
+                  const acct = rowOf(one.account);
+                  return (
+                    <tr key={`${one.account}/${one.key}`} data-account={one.account}>
+                      <td>
+                        <span className="tp-side" data-side={one.side.toLowerCase()}>
+                          {one.side}
+                        </span>{" "}
+                        {qty(one.resting)} {one.type}
+                      </td>
+                      <td>{face(one.account)}</td>
+                      <td className="n num">{orderAt(one)}</td>
+                      <td className="n">
+                        {acct && one.cancelable && (
+                          <button
+                            type="button"
+                            className="tp-act"
+                            aria-label={`Cancel ${one.symbol} ${one.side.toLowerCase()}`}
+                            data-tip={`Cancel ${one.symbol} ${one.side.toLowerCase()}`}
+                            onClick={() => onAsk(cancelConfirm(one), { acct, symbol: one.symbol }, cancelOrder(acct.id, one.key))}
+                          >
+                            <X size={16} strokeWidth={1.75} aria-hidden />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </Col>
+          <Col eid="trading.symbol.fills" label="Today's fills">
+            <h3 className="tp-sym-h">Today's fills</h3>
+            <table className="tp-table tp-mini">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Fill</th>
+                  <th>Account</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...(fills ?? [])].reverse().map((fill, i) => (
+                  <tr key={`${fill.account}/${fill.execution_id ?? i}`} data-account={fill.account}>
+                    <td className="ink2 num">{clock.format(fill.at * 1000)}</td>
+                    <td className="num">
+                      <span className="tp-side" data-side={fill.side.toLowerCase()}>
+                        {fill.side}
+                      </span>{" "}
+                      {qty(fill.qty)} @ {price(fill.price)}
+                    </td>
+                    <td>{face(fill.account)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Col>
+        </div>
+      )}
       {flattening && moved === null && (
         <OrderConfirm open onClose={() => setFlattening(null)} onConfirm={flatten} title={`Flatten ${name}`} eid="trading.flatten.confirm" keep="Cancel" act={`Flatten ${name}`} tone="danger">
           {flattening.legs.map((leg) => (

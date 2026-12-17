@@ -57,9 +57,8 @@
 .sd-th-row[data-current] .sd-tt{font-weight:600}
 .sd-thread .hand-thread{font-size:var(--fs-micro);color:var(--ink-2)}
 .sd-th-row .sd-field{flex:1}
-.sd-none,.sd-threads .sd-row{margin:0;padding:0 var(--sp-8);font-size:var(--fs-micro);color:var(--ink-3)}
-.sd-none{display:flex;align-items:center;height:28px}
-.sd-threads .sd-row{height:28px;color:var(--ink-2)}
+.sd-none{display:flex;align-items:center;height:28px;margin:0;padding:0 var(--sp-8);font-size:var(--fs-dense);color:var(--ink-2)}
+.sd-threads .sd-row{height:28px;margin:0;padding:0 var(--sp-8);font-size:var(--fs-micro);color:var(--ink-2)}
 .sd-refused{color:var(--over)}
 /* An MCP session under the conversations: a conversation's two lines, its mark or a dot, its name over its act count and
    last act's time; its acts in a popover, each its words over its time, Undo at its end. */
@@ -75,8 +74,8 @@
 
 .sd-foot{display:flex;align-items:center;gap:var(--sp-4);padding-top:var(--sp-8)}
 .sd-account{flex:1}
-.sd-logos{padding:var(--sp-4) var(--sp-8) 0;font-size:var(--fs-micro);color:var(--ink-3);text-decoration:none}
-.sd-logos:hover{color:var(--ink-2)}
+.sd-logos{padding:var(--sp-4) var(--sp-8) 0;font-size:var(--fs-dense);color:var(--ink-2);text-decoration:none}
+.sd-logos:hover{color:var(--ink)}
 .tb-item :is(.sd-dot,.sd-badge),.sd-sub svg{margin-left:auto}
 .sd-sub svg{color:var(--ink-2)}
 .float .tb-item.sd-sub[data-popup-open]{background:var(--wash)}

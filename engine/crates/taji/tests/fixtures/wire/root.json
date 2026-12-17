@@ -245,6 +245,12 @@
   },
   "plugins": [
     {
+      "card": {
+        "cost": "Free",
+        "feed": "Real-time IEX",
+        "needs": "Email signup",
+        "value": "Free paper trading, stocks to crypto"
+      },
       "claims": [
         "alpaca"
       ],
@@ -279,6 +285,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Funded account",
+        "feed": "Real-time",
+        "needs": "API key",
+        "value": "Stocks, options, futures"
+      },
       "claims": [
         "tradestation"
       ],
@@ -313,6 +325,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free",
+        "feed": "Real-time",
+        "needs": "Robinhood sign-in",
+        "value": "Agentic Trading account"
+      },
       "claims": [
         "robinhood-agentic"
       ],
@@ -347,6 +365,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "robinhood-web"
       ],
@@ -386,6 +405,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Funded IBKR Pro account",
+        "feed": "Your data plan",
+        "needs": "IB Gateway",
+        "value": "Global stocks, options, futures"
+      },
       "claims": [
         "ibkr"
       ],
@@ -420,6 +445,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free",
+        "feed": "Real-time",
+        "needs": "Schwab API app",
+        "value": "Your Schwab account, weekly sign-in"
+      },
       "claims": [
         "schwab"
       ],
@@ -454,6 +485,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "API add-on",
+        "feed": "No market data",
+        "needs": "Tradovate login",
+        "value": "Futures, demo and live"
+      },
       "claims": [
         "tradovate"
       ],
@@ -488,6 +525,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "$125 credit, then per use",
+        "feed": "Live on a paid plan",
+        "needs": "API key",
+        "value": "Exchange-grade futures, options, stocks"
+      },
       "claims": [
         "databento"
       ],
@@ -522,6 +565,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free tier or plan",
+        "feed": "End of day on free",
+        "needs": "API key",
+        "value": "Stocks, options, crypto from one key"
+      },
       "claims": [
         "massive"
       ],
@@ -556,6 +605,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Paid API plan",
+        "feed": "Real-time",
+        "needs": "API token",
+        "value": "Options flow and dark pool prints"
+      },
       "claims": [
         "unusual-whales"
       ],
@@ -590,6 +645,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "edgar"
       ],
@@ -624,6 +680,12 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free",
+        "feed": "On each release",
+        "needs": "Free API key",
+        "value": "The economic calendar"
+      },
       "claims": [
         "fred"
       ],
@@ -658,6 +720,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "cboe-daily"
       ],
@@ -692,6 +755,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "ssga"
       ],
@@ -727,6 +791,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "coinbase"
       ],
@@ -761,6 +826,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "kraken"
       ],
@@ -796,6 +862,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "bitstamp"
       ],
@@ -830,6 +897,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "yahoo"
       ],
@@ -865,6 +933,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "discord"
       ],
@@ -899,6 +968,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [],
       "consent": null,
       "data_budget": "0",
@@ -929,6 +999,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "gemini"
       ],
@@ -963,6 +1034,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "imessage"
       ],
@@ -997,6 +1069,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [],
       "consent": null,
       "data_budget": "0",
@@ -1137,6 +1210,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "openai"
       ],
@@ -1171,6 +1245,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "slack"
       ],
@@ -1205,6 +1280,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "taji"
       ],
@@ -1226,12 +1302,14 @@
             {
               "class": "equity",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             },
             {
               "class": "future",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             }
           ],
           "renderer": "taji.levels",
@@ -1261,22 +1339,26 @@
             {
               "class": "equity",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             },
             {
               "class": "index",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             },
             {
               "class": "future",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             },
             {
               "class": "crypto",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             }
           ],
           "renderer": "taji.levels",
@@ -1338,22 +1420,26 @@
             {
               "class": "equity",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             },
             {
               "class": "index",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             },
             {
               "class": "future",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             },
             {
               "class": "crypto",
               "missing": [],
-              "sentence": "Ready: bars from Yahoo Finance"
+              "sentence": "Ready: bars from Yahoo Finance",
+              "short": "Ready · Yahoo Finance"
             }
           ],
           "renderer": "taji.levels",
@@ -1500,7 +1586,7 @@
               "type": "string"
             }
           ],
-          "description": "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels.",
+          "description": "Each regular session's opening gap and the prior session's, week's, month's and swing levels.",
           "figures": null,
           "model": "Prior, week and month levels from the session bars before the session (an equity's D bars, a future's regular 30m bars), swings a high or low beyond the 5 sessions each side, ATR(14, RMA) at the prior session; the gap off the session's first regular bar at the bar word's tier.",
           "product": "taji.sessions",
@@ -1587,7 +1673,7 @@
               "type": "int"
             }
           ],
-          "description": "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path.",
+          "description": "A path study's price bands and past paths, one row per bar from today's entry.",
           "figures": null,
           "model": "The entry bar's close times one plus each percentile of the study's past mean paths at that offset, and times one plus each period's mean path there, the nearest days' first; the first row at the entry bar, each next one bar on the study's session calendar. No rows under the floor of 30 periods, for a symbol other than the study's, or with no entry still forming.",
           "product": "taji.paths",
@@ -1615,6 +1701,7 @@
       "written": null
     },
     {
+      "card": null,
       "claims": [
         "webhook"
       ],

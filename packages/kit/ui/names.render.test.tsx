@@ -10,7 +10,7 @@ test("a chip with its word is named by the word; its dot alone is an image named
   const whole = renderToStaticMarkup(<DelayedChip eid="d" delay={late} />);
   expect(whole).not.toContain("aria-label");
   expect(whole).toContain('data-tip="Delayed data: yahoo is 10 min delayed"');
-  expect(whole).toContain('<span class="mk-chip" data-chip="delay" aria-hidden="true">D</span>Delayed 10 min');
+  expect(whole).toContain('<span class="mk-chip" data-chip="delay" aria-hidden="true">D</span>· Delayed 10m');
   expect(renderToStaticMarkup(<DelayedChip eid="d" delay={late} short />)).toContain('role="img" aria-label="Delayed data: yahoo is 10 min delayed"');
   expect(renderToStaticMarkup(<DelayedChip eid="d" short />)).toContain('role="img" aria-label="Delayed data"');
   // A keyboard reaches the letter alone to show its tip; a tap shows it too. The word whole is no stop of its own.

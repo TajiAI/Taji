@@ -56,8 +56,8 @@ pub(crate) mod records;
 mod said;
 pub mod shader;
 pub use listing::{
-    Origin, Plugin as Listed, PluginConsent, PluginField, PluginKind, PluginLayer, PluginMark,
-    PluginPane, PluginPaneKind, PluginProduct, PluginSidecar, PluginSource, PluginUi,
+    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginField, PluginKind, PluginLayer,
+    PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginSidecar, PluginSource, PluginUi,
     PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
 };
 
@@ -2888,6 +2888,7 @@ impl Registry {
                     terms: m.terms.clone(),
                     kind: p.kind,
                     mark: p.mark_row.clone(),
+                    card: m.card.as_ref().map(PluginCard::from),
                     source: p.row.source,
                     publisher: p.row.publisher.clone(),
                     sandbox: p.row.sandbox.clone(),
@@ -2967,6 +2968,7 @@ impl Registry {
                 terms: m.terms.clone(),
                 kind: PluginKind::Data,
                 mark: None,
+                card: m.card.as_ref().map(PluginCard::from),
                 source,
                 publisher: None,
                 sandbox: None,
@@ -7780,13 +7782,14 @@ renderer = "taji.levels"
                     "class": "equity",
                     "missing": [{ "product": "bars", "span": "history", "providers": ["barsy"] }],
                     "sentence": "Needs bars on equities: link Barsy",
+                    "short": "Needs a source · Barsy",
                 }],
                 "streams": false,
             }])
         );
         assert_eq!(
             row(true)["layers"][0]["readiness"],
-            json!([{ "class": "equity", "missing": [], "sentence": "Ready: bars from Barsy" }])
+            json!([{ "class": "equity", "missing": [], "sentence": "Ready: bars from Barsy", "short": "Ready · Barsy" }])
         );
 
         // The source table is the process's: a test that lists providers must not find it.

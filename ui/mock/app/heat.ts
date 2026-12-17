@@ -20,6 +20,9 @@ export type HeatSpec = {
   shut: [number, number][];
   /** Prints a second, on average. */
   rate: number;
+  /** Seconds after which the book, prints and bars repeat exactly, seamless across the wrap, so a reel scrolled by a whole
+   *  period ends on the frame it started on: a multiple of 300, the steps the tape is drawn on (5, 6, 20 and 60 s, `CELL`'s 150). */
+  period?: number;
 };
 
 export type DepthRow = { ts_utc: number; ts_ms: number; span_ms: number; step: number; price: number[]; value: number[]; bid?: number; ask?: number };
@@ -35,12 +38,18 @@ const hash = (seed: number, a: number, b = 0, c = 0): number => {
   return (h >>> 0) / 4294967296;
 };
 const gauss = (u: number, v: number) => Math.sqrt(-2 * Math.log(u + 1e-12)) * Math.cos(2 * Math.PI * v);
-/** Value noise in [0, 1): `hash` at each integer of `x`, eased between. */
-const smooth = (seed: number, stream: number, x: number): number => {
-  const k = Math.floor(x);
-  const f = x - k;
+/** `n`, an index of `spec`'s seconds in steps of `step`, wrapped onto one `period`. */
+const cyc = (spec: HeatSpec, n: number, step = 1) => {
+  if (!spec.period) return n;
+  const m = spec.period / step;
+  return ((n % m) + m) % m;
+};
+/** Value noise in [0, 1): `hash` at each integer of `x / step` (`x` in seconds), eased between, wrapped as `cyc`. */
+const smooth = (spec: HeatSpec, stream: number, x: number, step: number): number => {
+  const k = Math.floor(x / step);
+  const f = x / step - k;
   const e = f * f * (3 - 2 * f);
-  return hash(seed, stream, k) * (1 - e) + hash(seed, stream, k + 1) * e;
+  return hash(spec.seed, stream, cyc(spec, k, step)) * (1 - e) + hash(spec.seed, stream, cyc(spec, k + 1, step)) * e;
 };
 const inside = (spans: [number, number][], t: number) => spans.some(([a, b]) => t >= a && t < b);
 const shown = (spec: HeatSpec, t: number) => !inside(spec.shut, t);
@@ -48,7 +57,9 @@ const shown = (spec: HeatSpec, t: number) => !inside(spec.shut, t);
 /** The mid at second `t`: slow waves and a little noise about `mid0`. */
 export function midAt(spec: HeatSpec, t: number): number {
   const p = (k: number) => hash(spec.seed, 100 + k) * 2 * Math.PI;
-  return spec.mid0 + 9 * Math.sin(t / 11000 + p(0)) + 6 * Math.sin(t / 3300 + p(1)) + 2.2 * Math.sin(t / 520 + p(2)) + 0.8 * Math.sin(t / 83 + p(3)) + 1.2 * (smooth(spec.seed, 110, t / 6) - 0.5);
+  // A wave of `len` radians a second; with a period, the nearest whole number of cycles a period.
+  const wave = (len: number, k: number) => (spec.period ? (2 * Math.PI * Math.round(spec.period / (2 * Math.PI * len)) * t) / spec.period : t / len) + p(k);
+  return spec.mid0 + 9 * Math.sin(wave(11000, 0)) + 6 * Math.sin(wave(3300, 1)) + 2.2 * Math.sin(wave(520, 2)) + 0.8 * Math.sin(wave(83, 3)) + 1.2 * (smooth(spec, 110, t, 6) - 0.5);
 }
 
 /** The touch at `t`, in ticks: the best bid's index; the best ask is the next. */
@@ -63,15 +74,15 @@ function wallsIn(spec: HeatSpec, from: number, to: number): Wall[] {
   const walls: Wall[] = [];
   for (let c = Math.floor((from - MAX_LIFE) / CELL); c <= Math.floor(to / CELL); c++) {
     for (let j = 0; j < 2; j++) {
-      if (hash(spec.seed, 200, c, j) >= (j === 0 ? 0.6 : 0.25)) continue;
-      const start = c * CELL + hash(spec.seed, 201, c, j) * CELL;
-      const end = start + 240 + 3000 * hash(spec.seed, 202, c, j) ** 2;
+      if (hash(spec.seed, 200, cyc(spec, c, CELL), j) >= (j === 0 ? 0.6 : 0.25)) continue;
+      const start = c * CELL + hash(spec.seed, 201, cyc(spec, c, CELL), j) * CELL;
+      const end = start + 240 + 3000 * hash(spec.seed, 202, cyc(spec, c, CELL), j) ** 2;
       if (end < from || start >= to) continue;
-      const side = hash(spec.seed, 203, c, j) < 0.5 ? -1 : 1;
-      const at = (midAt(spec, Math.floor(start)) + side * (3 + 22 * hash(spec.seed, 204, c, j))) / spec.tick;
+      const side = hash(spec.seed, 203, cyc(spec, c, CELL), j) < 0.5 ? -1 : 1;
+      const at = (midAt(spec, Math.floor(start)) + side * (3 + 22 * hash(spec.seed, 204, cyc(spec, c, CELL), j))) / spec.tick;
       // Half stand on a 5-point price, the rest on a whole one, as resting size clusters there.
-      const tick = hash(spec.seed, 205, c, j) < 0.5 ? Math.round(at / 20) * 20 : Math.round(at / 4) * 4;
-      walls.push({ start, end, tick, side, size: 1200 + 3800 * hash(spec.seed, 206, c, j) ** 2 });
+      const tick = hash(spec.seed, 205, cyc(spec, c, CELL), j) < 0.5 ? Math.round(at / 20) * 20 : Math.round(at / 4) * 4;
+      walls.push({ start, end, tick, side, size: 1200 + 3800 * hash(spec.seed, 206, cyc(spec, c, CELL), j) ** 2 });
     }
   }
   return walls;
@@ -82,16 +93,16 @@ function sizeOf(spec: HeatSpec, i: number, k: number, t: number): number {
   const base = 25 + 230 * (1 - Math.exp(-k / 30));
   const level = Math.exp(0.55 * gauss(hash(spec.seed, 300, i), hash(spec.seed, 301, i)));
   const round = (i % 4 === 0 ? 1.35 : 1) * (i % 20 === 0 ? 1.7 : 1);
-  const slot = Math.floor(t / 6);
+  const slot = cyc(spec, Math.floor(t / 6), 6);
   const flicker = Math.exp(0.35 * gauss(hash(spec.seed, 302, i, slot), hash(spec.seed, 303, i, slot)));
-  const pulled = hash(spec.seed, 304, i, Math.floor(t / 20)) < 0.05 ? 0.15 : 1;
-  return base * level * round * flicker * pulled * (1 + 0.2 * hash(spec.seed, 305, i, t));
+  const pulled = hash(spec.seed, 304, i, cyc(spec, Math.floor(t / 20), 20)) < 0.05 ? 0.15 : 1;
+  return base * level * round * flicker * pulled * (1 + 0.2 * hash(spec.seed, 305, i, cyc(spec, t)));
 }
 
 /** The book recorded in second `t`: `half` levels a side, prices ascending, `walls` added. */
 function bookAt(spec: HeatSpec, walls: Wall[], t: number): DepthRow {
   const bid = bidTick(spec, t);
-  const live = walls.filter((w) => t >= w.start && t < w.end).map((w) => ({ w, e: Math.min(1, (t - w.start) / 15, (w.end - t) / 20) * (0.85 + 0.3 * hash(spec.seed, 207, w.tick, Math.floor(t / 5))) }));
+  const live = walls.filter((w) => t >= w.start && t < w.end).map((w) => ({ w, e: Math.min(1, (t - w.start) / 15, (w.end - t) / 20) * (0.85 + 0.3 * hash(spec.seed, 207, w.tick, cyc(spec, Math.floor(t / 5), 5))) }));
   const price: number[] = [];
   const value: number[] = [];
   const level = (i: number, k: number, side: 1 | -1) => {
@@ -122,20 +133,21 @@ export function heatPrints(spec: HeatSpec, from: number, to: number): PrintRow[]
   const rows: PrintRow[] = [];
   for (let t = Math.max(from, spec.from); t < Math.min(to, spec.to); t++) {
     if (!shown(spec, t) || inside(spec.gaps, t)) continue;
-    const want = spec.rate * (0.3 + 1.7 * smooth(spec.seed, 400, t / 20));
-    const n = Math.floor(want) + (hash(spec.seed, 401, t) < want - Math.floor(want) ? 1 : 0);
+    const want = spec.rate * (0.3 + 1.7 * smooth(spec, 400, t, 20));
+    const u = cyc(spec, t);
+    const n = Math.floor(want) + (hash(spec.seed, 401, u) < want - Math.floor(want) ? 1 : 0);
     const bid = bidTick(spec, t);
     const buyers = 0.5 + 0.35 * Math.tanh(((midAt(spec, t + 20) - midAt(spec, t - 20)) / 40) * 40);
     const second: PrintRow[] = [];
     for (let j = 0; j < n; j++) {
-      const side = hash(spec.seed, 402, t, j) < 0.02 ? 0 : hash(spec.seed, 403, t, j) < buyers ? 1 : -1;
-      const sweep = hash(spec.seed, 404, t, j) < 0.12 ? 1 + Math.floor(3 * hash(spec.seed, 405, t, j)) : 0;
-      const buy = side === 0 ? hash(spec.seed, 406, t, j) < 0.5 : side > 0;
-      const block = hash(spec.seed, 407, t, j) < 0.012 ? 40 + Math.floor(260 * hash(spec.seed, 408, t, j) ** 2) : 0;
-      const lot = Math.max(1, Math.round(Math.exp(1 + 0.95 * gauss(hash(spec.seed, 409, t, j), hash(spec.seed, 410, t, j)))));
+      const side = hash(spec.seed, 402, u, j) < 0.02 ? 0 : hash(spec.seed, 403, u, j) < buyers ? 1 : -1;
+      const sweep = hash(spec.seed, 404, u, j) < 0.12 ? 1 + Math.floor(3 * hash(spec.seed, 405, u, j)) : 0;
+      const buy = side === 0 ? hash(spec.seed, 406, u, j) < 0.5 : side > 0;
+      const block = hash(spec.seed, 407, u, j) < 0.012 ? 40 + Math.floor(260 * hash(spec.seed, 408, u, j) ** 2) : 0;
+      const lot = Math.max(1, Math.round(Math.exp(1 + 0.95 * gauss(hash(spec.seed, 409, u, j), hash(spec.seed, 410, u, j)))));
       second.push({
         ts_utc: t,
-        ts_ms: t * 1000 + Math.floor(1000 * hash(spec.seed, 411, t, j)),
+        ts_ms: t * 1000 + Math.floor(1000 * hash(spec.seed, 411, u, j)),
         price: (buy ? bid + 1 + sweep : bid - sweep) * spec.tick,
         size: lot + block,
         side,
@@ -153,7 +165,7 @@ export function heatBars(spec: HeatSpec): Row[] {
   for (let t = Math.ceil(spec.from / 60) * 60; t + 60 <= spec.to; t += 60) {
     if (!shown(spec, t)) continue;
     const marks = Array.from({ length: 12 }, (_, k) => on(midAt(spec, t + 5 * k)));
-    bars.push({ t, o: marks[0]!, h: Math.max(...marks), l: Math.min(...marks), c: marks[11]!, v: 800 + Math.floor(2200 * hash(spec.seed, 500, t / 60)) });
+    bars.push({ t, o: marks[0]!, h: Math.max(...marks), l: Math.min(...marks), c: marks[11]!, v: 800 + Math.floor(2200 * hash(spec.seed, 500, cyc(spec, t / 60, 60))) });
   }
   return bars;
 }

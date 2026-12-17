@@ -86,7 +86,7 @@ test("the chain states when its read expiries stood and offers a refresh", async
 test("a delayed feed's chain says so once in its head with the kernel's minutes, its D before the time the snapshot stood; a live one does not", async () => {
   const late = await shown([], { feed: "delayed", provider: "yahoo", delay_s: 900 });
   const mark = late.querySelector<HTMLElement>('[data-eid="options.delayed"]');
-  expect(mark?.textContent).toBe("DDelayed 15 min");
+  expect(mark?.textContent).toBe("D· Delayed 15m");
   expect(mark?.getAttribute("data-tip")).toMatch(/^Delayed data: .+ is 15 min delayed$/);
   expect(mark?.nextElementSibling?.getAttribute("data-eid")).toBe("options.asof");
   expect(late.querySelectorAll('[data-eid="options.delayed"]')).toHaveLength(1);

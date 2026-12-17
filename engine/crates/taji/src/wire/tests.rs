@@ -33348,7 +33348,7 @@ pub(crate) mod remote {
                 post_on(phone.door, &paired.token, path, body),
                 (
                     403,
-                    json!({ "error": "hand", "reason": "Touch ID is at your device" })
+                    json!({ "error": "hand", "reason": "the device unlock is at your computer" })
                 ),
                 "{path}"
             );

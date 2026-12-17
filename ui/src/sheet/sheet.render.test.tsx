@@ -1402,3 +1402,105 @@ test("the_arm_forms_live_grant_refusal_opens_the_live_form", async () => {
   expect(find("link.sheet")!.getAttribute("data-form")).toBe("live");
   expect(find("live.on")).not.toBeNull();
 });
+
+/** A field typed into as a person does: React hears the input event. */
+const typeInto = (input: HTMLElement, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const LIVE_KEY = flowOf("alpaca-live", [kernelStep("type", at("alpaca-live").next, at("alpaca-live").lede)]);
+const TOUCH_ID = { ...linked, vault: { ...linked.vault, device: { kind: "touchid", enrolled: true, bound: true } } };
+const LINK_VERB = "/verb/link/venue/link";
+
+test("a live form ends on the orange pane: its press waits for the fields and the tick, then posts the live link as before", async () => {
+  await mounted("alpaca-live", LIVE_KEY);
+  const pane = find("link.sheet.live.pane")!;
+  expect(pane.querySelector("h3")!.textContent).toBe("Trade real money with Alpaca?");
+  // The fixture's Alpaca has paper sealed.
+  expect(pane.textContent).toContain("Paper stays linked. You can switch back any time.");
+  expect([...find("link.sheet.live.facts")!.querySelectorAll("li")].map((one) => one.textContent)).toEqual([
+    "Orders are real. Each one spends real money.",
+    "Your agent asks first. Every live order waits for you.",
+    "Taji never moves money. No deposits, no withdrawals.",
+  ]);
+  expect(pane.contains(find("link.sheet.key"))).toBe(true);
+  // The pane says what the manifest's risk line would: no line repeats it under the pane.
+  expect(find("link.sheet")!.querySelector(".ls-foot")!.textContent).not.toContain(at("alpaca-live").risk);
+  const tick = find("link.sheet.live.ack") as HTMLInputElement;
+  expect(tick.type).toBe("checkbox");
+  expect(tick.closest("label")!.textContent).toBe("I understand orders on this account use real money.");
+  expect(find("link.sheet.submit")).toBeNull();
+  const go = find("link.sheet.live")!;
+  // No device kind here: the kernel asks none, so the press names none.
+  expect(go.textContent).toBe("Turn on live trading");
+  expect(go.hasAttribute("disabled")).toBe(true);
+
+  await typeInto(find("link.sheet.key")!, "AK1");
+  await typeInto(find("link.sheet.secret")!, "SK1");
+  expect(find("link.sheet.live")!.hasAttribute("disabled")).toBe(true);
+  await press(tick);
+  expect(find("link.sheet.live")!.hasAttribute("disabled")).toBe(false);
+  await press(find("link.sheet.live")!);
+  expect(posts).toEqual([{ url: LINK_VERB, body: { key: "AK1", secret: "SK1", env: "live", venue: "alpaca" } }]);
+});
+
+test("with Touch ID enrolled the press names it; its cancel and unavailability say so, and nothing else", async () => {
+  STATUS[LINK_VERB] = 409;
+  try {
+    await mounted("alpaca-live", LIVE_KEY, TOUCH_ID);
+    const go = find("link.sheet.live")!;
+    expect(go.textContent).toBe("Turn on live with Touch ID");
+    expect(go.querySelector("svg.lucide-fingerprint")).not.toBeNull();
+    await typeInto(find("link.sheet.key")!, "AK1");
+    await typeInto(find("link.sheet.secret")!, "SK1");
+    await press(find("link.sheet.live.ack")!);
+
+    ANSWERS[LINK_VERB] = { error: "cancelled", reason: "cancelled" };
+    await press(find("link.sheet.live")!);
+    expect(find("link.sheet.error")!.textContent).toBe("Touch ID was cancelled. Nothing was linked.");
+    // The key was secret: it goes with the post, so the press waits for it again.
+    await typeInto(find("link.sheet.key")!, "AK1");
+    await typeInto(find("link.sheet.secret")!, "SK1");
+    ANSWERS[LINK_VERB] = { error: "device_unavailable", reason: "device unavailable" };
+    await press(find("link.sheet.live")!);
+    expect(find("link.sheet.error")!.textContent).toBe("Touch ID isn't available now. Try again.");
+    expect(document.querySelectorAll('[data-eid="link.sheet.error"]')).toHaveLength(1);
+  } finally {
+    delete ANSWERS[LINK_VERB];
+  }
+});
+
+test("a live key an agent made draws masked, from that agent, and the press waits for the tick alone", async () => {
+  const made = { "alpaca-live": { ...LIVE_KEY["alpaca-live"]!, carried: ["key", "secret"], hand: HAND_WORKING } };
+  await mounted("alpaca-live", made);
+  expect(find("link.sheet.key")).toBeNull();
+  const row = find("link.sheet.key.carried")!;
+  expect(find("link.sheet.live.pane")!.contains(row)).toBe(true);
+  expect(row.textContent).toContain("••••••••");
+  expect(row.textContent).toContain(`from ${HAND_WORKING.name}`);
+  expect(row.textContent).not.toContain("Filled by your agent");
+  expect(find("link.sheet.live.made")!.textContent).toBe(`${HAND_WORKING.name} made this key, so it has seen it. Taji never shows it again.`);
+  await press(find("link.sheet.live.ack")!);
+  await press(find("link.sheet.live")!);
+  expect(posts).toEqual([{ url: LINK_VERB, body: { env: "live", venue: "alpaca" } }]);
+});
+
+test("Stay on paper closes; a live form with nothing to type draws the pane alone, no paper line without paper; a paper form draws none", async () => {
+  let closed = 0;
+  (window as unknown as { taji: { close: () => Promise<void> } }).taji = { close: async () => void closed++ };
+  await mounted("ibkr-live", flowOf("ibkr-live", []));
+  const pane = find("link.sheet.live.pane")!;
+  expect(pane.querySelector("input:not([type=checkbox])")).toBeNull();
+  expect(pane.textContent).not.toContain("Paper stays linked");
+  expect(find("link.sheet.connect")).toBeNull();
+  await press(find("link.sheet.paper")!);
+  expect(closed).toBe(1);
+  expect(posts).toEqual([]);
+  await act(async () => root!.unmount());
+
+  await mounted("alpaca-paper", flowOf("alpaca-paper", [KEY]));
+  expect(find("link.sheet.live.pane")).toBeNull();
+  expect(find("link.sheet.paper")).toBeNull();
+  expect(find("link.sheet.submit")).not.toBeNull();
+});

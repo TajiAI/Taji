@@ -85,7 +85,7 @@ function Bar({ desks, view = "desk", shown = null }: { desks: DeskRow[]; view?: 
     <>
       <button type="button" data-eid="toolbar.side" onClick={bar.toggle} />
       <Apps />
-      <LeftBar bar={bar} desks={desks} view={view} onView={(to) => void views.push(to)} onPane={(kind) => void opened.push(kind)} status={{ dot: "live", lines: ["Feed · live", "Taji · lapsed"] }}
+      <LeftBar bar={bar} desks={desks} view={view} onView={(to) => void views.push(to)} onPane={(kind) => void opened.push(kind)} status={{ dot: "live", lines: ["Live feed", "Taji reconnecting"] }}
         shown={shown}
         onChat={(ask) => {
           asks.push(ask);
@@ -396,7 +396,7 @@ test("the account menu's Connections row wears the status dot and its lines", as
   await mount(DESKS);
   await press(find("side.account")!);
   expect(find("side.account.connections.dot")!.getAttribute("data-state")).toBe("live");
-  expect(find("side.account.connections")!.getAttribute("data-tip")).toBe("Feed · live\nTaji · lapsed");
+  expect(find("side.account.connections")!.getAttribute("data-tip")).toBe("Live feed\nTaji reconnecting");
   expect(find("side.account.quit")).not.toBeNull();
 });
 
@@ -680,6 +680,6 @@ test("the link's dot is on the bar itself, its state in words, with the Account 
   await settle();
   const dot = find("side.account.link")!;
   expect(dot.getAttribute("data-state")).toBe("live");
-  expect(dot.getAttribute("aria-label")).toBe("Feed · live. Taji · lapsed");
+  expect(dot.getAttribute("aria-label")).toBe("Live feed. Taji reconnecting");
   expect(find("side.account.connections.dot")).toBeNull();
 });

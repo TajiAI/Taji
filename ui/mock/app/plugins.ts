@@ -229,6 +229,7 @@ const installedRow = (offer: Offer, enabled: boolean): PluginRow & Tree => ({
   free: false,
   kind: "data",
   mark: null,
+  card: null,
   claims: [],
   verbs: [],
   nodes: [], fields: [],

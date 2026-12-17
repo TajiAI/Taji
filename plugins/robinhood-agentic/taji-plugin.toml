@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "Your Robinhood account, reached through the tools Robinhood gives agents: market data, account reads and orders."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Agentic Trading account"
+cost = "Free"
+needs = "Robinhood sign-in"
+feed = "Real-time"
+
 [[sources]]
 id = "robinhood-agentic"
 

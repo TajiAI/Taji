@@ -47,7 +47,8 @@ export type Hand = {
 /** `carried`: the names of the fields an agent filled through `flow/secret`; their values stay in the kernel's memory. */
 export type Flow = {
   title: string;
-  plugin: string;
+  /** `null` on the kernel's own flows (`vault`, `agent`, `first`). */
+  plugin: string | null;
   form: string;
   prompt: string | null;
   steps: FlowStep[];
