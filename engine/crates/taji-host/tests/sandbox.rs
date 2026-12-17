@@ -18,6 +18,8 @@ use taji_host::{Backend, Gate, Process, Spec, sandbox};
 
 #[path = "common/alive.rs"]
 mod alive;
+#[path = "common/arch.rs"]
+mod arch;
 mod common;
 
 #[cfg(target_os = "macos")]
@@ -645,7 +647,7 @@ fn a_spawned_child_sees_only_the_policys_env() {
     // whose number is the shell's to choose; on macOS, `SHELL` and the user's
     // text encoding, as launchd gives every process. Bubblewrap clears the env first.
     #[cfg(unix)]
-    let expected = {
+    let mut expected = {
         let shlvl = env.remove("SHLVL");
         #[cfg(target_os = "macos")]
         {
@@ -667,14 +669,14 @@ fn a_spawned_child_sees_only_the_policys_env() {
     // The policy's three and the five Windows names. The container gives the
     // process its own local app data under the user's, and its temp inside that.
     #[cfg(windows)]
-    let expected = {
+    let mut expected = {
         let local = env["LOCALAPPDATA"].as_str().unwrap().to_string();
         let packages = format!(r"{}\Packages\", std::env::var("LOCALAPPDATA").unwrap());
         assert!(
             local.starts_with(&packages) && local.ends_with(r"\AC"),
             "{local}"
         );
-        let mut expected = json!({
+        json!({
             "HOME": real("data"),
             "USERPROFILE": real("data"),
             "TMPDIR": real("tmp"),
@@ -683,64 +685,29 @@ fn a_spawned_child_sees_only_the_policys_env() {
             "LOCALAPPDATA": local,
             "TEMP": format!(r"{local}\Temp"),
             "TMP": format!(r"{local}\Temp"),
-        });
-        // Windows on Arm sets it in every process from the image's machine, whatever env its parent passes.
-        if let Some(arch) =
-            windows_on_arm_processor_architecture(host_is_arm64(), std::env::consts::ARCH)
-        {
-            expected["PROCESSOR_ARCHITECTURE"] = json!(arch);
-        }
-        expected
+        })
     };
+    if let Some(arch) = arch::here() {
+        expected["PROCESSOR_ARCHITECTURE"] = json!(arch);
+    }
     assert_eq!(Value::Object(env), expected);
-}
-
-#[cfg(windows)]
-fn host_is_arm64() -> bool {
-    use windows_sys::Win32::System::SystemInformation::{
-        IMAGE_FILE_MACHINE, IMAGE_FILE_MACHINE_ARM64,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
-
-    let mut process: IMAGE_FILE_MACHINE = 0;
-    let mut native: IMAGE_FILE_MACHINE = 0;
-    // SAFETY: GetCurrentProcess returns a valid pseudo-handle; both out-pointers are valid locals.
-    let ok = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) };
-    assert_ne!(
-        ok,
-        0,
-        "IsWow64Process2 failed: {}",
-        std::io::Error::last_os_error()
-    );
-    native == IMAGE_FILE_MACHINE_ARM64
-}
-
-fn windows_on_arm_processor_architecture(
-    host_is_arm64: bool,
-    target_arch: &str,
-) -> Option<&'static str> {
-    if !host_is_arm64 {
-        return None;
-    }
-    match target_arch {
-        "aarch64" => Some("ARM64"),
-        "x86_64" => Some("AMD64"),
-        other => panic!("unexpected Windows on Arm target arch: {other}"),
-    }
 }
 
 fn windows_on_arm_env_expects_processor_architecture_by_host_and_arch() {
     assert_eq!(
-        windows_on_arm_processor_architecture(true, "aarch64"),
+        arch::windows_on_arm_processor_architecture(true, "aarch64"),
         Some("ARM64")
     );
     assert_eq!(
-        windows_on_arm_processor_architecture(true, "x86_64"),
+        arch::windows_on_arm_processor_architecture(true, "x86_64"),
         Some("AMD64")
     );
-    assert_eq!(windows_on_arm_processor_architecture(false, "x86_64"), None);
     assert_eq!(
-        windows_on_arm_processor_architecture(false, "aarch64"),
+        arch::windows_on_arm_processor_architecture(false, "x86_64"),
+        None
+    );
+    assert_eq!(
+        arch::windows_on_arm_processor_architecture(false, "aarch64"),
         None
     );
 }
