@@ -27,13 +27,12 @@ const EQUITY: InstrumentClass = InstrumentClass::Equity;
 const PRICE: &str = "100.00";
 
 /// Every provider.
-fn every() -> [ProviderId; 14] {
+fn every() -> [ProviderId; 13] {
     [
         taji_alpaca::provider(),
         taji_tradestation::provider(),
         taji_databento::provider(),
         taji_robinhood::provider(),
-        taji_robinhood_web::provider(),
         taji_massive::provider(),
         taji_ibkr::provider(),
         taji_schwab::provider(),
@@ -50,11 +49,10 @@ type Case = fn() -> Option<TradeTick>;
 
 /// `provider`'s extended-print case: its mapper's trade off its fixture.
 fn case(provider: ProviderId) -> Option<Case> {
-    let cases: [(ProviderId, Case); 8] = [
+    let cases: [(ProviderId, Case); 7] = [
         (taji_alpaca::provider(), alpaca),
         (taji_tradestation::provider(), tradestation),
         (taji_robinhood::provider(), robinhood),
-        (taji_robinhood_web::provider(), robinhood_web),
         (taji_massive::provider(), massive),
         (taji_ibkr::provider(), ibkr),
         (taji_schwab::provider(), schwab),
@@ -95,14 +93,6 @@ fn robinhood() -> Option<TradeTick> {
         "bid": "99.95", "bid_at_utc": EVENING, "ask": "100.05", "ask_at_utc": EVENING,
     });
     taji_robinhood_reads::quote_row((SPY, EQUITY, taji_robinhood::provider()), &row, NOW).1
-}
-
-fn robinhood_web() -> Option<TradeTick> {
-    let row = json!({
-        "price": 100.00, "dayVolume": 100_000.0, "eventSymbol": SPY,
-        "eventType": "TradeETH", "time": EVENING * 1_000,
-    });
-    taji_robinhood_web::source::row_pair((SPY, EQUITY), &row, NOW).1
 }
 
 fn massive() -> Option<TradeTick> {

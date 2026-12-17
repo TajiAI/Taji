@@ -81,6 +81,10 @@ struct Ground {
     read: Duration,
 }
 
+fn sweep_stored_sign_ins(state_dir: &std::path::Path, vault: &taji_secrets::UnlockedVault) {
+    crate::entitlements::data_key::remove_unseated(state_dir, vault, &taji_trading::hub::seats());
+}
+
 impl Ground {
     fn now() -> Self {
         let reading = Instant::now();
@@ -602,6 +606,9 @@ impl TradingState {
         wake: impl Fn(Wake) + Send + Sync + 'static,
     ) -> Self {
         let ground = Ground::now();
+        if let Some(vault) = &ground.vault {
+            sweep_stored_sign_ins(&ground.state_dir, vault);
+        }
         let wake: Arc<dyn Fn(Wake) + Send + Sync> = Arc::new(wake);
         tokio.spawn(sweeping(wake.clone()));
         let mut state = Self {
@@ -844,6 +851,9 @@ impl TradingState {
         tx: impl Fn(ModelEvent) + Send + Sync + 'static,
     ) -> Option<Applied> {
         let vault = ground.vault.clone();
+        if let Some(vault) = &vault {
+            sweep_stored_sign_ins(&ground.state_dir, vault);
+        }
         if let Some(hub) = self.plane.held() {
             hub.unlocked(vault.as_ref());
         }

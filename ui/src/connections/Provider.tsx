@@ -138,6 +138,8 @@ export default function ProviderPage({
   const about = aboutOf(panels, key);
   const adds = linked ? null : addsLine(node, link, forms, plugins, key);
   const on = dataOn(link, key);
+  // A provider with no form has no key to speak of: while down, its status is why.
+  const down = keyless(key, forms) ? row.down : null;
   const rawTier = venue?.tier ?? link?.data?.[key]?.tier;
   const tier = typeof rawTier === "string" ? (TIER[rawTier] ?? rawTier) : undefined;
   const [saidRow, setSaidRow] = useState<string | null>(null);
@@ -163,7 +165,7 @@ export default function ProviderPage({
   const when = (utc: number) =>
     new Date(utc * 1000).toLocaleString("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
-  const status = data ? "Linked · key in your vault" : oauth ? "Linked · signed in" : env ? "Linked · key from the environment" : "Linked · key in your vault";
+  const status = keyless(key, forms) ? `${on ? "On" : "Off"} · no key needed` : data ? "Linked · key in your vault" : oauth ? "Linked · signed in" : env ? "Linked · key from the environment" : "Linked · key in your vault";
   const unlink = async () => {
     const ok = await post("unlink", data ? "link/data/unlink" : "link/venue/unlink", data ? { provider: key } : { venue: key });
     // A refusal is said under the act, so the confirm closes over it.
@@ -198,9 +200,9 @@ export default function ProviderPage({
             {about}
           </p>
         )}
-        <span className="ppage-cap" data-eid="prov.page.status">
-          {linking ? `Linking ${linking.record}…` : linked ? status : "Not linked"}
-        </span>
+        <SaidLine className="ppage-cap" data-eid="prov.page.status">
+          {linking ? `Linking ${linking.record}…` : (down?.reason ?? (linked ? status : "Not linked"))}
+        </SaidLine>
         {env && <span className="ppage-cap">Set in the environment; Taji cannot change it here</span>}
         {!linked && <LinkActs row={row} forms={forms} flows={flows} />}
         {linked && (

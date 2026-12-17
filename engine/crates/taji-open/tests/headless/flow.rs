@@ -3,11 +3,8 @@
 //! `crypto:BTC/USD`'s book with a gap between, read by `get/taji-orderflow.depth`
 //! at `every=60`: a column for each minute of each run, none in the gap.
 
-use std::process::Command;
-
 use arrow::array::Int64Array;
 use rust_decimal::Decimal;
-use serde_json::Value;
 use taji_brokerage::reference::depth;
 use taji_brokerage::{DataProduct, ProviderId};
 use taji_trading::hub::flow::KEY_EVERY_MS;
@@ -23,38 +20,6 @@ const MIN: i64 = 60_000;
 const T0: i64 = 1_796_414_400_000;
 /// The runs, `[start, end)` ms: half an hour, a quarter-hour gap, half an hour.
 const RUNS: [(i64, i64); 2] = [(T0, T0 + 30 * MIN), (T0 + 45 * MIN, T0 + 75 * MIN)];
-
-/// `plugins/taji-orderflow` built (its own workspace) and laid in `dir/taji-orderflow`.
-fn orderflow(dir: &Path) {
-    let code = Path::new(env!("TAJI_CHECKOUT")).join("plugins/taji-orderflow");
-    let built = Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--locked",
-            "--message-format=json-render-diagnostics",
-        ])
-        .current_dir(&code)
-        .output()
-        .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let program = (String::from_utf8_lossy(&built.stdout).lines())
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|line| {
-            line["reason"] == "compiler-artifact" && line["target"]["name"] == "taji-orderflow"
-        })
-        .and_then(|line| line["executable"].as_str().map(PathBuf::from))
-        .expect("taji-orderflow's program among the artifacts");
-    let laid = dir.join("taji-orderflow");
-    std::fs::create_dir_all(&laid).unwrap();
-    for name in ["taji-plugin.toml", "SKILL.md", "indicators"] {
-        taji::paths::copy_tree(&code.join(name), &laid.join(name)).unwrap();
-    }
-    taji::paths::copy_tree(&program, &laid.join(program.file_name().unwrap())).unwrap();
-}
 
 /// The whole book at `t` ms on the `depth` schema: ten bids 99.80 to 100.25 and ten asks 100.35 to
 /// 100.80, 5 cents apart, sizes moving each second.
@@ -133,7 +98,7 @@ fn seed(store: &Path) {
 fn a_heatmap_read_at_every_60_has_columns_on_both_sides_of_a_gap_and_none_inside() {
     let root = tempfile::tempdir().unwrap();
     let plugins = root.path().join("plugins");
-    orderflow(&plugins);
+    bundled::lay_built("taji-orderflow", &plugins);
     seed(&root.path().join("store"));
     let kernel = boot_with(root, |command| {
         command.env("TAJI_PLUGINS", &plugins);

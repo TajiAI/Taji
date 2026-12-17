@@ -159,7 +159,7 @@ test("a lapsed book whose last reader stopped is never asked again", async () =>
   const stop = watchTicks("depth", "equity:SPY");
   await turn();
   const id = sent.find((one) => one.type === "stream")!.id;
-  live().frame({ type: "status", id, symbol: "SPY", provider: "robinhood-web", liveness: "disconnected", error: "robinhood-web: feed refused" });
+  live().frame({ type: "status", id, symbol: "SPY", provider: "ibkr", liveness: "disconnected", error: "ibkr: feed refused" });
   expect(held.map((one) => one.ms)).toEqual([1000]);
   stop();
   await turn();

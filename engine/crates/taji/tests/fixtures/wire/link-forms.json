@@ -1349,62 +1349,6 @@
       "waiting": null
     },
     {
-      "act": "Sign in",
-      "after": null,
-      "after_open": null,
-      "again": null,
-      "brief": {
-        "need": "Google Chrome only: you sign in on Robinhood's page, and Taji keeps the session token.",
-        "never": "Taji never places, cancels or reads an order, or reads your account. With the window on (TAJI_ROBINHOOD_WINDOW=1), it drives a signed-in Legend page with plain keys and named chart clicks, and reads only the market data that page receives. Your password and MFA stay in your browser.",
-        "reads": "Taji reads market data only.",
-        "why": "Live quotes, prints and bars pushed as Robinhood's own web app reads them, ahead of Agentic's poll."
-      },
-      "env": null,
-      "fields": [],
-      "form": "robinhood-web",
-      "group": "Data providers",
-      "handoff": true,
-      "holds": {},
-      "hosts": [],
-      "kind": "start",
-      "lede": "Sign in on Robinhood's page in your browser; your Agentic link is untouched.",
-      "next": "Sign in to Robinhood in your browser",
-      "opens": [],
-      "pairs": false,
-      "paste": false,
-      "plugin": "robinhood-web",
-      "post": {
-        "body": {
-          "venue": "robinhood-web"
-        },
-        "route": "link/venue/start"
-      },
-      "record": "robinhood-web",
-      "redo": null,
-      "refusals": {},
-      "relink": null,
-      "risk": "Uses Robinhood's web API; not officially supported by Robinhood. It can stop without notice. With the window on, Robinhood's own telemetry sees a Chrome window driven by keys.",
-      "sources": [
-        [
-          "Robinhood web app",
-          "https://robinhood.com/"
-        ]
-      ],
-      "steps": [
-        {
-          "fails": [],
-          "id": "chrome",
-          "open": null,
-          "say": "Install Google Chrome on this device; no other browser works.\nMake sure it opens a normal browser window.",
-          "title": "Have Google Chrome ready",
-          "wait_s": null,
-          "yours": false
-        }
-      ],
-      "title": "Robinhood Web",
-      "waiting": "Waiting for browser sign-in"
-    },
-    {
       "act": "Link",
       "after": null,
       "after_open": null,

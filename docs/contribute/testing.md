@@ -134,7 +134,7 @@ A walk is never a gate: it needs your keys, devices or a headed Chrome, and (`ui
 | `ui_walk.sh` | the pages, shot |
 | `engine/crates/taji-open/scripts/vendor_live.sh` | every vendor's live legs (no key: SKIP) |
 | `engine/crates/taji-open/scripts/economic_walk.py`, `lookup_probe.py` | `get/economic`; each vendor's contract-lookup claims |
-| `plugins/<id>/scripts/<id>_walk.py` | one provider: edgar, ibkr, massive, robinhood-web (`robinhood_web_walk.py`), schwab, tradestation, tradovate. Schwab accounts are live: its `order` phase runs only on your yes |
+| `plugins/<id>/scripts/<id>_walk.py` | one provider: edgar, ibkr, massive, schwab, tradestation, tradovate. Schwab accounts are live: its `order` phase runs only on your yes |
 
 ## See also
 

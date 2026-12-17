@@ -10,7 +10,7 @@ import { sentence } from "@taji/kit/book/rows";
 import { Moon, Sunrise } from "@taji/kit/ui/glyphs";
 import { hoursOf, marketAt, nowPath, tradingHours, type CalendarNode, type DayLine, type Market, type MarketEvent } from "./sessions";
 import type { Cls } from "@taji/kit/chart/instrument";
-import { useNode, type Segment } from "@taji/plugin";
+import { useNode, type DownProvider, type Segment } from "@taji/plugin";
 import Act from "@taji/kit/ui/Act";
 import { feedLines } from "@taji/kit/chart/feed";
 import Float from "@taji/kit/ui/Float";
@@ -29,6 +29,8 @@ const MARKET: Record<Market, [title: string, line: string]> = {
   overnight: ["Overnight", "Extended hours overnight."],
   closed: ["Market closed", "No trading until the next session."],
 };
+/** A down provider's title by who acts: a state is never "feed broken". */
+const DOWN: Record<DownProvider["state"], string> = { starting: "Starting", sign_in: "Needs sign-in", retrying: "Reconnecting", stopped: "Stopped" };
 const NEXT: Record<MarketEvent, (left: string) => string> = {
   post: (left) => `Post-market in ${left}.`,
   close: (left) => `Closes in ${left}.`,
@@ -87,15 +89,16 @@ export function statusOf(o: {
   /** The bars' `segments` (who supplied each stretch) and `gaps` (spans no source vouches for), `at` stamping a time;
    *  given only where the rate-limit card, which draws them, renders nothing (Legend.tsx). */
   spans?: { segments: Segment[]; gaps: [number, number][]; at: (t: number) => string };
-  /** Each down provider: its name, the kernel's reason, and its Reopen, null where it has none. */
-  down?: { name: string; reason: string; reopen: (() => void) | null }[];
+  /** Each down provider: its name, the kernel's reason, who acts (`state`), and its Reopen, null where it has none. */
+  down?: { name: string; reason: string; state: DownProvider["state"]; reopen: (() => void) | null }[];
 }): Section[] {
   // Simulated bars are not a market: no session to state.
   if (o.simulated) return [{ chip: "sim", title: "Simulated by Taji", lines: ["Simulated bars Taji generated, not a market. Nothing here can be sent."] }];
   const sections: Section[] = [];
-  const down = (o.down ?? []).map(
-    ({ name, reason, reopen }): Section => ({ chip: "down", title: `${name}: feed broken`, lines: [`${reason}.`], act: reopen ? { label: "Reopen", run: reopen } : undefined }),
-  );
+  const down = (o.down ?? []).map(({ name, reason, state, reopen }): Section => {
+    const label = state === "retrying" ? "Retry now" : state === "starting" ? null : "Reopen";
+    return { chip: "down", title: `${name}: ${DOWN[state]}`, lines: [`${reason}.`], act: reopen && label ? { label, run: reopen } : undefined };
+  });
   if (o.market) {
     const { market, event, at } = o.market;
     const [title, line] = MARKET[market];

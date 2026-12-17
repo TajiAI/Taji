@@ -58,6 +58,9 @@ export function panelRows(panels: PanelsNode, node: CoverageNode, provider: stri
 
 export type Mark = "yes" | "no" | "unmeasured" | "absent";
 
+/** `data/liveness`'s `down` entry: a linked provider whose source is down, in the kernel's words. */
+export type DownProvider = Schemas["DownProvider"];
+
 export type ProviderRow = {
   key: string;
   label: string;
@@ -74,6 +77,8 @@ export type ProviderRow = {
   on: boolean;
   /** What the plugin row says it is: a brokerage that trades, or a data provider. */
   kind: "venue" | "data";
+  /** Why its source is down and whether `link/data/reopen` starts it, off `data/liveness`; null while ready or off. */
+  down: { reason: string; reopen: boolean } | null;
 };
 
 /** The root `plugins` rows as the board needs them, in the kernel's order: a provider's kind, a feature plugin's layers and panes. */
@@ -155,8 +160,17 @@ function keysOf(node: CoverageNode): string[] {
 /** Whether Taji reads `key`'s data: `link.data.<key>.enabled`, absent is on. Off leaves its accounts linked and tradable. */
 export const dataOn = (link: LinkNode | undefined, key: string): boolean => link?.data?.[key]?.enabled !== false;
 
-/** `forms` are the served link forms (`GET /read/link/forms`), each row's door its plugin's first; `plugins` the root rows, whose order the rows keep. */
-export function providers(node: CoverageNode, link: LinkNode | undefined, forms: LinkForm[], plugins: PluginKind[]): ProviderRow[] {
+/** `key`'s entry in `data/liveness`'s `down` while Taji reads it; null while ready or off. */
+export function downOf(down: DownProvider[], link: LinkNode | undefined, key: string): ProviderRow["down"] {
+  const one = dataOn(link, key) ? down.find((row) => row.provider === key) : undefined;
+  return one ? { reason: one.reason, reopen: one.reopen } : null;
+}
+
+/**
+ * `forms` are the served link forms (`GET /read/link/forms`), each row's door its plugin's first; `plugins` the root
+ * rows, whose order the rows keep; `down` is `data/liveness`'s, left empty by a caller that draws no row's state.
+ */
+export function providers(node: CoverageNode, link: LinkNode | undefined, forms: LinkForm[], plugins: PluginKind[], down: DownProvider[] = []): ProviderRow[] {
   const offered = new Set(keysOf(node));
   return plugins.filter((one) => offered.has(one.id)).map(({ id: key, kind }) => {
     const orders = node.execution.filter((row) => row.venue === key);
@@ -178,7 +192,7 @@ export function providers(node: CoverageNode, link: LinkNode | undefined, forms:
       feeRank = fee === "free" ? 0 : fee === "metered" ? 1 : Infinity;
     }
     const measured = [...orders, ...data].find((row) => row.measured !== NOT_MEASURED)?.measured ?? null;
-    return { key, label: named(key), form: formOf(key, forms), linked, unseated, tier, feeRank, fee, measured, on: dataOn(link, key), kind };
+    return { key, label: named(key), form: formOf(key, forms), linked, unseated, tier, feeRank, fee, measured, on: dataOn(link, key), kind, down: downOf(down, link, key) };
   });
 }
 

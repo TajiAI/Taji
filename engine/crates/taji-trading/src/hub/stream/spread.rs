@@ -379,7 +379,7 @@ mod tests {
         let price = |cents: i64| Decimal::new(cents, 2);
         TickEvent::Quote(
             quote_tick(
-                (key, InstrumentClass::Option, taji_robinhood_web::provider()),
+                (key, InstrumentClass::Option, taji_ibkr::provider()),
                 [bid.map(price), ask.map(price), None, None],
                 (Some(at), at),
                 None,
@@ -441,11 +441,11 @@ mod tests {
     /// while it streams: the hub drops with its last outside handle.
     #[tokio::test]
     async fn a_spread_composed_through_a_cx_keeps_no_hub_alive() {
-        let (hub, opens) = faked(&[taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let taji_brokerage::Subject::Spread(legs) = spread().parse().expect("a spread") else {
             panic!("a spread");
         };
-        let cx = hub.cx(taji_robinhood_web::provider());
+        let cx = hub.cx(taji_ibkr::provider());
         let (tx, _rx) = crate::hub::tick_channel(16);
         let task = tokio::spawn(async move { cx.composed(legs, tx).await });
         settle("both legs opened", || keys(&opens).len() == 2).await;
@@ -460,7 +460,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_composed_spread_nets_each_leg_tick_once_every_leg_is_priced() {
-        let (hub, opens) = faked(&[taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let mut feed = composed(&hub, &opens).await;
         assert_eq!(keys(&opens), [LONG, SHORT]);
         assert_eq!(feed.native(&spread().parse().unwrap()), Some(false));
@@ -486,14 +486,14 @@ mod tests {
     /// so its row's `last` stays null.
     #[tokio::test]
     async fn a_spread_carries_no_trade() {
-        let (hub, opens) = faked(&[taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let mut feed = composed(&hub, &opens).await;
         priced(&opens);
         let mut updates = drained(&mut feed, nets_of(1)).await;
         let trade = TradeTick {
             symbol: LONG.into(),
             class: InstrumentClass::Option,
-            provider: taji_robinhood_web::provider(),
+            provider: taji_ibkr::provider(),
             price: Decimal::new(510, 2),
             size: Some(Decimal::ONE),
             exchange: None,
@@ -523,7 +523,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_consumers_share_one_spread_upstream() {
-        let (hub, opens) = faked(&[taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let mut first = composed(&hub, &opens).await;
         let mut second = open(&hub, &spread()).expect("served");
         priced(&opens);
@@ -534,7 +534,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_plain_leg_stream_shares_its_upstream_with_the_spread() {
-        let (hub, opens) = faked(&[taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let mut leg = open(&hub, &format!("option:{LONG}")).expect("served");
         let mut feed = open(&hub, &spread()).expect("served");
         settle("the short leg opened", || keys(&opens).len() == 2).await;
@@ -548,7 +548,7 @@ mod tests {
     /// a row or after one; live again once re-priced.
     #[tokio::test]
     async fn a_leg_with_no_ask_or_crossed_shuts_the_spread_naming_it() {
-        let (hub, opens) = faked(&[taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let mut feed = composed(&hub, &opens).await;
         send(&opens, LONG, book(LONG, Some(500), None, 10));
         send(&opens, SHORT, book(SHORT, Some(200), Some(210), 20));
@@ -578,7 +578,7 @@ mod tests {
         let Ok(taji_brokerage::Subject::Spread(legs)) = spread().parse() else {
             panic!("a spread")
         };
-        let mut spread = super::Composed::new(&legs, taji_robinhood_web::provider());
+        let mut spread = super::Composed::new(&legs, taji_ibkr::provider());
         let mut on = |key, bid, ask| match book(key, bid, ask, 1) {
             TickEvent::Quote(quote) => spread.on(Update::Quote(quote)),
             _ => unreachable!(),
@@ -625,7 +625,7 @@ mod tests {
         let Ok(taji_brokerage::Subject::Spread(legs)) = condor.parse() else {
             panic!("a spread")
         };
-        let mut spread = super::Composed::new(&legs, taji_robinhood_web::provider());
+        let mut spread = super::Composed::new(&legs, taji_ibkr::provider());
         let mut on = |key, bid, ask| match book(key, bid, ask, 1) {
             TickEvent::Quote(quote) => spread.on(Update::Quote(quote)),
             _ => unreachable!(),
@@ -648,7 +648,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_lapsed_leg_frames_disconnected_naming_the_leg() {
-        let (hub, opens) = faked(&[taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let mut feed = composed(&hub, &opens).await;
         priced(&opens);
         send(&opens, SHORT, TickEvent::Lapsed("closed".into()));
@@ -665,7 +665,7 @@ mod tests {
     /// next provider, every leg with it.
     #[tokio::test]
     async fn legs_from_two_providers_never_mix() {
-        let (hub, opens) = faked(&[taji_schwab::provider(), taji_robinhood_web::provider()]);
+        let (hub, opens) = faked(&[taji_schwab::provider(), taji_ibkr::provider()]);
         let mut feed = composed(&hub, &opens).await;
         let first = opens.lock().expect("the opens")[0].1;
         send(&opens, SHORT, TickEvent::PlanRefused("not entitled".into()));

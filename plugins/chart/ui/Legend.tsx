@@ -762,9 +762,10 @@ export function indicatorTableProps({ name, item, timeframe }: { name: string; i
 type Custom = { desk: string; path: string; chip: { indicator: string; chart: string; binding: string; fault: Fault }; table: TableProps | null };
 
 /** A down provider as the status card reads it: its name, its reason, and its Reopen where the kernel says it reopens. */
-const downRow = ({ provider, reason, reopen }: DownProvider) => ({
+const downRow = ({ provider, reason, reopen, state }: DownProvider) => ({
   name: providerName(provider),
   reason,
+  state,
   reopen: reopen
     ? async () => {
         const answer = await verb("link/data/reopen", { provider });

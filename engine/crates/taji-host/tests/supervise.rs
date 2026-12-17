@@ -697,7 +697,7 @@ fn a_sidecar_past_its_ceiling_is_ended_with_the_sentence() {
                 panic!("{backend:?}: no end in the hang guard");
             };
             assert_eq!(
-                end.breach.as_deref(),
+                end.breach.as_deref().map(common::unmeasured).as_deref(),
                 Some("ceiling: memory past 64 MiB"),
                 "{backend:?}: {end:?}"
             );
@@ -746,7 +746,7 @@ fn a_ceiling_counts_a_descendant_whose_parent_exited() {
                 panic!("{backend:?}: no end in the hang guard");
             };
             assert_eq!(
-                end.breach.as_deref(),
+                end.breach.as_deref().map(common::unmeasured).as_deref(),
                 Some("ceiling: memory past 64 MiB"),
                 "{backend:?}: {end:?}"
             );

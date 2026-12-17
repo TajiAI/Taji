@@ -49,7 +49,7 @@ import { filing, FILINGS, filingScenes, type Kit } from "./filings";
 import { holdingsScenes } from "./holdings";
 import { ownershipScenes } from "./ownership";
 import { secDepthScenes } from "./secdepth";
-import { APPS_OFFERS, APPS_ROWS, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
+import { APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
 import { SPY_SMILE, statsHistory, statsPanes, statsStrip } from "./optstats";
 import { heatBars, heatDepth, heatPrints, HEAT_PLUGIN, type HeatSpec } from "./heat";
@@ -9619,20 +9619,35 @@ SCENES.push(
     ] as const
   ).map(([id, title, patch]) => ({ id, title, url: "?view=desk", tree: axisScene({ ...TICKER, ...patch }), book: PAPER })),
   { id: "bar-open", title: "The left bar open: the pages, three desks, the second current, The Wheel folded, the account and Plugins at its foot", url: "?view=desk", tree: barScene(), book: PAPER, settings: { "taji.bar.folded": [WHEEL] } },
-  { id: "apps", title: "The Plugins dialog over the dimmed frame: Brief installed, Hello in development, Taji's built-in panes, the four plugins shipped with it and Tailscale, its helper outside the sandbox, Tide, Ping and Solo available", url: "?view=desk", tree: { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }, book: PAPER, press: ["Plugins"] },
+  ...(
+    [
+      ["apps", {}],
+      ["apps-wide", { width: 1440, height: 1000 }],
+      // under 900 the bar is a drawer: Sidebar opens it
+      ["apps-narrow", { width: 800, height: 1000, press: ["Sidebar", "Plugins"] }],
+    ] as [string, Pick<Scene, "width" | "height" | "press">][]
+  ).map(([id, size]): Scene => ({
+    id,
+    title: `The Plugins dialog over the dimmed frame${size.width ? ` at ${size.width} × ${size.height}` : ""}: Plugins over its say line; Brief under Installed with its pane, Hello under Development; under Built in the Taji card with its panes and chart layers, GEX, Order flow, Dark pool and Sector heatmap with their marks, and Robinhood Web, its helper running with your access; Tide, Ping and Solo under Available, each card a mark tile, a by-line where one says something, its description and one line of what it adds`,
+    url: "?view=desk",
+    tree: { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS },
+    book: PAPER,
+    press: ["Plugins"],
+    ...size,
+  })),
   {
     id: "apps-empty",
-    title: "The Plugins dialog with nothing installed and the index unreadable: its sentence and the kernel's reason where Available stands",
+    title: "The Plugins dialog with nothing installed and no plugin registry set up: no Installed or Available section, no alert, the foot line asking your agent to write a plugin",
     url: "?view=desk",
     tree: { ...barScene(), plugins: APPS_ROWS.filter((row) => row.source === "build") },
     unread: { "plugins/index": { status: 503, body: { error: "no_registry", reason: "the setting taji.plugins.registry names no registry" } } },
     book: PAPER,
     press: ["Plugins"],
   },
-  { id: "apps-opaque", title: "The Plugins dialog under reduced transparency: the glass solid", url: "?view=desk", tree: { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }, book: PAPER, press: ["Plugins"] },
+  { id: "apps-opaque", title: "The Plugins dialog under reduced transparency: the same cards on solid glass", url: "?view=desk", tree: { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }, book: PAPER, press: ["Plugins"] },
   {
     id: "apps-shipped",
-    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it waits for your consent, its helper named, with Turn on; Tailscale's helper runs outside the sandbox",
+    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood Web's helper runs with your access, outside Taji's sandbox",
     url: "?view=desk",
     tree: { ...barScene(), plugins: [...APPS_ROWS, scanRow(false)], "plugins/index": APPS_OFFERS },
     book: PAPER,
@@ -9640,9 +9655,17 @@ SCENES.push(
   },
   {
     id: "apps-budget",
-    title: "The Plugins dialog with GEX able to buy data while its backfill runs: under Built in its data budget, $25.00, $3.20 spent, and Set budget",
+    title: "The Plugins dialog with GEX able to buy data while its backfill runs: under Built in its data budget, $25.00, $3.20 spent, and Set budget at its card's foot",
     url: "?view=desk",
     tree: { ...barScene(), plugins: BUDGET_ROWS, "plugins/index": APPS_OFFERS },
+    book: PAPER,
+    press: ["Plugins"],
+  },
+  {
+    id: "apps-states",
+    title: "The Plugins dialog's states: Brief On, LIVE beside its name, its Trades line, Turn off and Remove; Echo installed and Off, its pane, Turn on and Remove",
+    url: "?view=desk",
+    tree: { ...barScene(), plugins: APPS_STATES, "plugins/index": APPS_OFFERS },
     book: PAPER,
     press: ["Plugins"],
   },
@@ -16365,7 +16388,7 @@ SCENES.push(
   },
   {
     id: "written-source-apps",
-    title: "The Plugins dialog with Levels under Yours: by Yours, levels@1 · On, its Levels layer, the one host a.example.com and Turn off, no Remove",
+    title: "The Plugins dialog with Levels under Yours, written by your agent: levels@1, On, its Levels chart layer, the one host a.example.com and Turn off, no Remove",
     url: "?view=desk",
     tree: { ...barScene(), plugins: [...APPS_ROWS, writtenRow(1, ["a.example.com"])], "plugins/index": APPS_OFFERS },
     book: PAPER,
@@ -16373,7 +16396,7 @@ SCENES.push(
   },
   {
     id: "written-source-added-apps",
-    title: "The Plugins dialog after Levels' second version added a host: levels@2 · On, a.example.com and b.example.com, Turn off",
+    title: "The Plugins dialog after Levels' second version added a host: levels@2, On, a.example.com and b.example.com, Turn off",
     url: "?view=desk",
     tree: { ...barScene(), plugins: [...APPS_ROWS, writtenRow(2, ["a.example.com", "b.example.com"], ["b.example.com"])], "plugins/index": APPS_OFFERS },
     book: PAPER,
