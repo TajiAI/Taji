@@ -1366,6 +1366,113 @@ function footprintScene(read: [number, number] | null, under = false): Tree {
   return { ...tree, [view]: { ...(tree[view] as object), visible_range: { start_utc: first, end_utc: last } } };
 }
 
+/** The docs home's order-flow loop (`film/plugins.ts`): ESZ26's book a second, prints and best bid and ask, repeating every
+ *  `period` (`FLOW_BARS` minutes), recorded from half an hour before the period ending at `FLOW_NOW`; the reel adds a minute a
+ *  beat past it, so a whole period on the chart has scrolled by and the plot is back where it began. `FLOW_NOW` is 10:00 ET:
+ *  the take's clock runs in regular hours, and its book, 130 levels a side, fills the plot's every price, so no halt, reopening
+ *  or shading of the bars before 09:30 shows mid-loop. Its prints are
+ *  few enough that the bubbles' read holds the whole take under the layer's 8,000 rows: past that, each bar the reel adds
+ *  rereads the view, faster than the read can finish. */
+export const FLOW_BARS = 240;
+export const FLOW_NOW = Date.UTC(2026, 8, 30, 14) / 1000;
+export const FLOW_SPEC: HeatSpec = { ...HEAT_BASE, seed: 11, half: 130, from: FLOW_NOW - FLOW_BARS * 60 - 1800, to: FLOW_NOW, rate: 0.25, period: FLOW_BARS * 60 };
+
+/** ESZ26 1m under the heatmap on the slate ramp, the trade bubbles and the best bid and ask stepped in place of the candles,
+ *  its last `FLOW_BARS` bars in view and the price scale locked about them, so the reel's minutes scroll the plot and nothing
+ *  rescales. A period's book is too many rows to hold: its depth and prints nodes carry `heat`. */
+function flowScene(): Tree {
+  const on = heatChart(FLOW_SPEC);
+  const tree = layersChart(
+    [{ ...HEAT_LAYERS[0]!, style: { ramp: "slate", scale: "sqrt", lower_percentile: 40 } }, { ...HEAT_LAYERS[1]!, style: { min_size: 70 } }, { id: "0199a1b2-0000-7000-8000-0000000005c4", layer: "taji-orderflow.bbo", name: "Best bid and ask", product: "taji-orderflow.bbo", query: "symbols=future:ESZ26", style: {} }],
+    [HEAT_PLUGIN],
+    { "taji-orderflow.depth": { rows: [], heat: FLOW_SPEC }, "taji-orderflow.prints": { rows: [], heat: FLOW_SPEC }, "taji-orderflow.bbo": heatDepth(FLOW_SPEC, FLOW_SPEC.from, FLOW_SPEC.to).map(({ ts_utc, bid, ask }) => ({ ts_utc, bid, ask })) },
+    on,
+  );
+  const seen = on.rows.slice(-FLOW_BARS);
+  const [lo, hi] = [Math.min(...seen.map((r) => r.l)), Math.max(...seen.map((r) => r.h))];
+  const view = `desk/${DESK}/chart/1/view`;
+  const was = tree[view] as { settings?: object };
+  tree[view] = { ...was, visible_range: { start_utc: seen[0]!.t, end_utc: seen.at(-1)!.t }, price_range: { low: String(lo - 4), high: String(hi + 4) } };
+  return loopLook(tree, { body: false, border: false, wick: false, last_value: false, last_line: false, countdown: false });
+}
+
+/** A docs-home loop's chart settings: no candle-change words in the legend, its layers folded to one line. */
+const LOOP_LOOK = { bar_change: false, indicators_folded: true };
+const loopLook = (tree: Tree, settings: object): Tree => {
+  const view = `desk/${DESK}/chart/1/view`;
+  const was = tree[view] as { settings?: object };
+  return { ...tree, [view]: { ...was, settings: { ...was.settings, ...LOOP_LOOK, ...settings } } };
+};
+
+/** The docs home's GEX loop: SPX 5m under `taji-gex`'s levels, strike profile and curve, the reel moving the forming bar. */
+const gexLoop = (): Tree => loopLook(layersChart(GEX_LAYERS, [GEX_PLUGIN], GEX_PRODUCTS), {});
+
+/** The docs home's dark pool loop: SPY 1m for the 50 minutes to NOW, a block printed off-exchange every few minutes (`DARK.prints`),
+ *  their notional by price docked at the axis; the reel moves the forming bar (`DARK.bar`) and reports blocks into the minutes before it. */
+const darkBars = walk(50, 60, 672, 2.4, 0.01).map((row, i, all) => (i === all.length - 1 ? { ...row, closed: false } : row));
+export const darkPrint = (price: number, k: number, at: number) => {
+  const size = 1_600 + ((k * 7919) % 9) * 1_400;
+  return { ts_utc: Math.floor(at), ts_ms: Math.round(at * 1000), price, size, notional: price * size, side: 0 };
+};
+export const DARK = {
+  prints: darkBars.slice(0, -1).flatMap((bar, i) => (i % 3 === 1 || i % 7 === 4 ? [darkPrint(Number((bar.l + (bar.h - bar.l) * ((i * 0.618) % 1)).toFixed(2)), i, bar.t + 20 + ((i * 13) % 30))] : [])),
+  bars: darkBars,
+  bar: darkBars.at(-1)!,
+};
+/** `taji-darkpool.levels`' row over `prints`: their notional summed by price, at the newest one's second. */
+/** The off-exchange levels of `prints` as of second `at` (the newest print's by default). */
+export const darkLevels = (prints: typeof DARK.prints, at = prints.at(-1)!.ts_utc) => {
+  const by = new Map<number, number>();
+  for (const one of prints) by.set(Number(one.price.toFixed(1)), (by.get(Number(one.price.toFixed(1))) ?? 0) + one.notional);
+  const price = [...by.keys()].sort((a, b) => a - b);
+  return { ts_utc: at, price, value: price.map((p) => by.get(p)!) };
+};
+const DARK_PLUGIN = pluginRow("taji-darkpool", { layers: ["taji-darkpool.prints", "taji-darkpool.levels"], products: ["taji-darkpool.prints", "taji-darkpool.levels"] });
+const darkLoop = (): Tree =>
+  loopLook(
+    layersChart(
+      [
+        { id: "0199a1b2-0000-7000-8000-0000000005d1", layer: "taji-darkpool.prints", name: "Off-exchange prints", product: "taji-darkpool.prints", query: "symbols=equity:SPY", style: { min_size: 1 } },
+        { id: "0199a1b2-0000-7000-8000-0000000005d2", layer: "taji-darkpool.levels", name: "Off-exchange levels", product: "taji-darkpool.levels", query: "symbols=equity:SPY", style: {} },
+      ],
+      [DARK_PLUGIN],
+      { "taji-darkpool.prints": DARK.prints, "taji-darkpool.levels": [darkLevels(DARK.prints)] },
+      { symbol: "SPY", timeframe: "1m", rows: darkBars, spec: EQUITY },
+    ),
+    {},
+  );
+
+/** The docs home's sector loop's members of `$SPX`, by sector: symbol and index weight, %. Their figures are made up. */
+const SECTOR_LOOP: [string, [string, number][]][] = [
+  ["Information Technology", [["NVDA", 7.2], ["AAPL", 7], ["MSFT", 6.6], ["AVGO", 2.4], ["ORCL", 0.9], ["CRM", 0.6], ["AMD", 0.6], ["CSCO", 0.5], ["ADBE", 0.4]]],
+  ["Communication Services", [["GOOGL", 4], ["META", 2.8], ["NFLX", 0.8], ["TMUS", 0.5], ["DIS", 0.4]]],
+  ["Consumer Discretionary", [["AMZN", 4.1], ["TSLA", 2], ["HD", 0.8], ["MCD", 0.5], ["BKNG", 0.4], ["NKE", 0.2]]],
+  ["Financials", [["BRK.B", 1.7], ["JPM", 1.5], ["V", 1.1], ["MA", 0.9], ["BAC", 0.6], ["WFC", 0.5], ["GS", 0.4]]],
+  ["Health Care", [["LLY", 1.4], ["UNH", 0.8], ["JNJ", 0.8], ["ABBV", 0.7], ["MRK", 0.5], ["TMO", 0.4]]],
+  ["Industrials", [["GE", 0.6], ["CAT", 0.5], ["RTX", 0.4], ["UBER", 0.4], ["HON", 0.3], ["UNP", 0.3]]],
+  ["Consumer Staples", [["WMT", 0.9], ["COST", 0.8], ["PG", 0.7], ["KO", 0.5], ["PEP", 0.4]]],
+  ["Energy", [["XOM", 0.9], ["CVX", 0.5], ["COP", 0.3]]],
+  ["Utilities", [["NEE", 0.3], ["SO", 0.2], ["DUK", 0.2]]],
+  ["Real Estate", [["PLD", 0.2], ["AMT", 0.2], ["EQIX", 0.15]]],
+  ["Materials", [["LIN", 0.4], ["SHW", 0.15], ["FCX", 0.1]]],
+];
+/** The sector loop's beats: each member's change runs one period over them, so the last beat's map is the first's. */
+export const SECTOR_BEATS = 10;
+/** `get/constituents` at beat `k`: each member's day change a slow swing about a figure of its own, its sector's lean in it. */
+export function sectorRows(k: number): Record<string, unknown>[] {
+  return SECTOR_LOOP.flatMap(([sector, members], s) =>
+    members.map(([symbol, weight], m) => {
+      const pct = 1.1 * Math.sin(s * 2.1) + 0.9 * Math.sin(m * 1.7 + s) + 0.8 * Math.sin((2 * Math.PI * k) / SECTOR_BEATS + m * 0.9 + s * 1.3);
+      const last = 40 + ((symbol.charCodeAt(0) * 37 + m * 91) % 460);
+      return { symbol, name: `${symbol[0]}${symbol.slice(1).toLowerCase()} Inc.`, sector, industry: null, weight: String(weight), last: last.toFixed(2), change: ((last * pct) / 100).toFixed(2), change_pct: pct.toFixed(2), delayed: false, knowable_utc: NOW - 60, sources: ["weight", "sector", "last"].map((column) => ({ column, provider: "fixture" })) };
+    }),
+  );
+}
+/** The docs home's sector loop: the sector map alone on the desk. */
+function sectorLoop(): Tree {
+  return { ...canvasScene(stackOf([2]), [{ paneId: 2, kind: "taji-sectors.map" }], 2), "get/constituents": { rows: sectorRows(0) } };
+}
+
 /** ESZ26 daily with the footprint bound: a `main` layer reads nothing off a daily timeframe. */
 const footprintDaily = (): Tree => layersChart([FOOT_LAYER], [FOOT_PLUGIN], { "taji-orderflow.footprint": [] }, { ...heatChart(FOOT_SPEC), timeframe: "D", rows: walk(120, 86_400, 6030, 80, 0.25) });
 
@@ -6414,6 +6521,10 @@ export const SCENES: Scene[] = [
   { id: "heatmap-gap", title: "heatmap with the recorder down for six minutes: those columns draw not recorded as hatching on the plot's ground, never as an empty book or a ramp colour", url: "?view=desk", tree: heatScene(HEAT_GAP), book: PAPER, width: 960, height: 600 },
   { id: "heatmap-day", title: "ESZ26 1m over the 23-hour Globex day, 82,800 book columns made by the mock kernel by the second, the 17:00 ET halt not recorded", url: "?view=desk", tree: heatScene(HEAT_DAY), book: PAPER, width: 960, height: 600 },
   { id: "heatmap-day-bubbles", title: "heatmap-day with the trade bubbles over it", url: "?view=desk", tree: heatScene(HEAT_DAY, {}, true), book: PAPER, width: 960, height: 600 },
+  { id: "plugin-orderflow", title: "The docs home's order-flow loop: ESZ26 1m alone, the left bar and drawing strip off, the book's heatmap on the slate ramp, the trade bubbles and the best bid and ask in place of the candles, four hours of a tape that repeats every four", url: "?view=desk", tree: flowScene(), book: PAPER, settings: { "taji.bar": "closed", "taji.strip": false }, width: 1236, height: 953, now: FLOW_NOW },
+  { id: "plugin-gex", title: "The docs home's GEX loop: SPX 5m alone, the left bar and drawing strip off, taji-gex's levels across the price, its strike profile and curve docked at the axis", url: "?view=desk", tree: gexLoop(), book: PAPER, settings: { "taji.bar": "closed", "taji.strip": false }, width: 1236, height: 925 },
+  { id: "plugin-darkpool", title: "The docs home's dark pool loop: SPY 1m alone, the left bar and drawing strip off, blocks printed off-exchange as bubbles over the candles and their notional by price docked at the axis", url: "?view=desk", tree: darkLoop(), book: PAPER, settings: { "taji.bar": "closed", "taji.strip": false }, width: 1236, height: 925 },
+  { id: "plugin-sectors", title: "The docs home's sector loop: the sector map alone, the left bar off, $SPX's members by sector sized by index weight and coloured by the day's change", url: "?view=desk", tree: sectorLoop(), plugin: () => import("../../../plugins/taji-sectors/ui/plugin"), book: PAPER, settings: { "taji.bar": "closed" }, width: 1236, height: 925 },
   { id: "bubbles", title: "heatmap with the trade bubbles over it: a pie disc per 8 px slice and price bucket, green for the buyers' share and red for the sellers', discs whose centres nearly coincide merged, radius by size from 4 px to 6% of the plot's height, the smallest 60% of groups hidden", url: "?view=desk", tree: heatScene(HEAT_BASE, {}, true), book: PAPER, width: 960, height: 600 },
   { id: "footprint", title: "ESZ26 5m, 11 of 30 bars at a readable zoom, Volume footprint: each bar's sell size at every price left and buy size right of a thin candle, the side's share of the bar's largest in four steps of strength, the sizes printed in the cells", url: "?view=desk", tree: footprintScene(FOOT_READ), book: PAPER, width: 960, height: 600 },
   { id: "footprint-far", title: "footprint zoomed out to all 30 bars: the coloured cells alone, no numbers, the candles thin", url: "?view=desk", tree: footprintScene(null), book: PAPER, width: 960, height: 600 },

@@ -18,6 +18,7 @@ import { ch3 } from "./film/ch3";
 import { ch4 } from "./film/ch4";
 import { ch5 } from "./film/ch5";
 import { ch6 } from "./film/ch6";
+import { darkpool, gex, orderflow, sectors } from "./film/plugins";
 import { drag, FPS, leftEnd, load, mark, page, press, shoot, wait } from "./film/kit";
 import { serveProd } from "./prod";
 import { PACKED } from "./packed";
@@ -42,7 +43,7 @@ async function probe() {
   await wait(1200);
 }
 
-const REELS: Record<string, () => Promise<void>> = { ch1, ch2, ch3, ch4, ch5, ch6, probe };
+const REELS: Record<string, () => Promise<void>> = { ch1, ch2, ch3, ch4, ch5, ch6, probe, orderflow, gex, darkpool, sectors };
 const CHAPTERS = ["ch1", "ch2", "ch3", "ch4", "ch5", "ch6"];
 // 6 at once filmed the site reel in 2:32, 3 in 4:34: a chapter's frame takes about as long either way.
 const PARALLEL = 6;
