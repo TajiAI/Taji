@@ -7,7 +7,7 @@ mark = { file = "ui/mark.svg" }
 [card]
 value = "Agentic Trading account"
 cost = "Free"
-needs = "Robinhood sign-in"
+needs = "Robinhood Agentic account"
 feed = "Real-time"
 
 [[sources]]

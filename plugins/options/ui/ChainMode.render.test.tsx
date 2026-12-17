@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { registerDom, until } from "@taji/kit/test/dom";
 import { chainsArrow, install, live, sent } from "@taji/plugin/test";
-import type { ChainBody, ChainRow } from "@taji/plugin";
+import { Refused, type ChainBody, type ChainRow } from "@taji/plugin";
 import ChainMode from "./ChainMode";
 
 registerDom();
@@ -52,6 +52,28 @@ async function shown(held: ChainRow[] = [], fed: Pick<ChainBody, "feed" | "provi
   await until(() => host.querySelector('.ox-row') !== null);
   return host;
 }
+
+test("a listing no source serves is the pane's empty state: the kernel's reason and the providers to link", async () => {
+  install();
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  const refused = new Refused("get/chains", 501, { error: "not_served", product: "chains", reason: "yahoo is not running: no Python" });
+  client.getQueryCache().build(client, { queryKey: ["data", `get/chains?symbols=${encodeURIComponent(ITEM)}&strikes=0`] }).setState({ status: "error", error: refused, fetchStatus: "idle" });
+  client.setQueryData(["read", "data/coverage/option"], { rows: [{ product: "chains", extend: [{ link: "alpaca" }, { link: "schwab" }] }] });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  roots.push(root);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <ChainMode underlying={ITEM} onUnderlying={() => {}} />
+      </QueryClientProvider>,
+    ),
+  );
+  const said = host.querySelector('[data-eid="options.unserved"]')?.textContent;
+  expect(said).toContain("The option chain is not served by your linked providers");
+  expect(said).toContain("Yahoo is not running: no Python");
+  expect(said).toMatch(/Served by: alpaca, schwab/i);
+});
 
 test("overflowing, only the chain header's two sides are keyboard stops; a row's sides stay plain however many rows", async () => {
   const host = await shown();
