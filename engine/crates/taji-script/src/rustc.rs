@@ -4,6 +4,7 @@
 //! its process group past [`WALL`] or [`RESIDENT`]. A refusal is rustc's own error-level diagnostics.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -447,21 +448,47 @@ fn resident_of(system: &mut System, root: Pid) -> u64 {
         // Linux lists each thread as a process holding the whole process's memory.
         ProcessRefreshKind::nothing().with_memory().without_tasks(),
     );
-    let descends = |mut pid: Pid| loop {
-        if pid == root {
-            return true;
-        }
-        match system.process(pid).and_then(|p| p.parent()) {
-            Some(parent) if parent != pid => pid = parent,
-            _ => return false,
-        }
-    };
-    system
+    let seen: Vec<_> = system
         .processes()
         .values()
-        .filter(|p| descends(p.pid()))
-        .map(|p| p.memory())
+        .map(|p| (p.pid(), p.parent(), p.start_time(), p.memory()))
+        .collect();
+    let tree = descendants(
+        root,
+        seen.iter().map(|&(pid, parent, at, _)| (pid, parent, at)),
+    );
+    seen.iter()
+        .filter(|(pid, ..)| tree.contains(pid))
+        .map(|&(.., memory)| memory)
         .sum()
+}
+
+/// `root` and its descendants among `(pid, parent, start time)`, found top-down so a parent cycle, which
+/// Windows' reused pids make, is never walked; a child that started before its parent names a recycled pid
+/// and is left out.
+fn descendants(
+    root: Pid,
+    procs: impl IntoIterator<Item = (Pid, Option<Pid>, u64)>,
+) -> HashSet<Pid> {
+    let (mut started, mut children) = (HashMap::new(), HashMap::<Pid, Vec<Pid>>::new());
+    for (pid, parent, at) in procs {
+        started.insert(pid, at);
+        if let Some(parent) = parent {
+            children.entry(parent).or_default().push(pid);
+        }
+    }
+    let mut tree = HashSet::new();
+    let mut next = vec![(root, 0)];
+    while let Some((pid, after)) = next.pop() {
+        let Some(&at) = started.get(&pid) else {
+            continue;
+        };
+        if at < after || !tree.insert(pid) {
+            continue;
+        }
+        next.extend(children.get(&pid).into_iter().flatten().map(|&c| (c, at)));
+    }
+    tree
 }
 
 fn kill(child: &mut Child) {
@@ -1021,5 +1048,29 @@ mod heavy_tests {
         assert!(v.status.success());
         let v = String::from_utf8(v.stdout).unwrap();
         assert!(v.starts_with(&format!("rustc {channel} ")), "{v}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(n: u32) -> Pid {
+        Pid::from_u32(n)
+    }
+
+    /// A parent cycle outside `root`'s tree ends the walk, and a recycled pid's child is not a descendant.
+    #[test]
+    fn descendants_ignore_parent_cycles_and_recycled_pids() {
+        let procs = [
+            (p(1), None, 10),
+            (p(2), Some(p(1)), 20),
+            (p(3), Some(p(2)), 30),
+            (p(4), Some(p(2)), 5), // started before its parent: a recycled pid
+            (p(7), Some(p(8)), 1), // a cycle not holding root
+            (p(8), Some(p(7)), 1),
+            (p(9), Some(p(8)), 1),
+        ];
+        assert_eq!(descendants(p(1), procs), HashSet::from([p(1), p(2), p(3)]));
     }
 }
