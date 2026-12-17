@@ -232,3 +232,9 @@ test("no window screen's source names a TAJI_ env variable", () => {
   const files = [...new Bun.Glob("{ui/src,plugins/*/ui}/**/*.tsx").scanSync({ cwd: join(import.meta.dir, "../..") })].filter((f) => !/\.test\.|node_modules/.test(f));
   expect(files.filter((f) => /TAJI_[A-Z]/.test(read(f)))).toEqual([]);
 });
+
+test("a heading focus is moved to (tabindex=-1, a page's or a provider's title) draws no ring; a control's keyboard focus keeps it", () => {
+  const base = read("packages/kit/base.css");
+  expect(base).toContain(':is(h1,h2,h3)[tabindex="-1"]:focus-visible{outline:none}');
+  expect(base).toContain(":focus-visible{outline:3px solid var(--focus-ring);outline-offset:1px}");
+});

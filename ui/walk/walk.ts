@@ -7,7 +7,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { tableFromIPC } from "apache-arrow";
 import { chromium, type Browser, type Locator, type Page, type Response, type Route, type WebSocketRoute } from "playwright-core";
-import { caps, CLASSES, drawn, providers, venuesOf, type CoverageNode, type PluginKind, type ProviderRow } from "../src/connections/model";
+import { caps, CLASSES, drawn, providers, venuesOf, type CoverageNode, type PluginKind } from "../src/connections/model";
 import { dataSheet } from "../src/connections/data";
 import type { Coverage } from "../src/data/model";
 import type { FreshRow } from "@taji/kit/connections/fresh";
@@ -455,16 +455,6 @@ async function offered(browser: Browser): Promise<"webgpu" | "webgl2"> {
 const NO_WEBGPU = ["No available adapters.", "THREE.WebGPURenderer: WebGPU is not available, running under WebGL2 backend."];
 /** The browser's words about a capability it lacks: no WebGPU adapter, or no Web Bluetooth for the header to deny. */
 const browserNoise = (text: string) => (GPU === "webgl2" && NO_WEBGPU.includes(text)) || policyNoise(text, FEATURES);
-
-/** The first link's Already on cards, in the page's order: the keyless providers the kernel lists as linked. */
-const alreadyOn = (rows: ProviderRow[]) => rows.filter((row) => !row.form && row.linked);
-
-/** The first link's cards, in the page's order: Brokerages (venues that link), Data only (data providers that link), then Already on. */
-const firstCards = (rows: ProviderRow[]) => [
-  ...rows.filter((row) => row.form && row.kind === "venue"),
-  ...rows.filter((row) => row.form && row.kind === "data"),
-  ...alreadyOn(rows),
-];
 
 /** A flow's rail stands first on the steps of the user's own: Next past each to step `to` of `of`, where its key is. */
 const nextTo = async (one: Page, to: number, of = to) => {
@@ -2638,7 +2628,8 @@ async function sliceConnections(browser: Browser) {
   await page.close();
 }
 
-const GROUPS = /^([A-HJ-NP-Z2-9]{5}-){3}[A-HJ-NP-Z2-9]{5}$/;
+/** The kernel's minted password (`taji-secrets` `mint_passphrase`): eight groups of four over `[a-z2-9]` minus `i l o`. */
+const GROUPS = /^([a-hjkmnp-z2-9]{4}-){7}[a-hjkmnp-z2-9]{4}$/;
 
 /**
  * `act` on `one`, then `one`'s `link/vault/<verb>` answer it causes: each is an argon2 derive, as slow as the build and
@@ -2677,8 +2668,8 @@ async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
   await shown.waitFor({ timeout: 30_000 });
   const password = ((await shown.textContent()) ?? "").trim();
   GROUPS.test(password)
-    ? pass(`${tag} the seal shows four groups of five`, "matches")
-    : fail(`${tag} the seal shows four groups of five`, "XXXXX-XXXXX-XXXXX-XXXXX", password);
+    ? pass(`${tag} the seal shows eight groups of four`, "matches")
+    : fail(`${tag} the seal shows eight groups of four`, "xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx", password);
   is(`${tag} it says it shows once`, 1, await one.getByText(/^Shown once\. It opens your vault /).count());
   is(`${tag} no close while it shows`, 0, await one.locator('[data-eid="link.sheet.close"]').count());
   await one.context().grantPermissions(["clipboard-write"]);
@@ -2734,21 +2725,25 @@ async function sliceLink(browser: Browser) {
   const vault = async () => ((await read("link")) as { vault: { state: string } }).vault.state;
   const cover = (await read("data/coverage")) as CoverageNode;
 
-  // ── l0. the first run: the providers, the union, a gap, the door ─────────
+  // ── l0. a fresh state: a row per provider the window links, under Brokerages and Market data; a row's Link, the door ──
   const first = await page(`${await opening(false, "connections")}`);
   await onConnections(first);
   is("l0 no sheet on an unsealed vault", 0, await sheetOf(first).count());
   is("l0 the vault is unsealed", "unsealed", await vault());
   const start = providers(cover, (await read("link")) as LinkNode, ((await read("link/forms")) as FormsNode).forms, await pluginKinds());
-  // Nothing linked: the page is the first link's pick, a card per provider the window links.
-  is("l0 every provider the window links is a card", firstCards(start).length, await first.locator('[data-eid="first.link"] .fl-card').count());
-  is("l0 every card has a name", firstCards(start).length, await first.locator('[data-eid="first.link"] .fl-card .prov-name').count());
+  for (const [card, kind] of [["cx.brokerages", "venue"], ["cx.data", "data"]] as const) {
+    const want = start.filter((row) => row.form && row.kind === kind);
+    const listed = first.locator(`[data-eid="${card}"] .cx-rows:not([data-eid="cx.data.free.list"]) > .cx-row`);
+    is(`l0 ${card}: a row per provider the window links`, want.map((row) => `prov.${row.key}`).join(","), (await listed.evaluateAll((all) => all.map((one) => one.getAttribute("data-eid")))).join(","));
+    is(`l0 ${card}: each row named`, want.map((row) => row.label).join(","), (await listed.locator(".cx-name").allTextContents()).join(","));
+    is(`l0 ${card}: nothing linked, each row's act is Link`, want.length, await listed.locator('[data-eid$=".link"]').count());
+  }
   // ── l11. the first run reads the mock's words, and nothing is covered yet ──
-  is("l11 the title is Connections", "Connections", (await first.locator('[data-eid="page.title"]').textContent())?.trim());
+  is("l11 the headline", "Trade with your agent, everywhere you work", (await first.locator('[data-eid="page.title"]').textContent())?.trim());
   await noTools("l8 the page names no tool", first);
   await shoot(first, "link-first");
 
-  await first.locator('[data-eid="first.alpaca.alpaca-paper"]').click();
+  await first.locator('[data-eid="prov.alpaca.link"]').click();
   const sealing = await until(async () =>
     (await sheetOf(first).getAttribute("data-form").catch(() => null)) === "alpaca-paper" ? true : null,
   );
@@ -2821,14 +2816,14 @@ async function sliceLink(browser: Browser) {
   is("l3 the vault reads unlocked", "unlocked", await vault());
   await locked.close();
 
-  // ── l13. the vault's settings: the card, its page, lock and unlock ────────
+  // ── l13. the vault's settings: its row in Settings, its page, lock and unlock ──
   const stateOf = async (one: Page) => ((await one.locator('[data-eid="vault.page.state"]').textContent().catch(() => null)) ?? "").trim();
-  const card = await page(`${await opening(false, "connections")}`);
-  await onConnections(card);
-  is("l13 Connections shows the Vault card", true, await card.locator('[data-eid="vault.row"]').isVisible());
+  const card = await page(`${await opening(false, "settings")}`);
+  await card.waitForSelector('[data-eid="vault.row"]', { timeout: 30_000 });
+  is("l13 Settings shows the Vault row", true, await card.locator('[data-eid="vault.row"]').isVisible());
   await card.locator('[data-eid="vault.settings"]').click();
   const settled = await until(async () => ((await card.locator('[data-eid="vault.page"]').count()) === 1 ? true : null), 10_000);
-  is("l13 Settings opens the vault page", true, settled ?? false);
+  is("l13 Manage opens the vault page", true, settled ?? false);
   await card.locator('[data-eid="vault.page.lock"]').click();
   const lockedNow = await until(async () => ((await stateOf(card)) === "Locked" ? true : null), 10_000);
   is("l13 Lock now: the page reads Locked", true, lockedNow ?? false);
@@ -2847,7 +2842,7 @@ async function sliceLink(browser: Browser) {
   await shoot(card, "vault-page-unlocked");
   await again.close();
   await card.close();
-  const byUrl = await page(`${await opening(false, "connections")}&vault=1`);
+  const byUrl = await page(`${await opening(false, "settings")}&vault=1`);
   const opensOn = await until(async () => ((await byUrl.locator('[data-eid="vault.page"]').count()) === 1 ? true : null), 10_000);
   is("l13 ?vault=1 opens the vault page", true, opensOn ?? false);
   await byUrl.locator('[data-eid="vault.page.back"]').click();
@@ -2893,14 +2888,14 @@ async function sliceLink(browser: Browser) {
 
   // ── l10. the desk view's door to a venue while none is linked: the trading panel's account menu ──
   // The trading panel holds no link button of its own: its
-  // account menu's Connections… opens the page, whose first link's pick holds each broker's forms.
+  // account menu's Connections… opens the page, whose Brokerages card holds each broker's Link.
   const deskView = await page(await opening(false));
   await deskView.waitForSelector("canvas[data-backend]", { timeout: 30_000 });
   await openTrading(deskView);
   await noTools("l8 the desk view names no tool", deskView);
   await deskView.locator('[data-eid="trading.acts"]').click();
   await deskView.locator('[data-eid="trading.acts.menu"]').getByRole("menuitem", { name: "Connections…" }).click();
-  const door = deskView.locator('[data-eid="first.alpaca.alpaca-paper"]');
+  const door = deskView.locator('[data-eid="prov.alpaca.link"]');
   const shown = await until(async () => ((await door.isVisible()) ? true : null), 10_000);
   is("l10 the trading panel's Connections… shows Alpaca's Link", true, shown ?? false);
   await door.click();
@@ -3727,12 +3722,12 @@ async function sliceStage(browser: Browser) {
   await shoot(page, "s5-stage-live");
   await at("trading.acts").click();
   await at("trading.acts.menu").getByRole("menuitem", { name: "Connections…" }).click();
-  const door = at("first.alpaca.alpaca-paper");
+  const door = at("prov.alpaca.link");
   is("s5 Connections… shows Alpaca's Link", true, (await until(async () => ((await door.isVisible()) ? true : null), 10_000)) ?? false);
   await door.click();
   const sheet = at("link.sheet");
   const opened = await until(async () => ((await sheet.getAttribute("data-form").catch(() => null)) === "alpaca-paper" ? true : null));
-  is("s5 the card's Link opens the alpaca-paper sheet", true, opened ?? false);
+  is("s5 the row's Link opens the alpaca-paper sheet", true, opened ?? false);
   await at("link.sheet.close").click();
   is("s5 the sheet closes", true, (await until(async () => ((await sheet.count()) === 0 ? true : null))) ?? false);
   // Back to the desk: its name is marked current only while its view shows (`LeftBar.tsx`), so it is named by id.
