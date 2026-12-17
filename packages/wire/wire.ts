@@ -7669,6 +7669,8 @@ export interface components {
          * reader's subtraction, not a classification made here.
          */
         Liveness: {
+            /** Each linked provider whose source is down, whatever class it reads. */
+            down: components["schemas"]["DownProvider"][];
             /** The newest wall second any upstream delivered, `null` for none. */
             last_tick_utc: (number | null);
             /** The worst state any upstream is in: `lapsed`, else `dialing`, else `live`, and `none` with no upstream. */

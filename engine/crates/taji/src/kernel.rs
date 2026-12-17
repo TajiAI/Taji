@@ -11122,6 +11122,9 @@ impl crate::wire::RootSource for LazyRoot<'_, '_> {
         let link = self.link();
         self.fill(&self.data, |app| app.root_data(link))
     }
+    fn down(&self) -> Vec<taji_trading::hub::source::Down> {
+        (self.app().trading.plane().held()).map_or_else(Vec::new, |hub| hub.downs())
+    }
     fn trading(&self) -> Option<&crate::tree::TradingNode> {
         self.fill(&self.trading, App::trading_node).as_ref()
     }
