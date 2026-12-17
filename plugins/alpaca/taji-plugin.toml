@@ -4,6 +4,12 @@ version = "0.1.0"
 about = "A US broker with a free paper account: trade stocks, options and crypto through it and read its market data."
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "Free paper trading, stocks to crypto"
+cost = "Free"
+needs = "Email signup"
+feed = "Real-time IEX"
+
 [[sources]]
 id = "alpaca"
 

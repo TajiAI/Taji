@@ -5,6 +5,12 @@ about = "The St. Louis Fed's free economic database: point-in-time values and pa
 free = true
 mark = { file = "ui/mark.svg" }
 
+[card]
+value = "The economic calendar"
+cost = "Free"
+needs = "Free API key"
+feed = "On each release"
+
 [[sources]]
 id = "fred"
 
