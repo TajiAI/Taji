@@ -187,9 +187,10 @@ class Kernel(unittest.TestCase):
                      '{ printf \'%s\\n\' "$KERNEL_ABOUT"; cat about.toml; } > "$META/about.toml"',
                      '-c "$META/about.toml" -m "$KERNEL_CRATE" --locked --fail -o "$META/rust.json"', '"$META" "$KERNEL_LOCK"']:
             self.assertIn(line, stage)
-        # The composer's key is the kernel's alone: about.toml, which uv's and each plugin's listing read, does not hold it.
+        # The composer's key is the kernel's alone: about.toml, which uv's, each plugin's and the window helper's listing
+        # read, does not hold it.
         self.assertNotIn("private", open(os.path.join(ROOT, "about.toml")).read())
-        self.assertEqual(stage.count("-c about.toml"), 2)
+        self.assertEqual(stage.count("-c about.toml"), 3)
 
 
 if __name__ == "__main__":
