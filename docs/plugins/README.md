@@ -183,7 +183,7 @@ The automation check is `check_proposal` and `checkProposal` there because `chec
 - Order flow's icebergs, largest-order and resting-time layers ask for a by-order book, which the hub routes to a provider that builds one: Bitstamp's crypto, keyless. A future's (Databento's) is built but not routed until its live read is measured, so on live futures the three layers draw nothing. `taji plugin dev` plays the fixture's order events as a by-order book, so the plugin's own fixture serves them.
 - A provider's `statistics` stored by an older build count as held, so a stat a newer build of that provider adds shows only past the held span.
 - Daily put/call volume from an Alpaca Basic key does not land: one read lists every live contract and reads their bars, more calls than Basic's 200 a minute, and a background read the gate refuses is not asked again that day. IV, IV rank and IV percentile come from Robinhood web, IBKR or Cboe.
-- The packaged app carries each bundled plugin's `indicators/` and `ui/` whole, tests and sources beside the packed `index.js`; the Plugins sheet's Built in cards name a version and state, no description.
+- The packaged app carries each bundled plugin's `indicators/` and `ui/` whole, tests and sources beside the packed `index.js`; the Plugins sheet's Built in cards show each plugin's mark, description and what it adds, not its version.
 
 ## What plugins ship with Taji?
 

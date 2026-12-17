@@ -1,6 +1,7 @@
 id = "taji-gex"
 name = "GEX"
 version = "0.1.0"
+mark = { file = "ui/mark.svg" }
 taji = ">=0.4, <0.5"
 skill = ["SKILL.md", "levels.md"]
 desk_records = true

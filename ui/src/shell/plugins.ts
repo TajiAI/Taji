@@ -1,5 +1,5 @@
-// What a `GET /read/plugins` row says in words, the same in the Plugins dialog (`Apps.tsx`) and the sheet's list
-// (`ui/src/sheet/Install.tsx`).
+// What a `GET /read/plugins` row says in words: its helpers, the same in the Plugins dialog (`Apps.tsx`) and the sheet's
+// list (`ui/src/sheet/Install.tsx`), and its state in that list, which the dialog's cards say their own way.
 
 /** A row's `[[sidecars]]`: `confined` false for a compiled-in plugin's helper, which runs outside the sandbox, as you. */
 export type Sidecar = { name: string; confined: boolean };
@@ -8,6 +8,12 @@ export type Sidecar = { name: string; confined: boolean };
 export const stateOf = (row: { enabled: boolean; reason: string | null }) =>
   row.enabled ? "On" : row.reason === "disabled" ? "Off" : row.reason === "consent" ? "Waits for your consent" : `Off: ${row.reason}`;
 
-/** The helpers a plugin runs beside itself, one that runs outside the sandbox said so; null for none. */
-export const helpersOf = (sidecars: Sidecar[] | undefined) =>
-  sidecars && sidecars.length > 0 ? `Runs beside it: ${sidecars.map((one) => (one.confined ? one.name : `${one.name} (outside the sandbox)`)).join(", ")}` : null;
+/** The helper programs a plugin runs: those outside Taji's sandbox, which run with your access, in a sentence of their
+ * own and first; null for none. */
+export const helpersOf = (sidecars: Sidecar[] | undefined) => {
+  const said = (confined: boolean, how: string) => {
+    const names = (sidecars ?? []).filter((one) => one.confined === confined).map((one) => one.name);
+    return names.length === 0 ? null : `Runs ${names.length === 1 ? "a helper program" : "helper programs"}${how}: ${names.join(", ")}.`;
+  };
+  return [said(false, " with your access, outside Taji's sandbox"), said(true, "")].filter(Boolean).join(" ") || null;
+};
