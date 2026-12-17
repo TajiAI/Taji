@@ -29,9 +29,11 @@ test("a login's launch opens no window: `--login`, or a Mac's login item, become
 });
 
 test("the autostart file is in an absolute $XDG_CONFIG_HOME, else ~/.config", () => {
-  expect(autostartFile({}, "/home/u")).toBe("/home/u/.config/autostart/taji.desktop");
-  expect(autostartFile({ XDG_CONFIG_HOME: "/cfg" }, "/home/u")).toBe("/cfg/autostart/taji.desktop");
-  for (const XDG_CONFIG_HOME of ["", "cfg"]) expect(autostartFile({ XDG_CONFIG_HOME }, "/home/u")).toBe("/home/u/.config/autostart/taji.desktop");
+  // In this OS's separators: only Linux reads the file, but the rule holds on every OS.
+  const fallback = join("/home/u", ".config", "autostart", "taji.desktop");
+  expect(autostartFile({}, "/home/u")).toBe(fallback);
+  expect(autostartFile({ XDG_CONFIG_HOME: "/cfg" }, "/home/u")).toBe(join("/cfg", "autostart", "taji.desktop"));
+  for (const XDG_CONFIG_HOME of ["", "cfg"]) expect(autostartFile({ XDG_CONFIG_HOME }, "/home/u")).toBe(fallback);
 });
 
 test("the autostart file starts this program with --login, its path quoted and escaped", () => {
