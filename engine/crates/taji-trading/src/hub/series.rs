@@ -2101,11 +2101,11 @@ mod tests {
         }
     }
 
-    /// Both Robinhoods linked, each streaming and reading an hour of AAPL
+    /// Alpaca and TradeStation linked, each streaming and reading an hour of AAPL
     /// minutes, and the hub's live ranking's first for an equity's bars.
-    fn robinhoods() -> (Arc<Hub>, ProviderId, tempfile::TempDir) {
+    fn two_streamers() -> (Arc<Hub>, ProviderId, tempfile::TempDir) {
         let (tmp, store) = store();
-        let both = [taji_robinhood::provider(), taji_robinhood_web::provider()];
+        let both = [taji_alpaca::provider(), taji_tradestation::provider()];
         let streams = both.map(|p| {
             let stream: Arc<dyn LiveStream> = FakeStream::new();
             (p, stream)
@@ -2138,12 +2138,10 @@ mod tests {
 
     /// An equity chart preferring its live ranking's first, as the window's
     /// door names it (`taji::data::first_named`), reads its history and
-    /// streams off web, though agentic ranks first for history: web's
-    /// split-spinoff basis no longer drops it.
+    /// streams off it.
     #[tokio::test]
     async fn a_chart_reads_and_streams_off_its_live_provider() {
-        let (hub, live, _tmp) = robinhoods();
-        assert_eq!(live, taji_robinhood_web::provider());
+        let (hub, live, _tmp) = two_streamers();
         let prefer = Policy {
             prefer: Some(live),
             ..Policy::default()
@@ -2158,26 +2156,20 @@ mod tests {
     /// A pin holds the history and the stream on it.
     #[tokio::test]
     async fn a_pinned_chart_reads_and_streams_off_its_pin() {
-        let (hub, _, _tmp) = robinhoods();
-        let agentic = taji_robinhood::provider();
+        let (hub, live, _tmp) = two_streamers();
+        let pinned = [taji_alpaca::provider(), taji_tradestation::provider()]
+            .into_iter()
+            .find(|p| *p != live)
+            .expect("a second provider");
         let pin = Policy {
-            provider: Some(agentic),
+            provider: Some(pinned),
             ..Policy::default()
         };
         let mut series = hub.series(&aapl_minutes(), &pin);
         let first = next(&mut series).await;
         assert!(matches!(first, SeriesEvent::History { .. }), "{first:?}");
-        assert_eq!(series.provider(), Some(agentic));
-        assert_eq!(series.feed().map(Feed::provider), Some(agentic));
-    }
-
-    /// Web's candles are Robinhood's own, as agentic's are.
-    #[test]
-    fn web_bars_are_on_split_spinoff() {
-        assert_eq!(
-            products::basis(Some(taji_robinhood_web::provider())),
-            Adjustment::SplitSpinoff
-        );
+        assert_eq!(series.provider(), Some(pinned));
+        assert_eq!(series.feed().map(Feed::provider), Some(pinned));
     }
 
     /// A daily series opened after its session ended, Tuesday 2026-09-15
