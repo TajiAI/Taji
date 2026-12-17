@@ -226,7 +226,7 @@ export default function Legend({
   const ticked = lastTick ?? rows.at(-1)?.t ?? null;
   // In session a feed that streams nothing is said in words, not left to the card.
   const notLive = !simulated && liveness === "historical" && market?.market === "open" && ticked !== null;
-  const words = simulated ? "Simulated" : notLive ? `Not live · as of ${clockIn(zone)(ticked * 1000)}` : late ? `Delayed ${late.replace(/ delayed$/, "")}` : liveness ? sentence(liveness) : "";
+  const words = simulated ? "Simulated" : notLive ? `Not live · as of ${clockIn(zone)(ticked * 1000)}` : late ? `Delayed ${late.replace(/ min delayed$/, "m").replace(/ delayed$/, "")}` : liveness ? sentence(liveness) : "";
   // No quotes row names its overnight venue (Alpaca's quotes are SIP's; BOATS feeds only its overnight bars): claim none.
   // The rate-limit card shows who served the bars whenever there is a source; the status card says it only without one.
   const carded = source !== null;

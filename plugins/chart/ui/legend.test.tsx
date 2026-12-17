@@ -440,7 +440,7 @@ test("a layer's row draws the D with its minutes while its newest frame is delay
   const layer = { id: "a", plugin: "taji-gex", model: null, error: null, dropped: 0, note: null, raster: null };
   const pills = (more: { delay: number | null; newest: number | null }) => rowOf(indicated([row], undefined, [{ ...layer, ...more }]), "RSI");
   const late = pills({ delay: 900, newest: null });
-  expect(late).toContain('<span class="chip delayed" data-eid="pane.legend.delay" data-tip="Delayed data: 15 min delayed" data-tip-tap="true"><span class="mk-chip" data-chip="delay" aria-hidden="true">D</span>Delayed 15 min</span>');
+  expect(late).toContain('<span class="chip delayed" data-eid="pane.legend.delay" data-tip="Delayed data: 15 min delayed" data-tip-tap="true"><span class="mk-chip" data-chip="delay" aria-hidden="true">D</span>· Delayed 15m</span>');
   expect(late).not.toContain("lg-pill");
   expect(late).not.toContain("pane.legend.stale");
   const stale = pills({ delay: null, newest: TICK - 600 });
