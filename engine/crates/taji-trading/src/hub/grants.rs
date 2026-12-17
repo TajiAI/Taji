@@ -299,19 +299,68 @@ pub(crate) fn forget_learned(grants: &Mutex<Grants>, p: ProviderId) {
     super::lock(grants).learned.retain(|(lp, _, _), _| *lp != p);
 }
 
-/// Everything known of `p`'s plan dropped, written under `state_dir`.
-pub(crate) fn forget(grants: &Mutex<Grants>, state_dir: &Path, p: ProviderId) {
+/// Everything known of `p`'s plan dropped but the grants of `kept`'s
+/// products, written under `state_dir`.
+pub(crate) fn forget(
+    grants: &Mutex<Grants>,
+    state_dir: &Path,
+    p: ProviderId,
+    kept: &[(InstrumentClass, DataProduct)],
+) {
     let mut held = super::lock(grants);
-    held.probed.remove(&p);
+    let probed = held.probed.remove(&p).unwrap_or_default();
+    let probed = keeping(probed, kept);
+    if !probed.is_empty() {
+        held.probed.insert(p, probed);
+    }
     held.learned.retain(|(lp, _, _), _| *lp != p);
     held.save(state_dir);
 }
 
-/// Every provider's plan dropped from memory, nothing written: what a
-/// Forget leaves on disk once `sources/grants.json` went with the markers,
-/// so a read sees what a relaunch would.
+/// Every provider's plan dropped from memory but the grants of the products
+/// only its options serve ([`super::plugin::options`]), which its source
+/// seats, nothing written: what a Forget leaves on disk once
+/// `sources/grants.json` went with the markers, so a read sees what a
+/// relaunch would.
 pub(crate) fn forget_every(grants: &Mutex<Grants>) {
-    *super::lock(grants) = Grants::default();
+    let mut held = super::lock(grants);
+    let probed = std::mem::take(&mut held.probed);
+    *held = Grants::default();
+    for (p, classes) in probed {
+        let classes = keeping(classes, &option_products(p));
+        if !classes.is_empty() {
+            held.probed.insert(p, classes);
+        }
+    }
+}
+
+/// The products only `p`'s options serve: its source seats their grants as
+/// each option fares, so forgetting `p`'s key keeps them.
+pub(crate) fn option_products(p: ProviderId) -> Vec<(InstrumentClass, DataProduct)> {
+    (super::plugin::options(p).iter())
+        .flat_map(|option| option.products.iter().copied())
+        .collect()
+}
+
+/// `classes` narrowed to `kept`'s product grants.
+fn keeping(
+    classes: BTreeMap<InstrumentClass, ClassGrant>,
+    kept: &[(InstrumentClass, DataProduct)],
+) -> BTreeMap<InstrumentClass, ClassGrant> {
+    (classes.into_iter())
+        .filter_map(|(class, grant)| {
+            let products: BTreeMap<DataProduct, Access> = (grant.products.into_iter())
+                .filter(|(product, _)| kept.contains(&(class, *product)))
+                .collect();
+            (!products.is_empty()).then(|| {
+                let grant = ClassGrant {
+                    products,
+                    ..ClassGrant::default()
+                };
+                (class, grant)
+            })
+        })
+        .collect()
 }
 
 /// What a refusal of delayed bars tells the caller to do.
@@ -321,6 +370,14 @@ pub(crate) const PASS_LAGGED: &str = "pass lagged";
 ///
 /// [`Policy::live_only`]: taji_brokerage::Policy::live_only
 pub(crate) const LIVE_ONLY: &str = "live only";
+
+/// `p` as a person names it: its venue's name, else its id.
+fn name(p: ProviderId) -> &'static str {
+    (taji_types::Venue::from_wire(p.wire()))
+        .map(|venue| crate::venues::facts(venue).name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(p.wire())
+}
 
 /// Why `p`'s plan does not serve `class` `product` at `span`, `None` where
 /// it does or may.
@@ -335,6 +392,12 @@ pub(crate) fn why_not(
     let (c, pr) = (class.wire(), product.wire());
     let access = grants.access(p, class, Some(product));
     if access == Some(Access::Refused) {
+        // Only an option off or not ready refuses its products.
+        if let Some(option) = (super::plugin::options(p).iter())
+            .find(|option| option.products.contains(&(class, product)))
+        {
+            return Some(format!("{} serves this with {} on", name(p), option.label));
+        }
         return Some(format!("your plan refuses {c} {pr}"));
     }
     if span != Span::Live {
@@ -720,6 +783,31 @@ mod tests {
         );
     }
 
+    /// A refused product only an option serves names the option, by the
+    /// provider's name; another refused product names the plan.
+    #[test]
+    fn a_plan_refusal_of_an_option_product_names_the_option() {
+        super::super::plugin::seeded();
+        let p = taji_robinhood::provider();
+        let refused = |products: &[DataProduct]| ClassGrant {
+            products: products.iter().map(|d| (*d, Access::Refused)).collect(),
+            ..ClassGrant::default()
+        };
+        let grants = Grants::default().with(p, Future, refused(&[Bars])).with(
+            p,
+            Equity,
+            refused(&[Fundamentals]),
+        );
+        assert_eq!(
+            why_not(&grants, p, Future, Bars, Span::Live, false).as_deref(),
+            Some("Robinhood serves this with Robinhood Legend on")
+        );
+        assert_eq!(
+            why_not(&grants, p, Equity, Fundamentals, Span::Now, false).as_deref(),
+            Some("your plan refuses equity fundamentals")
+        );
+    }
+
     /// Schwab's own flag: delayed equity bars refuse without `lagged` and its
     /// quotes stream ranked last; with no probe, bars refuse unknown while
     /// equity and option quotes stream ranked after a known streamer.
@@ -979,7 +1067,7 @@ mod tests {
                 "forex": null,
             })
         );
-        forget(&held, dir.path(), taji_massive::provider());
+        forget(&held, dir.path(), taji_massive::provider(), &[]);
         assert!(Grants::load(dir.path()).probed.is_empty());
     }
 

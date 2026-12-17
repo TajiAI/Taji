@@ -633,11 +633,7 @@ impl Source for RobinhoodAgentic {
             Some(shared) => {
                 let window = Arc::new(WindowStream::window(shared.end()));
                 shared.seat(&window);
-                Arc::new(live::Live {
-                    poll,
-                    window,
-                    shared: shared.clone(),
-                })
+                Arc::new(live::Live { poll, window })
             }
             None => poll,
         };
