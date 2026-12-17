@@ -6,7 +6,7 @@
 .seal-ring svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
 .seal-ring circle{fill:none;stroke-width:2}
 .seal-ring .bg{stroke:var(--line)}
-.seal-ring .fg{stroke:var(--accent);stroke-dasharray:283;stroke-dashoffset:283;stroke-linecap:round;transition:stroke-dashoffset .7s var(--ease-out)}
+.seal-ring .fg{stroke:var(--accent);stroke-dasharray:283;stroke-dashoffset:283;stroke-linecap:round;transition:stroke-dashoffset var(--dur-heard) var(--ease-out)}
 .seal-ring[data-sealed] .fg{stroke-dashoffset:0}
 .seal-ring>svg:last-child{position:static;width:38px;height:38px;stroke-width:1.4;transform:none}
 .seal h1{margin:0;font-size:var(--fs-page-title);line-height:38px;font-weight:600;letter-spacing:-.02em}

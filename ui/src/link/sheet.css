@@ -128,4 +128,4 @@ html:not(.sheet-view) .lsheet:not(.glass-pane){z-index:41;top:var(--frame-gap);r
 .ls-ack{display:flex;align-items:flex-start;gap:var(--sp-8);margin-top:var(--sp-16);font-size:var(--fs-ui);color:var(--ink);cursor:pointer}
 .ls-ack input{flex:none;width:16px;height:16px;margin:var(--sp-2) 0 0;accent-color:var(--money);cursor:pointer}
 /* forced colours drop the sheet's edge and the pick's rim: a CanvasText edge instead */
-@media (forced-colors:active){.lsheet,.ls-pick{outline:1px solid CanvasText;outline-offset:-1px}}
+@media (forced-colors:active){.lsheet,.ls-pick,.ls-live{outline:1px solid CanvasText;outline-offset:-1px}}
