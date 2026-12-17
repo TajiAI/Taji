@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src")
@@ -549,19 +550,35 @@ class Booted(unittest.TestCase):
             verb(2),
         ]
         boot = os.path.join(SRC, "boot.py")
-        out = subprocess.run(
+        child = subprocess.Popen(
             [sys.executable, "-I", "-u", "-B", boot, main],
-            input="".join(json.dumps(m) + "\n" for m in lines),
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
         )
-        self.assertEqual(out.returncode, 0, out.stderr)
-        sent = [json.loads(line) for line in out.stdout.splitlines()]
+        killer = threading.Timer(60, child.kill)
+        killer.start()
+        try:
+            child.stdin.write("".join(json.dumps(m) + "\n" for m in lines))
+            child.stdin.flush()
+            # A closed stdin ends the plugin with its calls unanswered: it stays open until both are answered.
+            sent = [json.loads(child.stdout.readline())]
+            while {m.get("id") for m in sent} < {"acme", 1, 2}:
+                line = child.stdout.readline()
+                self.assertTrue(line, f"stdout ended at {sent}")
+                sent.append(json.loads(line))
+            child.stdin.close()
+            stderr = child.stderr.read()
+            self.assertEqual(child.wait(), 0, stderr)
+        finally:
+            killer.cancel()
+            child.kill()
+            child.wait()
         self.assertEqual(sent[0], {"hello": taji.PROTOCOL, "id": "acme", "version": "0.1.0"})
         self.assertIn({"id": 1, "ok": None}, sent)
         self.assertIn({"id": 2, "ok": {"desks": ["D1", "D2", "D3"], "records": True}}, sent)
-        self.assertIn("told made D3", out.stderr)
+        self.assertIn("told made D3", stderr)
 
 
 if __name__ == "__main__":

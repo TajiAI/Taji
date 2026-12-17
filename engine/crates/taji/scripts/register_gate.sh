@@ -188,7 +188,7 @@ for ID in $IDS; do
   check $? "$ID: the entry spawned as written lists exactly the nine tools"
   [ "$(pyx "$GATE/$ID.mcp.json" "bool(json.loads(d['order']['text'].splitlines()[0]).get('approval')) and not d['order']['error']")" = True ]
   check $? "$ID: order answers an approval id"
-  [ "$(pyx "$GATE/$ID.mcp.json" "d['install']['error'] and 'not the agent' in d['install']['text']")" = True ]
+  [ "$(pyx "$GATE/$ID.mcp.json" "d['install']['error'] and 'not agent: the user does it' in d['install']['text']")" = True ]
   check $? "$ID: call of plugins/install is refused naming the agent"
   get trading/taji_sim/orders > "$GATE/orders.json"
   [ "$(pyx "$GATE/orders.json" "d['rows_total']")" = 0 ]

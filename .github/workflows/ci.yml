@@ -147,6 +147,9 @@ jobs:
       - if: needs.changes.outputs.filter == ''
         run: cargo build --locked -p taji-open
       - run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-run
+      # The workspaces of their own that taji-open's heavy tests build offline (catalog, flow, strategies).
+      - if: needs.changes.outputs.warm != 'true'
+        run: for dir in plugins/taji-gex plugins/taji-orderflow docs/plugins/examples/strategy/strategy; do (cd "$dir" && cargo fetch --locked); done
       # Egress refused to the group `offline <command>` runs in, loopback open: a test that dials out fails, while the
       # runner's own connections and the caches' saves, outside the group, stay up.
       - &offline
