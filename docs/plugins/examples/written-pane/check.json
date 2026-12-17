@@ -1,0 +1,50 @@
+{
+  "ok": false,
+  "report": {
+    "lines": [
+      {
+        "step": "packages",
+        "state": "ok",
+        "text": "none declared"
+      },
+      {
+        "step": "pane",
+        "state": "fail",
+        "text": "ui/plugin.tsx:2:24 transform: lodash is no package of this pane: declare it in package.json"
+      },
+      {
+        "step": "lint",
+        "state": "fail",
+        "text": "ui/plugin.tsx:2:24 lint/style/noRestrictedImports: a pane imports react, @taji/plugin, @taji/plugin/chart, @taji/plugin/kit, the packages its package.json declares and its own files in ui/ alone"
+      },
+      {
+        "step": "types",
+        "state": "fail",
+        "text": "ui/plugin.tsx:2:24 TS2307: Cannot find module 'lodash' or its corresponding type declarations."
+      }
+    ],
+    "diagnostics": [
+      {
+        "file": "ui/plugin.tsx",
+        "line": 2,
+        "column": 24,
+        "rule": "transform",
+        "message": "lodash is no package of this pane: declare it in package.json"
+      },
+      {
+        "file": "ui/plugin.tsx",
+        "line": 2,
+        "column": 24,
+        "rule": "TS2307",
+        "message": "Cannot find module 'lodash' or its corresponding type declarations."
+      },
+      {
+        "file": "ui/plugin.tsx",
+        "line": 2,
+        "column": 24,
+        "rule": "lint/style/noRestrictedImports",
+        "message": "a pane imports react, @taji/plugin, @taji/plugin/chart, @taji/plugin/kit, the packages its package.json declares and its own files in ui/ alone"
+      }
+    ]
+  }
+}

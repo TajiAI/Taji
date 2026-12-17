@@ -1,0 +1,6 @@
+[
+  {"name": "offer", "method": "GET", "route": "/read/plugins/index"},
+  {"method": "POST", "route": "/verb/plugins/install", "body": {"id": "pyecho", "version": "0.1.0", "consent": "{offer.[0].digest}"}},
+  {"name": "installed", "method": "GET", "route": "/read/plugins/index"},
+  {"name": "say", "method": "POST", "route": "/verb/pyecho/say", "body": {"text": "hello"}}
+]

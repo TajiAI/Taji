@@ -1,0 +1,5525 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TajiAI/Taji/main/schema/taji.json",
+  "version": "0.4.0",
+  "title": "Taji",
+  "description": "Taji's plugin contract: taji-plugin.toml as the kernel parses it (TOML read as JSON), and taji-plugin/1, the JSON lines a process plugin and the kernel exchange on its stdio; and the Frame* messages a framed window half and Taji's window exchange on its MessagePort, which each bundle's own copy of @taji/plugin speaks. version is taji_plugin::API; it grows with the parser, a table and its $def in one landing.",
+  "$defs": {
+    "Manifest": {
+      "description": "taji-plugin.toml: what a plugin is and declares. An unknown table or key is refused.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+$",
+          "description": "The word GET /read/plugins lists it by."
+        },
+        "name": {
+          "type": "string",
+          "description": "The plugin's name, as Connections shows it."
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$",
+          "description": "Semver, MAJOR.MINOR.PATCH, as Cargo and npm require; a manifest whose version is not is refused."
+        },
+        "about": {
+          "type": "string",
+          "description": "The line atop its page in Connections."
+        },
+        "free": {
+          "type": "boolean",
+          "description": "Its data costs nothing; the page says so. Absent, false."
+        },
+        "terms": {
+          "type": "string",
+          "description": "Its vendor's terms, where they bear on how Taji reads it, in the words the first run and GET /read/plugins say: a keyless source has no [[link]] form to carry them as its risk."
+        },
+        "mark": {
+          "$ref": "#/$defs/Mark"
+        },
+        "claims": {
+          "description": "The paths it claims: a route's or a node's leading segments, or those of the tail under desk/{desk}/; a noun the kernel serves is entered only by a longer path under it (link/<id>). Absent, [id].",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)*$"
+          }
+        },
+        "skill": {
+          "description": "Its skill files, each a relative .md path in its package of segments ^[A-Za-z0-9_.-]+$, none ending in ., no two the same but for case, 16 at most and 64 KiB together; each is shown at consent and laid at skills/taji/references/plugins/<id>/<path>, listed in references/plugins.md, while the plugin is seated.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "allOf": [
+              {
+                "pattern": "^(?:(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+)/)*(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+)$"
+              },
+              {
+                "pattern": "\\.md$"
+              }
+            ]
+          }
+        },
+        "desk_records": {
+          "type": "boolean",
+          "description": "The kernel keeps a folder for each desk at <state>/plugins/<id>/data/desks/<desk id>/, made at seat and when a desk is made or restored, removed only when a desk is deleted; a desk snapshot does not carry it. Absent, false."
+        },
+        "notices": {
+          "type": "boolean",
+          "description": "An event row it adds may be shown as a notice in Taji's window under its id, at most one every 30 s. Absent, false."
+        },
+        "kernel": {
+          "type": "object",
+          "properties": {
+            "verbs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Verb"
+              },
+              "description": "Routes it handles."
+            },
+            "nodes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "description": "Paths it serves to GET /read."
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Field"
+              },
+              "description": "Keys it adds to a core node."
+            },
+            "indicators": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Indicator"
+              },
+              "description": "Indicators it adds to the catalog."
+            }
+          },
+          "additionalProperties": false,
+          "description": "What it adds to the kernel: verbs, nodes, fields and indicators."
+        },
+        "grants": {
+          "description": "What a process plugin may reach; absent or empty, no network and no reads. Compiled in, parsed and unused.",
+          "type": "object",
+          "properties": {
+            "net": {
+              "type": "object",
+              "properties": {
+                "hosts": {
+                  "description": "Reached through its own proxy, CONNECT only: a DNS name of two labels or more (port 443), name:port, *.suffix (never bare *), or an ip:port literal, the only way to reach loopback or private space. localhost and a port Taji listens on are refused.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "description": "The network it may reach."
+            },
+            "reads": {
+              "description": "What its process may ask with get (and what its framed pane may get and stream), each a product word of GET /get/<product> or another plugin's <id>.<name>; shown at consent. A product its own [[sources]] rows declare needs no entry; nothing is granted by an id's prefix. Where the manifest has a [[products]], [[kernel.indicators]], [[ui.panes]] or [[ui.layers]] row, each entry is one a need names: a needs row's product, a pane's reads route /get/<product> or a layer's product.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9_.-]+$"
+              },
+              "uniqueItems": true
+            },
+            "desks": {
+              "description": "What its process may read of each desk Taji holds; shown at consent. documents: the document ask, one file of a desk's documents at a time, 1 MiB at most.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "documents"
+                ]
+              },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "taji": {
+          "description": "The semver range of this contract's version a process plugin runs on (\">=0.4, <0.5\"); a process plugin without one, or whose range excludes the kernel's, is refused. Compiled in, parsed and unused.",
+          "type": "string"
+        },
+        "process": {
+          "$ref": "#/$defs/Process"
+        },
+        "sidecars": {
+          "description": "[[sidecars]]: the helper programs the kernel's supervisor starts for it, each logged, restarted after an exit it did not ask for and off after the fifth in ten minutes. A process plugin's run in the sandbox under its own policy and hosts, started after its process's hello and ended with it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "description": "Its name, unique in the plugin; never main, the plugin's own process.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "not": {
+                  "const": "main"
+                }
+              },
+              "run": {
+                "description": "Its argv. Compiled in, run[0] is a program beside the kernel's binary; a process plugin's, a path inside its directory, as [process] run[0].",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              },
+              "runtime": {
+                "description": "bun: run[0] is a script Taji's own Bun runs. Absent, run[0] is a program.",
+                "type": "string",
+                "enum": [
+                  "bun"
+                ]
+              },
+              "source": {
+                "description": "Compiled in, with runtime bun: the checkout file a debug build runs when run[0] is not beside the kernel. A release build never does.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "run"
+            ],
+            "dependentRequired": {
+              "source": [
+                "runtime"
+              ]
+            },
+            "additionalProperties": false
+          }
+        },
+        "link": {
+          "description": "The link forms the sheet draws for it, in text alone: the kernel decides what each posts.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Link"
+          },
+          "maxItems": 8
+        },
+        "sources": {
+          "description": "[[sources]]: the data sources it registers, by provider id.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source"
+          }
+        },
+        "sign_in": {
+          "$ref": "#/$defs/SignIn"
+        },
+        "orders": {
+          "$ref": "#/$defs/Orders"
+        },
+        "products": {
+          "description": "[[products]]: its own data products, each read and streamed as <id>.<name> by its own [[sources]] and listed at GET /read/plugins.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Product"
+          }
+        },
+        "ui": {
+          "$ref": "#/$defs/Ui"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version"
+      ],
+      "dependentRequired": {
+        "ui": [
+          "taji"
+        ]
+      },
+      "if": {
+        "required": [
+          "process"
+        ]
+      },
+      "then": {
+        "properties": {
+          "sources": {
+            "items": {
+              "required": [
+                "reads"
+              ]
+            }
+          },
+          "kernel": {
+            "properties": {
+              "indicators": {
+                "items": {
+                  "required": [
+                    "source"
+                  ]
+                }
+              }
+            }
+          },
+          "sidecars": {
+            "items": {
+              "properties": {
+                "source": false
+              }
+            }
+          }
+        },
+        "required": [
+          "taji"
+        ]
+      },
+      "else": {
+        "properties": {
+          "sources": {
+            "items": {
+              "properties": {
+                "reads": {
+                  "items": {
+                    "properties": {
+                      "product": {
+                        "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+                        "items": {
+                          "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$"
+                        }
+                      },
+                      "span": {
+                        "enum": [
+                          "history",
+                          "live"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "permits": false
+              }
+            }
+          },
+          "sign_in": false,
+          "orders": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Orders": {
+      "description": "[orders]: what the automations a process plugin proposes may place, shown at consent; a plugin shipped with Taji declaring it waits for your consent, and a plugin your agent writes may not declare it. Absent, it proposes none. A compiled-in plugin may not declare it. No ask acts on it yet.",
+      "type": "object",
+      "properties": {
+        "classes": {
+          "description": "The instrument classes they may place, each once.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "equity",
+              "index",
+              "future",
+              "option",
+              "crypto",
+              "future_option",
+              "forex"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "kinds": {
+          "description": "The order shapes they may place, each once.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "market",
+              "limit",
+              "stop",
+              "stop_limit",
+              "trailing_stop",
+              "moc",
+              "moo",
+              "loo",
+              "loc",
+              "bracket",
+              "oto",
+              "oco",
+              "multi_leg",
+              "trailing_stop_limit",
+              "mit",
+              "lit",
+              "mtl",
+              "auction",
+              "vol",
+              "multi_bracket",
+              "spread_stop"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "reprice": {
+          "description": "Whether they may reprice a working order.",
+          "type": "boolean"
+        },
+        "runs": {
+          "description": "What may trade one, each once. child: a program the plugin proposes, which Taji starts in the sandbox; process: the plugin's own process.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "child",
+              "process"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "classes",
+        "kinds",
+        "reprice",
+        "runs"
+      ],
+      "additionalProperties": false
+    },
+    "Verb": {
+      "description": "A [[kernel.verbs]]: POST /verb/<route> and, where it has a name, the bridge's tool <name>; a GET /read/plugins verbs row as written.",
+      "type": "object",
+      "properties": {
+        "route": {
+          "description": "Its segments under the plugin's claims; {name} binds one, desk/{desk}/ scopes it to a desk.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "The tool the bridge derives. Absent, the verb is a route with no agent tool."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the route does, for GET /describe and the agent's tool."
+        },
+        "schema": {
+          "description": "The JSON Schema of its body, an object.",
+          "type": "object"
+        },
+        "answers": {
+          "description": "direct (the default): 200 holds the answer; changes: 202 naming the node whose changed frame carries the outcome.",
+          "type": "string",
+          "enum": [
+            "direct",
+            "changes"
+          ]
+        },
+        "held": {
+          "description": "true: the request waits out a trading boot in flight before it runs. Absent, false.",
+          "type": "boolean"
+        },
+        "scopes": {
+          "description": "Who may call it: local (a process holding the state dir's token), agent (the MCP bridge), page (the window's page). Absent, [\"local\", \"page\"]. It holds local; a verb with a name must name it, holding agent.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "local",
+              "agent",
+              "page"
+            ]
+          },
+          "contains": {
+            "const": "local"
+          }
+        }
+      },
+      "required": [
+        "route",
+        "description",
+        "schema"
+      ],
+      "if": {
+        "required": [
+          "name"
+        ]
+      },
+      "then": {
+        "required": [
+          "scopes"
+        ],
+        "properties": {
+          "scopes": {
+            "contains": {
+              "const": "agent"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Node": {
+      "description": "A [[kernel.nodes]]: GET /read/<path> and GET /describe/<path>.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The node's path, at the root or under desk/{desk}/."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the node holds, its GET /describe line."
+        }
+      },
+      "required": [
+        "path",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "Field": {
+      "description": "A [[kernel.fields]]: a key inside a core node, \"\" the root, desk/{desk} a Desk's summary (GET /read/desk/<id>).",
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The core node the key joins: \"\" for the root, or desk/{desk}."
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+$",
+          "description": "The key's name: one of its plugin's claims, or <claim>_<word> with the word ^[a-z0-9]+(_[a-z0-9]+)*$. A core key of the same name wins."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the key holds."
+        }
+      },
+      "required": [
+        "node",
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "Indicator": {
+      "description": "A [[kernel.indicators]]: a catalog name. With source (a path beside the manifest, as skill), a Rust script, one .rs file, the kernel compiles to wasm on its lane; without, a compiled-in plugin's native definition of that name, so a process plugin's row names its source.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "The catalog name."
+        },
+        "source": {
+          "type": "string",
+          "description": "A Rust script, one .rs file beside the manifest; absent, a native definition of that name."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          },
+          "description": "What it reads."
+        },
+        "category": {
+          "enum": [
+            "Momentum",
+            "Moving Average",
+            "Session",
+            "Trend",
+            "Volatility",
+            "Volume"
+          ],
+          "description": "Its catalog group, one of the built-in indicators' categories; absent, its plugin."
+        },
+        "description": {
+          "type": "string",
+          "description": "Its one-line catalog description."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "Need": {
+      "description": "One input a [[products]] row or a [[kernel.indicators]] row reads. Taji says per chart class whether the user's links serve it, and which providers would. A process plugin's needs name each of its [grants] reads where it has a [[products]], [[kernel.indicators]], [[ui.panes]] or [[ui.layers]] row.",
+      "type": "object",
+      "properties": {
+        "product": {
+          "description": "A core product's word (depth, trades, chains), or another plugin's product, <id>.<name>.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z_]+$"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$"
+            }
+          ]
+        },
+        "span": {
+          "type": "string",
+          "enum": [
+            "history",
+            "live"
+          ],
+          "description": "history, a read over a span; live, a stream."
+        },
+        "class": {
+          "type": "string",
+          "enum": [
+            "equity",
+            "index",
+            "future",
+            "option",
+            "crypto",
+            "future_option",
+            "forex"
+          ],
+          "description": "The instrument class it reads on; absent, the chart's class."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "uniqueItems": true,
+          "description": "A core product's optional columns it reads, each one a provider may fill."
+        },
+        "back": {
+          "type": "string",
+          "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]+[dwmy])$",
+          "description": "How far back it reads: an earliest day, YYYY-MM-DD, or a span back from now, <n>d, w, m or y (10y); absent, what is held."
+        },
+        "fresh": {
+          "type": "string",
+          "enum": [
+            "realtime",
+            "delayed",
+            "close"
+          ],
+          "description": "How fresh its rows must be: realtime, as they happen; delayed, behind by the provider's delay; close, as of the last close. Absent, as served."
+        },
+        "optional": {
+          "type": "boolean",
+          "description": "It computes without this input, read where served: it names the product for [grants] reads and is left out of readiness. Absent, false."
+        }
+      },
+      "required": [
+        "product",
+        "span"
+      ],
+      "additionalProperties": false
+    },
+    "Process": {
+      "description": "[process]: the plugin runs as a process, confined, speaking taji-plugin/1 on its stdio.",
+      "type": "object",
+      "properties": {
+        "run": {
+          "description": "Its argv; run[0] relative to the manifest's directory, never outside it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "call_timeout_s": {
+          "description": "Seconds a call waits for its answer before it is answered 504 timeout; a call of a [[kernel.verbs]] row with answers = \"changes\" waits up to 30 minutes instead. Absent, 30.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "python": {
+          "description": "Present, run[0] is a script inside the directory that Taji's own Python runs, confined, with exactly the lock's packages. Never beside bun.",
+          "type": "object",
+          "properties": {
+            "lock": {
+              "description": "A path inside the directory: a hashed requirements file (uv pip compile --universal --generate-hashes), wheels only. Absent, the standard library and the SDK alone.",
+              "type": "string"
+            },
+            "packages": {
+              "description": "The packages a plugin the agent writes imports: PEP 508 requirements by name, each a name with any extras, version specifiers and markers (\"polars[pyarrow]>=2.2; sys_platform != 'win32'\"), which the kernel resolves from PyPI, binary wheels only, into the version's requirements.lock at the write. A URL (name @ url), a path or an option (-e, --index-url) is refused, naming its index.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "bun": {
+          "description": "Present, run[0] is a .ts script inside the directory that Taji's own Bun runs, confined. An empty table, never beside python.",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "start": {
+          "description": "call (the default): the kernel starts it at the first call that needs it. boot: at its seat, and again after each exit while seated; a bundled plugin's waits for your consent in Taji's window.",
+          "type": "string",
+          "enum": [
+            "call",
+            "boot"
+          ]
+        },
+        "children": {
+          "description": "[process.children]: present, it may ask the kernel to start a child, a program of its package run in the sandbox inside its own directory, capped at the plugin's grants, at lowered priority, ended with the process. Absent, a child ask is refused 403 child.",
+          "type": "object",
+          "properties": {
+            "max": {
+              "description": "How many of its children may run at once.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            },
+            "env": {
+              "description": "The environment names a child ask may set, exactly these. The names the kernel sets (TAJI_*, HOME, TMPDIR, PATH, HTTPS_PROXY, HTTP_PROXY, NO_PROXY, SSL_CERT_FILE, and Windows' SYSTEMROOT, SYSTEMDRIVE, USERPROFILE, LOCALAPPDATA, APPDATA, TEMP, TMP) and LD_* or DYLD_* are refused.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Z_][A-Z0-9_]*$",
+                "not": {
+                  "anyOf": [
+                    {
+                      "pattern": "^(TAJI|LD|DYLD)_"
+                    },
+                    {
+                      "enum": [
+                        "HOME",
+                        "TMPDIR",
+                        "PATH",
+                        "HTTPS_PROXY",
+                        "HTTP_PROXY",
+                        "NO_PROXY",
+                        "SSL_CERT_FILE",
+                        "SYSTEMROOT",
+                        "SYSTEMDRIVE",
+                        "USERPROFILE",
+                        "LOCALAPPDATA",
+                        "APPDATA",
+                        "TEMP",
+                        "TMP"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "max"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "python",
+          "bun"
+        ]
+      },
+      "if": {
+        "required": [
+          "bun"
+        ]
+      },
+      "then": {
+        "properties": {
+          "run": {
+            "prefixItems": [
+              {
+                "pattern": "\\.ts$"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "Link": {
+      "description": "[[link]]: one link form. Never markup, a URL it opens or a verb: the kernel decides what it posts, at which vault record its verdict is read, and whether this build links it at all.",
+      "type": "object",
+      "properties": {
+        "form": {
+          "type": "string",
+          "description": "<id> or <id>-<word>: what taji ui --form names."
+        },
+        "env": {
+          "enum": [
+            "paper",
+            "live"
+          ],
+          "description": "The forms of one plugin with an env are one Paper/Live choice."
+        },
+        "kind": {
+          "enum": [
+            "fields",
+            "oauth",
+            "start"
+          ],
+          "description": "fields the user types; oauth a sign-in in the browser after them; start nothing to type."
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "The heading its title sits under."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "The form's name on the sheet."
+        },
+        "lede": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "The sentence under the title: what the user hands over and where it goes."
+        },
+        "next": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "What it asks once the vault is open."
+        },
+        "risk": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Whether real money is at stake, in a sentence."
+        },
+        "act": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "The words on the button that links it."
+        },
+        "waiting": {
+          "type": "string",
+          "description": "The act's words while its link waits; absent, Connecting.",
+          "maxLength": 40
+        },
+        "paste": {
+          "type": "boolean",
+          "description": "While its sign-in waits, a box for the address the browser stopped on."
+        },
+        "brief": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "Why to link it."
+            },
+            "reads": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "What Taji reads."
+            },
+            "never": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "What Taji never does."
+            },
+            "need": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "What the user needs to link it."
+            }
+          },
+          "required": [
+            "why",
+            "reads",
+            "never",
+            "need"
+          ],
+          "additionalProperties": false,
+          "description": "The panel before any field."
+        },
+        "relink": {
+          "type": "string",
+          "description": "A sign-in that lapses: the sentence before its due time and sign in again.",
+          "maxLength": 200
+        },
+        "redo": {
+          "type": "string",
+          "description": "The act's words for a sign-in to redo.",
+          "maxLength": 200
+        },
+        "refusals": {
+          "description": "A refusal word (unreachable) to the sentence this form says for it.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkField"
+          },
+          "maxItems": 8,
+          "description": "The values the user types, in order."
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkStep"
+          },
+          "maxItems": 8,
+          "description": "The user's steps before the act, in order."
+        },
+        "pairs": {
+          "type": "boolean",
+          "description": "Whether the flow ends in a pairing step."
+        },
+        "after": {
+          "type": "string",
+          "description": "What the user does once it is linked.",
+          "maxLength": 200
+        },
+        "after_open": {
+          "type": "object",
+          "description": "The page the flow's after step opens for it.",
+          "properties": {
+            "to": {
+              "type": "string",
+              "pattern": "^https://",
+              "description": "The https page the button opens."
+            },
+            "label": {
+              "type": "string",
+              "maxLength": 40,
+              "description": "The button's words."
+            }
+          },
+          "required": [
+            "to",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        "holds": {
+          "description": "A key of refusals to the seconds a link that failed so stays held.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "string",
+                "pattern": "^https://"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Each a label and an https URL."
+        }
+      },
+      "required": [
+        "form",
+        "kind",
+        "group",
+        "title",
+        "lede",
+        "next",
+        "risk",
+        "act",
+        "brief"
+      ],
+      "additionalProperties": false
+    },
+    "LinkField": {
+      "description": "One typed value, posted under name.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "The key it is posted under."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "The field's caption."
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "secret",
+            "url"
+          ],
+          "description": "secret masked, never prefilled, cleared at the post."
+        },
+        "default": {
+          "type": "string",
+          "description": "Shown until the user types, and posted for a blank: never a secret's.",
+          "maxLength": 200
+        },
+        "help": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "A hint under the field."
+        },
+        "held": {
+          "type": "boolean",
+          "description": "A password the user keeps, never a value an agent can post; secret fields only."
+        },
+        "on": {
+          "type": "string",
+          "description": "A step of the form that asks for it, optionally and aside; text fields only. Never sealed or carried."
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "secret"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "default"
+          ]
+        }
+      }
+    },
+    "LinkStep": {
+      "description": "One step of a form's guided flow: what the user does, the place it opens, and the refusal words that land on it. A process plugin opens https:// only.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z_]+$",
+          "not": {
+            "enum": [
+              "vault",
+              "type",
+              "sign_in",
+              "pair"
+            ]
+          },
+          "description": "The step's word, unique in the form."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "The step's heading."
+        },
+        "say": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "What the step tells the user."
+        },
+        "open": {
+          "type": "string",
+          "anyOf": [
+            {
+              "pattern": "^https://"
+            },
+            {
+              "enum": [
+                "app:messages",
+                "settings:full-disk-access",
+                "settings:automation"
+              ]
+            }
+          ],
+          "description": "An https URL or one of the kernel's places to open."
+        },
+        "fails": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Keys of the form's refusals that land on this step."
+        },
+        "yours": {
+          "type": "boolean",
+          "description": "Whether the user's own hand is required, never an agent's."
+        },
+        "wait_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2592000,
+          "description": "Seconds the step waits on someone else; never on a form's first step."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "say"
+      ],
+      "additionalProperties": false
+    },
+    "Source": {
+      "description": "A [[sources]] row: a compiled-in plugin's row holds id and any reads of its own [[products]], its other facts its code's; a [process] row is its facts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "description": "The provider id: the hub's key and the word a read pins (provider=<id>). A process source may not take a first-party provider's id."
+        },
+        "reads": {
+          "description": "What it serves: required of a [process] row; a compiled-in row reads its own [[products]] alone, at history or live.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceRead"
+          },
+          "minItems": 1
+        },
+        "permits": {
+          "description": "The calls in flight at once, at least 2: a bulk read holds half. [process] rows only.",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 64,
+          "default": 2
+        },
+        "bars": {
+          "description": "Required where a read is bars.",
+          "type": "object",
+          "properties": {
+            "timeframes": {
+              "description": "The timeframes it reads bars at: 1s (the kernel folds 2s to 59s from it), 1m (the kernel folds 5m, 30m, 1h and 4h from it) and D.",
+              "type": "array",
+              "items": {
+                "enum": [
+                  "1s",
+                  "1m",
+                  "D"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "adjustment": {
+              "description": "The basis its equity bars are on.",
+              "enum": [
+                "raw",
+                "split",
+                "split-spinoff",
+                "split-dividend-spinoff"
+              ],
+              "default": "raw"
+            }
+          },
+          "required": [
+            "timeframes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "SourceRead": {
+      "description": "One read a process source serves: index_daily and bars read history, asked as a read call (ReadAsk; a bars ask's words are its timeframe, session and adjustment, answered with BarRow rows); bars, quotes and trades read live, streamed through subscribe (a bars sub's words are its timeframe, pushed as BarRow rows); quotes read now, asked as a read call (at most one QuoteRow, the book top, and one TradeRow, the last print); depth reads now, asked as a read call, and live, streamed through subscribe (DepthRow rows: the whole book, a read's answer and each push; a by_order live read's sub instead sends its book as order events, orders); chains reads history (a read call answered ok {rows: [ChainRow], spot, knowable_utc}, spot the underlying's price, a decimal string or absent, knowable_utc the second the snapshot is as of, absent the moment the kernel read it, of the class option); earnings reads history, asked as a read call (EarningsRow rows of the class equity); a product of this manifest's [[products]] reads history, live or both (a row each).",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "An instrument class word (index), or a list of them: a list expands to a read each.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "product": {
+          "description": "A product whose rows have a $def here, or one of this manifest's [[products]], <id>.<name>; or a list of them: a list expands to a read each.",
+          "oneOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "index_daily",
+                    "bars",
+                    "quotes",
+                    "depth",
+                    "chains",
+                    "earnings",
+                    "trades"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$"
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "index_daily",
+                      "bars",
+                      "quotes",
+                      "depth",
+                      "chains",
+                      "earnings",
+                      "trades"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "span": {
+          "type": "string",
+          "enum": [
+            "history",
+            "live",
+            "now"
+          ],
+          "description": "How far it reaches: history, live or now."
+        },
+        "capacity": {
+          "description": "A live read's: the items it streams of that product at once; absent is uncapped.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "delay_s": {
+          "description": "A live read's, required: the seconds its rows run behind their inputs; 0 adds none.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "fills": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "uniqueItems": true,
+          "description": "A core product's optional columns its rows fill, each one a provider may fill: a need naming fields is served by this source only where it fills each, per class and product."
+        },
+        "by_order": {
+          "description": "A live depth read's: true, the source sends that class's book as order events (orders), the kernel builds it, and the source pushes no depth rows on such a sub.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "class",
+        "product",
+        "span"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "span": {
+            "const": "live"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "delay_s"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "delay_s"
+              ]
+            },
+            {
+              "required": [
+                "by_order"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "SignIn": {
+      "description": "A [process] plugin's sign-in: it declares exactly one [[sources]] row, whose id is the manifest's (the vault record's name and the provider's word). The user links it with a key or a browser sign-in; its process is greeted with markers (taji-ref-...) and sends them through TAJI_RELAY, which swaps them toward hosts alone. A marker rides GET, a websocket, a POST to a seal url, or any method under a posts prefix. The fields are fixed: key for kind key; client_id, client_secret and refresh_token for oauth; a seal field is named by its pointer's last token. A url's host is in hosts, spelt as the relay reaches it: https for a name, http for a loopback ip:port literal; authorize is https, with no user@.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "key",
+            "oauth"
+          ],
+          "description": "key for a pasted key, oauth for a sign-in in the browser."
+        },
+        "hosts": {
+          "description": "What the relay reaches and a marker is bound to.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^*]",
+            "description": "A DNS name (port 443), name:port, or a loopback ip:port literal, as net.hosts spells them; never *.suffix."
+          },
+          "minItems": 1
+        },
+        "seal": {
+          "description": "The urls whose JSON answers move the fields at these pointers into the login; the process is answered their markers.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "pattern": "^https?://",
+                "description": "A URL whose answer's fields are moved into the login."
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^/"
+                },
+                "description": "JSON pointers of the answer's fields to move."
+              }
+            },
+            "required": [
+              "url",
+              "fields"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "posts": {
+          "description": "Url prefixes a marker rides by any method; shown at consent.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https?://"
+          }
+        },
+        "authorize": {
+          "type": "string",
+          "pattern": "^https://[^/?#@]*([/?#]|$)",
+          "description": "The authorization endpoint the browser opens."
+        },
+        "token": {
+          "description": "A seal url; its 400 or 401 unlinks.",
+          "type": "string"
+        },
+        "scopes": {
+          "type": "string",
+          "description": "The scopes it asks."
+        },
+        "audience": {
+          "type": "string",
+          "description": "The audience it asks."
+        },
+        "resource": {
+          "description": "The RFC 8707 resource indicator the authorize request and the code exchange carry.",
+          "type": "string"
+        },
+        "callback": {
+          "type": "string",
+          "pattern": "^(http://localhost|https://127\\.0\\.0\\.1):[0-9]{1,5}(/.*)?$",
+          "description": "The loopback address the browser returns to."
+        },
+        "client_auth": {
+          "enum": [
+            "basic",
+            "form"
+          ],
+          "description": "How the client authenticates at the token endpoint: HTTP basic or form fields."
+        },
+        "pkce": {
+          "type": "boolean",
+          "description": "Whether the sign-in uses PKCE; absent, false."
+        }
+      },
+      "required": [
+        "kind",
+        "hosts"
+      ],
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "oauth"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "authorize",
+          "token",
+          "callback",
+          "client_auth"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "Product": {
+      "description": "A [[products]] row: the product <manifest id>.<name>, its rows objects of its columns and no other key. Without shape: a product a source reads at history declares ts_utc, a non-nullable int of epoch seconds; one that declares knowable_utc, the second a row became known, declares it the same type, and a read at a past instant sees only rows known by then (else stamped by then). With shape, a feature product: no column knowable_utc or forming (the kernel's); ts_utc a non-nullable int; ts_ms, epoch milliseconds, optional on cells and marks alone and then a non-nullable int; values declares one or more int, float or decimal columns besides ts_utc, profile price: list<decimal> and value: list<float>, cells span_ms: int, price: list<decimal> and value: list<float>, marks price: decimal and size: float. A product with an estimated column declares model.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "The product's name; its full word is <id>.<name>."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the product holds."
+        },
+        "shape": {
+          "description": "Present, a feature product: what one row is. values: scalars at an instant; profile: a by-price distribution at an instant; cells: one time column of a price grid; marks: one event.",
+          "type": "string",
+          "enum": [
+            "values",
+            "profile",
+            "cells",
+            "marks"
+          ]
+        },
+        "store": {
+          "description": "A feature product's alone: the kernel records its rows, pushed and history-answered, per item and words, and asks history only for the spans it has not recorded. The record's key holds no plugin version, so an upgrade does not recompute a recorded span (each row's version says which computed it).",
+          "type": "boolean",
+          "default": false
+        },
+        "piece_s": {
+          "description": "The longest span, in seconds, one history call is asked: a read walks what it lacks in pieces on a UTC grid of piece_s, newest first, each recorded as it lands; on a product with an int word span_ms, the span at its default, scaled by the asked width. Absent, one call is asked the whole span. Only on a product some [[sources]] row reads at history.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "reach_s": {
+          "description": "How far before now, in seconds, history is asked at all: a read's older part answers its recorded rows alone. Absent, no bound. Only on a product some [[sources]] row reads at history.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "model": {
+          "description": "One sentence of how its estimated columns are computed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "words": {
+          "description": "Its own query words, passed to its source as asked; none is a word the kernel reads on a product's read.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Word",
+            "properties": {
+              "name": {
+                "description": "None of the words the kernel reads.",
+                "not": {
+                  "enum": [
+                    "symbols",
+                    "from",
+                    "to",
+                    "limit",
+                    "provider",
+                    "class",
+                    "refresh",
+                    "wait",
+                    "at",
+                    "cursor",
+                    "store_only",
+                    "timeframe",
+                    "session",
+                    "adjustment",
+                    "first",
+                    "stype",
+                    "legs",
+                    "names",
+                    "desk_id",
+                    "dry_run",
+                    "product",
+                    "type",
+                    "id",
+                    "accounts",
+                    "chart",
+                    "style",
+                    "box",
+                    "reversal",
+                    "lines",
+                    "one_step_back",
+                    "ticks",
+                    "levels",
+                    "every"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Column"
+          },
+          "minItems": 1,
+          "description": "The keys of each row object, in order."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          },
+          "description": "What its rows are computed from."
+        },
+        "figures": {
+          "enum": [
+            "footprint"
+          ],
+          "description": "A cells product's: the figures a folded read fills from each slice's summed rows. footprint: rows merged to a price step, poc, value area, imbalances, stacks and the running delta's extremes; it needs buy, sell and value list<float> with fold sum. The kernel adds its words row, imbalance, imbalance_min (float) and stack (int), which the fold consumes, to the product's words, and its nullable columns row, poc, vah, val (decimal), volume, delta, max_delta, min_delta (float), stacks_buy, stacks_sell (int), delta_at (list<float>), imbalance_buy, imbalance_sell, stack_buy, stack_sell (list<int>), null on a base row and filled on a folded read, to its columns: the product declares none of these names."
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "columns"
+      ],
+      "additionalProperties": false,
+      "dependentRequired": {
+        "store": [
+          "shape"
+        ]
+      }
+    },
+    "Column": {
+      "description": "One column: in a row, string a JSON string, int a JSON integer (never a string, never a fraction), float a number, decimal a decimal string (never a number), bool a boolean, date a YYYY-MM-DD string, list<float>, list<decimal> and list<int> an array of that item's form, items never null; null or absent only where nullable.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "The key in each row object; never knowable_utc, recorded, version or stated, which the kernel serves on every row."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "int",
+            "float",
+            "decimal",
+            "bool",
+            "date",
+            "list<float>",
+            "list<decimal>",
+            "list<int>"
+          ],
+          "description": "Its JSON form in a row; decimal is a string."
+        },
+        "nullable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether a row may hold null; absent, false."
+        },
+        "unit": {
+          "description": "What its numbers count; an int, float, decimal or list column's alone.",
+          "type": "string",
+          "enum": [
+            "price",
+            "usd",
+            "shares",
+            "contracts",
+            "ratio",
+            "percent",
+            "count"
+          ]
+        },
+        "estimated": {
+          "description": "Computed under the product's model, not observed.",
+          "type": "boolean",
+          "default": false
+        },
+        "fold": {
+          "description": "How the kernel folds the column over a time slice; a cells product's int, float or list column, or a values product's int or float column, alone. sum: summed per price (a list) or over the slice (a scalar); absent: the shape's fold.",
+          "type": "string",
+          "enum": [
+            "sum"
+          ]
+        },
+        "doc": {
+          "description": "One sentence on what the column holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "string",
+              "bool",
+              "date"
+            ]
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "unit"
+          ]
+        }
+      }
+    },
+    "Word": {
+      "description": "A typed word: a product's query word or a layer's style. default is of its type; min and max bound an int or float word alone, min <= default <= max; values, a string word's alone, lists its choices and holds default.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The word as asked, lower snake case.",
+          "type": "string",
+          "pattern": "^[a-z_]+$"
+        },
+        "type": {
+          "description": "Its value's type.",
+          "type": "string",
+          "enum": [
+            "int",
+            "float",
+            "bool",
+            "string"
+          ]
+        },
+        "default": {
+          "description": "Its value where none is asked, of its type."
+        },
+        "min": {
+          "description": "The least value an int or float word takes.",
+          "type": "number"
+        },
+        "max": {
+          "description": "The greatest value an int or float word takes.",
+          "type": "number"
+        },
+        "values": {
+          "description": "A string word's choices.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "doc": {
+          "description": "One sentence on what the word changes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "default"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "int"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "float"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bool"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "boolean"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "string"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "string"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "min"
+                  ]
+                },
+                {
+                  "required": [
+                    "max"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "additionalProperties": false,
+      "dependentSchemas": {
+        "values": {
+          "properties": {
+            "type": {
+              "const": "string"
+            }
+          }
+        }
+      }
+    },
+    "Ui": {
+      "description": "[ui]: what a plugin's window half, drawn by its own code in sandboxed frames Taji serves, adds to the window; its package holds ui/index.js (and an optional ui/index.css) beside the manifest. Needs a taji range; declares at least one row; within a table each kind or id once.",
+      "type": "object",
+      "properties": {
+        "panes": {
+          "description": "Pane kinds the grid places.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiPane"
+          },
+          "maxItems": 32
+        },
+        "items": {
+          "description": "Rows in a host menu.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiItem"
+          },
+          "maxItems": 32
+        },
+        "layers": {
+          "description": "Chart layers, each drawing one of its own feature products.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiLayer"
+          },
+          "maxItems": 32
+        },
+        "trades": {
+          "description": "Whether its panes read every account's positions, orders and fills, stage orders in Taji's ticket and ask to place them, each place waiting for the person's approval.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "panes"
+          ],
+          "properties": {
+            "panes": {
+              "minItems": 1,
+              "description": "The pane kinds the grid places."
+            }
+          }
+        },
+        {
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "minItems": 1,
+              "description": "The rows it adds to host menus."
+            }
+          }
+        },
+        {
+          "required": [
+            "layers"
+          ],
+          "properties": {
+            "layers": {
+              "description": "The chart layers it adds.",
+              "minItems": 1
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "UiPane": {
+      "description": "A [[ui.panes]] row.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+          "description": "<plugin id>.<word>, the plugin's own id before the period."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "Shown by the host; no control character."
+        },
+        "reads": {
+          "description": "The GET routes the pane draws, as the wire's route table spells them (/get/bars, /read/desk/<id>/layout): GET /read/desk/<id>/layout carries them per pane. Install refuses one that is no catalog GET and none of the plugin's own products.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/[^\\s?#]+$"
+          },
+          "uniqueItems": true
+        },
+        "icon": {
+          "type": "string",
+          "pattern": "^ui/[a-z0-9_-]+\\.(svg|png)$",
+          "description": "The dock's and the gallery's glyph: a file of its package, drawn by <img> alone."
+        },
+        "page": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the left bar opens it as a page, as it opens Taji's own views; at most 4 of a plugin's panes; installing asks consent."
+        }
+      },
+      "required": [
+        "kind",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "UiLayer": {
+      "description": "A [[ui.layers]] row.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+          "description": "<plugin id>.<word>, the plugin's own id before the period."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "Shown by the host; no control character."
+        },
+        "product": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+          "description": "<plugin id>.<name>: one of its own [[products]] with a shape."
+        },
+        "renderer": {
+          "description": "A stock renderer fitting the product's shape (taji.levels, taji.columns, taji.stats, taji.marks: values; taji.profile: profile; taji.heatmap, taji.footprint, taji.volume_profile, taji.stats: cells; taji.bubbles, taji.marks: marks), or a file of its package.",
+          "anyOf": [
+            {
+              "description": "A stock renderer.",
+              "type": "string",
+              "enum": [
+                "taji.levels",
+                "taji.columns",
+                "taji.stats",
+                "taji.marks",
+                "taji.profile",
+                "taji.heatmap",
+                "taji.footprint",
+                "taji.volume_profile",
+                "taji.bubbles"
+              ]
+            },
+            {
+              "description": "A file of its package.",
+              "type": "string",
+              "pattern": "^ui/[a-z0-9_-]+\\.js$"
+            }
+          ]
+        },
+        "shader": {
+          "description": "A WGSL file of its package the layer draws through.",
+          "type": "string",
+          "pattern": "^ui/[a-z0-9_-]+\\.wgsl$"
+        },
+        "slot": {
+          "description": "Where it draws: under the price series, over it, in a pane docked to the chart's side, in its place, or in the volume strip at the plot's foot; taji.stats and taji.columns draw in foot alone; taji.marks draws in behind or above alone.",
+          "type": "string",
+          "enum": [
+            "behind",
+            "above",
+            "dock",
+            "main",
+            "foot"
+          ],
+          "default": "above"
+        },
+        "future": {
+          "description": "Its rows lie past now, so the chart reads it to the view's right edge.",
+          "type": "boolean",
+          "default": false
+        },
+        "bars": {
+          "description": "It reads its product folded onto the chart's bars in any slot, as a main layer does; taji.stats always.",
+          "type": "boolean",
+          "default": false
+        },
+        "height": {
+          "description": "A foot layer's strip, in CSS px; refused off slot foot.",
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 240
+        },
+        "style": {
+          "description": "Its settings.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Word"
+          }
+        },
+        "marks": {
+          "description": "taji.marks's marks: one instance a row each, every position a column of the layer's product; refused on another renderer.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/LayerMark"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "product",
+        "renderer"
+      ],
+      "additionalProperties": false
+    },
+    "LayerMark": {
+      "description": "A taji.marks layer's mark: a shape whose every position is a column the product serves, never a literal or an expression.",
+      "type": "object",
+      "properties": {
+        "mark": {
+          "description": "What it draws: a box between y and y2 (rect, from x to x2; band, from the row to the next), a line (segment), a disc (circle) or the text cell's value (label).",
+          "type": "string",
+          "enum": [
+            "rect",
+            "band",
+            "segment",
+            "circle",
+            "label"
+          ]
+        },
+        "y": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "A price column: an int, float or decimal column with unit price."
+        },
+        "y2": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "A second price column: a box's other edge, a sloped segment's end."
+        },
+        "x": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "A time column it starts at, an int of epoch seconds named <word>_utc; absent, the row's instant."
+        },
+        "x2": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "A time column it ends at, an int of epoch seconds named <word>_utc; absent or null, the view's right edge."
+        },
+        "text": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "A label's string, int, float or decimal column, printed as served."
+        },
+        "tone": {
+          "description": "The theme colour it draws in; with neither tone nor side, accent.",
+          "type": "string",
+          "enum": [
+            "up",
+            "down",
+            "ink",
+            "accent",
+            "muted"
+          ]
+        },
+        "side": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$",
+          "description": "An int or float column whose sign colours it: above 0 up, below 0 down, else muted; refused beside tone."
+        },
+        "width": {
+          "description": "A segment's width in px.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 1
+        },
+        "dash": {
+          "description": "A segment drawn dashed, 6 px on and 4 off.",
+          "type": "boolean",
+          "default": false
+        },
+        "r": {
+          "description": "A circle's radius in px.",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 12,
+          "default": 4
+        }
+      },
+      "required": [
+        "mark",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "Mark": {
+      "description": "A plugin's logo, served at GET /plugin/<id>/mark.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^ui/[a-z0-9_-]+\\.(svg|png)$",
+          "description": "A file of its package, drawn by <img> alone."
+        },
+        "optical": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "A scale that sits it level with the others."
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "additionalProperties": false
+    },
+    "UiItem": {
+      "description": "A [[ui.items]] row; a slot the window does not know stays dormant.",
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)*@[1-9][0-9]*$",
+          "description": "<name>@<n>: chart.menu@1, composer.command@1."
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+          "description": "<plugin id>.<word>, the plugin's own id before the period."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "Shown by the host; no control character."
+        },
+        "order": {
+          "type": "integer",
+          "description": "Position among the rows, lowest first."
+        },
+        "hint": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "A second line under the row; no control character."
+        }
+      },
+      "required": [
+        "slot",
+        "id",
+        "label",
+        "order"
+      ],
+      "additionalProperties": false
+    },
+    "Hello": {
+      "description": "The process's first line. Either side ignores keys it does not know.",
+      "type": "object",
+      "properties": {
+        "hello": {
+          "const": "taji-plugin/1"
+        },
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hello",
+        "id",
+        "version"
+      ]
+    },
+    "HelloAnswer": {
+      "description": "The kernel's first line, after the process's hello: taji is the contract's version it speaks.",
+      "type": "object",
+      "properties": {
+        "hello": {
+          "const": "taji-plugin/1"
+        },
+        "taji": {
+          "type": "string"
+        },
+        "login": {
+          "description": "A [sign_in] plugin's login: null while unlinked or locked; absent for a plugin with none. secrets holds the admitted fields alone, each its marker, never a value.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "secrets": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^taji-ref-[0-9a-f]{32}$"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "secrets"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "desks": {
+          "description": "The ids of the desks the kernel holds when it greets; while the process runs, each move is a desk call.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "records": {
+          "description": "Whether the kernel keeps desk record folders on this boot (desk_records): false on a snapshot or stateless boot, where a desk's folder an earlier boot made is not its records and no record is kept.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hello",
+        "taji"
+      ]
+    },
+    "ReadAsk": {
+      "description": "A read call's body: one item's ask of a product. Every key is always present.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "The [[sources]] id asked.",
+          "type": "string"
+        },
+        "product": {
+          "type": "string"
+        },
+        "class": {
+          "type": "string"
+        },
+        "asked": {
+          "description": "The item's key ($TOY); null where the read names no item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "UTC seconds, inclusive; null is open.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "UTC seconds, exclusive; null is open.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "The most rows asked; null is no limit.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "words": {
+          "description": "The product's other words, as asked.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "source",
+        "product",
+        "class",
+        "asked",
+        "from",
+        "to",
+        "limit",
+        "words"
+      ]
+    },
+    "SubAsk": {
+      "description": "One sub of a subscribe: one item's live ask of a product. Every key but words is always present.",
+      "type": "object",
+      "properties": {
+        "sub": {
+          "description": "The kernel's id of the sub, kept across a restart; push, end and shut name it.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "source": {
+          "description": "The [[sources]] id asked.",
+          "type": "string"
+        },
+        "product": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "bars",
+                "quotes",
+                "depth",
+                "trades"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+              "description": "One of its own [[products]]."
+            }
+          ]
+        },
+        "class": {
+          "type": "string"
+        },
+        "asked": {
+          "description": "The item's key ($TOY).",
+          "type": "string"
+        },
+        "words": {
+          "description": "The sub's words: a bars sub's timeframe. Absent where it has none.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "sub",
+        "source",
+        "product",
+        "class",
+        "asked"
+      ],
+      "additionalProperties": false
+    },
+    "IndexDailyRow": {
+      "description": "An index_daily row: one index's day, stamped at its date's UTC midnight.",
+      "type": "object",
+      "properties": {
+        "symbol": {
+          "type": "string"
+        },
+        "ts_utc": {
+          "description": "The date's 00:00 UTC, in seconds.",
+          "type": "integer"
+        },
+        "open": {
+          "description": "A decimal string; null where the index states none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "high": {
+          "description": "A decimal string; null where the index states none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "low": {
+          "description": "A decimal string; null where the index states none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "close": {
+          "description": "A decimal string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "knowable_utc": {
+          "description": "UTC seconds from which the row is known.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "symbol",
+        "ts_utc",
+        "close",
+        "knowable_utc"
+      ],
+      "additionalProperties": false
+    },
+    "BarRow": {
+      "description": "A bars row: one bar of its read's or sub's item at its timeframe. The kernel sets its symbol and timeframe.",
+      "type": "object",
+      "properties": {
+        "ts_utc": {
+          "description": "The bar's open, UTC seconds, on its timeframe's grid: a 1m bar's a whole minute, a D bar's its trading day's 00:00 UTC.",
+          "type": "integer"
+        },
+        "open": {
+          "description": "A decimal string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "high": {
+          "description": "A decimal string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "low": {
+          "description": "A decimal string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "close": {
+          "description": "A decimal string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "volume": {
+          "description": "A decimal string, never negative; null where the vendor states none, held as 0.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "vwap": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "trade_count": {
+          "description": "A decimal string, never negative; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "closed": {
+          "description": "A pushed row's: false while the bar forms (the next push of its ts_utc replaces it); absent or true once final. A read answers final bars only.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ts_utc",
+        "open",
+        "high",
+        "low",
+        "close"
+      ],
+      "additionalProperties": false
+    },
+    "QuoteRow": {
+      "description": "A quotes row: one item's book top as the vendor states it. The kernel sets its symbol, class, provider and receipt time.",
+      "type": "object",
+      "properties": {
+        "bid_price": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "ask_price": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "bid_size": {
+          "description": "A decimal string, never negative; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "ask_size": {
+          "description": "A decimal string, never negative; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "ts_event": {
+          "description": "The vendor's stamp, UTC nanoseconds as a string; null where it gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        },
+        "delayed": {
+          "description": "Whether the vendor says the row is delayed; null where it does not say.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "halted": {
+          "description": "Whether the vendor says the item is halted; null where it does not say.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "session": {
+          "description": "The session the vendor says the quote is of; null where it does not say.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "pre",
+            "regular",
+            "post",
+            "24h",
+            null
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TradeRow": {
+      "description": "A trades row: one print as the vendor states it. The kernel sets its symbol, class, provider and receipt time.",
+      "type": "object",
+      "properties": {
+        "price": {
+          "description": "A decimal string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "size": {
+          "description": "A decimal string, never negative; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "exchange": {
+          "description": "An ISO 10383 MIC, only where the vendor states one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conditions": {
+          "description": "The vendor's condition codes as text.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ts_event": {
+          "description": "The vendor's stamp, UTC nanoseconds as a string; null where it gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        },
+        "delayed": {
+          "description": "Whether the vendor says the row is delayed; null where it does not say.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "aggressor": {
+          "description": "The side that initiated the print, only where the vendor states it; never a tick-rule estimate.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "buy",
+            "sell",
+            null
+          ]
+        },
+        "off_exchange": {
+          "description": "True: reported to a FINRA facility (TRF, ADF, ORF); false: an exchange print; null where the vendor does not say.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "price"
+      ],
+      "additionalProperties": false
+    },
+    "DepthRow": {
+      "description": "A depth row: one level of one side of the item's book. A read's answer and each push is the whole book at one instant. The kernel sets its symbol and receipt time.",
+      "type": "object",
+      "properties": {
+        "side": {
+          "type": "string",
+          "enum": [
+            "bid",
+            "ask"
+          ]
+        },
+        "level": {
+          "description": "0 the best.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "price": {
+          "description": "A decimal string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "size": {
+          "description": "A decimal string, never negative; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "count": {
+          "description": "Orders at the level; null where the vendor states none.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "ts_event": {
+          "description": "The vendor's stamp, UTC nanoseconds as a string; null where it gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        }
+      },
+      "required": [
+        "side",
+        "level",
+        "price"
+      ],
+      "additionalProperties": false
+    },
+    "OrderEvent": {
+      "description": "One event of a by-order book, as its venue states it, sent in an orders message; the kernel folds a sub's events into one book and serves it as whole depth batches. A key is absent or a value, never null; a key its action does not read is ignored.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "clear: every order of the item is gone, a snapshot follows; gap: events before this one may be missing; add: a new resting order; modify: the order's price and size are now these, an unknown id an add; reduce: size leaves the order, at zero it is gone; remove: the whole order is gone; fill: size of the order traded, the book changing by the reduce, remove or modify that follows; nothing: no change, sent only to carry last.",
+          "type": "string",
+          "enum": [
+            "clear",
+            "gap",
+            "add",
+            "modify",
+            "reduce",
+            "remove",
+            "fill",
+            "nothing"
+          ]
+        },
+        "ts_event": {
+          "description": "The venue's stamp, UTC nanoseconds as a string.",
+          "type": "string",
+          "pattern": "^-?[0-9]+$"
+        },
+        "order_id": {
+          "description": "The venue's order id, an unsigned 64-bit integer as a string; required on add, modify, reduce, remove and fill.",
+          "type": "string",
+          "pattern": "^[0-9]{1,20}$"
+        },
+        "side": {
+          "description": "Required on add and modify.",
+          "type": "string",
+          "enum": [
+            "bid",
+            "ask"
+          ]
+        },
+        "price": {
+          "description": "A decimal string above zero; required on add and modify.",
+          "type": "string",
+          "pattern": "^([0-9]*[1-9][0-9]*(\\.[0-9]+)?|[0-9]+\\.[0-9]*[1-9][0-9]*)$"
+        },
+        "size": {
+          "description": "A decimal string, never negative: add's size, modify's new size, reduce's size removed, fill's size traded; required on each.",
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "last": {
+          "description": "true: the book is whole once this event is applied; absent is false.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "ts_event"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "add",
+                  "modify"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "order_id",
+              "side",
+              "price",
+              "size"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "reduce",
+                  "fill"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "order_id",
+              "size"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "remove"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "order_id"
+            ]
+          }
+        }
+      ]
+    },
+    "ChainRow": {
+      "description": "A chains row: one contract of the asked underlying as the vendor states it; an absent figure is absent. The kernel sets its underlying, root, expiry, strike and right off contract, derives mid and models what is absent.",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "description": "The option's item key, as GET /get/chains rows print contract.",
+          "type": "string"
+        },
+        "bid": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "ask": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "last": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "iv": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "delta": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "gamma": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "theta": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "vega": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "rho": {
+          "description": "A decimal string; null where the vendor gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "volume": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "open_interest": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tradable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ts": {
+          "description": "The vendor's stamp, UTC nanoseconds as a string; null where it gives none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+$"
+        }
+      },
+      "required": [
+        "contract"
+      ],
+      "additionalProperties": false
+    },
+    "EarningsRow": {
+      "description": "An earnings row: one report of the asked equity, as the vendor states it. The kernel adds item, name, primary, provider, revenue_estimate_provider, revenue_actual_provider, eps_surprise, eps_surprise_pct, revenue_surprise and revenue_surprise_pct; a row stating any of them is refused.",
+      "type": "object",
+      "properties": {
+        "symbol": {
+          "description": "The asked symbol.",
+          "type": "string"
+        },
+        "ts_utc": {
+          "description": "The report_date's 00:00 UTC, in seconds; the store keys the row by it.",
+          "type": "integer"
+        },
+        "report_date": {
+          "description": "The report's New York date, YYYY-MM-DD.",
+          "type": "string",
+          "format": "date"
+        },
+        "knowable_utc": {
+          "description": "UTC seconds from which the row is known: a scheduled report's announcement, a reported one's release.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "timing": {
+          "description": "bmo: before the open; amc: after the close; null where the vendor states none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "bmo",
+            "amc",
+            null
+          ]
+        },
+        "fiscal_year": {
+          "description": "The fiscal year the quarter belongs to.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fiscal_period": {
+          "description": "The fiscal quarter.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "Q1",
+            "Q2",
+            "Q3",
+            "Q4",
+            null
+          ]
+        },
+        "eps_estimate": {
+          "description": "A decimal string: the consensus EPS; null where the vendor states none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "eps_actual": {
+          "description": "A decimal string: the reported EPS; null until reported.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "revenue_estimate": {
+          "description": "A decimal string, in whole US dollars: the consensus revenue; null where the vendor states none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "revenue_actual": {
+          "description": "A decimal string, in whole US dollars: the reported revenue; null until reported.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "verified": {
+          "description": "False: the date is tentative.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "symbol",
+        "ts_utc",
+        "report_date",
+        "knowable_utc"
+      ],
+      "additionalProperties": false
+    },
+    "KernelMessage": {
+      "description": "A line the kernel sends: its hello answer, a call, answered by the process under the same id, the answer to the process's ask of that number, or a frame or the end of its feed or scan of that number. A call of a kind the process does not know is answered with a 400 unknown_kind refusal. Each line, either way, is at most 16 MiB (16777216 bytes) before its newline; a longer one ends the session as the reader's exit.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/HelloAnswer"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "verb": {
+              "type": "object",
+              "properties": {
+                "route": {
+                  "description": "The [[kernel.verbs]] route called.",
+                  "type": "string"
+                },
+                "bindings": {
+                  "description": "Its {name} segments as called.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "args": {
+                  "description": "The body, an object.",
+                  "type": "object"
+                },
+                "by": {
+                  "description": "Whose token called: local, agent, page (Taji's window's page, a plugin's own pane among its callers) or sheet. No buy runs inside a call by page.",
+                  "enum": [
+                    "local",
+                    "agent",
+                    "page",
+                    "sheet"
+                  ]
+                }
+              },
+              "required": [
+                "route",
+                "bindings",
+                "args"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "verb"
+          ]
+        },
+        {
+          "description": "A read of a [[sources]] row: the process answers ok {rows: [the product's row]} with rows inside [from, to) (a quotes read's rows a QuoteRow and a TradeRow; a chains read's ok {rows: [ChainRow], spot, knowable_utc}), or refuses with 404 not_listed (an item it does not serve) or 400 bad_ask.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "read": {
+              "$ref": "#/$defs/ReadAsk"
+            }
+          },
+          "required": [
+            "id",
+            "read"
+          ]
+        },
+        {
+          "description": "Every sub the process streams now, replacing the last set; an empty set ends every one. Answered ok {} once taken. Sent again, unchanged, after each start while the set is not empty.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "subscribe": {
+              "type": "object",
+              "properties": {
+                "subs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/SubAsk"
+                  }
+                }
+              },
+              "required": [
+                "subs"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "subscribe"
+          ]
+        },
+        {
+          "description": "Sent only to a [sign_in] plugin: one authenticated read with its markers (an oauth process refreshes first). Answered ok {}, or refused 401 or 403 with the vendor's words (the credential is refused), any other status (unreachable).",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "check": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "id",
+            "check"
+          ]
+        },
+        {
+          "description": "A read of a [[kernel.nodes]] path holding {, one per read: path the declared path, bindings its {name} segments as read, query the read's query keys. Answered ok with the node's value, or a refusal, within call_timeout_s.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "node": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "bindings": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "query": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "path",
+                "bindings",
+                "query"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "id",
+            "node"
+          ]
+        },
+        {
+          "description": "A desk the kernel holds was made, restored or deleted, sent only to a running process: a move told while a run starts follows its hello, so it may repeat what the hello listed. A deleted desk's open verb calls are settled first. Answered ok null.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "desk": {
+              "type": "object",
+              "properties": {
+                "made": {
+                  "type": "string"
+                },
+                "restored": {
+                  "type": "string"
+                },
+                "deleted": {
+                  "type": "string"
+                }
+              },
+              "minProperties": 1,
+              "maxProperties": 1,
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "id",
+            "desk"
+          ]
+        },
+        {
+          "description": "Sent only to the worker of a compiled-in plugin: a module's source, which it keeps by name for its calls. Answered ok {}.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "load": {
+              "type": "object",
+              "properties": {
+                "module": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "module",
+                "file",
+                "source"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "load"
+          ]
+        },
+        {
+          "description": "Sent only to the worker of a compiled-in plugin: name(*args) of a loaded module on its lane, one thread a lane running its calls in order. Answered ok with the function's JSON answer, or refused 404 no_module (not loaded: a restarted worker, sent load and the call again), 429 rate_limited (an exception whose type is named RateLimited), 504 timeout (queued past `within`) or 500 python (<Type>: <message>, clipped).",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "call": {
+              "type": "object",
+              "properties": {
+                "module": {
+                  "type": "string"
+                },
+                "lane": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "array"
+                },
+                "within": {
+                  "description": "Seconds the caller waits: a call still queued past it on arrival's clock is not run and is refused 504 timeout.",
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "module",
+                "lane",
+                "name",
+                "args"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "call"
+          ]
+        },
+        {
+          "description": "A stream's snapshot: rows and spot as a get with rows: true answers the stream's query, knowable_ms the epoch ms the kernel had it (a depth slice's close, else its receipt) and knowable_utc its second. A depth frame is one symbol's book. With every, each known symbol frames at every close, its rows sized by their last book in the slice, peak the largest, a level pulled within the slice a row of size 0 after the live ones; without, each book frames as folded, peak null. seq counts a snapshot feed's frames from 1 (an events feed's rows, seq the frame's first); each frame waits until the process has read the one before it, and the host drops none.",
+          "type": "object",
+          "properties": {
+            "feed": {
+              "description": "The stream ask's number.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "knowable_utc": {
+              "type": "integer"
+            },
+            "knowable_ms": {
+              "description": "Epoch ms.",
+              "type": "integer"
+            },
+            "symbol": {
+              "description": "The item a depth frame is the book of.",
+              "type": "string"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "spot": {
+              "type": "string",
+              "description": "A decimal string."
+            }
+          },
+          "required": [
+            "feed",
+            "seq",
+            "knowable_utc",
+            "knowable_ms",
+            "rows"
+          ]
+        },
+        {
+          "description": "symbol's book is gone at knowable_ms for reason, the feed open: a depth stream's lapse (the kernel reopens it) or its source's hours. Its open slice framed first; its next frame resumes it. No seq.",
+          "type": "object",
+          "properties": {
+            "feed": {
+              "description": "The stream ask's number.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "knowable_ms": {
+              "description": "Epoch ms.",
+              "type": "integer"
+            },
+            "knowable_utc": {
+              "type": "integer"
+            },
+            "shut": {
+              "type": "object",
+              "properties": {
+                "symbol": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbol",
+                "reason"
+              ]
+            }
+          },
+          "required": [
+            "feed",
+            "knowable_ms",
+            "knowable_utc",
+            "shut"
+          ]
+        },
+        {
+          "description": "An events feed's rows from_seq to to_seq were lost before Taji could hold them: their numbers are taken and the rows never come.",
+          "type": "object",
+          "properties": {
+            "feed": {
+              "description": "The stream ask's number.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "gap": {
+              "type": "object",
+              "properties": {
+                "from_seq": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "to_seq": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "from_seq",
+                "to_seq"
+              ]
+            }
+          },
+          "required": [
+            "feed",
+            "gap"
+          ]
+        },
+        {
+          "description": "The feed is over, its subscription refused or ended (403 the plan does not stream it); nothing follows.",
+          "type": "object",
+          "properties": {
+            "feed": {
+              "description": "The stream ask's number.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "end": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "integer",
+                  "minimum": 400,
+                  "maximum": 599
+                },
+                "error": {
+                  "type": "string",
+                  "pattern": "^[a-z_]+$"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error",
+                "reason"
+              ]
+            }
+          },
+          "required": [
+            "feed",
+            "end"
+          ]
+        },
+        {
+          "description": "One credit's worth of a scan: rows of symbol's part as a get with rows: true answers them, one object a row keyed by column name (a series: row t, knowable_utc and its columns), at most 512 KiB a frame but a row alone; a part's rows may span frames. seq counts the scan's frames from 1; knowable_utc is the scan's at.",
+          "type": "object",
+          "properties": {
+            "scan": {
+              "description": "The scan ask's number.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "symbol": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "knowable_utc": {
+              "type": "integer"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "required": [
+            "scan",
+            "seq",
+            "symbol",
+            "knowable_utc",
+            "rows"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The scan is over: end null once every symbol is read or at a stop, else the refusal that ended it (409 moving: a write raced each read; 500 unstamped: a page whose datasets cannot be named from it and its ask; 409 columns: a series: column named t or knowable_utc; 413 too_large: a row over 16 MiB; 400 bad_ask: a later symbol's read off its shape; 502 bad_reply: rows that could not be decoded). missing is the wire's entry for each symbol the store does not hold over the span; nothing follows.",
+          "type": "object",
+          "properties": {
+            "scan": {
+              "description": "The scan ask's number.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "end": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "minimum": 400,
+                      "maximum": 599
+                    },
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-z_]+$"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "error",
+                    "reason"
+                  ]
+                }
+              ]
+            },
+            "missing": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "product": {
+                    "type": "string"
+                  },
+                  "symbol": {
+                    "type": "string"
+                  },
+                  "timeframe": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "type": "object"
+                  },
+                  "status": {
+                    "type": "integer",
+                    "minimum": 400,
+                    "maximum": 599
+                  }
+                },
+                "required": [
+                  "product",
+                  "symbol",
+                  "error",
+                  "status"
+                ]
+              }
+            }
+          },
+          "required": [
+            "scan",
+            "end",
+            "missing"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The answer to the process's ask of that number: a get's reply as GET /get/<product>?<query> answers it, body_b64 its body (an Arrow IPC stream for a read of rows, JSON where content_type says so); a get with rows: true, its rows, one object a row keyed by column name, knowable_utc the epoch second it was answered and spot where the read carries one. A stream's: {feed}, the ask's own number; an unsubscribe's: {}; a scan's: {scan}, the ask's own number; a held's: {rows}, each row a held series with its dataset; a buy's: {fetched}, POST /fetch's answer as JSON, or an Arrow answer's rows as a get with rows: true reads them; a document's: {name, sha256, bytes_b64}; a child's: {child, dir}, child its name, counting from 1 and never handed out again, dir its directory relative to the process's HOME.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ok": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "content_type": {
+                      "type": "string"
+                    },
+                    "body_b64": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "content_type",
+                    "body_b64"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "knowable_utc": {
+                      "type": "integer"
+                    },
+                    "spot": {
+                      "type": "string",
+                      "description": "A decimal string."
+                    }
+                  },
+                  "required": [
+                    "rows",
+                    "knowable_utc"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "feed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "feed"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "scan": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "scan"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "description": "One held series: GET /held's entry, a series registration's with provider, timeframe and adjustment null and one span from its first row through its last, beside the store's id for the series, its dataset. A row names no dataset version.",
+                        "type": "object",
+                        "properties": {
+                          "dataset": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "string",
+                            "enum": [
+                              "bars",
+                              "chains",
+                              "series"
+                            ]
+                          },
+                          "provider": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "symbol": {
+                            "type": "string"
+                          },
+                          "timeframe": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "adjustment": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "spans": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "from": {
+                                  "description": "Epoch seconds, inclusive.",
+                                  "type": "integer"
+                                },
+                                "to": {
+                                  "description": "Epoch seconds, exclusive.",
+                                  "type": "integer"
+                                },
+                                "session": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "from",
+                                "to",
+                                "session"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "rows": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "dataset",
+                          "product",
+                          "provider",
+                          "symbol",
+                          "timeframe",
+                          "adjustment",
+                          "spans",
+                          "rows"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "rows"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "fetched": {
+                      "description": "POST /fetch's answer: a dry_run's quote, a span already held, or what was bought.",
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "fetched"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "description": "Its bytes' SHA-256, lowercase hex.",
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "bytes_b64": {
+                      "description": "Its bytes, base64 with padding; at most 1 MiB before encoding.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "sha256",
+                    "bytes_b64"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "child": {
+                      "type": "string"
+                    },
+                    "dir": {
+                      "type": "string"
+                    },
+                    "sockets": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "child",
+                    "dir"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ]
+        },
+        {
+          "description": "The refusal of the process's ask of that number: the reply's own when it is not 2xx (404 no_product a word that is no product), or the door's before any read: 403 not_granted (neither its [grants] reads nor its [[sources]] name the product), 400 unknown_ask (a kind taji-plugin/1 has no ask of, or an ask naming no kind or more than one), 413 too_large (an answer over 16 MiB as one line); a stream's 400 bad_ask (a product that does not stream, every off 1 to 3600, a 17th feed open), an unsubscribe's 404 not_listed (no such feed open); a scan's 400 bad_ask (off its shape, credit off 1 to 16, its number open, a provider pin not a provider's word, a product but bars, chains, series and news, news not pinned to a provider, a limit out of range), 400 lookahead (a to, or from past at) or 429 scans (4 open); a held's 400 bad_ask (off its shape, a product but bars, chains and series, a symbol not an item of it); a buy's 400 bad_ask (off its shape, a query naming desk_id, product or dry_run), 409 call_settled (call is none of its verb calls still open), 403 page (the call is by page), 403 no_desk (call is bound to no desk) or POST /fetch's own (402 budget naming the plugin's budget or the device's, 404 desk for a desk with no directory); a document's 403 not_granted (its [grants] desks does not name documents), 400 bad_ask (off its shape), 404 desk (a desk with no directory), 404 not_found (a name its documents do not list) or 413 too_large (past 1 MiB); a child's 400 bad_ask (off its shape), 403 child (no [process.children], a path outside its grant, an env name it does not declare), 429 children (max of them run), 503 sandbox (the sandbox does not hold) or 500 spawn (it did not start).",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "refusal": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "integer",
+                  "minimum": 400,
+                  "maximum": 599
+                },
+                "error": {
+                  "type": "string",
+                  "pattern": "^[a-z_]+$"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error",
+                "reason"
+              ]
+            }
+          },
+          "required": [
+            "ask",
+            "refusal"
+          ]
+        },
+        {
+          "description": "Sent every 10 s while the process streams at least one sub or is a seated start = \"boot\" process: any answer, a refusal included (400 unknown_kind), is alive. Unanswered in call_timeout_s, the process is killed, an exit. It proves the process reads its stdin, not that its vendor is live.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ping": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "id",
+            "ping"
+          ]
+        },
+        {
+          "description": "A child the process asked for has ended, sent once its ask's answer is written: status its exit code, null where a signal ended it; why null, or the ceiling's sentence where a ceiling ended it. Answered ok null.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ended": {
+              "type": "object",
+              "properties": {
+                "child": {
+                  "description": "Its name, as its ask's answer gave it.",
+                  "type": "string"
+                },
+                "status": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "why": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "child",
+                "status",
+                "why"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "ended"
+          ]
+        }
+      ]
+    },
+    "PluginMessage": {
+      "description": "A line the process sends: its hello, an answer to a call (ok, or a refusal answered with its status), unasked a declared node's new value, a bound node's change, a field, a desk's search texts, an event row or its busy items, a sub's rows or its order events, its end or its shut, an ask the kernel answers under its number, or a scan's more or stop. A message the process sends unasked never carries a top-level id.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Hello"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ok": {}
+          },
+          "required": [
+            "id",
+            "ok"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "refusal": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "integer",
+                  "minimum": 400,
+                  "maximum": 599
+                },
+                "error": {
+                  "type": "string",
+                  "pattern": "^[a-z_]+$"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "at": {
+                  "description": "Where the plugin's code threw: the innermost frame of the throw in the plugin's own files, file a path inside its directory, /-separated, line and column from 1. Both SDKs answer it on a 500 python or 500 typescript.",
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "line": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "column": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "line",
+                    "column"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "error",
+                "reason"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "refusal"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "set": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "description": "A [[kernel.nodes]] path.",
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "node",
+                "value"
+              ]
+            }
+          },
+          "required": [
+            "set"
+          ]
+        },
+        {
+          "description": "A bound node's value moved: Taji drops what it keeps of its reads at path and frames changed <path>, once per path pending. A path no [[kernel.nodes]] path holding { of its own binds is dropped and logged once.",
+          "type": "object",
+          "properties": {
+            "changed": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "description": "A path one of its [[kernel.nodes]] paths holding { binds (desk/<id>/<claim>/levels), no segment of it empty, . or .., and holding no % or \\, which a URL resolves to another path.",
+                  "type": "string",
+                  "pattern": "^[^%\\\\]*$"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "changed"
+          ]
+        },
+        {
+          "description": "Sets a [[kernel.fields]] key it declares on node until its process exits; a core key of that node wins. An undeclared key, a desk Taji does not hold or a value past 4 KiB as JSON is dropped and logged once.",
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "description": "\"\" the root, desk/<id> a desk's summary.",
+                  "type": "string"
+                },
+                "key": {
+                  "description": "A key it declares on that node.",
+                  "type": "string"
+                },
+                "value": {
+                  "description": "Its value; null removes it."
+                }
+              },
+              "required": [
+                "node",
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "field"
+          ]
+        },
+        {
+          "description": "A row in the events log under its id, kept in a ring of 100 of its own; it names no account. Past a limit it is dropped and logged once.",
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "description": "The row in words. It holds no control character, a new line among them, and no bidi control.",
+                  "type": "string",
+                  "maxLength": 120,
+                  "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+                },
+                "words": {
+                  "description": "Its detail. It holds no control character, a new line among them, and no bidi control.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 1000,
+                  "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+                },
+                "node": {
+                  "description": "The node it concerns, under its claims (by its tail under desk/<id>/), no segment of it empty, . or .., and holding no % or \\, which a URL resolves to another path.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[^%\\\\]*$"
+                },
+                "notice": {
+                  "description": "Asks Taji to toast it in its window, which only a plugin declaring notices gets, at most once every 30 s.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "title"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "event"
+          ]
+        },
+        {
+          "description": "Replaces its search texts for one desk until its process exits: each scored in GET /read/desks?q=, and found shown on the desk's ranked row under its id. Texts and found together past 16 KiB are dropped and logged once.",
+          "type": "object",
+          "properties": {
+            "search": {
+              "type": "object",
+              "properties": {
+                "desk": {
+                  "description": "A desk's id; one Taji does not hold is dropped.",
+                  "type": "string"
+                },
+                "texts": {
+                  "description": "Its texts; none and no found remove its search of the desk.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "found": {
+                  "description": "What the desk's ranked row shows under its id. It holds no control character, a new line among them, and no bidi control.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+                }
+              },
+              "required": [
+                "desk",
+                "texts"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "search"
+          ]
+        },
+        {
+          "description": "Replaces its items in the root's busy until its process exits, each shown <id>: <item> after one per open answers = \"changes\" call, its route.",
+          "type": "object",
+          "properties": {
+            "busy": {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "description": "What Quit would stop of its, each item holding no control character, a new line among them, and no bidi control.",
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 80,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+                  }
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "busy"
+          ]
+        },
+        {
+          "description": "Rows of that sub's item alone, on its product's row (QuoteRow, TradeRow, BarRow, DepthRow, or its own product's ProductRow).",
+          "type": "object",
+          "properties": {
+            "push": {
+              "type": "object",
+              "properties": {
+                "sub": {
+                  "description": "A sub of the last subscribe.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "rows": {
+                  "description": "At most 128 (PUSH_ROWS), what the kernel keeps of a stream; a push of more ends its sub.",
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/QuoteRow"
+                      },
+                      {
+                        "$ref": "#/$defs/TradeRow"
+                      },
+                      {
+                        "$ref": "#/$defs/BarRow"
+                      },
+                      {
+                        "$ref": "#/$defs/DepthRow"
+                      },
+                      {
+                        "$ref": "#/$defs/ProductRow"
+                      }
+                    ]
+                  },
+                  "maxItems": 128
+                }
+              },
+              "required": [
+                "sub",
+                "rows"
+              ]
+            }
+          },
+          "required": [
+            "push"
+          ]
+        },
+        {
+          "description": "Order events of that sub's item in the order sent, on a depth sub of a class its source reads by_order; never sent to a plugin.",
+          "type": "object",
+          "properties": {
+            "orders": {
+              "type": "object",
+              "properties": {
+                "sub": {
+                  "description": "A sub of the last subscribe.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "events": {
+                  "description": "At most 128 (PUSH_ROWS); a message of more ends its sub.",
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/OrderEvent"
+                  },
+                  "maxItems": 128
+                }
+              },
+              "required": [
+                "sub",
+                "events"
+              ]
+            }
+          },
+          "required": [
+            "orders"
+          ]
+        },
+        {
+          "description": "The sub is over: 400 and 404 the ask's own doing, 403 the plan does not stream it, any other lapsed.",
+          "type": "object",
+          "properties": {
+            "end": {
+              "type": "object",
+              "properties": {
+                "sub": {
+                  "description": "A sub of the last subscribe.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "status": {
+                  "type": "integer",
+                  "minimum": 400,
+                  "maximum": 599
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sub",
+                "status",
+                "reason"
+              ]
+            }
+          },
+          "required": [
+            "end"
+          ]
+        },
+        {
+          "description": "Nothing is published for the sub now (its hours); its next row resumes it.",
+          "type": "object",
+          "properties": {
+            "shut": {
+              "type": "object",
+              "properties": {
+                "sub": {
+                  "description": "A sub of the last subscribe.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sub",
+                "reason"
+              ]
+            }
+          },
+          "required": [
+            "shut"
+          ]
+        },
+        {
+          "description": "A read the process asks, as GET /get/<product>?<query> takes it, within its [grants] reads (a product its own [[sources]] declare needs none); ask is its own counter, never the kernel's id. An ask holds one of 8 places until its answer is written to the process's stdin; one asked with none free is dropped unanswered, and the ninth so dropped in a row stops the process.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "get": {
+              "type": "object",
+              "properties": {
+                "product": {
+                  "type": "string"
+                },
+                "query": {
+                  "description": "The read's query string, cursor=<id> included.",
+                  "type": "string"
+                },
+                "rows": {
+                  "description": "true: answered as JSON rows (the rows form of the ok), a product the wire answers in Arrow alone.",
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": [
+                "product",
+                "query"
+              ]
+            }
+          },
+          "required": [
+            "ask",
+            "get"
+          ]
+        },
+        {
+          "description": "A feed of a product's newest snapshot (chains alone), its query as a get's, within the same grants, plus every=<seconds> (1 to 3600, default 60): the newest snapshot at once, then at most once per every, never one no newer than the last sent. Answered ok {feed}, its frames carrying that number. 16 feeds may be open; an exit or a restart drops them all.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stream": {
+              "type": "object",
+              "properties": {
+                "product": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "product",
+                "query"
+              ]
+            }
+          },
+          "required": [
+            "ask",
+            "stream"
+          ]
+        },
+        {
+          "description": "Closes an open feed: answered ok {}; no frame of it follows.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unsubscribe": {
+              "type": "object",
+              "properties": {
+                "feed": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "feed"
+              ]
+            }
+          },
+          "required": [
+            "ask",
+            "unsubscribe"
+          ]
+        },
+        {
+          "description": "The store's history as of at, read where its [grants] reads name the product (any provider may be pinned: nothing is fetched or bought): answered ok {scan}, then frames on its credit, then its end. credit is the frames it may send before a more; 4 scans may be open, an exit drops them all, and a scan answered holds none of the 8 ask places.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "scan": {
+              "type": "object",
+              "properties": {
+                "product": {
+                  "type": "string"
+                },
+                "symbols": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "at": {
+                  "description": "Epoch seconds: every row read was knowable by it.",
+                  "type": "integer"
+                },
+                "from": {
+                  "description": "Epoch seconds, at most at.",
+                  "type": "integer"
+                },
+                "timeframe": {
+                  "type": "string"
+                },
+                "adjustment": {
+                  "type": "string"
+                },
+                "session": {
+                  "type": "string"
+                },
+                "words": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "limit": {
+                  "description": "Rows a page, a symbol.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "credit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                }
+              },
+              "required": [
+                "product",
+                "symbols",
+                "at",
+                "credit"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ask",
+            "scan"
+          ]
+        },
+        {
+          "description": "More credit for an open scan, outstanding at most 16; past that it is clamped and logged.",
+          "type": "object",
+          "properties": {
+            "more": {
+              "type": "object",
+              "properties": {
+                "scan": {
+                  "description": "The scan ask's number.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "credit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                }
+              },
+              "required": [
+                "scan",
+                "credit"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "more"
+          ]
+        },
+        {
+          "description": "Ends an open scan: its end follows, end null, no frame after it.",
+          "type": "object",
+          "properties": {
+            "stop": {
+              "type": "object",
+              "properties": {
+                "scan": {
+                  "description": "The scan ask's number.",
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "scan"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "stop"
+          ]
+        },
+        {
+          "description": "What the store holds, read where its [grants] reads name the product (any provider's series are listed: nothing is fetched or bought): bars or chains as GET /held lists them, series each registration. symbols are items as a read's (a series one series:<name>, or series:<name>@<N> for one version), every one held where absent. Answered ok {rows}.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "held": {
+              "type": "object",
+              "properties": {
+                "product": {
+                  "type": "string",
+                  "enum": [
+                    "bars",
+                    "chains",
+                    "series"
+                  ]
+                },
+                "symbols": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "product"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ask",
+            "held"
+          ]
+        },
+        {
+          "description": "A purchase or, with dry_run, a quote, run as POST /fetch runs one: only while call is one of its verb calls still open, on that call's desk, held to the budget you set for the plugin by hand (it starts at $0) and to the device's, its pull naming the plugin and that desk; product within its [grants] reads, pinning no provider but its own source. Answered ok {fetched}; Taji frames changed plugins once it has answered a purchase.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "buy": {
+              "type": "object",
+              "properties": {
+                "call": {
+                  "description": "The id of one of its verb calls still open.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "product": {
+                  "type": "string"
+                },
+                "query": {
+                  "description": "POST /fetch's words but desk_id, product and dry_run, which the call and the ask name.",
+                  "type": "object",
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "desk_id"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "product"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "dry_run"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "dry_run": {
+                  "description": "true: the quote alone, reserving nothing.",
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": [
+                "call",
+                "product",
+                "query"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ask",
+            "buy"
+          ]
+        },
+        {
+          "description": "One file of a desk's documents, where its [grants] desks names documents: name as the desk lists it, never a path. Answered ok {name, sha256, bytes_b64}; refused 404 desk for a desk with no directory, 404 not_found for a name it does not list, 413 too_large past 1 MiB.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "document": {
+              "type": "object",
+              "properties": {
+                "desk": {
+                  "description": "The desk's id.",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "A file name the desk's documents list.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "desk",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ask",
+            "document"
+          ]
+        },
+        {
+          "description": "A child the kernel starts for the process, where its manifest declares [process.children]: a program of its package run once in the sandbox, capped at its plugin's grants, at lowered priority, in a directory of its own that is its working directory, HOME and TMPDIR. Answered ok {child, dir} once it runs; at most [process.children] max run at once. Its ended call follows once it ends on its own or past a ceiling; a child ended with the run that asked is told to no run.",
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "child": {
+              "type": "object",
+              "properties": {
+                "argv": {
+                  "description": "Its program, a path under code/ or data/, then its arguments.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "read": {
+                  "description": "Paths under code/ or data/ it may read besides its package and its own directory; a data/ entry grants the whole of data read-only.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "write": {
+                  "description": "Paths under data/; an entry grants the whole of data read-write.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "env": {
+                  "description": "Variables it is given, each a name [process.children] env declares.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "net": {
+                  "description": "parent: behind a proxy of its own to its plugin's hosts, with no relay; none: it reaches nothing.",
+                  "enum": [
+                    "parent",
+                    "none"
+                  ]
+                }
+              },
+              "required": [
+                "argv",
+                "net"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ask",
+            "child"
+          ]
+        }
+      ]
+    },
+    "ProductRow": {
+      "description": "A row of one of its own [[products]]: its columns, no other key, each value its column type's JSON form (Column).",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9_]+$"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": [
+              "string",
+              "integer",
+              "number",
+              "boolean",
+              "null"
+            ]
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "integer",
+                "number"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "FrameMessage": {
+      "description": "One message on the MessagePort Taji's window posts a framed half's window as the message taji-plugin/frame, either way, structured-cloned: a call of a name the other side serves (FrameHostCall, FrameCall) or of a function it was handed (fn a FrameFn's number), its answer under the call's number (value, or refused as a refusal's path, status and body, or thrown as an error's message), or the release of a handed function the receiver dropped. A function inside args or a value crosses as a FrameFn, an event as undefined.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "args": {
+              "type": "array"
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "value": {},
+            "refused": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "integer"
+                },
+                "body": {}
+              },
+              "required": [
+                "path",
+                "status",
+                "body"
+              ],
+              "additionalProperties": false
+            },
+            "thrown": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "answer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "release": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "release"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FrameFn": {
+      "description": "A function handed across, called by its number.",
+      "type": "object",
+      "properties": {
+        "$fn": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "$fn"
+      ],
+      "additionalProperties": false
+    },
+    "FrameOffer": {
+      "description": "What a bundle's definePlugin contributes, each list sorted, items as <slot>/<id>: hello's offer, which must equal the manifest's [ui] (else 409 manifest).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "panes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "panes",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "FrameHostCall": {
+      "description": "A call of a name Taji's window serves a framed half. hello first, naming the major of version: every other call but fault is refused 409 api until one has passed. A sentence names a written plugin by its id. read: a GET /read/<path> the floor admits (ui, ui/settings, data/coverage/<word>, its chart and under it, its claims and under them, directly or after desk/<word>/), else 403 scope. verb, verbOnLeave: a POST /verb/<path> of its own chart's set_symbol, its own plugin.<id>.* settings or a route of its own [[kernel.verbs]] (none under trading/, link/, agent/, ui/ or plugins/), else 403 scope, answered {status, body}. openSocket: one socket per path, its handlers called with each frame; on /ws/market only FrameAsk; on /ws/live each header held to the read floor, a path it may not read crossing as its own read paths. run: one of reference.showNews@1, reference.showFilings@1, reference.showFinancials@1, watchlist.openNotes@1, chart.showTable@1, or chart.openSettings@1 naming its own chart, else 403 scope. key: a chord (meta, ctrl or alt) whatever the frame did with it, or a bare key it did not handle, to the window's keymap. overlay: how many overlays the frame holds open. pickSymbol: the window's symbol search, answered the picked item or null when dismissed. say: one line in the window's note, at most 200 characters, under the plugin's name (a written plugin's id). ask: a question drafted in the window's composer while the frame has focus, else 403 scope: text (control characters but newline and tab removed, cut at 2,000 characters) its draft when the draft is empty, rows (any JSON value, at most 16 KiB as JSON, else 413 too_large) a chip taji://plugin/<id>/ask/<n>, n one past the highest ask of the plugin on the draft; neither, or a text that is no string, 400 bad_ask; answered \"drafted\" (text filled the draft, or there was none), \"kept\" (the trader's words stood; the chip is added either way), \"full\" (the draft already holds five mentions, or the chip would take them over 64 KiB together: nothing added, the composer says why) or \"none\" (no composer in the window); a trader's state is an answer, never a rejection; nothing is sent until the trader sends it. setChartSymbol: the symbol of the chart the pane is linked to, else 403 scope. fault: the frame's fault ({message, stack}); before a hello it replaces the frame with a fixed sentence, never the frame's words; a written plugin's goes to its health, the message cut to 200 characters and the stack to 8 KiB. picked: its function called with the book's pick ({id, alias, live} or null) now and on each change, answered a function that stops it. pointer: a pointer pressed in the frame, pressed on its iframe. state: with a string, the pane's declared state, held for this pane's next frame in place of the last and answered null (no string 400 bad_state; over 65,536 characters 413 too_large, the last standing); with none, answered what this pane holds, or null; the window never reads it, and keeps it for the pane's life in the window alone. read, verb, verbOnLeave, run, key, overlay, say, ask, setChartSymbol, state and fault share one bucket, 50 a second, burst 100; past it 429 rate.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "hello"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "api": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "offer": {
+                      "$ref": "#/$defs/FrameOffer"
+                    }
+                  },
+                  "required": [
+                    "api",
+                    "offer"
+                  ]
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "read"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "verb"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {}
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "verbOnLeave"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {}
+              ],
+              "minItems": 1,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "openSocket"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "enum": [
+                    "/ws/market",
+                    "/ws/live"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "frame": {
+                      "$ref": "#/$defs/FrameFn"
+                    },
+                    "opened": {
+                      "$ref": "#/$defs/FrameFn"
+                    },
+                    "down": {
+                      "$ref": "#/$defs/FrameFn"
+                    }
+                  },
+                  "required": [
+                    "frame",
+                    "opened",
+                    "down"
+                  ]
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "run"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {}
+              ],
+              "minItems": 1,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "key"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "object"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "overlay"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "pickSymbol"
+            },
+            "args": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 0
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "say"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "ask"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "rows": {}
+                  }
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "picked"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/FrameFn"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "pointer"
+            },
+            "args": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 0
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "state"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string",
+                  "maxLength": 65536
+                }
+              ],
+              "minItems": 0,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "fault"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "stack": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "message",
+                    "stack"
+                  ]
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "setChartSymbol"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        }
+      ]
+    },
+    "FrameCall": {
+      "description": "A call of a name a framed half serves Taji's window: mount draws a region's contribution (home: none) with its props, answered once it has drawn (its first commit in, its reads in or 2 s passed, a kept scroll offset restored), props draws it again, closeTopmost closes the frame's topmost overlay on Esc, item runs the plugin's item slot and id at a menu (slot, id, where), rendered answers what the frame draws: its text, the aria-label of each visible element, and whether either was cut.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "mount"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "enum": [
+                    "panes",
+                    "pages",
+                    "home"
+                  ]
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object"
+                }
+              ],
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "props"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "object"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "closeTopmost"
+            },
+            "args": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 0
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "item"
+            },
+            "args": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object"
+                }
+              ],
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fn": {
+              "const": "rendered"
+            },
+            "args": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 0
+            }
+          },
+          "required": [
+            "call",
+            "fn",
+            "args"
+          ]
+        }
+      ]
+    },
+    "FrameAsk": {
+      "description": "A message a framed half sends on its /ws/market: get, one read of product with query as GET /get/<product> takes it, or stream, a subscription, each answered under its id; unsubscribe ends one. A get or stream of a product neither its own [[products]] nor [grants] reads names, or one carrying refresh, is answered FrameRefusal and never sent.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "get"
+            },
+            "id": {
+              "type": "string"
+            },
+            "product": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "product",
+            "query"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stream"
+            },
+            "id": {
+              "type": "string"
+            },
+            "product": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "product"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "unsubscribe"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ]
+    },
+    "FrameRefusal": {
+      "description": "The window's answer to a FrameAsk it does not send: the kernel's error frame under the ask's id, with no seq.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "const": 403
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "error": {
+              "enum": [
+                "grant",
+                "scope"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "status",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

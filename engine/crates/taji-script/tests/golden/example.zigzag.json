@@ -1,0 +1,69 @@
+{
+  "batch": {
+    "drawings": "{\"boxes\":[],\"labels\":[],\"lines\":[{\"color\":\"#2962ff\",\"extend\":\"none\",\"style\":\"solid\",\"width\":1,\"x1\":1705944600,\"x2\":1706016600,\"y1\":96.01,\"y2\":102.12},{\"color\":\"#2962ff\",\"extend\":\"none\",\"style\":\"solid\",\"width\":1,\"x1\":1706016600,\"x2\":1706920200,\"y1\":102.12,\"y2\":91.84},{\"color\":\"#2962ff\",\"extend\":\"none\",\"style\":\"solid\",\"width\":1,\"x1\":1706920200,\"x2\":1707477300,\"y1\":91.84,\"y2\":98.56}],\"polylines\":[],\"tables\":[]}",
+    "paints": [],
+    "repaints": false,
+    "values": []
+  },
+  "manifest": {
+    "inputs": [
+      [
+        "deviation",
+        {
+          "default": 5.0,
+          "kind": "float",
+          "min": 0.01
+        }
+      ]
+    ],
+    "max_boxes": 50,
+    "max_labels": 50,
+    "max_lines": 50,
+    "max_polylines": 50,
+    "name": "Zig Zag",
+    "pane": "price",
+    "plots": []
+  },
+  "name": "example.zigzag",
+  "report": {
+    "bars": 1024,
+    "drawings": {
+      "bar_categories": 0,
+      "boxes": 0,
+      "cards": 0,
+      "labels": 0,
+      "lines": 3,
+      "polylines": 0,
+      "tables": 0
+    },
+    "fault": null,
+    "invariants": [
+      {
+        "detail": null,
+        "fix": "compute from the bar, its inputs and data alone",
+        "name": "determinism",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "fix": "a bar's value may depend only on the bars up to it",
+        "name": "prefix",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "fix": "keep what carries from bar to bar in your struct's fields, which a tick rolls back",
+        "name": "ticks_then_close",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "fix": "read every input and write every plot you declare, or drop them",
+        "name": "declared",
+        "ok": true
+      }
+    ],
+    "logs": [],
+    "plots": []
+  }
+}

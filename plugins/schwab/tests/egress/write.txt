@@ -1,0 +1,24 @@
+http POST /trader/v1/accounts/HASH-TEST/orders
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+content-length: 72
+content-type: application/json
+body {"duration":"DAY","orderType":"LIMIT","price":"1.00","session":"NORMAL"}
+
+http POST /v1/oauth/token
+accept: application/json
+accept-encoding: gzip
+authorization: Basic Q0lELVRFU1Q6Q1MtVEVTVA==
+content-length: 46
+content-type: application/x-www-form-urlencoded
+body grant_type=refresh_token&refresh_token=RT-TEST
+
+http POST /trader/v1/accounts/HASH-TEST/orders
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-TWO
+content-length: 72
+content-type: application/json
+body {"duration":"DAY","orderType":"LIMIT","price":"1.00","session":"NORMAL"}
+

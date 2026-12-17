@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-04",
+  "commit": "51d98f526d7506ab8a3c62347a13afbe45f48a13",
+  "ran": "Linux 6.12.118+deb13-amd64 x86_64",
+  "sources": {
+    "ema_ribbon.rs": "91b65465f2982b0977620f535163a64394e937327e8d3f5f33fa239adad200f0"
+  },
+  "outputs": {
+    "ema_ribbon.json": "c45e43247cae7527d4949156a613eb7848feabb0886237ab6957f6e3722a7247",
+    "shot.png": "7d760d11f54b722cf7cbb2ddd480a8bb35af4f2c3894d81601c0c4fc50f0619c"
+  }
+}

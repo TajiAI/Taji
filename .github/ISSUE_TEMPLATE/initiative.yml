@@ -1,0 +1,45 @@
+name: Initiative
+description: An outcome for the team's agents to take through the hub.
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: What is true when this is done.
+    validations:
+      required: true
+  - type: textarea
+    id: paths
+    attributes:
+      label: Paths
+      description: One `repo:path` prefix per line that this will change.
+      placeholder: Taji:ui/shell
+    validations:
+      required: true
+  - type: textarea
+    id: contracts
+    attributes:
+      label: Contracts
+      description: Interfaces this must keep or change.
+  - type: textarea
+    id: checklist
+    attributes:
+      label: Done checklist
+      description: One observable result per line, with the command that verifies it.
+      value: "- [ ] <what> — `<command>`"
+    validations:
+      required: true
+  - type: input
+    id: depends_on
+    attributes:
+      label: Depends on
+      description: Item ids, comma-separated.
+      placeholder: I-12, I-13
+  - type: dropdown
+    id: budget
+    attributes:
+      label: Budget band
+      options:
+        - S
+        - M
+        - L

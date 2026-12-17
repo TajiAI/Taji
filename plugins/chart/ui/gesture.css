@@ -1,0 +1,46 @@
+/* the pane's gestures: the measure, scroll to realtime, the navigation bar, the right-click menus */
+.measure{--hue:var(--down);position:absolute;inset:0;pointer-events:none;z-index:6;color:var(--hue)}
+.measure[data-up="true"]{--hue:var(--up)}
+/* The measure: a 20% box of the move's hue, centre lines arrowed toward b, and a solid label under (a fall) or over (a rise) */
+.measure-box{position:absolute;background:color-mix(in srgb,currentColor 20%,transparent)}
+.measure-v,.measure-h{position:absolute;background:currentColor}
+.measure-v{left:50%;top:0;bottom:0;width:1px}
+.measure-h{top:50%;left:0;right:0;height:1px}
+.measure-v::after,.measure-h::after{content:"";position:absolute;background:currentColor}
+.measure-v::after{left:-4px;width:9px;height:6px;bottom:0;clip-path:polygon(0 0,100% 0,50% 100%)}
+.measure[data-up="true"] .measure-v::after{top:0;bottom:auto;clip-path:polygon(50% 0,0 100%,100% 100%)}
+.measure-h::after{top:-4px;height:9px;width:6px;left:0;clip-path:polygon(100% 0,100% 100%,0 50%)}
+.measure[data-right="true"] .measure-h::after{left:auto;right:0;clip-path:polygon(0 0,100% 50%,0 100%)}
+.measure-tag{position:absolute;display:flex;flex-direction:column;align-items:center;gap:2px;padding:var(--sp-6) var(--sp-8);
+  transform:translate(-50%,9px);border-radius:var(--r-chip);background:var(--hue);color:var(--ink-white);
+  font-size:var(--fs-axis);white-space:nowrap}
+.measure[data-up="true"] .measure-tag{transform:translate(-50%,calc(-100% - 9px))}
+/* The scroll to realtime and navigation bar: 24px squares on the navigation bar's row, 32px over the plot's
+   foot; scroll to realtime 20px in from its right, only while the last bar is off the plot and the pointer is near it. */
+.jump-live,.pane-nav button{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:var(--r-chip);
+  background:var(--surface-2);color:var(--ink);box-shadow:var(--menu-drop);cursor:pointer}
+.jump-live{position:absolute;right:20px;bottom:32px;z-index:6}
+.jump-live[data-on="false"],.pane-nav[data-on="false"],.pane-nav .grp[data-on="false"]{opacity:0;visibility:hidden}
+.chart[data-nav="always"] .pane-nav{opacity:1;visibility:visible}
+.chart[data-nav="never"] .pane-nav{display:none}
+.pane-nav{position:absolute;left:calc(50% - 111px);bottom:calc(var(--axis-time) + 32px);z-index:6;display:flex;
+  transition:opacity var(--dur-1) var(--ease-out),visibility var(--dur-1)}
+.pane-nav .grp{display:flex;margin:0 var(--sp-4)}
+.pane-nav button{margin:0 var(--sp-4)}
+/* The context menu: 32px rows of a 36px check cell, the words and a key hint; 13px separators */
+/* on Taji glass, liquikit's menu: the rows 6px in, each a rounded box, the separators inset with them */
+.ctxmenu.float{padding:0;box-shadow:var(--menu-drop);line-height:normal}
+.ctxbox{padding:var(--sp-6)}
+.ctxmenu .ctx{display:flex;align-items:center;height:32px;padding:0;border-radius:var(--r-glass-row);white-space:nowrap;cursor:default;outline:none}
+.ctxmenu .ctx::after{content:"";flex:none;width:20px}
+.ctxmenu.ctxmenu.float.float .ctx[data-highlighted]{background:var(--wash);color:var(--ink-hover)}
+.ctxmenu .ic{flex:none;display:flex;width:36px;padding-left:var(--sp-8);box-sizing:border-box}
+.ctxmenu .ic svg{width:28px;height:28px;padding:4px;box-sizing:border-box}
+/* our 28px glyphs (packages/kit/ui/glyphs.tsx, packages/kit/shell/tbglyphs.tsx) are the box already */
+.ctxmenu .ic svg[viewBox="0 0 28 28"]{padding:0}
+.ctxmenu .lb{flex:1;margin-left:var(--sp-4);padding-left:2px}
+.ctxmenu .kb{margin-left:10px;padding-top:2px;font-size:var(--fs-dense);color:var(--ink-2)}
+/* a menu's caption row, the order line header ("BUY 1 @340.52 LIMIT") */
+.ctxmenu .ctxhead{padding:var(--sp-8) 20px var(--sp-4) 42px;font-size:var(--fs-micro);color:var(--ink-2);white-space:nowrap}
+.ctxsep{display:flex;flex-direction:column;height:13px}
+.ctxsep i{height:1px;margin:var(--sp-6) 0;background:var(--line-strong)}

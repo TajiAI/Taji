@@ -1,0 +1,21 @@
+[
+  {
+    "symbol": "SPY",
+    "item": "equity:SPY",
+    "knowable_utc": 1796398200,
+    "provider": "listings",
+    "served_by": [
+      "csv-source",
+      "samplefeed"
+    ],
+    "name": "SPDR S&P 500 ETF Trust",
+    "class": "equity",
+    "kind": "etf",
+    "exchange": "ARCA",
+    "mic": "ARCX",
+    "active": true,
+    "delisted": false,
+    "underlying": null,
+    "expiry_date": null
+  }
+]

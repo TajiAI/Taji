@@ -1,0 +1,11 @@
+[
+  { "name": "product", "method": "GET", "route": "/read/catalog/product/ipos" },
+  { "name": "playbook", "method": "GET", "route": "/read/catalog/playbook/is-this-real" },
+  { "name": "pane", "method": "GET", "route": "/read/catalog/pane/notes" },
+  { "name": "layer", "method": "GET", "route": "/read/catalog/layer/taji.session_levels" },
+  { "name": "plugin", "method": "GET", "route": "/read/catalog/plugin/samplefeed" },
+  { "method": "GET", "route": "/read/catalog/indicator/rsi@1" },
+  { "name": "search", "method": "GET", "route": "/get/search?search=SPY&limit=1" },
+  { "name": "details", "method": "GET", "route": "/get/details?symbols=equity:SPY" },
+  { "name": "sessions", "method": "GET", "route": "/get/taji.sessions?symbols=equity:SPY&limit=1" }
+]

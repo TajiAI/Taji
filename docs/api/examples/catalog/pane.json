@@ -1,0 +1,10 @@
+{
+  "id": "notes",
+  "kind": "pane",
+  "title": "Notes",
+  "about": "The Desk's notes.",
+  "origin": "taji",
+  "needs": [],
+  "uses": [],
+  "readiness": []
+}

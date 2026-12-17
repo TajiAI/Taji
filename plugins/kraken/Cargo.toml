@@ -1,0 +1,30 @@
+[package]
+name = "taji-kraken"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Kraken's keyless public WebSocket and REST: crypto `depth` (1000 levels, checksummed), `trades` with the vendor's taker side, and past `trades`."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+crc32fast = "1"
+futures-util.workspace = true
+jiff.workspace = true
+log.workspace = true
+reqwest.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+# `raw_value`: a price and size keep the digits (and trailing zeros) the checksum hashes.
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { workspace = true, features = ["sync", "time", "rt-multi-thread", "macros"] }
+tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+arrow = { version = "60", default-features = false }
+taji-live = { path = "../../substrate/taji-live" }
+tokio = { workspace = true, features = ["net", "test-util"] }
+
+[lints]
+workspace = true

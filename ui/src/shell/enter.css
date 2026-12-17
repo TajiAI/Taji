@@ -1,0 +1,31 @@
+/* A pane's entrance (Canvas.tsx `data-enter`, NotBuilt.tsx). Not built, its body is its kind's skeleton with the
+   kernel's sentence; built after the desk's first draw, its fresh body fades in and its accent rim runs once. Without
+   motion the end state: the body shown, no rim. */
+.pane-body:has(>.skel){padding:0}
+.skel{position:relative;flex:1;min-height:0;display:grid}
+.skel>*{grid-area:1/1;min-height:0;overflow:hidden}
+.skel-art{display:flex;flex-direction:column}
+.skel-art>*{flex:1;min-height:0}
+.skel>p:empty{display:none}
+.skel>p{place-self:center;margin:0;padding:var(--sp-6) var(--sp-12);border-radius:var(--r-card);background:var(--surface-1);color:var(--ink-2)}
+.skel i{display:block;border-radius:var(--r-card);background:var(--surface-3);opacity:.7}
+.skel-row{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:var(--sp-12);align-items:center;height:28px}
+.skel-row i{height:10px}
+.skel-chart{display:flex;align-items:flex-end;gap:2%;padding:var(--sp-24) var(--sp-16) var(--sp-32)}
+.skel-chart i{flex:1}
+.skel-ladder{display:flex;flex-direction:column;justify-content:center;padding:0 var(--sp-24)}
+.skel-ladder .skel-row i:nth-child(2){opacity:.35}
+.skel-table{padding:var(--sp-16)}
+.skel-ticket{display:flex;flex-direction:column;gap:var(--sp-8);padding:var(--sp-12) var(--sp-16)}
+.skel-title{height:20px;width:40%}
+.skel-sides{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-8)}
+.skel-sides i{height:36px}
+.skel-fill{flex:1;margin-top:var(--sp-12)}
+/* The rim, inset 1px in the accent over the pane's hairline, at rest unseen. An outline, so forced colours keep it. */
+.pane[data-enter]::before{content:"";position:absolute;inset:0;z-index:7;border-radius:inherit;outline:1px solid var(--accent);outline-offset:-1px;opacity:0;pointer-events:none}
+@media (prefers-reduced-motion:no-preference){
+  .pane[data-enter]>:not(.pane-head){transition:opacity var(--dur-enter) var(--ease-out)}
+  @starting-style{.pane[data-enter]>:not(.pane-head){opacity:0}}
+  .pane[data-enter]::before{animation:pane-rim var(--dur-rim) var(--ease-out)}
+}
+@keyframes pane-rim{25%{opacity:1}}

@@ -1,0 +1,22 @@
+# orjson reaches the Python substrate only through edgartools (orjson>=3.11.6), and every orjson release, 3.13.0 the
+# newest, is affected: there is nothing to bump to. Each ignore lapses in two weeks so a fix, or its absence, resurfaces.
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+effectiveUntil = 2026-12-24
+reason = "orjson via edgartools; no fixed release exists"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+effectiveUntil = 2026-12-24
+reason = "orjson via edgartools; no fixed release exists"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+effectiveUntil = 2026-12-24
+reason = "orjson via edgartools; no fixed release exists"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+effectiveUntil = 2026-12-24
+reason = "orjson via edgartools; no fixed release exists"

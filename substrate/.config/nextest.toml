@@ -1,0 +1,15 @@
+# The root's default and ci profiles (../../.config/nextest.toml), which this workspace cannot load: nextest refuses its stage filters' binary(/^heavy_/) where no target matches.
+nextest-version = { required = "0.9.115" }
+
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 3 }
+retries = 1
+flaky-result = "fail"
+
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"
+
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "linux")'
+slow-timeout = { period = "35s", terminate-after = 1 }

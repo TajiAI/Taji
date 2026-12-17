@@ -1,0 +1,4 @@
+[
+  {"name": "quote", "method": "GET", "route": "/get/quotes?symbols=equity%3ASPY"},
+  {"name": "ema", "method": "POST", "route": "/verb/desk/{desk}/chart/add_indicator", "body": {"pane_id": 1, "definition": "ema", "params": {"period": 20}}, "shot": true}
+]

@@ -1,0 +1,445 @@
+{
+  "accounts": [
+    {
+      "alias": "IBKR live ····000007",
+      "allocated_usd": "0",
+      "approved": true,
+      "arm": "live",
+      "as_of": "2026-11-05T15:42:00Z",
+      "bound": true,
+      "brokerage": "ibkr",
+      "buying_power": "200000",
+      "cash": "50000",
+      "classes": [
+        "equity",
+        "option",
+        "future",
+        "crypto",
+        "future_option"
+      ],
+      "day": {
+        "pct": "0.22",
+        "pnl": "340.10",
+        "realized": "225.00",
+        "unpriced": 0
+      },
+      "equity": "100000",
+      "id": "ibkr_live_000007",
+      "kind": "margin",
+      "live": true,
+      "liveness": "delayed",
+      "margin": null,
+      "margin_used_pct": null,
+      "open_risk": "225.00",
+      "positions": 2,
+      "reason": null,
+      "refresh_failed": null,
+      "share_pct": "38.46",
+      "state": "bound",
+      "tail": "000007"
+    },
+    {
+      "alias": "Robinhood live ····test",
+      "allocated_usd": "0",
+      "approved": true,
+      "arm": "live",
+      "as_of": "2026-11-05T15:42:00Z",
+      "bound": true,
+      "brokerage": "robinhood-agentic",
+      "buying_power": "5000",
+      "cash": "5000",
+      "classes": [
+        "equity",
+        "option",
+        "crypto"
+      ],
+      "day": {
+        "pct": "0.63",
+        "pnl": "240.00",
+        "realized": "-96.00",
+        "unpriced": 0
+      },
+      "equity": "10000",
+      "id": "robinhood_live_test",
+      "kind": "cash",
+      "live": true,
+      "liveness": "live",
+      "margin": null,
+      "margin_used_pct": null,
+      "open_risk": null,
+      "positions": 1,
+      "reason": null,
+      "refresh_failed": null,
+      "share_pct": "3.85",
+      "state": "bound",
+      "tail": "test"
+    },
+    {
+      "alias": "Schwab live ····0000",
+      "allocated_usd": "50000",
+      "approved": true,
+      "arm": "live",
+      "as_of": "2026-11-05T15:42:00Z",
+      "bound": true,
+      "brokerage": "schwab",
+      "buying_power": "100000",
+      "cash": "50000",
+      "classes": [
+        "equity",
+        "option"
+      ],
+      "day": {
+        "pct": "0.33",
+        "pnl": "612.30",
+        "realized": "250.00",
+        "unpriced": 0
+      },
+      "equity": "100000",
+      "id": "schwab_live_0000",
+      "kind": "margin",
+      "live": true,
+      "liveness": "live",
+      "margin": null,
+      "margin_used_pct": null,
+      "open_risk": "920.00",
+      "positions": 2,
+      "reason": null,
+      "refresh_failed": null,
+      "share_pct": "38.46",
+      "state": "bound",
+      "tail": "0000"
+    },
+    {
+      "alias": "Tradovate live ····XXXX",
+      "allocated_usd": "0",
+      "approved": true,
+      "arm": "live",
+      "as_of": "2026-11-05T15:42:00Z",
+      "bound": true,
+      "brokerage": "tradovate",
+      "buying_power": "40000",
+      "cash": null,
+      "classes": [
+        "future"
+      ],
+      "day": {
+        "pct": "-0.54",
+        "pnl": "-210.50",
+        "realized": "-123.50",
+        "unpriced": 0
+      },
+      "equity": "50000",
+      "id": "tradovate_live_xxxx",
+      "kind": "futures",
+      "live": true,
+      "liveness": "live",
+      "margin": {
+        "admin_action": null,
+        "asof_utc": 1793911320,
+        "auto_liq_level": "25000",
+        "initial": "5000",
+        "limits": null,
+        "liq_only_level": null,
+        "liquidation_only": false,
+        "maintenance": "4500",
+        "position": null,
+        "used": "5000"
+      },
+      "margin_used_pct": "10",
+      "open_risk": "49.00",
+      "positions": 1,
+      "reason": null,
+      "refresh_failed": null,
+      "share_pct": "19.23",
+      "state": "bound",
+      "tail": "XXXX"
+    }
+  ],
+  "placed": [
+    {
+      "by": "seat:01994f5c-8f00-7000-8000-00000000cafe/breakout",
+      "desk_id": "01994f5c-8f00-7000-8000-00000000cafe",
+      "legs": [
+        {
+          "account": "schwab_live_0000",
+          "item": "equity:AMD",
+          "net": "400",
+          "symbol": "AMD"
+        }
+      ],
+      "realized_today": "250",
+      "unrealized": "800"
+    },
+    {
+      "by": "manual",
+      "desk_id": null,
+      "legs": [
+        {
+          "account": "ibkr_live_000007",
+          "item": "equity:AMD",
+          "net": "200",
+          "symbol": "AMD"
+        },
+        {
+          "account": "ibkr_live_000007",
+          "item": "equity:NVDA",
+          "net": "300",
+          "symbol": "NVDA"
+        },
+        {
+          "account": "schwab_live_0000",
+          "item": "equity:AAPL",
+          "net": "150",
+          "symbol": "AAPL"
+        },
+        {
+          "account": "tradovate_live_xxxx",
+          "item": "future:MNQZ26",
+          "net": "2",
+          "symbol": "MNQZ26"
+        }
+      ],
+      "realized_today": "101.5",
+      "unrealized": "-284"
+    },
+    {
+      "by": "venue",
+      "desk_id": null,
+      "legs": [
+        {
+          "account": "robinhood_live_test",
+          "item": "equity:AAPL",
+          "net": "50",
+          "symbol": "AAPL"
+        }
+      ],
+      "realized_today": "-96",
+      "unrealized": "51"
+    }
+  ],
+  "positions": [
+    {
+      "accounts": 2,
+      "as_of": "2026-11-05T15:42:00Z",
+      "basis": "228.825",
+      "day_pnl": "302",
+      "gross": "200",
+      "item": "equity:AAPL",
+      "legs": [
+        {
+          "account": "robinhood_live_test",
+          "basis": "230.10",
+          "day_pnl": "50.00",
+          "desk_id": null,
+          "liveness": "live",
+          "mark": "231.12",
+          "net": "50",
+          "owner": null,
+          "pct": "0.44",
+          "placed_by": "venue",
+          "realized_today": "0",
+          "stopped": "0",
+          "stops": [],
+          "unconfirmed": false,
+          "unrealized": "51.00",
+          "venue_held": true
+        },
+        {
+          "account": "schwab_live_0000",
+          "basis": "228.40",
+          "day_pnl": "252.00",
+          "desk_id": null,
+          "liveness": "live",
+          "mark": "231.12",
+          "net": "150",
+          "owner": "human",
+          "pct": "1.19",
+          "placed_by": "human",
+          "realized_today": "0",
+          "stopped": "0",
+          "stops": [],
+          "unconfirmed": false,
+          "unrealized": "408.00",
+          "venue_held": false
+        }
+      ],
+      "liveness": "live",
+      "mark": "231.12",
+      "net": "200",
+      "realized_today": "0",
+      "stopped": "0",
+      "symbol": "AAPL",
+      "unrealized": "459"
+    },
+    {
+      "accounts": 2,
+      "as_of": "2026-11-05T15:42:00Z",
+      "basis": "100",
+      "day_pnl": "804",
+      "gross": "600",
+      "item": "equity:AMD",
+      "legs": [
+        {
+          "account": "ibkr_live_000007",
+          "basis": "102.00",
+          "day_pnl": "-96.00",
+          "desk_id": null,
+          "liveness": "delayed",
+          "mark": "101.00",
+          "net": "200",
+          "owner": "human",
+          "pct": "-0.98",
+          "placed_by": "human",
+          "realized_today": "0",
+          "stopped": "0",
+          "stops": [],
+          "unconfirmed": false,
+          "unrealized": "-200.00",
+          "venue_held": false
+        },
+        {
+          "account": "schwab_live_0000",
+          "basis": "99.00",
+          "day_pnl": "900.00",
+          "desk_id": "01994f5c-8f00-7000-8000-00000000cafe",
+          "liveness": "live",
+          "mark": "101.00",
+          "net": "400",
+          "owner": "seat:01994f5c-8f00-7000-8000-00000000cafe/breakout",
+          "pct": "2.02",
+          "placed_by": "seat:01994f5c-8f00-7000-8000-00000000cafe/breakout",
+          "realized_today": "250",
+          "stopped": "400",
+          "stops": [
+            {
+              "held": "venue",
+              "order_id": "00000000-0000-4000-8000-000000000001",
+              "price": "98.5",
+              "qty": "400"
+            }
+          ],
+          "unconfirmed": false,
+          "unrealized": "800.00",
+          "venue_held": false
+        }
+      ],
+      "liveness": "delayed",
+      "mark": "101.00",
+      "net": "600",
+      "realized_today": "250",
+      "stopped": "400",
+      "symbol": "AMD",
+      "unrealized": "600"
+    },
+    {
+      "accounts": 1,
+      "as_of": "2026-11-05T15:42:00Z",
+      "basis": "20812.25",
+      "day_pnl": "-87",
+      "gross": "2",
+      "item": "future:MNQZ26",
+      "legs": [
+        {
+          "account": "tradovate_live_xxxx",
+          "basis": "20812.25",
+          "day_pnl": "-87.00",
+          "desk_id": null,
+          "liveness": "live",
+          "mark": "20790.5",
+          "net": "2",
+          "owner": "human",
+          "pct": "-0.10",
+          "placed_by": "human",
+          "realized_today": "-123.5",
+          "stopped": "2",
+          "stops": [
+            {
+              "held": "venue",
+              "order_id": "00000000-0000-4000-8000-000000000003",
+              "price": "20800",
+              "qty": "2"
+            }
+          ],
+          "unconfirmed": false,
+          "unrealized": "-87.00",
+          "venue_held": false
+        }
+      ],
+      "liveness": "live",
+      "mark": "20790.5",
+      "net": "2",
+      "realized_today": "-123.5",
+      "stopped": "2",
+      "symbol": "MNQZ26",
+      "unrealized": "-87"
+    },
+    {
+      "accounts": 1,
+      "as_of": "2026-11-05T15:27:00Z",
+      "basis": "141.25",
+      "day_pnl": "-180",
+      "gross": "300",
+      "item": "equity:NVDA",
+      "legs": [
+        {
+          "account": "ibkr_live_000007",
+          "basis": "141.25",
+          "day_pnl": "-180.00",
+          "desk_id": null,
+          "liveness": "delayed",
+          "mark": "139.90",
+          "net": "300",
+          "owner": "agent:claude",
+          "pct": "-0.96",
+          "placed_by": "agent:claude",
+          "realized_today": "0",
+          "stopped": "300",
+          "stops": [
+            {
+              "held": "venue",
+              "order_id": "00000000-0000-4000-8000-000000000002",
+              "price": "140.5",
+              "qty": "300"
+            }
+          ],
+          "unconfirmed": false,
+          "unrealized": "-405.00",
+          "venue_held": false
+        }
+      ],
+      "liveness": "delayed",
+      "mark": "139.90",
+      "net": "300",
+      "realized_today": "0",
+      "stopped": "300",
+      "symbol": "NVDA",
+      "unrealized": "-405"
+    }
+  ],
+  "since_utc": 1793854800,
+  "stage": "live",
+  "totals": {
+    "accounts": 4,
+    "capital_allocated_usd": "50000",
+    "cash": "105000",
+    "day_pct": "0.38",
+    "day_pnl": "981.9",
+    "equity": "260000",
+    "open_risk": "1194",
+    "positions": 4,
+    "realized_today": "255.5",
+    "unrealized": "567",
+    "unstated": {
+      "cash": [
+        "tradovate_live_xxxx"
+      ],
+      "day_pnl": [],
+      "equity": [],
+      "open_risk": [
+        "robinhood_live_test"
+      ],
+      "realized_today": [],
+      "unrealized": []
+    }
+  }
+}

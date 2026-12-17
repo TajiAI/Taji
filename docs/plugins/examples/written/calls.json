@@ -1,0 +1,9 @@
+[
+  {"name": "write", "method": "POST", "route": "/verb/plugins/place/write", "wait": 300, "body": {"base": null, "note": "Where each minute closed in its range", "files": [{"path": "taji-plugin.toml", "text": {"$file": "place/taji-plugin.toml"}}, {"path": "main.py", "text": {"$file": "place/main.py"}}]}},
+  {"name": "score", "method": "GET", "route": "/get/place.score?symbols=equity:SPY&from={pin-300}&to={pin}", "meta": true},
+  {"name": "edit", "method": "POST", "route": "/verb/plugins/place/edit", "body": {"base": 1, "note": "Read a day back, not a week", "edits": [{"file": "main.py", "old": "SPAN = 7 * 86_400", "new": "SPAN = 86_400"}]}},
+  {"name": "versions", "method": "GET", "route": "/read/plugins/place/versions"},
+  {"name": "check", "method": "POST", "route": "/verb/plugins/place/check", "body": {"files": [{"path": "taji-plugin.toml", "text": {"$file": "place/taji-plugin.toml"}}, {"path": "main.py", "text": {"$file": "broken/main.py"}}]}},
+  {"name": "write-ts", "method": "POST", "route": "/verb/plugins/place-ts/write", "wait": 300, "body": {"base": null, "note": "Where each minute closed in its range", "files": [{"path": "taji-plugin.toml", "text": {"$file": "place-ts/taji-plugin.toml"}}, {"path": "package.json", "text": {"$file": "place-ts/package.json"}}, {"path": "main.ts", "text": {"$file": "place-ts/main.ts"}}]}},
+  {"name": "score-ts", "method": "GET", "route": "/get/place-ts.score?symbols=equity:SPY&from={pin-300}&to={pin}"}
+]

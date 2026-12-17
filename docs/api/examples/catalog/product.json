@@ -1,0 +1,47 @@
+{
+  "id": "ipos",
+  "kind": "product",
+  "title": "IPOs",
+  "about": "The market's IPOs listing in `[from, to)` (both required, read as `get/earnings` reads them, 31 days at most; `class` 400), as `ipos` rows by listing day, unpi…",
+  "origin": "taji",
+  "needs": [
+    {
+      "product": "ipos",
+      "span": "history"
+    }
+  ],
+  "uses": [],
+  "readiness": [],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "at": {
+        "description": "Answer as of this instant: only what was knowable then.",
+        "type": [
+          "integer",
+          "string"
+        ]
+      },
+      "from": {
+        "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
+        "type": [
+          "integer",
+          "string"
+        ]
+      },
+      "to": {
+        "description": "The end, exclusive, as `from`; a date runs through its end.",
+        "type": [
+          "integer",
+          "string"
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "from",
+      "to"
+    ]
+  },
+  "columns": null
+}

@@ -1,0 +1,4 @@
+[
+  {"name": "ui", "method": "GET", "route": "/read/ui"},
+  {"name": "refused", "stream": "/ws/market", "body": {"type": "stream", "id": "d1", "product": "depth", "symbols": ["equity:SPY"], "session": "regular"}, "take": 2}
+]

@@ -1,0 +1,344 @@
+[
+ {
+  "write": "buy 2nd vertical",
+  "request": {
+   "AccountID": "<ACCT>",
+   "OrderType": "Market",
+   "TimeInForce": {
+    "Duration": "DAY"
+   },
+   "Route": "Intelligent",
+   "Legs": [
+    {
+     "Symbol": "SPY 261203C700",
+     "Quantity": "1",
+     "TradeAction": "BUYTOOPEN"
+    },
+    {
+     "Symbol": "SPY 261203C705",
+     "Quantity": "1",
+     "TradeAction": "SELLTOOPEN"
+    }
+   ]
+  },
+  "answer": [
+   200,
+   {
+    "Orders": [
+     {
+      "Message": "Sent order: 1 SPY - Vertical @ Market\r\nBuy to Open 1 SPY Dec 3, 26 700 Call\r\nSell to Open 1 SPY Dec 3, 26 705 Call",
+      "OrderID": "p15"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "snap": "after 2nd vertical",
+  "groups": [
+   {
+    "GroupID": "000000000000000000000001",
+    "GroupName": "Dec03 700/705 Call Vertical",
+    "Quantity": "2",
+    "members": [
+     [
+      "p13",
+      "SPY 261203C700",
+      "2"
+     ],
+     [
+      "p14",
+      "SPY 261203C705",
+      "-2"
+     ]
+    ]
+   }
+  ],
+  "ungrouped_options": []
+ },
+ {
+  "write": "split signed",
+  "request": {
+   "AccountID": "<ACCT>",
+   "GroupID": "000000000000000000000001",
+   "Groupings": [
+    {
+     "Positions": [
+      {
+       "PositionID": "p13",
+       "Quantity": 1
+      },
+      {
+       "PositionID": "p14",
+       "Quantity": -1
+      }
+     ]
+    },
+    {
+     "Positions": [
+      {
+       "PositionID": "p13",
+       "Quantity": 1
+      },
+      {
+       "PositionID": "p14",
+       "Quantity": -1
+      }
+     ]
+    }
+   ]
+  },
+  "answer": [
+   200,
+   {
+    "AccountID": "<ACCT>",
+    "Groups": [
+     {
+      "GroupID": "000000000000000000000002",
+      "Positions": [
+       {
+        "PositionID": "p13",
+        "Quantity": 1,
+        "Symbol": "SPY 261203C700"
+       },
+       {
+        "PositionID": "p14",
+        "Quantity": -1,
+        "Symbol": "SPY 261203C705"
+       }
+      ]
+     },
+     {
+      "GroupID": "000000000000000000000003",
+      "Positions": [
+       {
+        "PositionID": "p13",
+        "Quantity": 1,
+        "Symbol": "SPY 261203C700"
+       },
+       {
+        "PositionID": "p14",
+        "Quantity": -1,
+        "Symbol": "SPY 261203C705"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "snap": "after split",
+  "groups": [
+   {
+    "GroupID": "000000000000000000000003",
+    "GroupName": "Dec03 700/705 Call Vertical",
+    "Quantity": "1",
+    "members": [
+     [
+      "p13",
+      "SPY 261203C700",
+      "1"
+     ],
+     [
+      "p14",
+      "SPY 261203C705",
+      "-1"
+     ]
+    ]
+   },
+   {
+    "GroupID": "000000000000000000000002",
+    "GroupName": "Dec03 700/705 Call Vertical",
+    "Quantity": "1",
+    "members": [
+     [
+      "p13",
+      "SPY 261203C700",
+      "1"
+     ],
+     [
+      "p14",
+      "SPY 261203C705",
+      "-1"
+     ]
+    ]
+   }
+  ],
+  "ungrouped_options": []
+ },
+ {
+  "write": "merge",
+  "request": {
+   "AccountID": "<ACCT>",
+   "GroupIDs": [
+    "000000000000000000000003",
+    "000000000000000000000002"
+   ]
+  },
+  "answer": [
+   200,
+   {
+    "AccountID": "<ACCT>",
+    "GroupID": "000000000000000000000004"
+   }
+  ]
+ },
+ {
+  "snap": "after merge",
+  "groups": [
+   {
+    "GroupID": "000000000000000000000004",
+    "GroupName": "Dec03 700/705 Call Vertical",
+    "Quantity": "2",
+    "members": [
+     [
+      "p13",
+      "SPY 261203C700",
+      "2"
+     ],
+     [
+      "p14",
+      "SPY 261203C705",
+      "-2"
+     ]
+    ]
+   }
+  ],
+  "ungrouped_options": []
+ },
+ {
+  "write": "delete",
+  "request": {
+   "AccountID": "<ACCT>",
+   "GroupID": "000000000000000000000004"
+  },
+  "answer": [
+   200,
+   {
+    "AccountID": "<ACCT>",
+    "GroupID": "000000000000000000000004"
+   }
+  ]
+ },
+ {
+  "snap": "after delete",
+  "groups": [],
+  "ungrouped_options": [
+   [
+    "p13",
+    "SPY 261203C700",
+    "2"
+   ],
+   [
+    "p14",
+    "SPY 261203C705",
+    "-2"
+   ]
+  ]
+ },
+ {
+  "write": "create signed",
+  "request": {
+   "AccountID": "<ACCT>",
+   "Positions": [
+    {
+     "PositionID": "p13",
+     "Quantity": 2
+    },
+    {
+     "PositionID": "p14",
+     "Quantity": -2
+    }
+   ]
+  },
+  "answer": [
+   200,
+   {
+    "AccountID": "<ACCT>",
+    "GroupID": "000000000000000000000005"
+   }
+  ]
+ },
+ {
+  "snap": "after create",
+  "groups": [
+   {
+    "GroupID": "000000000000000000000005",
+    "GroupName": "Dec03 700/705 Call Vertical",
+    "Quantity": "2",
+    "members": [
+     [
+      "p13",
+      "SPY 261203C700",
+      "2"
+     ],
+     [
+      "p14",
+      "SPY 261203C705",
+      "-2"
+     ]
+    ]
+   }
+  ],
+  "ungrouped_options": []
+ },
+ {
+  "write": "update to 1",
+  "request": {
+   "AccountID": "<ACCT>",
+   "GroupID": "000000000000000000000005",
+   "Positions": [
+    {
+     "PositionID": "p13",
+     "Quantity": 1
+    },
+    {
+     "PositionID": "p14",
+     "Quantity": -1
+    }
+   ]
+  },
+  "answer": [
+   200,
+   {
+    "AccountID": "<ACCT>",
+    "GroupID": "000000000000000000000005"
+   }
+  ]
+ },
+ {
+  "snap": "after update",
+  "groups": [
+   {
+    "GroupID": "000000000000000000000005",
+    "GroupName": "Dec03 700/705 Call Vertical",
+    "Quantity": "1",
+    "members": [
+     [
+      "p14",
+      "SPY 261203C705",
+      "-1"
+     ],
+     [
+      "p13",
+      "SPY 261203C700",
+      "1"
+     ]
+    ]
+   }
+  ],
+  "ungrouped_options": [
+   [
+    "p13",
+    "SPY 261203C700",
+    "1"
+   ],
+   [
+    "p14",
+    "SPY 261203C705",
+    "-1"
+   ]
+  ]
+ }
+]

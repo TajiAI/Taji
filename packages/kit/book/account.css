@@ -1,0 +1,20 @@
+/* An account's face: its brokerage mark, its name, its tail (AccountFace.tsx). */
+.acct{display:inline-flex;align-items:center;gap:var(--sp-6);min-width:0;max-width:100%;white-space:nowrap;vertical-align:middle}
+.acct-mk{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.acct-mk img{display:block;width:auto;object-fit:contain}
+.acct-mk-init{display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:var(--r-mark);background:var(--surface-3);color:var(--ink);font-size:var(--fs-micro);font-weight:600}
+.acct-nm{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.acct-tail{color:var(--ink-2)}
+/* A confirm's account line (AccountAt). */
+.acct-at{display:flex;align-items:center;gap:var(--sp-6);color:var(--ink-2)}
+.acct-at .acct-nm{color:var(--ink)}
+/* Where an order goes (OrderTo): one quiet line where an order is sent. */
+.acct-to{display:flex;align-items:center;gap:var(--sp-6);min-width:0;font-size:var(--fs-body);color:var(--ink-2)}
+.acct-to .acct-tail{color:inherit}
+.acct-to-ic{flex:none}
+/* A partial total: the rows it leaves out are named in its tip. */
+.acct-part{text-decoration:underline dotted var(--ink-3);text-underline-offset:3px}
+/* The stage beside a title (StageTag): Live in the money's ink with its dot. Not `.tag`: the chart's axis tags are. */
+.acct-stage{display:inline-flex;flex:none;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:var(--r-pill);background:var(--tag);color:var(--ink-2);font-family:var(--sans);font-size:var(--fs-dense);font-weight:500;line-height:1}
+.acct-stage.live{background:var(--tag-live);color:var(--money)}
+.acct-stage.live::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}

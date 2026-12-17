@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test";
+import { answered, mountIn, registerDom } from "@taji/kit/test/dom";
+import { mockModule } from "@taji/kit/test/mockModule";
+import type { LevelsProps } from "./Levels";
+
+registerDom();
+// The chart's bars stream off `/ws/market`: the last close is what a pane on chart 1 holds.
+let close: number | null = 26_222.25;
+await mockModule<typeof import("@taji/plugin")>(Bun.resolveSync("@taji/plugin", import.meta.dir), () => ({
+  useBarsPick: (chart: string | null) => (chart === "desk/d/chart/1" ? close : null),
+}));
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { default: Levels } = await import("./Levels");
+
+const SYMBOL = "symbols=future%3ANQZ26";
+const PROPS: LevelsProps = {
+  chart: 1,
+  levels: [
+    { label: "Put wall", tone: "down", product: "taji-gex.levels", column: "put_wall" },
+    { label: "Call wall", tone: "up", product: "taji-gex.levels", column: "call_wall" },
+    { label: "VWAP", tone: "blue", indicator: "vwap", output: "vwap" },
+    { label: "Prior day high", tone: "muted", product: "taji.sessions", words: { bar: "5m" }, column: "prior_high" },
+    { label: "Gamma flip", tone: "accent", product: "taji-gex.levels", column: "flip" },
+  ],
+};
+const rows = (row: Record<string, unknown>) => ({ rows: [row], provider: null, lapsed: null, lost: 0 });
+const badge = (text: string, tested = true) => ({ tested, text });
+const READS: Record<string, unknown> = {
+  "desk/d/chart/1/view": { symbol: "future:NQZ26" },
+  // Decimals arrive as strings.
+  [`get/taji-gex.levels?${SYMBOL}`]: rows({ call_wall: "26300", flip: "26100.5", put_wall: "26183.75" }),
+  [`get/taji.sessions?bar=5m&${SYMBOL}`]: rows({ prior_high: "26222.25" }),
+  "desk/d/badge?product=taji-gex.levels&column=call_wall": badge("24 of 34"),
+  "desk/d/badge?product=taji-gex.levels&column=put_wall": badge("untested", false),
+  "desk/d/badge?product=taji-gex.levels&column=flip": badge("untested", false),
+  "desk/d/badge?indicator=vwap": badge("untested", false),
+  "desk/d/badge?product=taji.sessions&column=prior_high&bar=5m": badge("untested", false),
+};
+
+async function drawn(props: unknown, reads: Record<string, unknown> = READS) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
+  for (const [path, body] of Object.entries(reads)) client.setQueryData(["read", path], body);
+  const host = await mountIn(
+    <QueryClientProvider client={client}>
+      <Levels deskId="d" chart={null} place="d/9" paneId={9} props={props} active maximized={false} onMaximize={null} linked={false} />
+    </QueryClientProvider>,
+  );
+  await answered(client);
+  return host;
+}
+const table = (host: HTMLElement) =>
+  [...host.querySelectorAll('[data-eid="stock.levels.row"]')].map((tr) => [tr.querySelector("th")!.textContent, ...[...tr.querySelectorAll("td")].map((td) => td.textContent)]);
+
+test("levels sort high to low, each with its signed distance from the last close and its own badge; an indicator level draws its dash and keeps its badge", async () => {
+  close = 26_222.25;
+  expect(table(await drawn(PROPS))).toEqual([
+    ["Call wall", "+77.75", "24 of 34"],
+    ["Prior day high", "0.00", "untested"],
+    ["Put wall", "−38.50", "untested"],
+    ["Gamma flip", "−121.75", "untested"],
+    ["VWAP", "—", "untested"],
+  ]);
+});
+
+test("an unserved level keeps its row: no row served, or no last close, draws a dash", async () => {
+  close = 26_222.25;
+  const host = await drawn(PROPS, { ...READS, [`get/taji.sessions?bar=5m&${SYMBOL}`]: rows({}) });
+  expect(table(host).find(([label]) => label === "Prior day high")).toEqual(["Prior day high", "—", "untested"]);
+  close = null;
+  expect(table(await drawn(PROPS)).map(([, d]) => d)).toEqual(["—", "—", "—", "—", "—"]);
+});
+
+test("props of null draw one line and no table", async () => {
+  const host = await drawn(null);
+  expect(host.querySelector('[data-eid="stock.levels.empty"]')?.textContent).toBe("No levels yet: ask your agent for some");
+  expect(host.querySelector("table")).toBeNull();
+});

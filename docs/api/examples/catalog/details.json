@@ -1,0 +1,75 @@
+[
+  {
+    "symbol": "SPY",
+    "item": "equity:SPY",
+    "knowable_utc": 1793040297,
+    "name": "SPDR S&P 500 ETF Trust",
+    "kind": null,
+    "exchange": "AMEX",
+    "currency": "USD",
+    "country": null,
+    "sector": null,
+    "industry": null,
+    "description": "The investment seeks to provide investment results that, before expenses, correspond generally to the price and yield performance of the S&P 500® Index.\n The Trust seeks to achieve its investment objective by holding a portfolio of the common stocks that are included in the index (the “Portfolio”), with the weight of each stock in the Portfolio substantially corresponding to the weight of such stock in the index.",
+    "ceo": null,
+    "headquarters": null,
+    "employees": null,
+    "founded_year": null,
+    "homepage": null,
+    "cusip": null,
+    "figi": null,
+    "cik": null,
+    "logo_url": null,
+    "price_decimals": null,
+    "price_fraction": null,
+    "session_hours": null,
+    "session_liquid_hours": null,
+    "session_time_zone": null,
+    "list_date": null,
+    "expiry_date": null,
+    "underlying": null,
+    "strike": null,
+    "right": null,
+    "tradable": null,
+    "shortable": null,
+    "fractionable": null,
+    "market_cap": null,
+    "pe": null,
+    "pb": null,
+    "eps_ttm": null,
+    "beta": null,
+    "shares_outstanding": null,
+    "float": null,
+    "high_52w": null,
+    "low_52w": null,
+    "high_52w_date": null,
+    "low_52w_date": null,
+    "avg_volume_10d": null,
+    "avg_volume_30d": null,
+    "avg_volume_2w": null,
+    "avg_volume_3m": null,
+    "avg_volume_1y": null,
+    "dividend_yield": null,
+    "dividend_per_share": null,
+    "ex_dividend_date": null,
+    "next_earnings": null,
+    "sources": [
+      {
+        "column": "name",
+        "provider": "listings"
+      },
+      {
+        "column": "exchange",
+        "provider": "listings"
+      },
+      {
+        "column": "currency",
+        "provider": "listings"
+      },
+      {
+        "column": "description",
+        "provider": "listings"
+      }
+    ]
+  }
+]

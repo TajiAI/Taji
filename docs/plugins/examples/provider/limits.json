@@ -1,0 +1,118 @@
+{
+  "logins": [
+    {
+      "provider": "csv-source",
+      "login": "process",
+      "limits": []
+    },
+    {
+      "provider": "databento",
+      "login": "process",
+      "limits": [
+        {
+          "name": "timeseries",
+          "kind": "rate",
+          "draws": [
+            "bars",
+            "trades",
+            "quotes",
+            "depth"
+          ],
+          "used": 0,
+          "quota": 100,
+          "window_s": 1,
+          "basis": "published",
+          "frees_utc": null,
+          "clears_utc": null,
+          "held_until_utc": null,
+          "debt": 0
+        },
+        {
+          "name": "symbology",
+          "kind": "rate",
+          "draws": [
+            "reference"
+          ],
+          "used": 0,
+          "quota": 100,
+          "window_s": 1,
+          "basis": "published",
+          "frees_utc": null,
+          "clears_utc": null,
+          "held_until_utc": null,
+          "debt": 0
+        },
+        {
+          "name": "metadata",
+          "kind": "rate",
+          "draws": [
+            "reference"
+          ],
+          "used": 0,
+          "quota": 20,
+          "window_s": 1,
+          "basis": "published",
+          "frees_utc": null,
+          "clears_utc": null,
+          "held_until_utc": null,
+          "debt": 0
+        },
+        {
+          "name": "batch_list",
+          "kind": "rate",
+          "draws": [
+            "bars"
+          ],
+          "used": 0,
+          "quota": 20,
+          "window_s": 1,
+          "basis": "published",
+          "frees_utc": null,
+          "clears_utc": null,
+          "held_until_utc": null,
+          "debt": 0
+        },
+        {
+          "name": "batch_submit",
+          "kind": "rate",
+          "draws": [
+            "bars"
+          ],
+          "used": 0,
+          "quota": 20,
+          "window_s": 60,
+          "basis": "published",
+          "frees_utc": null,
+          "clears_utc": null,
+          "held_until_utc": null,
+          "debt": 0
+        },
+        {
+          "name": "batch_files",
+          "kind": "rate",
+          "draws": [
+            "bars"
+          ],
+          "used": 0,
+          "quota": null,
+          "window_s": 60,
+          "basis": "unbounded",
+          "frees_utc": null,
+          "clears_utc": null,
+          "held_until_utc": null,
+          "debt": 0
+        }
+      ]
+    },
+    {
+      "provider": "samplefeed",
+      "login": "process",
+      "limits": []
+    },
+    {
+      "provider": "taji",
+      "login": "process",
+      "limits": []
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+id = "gateloop"
+name = "Gate loop"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[[ui.panes]]
+kind = "gateloop.board"
+label = "Loop"

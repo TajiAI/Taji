@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-04",
+  "commit": "837dffbdf1a3c257af22188ec0a22c558b00d8c6",
+  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "sources": {
+    "../first-indicator/pulse.rs": "9cb5a459e368e4b45623d8987375b4939e1a7c7ea417e81a41065e04fe3fd9a7",
+    "calls.json": "7130ef0ac2330266e501c109cb96a0edb89b8a8f20474bb1978979e331dc0e36",
+    "leaky_change.rs": "9e49c59e49a0ddb4e6f79a7e0cd60f9521a59ae2fb7270f7875c98c51e8e4443"
+  },
+  "outputs": {
+    "leaky.json": "c94177403e8ff0954badf079f35aeac3fa0a540b37cc477ed68aab6f09c1a22c",
+    "pulse.json": "9ebe892240fe7d9246e5c380bf2030f7d5012eff8a2a77fc6f6da464e6e52ade"
+  }
+}

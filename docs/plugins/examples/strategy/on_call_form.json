@@ -1,0 +1,72 @@
+{
+  "lines": [
+    {
+      "n": 1,
+      "text": "sim (taji_sim), sim; on desk 01a241ad-34c0-75ea-b767-427c00000002"
+    },
+    {
+      "n": 2,
+      "text": "Runs in strategy's own process"
+    },
+    {
+      "n": 2,
+      "text": "strategy 0.1.0 (<sha256>)"
+    },
+    {
+      "n": 3,
+      "text": "At most $200 an order, 1 shares or contracts an order, 0 futures an order, 6 orders a minute"
+    },
+    {
+      "n": 3,
+      "text": "Only QQQ: at most 1 held"
+    },
+    {
+      "n": 4,
+      "text": "Only in regular trading hours"
+    },
+    {
+      "n": 4,
+      "text": "Until you disarm it"
+    },
+    {
+      "n": 4,
+      "text": "While Taji is not running, an entry resting at the venue can fill; only exits the venue holds protect it until Taji starts again"
+    },
+    {
+      "n": 5,
+      "text": "Places equity as limit"
+    },
+    {
+      "n": 5,
+      "text": "Never reprices"
+    },
+    {
+      "n": 6,
+      "text": "Reads bars"
+    },
+    {
+      "n": 6,
+      "text": "Sets aside $200 of taji_sim"
+    },
+    {
+      "n": 7,
+      "text": "Sees taji_sim's positions, working orders and fills on QQQ, yours included"
+    },
+    {
+      "n": 7,
+      "text": "strategy can send what it sees to no host"
+    },
+    {
+      "n": 8,
+      "text": "No parameters"
+    },
+    {
+      "n": 9,
+      "text": "Shipped in strategy's package"
+    }
+  ],
+  "says": "Buys one QQQ share at its newest one-minute bar's close each time you call strategy/buy on this desk.",
+  "digest": "<sha256>",
+  "by_hand": false,
+  "refusals": []
+}

@@ -1,0 +1,26 @@
+[
+  {
+    "ts_utc": 1793318400,
+    "short_interest": 98213456,
+    "knowable_utc": 1793318400,
+    "recorded": false,
+    "version": "1",
+    "stated": true
+  },
+  {
+    "ts_utc": 1794614400,
+    "short_interest": 101554322,
+    "knowable_utc": 1794614400,
+    "recorded": false,
+    "version": "1",
+    "stated": true
+  },
+  {
+    "ts_utc": 1795824000,
+    "short_interest": 97611004,
+    "knowable_utc": 1795824000,
+    "recorded": false,
+    "version": "1",
+    "stated": true
+  }
+]

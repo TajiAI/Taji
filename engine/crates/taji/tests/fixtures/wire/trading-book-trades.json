@@ -1,0 +1,146 @@
+{
+  "rows": [
+    {
+      "account": "ibkr_live_000007",
+      "closed_at": 1793895600,
+      "desk_id": null,
+      "entry_price": "251.40",
+      "exit_price": "249.15",
+      "fees": null,
+      "fills": [
+        "i-tsla-1",
+        "i-tsla-2"
+      ],
+      "id": "i-tsla-1",
+      "instrument": {
+        "Equity": {
+          "symbol": "TSLA"
+        }
+      },
+      "item": "equity:TSLA",
+      "last_at": 1793895600,
+      "opened_at": 1793891100,
+      "owner": "agent:claude",
+      "placed_by": "agent:claude",
+      "pnl": "225",
+      "qty": "100",
+      "return_pct": "0.89498806682577565632458234",
+      "side": "short",
+      "symbol": "TSLA"
+    },
+    {
+      "account": "ibkr_live_000007",
+      "closed_at": null,
+      "desk_id": null,
+      "entry_price": "102.00",
+      "exit_price": null,
+      "fees": null,
+      "fills": [
+        "i-amd-1"
+      ],
+      "id": "i-amd-1",
+      "instrument": {
+        "Equity": {
+          "symbol": "AMD"
+        }
+      },
+      "item": "equity:AMD",
+      "last_at": 1793893320,
+      "opened_at": 1793893320,
+      "owner": "human",
+      "placed_by": "human",
+      "pnl": null,
+      "qty": "200",
+      "return_pct": null,
+      "side": "long",
+      "symbol": "AMD"
+    },
+    {
+      "account": "robinhood_live_test",
+      "closed_at": 1793892600,
+      "desk_id": null,
+      "entry_price": "41.10",
+      "exit_price": "40.62",
+      "fees": null,
+      "fills": [
+        "r-pltr-1",
+        "r-pltr-2"
+      ],
+      "id": "r-pltr-1",
+      "instrument": {
+        "Equity": {
+          "symbol": "PLTR"
+        }
+      },
+      "item": "equity:PLTR",
+      "last_at": 1793892600,
+      "opened_at": 1793889600,
+      "owner": null,
+      "placed_by": "venue",
+      "pnl": "-96",
+      "qty": "200",
+      "return_pct": "-1.16788321167883211678832117",
+      "side": "long",
+      "symbol": "PLTR"
+    },
+    {
+      "account": "tradovate_live_xxxx",
+      "closed_at": 1793891700,
+      "desk_id": null,
+      "entry_price": "20862.75",
+      "exit_price": "20801.00",
+      "fees": null,
+      "fills": [
+        "t-mnq-1",
+        "t-mnq-2"
+      ],
+      "id": "t-mnq-1",
+      "instrument": {
+        "Future": {
+          "month": 12,
+          "root": "MNQ",
+          "year": 2026
+        }
+      },
+      "item": "future:MNQZ26",
+      "last_at": 1793891700,
+      "opened_at": 1793889060,
+      "owner": "human",
+      "placed_by": "human",
+      "pnl": "-123.5",
+      "qty": "1",
+      "return_pct": "-0.29598207331248277432265641",
+      "side": "long",
+      "symbol": "MNQZ26"
+    },
+    {
+      "account": "schwab_live_0000",
+      "closed_at": null,
+      "desk_id": "01994f5c-8f00-7000-8000-00000000cafe",
+      "entry_price": "99.00",
+      "exit_price": null,
+      "fees": null,
+      "fills": [
+        "s-amd-1",
+        "s-amd-2"
+      ],
+      "id": "s-amd-1",
+      "instrument": {
+        "Equity": {
+          "symbol": "AMD"
+        }
+      },
+      "item": "equity:AMD",
+      "last_at": 1793889240,
+      "opened_at": 1793889240,
+      "owner": "seat:01994f5c-8f00-7000-8000-00000000cafe/breakout",
+      "placed_by": "seat:01994f5c-8f00-7000-8000-00000000cafe/breakout",
+      "pnl": null,
+      "qty": "500",
+      "return_pct": null,
+      "side": "long",
+      "symbol": "AMD"
+    }
+  ],
+  "rows_total": 7
+}

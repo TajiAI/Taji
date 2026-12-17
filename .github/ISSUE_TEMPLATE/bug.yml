@@ -1,0 +1,61 @@
+name: Bug
+description: Something Taji does that it should not, or does not that it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what you expected
+      description: The steps that reproduce it, in order, with their output.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How Taji was installed
+      options:
+        - App download
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: App version
+      description: For an app download, its version. For a source build, the output of `git rev-parse HEAD`, then `rustc --version` and `node --version`, one per line.
+    validations:
+      required: true
+  - type: dropdown
+    id: account-kind
+    attributes:
+      label: Account kind involved
+      description: The kind of account the bug touches; name its venue in the steps above.
+      options:
+        - None
+        - Simulated (taji_sim)
+        - Paper
+        - Live
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      placeholder: e.g. macOS 26.1, Windows 11 24H2, Debian 13
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        The end of `taji.log`, `taji.log.1` (the run before, where a crash's log is), `ui.log` and `window.log` in the state dir, or an agent's report from `<state dir>/reports/<id>/` (macOS `~/Library/Application Support/Taji`, Linux `~/.local/share/taji`, Windows `%LOCALAPPDATA%\Taji`; `docs/reference/configuration.md`).
+
+        **Remove keys, tokens, account numbers, balances and positions before pasting.**
+      render: shell
+    validations:
+      required: false

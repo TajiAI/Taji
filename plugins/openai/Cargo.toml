@@ -1,0 +1,26 @@
+[package]
+name = "taji-openai"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Voice conversations with the desk's agent through OpenAI Realtime."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["voice"] }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+taji-live = { path = "../../substrate/taji-live" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

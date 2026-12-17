@@ -1,0 +1,28 @@
+# A process plugin serving a desk: the schema validates it (`tests/schema.rs`)
+# and the kernel seats it (`taji/src/plugin.rs`), so both admit one shape.
+id = "p"
+name = "P"
+version = "0.0.0"
+taji = ">=0.4, <0.5"
+skill = ["SKILL.md", "refs/levels.md"]
+desk_records = true
+notices = true
+
+[process]
+run = ["p"]
+
+[grants]
+desks = ["documents"]
+
+[[kernel.verbs]]
+route = "desk/{desk}/p/go"
+description = "d"
+schema = {}
+
+[[kernel.nodes]]
+path = "desk/{desk}/p/levels"
+description = "d"
+
+[[kernel.fields]]
+node = "desk/{desk}"
+key = "p_level"

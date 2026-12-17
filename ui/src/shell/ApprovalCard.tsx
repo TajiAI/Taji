@@ -1,0 +1,219 @@
+// One approval, drawn the same wherever Taji asks: the act's verb, the kernel's sentence on what is at stake and its
+// rows, then the act's own block, the agent's reason, why it is the user's, and a foot whose primary says the act. Taji
+// glass like every float in the stack (`card`) and the conversation (`row`), the kit's sheet on the phone (`sheet`);
+// presentational, every word and figure the kernel's (`Stakes`). A live act that keeps acting unasked (`standing`) takes
+// two presses.
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { AccountFace, StageTag } from "@taji/kit/book/AccountFace";
+import { Button } from "@taji/kit/liquikit/button";
+import Float from "@taji/kit/ui/Float";
+import LiveMark from "@taji/kit/ui/LiveMark";
+import { Origins } from "@taji/kit/ui/Badge";
+import { BidiNote, showBidi } from "@taji/kit/ui/bidi";
+import type { AccountRow } from "@taji/plugin";
+import type { components } from "@taji/wire";
+import "./approval-card.css";
+
+type Stakes = components["schemas"]["Stakes"];
+
+export type ApprovalCardProps = {
+  surface: "card" | "row" | "sheet";
+  id: string;
+  /** The root's `data-eid`: the stack's `approvals.card`, the sheet's `approvals.sheet`. */
+  eid: string;
+  /** Who asks: the agent's chip or the pane's. */
+  by: ReactNode;
+  /** The agent's name, for its reason's caption. */
+  agent: string;
+  stakes: Stakes;
+  /** The link's row where it holds one, else the handle, else none. */
+  account: AccountRow | string | null;
+  /** The act's own block, verbatim: an arm's lines, a resume's holds, an order's estimate, a call's input. */
+  children?: ReactNode;
+  why: string | null;
+  origin: components["schemas"]["Sourced"][];
+  /** Where Taji asks again before the act goes out; `null` on a kernel approval. */
+  waits: string | null;
+  minutesLeft: number | null;
+  busy: boolean;
+  refused: ReactNode;
+  blocked: { line: ReactNode; describe: object; refused: boolean } | null;
+  /** The sheet's past-tense line: its buttons give way to Done. */
+  ended: string | null;
+  onApprove: () => void;
+  onDecline: () => void;
+  onDone?: () => void;
+  session?: string;
+  /** The conversation row's `data-answer` and key tips, for the panel's answer keys. */
+  answerAttrs?: { approve: object; decline: object };
+};
+
+export const levelOf = (stakes: Stakes) => (stakes.side === "live" ? (stakes.standing ? "standing" : "live") : "plain");
+
+/** The agent's reason: its words in a well, three lines until More. */
+function Reason({ agent, text }: { agent: string; text: string }) {
+  const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const words = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    const el = words.current;
+    if (el && !open) setClipped(el.scrollHeight > el.clientHeight + 1);
+  }, [open]);
+  return (
+    <div className="ask-reason" data-eid="approvals.reason">
+      <p className="ask-cap">{agent}'s reason</p>
+      <div className="ask-well">
+        <p ref={words} className="ask-reason-text" data-open={open || undefined}>
+          {showBidi(text)}
+        </p>
+        <BidiNote text={text} className="ask-cap" />
+        {(clipped || open) && (
+          <button type="button" className="ask-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Less" : "More"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Whether the card's middle scrolls, so the keyboard can reach it: then it takes a tab stop. */
+function useScrolls() {
+  const body = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(() => setScrolls(el.scrollHeight > el.clientHeight + 1));
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
+  return [body, scrolls] as const;
+}
+
+export default function ApprovalCard(props: ApprovalCardProps) {
+  const { surface, stakes, account, blocked, busy, ended } = props;
+  const level = levelOf(stakes);
+  const [confirming, setConfirming] = useState(false);
+  const [body, scrolls] = useScrolls();
+  const title = useId();
+  const sentence = useId();
+  const primaryOff = busy || (blocked?.refused ?? false);
+  const approve = () => (level === "standing" && !confirming ? setConfirming(true) : props.onApprove());
+  const sheet = surface === "sheet";
+  const size = sheet ? "large" : "small";
+  const primary = (
+    <Button
+      size={size}
+      block={sheet}
+      variant="prominent"
+      data-eid="approvals.approve"
+      data-commit=""
+      disabled={primaryOff}
+      {...(blocked?.refused ? blocked.describe : {})}
+      {...props.answerAttrs?.approve}
+      onClick={approve}
+    >
+      {stakes.verb}
+    </Button>
+  );
+  const decline = (
+    <Button size={size} block={sheet} data-eid="approvals.decline" disabled={busy} {...props.answerAttrs?.decline} onClick={props.onDecline}>
+      Decline
+    </Button>
+  );
+  const foot =
+    sheet && ended !== null ? (
+      <div className="ask-foot">
+        <p className="ask-ended" role="status" data-eid="approvals.ended">
+          {ended}
+        </p>
+        <Button size="large" block data-eid="approvals.done" onClick={props.onDone}>
+          Done
+        </Button>
+      </div>
+    ) : confirming ? (
+      <div className="ask-foot" data-eid="approvals.confirm">
+        <p className="ask-warn">This lets it place orders with real money without asking you again.</p>
+        <span className="ask-acts">
+          <Button size={size} block={sheet} data-eid="approvals.back" disabled={busy} onClick={() => setConfirming(false)}>
+            Back
+          </Button>
+          {primary}
+        </span>
+      </div>
+    ) : (
+      <div className="ask-foot">
+        {props.minutesLeft !== null && <span className="ask-left num">{props.minutesLeft} min left</span>}
+        {sheet ? (
+          <>
+            {primary}
+            {decline}
+          </>
+        ) : (
+          <span className="ask-acts">
+            {decline}
+            {primary}
+          </span>
+        )}
+      </div>
+    );
+  const root = {
+    className: `ask ask--${surface}`,
+    "data-level": level,
+    "data-eid": props.eid,
+    "data-id": props.id,
+    "data-session": props.session,
+    "data-slot": surface === "row" ? "tool-fallback-approval" : undefined,
+    role: "region",
+    tabIndex: -1,
+    "aria-labelledby": title,
+    "aria-describedby": sentence,
+  };
+  const content = (
+    <>
+      <div className="ask-head">
+        <div className="ask-by">
+          {props.by}
+          <span className="ask-stage">
+            {level === "standing" ? <LiveMark eid="approvals.live" /> : stakes.side && <StageTag live={stakes.side === "live"} sim={stakes.side === "sim"} />}
+          </span>
+        </div>
+        <h3 className="ask-verb" id={title}>
+          {stakes.verb}
+        </h3>
+        <p className="ask-sentence num" id={sentence}>
+          {stakes.sentence}
+        </p>
+      </div>
+      <div ref={body} className="ask-body" role="group" tabIndex={scrolls ? 0 : undefined} aria-label={scrolls ? `${stakes.verb}: details` : undefined}>
+        {account !== null && <div className="ask-acct">{typeof account === "string" ? account : <AccountFace row={account} />}</div>}
+        {stakes.details.length > 0 && (
+          <dl className="ask-rows num">
+            {stakes.details.map((row) => (
+              <div key={row.label} data-warn={row.warn || undefined}>
+                <dt>{row.label}</dt>
+                <dd>{row.value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {props.children}
+        {stakes.rationale !== null && <Reason agent={props.agent} text={stakes.rationale} />}
+        {props.why !== null && <p className="ask-why">{props.why}</p>}
+        <Origins origin={props.origin} className="ask-origin" eid="approvals.origin" />
+        {props.waits !== null && <p className="ask-waits">{props.waits}</p>}
+        {props.refused}
+        {blocked?.line}
+      </div>
+      {foot}
+    </>
+  );
+  return sheet ? (
+    <div {...root}>{content}</div>
+  ) : (
+    <Float corner="--r-glass-dialog" {...root}>
+      {content}
+    </Float>
+  );
+}

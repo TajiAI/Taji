@@ -1,0 +1,20 @@
+# Pin the Rust toolchain for reproducible builds across the workspace.
+#
+# Why pin rather than float `stable`:
+# - The workspace uses edition 2024 features (let-chains, non_exhaustive
+#   match arms, stable async fn in trait), all of which stabilized between
+#   Rust 1.85 and 1.88. A floating `stable` is one minor-release away from
+#   breaking when some new clippy lint is promoted to warn-by-default.
+# - CI runs `clippy -D warnings`; new lints introduced by a toolchain
+#   update would silently fail builds on the day of the update.
+# - Local dev and CI should exercise the same rustc, always.
+#
+# Upgrade cadence: update in a dedicated commit and re-run the full
+# `cargo clippy --workspace -- -D warnings` gate before merging.
+
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+# taji-script's build script compiles the indicator module for wasm32.
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

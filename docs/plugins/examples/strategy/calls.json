@@ -1,0 +1,16 @@
+[
+  {"name": "offer", "method": "GET", "route": "/read/plugins/index", "jq": "walk(if type == \"string\" then gsub(\"[0-9a-f]{64}\"; \"<sha256>\") else . end)"},
+  {"method": "POST", "route": "/verb/plugins/install", "body": {"id": "strategy", "version": "0.1.0", "consent": "{offer.[0].digest}"}},
+  {"method": "GET", "route": "/read/plugins/strategy/health", "until": ".state == \"live\""},
+  {"method": "POST", "route": "/verb/link/vault/mint", "body": {"password": "docs-capture-throwaway"}},
+  {"name": "proposed", "method": "POST", "route": "/verb/desk/{desk}/strategy/propose", "body": {"at": "{pin+120}"}, "jq": "walk(if type == \"string\" then gsub(\"[0-9a-f]{64}\"; \"<sha256>\") else . end)"},
+  {"name": "form", "method": "GET", "route": "/read/strategies/{desk}/strategy/scheduled_buy/arm", "jq": "walk(if type == \"string\" then gsub(\"[0-9a-f]{64}\"; \"<sha256>\") else . end)"},
+  {"name": "armed", "method": "POST", "route": "/verb/strategies/{desk}/strategy/scheduled_buy/arm", "body": {"digest": "{form.digest}"}, "jq": "walk(if type == \"string\" then gsub(\"[0-9a-f]{64}\"; \"<sha256>\") else . end)"},
+  {"name": "on_call_form", "method": "GET", "route": "/read/strategies/{desk}/strategy/on_call/arm", "jq": "walk(if type == \"string\" then gsub(\"[0-9a-f]{64}\"; \"<sha256>\") else . end)"},
+  {"method": "POST", "route": "/verb/strategies/{desk}/strategy/on_call/arm", "body": {"digest": "{on_call_form.digest}"}},
+  {"name": "rows", "method": "GET", "route": "/read/strategies", "jq": "walk(if type == \"string\" then gsub(\"[0-9a-f]{64}\"; \"<sha256>\") else . end)"},
+  {"name": "halted", "method": "POST", "route": "/verb/strategies/{desk}/strategy/scheduled_buy/halt", "body": {"reason": "lunch"}},
+  {"name": "resumed", "method": "POST", "route": "/verb/strategies/{desk}/strategy/scheduled_buy/resume", "body": {}},
+  {"name": "disarmed", "method": "POST", "route": "/verb/strategies/{desk}/strategy/scheduled_buy/disarm", "body": {}},
+  {"name": "left", "method": "GET", "route": "/read/strategies"}
+]

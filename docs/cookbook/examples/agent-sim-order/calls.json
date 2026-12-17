@@ -1,0 +1,8 @@
+[
+  {"name": "approvals_on", "method": "POST", "route": "/verb/link/accounts/taji_sim/approvals", "body": {"on": true}},
+  {"name": "bars", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1"},
+  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 1, "order_type": "market", "price": "{bars.[-1].close}", "spot": "{bars.[-1].close}"}},
+  {"name": "place", "method": "POST", "route": "/verb/trading/taji_sim/draft/place", "body": {"rev": "{stage.rev}"}, "shot": true},
+  {"name": "approval", "method": "GET", "route": "/read/approvals/{place.approval}"},
+  {"name": "order", "method": "GET", "route": "/read/trading/taji_sim/orders?limit=1"}
+]

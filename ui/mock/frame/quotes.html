@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- The quotes frame entry's page: `%ORIGIN%` is the origin it is asked on (`vite.config.ts`), its one script and sheet built there. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src %ORIGIN%/; style-src %ORIGIN%/ 'unsafe-inline'; img-src %ORIGIN%/ data: blob:; font-src data:; connect-src 'none'" />
+    <link rel="stylesheet" href="frame/quotes.css" crossorigin />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="frame/quotes.js"></script>
+  </body>
+</html>

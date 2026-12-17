@@ -1,0 +1,10 @@
+
+[[ui.panes]]
+kind = "echo.say"
+label = "Echo"
+
+[[ui.items]]
+slot = "chart.menu@1"
+id = "echo.mark"
+label = "Echo: say symbol"
+order = 10

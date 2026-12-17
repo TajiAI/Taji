@@ -1,0 +1,33 @@
+id = "discord"
+name = "Discord"
+version = "0.1.0"
+about = "A direct message with the user's own Discord bot, both ways."
+mark = { file = "ui/mark.svg" }
+
+[[link]]
+form = "discord"
+kind = "fields"
+group = "Channels"
+title = "Discord"
+lede = "On your application's Bot page in the Discord Developer Portal, press Reset Token and paste the token here. It is sealed in your vault."
+next = "Paste the bot token"
+risk = "Whoever holds the token can act as your bot: send as it, and read what it is sent."
+act = "Link"
+after = "Message your bot in Discord to reach your agent."
+pairs = true
+brief = { why = "Alerts in your Discord DMs, and your agent from your phone.", reads = "Taji reads the direct messages your bot receives, and sends as it.", never = "Taji never reads a server's channels, and never asks for your Discord password.", need = "A Discord account, and a server you manage or a new empty one." }
+steps = [
+  { id = "app", title = "Make your bot", say = "In the Discord Developer Portal, name your application and press Create.\nOn its Installation page under Guild Install, add the bot scope.", open = "https://discord.com/developers/applications?new_application=true" },
+  { id = "install", title = "Add the bot to your server", say = "Open the Install Link on the application's Installation page.\nChoose a server you manage and press Authorize so the bot can DM you.\nNo server of your own? Press Add a Server, then Create My Own.", open = "https://discord.com/developers/applications", fails = ["no_dm"] },
+]
+fields = [
+  { name = "token", label = "Bot token", kind = "secret" },
+]
+sources = [
+  ["Gateway", "https://docs.discord.com/developers/events/gateway"],
+  ["Create a bot", "https://docs.discord.com/developers/quick-start/getting-started"],
+]
+
+[link.refusals]
+invalid_key = "Discord did not accept that bot token. Reset and copy the token on the Bot page, then try again."
+no_dm = "Discord could not deliver the bot's DM. Make sure you share a server with the bot, then try again."

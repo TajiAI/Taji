@@ -1,0 +1,18 @@
+[package]
+name = "taji-darkpool"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+jiff = "1"
+taji-sdk = "0.1"
+
+[build-dependencies]
+taji-sdk = "0.1"
+
+[dev-dependencies]
+serde_json = "1"

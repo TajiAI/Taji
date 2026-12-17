@@ -1,0 +1,146 @@
+/* The book pane: it fills its pane; its sizes are the `tp-*` rows */
+/* A pane shorter than the parts' least heights scrolls the whole column, the tabs pinned (`.tp-tabs`) */
+.tp{flex:1;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:auto;scroll-padding-top:36px;background:var(--surface-1)}
+.tp-head{flex:none;display:flex;align-items:center;height:38px;background:var(--menu-bg)}
+/* the scope: the charted symbol, or Everything */
+.tp-scope{display:inline-flex;margin-left:var(--sp-12)}
+.tp-ic:hover,.tp-act:hover{background:var(--surface-2)}
+.tp-gap{flex:1}
+.tp-ic{display:grid;place-items:center;width:38px;height:38px;color:var(--ink)}
+.tp-ro{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8) var(--sp-32);padding:var(--sp-8) var(--sp-12)}
+.tp-ro-i{display:flex;flex-direction:column;gap:var(--sp-2);min-width:110px}
+.tp-lb{font-size:var(--fs-body);font-weight:400;color:var(--ink)}
+.tp-v{font-size:var(--fs-body);font-weight:600;color:var(--ink)}
+.tp-ro-note{flex-basis:100%;font-size:var(--fs-table-3);color:var(--ink-2)}
+.tp-fresh{font-size:var(--fs-body);color:var(--money)}
+.tp-tabs,.tp-subs{flex:none;display:flex;gap:var(--sp-6);padding:var(--sp-4) var(--sp-12)}
+.tp-tabs{gap:var(--sp-16);position:sticky;top:0;z-index:1;background:var(--surface-1)}
+.tp-tablist{display:flex;gap:inherit}
+.tp-tab{height:28px;padding:0 var(--sp-2);border-radius:0;background:none;font-size:var(--fs-ui);font-weight:400;color:var(--ink-2);white-space:nowrap}
+.tp-tab[aria-selected="true"]{color:var(--ink);background:linear-gradient(var(--accent),var(--accent)) bottom/100% 2px no-repeat}
+.tp-n{color:var(--ink-2)}
+/* Narrow: tabs leave right to left for a round ⋯ pill after the last one shown, each where the pane's own width stops
+   holding it (`Trading.tsx` `bookTabs`) */
+.tp-more{display:grid;place-items:center;width:34px;padding:0}
+.tp-sub{height:28px;padding:0 var(--sp-8);border-radius:var(--r-control);font-size:var(--fs-ui);color:var(--ink-2)}
+.tp-sub-note{flex:none;align-self:center;margin-left:auto;font-size:var(--fs-table-3);color:var(--ink-2);white-space:nowrap}
+.tp-sub[aria-pressed="true"]{background:var(--surface-2);color:var(--ink-white);font-weight:600}
+/* a column: an empty tab's line and Analytics fill what the heads leave; at least its head and one row */
+.tp-scroll{flex:1;min-height:84px;overflow:auto;scroll-padding-top:36px;display:flex;flex-direction:column}
+.tp-table{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--fs-ui);color:var(--ink)}
+.tp-table th{height:36px;padding:0 var(--sp-12);box-sizing:border-box;text-align:left;font-weight:400;color:var(--ink-2);white-space:nowrap;position:sticky;top:0;background:var(--surface-1)}
+.tp-table td{height:48px;padding:0 var(--sp-12);box-sizing:border-box;border-bottom:1px solid var(--line);white-space:nowrap}
+.tp-table .n{text-align:right}
+.tp-sort{display:inline-flex;align-items:center;gap:var(--sp-4);color:inherit}
+.tp-sort svg{color:var(--ink)}
+/* held as sorted: the true order has moved on, the arrow dims */
+.tp-sort[data-stale] svg{color:var(--ink-2)}
+.tp-chip{display:inline-flex;align-items:center;gap:var(--sp-6);height:24px;padding:0 var(--sp-6) 0 var(--sp-4);border-radius:var(--r-control);background:var(--surface-2);font-size:var(--fs-dense);font-weight:600;color:var(--ink)}
+.tp-chip[data-on="true"]{background:var(--accent);color:var(--on-accent)}
+.tp-side[data-side="long"],.tp-side[data-side="buy"]{color:var(--accent)}
+.tp-side[data-side="short"],.tp-side[data-side="sell"]{color:var(--down-detail)}
+.tp-id{color:var(--ink-2)}
+/* buying power is each account's: the strip names it so, never a sum */
+.tp-per{font-weight:400;color:var(--ink-2)}
+/* A venue-held row off a fill not tied back: the mark chip's hue (`mark.css`), as a word */
+.tp-unconfirmed{margin-left:var(--sp-8);padding:0 var(--sp-4);vertical-align:middle;border-radius:var(--r-mark);font-size:var(--fs-micro);font-weight:600;color:var(--st-delay);background:var(--st-delay-bg)}
+.tp-pnl.up{color:var(--up-list)}
+.tp-pnl.down{color:var(--down-detail)}
+.tp-pnl small{font-size:var(--fs-micro);color:var(--ink-2)}
+.tp-status[data-status="filled"]{color:var(--up-list)}
+.tp-status[data-status="cancelled"]{color:var(--ink-2)}
+.tp-status[data-status="rejected"]{color:var(--down-detail)}
+.tp-acts{display:inline-flex;gap:var(--sp-4)}
+.tp-act{display:grid;place-items:center;width:22px;height:22px;border-radius:var(--r-chip);color:var(--ink-2)}
+.tp-empty{flex:1;display:grid;place-items:center;min-height:96px;font-size:var(--fs-title);font-weight:400;color:var(--ink)}
+.tp-menu{min-width:217px}
+.tp-table[data-fixed]{table-layout:fixed}
+/* The widths */
+/* The widths, after the Account column every tab leads with; the widest column gives up its width */
+.tp-table[data-fixed] col:nth-child(1){width:200px}
+.tp-table[data-fixed="balance"] col:nth-child(2){width:232px}
+.tp-table[data-fixed="balance"] col:nth-child(3){width:168px}
+.tp-table[data-fixed="balance"] col:nth-child(4){width:153px}
+.tp-table[data-fixed="balance"] col:nth-child(5){width:152px}
+.tp-table[data-fixed="balance"] col:nth-child(6){width:191px}
+.tp-table[data-fixed="balance"] col:nth-child(7){width:78px}
+.tp-table[data-fixed="activity"] col:nth-child(2){width:389px}
+.tp-table[data-fixed="activity"] col:nth-child(3){width:455px}
+.tp-table[data-fixed="activity"] col:nth-child(4){width:131px}
+.tp-wrap{display:block;padding:var(--sp-8) 0;white-space:normal;line-height:var(--lh-body)}
+/* Analytics: the stats' columns start where the stats' do */
+.tp-ana{flex:1;display:flex;flex-direction:column;min-height:240px;padding:0 20px;box-sizing:border-box}
+.tp-stats{flex:none;display:grid;grid-template-columns:minmax(max-content,306px) minmax(max-content,275px) minmax(max-content,286px) auto;padding-top:var(--sp-24)}
+.tp-stat{display:flex;flex-direction:column;gap:var(--sp-6);padding-right:var(--sp-16)}
+.tp-stat-lb{font-size:var(--fs-ui);color:var(--ink)}
+.tp-stat-v{font-size:var(--fs-title);font-weight:500;color:var(--ink)}
+.tp-stat-n{margin-left:var(--sp-4)}
+.tp-stat-v small{font-size:var(--fs-micro);color:var(--ink-2)}
+.tp-perf-head{flex:none;margin-top:26px;font-size:var(--fs-title);font-weight:600;color:var(--ink)}
+.tp-perf-legend{position:relative;z-index:1;flex:none;height:0;display:flex;flex-direction:column;gap:var(--sp-8);margin-top:22px;font-size:var(--fs-body);color:var(--ink)}
+.tp-perf-plot{flex:1;min-height:0;margin-right:-20px}
+.tp-perf-grid{stroke:var(--line);stroke-dasharray:2 3}
+.tp-perf-tick{font-size:var(--fs-axis);fill:var(--ink)}
+.tp-perf-time{font-size:var(--fs-axis);fill:var(--ink)}
+.tp-perf-time[data-month="true"]{font-weight:600}
+.tp-perf-line{fill:none;stroke:var(--accent);stroke-width:var(--stroke)}
+.tp-perf-dot{fill:var(--accent)}
+.tp-perf-down{fill:var(--down)}
+.tp-perf-tag{fill:var(--accent)}
+.tp-perf-tag-v{font-size:var(--fs-axis);fill:var(--on-accent)}
+/* The symbol scope (SymbolScope.tsx): the kernel's merged row on one line, then three columns of rows by account */
+.tp-sym{flex:1;min-height:0;display:flex;flex-direction:column}
+.tp-sym-sum{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8) var(--sp-24);min-height:44px;padding:var(--sp-6) var(--sp-12);border-bottom:1px solid var(--line)}
+.tp-sym-i{display:inline-flex;align-items:baseline;gap:var(--sp-6);font-size:var(--fs-body);font-weight:600}
+.tp-sym-i .tp-lb{font-weight:400;color:var(--ink-2)}
+.tp-sym-none{font-size:var(--fs-body);color:var(--ink-2)}
+.tp-sym-sum>.tp-ro-note{flex-basis:auto}
+.tp-flatten{height:28px;padding:0 var(--sp-12)}
+.tp-sym-cols{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,1.05fr);overflow:auto}
+.tp-sym-col{min-width:0;overflow:auto}
+.tp-sym-col+.tp-sym-col{border-left:1px solid var(--line)}
+.tp-sym-h{margin:0;padding:var(--sp-8) var(--sp-12) var(--sp-2);font-size:var(--fs-table-3);font-weight:400;color:var(--ink-2)}
+.tp-mini th{height:28px}
+.tp-mini td{height:34px}
+/* Each column's figures at their own width; an account's name gives way first, its mark kept. */
+.tp-mini{width:100%;table-layout:fixed}
+.tp-mini th,.tp-mini td{padding:0 var(--sp-8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tp-mini th:first-child,.tp-mini td:first-child{padding-left:var(--sp-12)}
+.tp-mini td>.acct{display:flex;max-width:100%}
+.tp-mini .tp-pnl small{display:none}
+[data-eid="trading.symbol.held"] th:nth-child(2){width:48px}
+[data-eid="trading.symbol.held"] th:nth-child(3){width:60px}
+[data-eid="trading.symbol.held"] th:nth-child(4){width:84px}
+[data-eid="trading.symbol.held"] th:nth-child(5){width:40px}
+[data-eid="trading.symbol.working"] th:nth-child(1){width:106px}
+[data-eid="trading.symbol.working"] th:nth-child(3){width:60px}
+[data-eid="trading.symbol.fills"] th:nth-child(1){width:54px}
+[data-eid="trading.symbol.fills"] th:nth-child(2){width:128px}
+.tp-flat-leg{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}
+/* The phone (`useCompact`): Everything alone under the book chip, every act a 44px target. A row's
+   target is 48 high on a 56 pitch, the hairline between; its ⋯ opens its menu in the sheet, each item a 48px row. */
+@media (max-width:699.98px) and (pointer:coarse){
+  /* its one act, Book settings, is reached from a row's ⋯ and More: no row of its own on the phone */
+  .tp-head{display:none}
+  .tp-ic{width:44px;height:44px}
+  .tp-tabs{padding:0 var(--sp-12) var(--sp-8)}
+  .tp-tab{height:44px;font-size:var(--fs-title)}
+  .tp-more{width:44px}
+  .tp-subs{gap:var(--sp-8);overflow-x:auto}
+  .tp-sub{flex:none;height:44px;padding:0 var(--sp-12)}
+  .tp-notes{display:grid;gap:var(--sp-4);padding:var(--sp-6) var(--sp-16);font-size:var(--fs-ui);color:var(--ink-2)}
+  .tp-notes:empty{display:none}
+  .tp-notes>.tp-ro-note{font-size:inherit}
+  .tp-line{position:relative;display:flex;align-items:center;gap:var(--sp-8);min-height:48px;margin:var(--sp-4) 0;padding:0 var(--sp-4) 0 var(--sp-16);font-size:var(--fs-title);color:var(--ink)}
+  .tp-line::after{content:"";position:absolute;left:var(--sp-16);right:0;bottom:calc(-1 * var(--sp-4));height:1px;background:var(--hair-glass)}
+  .tp-main{flex:1;min-width:0;display:grid;gap:var(--sp-2)}
+  .tp-l1,.tp-l2{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--sp-2) var(--sp-12)}
+  .tp-l2{font-size:var(--fs-body);color:var(--ink-2)}
+  .tp-l1 b{font-weight:600}
+  .tp-dots{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;color:var(--ink-2)}
+  .tp-sheet{padding:0 0 calc(var(--sp-8) + env(safe-area-inset-bottom))}
+  .tp-sheet-group{display:grid;gap:var(--sp-8);padding:var(--sp-4) 0}
+  .tp-sheet-group+.tp-sheet-group{border-top:1px solid var(--hair-glass)}
+  .tp-sheet-item{display:flex;align-items:center;width:100%;min-height:48px;padding:0 20px;border:0;border-radius:0;background:none;color:var(--ink);font:inherit;font-size:var(--fs-title);text-align:start}
+  .tp-sheet-item:disabled{opacity:.4}
+}

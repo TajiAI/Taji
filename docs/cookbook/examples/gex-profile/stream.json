@@ -1,0 +1,61 @@
+[
+  {
+    "header": {
+      "type": "hello",
+      "seq": 0
+    }
+  },
+  {
+    "header": {
+      "type": "status",
+      "id": "gex",
+      "symbol": "index:$SPX",
+      "provider": "taji-gex",
+      "liveness": "live",
+      "delay_s": null,
+      "last_tick_utc": null,
+      "session": null,
+      "adjusted": null,
+      "prev_close": null,
+      "error": null,
+      "code": null,
+      "seq": 1
+    }
+  },
+  {
+    "header": {
+      "type": "rows",
+      "id": "gex",
+      "history": false,
+      "seq": 2
+    },
+    "rows": [
+      {
+        "ts_utc": 1796398200,
+        "spot": 6200,
+        "net": -65041581.26987319,
+        "calls": 30574369.215315327,
+        "puts": -95615950.48518851,
+        "same_day": 58.86465575852352,
+        "above_spot": 0.0,
+        "below_spot": -65041581.26987318,
+        "flip": 6109.7435302734,
+        "call_wall": null,
+        "put_wall": 6150,
+        "magnet": 6150,
+        "max_pain": 6050,
+        "oi_date": null,
+        "move_low": null,
+        "move_high": null,
+        "move": null,
+        "move_used": null,
+        "delayed": null,
+        "delay_s": null,
+        "knowable_utc": 1796398200,
+        "recorded": false,
+        "version": "0.1.0",
+        "stated": false
+      }
+    ]
+  }
+]

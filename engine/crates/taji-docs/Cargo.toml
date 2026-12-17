@@ -1,0 +1,16 @@
+[package]
+name = "taji-docs"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dev-dependencies]
+chrono.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+toml.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,62 @@
+{
+  "errors": [],
+  "report": {
+    "bars": 1024,
+    "ms": 0.0,
+    "plots": [
+      {
+        "name": "daily",
+        "na": 63,
+        "first": 1705711500,
+        "min": 92.3,
+        "max": 99.81,
+        "last": 96.5
+      },
+      {
+        "name": "ex_date",
+        "na": 1024,
+        "first": null,
+        "min": null,
+        "max": null,
+        "last": null
+      }
+    ],
+    "logs": [],
+    "invariants": [
+      {
+        "name": "determinism",
+        "ok": true,
+        "detail": null,
+        "fix": "compute from the bar, its inputs and data alone"
+      },
+      {
+        "name": "prefix",
+        "ok": true,
+        "detail": null,
+        "fix": "a bar's value may depend only on the bars up to it"
+      },
+      {
+        "name": "ticks_then_close",
+        "ok": true,
+        "detail": null,
+        "fix": "keep what carries from bar to bar in your struct's fields, which a tick rolls back"
+      },
+      {
+        "name": "declared",
+        "ok": true,
+        "detail": null,
+        "fix": "read every input and write every plot you declare, or drop them"
+      }
+    ],
+    "fault": null,
+    "drawings": {
+      "lines": 0,
+      "labels": 0,
+      "boxes": 0,
+      "polylines": 0,
+      "tables": 0,
+      "cards": 0,
+      "bar_categories": 0
+    }
+  }
+}

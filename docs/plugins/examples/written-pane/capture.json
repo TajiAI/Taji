@@ -1,0 +1,20 @@
+{
+  "date": "2026-12-04",
+  "commit": "c08f156c5fccca89991b34ec372ad275206c474e",
+  "ran": "Darwin 27.2.0 arm64",
+  "sources": {
+    "calls.json": "3bfb46f7b6558c46589eecc3fb246cffd4e16b9f185867e9cb6266712a817aef",
+    "moves/taji-plugin.toml": "a9efe3969c41d0f84f071e09df62e8d834a298dbc3a912fc1bc5ccba5516ea52",
+    "moves/ui/plugin.tsx": "808b0b10f19bad0b3c27b838254bf70f02ace7e32acb9bb360a89c6870d6789d",
+    "moves/ui/row.tsx": "bd63389ab69ab3ceaa380b2f19d8ab6cf697447bae2a56f18a63a2a21d4d98a5",
+    "refused/plugin.tsx": "65925604d28a53caa2cca27bd898613149ac5c09b9714df4209c502fad283865"
+  },
+  "outputs": {
+    "check.json": "d2df7e82bc40b887bf904ba660361eb37e729346351ec4ca2ff7f83c28a483f6",
+    "health.json": "58f648f768b4be8284e3a8c2f92e50dd2f4b75853868bb482711eb90f12fe4c0",
+    "layout.json": "acbaa87a031cf42f450260ebf7409471448038b2c7938642bd6d6b3ce1568b71",
+    "pane.json": "724fe3c2bf1bde7e9de61c8306ed82790ad52432e8dbc36b1b5c2c70d3aec043",
+    "shot.png": "2b954072cbf8b467f74580a166f0002049d86fbb5eeb6be23194cf8004b918e6",
+    "write.json": "7fdcadeca0c2421e314ab4df93706d318fe4905e3f11c27544bffeff57b15121"
+  }
+}

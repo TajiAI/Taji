@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-04",
+  "commit": "51d98f526d7506ab8a3c62347a13afbe45f48a13",
+  "ran": "Linux 6.12.118+deb13-amd64 x86_64",
+  "sources": {
+    "reclaim_200.rs": "307559ed8b35d8d05a121c8b095a827005c545f9839ff3a3a9fc808ab49702a3",
+    "rows.jq": "2ecef41f4e437fbe753871934c848ba0abde6db9967fe65e1956ba85754675ff"
+  },
+  "outputs": {
+    "reclaim_200.json": "64a14ca5555618fff7c6e7233ef4b23bca3f46ca8a47a36d63120e1dbc858050",
+    "shot.png": "3e20a0655742c34e5745e37a5e19f7020e1e63945a0f48185cca8b43aa2df8ea"
+  }
+}

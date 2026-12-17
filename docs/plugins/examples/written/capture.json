@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-04",
+  "commit": "69c87b41d45baf579fa5717e0c4c52bd21b2d488",
+  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "sources": {
+    "broken/main.py": "7eadc598b392eecdf446a14841ecc877d5c21501ca53cb29c8ed1bbcd6706a12",
+    "calls.json": "a0ecec61cde675502fac90916f83ef018b13ee09cfd5f5825da3702ebae2c3de",
+    "place-ts/main.ts": "bc03601021544ed3f5a0060e911d7efd3936d5be1db16611d11674f93ba2da59",
+    "place-ts/package.json": "da9968e4cd312f88de20b626f5b5ea6d28c538b2acfda96cce15db3d50173707",
+    "place-ts/taji-plugin.toml": "98cd0ea041b53c311d148bf62dc2c73bc9cd4349359fcda0c13932d76da42794",
+    "place/main.py": "c28958be87eef08a780d169dfc3ea3b01415916b05746c70bf17fabe0a446920",
+    "place/taji-plugin.toml": "ffeb370a2293f9784041885dbeee76889595377fb8d7c2af427b36861b94f0ca"
+  },
+  "outputs": {
+    "check.json": "ddca951901b87758339b2d53787d5a3d576a2d3b3b434e402d526e26808b3fec",
+    "edit.json": "68a7371ad24d8cc49bdea4cebc4de33f82d5d873c4f18064d6bd29ab2854a879",
+    "score-ts.json": "1a19921552e0d1eb743ffff4b9c02ce36318668a9992debac4ff7d997b83a919",
+    "score.json": "3da765f3dd1251adf5920476f1d48b0e17a36136c5c3d53e856959ed3a5f20ad",
+    "versions.json": "fc97f17f053cc6df22d0305a555349214726a31c3f672b10fd0f25c56cf0eb02",
+    "write-ts.json": "4247a26e81b956a52665097863d02f564e9ae6806ed3836862bdf75edbad1b00",
+    "write.json": "a4df3e948759e1e78543857210d35aa9f0d8775df963e0de026f841424480548"
+  }
+}

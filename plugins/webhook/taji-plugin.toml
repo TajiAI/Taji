@@ -1,0 +1,26 @@
+id = "webhook"
+name = "Webhook"
+version = "0.1.0"
+about = "A POST to the user's own URL, out only."
+mark = { file = "ui/mark.svg" }
+
+[[link]]
+form = "webhook"
+kind = "fields"
+group = "Channels"
+title = "Webhook"
+lede = "Paste the https URL that takes a POST; Taji posts each alert to it as JSON."
+next = "Paste the webhook URL"
+risk = "Every alert is posted to this URL, so whoever runs it sees them."
+act = "Link"
+after = "Taji sent a hello to your URL. Every alert is posted there."
+brief = { why = "Every alert posted to an address of yours.", reads = "Taji only sends: nothing comes back from it.", never = "Taji never sends an order or a key to it.", need = "An https URL that takes a POST." }
+steps = [
+  { id = "receiver", title = "Have a URL that takes a POST", say = "Use an https URL, or an http one on this device.\nIt must answer a POST with a 2xx status within ten seconds.\nTaji posts JSON: text, and a PNG image when your agent sends a chart." },
+]
+fields = [
+  { name = "url", label = "URL", kind = "url" },
+]
+
+[link.refusals]
+send = "Your URL did not take Taji's hello. It must answer a POST with a 2xx status within ten seconds."

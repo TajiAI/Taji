@@ -1,0 +1,7 @@
+[
+  {"name": "write", "method": "POST", "route": "/verb/plugins/moves/write", "wait": 300, "body": {"base": null, "note": "SPY and QQQ's day", "files": [{"path": "taji-plugin.toml", "text": {"$file": "moves/taji-plugin.toml"}}, {"path": "ui/plugin.tsx", "text": {"$file": "moves/ui/plugin.tsx"}}, {"path": "ui/row.tsx", "text": {"$file": "moves/ui/row.tsx"}}]}},
+  {"name": "check", "method": "POST", "route": "/verb/plugins/moves/check", "body": {"files": [{"path": "taji-plugin.toml", "text": {"$file": "moves/taji-plugin.toml"}}, {"path": "ui/plugin.tsx", "text": {"$file": "refused/plugin.tsx"}}]}},
+  {"name": "layout", "method": "GET", "route": "/read/desk/{desk}/layout"},
+  {"name": "pane", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"anchor_pane_id": "{layout.chart_pane_id}", "position": "right", "kind": "moves.board"}, "shot": "{pane.pane_ids[0]}"},
+  {"name": "health", "method": "GET", "route": "/read/plugins/moves/health"}
+]

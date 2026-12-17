@@ -1,0 +1,62 @@
+/* A fact's chip, its rings and its connector. Under reduced motion no connector draws. */
+:root{--tone-accent:var(--accent);--tone-up:var(--up);--tone-down:var(--down);--tone-ink:var(--ink)}
+/* Fixed over the panes and the prompt, under the cards (22): none is drawn across a card's body. */
+.pt-wire svg,.pt-spark,.pt-dot,.pt-ring,.pt-glow{z-index:21}
+.pt-chip{display:inline-flex;align-items:center;gap:6px;padding:1px 8px 1px 7px;border-radius:var(--r-well);font-weight:600;color:var(--c);
+  /* Opaque over the card's own ground, so its words hold 4.5:1 whatever lies behind the glass. */
+  background:color-mix(in oklab,var(--c) 15%,var(--composer));box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--c) 38%,transparent)}
+.pt-chip i{width:7px;height:7px;border-radius:var(--r-mark);background:var(--c)}
+.pt-wire svg{position:fixed;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.pt-wire path{fill:none;stroke:var(--c);stroke-width:1.5;stroke-linecap:round;stroke-dasharray:2 5}
+/* The trail's windows (head, mid, tail: .12, .24 and .4 of the path), at rest past its end, so a drawn trail has gone.
+   Literal per window: a `var()` in the dash values left the stroke undrawn in Chrome. */
+/* An alpha mask: a window's opacity, not its colour's luminance, is what shows the connector. */
+.pt-wire mask{mask-type:alpha}
+.pt-wire .pt-trail{stroke:var(--c);stroke-width:6;stroke-dashoffset:-1}
+.pt-wire .pt-head{stroke-dasharray:.12 2}
+.pt-wire .pt-mid{stroke-dasharray:.24 2;opacity:.5}
+.pt-wire .pt-tail{stroke-dasharray:.4 2;opacity:.3}
+.pt-wire[data-done]{opacity:0}
+.pt-spark{position:fixed;left:0;top:0;width:16px;height:16px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,var(--ink-bright) 0 2.5px,color-mix(in oklab,var(--c) 70%,transparent) 3.5px,transparent 8px);
+  offset-rotate:0deg;offset-anchor:center;offset-distance:100%;opacity:0}
+.pt-dot{position:fixed;width:4px;height:4px;border-radius:50%;background:var(--c);pointer-events:none}
+.pt-ring{--out:0px;position:fixed;box-sizing:border-box;border-radius:var(--r-badge);border:2px solid var(--c);pointer-events:none;
+  box-shadow:inset 0 0 10px -4px color-mix(in oklab,var(--c) 70%,transparent)}
+.pt-ring::after{content:"";position:absolute;inset:-2px;border-radius:inherit;border:2px solid var(--c);opacity:0}
+.pt-glow{position:fixed;height:12px;border-radius:var(--r-well);mix-blend-mode:screen;filter:blur(5px);pointer-events:none;
+  background:linear-gradient(to right,transparent,color-mix(in oklab,var(--c) 55%,transparent) 70%,var(--c))}
+/* A row anchor scrolled past its pane's edge: the strip its ring goes round, naming the row and the way to it. */
+.pt-past{position:fixed;z-index:21;display:flex;align-items:center;justify-content:center;box-sizing:border-box;border-radius:var(--r-badge);overflow:hidden;white-space:nowrap;
+  background:color-mix(in srgb,var(--c) 18%,var(--composer));color:var(--c);font-size:var(--fs-dense);font-weight:600;pointer-events:none}
+
+@media (forced-colors:active){.pt-chip{outline:1px solid CanvasText}}
+@media (prefers-reduced-motion:reduce){.pt-wire{display:none}}
+@media (prefers-reduced-motion:no-preference){
+  /* A chip lights as its connector leaves it; the trail travels behind a spark, its head reaching the ring as the spark does. */
+  .pt-chip{animation:pt-lit var(--dur-spin) var(--dur-1) var(--ease-out)}
+  .pt-wire{transition:opacity var(--dur-dom) cubic-bezier(.4,0,1,1)}
+  .pt-wire .pt-trail{animation:calc(var(--dur-morph-height) * 2) var(--dur-1) linear both}
+  .pt-wire .pt-head{animation-name:pt-head}
+  .pt-wire .pt-mid{animation-name:pt-mid}
+  .pt-wire .pt-tail{animation-name:pt-tail}
+  .pt-spark{animation:pt-spark calc(var(--dur-morph-height) * 2) var(--dur-1) linear both}
+  .pt-dot{transition:opacity var(--dur-tip) var(--ease-out) var(--dur-1)}
+  .pt-ring::after{animation:pt-pulse var(--dur-morph-height) calc(var(--dur-spin) + var(--i) * var(--dur-tip)) var(--ease-out) 2}
+  @starting-style{.pt-dot{opacity:0}}
+}
+/* Grows by pixels, not by scale, so a pane's ring pulses as a tag's does. */
+@keyframes pt-pulse{from{opacity:.8;inset:-2px}to{opacity:0;inset:-12px -18px}}
+@keyframes pt-lit{
+  from{box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--c) 38%,transparent)}
+  15%{box-shadow:inset 0 0 0 1px var(--c),inset 0 0 8px color-mix(in oklab,var(--c) 60%,transparent)}
+}
+/* Each window from just before the path's start to past its end, heads together: they reach the ring at 1 / 1.4 of the run. */
+@keyframes pt-head{from{stroke-dashoffset:.12}to{stroke-dashoffset:-1.28}}
+@keyframes pt-mid{from{stroke-dashoffset:.24}to{stroke-dashoffset:-1.16}}
+@keyframes pt-tail{from{stroke-dashoffset:.4}to{stroke-dashoffset:-1}}
+@keyframes pt-spark{
+  from{offset-distance:0%;opacity:1}
+  71%{offset-distance:100%;opacity:1}
+  to{offset-distance:100%;opacity:0}
+}

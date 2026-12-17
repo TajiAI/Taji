@@ -1,0 +1,81 @@
+[package]
+name = "taji-plugin"
+description = "The one seam a Taji plugin builds on"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `schema`: `LinkDecl` and its parts are a `GET /read/link/forms` row on the wire.
+schemars = { workspace = true, optional = true }
+# A process plugin's `taji` range against `API` (`Manifest::runs_on`).
+semver = "1"
+# `state_dir`, the kernel's one resolver.
+taji-persist = { path = "../taji-persist" }
+toml.workspace = true
+# The indicator vocabulary a `Build::indicator` names: serde-only, Apache.
+taji-indicators = { path = "../../../substrate/taji-indicators" }
+tokio = { workspace = true, optional = true, features = ["rt", "sync", "time", "macros"] }
+# The product, class and fill words a `needs` row is held to; `vendor`: the
+# vocabulary a source's signatures name.
+taji-brokerage.workspace = true
+taji-types = { workspace = true, optional = true }
+# A compiled-in source's Python worker (`Cx::worker`); never the embedded interpreter.
+taji-python = { path = "../../../substrate/taji-python", optional = true }
+arrow = { version = "60", default-features = false, optional = true }
+bytes = { version = "1", optional = true }
+rust_decimal = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The JSON Schema of the link declaration, for the kernel's wire document.
+schema = ["dep:schemars"]
+# `launch`, the door a compiled-in plugin starts its `[[sidecars]]` through.
+launch = ["dep:tokio", "tokio/io-util"]
+# `voice`, the contract a compiled-in voice provider builds on.
+voice = ["dep:tokio"]
+# `vendor`, the contract a compiled-in data source builds on.
+vendor = [
+    "dep:tokio",
+    "taji-brokerage/egress",
+    "dep:taji-types",
+    "dep:taji-python",
+    "dep:arrow",
+    "dep:bytes",
+    "dep:rust_decimal",
+    "dep:chrono",
+    "dep:jiff",
+    "dep:thiserror",
+    "dep:log",
+    "dep:futures-util",
+]
+# A plugin's `test-support`: the brokerage's loopback sign-in (`egress::harness`).
+egress-harness = ["vendor", "taji-brokerage/egress-harness"]
+
+# `script::write_script`, a test's executable script; `harness::run`, a `harness = false` test's runner;
+# `state_dir`, a per-process temp dir.
+test-support = ["taji-persist/test-support"]
+
+[dev-dependencies]
+jsonschema = { version = "0.66", default-features = false }
+# `tests/boundaries.rs` reads each plugin's source as syntax.
+proc-macro2 = "1"
+sha2 = "0.11"
+syn = { version = "3", features = ["full", "visit"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

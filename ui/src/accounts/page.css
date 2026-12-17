@@ -1,0 +1,158 @@
+/* The Accounts page, scoped, on the page recipe (packages/kit/ui/page.css): an account a card, the
+   totals, the positions, the matrix and the history flat opaque wells. The page
+   tier at arm's length; its breakpoints are its own width (`container: accounts`). */
+.accounts{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;
+  background:var(--surface-1);color:var(--ink);font:400 var(--fs-page-body)/var(--lh-page) var(--sans)}
+.ac-main{flex:1;min-height:0;overflow:auto;container:accounts/inline-size;scrollbar-color:var(--scrollbar-thumb) transparent;
+  padding:var(--sp-32) var(--sp-32) var(--sp-48)}
+/* a control's lens bleeds past its card: clipped 16px out so the page never scrolls sideways */
+.ac-page{max-width:1320px;margin:0 auto;display:flex;flex-direction:column;gap:var(--sp-24);overflow:clip;overflow-clip-margin:var(--sp-16)}
+.accounts .up{color:var(--up-list)}
+.accounts .down{color:var(--down)}
+.accounts .ink{color:var(--ink)}
+
+/* head: the title and its purpose */
+.ac-head{display:flex;align-items:flex-end;gap:var(--sp-24);flex-wrap:wrap}
+.ac-title{flex:1;min-width:0}
+.accounts h1{margin:0;font-size:var(--fs-page-title);font-weight:500;letter-spacing:-0.02em;line-height:1.25}
+.accounts .purpose{margin:var(--sp-6) 0 0;color:var(--ink-2)}
+.ac-said{display:flex;flex-direction:column;gap:var(--sp-8);padding:var(--sp-24) 0}
+.ac-none{margin:0;color:var(--ink-2)}
+.ac-link{padding:0;font:inherit;color:var(--accent);background:none;border:0;cursor:pointer}
+.ac-link:hover{color:var(--ink)}
+
+/* totals: five figures in one well, split by hairlines */
+.ac-totals{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:var(--surface-1);border-radius:var(--r-page-well);box-shadow:var(--rim-well)}
+.ac-total{display:flex;flex-direction:column;gap:var(--sp-2);min-width:0;padding:var(--sp-16) var(--sp-16)}
+.ac-total+.ac-total{box-shadow:inset 1px 0 0 var(--line)}
+.ac-total .k{font-size:var(--fs-page-caption);color:var(--ink-2)}
+.ac-total .v{font-size:var(--fs-figure);font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-total .v.up{color:var(--up-list)}
+.ac-total .v.down{color:var(--down)}
+.ac-total .v.words{font-size:var(--fs-page-line);font-weight:400;padding-top:var(--sp-6)}
+.ac-total .c{font-size:var(--fs-table-3);color:var(--ink-2)}
+
+/* an account's card: its mark on a tile, the name on the first row over the state and the kind; equity and today; two lines and its positions; its share */
+.ac-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-16)}
+.accounts .ac-card{position:relative;min-width:0}
+.accounts .ac-card{display:flex;flex-direction:column;gap:var(--sp-12);padding:var(--sp-16) var(--sp-16) var(--sp-16)}
+.ac-card-hit{position:absolute;inset:0;z-index:1;padding:0;background:none;border:0;border-radius:inherit;cursor:pointer}
+.ac-card-hd{display:flex;align-items:flex-start;gap:var(--sp-12);min-width:0}
+.ac-tile{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:var(--r-control);background:var(--well-card);box-shadow:var(--rim-well)}
+.ac-card-nm{flex:1;min-width:0;line-height:1.3}
+.ac-card-nm .nm{font-size:var(--fs-page-name);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-card-nm .tail{font-weight:400;color:var(--ink-2)}
+.ac-card-nm .kind{font-size:var(--fs-table-3);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-state{position:relative;z-index:2;display:flex;width:fit-content;max-width:100%;align-items:center;gap:var(--sp-6);font-size:var(--fs-table-3);color:var(--ink-2)}
+.ac-state i{width:6px;height:6px;border-radius:50%}
+.ac-card-fig{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-8)}
+.ac-card-fig .eq{font-size:var(--fs-figure);font-weight:500}
+.ac-card-fig .day{font-size:var(--fs-table)}
+.ac-card-lines{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:var(--sp-4);column-gap:var(--sp-12);font-size:var(--fs-table-3)}
+.ac-card-lines .ln{display:contents}
+.ac-card-lines .k{color:var(--ink-2)}
+.ac-card-lines .v{text-align:right;color:var(--ink)}
+.ac-share .bar{height:6px;border-radius:var(--r-pill);background:var(--well-card);box-shadow:var(--rim-well);overflow:hidden}
+.ac-share .bar i{display:block;height:100%;background:var(--accent)}
+.ac-share .c{margin-top:var(--sp-4);font-size:var(--fs-table-3);color:var(--ink-2)}
+
+/* a section: its title (a Flip where it has a second view), a caption, its controls at the right */
+.ac-section{display:flex;flex-direction:column;gap:var(--sp-12);scroll-margin-top:var(--sp-16)}
+.ac-sec-head{display:flex;align-items:center;gap:var(--sp-16);flex-wrap:wrap;min-height:32px}
+.accounts .flip-title{display:inline-flex;align-items:baseline;gap:var(--sp-8);margin:0;font-size:var(--fs-page-name);font-weight:500;color:var(--ink)}
+.accounts .flip-title .flip{color:var(--ink-2)}
+.accounts .flip-title .flip:hover{color:var(--ink)}
+.ac-sec-word{margin:0;font-size:var(--fs-page-name);font-weight:500}
+.accounts .caption{font-size:var(--fs-page-caption);color:var(--ink-2)}
+.ac-filters{margin-left:auto;display:inline-flex;align-items:center;gap:var(--sp-8)}
+.accounts .filter-chip .glass-ui-button__label{height:28px;gap:var(--sp-6);padding:0 var(--sp-12);font:500 var(--fs-table-2)/1 var(--sans);color:var(--ink)}
+.ac-more{margin:0}
+.accounts .problem{color:var(--over)}
+
+/* table cells: an account's legs, mark then quantity; a group's head, its words and figures */
+.ac-held{display:inline-flex;align-items:center;gap:var(--sp-12)}
+.ac-leg{display:inline-flex;align-items:center;gap:var(--sp-6)}
+.ac-group{display:inline-flex;align-items:center;gap:var(--sp-12)}
+.accounts .tbl th[scope="colgroup"] .acct{color:var(--ink-2)}
+
+/* the matrix: an account's mark left of its short name over its tail in the head; a cell its quantity over its unrealized, a
+   button to pick; a delayed account a guard dot after its name, its words on the tip */
+/* The grid and the picked cell's detail share one flat well, a rule between: the detail reads as the grid's foot. The
+   picked cell wears the accent (selection's colour), and so does the detail's "Selected", tying the two. */
+.ac-matrix-row{display:flex;flex-direction:column;background:var(--surface-1);border-radius:var(--r-page-well);box-shadow:var(--rim-well);overflow:hidden}
+.gpage .ac-matrix-row .tbl{border-radius:0;box-shadow:none;background:none}
+.ac-matrix{min-width:0}
+/* A wide table scrolls sideways inside its border (ui.md) before a column clips its figures; the matrix sizes its own. */
+.ac-section:not(:has(.ac-matrix)) .tbl table{min-width:1120px}
+.ac-matrix .tbl th{height:auto;padding-top:var(--sp-12);padding-bottom:var(--sp-8);vertical-align:bottom}
+.ac-matrix .tbl td{height:auto;padding-top:var(--sp-6);padding-bottom:var(--sp-6);vertical-align:middle}
+.ac-mhead .nm,.ac-mhead .c{white-space:nowrap}
+.ac-mhead{display:inline-flex;align-items:center;gap:var(--sp-8);line-height:1.3}
+.ac-mhead .words{display:inline-flex;flex-direction:column;align-items:flex-start}
+.ac-mhead .nm{color:var(--ink);white-space:normal;text-align:right}
+/* An account's head wraps its name under its mark before it clips: the column is its figures' width. */
+.ac-matrix .tbl th{white-space:normal;overflow:visible}
+.ac-mhead{max-width:100%}
+.ac-mhead .c{font-size:var(--fs-table-3);color:var(--ink-2)}
+.ac-mhead .nm{display:inline-flex;align-items:center;gap:var(--sp-6)}
+.ac-dot{width:6px;height:6px;border-radius:50%;background:var(--guard);display:inline-block}
+.ac-mcell{display:inline-flex;flex-direction:column;align-items:flex-end;gap:var(--sp-2);padding:var(--sp-4) var(--sp-8);margin:0 calc(var(--sp-8) * -1);
+  font:inherit;color:inherit;background:none;border:0;border-radius:var(--r-control);cursor:pointer;line-height:1.3}
+.ac-mcell:hover{background:var(--surface-2)}
+.ac-mcell[aria-pressed="true"]{background:var(--surface-3);box-shadow:inset 0 0 0 1px var(--accent)}
+.ac-mcell.still{cursor:default}
+.ac-mcell.still:hover{background:none}
+.ac-mcell .q{font-size:var(--fs-table);color:var(--ink)}
+.ac-mcell .s{font-size:var(--fs-table-3)}
+.ac-matrix td.ac-tot,.ac-matrix tr:first-child th:last-child{box-shadow:inset 1px 0 0 var(--line)}
+.ac-matrix tr.foot:not(.foot ~ .foot) td{border-top:1px solid var(--line-strong)}
+.ac-matrix tr.foot td{color:var(--ink)}
+.ac-matrix tr.foot .c{font-size:var(--fs-table-3);color:var(--ink-2)}
+.ac-foot-k{font-weight:400;color:var(--ink-2)}
+
+/* the picked cell's card: its words left, its figures right, its fills, its two acts */
+.accounts .ac-detail{min-width:0;display:flex;flex-direction:column;gap:var(--sp-12);padding:var(--sp-24);border-top:1px solid var(--line-strong)}
+.ac-detail-head>div>.c:first-child{color:var(--accent)}
+.ac-detail .c{font-size:var(--fs-page-caption);color:var(--ink-2)}
+.ac-detail-title{display:flex;align-items:center;gap:var(--sp-8);font-size:var(--fs-page-name);font-weight:500}
+.ac-detail-head{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--sp-16);flex-wrap:wrap}
+.ac-detail-body{display:flex;gap:var(--sp-24);flex-wrap:wrap;padding-top:var(--sp-12);border-top:1px solid var(--line)}
+/* the holding's facts a strip, each its word over its figure */
+.ac-facts{flex:999 1 480px;min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:var(--sp-12) var(--sp-24);font-size:var(--fs-table-2);align-content:start}
+.ac-facts .ln{display:flex;flex-direction:column;gap:var(--sp-4)}
+.ac-facts .k{color:var(--ink-2)}
+.ac-fills{flex:1 1 240px;display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:var(--sp-6);column-gap:var(--sp-12);font-size:var(--fs-table-2);align-content:start}
+.ac-fills .ln{display:contents}
+.ac-fills>.c,.ac-fills>.ink2{grid-column:1/-1}
+.ac-fills .ln>:last-child{text-align:right}
+.ac-acts{display:flex;gap:var(--sp-8);flex-wrap:wrap}
+
+/* who placed it: one card per placer */
+.ac-placed{display:flex;flex-direction:column;gap:var(--sp-8);margin-top:var(--sp-8)}
+.ac-placed .heading{font-size:var(--fs-page-caption);font-weight:500;color:var(--ink-2)}
+.ac-placed-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-16)}
+.accounts .ac-placer{min-width:0}
+.accounts .ac-placer{display:flex;flex-direction:column;gap:var(--sp-6);padding:var(--sp-16)}
+.ac-placer .nm{font-size:var(--fs-page-line);font-weight:500}
+.ac-placer .legs{display:flex;flex-wrap:wrap;gap:var(--sp-4) var(--sp-12);font-size:var(--fs-table-2);color:var(--ink-2)}
+.ac-placer .figs{font-size:var(--fs-table-2)}
+.ac-placer .c{font-size:var(--fs-table-3);color:var(--ink-2)}
+
+@container accounts (max-width: 940px){
+  .ac-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ac-totals{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ac-total:nth-child(4){box-shadow:inset 0 1px 0 var(--line)}
+  .ac-total:nth-child(5){box-shadow:inset 1px 0 0 var(--line),inset 0 1px 0 var(--line)}
+  .ac-total:nth-child(5){grid-column:span 2}
+  .ac-placed-row{grid-template-columns:minmax(0,1fr)}
+}
+@container accounts (max-width: 600px){
+  .ac-cards,.ac-totals{grid-template-columns:minmax(0,1fr)}
+  .ac-total+.ac-total{box-shadow:inset 0 1px 0 var(--line)}
+}
+/* forced colours drop the wells' rims and the hairlines between the totals and before the matrix's total column: real
+   edges instead, each total boxed so the split holds at every width */
+@media (forced-colors:active){
+  :is(.ac-totals,.ac-tile,.ac-share .bar,.ac-matrix-row,.ac-total){outline:1px solid CanvasText;outline-offset:-1px}
+  .ac-matrix :is(td.ac-tot,tr:first-child th:last-child){border-left:1px solid CanvasText}
+}

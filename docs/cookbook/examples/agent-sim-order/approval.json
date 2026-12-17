@@ -1,0 +1,54 @@
+{
+  "id": "01a241ad-34c0-7b9e-8ddf-2d0500000001",
+  "route": "trading/taji_sim/draft/place",
+  "body": {
+    "rev": "01a241ad-34c0-7053-986f-9c8e00000001"
+  },
+  "account": "taji_sim",
+  "act": "SPY · BUY · MARKET · 1 shares · DAY",
+  "summary": "SPY · BUY · MARKET · 1 shares · DAY on taji_sim",
+  "preview": null,
+  "state": "pending",
+  "parked_at": 1796398200,
+  "expires_at": 1796401800,
+  "by": null,
+  "result": null,
+  "stakes": {
+    "verb": "Place order",
+    "sentence": "Buy 1 SPY at market · about $141.28 · no stop",
+    "side": "sim",
+    "standing": false,
+    "notional": "141.28",
+    "buying_power_pct": null,
+    "stops": [],
+    "risk": null,
+    "fee": "0",
+    "rationale": null,
+    "details": [
+      {
+        "label": "Order",
+        "value": "SPY · BUY · MARKET · 1 shares · DAY",
+        "warn": false
+      },
+      {
+        "label": "Cost",
+        "value": "$141.28",
+        "warn": false
+      },
+      {
+        "label": "Stop",
+        "value": "None",
+        "warn": true
+      },
+      {
+        "label": "Estimated fee",
+        "value": "$0.00",
+        "warn": false
+      }
+    ]
+  },
+  "agent": null,
+  "pane": null,
+  "why": "Approvals are on for this account.",
+  "origin": []
+}

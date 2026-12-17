@@ -1,0 +1,10 @@
+[package]
+name = "taji-bun"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[lints]
+workspace = true

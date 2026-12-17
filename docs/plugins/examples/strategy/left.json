@@ -1,0 +1,46 @@
+{
+  "rows": [
+    {
+      "account": "taji_sim",
+      "armed_at": "2026-12-04T15:30:00Z",
+      "by_hand": false,
+      "capital_usd": "200",
+      "caps": {
+        "max_contracts": "1",
+        "max_future_contracts": "0",
+        "max_intents_per_minute": 6,
+        "max_ref_price_age_ms": 60000,
+        "notional_cap": "200",
+        "position_limits": {
+          "QQQ": "1"
+        }
+      },
+      "conditions": [],
+      "desk": "01a241ad-34c0-75ea-b767-427c00000002",
+      "expires": null,
+      "holds": {
+        "agent": null,
+        "kernel": null,
+        "person": null,
+        "source": null
+      },
+      "key": "seat:01a241ad-34c0-75ea-b767-427c00000002/strategy/on_call",
+      "name": "on_call",
+      "orders": {
+        "classes": [
+          "equity"
+        ],
+        "kinds": [
+          "limit"
+        ],
+        "reprice": false
+      },
+      "plugin": "strategy",
+      "plugin_live": false,
+      "program_digest": null,
+      "runner": "process",
+      "side": "sim",
+      "state": "armed"
+    }
+  ]
+}

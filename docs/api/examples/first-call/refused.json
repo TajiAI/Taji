@@ -1,0 +1,50 @@
+[
+  {
+    "header": {
+      "type": "hello",
+      "seq": 0
+    }
+  },
+  {
+    "header": {
+      "type": "error",
+      "id": "d1",
+      "status": 501,
+      "error": {
+        "class": "equity",
+        "error": "not_served",
+        "product": "depth",
+        "reason": "csv-source: streams no equity depth; samplefeed: streams no equity depth; taji: streams no equity depth",
+        "skipped": [
+          {
+            "provider": "csv-source",
+            "reason": "streams no equity depth"
+          },
+          {
+            "provider": "samplefeed",
+            "reason": "streams no equity depth"
+          },
+          {
+            "provider": "taji",
+            "reason": "streams no equity depth"
+          }
+        ],
+        "tried": [
+          {
+            "provider": "csv-source",
+            "why": "streams no equity depth"
+          },
+          {
+            "provider": "samplefeed",
+            "why": "streams no equity depth"
+          },
+          {
+            "provider": "taji",
+            "why": "streams no equity depth"
+          }
+        ]
+      },
+      "seq": 1
+    }
+  }
+]

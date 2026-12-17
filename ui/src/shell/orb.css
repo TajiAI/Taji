@@ -1,0 +1,15 @@
+/* The live orb (Orb.tsx `LiveOrb`): its canvas reaches past the orb by the lens's furthest bend and is clipped to the
+   circle, the lens an SVG filter on it (iPhone Safari has no `backdrop-filter: url()`). Where it is drawn sets the surface
+   it sits on, `--orb-ground`, and that surface's top line `--orb-edge` under the orb's top. Under reduced transparency
+   the body is solid and no lens bends it. */
+.orb-live{position:relative;display:block;flex:none;width:var(--orb);height:var(--orb);border-radius:50%}
+.orb-live>canvas{position:absolute;left:50%;top:50%;translate:-50% -50%;pointer-events:none;clip-path:circle(calc(var(--orb) / 2));filter:var(--orb-lens)}
+.orb-live>svg{position:absolute}
+@media (prefers-reduced-transparency:reduce){.orb-live>canvas{filter:none}}
+/* Its still likeness (`Orb`): the body black at the top clearing toward the foot, the four hues across its lower middle. */
+.orb{position:relative;display:inline-block;flex:none;width:var(--orb);height:var(--orb);border-radius:50%;overflow:hidden;
+  background:radial-gradient(ellipse 42% 14% at 50% 72%,var(--orb-violet),transparent),var(--orb-body)}
+.orb::before{content:"";position:absolute;inset:46% 6% 32%;border-radius:50%;
+  background:linear-gradient(90deg,var(--orb-blue),var(--orb-gold) 50%,var(--orb-amber));filter:blur(calc(var(--orb) * .04))}
+@media (prefers-reduced-transparency:reduce){.orb{background:radial-gradient(ellipse 42% 14% at 50% 72%,var(--orb-violet),transparent),var(--orb-solid)}}
+@media (forced-colors:active){:is(.orb,.orb-live){forced-color-adjust:none;outline:1px solid CanvasText}}

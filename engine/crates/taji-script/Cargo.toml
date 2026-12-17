@@ -1,0 +1,42 @@
+[package]
+name = "taji-script"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+# `examples/` holds indicator sources the lane compiles, not programs.
+autoexamples = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+# The disk cache's keys (M7i decision 17).
+sha2 = "0.11"
+wasmtime = { workspace = true }
+# The shape caps a module passes before wasmtime compiles it (`wasm::shaped`).
+wasmparser = { version = "0.263.0", default-features = false, features = ["std", "simd"] }
+taji-indicators = { path = "../../../substrate/taji-indicators" }
+taji-strategy-abi = { path = "../../../substrate/taji-strategy-abi" }
+taji-bun = { path = "../taji-bun" }
+taji-types = { workspace = true }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+
+# rustc's process group, killed whole past the watchdog's limits (`rustc.rs`).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+
+[build-dependencies]
+serde_json = { workspace = true }
+
+[dev-dependencies]
+wasm-encoder = "0.263"
+
+# Each source built by rustc, as a module and natively.
+[[test]]
+name = "heavy_native"
+path = "tests/native.rs"
+
+[lints]
+workspace = true

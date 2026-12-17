@@ -1,0 +1,23 @@
+{
+  "head": 2,
+  "seated": 2,
+  "follow": true,
+  "versions": [
+    {
+      "version": 1,
+      "sha256": "0b68edbfbec60423b5d0d8a0d3cd62e686438e1bcd2d60f2602d2c55cd99758a",
+      "note": "Where each minute closed in its range",
+      "at_utc": 1796398200,
+      "hosts": [],
+      "from": null
+    },
+    {
+      "version": 2,
+      "sha256": "4aed2288b05b92c4a1205ece3eafc848dd55bb9b980a884e15a00e9909216cf2",
+      "note": "Read a day back, not a week",
+      "at_utc": 1796398200,
+      "hosts": [],
+      "from": null
+    }
+  ]
+}

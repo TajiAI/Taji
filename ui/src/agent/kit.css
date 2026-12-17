@@ -1,0 +1,79 @@
+@layer properties, reset, vendor, tw;
+/* The Agent's assistant-ui kit (`src/components/`, shadcn's base-nova): Tailwind's theme and utilities without its
+   preflight, base.css being the app's reset. Every utility carries the `tw:` prefix (components.json's `prefix`), so no
+   word elsewhere in the app (`.ring`, `.grid`) is a utility or meets one. The utilities are layer tw, over the reset and
+   liquikit and under the window's own sheets (base.css's order). The theme is tokens.css. */
+@layer theme;
+@import "tailwindcss/theme.css" layer(theme) prefix(tw);
+@import "tailwindcss/utilities.css" layer(tw) source(none);
+@source "../components";
+@source "../hooks";
+@source "./";
+@import "tw-animate-css";
+@import "tw-shimmer";
+
+@custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
+@custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
+/* One theme, dark: the kit's `dark:` variants always hold. */
+@custom-variant dark (&:where(*));
+
+@theme inline {
+  --font-sans: var(--sans);
+  --font-mono: var(--mono);
+  --color-background: var(--agent);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface-1);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--menu-bg);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--ground);
+  --color-secondary: var(--surface-2);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--surface-2);
+  --color-muted-foreground: var(--ink-2);
+  --color-accent: var(--surface-2);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--down);
+  --color-border: var(--line);
+  --color-input: var(--line-control);
+  --color-ring: var(--focus);
+  --radius-sm: var(--r-card);
+  --radius-md: var(--r-control);
+  --radius-lg: var(--r-field);
+  --radius-xl: var(--r-dialog);
+  --radius-2xl: var(--r-dialog);
+  /* The elements' palette hues on tokens: green and red the performance pair, amber the guard, blue the accent (gold, not blue), and a terminal's cyan and magenta plain ink. */
+  --color-emerald-*: initial; --color-red-*: initial; --color-amber-*: initial; --color-blue-*: initial; --color-cyan-*: initial; --color-fuchsia-*: initial;
+  --color-emerald-300: var(--up); --color-emerald-400: var(--up); --color-emerald-500: var(--up); --color-emerald-600: var(--up); --color-emerald-700: var(--up);
+  --color-red-300: var(--down); --color-red-400: var(--down); --color-red-500: var(--down); --color-red-600: var(--down); --color-red-700: var(--down);
+  --color-amber-300: var(--guard); --color-amber-400: var(--guard); --color-amber-500: var(--guard); --color-amber-600: var(--guard);
+  --color-blue-400: var(--accent); --color-blue-500: var(--accent); --color-blue-600: var(--accent);
+  --color-cyan-300: var(--ink); --color-cyan-400: var(--ink); --color-cyan-500: var(--ink); --color-cyan-600: var(--ink);
+  --color-fuchsia-400: var(--ink); --color-fuchsia-500: var(--ink); --color-fuchsia-600: var(--ink);
+  /* Tailwind's `pulse` would replace base.css's own keyframes of that name app-wide; the kit's run under their own. */
+  --animate-pulse: tw-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  --animate-spin: tw-spin 1s linear infinite;
+  @keyframes tw-pulse { 50% { opacity: 0.5; } }
+  @keyframes tw-spin { to { transform: rotate(360deg); } }
+  @keyframes collapsible-down {
+    from { height: 0; }
+    to { height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto)); }
+  }
+  @keyframes collapsible-up {
+    from { height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto)); }
+    to { height: 0; }
+  }
+}
+
+/* The share of Tailwind's preflight the kit leans on, inside the column and the window's composer only: the reset, so every class wins. */
+@layer reset {
+  :where(.agent, .prompt) :where(*, ::before, ::after) { box-sizing: border-box; border: 0 solid var(--line); }
+  :where(.agent, .prompt) :where(button, input, textarea) { font: inherit; color: inherit; background: transparent; }
+}
+
+/* Reduced motion: the kit's enters and exits (tw-animate-css's `animate-in`, `animate-out`, under any variant) land at
+   their end state. */
+@media (prefers-reduced-motion: reduce) {
+  :is([class*=":animate-in"], [class*=":animate-out"]) { animation: none; }
+}

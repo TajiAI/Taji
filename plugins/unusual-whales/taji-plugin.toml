@@ -1,0 +1,30 @@
+id = "unusual-whales"
+name = "Unusual Whales"
+version = "0.1.0"
+about = "Unusual Whales' options data on your own API plan: the day's full option tape, each underlying's chain with its greeks and open interest, and daily implied volatility."
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "unusual-whales"
+
+[[link]]
+form = "unusual-whales"
+kind = "fields"
+group = "Data providers"
+title = "Unusual Whales"
+lede = "Paste the API token; Taji seals it in your vault."
+next = "Paste the API token"
+risk = "Your plan's own limits apply: 3 requests at once. Unusual Whales' terms: personal, non-professional use only; never share your token or its data, derived data included."
+act = "Link"
+brief = { why = "The option tape and chains, with greeks and open interest, for option flow, exposure and the options panes.", reads = "Taji reads option trades, option chains and implied volatility only.", never = "Unusual Whales is data, not a brokerage: this token places no orders and reads no account.", need = "An Unusual Whales API plan and its token." }
+steps = [
+  { id = "plan", yours = true, title = "Choose an API plan", say = "Pick an Unusual Whales API plan and subscribe.", open = "https://unusualwhales.com/public-api" },
+  { id = "token", title = "Copy your API token", say = "In your Unusual Whales dashboard, open API.\nCreate a token if none is listed, and copy it.", open = "https://unusualwhales.com/dashboard/api" },
+]
+fields = [
+  { name = "key", label = "API token", kind = "secret" },
+]
+sources = [
+  ["Choose an API plan", "https://unusualwhales.com/public-api"],
+  ["Get a token", "https://unusualwhales.com/dashboard/api"],
+]

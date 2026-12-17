@@ -1,0 +1,139 @@
+{
+  "as_of": "2026-10-08T14:30:00Z",
+  "atm": [
+    {
+      "dte": 8,
+      "expiry": "2026-10-16",
+      "iv": "0.182",
+      "root": "SPY"
+    },
+    {
+      "dte": 15,
+      "expiry": "2026-10-23",
+      "iv": "0.182",
+      "root": "SPY"
+    }
+  ],
+  "feed": "indicative",
+  "provider": "tradestation",
+  "smiles": [
+    {
+      "dte": 15,
+      "expiry": "2026-10-23",
+      "points": [
+        [
+          "495",
+          "0.182"
+        ],
+        [
+          "500",
+          "0.182"
+        ],
+        [
+          "505",
+          "0.182"
+        ]
+      ],
+      "root": "SPY"
+    }
+  ],
+  "spot": "501.25",
+  "tenors": [
+    {
+      "days": 7,
+      "from": [],
+      "iv": null,
+      "tenor": "1W"
+    },
+    {
+      "days": 14,
+      "from": [
+        "2026-10-16",
+        "2026-10-23"
+      ],
+      "iv": "0.182",
+      "tenor": "2W"
+    },
+    {
+      "days": 30,
+      "from": [],
+      "iv": null,
+      "tenor": "1M"
+    },
+    {
+      "days": 61,
+      "from": [],
+      "iv": null,
+      "tenor": "2M"
+    },
+    {
+      "days": 91,
+      "from": [],
+      "iv": null,
+      "tenor": "3M"
+    },
+    {
+      "days": 182,
+      "from": [],
+      "iv": null,
+      "tenor": "6M"
+    },
+    {
+      "days": 273,
+      "from": [],
+      "iv": null,
+      "tenor": "9M"
+    },
+    {
+      "days": 365,
+      "from": [],
+      "iv": null,
+      "tenor": "1Y"
+    }
+  ],
+  "underlying": "SPY",
+  "volume": [
+    {
+      "calls": 1200,
+      "expiry": "2026-10-16",
+      "puts": 1200,
+      "root": "SPY",
+      "strike": "495"
+    },
+    {
+      "calls": 1200,
+      "expiry": "2026-10-16",
+      "puts": 1200,
+      "root": "SPY",
+      "strike": "500"
+    },
+    {
+      "calls": 1200,
+      "expiry": "2026-10-16",
+      "puts": 1200,
+      "root": "SPY",
+      "strike": "505"
+    },
+    {
+      "calls": 1200,
+      "expiry": "2026-10-23",
+      "puts": 1200,
+      "root": "SPY",
+      "strike": "495"
+    },
+    {
+      "calls": 1200,
+      "expiry": "2026-10-23",
+      "puts": 1200,
+      "root": "SPY",
+      "strike": "500"
+    },
+    {
+      "calls": 1200,
+      "expiry": "2026-10-23",
+      "puts": null,
+      "root": "SPY",
+      "strike": "505"
+    }
+  ]
+}

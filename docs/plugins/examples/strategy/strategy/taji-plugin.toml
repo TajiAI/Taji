@@ -1,0 +1,45 @@
+id = "strategy"
+name = "Strategy"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["strategy"]
+start = "boot"
+
+[grants]
+reads = ["bars"]
+
+[orders]
+classes = ["equity"]
+kinds = ["limit"]
+reprice = true
+runs = ["child", "process"]
+
+[[kernel.verbs]]
+route = "desk/{desk}/strategy/propose"
+name = "strategy_propose"
+description = "Proposes this desk's two strategies on a sim account (`taji_sim` unless `account` names another), for you to arm in Taji's window: `scheduled_buy`, a program Taji starts that buys one SPY share at the last close once a bar closes at or after `at` (UTC seconds), reprices it after two more bars and cancels it after five; and `on_call`, this plugin's own process, which buys one QQQ share each time `strategy/buy` is called. Answers each row's `{name, key, digest}`, or the `refusals` an arm would meet now, when it proposes nothing."
+schema = { type = "object", required = ["at"], additionalProperties = false, properties = { at = { type = "integer" }, account = { type = "string" } } }
+scopes = ["local", "agent"]
+
+[[kernel.verbs]]
+route = "desk/{desk}/strategy/buy"
+name = "strategy_buy"
+description = "Has this desk's armed `on_call` strategy buy one QQQ share with a day limit at the close of the newest closed one-minute bar from `from` (UTC seconds) that the row's own bars read: `{intent, outcome}`."
+schema = { type = "object", required = ["from"], additionalProperties = false, properties = { from = { type = "integer" } } }
+scopes = ["local", "agent"]
+
+[[kernel.verbs]]
+route = "desk/{desk}/strategy/hold"
+name = "strategy_hold"
+description = "Holds one of this desk's strategies, `scheduled_buy` or `on_call`, as this plugin: its new orders are refused and its unfilled entries cancelled until `strategy/release`."
+schema = { type = "object", required = ["name", "reason"], additionalProperties = false, properties = { name = { type = "string" }, reason = { type = "string" } } }
+scopes = ["local", "agent"]
+
+[[kernel.verbs]]
+route = "desk/{desk}/strategy/release"
+name = "strategy_release"
+description = "Lifts this plugin's own hold of one of this desk's strategies, never yours or Taji's: `{released}`."
+schema = { type = "object", required = ["name"], additionalProperties = false, properties = { name = { type = "string" } } }
+scopes = ["local", "agent"]

@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-04",
+  "commit": "837dffbdf1a3c257af22188ec0a22c558b00d8c6",
+  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "sources": {
+    "calls.json": "ef431df6d8a1c80a905545acaac01b35245f39698c499149b884c4fe7e258b5a",
+    "stretch.rs": "aa355396a17362388e8674035053db3183bb87d398b170f39bf4ee0e65631d86"
+  },
+  "outputs": {
+    "bind.json": "da828c29dc408e34add4a5de54d88845724a7dec3b7229be0ce113f83cd75f9a",
+    "rows.json": "30928f0fdbbac456b0cc78974709f7d4ed341630b5240fa01ac9be6ffac3f297",
+    "shot.png": "147cd6577d00f5cd0b01c651a620b21b4ead81a7b96edcd581b12c36d2198417",
+    "write.json": "ac8764b0501ff129a550d9e809721bbb40ed0e2cb88ae7dfaf03dfac5ee6174d"
+  }
+}

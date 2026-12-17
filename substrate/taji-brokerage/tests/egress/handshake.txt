@@ -1,0 +1,6 @@
+handshake /stocks
+authorization: Bearer k-TEST
+connection: Upgrade
+sec-websocket-version: 13
+upgrade: websocket
+

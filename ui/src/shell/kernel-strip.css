@@ -1,0 +1,17 @@
+/* The kernel strip (KernelStrip.tsx): KERNEL and its five segments left of the orb, the readout right of it, bounded by the
+   canvas (`.fr-center`'s --chart-card, notices.css); hidden while the composer is shown. */
+.prompt-orb{anchor-name:--kernel-orb}
+.kernel-strip,.kernel-readout{position:fixed;position-anchor:--kernel-orb;top:anchor(top);bottom:anchor(bottom);display:flex;align-items:center;
+  margin:0;font:500 var(--fs-micro)/1 var(--mono);color:var(--ink-2);white-space:nowrap;pointer-events:none}
+.kernel-strip{left:anchor(--chart-card left);right:anchor(left);gap:var(--sp-6);padding-left:var(--sp-12)}
+.kernel-strip b{font-weight:500;letter-spacing:.16em;margin-right:var(--sp-8)}
+.kernel-strip span{padding:4px 10px;border-radius:var(--r-pill);box-shadow:inset 0 0 0 1px var(--line);transition:all var(--dur-dom) var(--ease-dom)}
+.kernel-strip span[data-lit]{background:var(--accent);color:var(--on-accent);box-shadow:var(--seg-lit)}
+.prompt:has(>.prompt-orb[data-shown]) :is(.kernel-strip,.kernel-readout){visibility:hidden}
+.kernel-readout{left:anchor(right);right:anchor(--chart-card right);justify-content:flex-end;padding-right:var(--sp-12)}
+@media (prefers-reduced-motion:no-preference){
+  .kernel-readout[data-busy]{background:linear-gradient(90deg,var(--ink-3) 35%,var(--ink) 50%,var(--ink-3) 65%) 0 0/300% 100%;
+    background-clip:text;color:transparent;animation:kernel-shim var(--dur-shim) linear infinite}
+}
+@media (forced-colors:active){.kernel-strip span{outline:1px solid CanvasText;outline-offset:-1px}.kernel-strip span[data-lit]{outline-color:Highlight}}
+@keyframes kernel-shim{to{background-position:-150% 0}}

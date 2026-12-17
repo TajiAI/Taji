@@ -1,0 +1,148 @@
+{
+  "layout": {
+    "kind": "tree",
+    "value": {
+      "root": {
+        "split": {
+          "id": 6,
+          "dir": "row",
+          "at": 19,
+          "a": {
+            "split": {
+              "id": 7,
+              "dir": "col",
+              "at": 16,
+              "a": {
+                "stack": {
+                  "panes": [
+                    1
+                  ],
+                  "active": 1
+                }
+              },
+              "b": {
+                "stack": {
+                  "panes": [
+                    2
+                  ],
+                  "active": 2
+                }
+              }
+            }
+          },
+          "b": {
+            "stack": {
+              "panes": [
+                3,
+                4,
+                5
+              ],
+              "active": 3
+            }
+          }
+        }
+      },
+      "focused": 1
+    }
+  },
+  "popup": null,
+  "popup_rect": null,
+  "chart_pane_id": 1,
+  "sync": {
+    "symbol": false,
+    "interval": false,
+    "crosshair": true,
+    "time": false,
+    "date_range": false
+  },
+  "panes": [
+    {
+      "paneId": 1,
+      "kind": "chart",
+      "symbol": "equity:SPY",
+      "timeframe": "D",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [
+        {
+          "id": "01a241ad-34c0-7dfe-af99-50df00000003",
+          "snapshot": {
+            "definition": "volume@1",
+            "params": {
+              "ma_length": 20,
+              "prev_close": false
+            }
+          },
+          "zIndex": 0,
+          "visible": true,
+          "locked": false
+        }
+      ],
+      "reads": [],
+      "title": null,
+      "badge": null,
+      "origin": null,
+      "state": "ready",
+      "sentence": "Ready: bars from CSV source or Samplefeed"
+    },
+    {
+      "paneId": 2,
+      "kind": "book",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": [],
+      "title": null,
+      "badge": null,
+      "origin": null,
+      "state": "ready",
+      "sentence": "Ready"
+    },
+    {
+      "paneId": 3,
+      "kind": "watchlist",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": [],
+      "title": null,
+      "badge": null,
+      "origin": null,
+      "state": "ready",
+      "sentence": "Ready: quotes from Samplefeed"
+    },
+    {
+      "paneId": 4,
+      "kind": "alerts",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": [],
+      "title": null,
+      "badge": null,
+      "origin": null,
+      "state": "ready",
+      "sentence": "Ready"
+    },
+    {
+      "paneId": 5,
+      "kind": "notes",
+      "window": null,
+      "windowLabel": null,
+      "visibleRange": null,
+      "indicators": [],
+      "reads": [],
+      "title": null,
+      "badge": null,
+      "origin": null,
+      "state": "ready",
+      "sentence": "Ready"
+    }
+  ],
+  "answers": [],
+  "shown": null
+}

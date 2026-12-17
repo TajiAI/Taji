@@ -1,0 +1,89 @@
+/* The toolbar's book chip and its popover (BookChip.tsx): a flat `.select` trigger leading with the stage tag and
+   any working live count on Paper, then the book's glance; the popover a dense table of both stages' accounts in Taji
+   glass, a row's pick a check, never a fill over its hues. */
+.bk-chip{max-width:420px;font-size:var(--fs-ui)}
+.bk-face{display:inline-flex;align-items:center;gap:var(--sp-8);min-width:0}
+.bk-stage{flex:none;display:inline-flex;align-items:center;gap:var(--sp-4);font-size:var(--fs-dense);font-weight:600;letter-spacing:.02em;color:var(--ink-2)}
+.bk-stage[data-stage="live"]{height:18px;padding:0 var(--sp-6);border-radius:var(--r-pill);color:var(--money);background:var(--tag-live)}
+.bk-lamp{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.bk-live{flex:none;display:inline-flex;align-items:center;height:18px;padding:0 var(--sp-6);border-radius:var(--r-pill);font-size:var(--fs-dense);font-weight:500;color:var(--ink);background:var(--tag)}
+@media (prefers-reduced-motion:no-preference){.bk-live.flash{animation:bk-rim var(--dur-2) var(--ease-out)}}
+@keyframes bk-rim{from{box-shadow:inset 0 0 0 1px var(--ink)}}
+/* One clamped line of whole figures: a figure that no longer fits wraps out of sight and the line ends in an ellipsis,
+   never cut to `+$…`; wrapping, the words' narrowest width is one figure's, so the Trade group can give way to it. */
+.bk-words{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;line-clamp:1;flex:0 1 auto;min-width:0;overflow:hidden;white-space:normal}
+.bk-words>:not(.acct){display:inline-block;white-space:nowrap}
+.bk-words>.bk-gap{width:var(--sp-8);white-space:pre}
+.bk-words>.acct{max-width:180px}
+/* Once the tabs are at their floor (frame.css) the Trade group gives way, the chip a whole figure at a time down to
+   120px and the agent's chip to 56px (hand.css). 760px is the bar's other items at their least (571px) and those two
+   with the group's gaps: below it the words go, the stage tag stays, and the group holds what it shows
+   (`mock/app/toolbar.ts` measures the floor). */
+.fr-toolbar .trade{flex-shrink:1;min-width:0}
+.fr-toolbar .trade>*{flex-shrink:0}
+.fr-toolbar .trade>.bk-chip{flex-shrink:1;min-width:120px}
+@container bar (width < 760px){
+  .fr-toolbar .trade{padding:0 var(--sp-4);min-width:auto}
+  .fr-toolbar .trade .bk-words{display:none}
+  .fr-toolbar .trade>.bk-chip{min-width:auto}
+}
+.bk-face .up{color:var(--up)}
+.bk-face .down{color:var(--down)}
+.bk-pop{width:660px;max-width:calc(100vw - 16px);padding:var(--sp-6)}
+.bk-head{display:flex;align-items:center;justify-content:space-between;height:32px;padding:0 var(--sp-8)}
+.bk-title{font-weight:500;color:var(--ink)}
+.bk-link{border:0;background:none;padding:0;font:inherit;color:var(--accent);cursor:pointer;outline:none}
+.bk-link:hover,.bk-link[data-highlighted]{color:var(--ink-hover)}
+.bk-grid{display:grid;grid-template-columns:16px minmax(0,1fr) 100px 84px 100px 120px;align-items:center;column-gap:var(--sp-8);padding:0 var(--sp-8)}
+.bk-grid>.n{text-align:right}
+.bk-cols{height:26px;font-size:var(--fs-table-3);color:var(--ink-2)}
+.bk-group-head{display:flex;align-items:center;gap:var(--sp-4);height:24px;padding:0 var(--sp-8);font-size:var(--fs-table-3);font-weight:600;color:var(--ink-2)}
+.bk-group-head[data-stage="live"]{color:var(--money)}
+.bk-link-item{color:var(--accent)}
+.float .bk-row{min-height:32px;padding:0 var(--sp-8);white-space:nowrap}
+.float .bk-row[data-checked]{background:none;color:var(--ink)}
+.float .bk-row[data-checked][data-highlighted]{background:var(--wash)}
+.bk-row .up,.bk-total .up{color:var(--up)}
+.bk-row .down,.bk-total .down{color:var(--down)}
+.bk-total{height:32px;font-weight:500;border-top:1px solid var(--line)}
+.bk-total>.ink2{font-weight:400}
+.bk-check{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none;color:var(--accent)}
+.bk-check[data-unchecked]{visibility:hidden}
+.float .bk-item[data-checked]{background:none;color:var(--ink)}
+.float .bk-item[data-checked][data-highlighted]{background:var(--wash)}
+.bk-cap{margin-left:var(--sp-4);font-size:var(--fs-table-3)}
+.bk-note{padding:var(--sp-4) var(--sp-8) var(--sp-6) calc(16px + 2 * var(--sp-8));font-size:var(--fs-table-3);color:var(--ink-2)}
+/* The phone's Positions heads with the chip (`Phone.tsx`): full width, the stage tag and the
+   account over the glance. Its popover keeps both stages' rows, each on two lines with the heads placed as their figures
+   (the account and equity, then state, buying power and today), every item 44px tall. */
+@media (max-width:699.98px) and (pointer:coarse){
+  .bk-chip{flex:none;width:100%;max-width:none;height:auto;min-height:64px;padding:8px 16px;border-radius:0;box-shadow:inset 0 -1px 0 var(--hair-glass);line-height:normal}
+  .bk-chip>.bk-face{display:grid;gap:3px}
+  .bk-l1,.bk-l2{display:flex;align-items:center;min-width:0}
+  .bk-l1{gap:var(--sp-8);font-size:var(--fs-title)}
+  .bk-l1>.acct{min-width:0}
+  .bk-l1>.glass-ui-select__icon{color:var(--ink-2)}
+  .bk-l2{flex-wrap:wrap;font-size:var(--fs-ui);color:var(--ink-2)}
+  .bk-l2>.bk-gap{width:var(--sp-8);white-space:pre}
+  .bk-pop .bk-grid{grid-template-columns:16px minmax(0,1fr) auto auto;row-gap:var(--sp-2)}
+  .bk-grid>:nth-child(1){grid-area:1/1/3/2}
+  .bk-grid>:nth-child(2){grid-area:1/2/2/4}
+  .bk-grid>:nth-child(3){grid-area:1/4}
+  .bk-grid>:nth-child(4){grid-area:2/4}
+  .bk-grid>:nth-child(5){grid-area:2/3}
+  .bk-grid>:nth-child(6){grid-area:2/2}
+  .bk-grid>:is(:nth-child(5),:nth-child(6)){font-size:var(--fs-table-3);color:var(--ink-2)}
+  .bk-cols{height:auto;padding-block:var(--sp-4)}
+  .float .bk-row,.bk-total{height:auto;min-height:52px;padding-block:var(--sp-4)}
+  .bk-head{height:44px}
+  .bk-link{min-height:44px}
+  .bk-pop .tb-item,.bk-group-head{min-height:44px}
+  .bk-pop .bk-item{flex-wrap:wrap;row-gap:0;white-space:normal}
+  .bk-pop .bk-cap{flex-basis:100%;margin-left:calc(16px + var(--sp-8))}
+}
+/* forced colours: the Live stage, real money, keeps a tag of its own in the system's Mark pair (the words' 4.5:1 is the
+   theme's); the phone chip's hairline, dropped, a border */
+@media (forced-colors:active){
+  .bk-stage[data-stage="live"]{background:Mark;color:MarkText}
+  @media (max-width:699.98px) and (pointer:coarse){.bk-chip{border-bottom:1px solid CanvasText}}
+}

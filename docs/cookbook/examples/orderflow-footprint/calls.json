@@ -1,0 +1,19 @@
+[
+  {"name": "footprint", "at": "{pin+245}", "method": "GET", "route": "/get/taji-orderflow.footprint?symbols=future:ESZ26&timeframe=1m&from={pin+180}&to={pin+240}", "until": "length >= 1"},
+  {"at": "{pin+483}", "method": "GET", "route": "/get/taji-orderflow.footprint?symbols=future:ESZ26&timeframe=1m&from={pin+120}&to={pin+480}", "until": "length >= 6"},
+  {"name": "bound", "method": "GET", "route": "/read/desk/{desk}/chart/indicators"},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.absorption\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.sweeps\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.large\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.liquidity\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.prints\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.bbo\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.book\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.largest\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.resting\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.icebergs\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.volume\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"cvd\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"volume@1\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/set_visible_range", "body": {"from": "{pin+60}", "to": "{pin+420}"}, "shot": true}
+]

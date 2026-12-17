@@ -1,0 +1,10 @@
+http GET /marketdata/v1/markets/equity
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+
+http GET /marketdata/v1/quotes?symbols=AAPL
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+

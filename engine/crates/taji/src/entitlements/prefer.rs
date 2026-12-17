@@ -1,0 +1,484 @@
+//! `link.prefer`: the standing answer to "which account, which provider", per
+//! instrument class, and whether the router may choose at all (`routing`), at
+//! `<state_dir>/prefer.json`.
+//!
+//! A preference is a preference. `"intelligent"` leaves an `orders` class to
+//! the rule (`taji_trading::route`), and a handle is taken only where it is on
+//! the order's side and capable — the paper/live line is the live-intent rule's, never a
+//! setting's. One `orders` value per class serves both sides, so a paper handle
+//! is simply ignored for a live order and the route's `why` says so. A `data`
+//! class is the user's order of sources, `[]` leaving it to the hub's rule
+//! (`taji_trading::hub::source`).
+
+use crate::wire::Code;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::Value;
+use taji_brokerage::{InstrumentClass, ProviderId};
+use taji_trading::hub::PREFER_FILE as FILE;
+use taji_trading::hub::data_words;
+use taji_trading::route::INTELLIGENT;
+
+pub const DATA_CLASSES: [InstrumentClass; 4] = [
+    InstrumentClass::Equity,
+    InstrumentClass::Option,
+    InstrumentClass::Future,
+    InstrumentClass::Index,
+];
+
+/// The standing answer to "which account, which provider", as `link/prefer` writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Prefer {
+    /// Each data class (`equity`, `option`, `future`, `index`) and the user's order of sources, each a provider's word or a handle; `[]` leaves it to the hub's rule.
+    pub data: BTreeMap<String, Vec<String>>,
+    /// Each orderable class and its account: `intelligent` (the router's rule) or a handle off `link.accounts`.
+    pub orders: BTreeMap<String, String>,
+    pub routing: Routing,
+}
+
+/// Whether the router may choose an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Routing {
+    /// The router chooses among approved rows.
+    Auto,
+    /// Every unnamed choice is `account_required`.
+    Explicit,
+}
+
+/// The whole node, every class present: a file that is missing or short of a
+/// class reads `"intelligent"` (`orders`) or `[]` (`data`) there, because that
+/// is what an unanswered question means. A file that is there and does not
+/// read is no answer to read as "auto": its `routing` is `explicit`, so no
+/// order is routed on a guess until the user sets it.
+#[must_use]
+pub fn read_at(state_dir: &Path) -> Prefer {
+    let held = match std::fs::read_to_string(state_dir.join(FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(e) = &held {
+        log::warn!("prefer: {FILE} does not read ({e}); routing is explicit");
+    }
+    let unreadable = held.is_err();
+    let held = held.unwrap_or(Value::Null);
+    Prefer {
+        data: (DATA_CLASSES.iter())
+            .map(|class| {
+                let words = data_words(&held["data"][class.wire()]);
+                (class.wire().to_string(), words)
+            })
+            .collect(),
+        orders: (InstrumentClass::ORDERABLE.iter())
+            .map(|class| {
+                let word = held["orders"][class.wire()].as_str().unwrap_or(INTELLIGENT);
+                (class.wire().to_string(), word.to_string())
+            })
+            .collect(),
+        routing: if unreadable || held["routing"] == "explicit" {
+            Routing::Explicit
+        } else {
+            Routing::Auto
+        },
+    }
+}
+
+/// `link/prefer`: [`write_at`] once `value` is one this device can follow — for
+/// `orders` a handle off `link.accounts` whose venue trades the class; for
+/// `data` a list, each word once, each linked here (a provider in `data`, the
+/// linked ones, or a handle) or already in the class's list, and reading the
+/// class.
+///
+/// # Errors
+/// `unlinked`, `incapable`, `kind`, `class`, `value` or `write`.
+pub fn set_at(
+    state_dir: &Path,
+    kind: &str,
+    class: Option<InstrumentClass>,
+    value: &Value,
+    data: &[ProviderId],
+) -> Result<Prefer, Code> {
+    if let Some(class) = class
+        && kind == "data"
+    {
+        let listed = read_at(state_dir)
+            .data
+            .remove(class.wire())
+            .unwrap_or_default();
+        let words = value.as_array().ok_or(Code::Value)?;
+        for (i, word) in words.iter().enumerate() {
+            let word = word.as_str().ok_or(Code::Value)?;
+            if words[..i].iter().any(|before| before == word) {
+                return Err(Code::Value);
+            }
+            data_word(state_dir, class, word, &listed, data)?;
+        }
+    } else if let Some(class) = class
+        && let Some(handle) = value.as_str().filter(|word| *word != INTELLIGENT)
+    {
+        let row = taji_trading::accounts::read_all(state_dir)
+            .into_iter()
+            .find(|row| row.id == handle)
+            .ok_or(Code::Unlinked)?;
+        if crate::wire::coverage::capable(row.brokerage.venue(), class).trade == Some(false) {
+            return Err(Code::Incapable);
+        }
+    }
+    write_at(state_dir, kind, class, value)
+}
+
+/// One `data` word for `class`: linked, or already `listed`, and its facts
+/// read the class in some product. A listed word whose plugin's facts are not
+/// composed (a plugin disabled) stays.
+fn data_word(
+    state_dir: &Path,
+    class: InstrumentClass,
+    word: &str,
+    listed: &[String],
+    data: &[ProviderId],
+) -> Result<(), Code> {
+    let known = ProviderId::from_wire(word).filter(|p| taji_trading::hub::seat(*p).is_some());
+    let (linked, provider) = match known {
+        Some(p) => (data.contains(&p), Some(p)),
+        None => match (taji_trading::accounts::read_all(state_dir).into_iter())
+            .find(|row| row.id == word)
+        {
+            Some(row) => (
+                true,
+                row.brokerage
+                    .venue()
+                    .and_then(taji_trading::venues::provider),
+            ),
+            None => (false, None),
+        },
+    };
+    if !linked && !listed.iter().any(|held| held == word) {
+        return Err(Code::Unlinked);
+    }
+    let reads = |p| {
+        taji_trading::hub::products::reads(p)
+            .iter()
+            .any(|read| read.0 == class)
+    };
+    match provider {
+        Some(p) if !reads(p) => Err(Code::Incapable),
+        None if linked => Err(Code::Incapable),
+        _ => Ok(()),
+    }
+}
+
+/// Write one value. `kind` is `orders`, `class` one of its classes and `value`
+/// `"intelligent"` or a handle; or `data`, `class` one of [`DATA_CLASSES`]
+/// and `value` a list of words [`set_at`] checked; or `routing`, no class,
+/// and `value` `"auto"` or `"explicit"`.
+///
+/// # Errors
+/// `kind`, `class`, `value` or the filesystem's own words.
+pub fn write_at(
+    state_dir: &Path,
+    kind: &str,
+    class: Option<InstrumentClass>,
+    value: &Value,
+) -> Result<Prefer, Code> {
+    let mut node = read_at(state_dir);
+    let class_in = |classes: &[InstrumentClass]| {
+        class
+            .filter(|class| classes.contains(class))
+            .map(|class| class.wire().to_string())
+            .ok_or(Code::Class)
+    };
+    match kind {
+        "routing" => {
+            node.routing = match value.as_str() {
+                Some("auto") => Routing::Auto,
+                Some("explicit") => Routing::Explicit,
+                _ => return Err(Code::Value),
+            };
+        }
+        "orders" => {
+            let class = class_in(&InstrumentClass::ORDERABLE)?;
+            let word = value.as_str().ok_or(Code::Value)?;
+            node.orders.insert(class, word.to_string());
+        }
+        "data" => {
+            let class = class_in(&DATA_CLASSES)?;
+            let words = (value.as_array().into_iter().flatten())
+                .map(|word| word.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(Code::Value)?;
+            node.data.insert(class, words);
+        }
+        _ => return Err(Code::Kind),
+    }
+    let body = serde_json::to_string_pretty(&node).map_err(|_| Code::Write)? + "\n";
+    taji_persist::write_atomic(&state_dir.join(FILE), body.as_bytes()).map_err(|_| Code::Write)?;
+    Ok(node)
+}
+
+/// Every value naming `account` (a handle or a provider word) is dropped: an
+/// `orders` value goes back to `"intelligent"`, a `data` list loses the word.
+/// Called when a provider is unlinked: a preference for one this device no
+/// longer has is a rule nobody can follow.
+pub fn forget_at(state_dir: &Path, account: &str) {
+    let mut node = read_at(state_dir);
+    let mut moved = false;
+    for word in node.orders.values_mut().filter(|word| *word == account) {
+        *word = INTELLIGENT.to_string();
+        moved = true;
+    }
+    for words in node.data.values_mut() {
+        let before = words.len();
+        words.retain(|word| word != account);
+        moved |= words.len() != before;
+    }
+    if moved
+        && let Ok(body) = serde_json::to_string_pretty(&node)
+        && let Err(e) = taji_persist::write_atomic(&state_dir.join(FILE), (body + "\n").as_bytes())
+    {
+        log::warn!("prefer: {account} is unlinked but its preferences stand ({e})");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use InstrumentClass::{Equity, Future, Index};
+
+    const PAPER: &str = "alpaca_paper_0000";
+
+    /// Nothing written is every `orders` class `intelligent` and every `data`
+    /// class `[]`; a write is one value and leaves the rest; an unlink resets
+    /// the values naming the row.
+    #[test]
+    fn a_preference_is_one_value_and_an_unlink_resets_it() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let node = read_at(dir.path());
+        assert_eq!(node.orders["equity"], INTELLIGENT);
+        assert_eq!(node.data["index"], Vec::<String>::new());
+        assert!(
+            !node.orders.contains_key("index"),
+            "an index routes no order"
+        );
+
+        write_at(dir.path(), "orders", Some(Equity), &json!(PAPER)).expect("the write");
+        write_at(dir.path(), "data", Some(Index), &json!([PAPER])).expect("the write");
+        let node = read_at(dir.path());
+        assert_eq!(node.orders["equity"], PAPER);
+        assert_eq!(node.orders["option"], INTELLIGENT);
+
+        assert_eq!(
+            write_at(dir.path(), "venues", Some(Equity), &json!(PAPER)),
+            Err(Code::Kind)
+        );
+        assert_eq!(
+            write_at(dir.path(), "orders", Some(Index), &json!(PAPER)),
+            Err(Code::Class)
+        );
+        assert_eq!(node.routing, Routing::Auto);
+        let written = write_at(dir.path(), "routing", None, &json!("explicit")).expect("the write");
+        assert_eq!(written.routing, Routing::Explicit);
+        assert_eq!(read_at(dir.path()).orders["equity"], PAPER);
+        assert_eq!(
+            write_at(dir.path(), "routing", None, &json!("sometimes")),
+            Err(Code::Value)
+        );
+
+        forget_at(dir.path(), PAPER);
+        let node = read_at(dir.path());
+        assert_eq!(node.orders["equity"], INTELLIGENT);
+        assert_eq!(node.data["index"], Vec::<String>::new());
+    }
+
+    /// A file written before the list: its one `data` word reads as `[]`.
+    #[test]
+    fn a_file_from_before_the_list_reads_as_none() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let word = equity_readers()[0].wire();
+        let before = json!({
+            "orders": {"equity": PAPER},
+            "data": {"equity": word, "index": "intelligent"},
+            "routing": "auto",
+        });
+        std::fs::write(dir.path().join(FILE), before.to_string()).expect("the old file");
+        let node = read_at(dir.path());
+        assert_eq!(node.data["equity"], Vec::<String>::new());
+        assert_eq!(node.data["index"], Vec::<String>::new());
+        assert_eq!(node.orders["equity"], PAPER);
+    }
+
+    /// A file that is there and does not read (emptied, torn, not JSON) is not
+    /// an unanswered question: it reads `explicit`, so no order is routed on a
+    /// guess. A missing file is still `auto`.
+    #[test]
+    fn a_prefer_file_that_does_not_read_fails_closed() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        assert_eq!(read_at(dir.path()).routing, Routing::Auto);
+        for body in ["", "{not json", "  \n"] {
+            std::fs::write(dir.path().join(FILE), body).expect("the bad file");
+            let node = read_at(dir.path());
+            assert_eq!(node.routing, Routing::Explicit, "{body:?}");
+            assert_eq!(node.orders["equity"], INTELLIGENT);
+        }
+    }
+
+    /// A write that fails leaves the file whole: temp file, then rename.
+    #[test]
+    fn a_failed_prefer_write_leaves_the_file_whole() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        write_at(dir.path(), "orders", Some(Equity), &json!(PAPER)).expect("the write");
+        let whole = std::fs::read(dir.path().join(FILE)).expect("written");
+        std::fs::create_dir(dir.path().join(format!("{FILE}.tmp"))).expect("a blocker");
+        assert!(write_at(dir.path(), "routing", None, &json!("explicit")).is_err());
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), whole);
+    }
+
+    /// The providers whose facts read equities, in the hub's table order.
+    fn equity_readers() -> Vec<ProviderId> {
+        let composed = crate::wire::fixture::composed();
+        (composed.vendors().capped().into_iter().map(|(p, _)| p))
+            .filter(|&p| {
+                (taji_trading::hub::products::reads(p).iter()).any(|read| read.0 == Equity)
+            })
+            .collect()
+    }
+
+    /// A `data` list takes each word once, linked here or already listed, and
+    /// reading the class; an unlink drops its word from every list.
+    #[test]
+    fn a_data_list_holds_linked_capable_words_once() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let set = |value: Value, linked: &[ProviderId]| {
+            set_at(dir.path(), "data", Some(Equity), &value, linked)
+                .map(|node| crate::wire::to_wire(node)["data"]["equity"].clone())
+        };
+        let [one, two, three] = [0, 1, 2].map(|i| equity_readers()[i]);
+        let (a, b, c) = (one.wire(), two.wire(), three.wire());
+        // A provider no source declares is not known, so it is not linked.
+        let none = ProviderId::SYNTHETIC;
+        let linked = [one, two, none];
+        assert_eq!(set(json!([a, b]), &linked), Ok(json!([a, b])));
+        assert_eq!(set(json!([c]), &linked), Err(Code::Unlinked));
+        assert_eq!(
+            set(json!(["nobody_paper_0000"]), &linked),
+            Err(Code::Unlinked)
+        );
+        assert_eq!(set(json!([none.wire()]), &linked), Err(Code::Unlinked));
+        assert_eq!(set(json!([a, a]), &linked), Err(Code::Value));
+        assert_eq!(set(json!(a), &linked), Err(Code::Value));
+        assert_eq!(set(json!([1]), &linked), Err(Code::Value));
+        assert_eq!(
+            set(json!([b, a]), &[one]),
+            Ok(json!([b, a])),
+            "a listed word reorders while it is not linked"
+        );
+        assert_eq!(set(json!([b]), &[one]), Ok(json!([b])));
+        assert_eq!(set(json!([a, b]), &[]), Err(Code::Unlinked));
+
+        write_at(dir.path(), "data", Some(Future), &json!([b, c])).expect("the write");
+        write_at(
+            dir.path(),
+            "data",
+            Some(InstrumentClass::Option),
+            &json!([a]),
+        )
+        .expect("the write");
+        forget_at(dir.path(), b);
+        let data = crate::wire::to_wire(read_at(dir.path()))["data"].clone();
+        assert_eq!(data["equity"], json!([]));
+        assert_eq!(data["future"], json!([c]));
+        assert_eq!(data["option"], json!([a]));
+    }
+
+    /// A listed word of a plugin whose facts are not composed stays, though
+    /// the process has interned the word.
+    #[test]
+    fn a_listed_word_of_an_absent_plugin_stays() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let one = equity_readers()[0];
+        let absent = ProviderId::register("absent-f9").expect("interned");
+        let words = json!([one.wire(), absent.wire()]);
+        write_at(dir.path(), "data", Some(Equity), &words).expect("the write");
+        assert_eq!(
+            set_at(dir.path(), "data", Some(Equity), &words, &[one])
+                .map(|node| crate::wire::to_wire(node)["data"]["equity"].clone()),
+            Ok(words)
+        );
+    }
+
+    #[test]
+    fn a_registered_source_is_preferable() {
+        use std::sync::Arc;
+        use taji_brokerage::DataProduct;
+        use taji_plugin::Cx;
+        use taji_plugin::vendor::{Facts, Make, Plan, Seat, Seated, Source, Span, Unit};
+        use taji_trading::hub::Vendors;
+
+        struct Toy;
+
+        static FACTS: Facts = Facts {
+            id: "toy-l13-40",
+            reads: &[(Index, DataProduct::Bars, Span::History)],
+            seat: Seat::Key { anew: false },
+            ..Facts::NONE
+        };
+
+        #[async_trait::async_trait]
+        impl Source for Toy {
+            fn facts(&self) -> &'static Facts {
+                &FACTS
+            }
+            fn seat(&self, _: &Cx) -> Option<Seated> {
+                None
+            }
+            async fn probe(&self, _: &Cx) -> Option<Plan> {
+                None
+            }
+            async fn read(
+                &self,
+                _: &Cx,
+                _: &Unit,
+            ) -> Result<Value, taji_plugin::vendor::VendorError> {
+                Err(taji_plugin::vendor::VendorError::NoSource("toy".into()))
+            }
+        }
+
+        let make: Make = Arc::new(|| Arc::new(Toy) as Arc<dyn Source>);
+        Vendors::default()
+            .add(vec![make], Vec::new(), Vec::new())
+            .expect("admitted");
+        let registered = ProviderId::from_wire(FACTS.id).expect("registered");
+
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        assert_eq!(
+            set_at(dir.path(), "data", Some(Index), &json!([FACTS.id]), &[]),
+            Err(Code::Unlinked)
+        );
+        assert_eq!(
+            set_at(
+                dir.path(),
+                "data",
+                Some(Index),
+                &json!([FACTS.id]),
+                &[registered]
+            )
+            .map(|node| crate::wire::to_wire(node)["data"]["index"].clone()),
+            Ok(json!([FACTS.id]))
+        );
+        assert_eq!(
+            set_at(
+                dir.path(),
+                "data",
+                Some(Equity),
+                &json!([FACTS.id]),
+                &[registered]
+            ),
+            Err(Code::Incapable)
+        );
+    }
+}

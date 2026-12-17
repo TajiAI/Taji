@@ -1,0 +1,69 @@
+http POST /oauth2/token/
+accept: */*
+accept-encoding: gzip
+content-length: 159
+content-type: application/x-www-form-urlencoded
+x-robinhood-api-version: 1.431.4
+body grant_type=refresh_token&refresh_token=RT-TEST-ONE&scope=internal&client_id=CLIENT&expires_in=734000&device_token=DEVICE-TEST
+
+http GET /marketdata/token/v1/?session_id=SESSION&session_type=blackwidow
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+x-robinhood-api-version: 1.431.4
+
+handshake /marketdata/streaming/legend/v2/
+connection: Upgrade
+origin: https://robinhood.com
+sec-websocket-protocol: bearer, AT-TEST-ONE
+sec-websocket-version: 13
+upgrade: websocket
+
+frame {"acceptKeepaliveTimeout":60,"channel":0,"keepaliveTimeout":60,"type":"SETUP","version":"0.1-DXF-JS/0.5.1"}
+
+frame {"channel":0,"token":"DX-TEST","type":"AUTH"}
+
+frame {"channel":1,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":3,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":5,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":7,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":9,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":11,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":13,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":15,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":17,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":19,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"channel":21,"parameters":{"contract":"AUTO"},"service":"FEED","type":"CHANNEL_REQUEST"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Quote":["askPrice","askSize","askTime","bidPrice","bidSize","bidTime","eventSymbol","eventType"]},"channel":1,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Trade":["price","size","dayVolume","eventSymbol","eventType","time"]},"channel":3,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"TradeETH":["price","size","dayVolume","eventSymbol","eventType","time"]},"channel":5,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Candle":["close","eventFlags","eventSymbol","eventType","eventTime","high","impVolatility","low","open","openInterest","time","volume","vwap","sequence","count"]},"channel":7,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Candle":["close","eventFlags","eventSymbol","eventType","eventTime","high","impVolatility","low","open","openInterest","time","volume","vwap","sequence","count"]},"channel":9,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Order":["eventFlags","eventSymbol","eventType","index","side","sequence","price","size","time"]},"channel":11,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":1.0,"acceptEventFields":{"Greeks":["delta","eventSymbol","eventType","gamma","volatility","rho","theta","time","vega"]},"channel":13,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Summary":["dayClosePrice","dayLowPrice","dayOpenPrice","dayHighPrice","eventSymbol","eventType","prevDayClosePrice","prevDayVolume","openInterest","dayId","dayClosePriceType"]},"channel":15,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":1.0,"acceptEventFields":{"Configuration":["eventSymbol","eventType","attachment"]},"channel":17,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Underlying":["callVolume","eventSymbol","eventType","putVolume","time","volatility"]},"channel":19,"type":"FEED_SETUP"}
+
+frame {"acceptAggregationPeriod":0.25,"acceptEventFields":{"Series":["eventSymbol","eventType","expiration","volatility"]},"channel":21,"type":"FEED_SETUP"}
+

@@ -1,0 +1,40 @@
+/* The answers (Answers.tsx). On the window one rectangle over the canvas, placed as the grid places the popup: the strip
+   of chips at its top left, ending short of a chart's price axis under the rectangle's right edge, the shown answer's
+   frame under it on the popup's Taji glass. Its empty room takes no press,
+   so the desk under a collapsed frame stays live. */
+.ans{z-index:21;display:flex;flex-direction:column;gap:var(--sp-6);margin:calc(var(--frame-gap) / -2);pointer-events:none}
+.ans>*{pointer-events:auto}
+.ans-strip{flex:none;align-self:flex-start;display:flex;gap:var(--sp-4);max-width:calc(100% - var(--axis-price) - var(--sp-24));overflow:auto hidden;scrollbar-width:none}
+.ans-chip{flex:0 1 auto;min-width:64px;max-width:160px;height:28px;padding:0 var(--sp-12);border:0;border-radius:var(--r-capsule);
+  background:var(--menu-bg);box-shadow:inset 0 0 0 1px var(--glass-rim),var(--menu-drop);color:var(--ink-2);font:inherit;font-size:var(--fs-table-2);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ans-chip:hover{color:var(--ink)}
+/* The shown chip in ink on the raised surface, never the accent's soft fill. */
+.ans-chip[aria-current="true"]{color:var(--ink);background:var(--surface-3);font-weight:500}
+.ans-room{position:relative;flex:1;min-height:0}
+.ans-glass{position:absolute;inset:0}
+/* The frame lies on its glass, as the popup's pane does: no ground, no head or body fill; its head holds Keep. */
+.ans-frame{position:absolute;inset:0;--pane-head:40px;background:none;border-radius:var(--r-glass-dialog)}
+.ans-frame>:is(.pane-head,.pane-body){background:none}
+.ans-frame>.pane-head{padding:0 var(--sp-6) 0 var(--sp-12);cursor:grab}
+.ans-frame>.pane-body{top:var(--pane-head)}
+.ans-gap{flex:1}
+/* a badge after the title takes the width the title leaves, shared with the hosts a written plugin reaches (shell.css) */
+.ans-frame>.pane-head:has(>.badge)>.ans-gap{flex-grow:0}
+
+/* On the phone (Phone.tsx's strip): a hairline after the panes' names, then each answer by its kind's glyph and words. */
+.ans-sep{flex:none;align-self:center;width:1px;height:20px;background:var(--hair-glass)}
+.cf-strip .ans-ph{display:inline-flex;align-items:center;gap:var(--sp-6)}
+.ans-ph svg{flex:none;color:var(--ink-3)}
+.ans-sheet{flex:1;min-height:0;display:flex;flex-direction:column}
+/* In the sheet's flow: no offset of a pane's (the phone's head height) applies. */
+.ans-sheet>.pane-body{position:static;flex:1;min-height:0}
+.ans-title{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* Keep and Dismiss at the sheet's foot, each a 44px target 8px apart */
+.ans-sheet-acts{flex:none;display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-8);padding:var(--sp-8) var(--sp-16) calc(var(--sp-8) + env(safe-area-inset-bottom))}
+.ans-sheet-acts>.act{height:44px}
+
+@media (forced-colors:active){
+  .ans-chip{outline:1px solid ButtonBorder;outline-offset:-1px}
+  .ans-chip[aria-current="true"]{outline:2px solid Highlight;outline-offset:-2px}
+}

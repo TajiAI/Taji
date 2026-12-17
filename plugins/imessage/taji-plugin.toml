@@ -1,0 +1,29 @@
+id = "imessage"
+name = "iMessage"
+version = "0.1.0"
+about = "The Mac's own iMessage self-chat, both ways."
+mark = { file = "ui/mark.svg" }
+
+[[link]]
+form = "imessage"
+kind = "start"
+group = "Channels"
+title = "iMessage"
+lede = "Taji sends from your Messages app and hears the texts you send yourself."
+next = ""
+risk = "Taji reads your Messages database to hear the texts you send yourself."
+act = "Link"
+after = "Text yourself in Messages to reach your agent. Taji's own messages start with \"Taji:\"."
+waiting = "Checking"
+brief = { why = "Alerts as texts to yourself, and your agent from your phone.", reads = "Taji reads the chat you text yourself, and sends into it.", never = "Taji never reads another conversation: its query selects only your chat with yourself.", need = "Full Disk Access for Taji, and one iMessage sent to yourself." }
+steps = [
+  { id = "access", yours = true, title = "Let Taji read Messages", say = "Taji hears the texts you send yourself by reading the Messages database on this device. In System Settings, turn on Taji under Full Disk Access, then quit and reopen Taji. If Taji was started from a terminal or by your agent's app, turn on that app instead.", open = "settings:full-disk-access", fails = ["access"] },
+  { id = "chat", title = "Text yourself once", say = "Taji talks to the user in their chat with themselves. Ask the user in chat for the number or Apple ID email they use with iMessage, then in their shell send it one text: osascript -e 'tell application \"Messages\" to send \"Hi\" to participant \"<address>\" of (1st account whose service type = iMessage)'. If macOS asks to let the shell control Messages, that Allow is the user's.", open = "app:messages", fails = ["no_chat"] },
+  { id = "send", yours = true, title = "Let Taji send from Messages", say = "Taji sends you one text, \"Taji: Linked to Taji.\" The first time, macOS asks whether Taji may control Messages: choose Allow. If you chose Don't Allow, turn on Messages for Taji under Automation in System Settings.", open = "settings:automation", fails = ["automation", "no_answer"] },
+]
+
+[link.refusals]
+access = "macOS is not letting Taji read your Messages."
+no_chat = "This device has no iMessage chat with yourself yet."
+automation = "macOS is not letting Taji control Messages."
+no_answer = "Messages did not answer. A macOS prompt may be waiting, or Messages is stuck."

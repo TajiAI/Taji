@@ -1,0 +1,29 @@
+[
+  {
+    "id": "pyecho",
+    "name": "Python echo",
+    "version": "0.1.0",
+    "publisher": "Me",
+    "panes": [],
+    "lines": [
+      "Python echo (pyecho) 0.1.0, published by Me.",
+      "Places no order through Taji: orders reach your accounts only by Taji's own order path, which an installed plugin cannot call.",
+      "Runs its own Python script, pyecho.py, on Taji's Python, confined to its own folder.",
+      "Has no network access.",
+      "Adds the verb pyecho/say, your agent's tool pyecho_say for local, agent and page; it says: “Tell the pyecho plugin, a Python process, some text: it answers `{said}` (with `packaging`'s version where its lock carries it) and keeps it as its node `pyecho`.”",
+      "Adds the node pyecho; it says: “the last text the pyecho plugin was told”"
+    ],
+    "added": [
+      "Python echo (pyecho) 0.1.0, published by Me.",
+      "Places no order through Taji: orders reach your accounts only by Taji's own order path, which an installed plugin cannot call.",
+      "Runs its own Python script, pyecho.py, on Taji's Python, confined to its own folder.",
+      "Has no network access.",
+      "Adds the verb pyecho/say, your agent's tool pyecho_say for local, agent and page; it says: “Tell the pyecho plugin, a Python process, some text: it answers `{said}` (with `packaging`'s version where its lock carries it) and keeps it as its node `pyecho`.”",
+      "Adds the node pyecho; it says: “the last text the pyecho plugin was told”"
+    ],
+    "digest": "4490765c27f70441785591823b0cead85b51d77fdc7a885d5b9ee18d3657af18",
+    "refused": null,
+    "installed": null,
+    "layers": []
+  }
+]

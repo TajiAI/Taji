@@ -1,0 +1,30 @@
+[package]
+name = "taji-fred"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "FRED's release dates and series vintages, served by the source this plugin registers."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+reqwest.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+jiff.workspace = true
+rust_decimal.workspace = true
+tokio.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+taji-live = { path = "../../substrate/taji-live" }
+tokio = { workspace = true, features = ["rt", "macros", "test-util", "net"] }
+wiremock.workspace = true
+# `Grant`'s values, in the tests and the live suite.
+zeroize = "1.9"
+
+[lints]
+workspace = true

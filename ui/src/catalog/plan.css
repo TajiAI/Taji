@@ -1,0 +1,42 @@
+/* The requirements sheet (Plan.tsx): a dialog on Taji glass, on the phone the kit's sheet. The name, the count, the items'
+   table and the one act; under 520px of its own width (`container: plan`) each item stacks as a card. */
+.float.plan-float{position:fixed;inset:0;z-index:41;width:760px;max-width:calc(100vw - 2 * var(--sp-16));height:fit-content;
+  max-height:calc(100vh - 2 * var(--sp-48));margin:auto;display:flex;flex-direction:column;padding:var(--sp-16) var(--sp-24) var(--sp-24);box-shadow:var(--menu-drop)}
+.plan-top{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}
+.plan-title{margin:0;font-size:var(--fs-dialog);font-weight:600;color:var(--ink)}
+.plan{min-height:0;display:flex;flex-direction:column;gap:var(--sp-12);margin-top:var(--sp-16);container:plan/inline-size}
+.ks-body .plan{margin-top:0;padding:0 20px calc(var(--sp-24) + env(safe-area-inset-bottom))}
+.plan-name.glass-ui-field{align-items:stretch;max-width:360px}
+.plan-count{margin:0;font-size:var(--fs-ui);color:var(--ink-2)}
+.plan .tbl{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.plan .tbl td{height:auto;padding-top:var(--sp-8);padding-bottom:var(--sp-8);font-size:var(--fs-ui);vertical-align:top}
+.plan .tbl td:is(.plan-item,.plan-sentence){white-space:normal}
+.plan .tbl td.plan-state{color:var(--ink)}
+.plan-state svg{margin-right:var(--sp-6);vertical-align:-3px;color:var(--ink-2)}
+.plan-said{margin:0;font-size:var(--fs-ui);color:var(--ink)}
+.plan-acts{display:flex;justify-content:flex-end}
+
+@container plan (width < 520px){
+  .plan .tbl :is(table,tbody,tr,td){display:block;width:auto}
+  .plan .tbl :is(thead,colgroup){display:none}
+  .plan .tbl tr{padding:var(--sp-8) 0;border-bottom:1px solid var(--line)}
+  .plan .tbl>table>tbody>tr:last-child{border-bottom:0}
+  .plan .tbl td{padding:var(--sp-2) var(--sp-12);border-bottom:0}
+  .plan-acts .act{flex:1}
+}
+
+/* a touch screen: the act a 44px target */
+@media (pointer:coarse){.plan .act{min-height:44px}}
+
+/* A desk's sheet: each item's providers, how its reads are kept, and the desk's accounts under the table. */
+.plan .tbl td.plan-from-cell{white-space:normal}
+.plan-from{display:flex;align-items:center;gap:var(--sp-6)}
+.plan-mark{width:16px;height:16px;flex:none;object-fit:contain}
+i.plan-mark{border-radius:var(--r-badge);background:var(--line)}
+.plan-kept{color:var(--ink-2)}
+.plan-sub{margin:0;font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
+.plan-accounts ul{margin:var(--sp-8) 0 0;padding:0;list-style:none}
+.plan-account{display:flex;align-items:center;gap:var(--sp-8);min-height:32px;font-size:var(--fs-ui);color:var(--ink)}
+.plan-account-nm{flex:1;min-width:0}
+.plan-account-nm .num{color:var(--ink-2)}
+.plan-account-state{color:var(--ink-2)}

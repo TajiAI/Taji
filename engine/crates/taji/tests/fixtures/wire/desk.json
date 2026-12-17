@@ -1,0 +1,27 @@
+{
+  "active": true,
+  "capital_allocation": "0",
+  "created_at": 1788465300,
+  "data_budget": "0",
+  "data_spend": {
+    "spent_usd": "0"
+  },
+  "documents": [],
+  "id": "01994f5c-8f00-7000-8000-00000000cafe",
+  "instructions": "only long\n",
+  "last_active": 1788465300,
+  "layout": {
+    "panes": 0,
+    "symbols": []
+  },
+  "name": "open drive",
+  "notes": [
+    {
+      "at_utc": 1788465400,
+      "author": "claude-code",
+      "text": "the range never broke"
+    }
+  ],
+  "path": "/state/desks/open-drive",
+  "truncated": false
+}

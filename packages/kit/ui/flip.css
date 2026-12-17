@@ -1,0 +1,9 @@
+/* a cube of one line's height, four sides: side i sits i quarter turns down it, and the block rolls up a quarter turn per pick */
+.flip{--h:1.2em;display:inline-flex;align-items:center;gap:var(--sp-6);font:inherit;color:inherit;perspective:600px}
+.flip-stage{display:inline-block;height:var(--h);transform-style:preserve-3d;transform:translateZ(calc(var(--h) / -2))}
+.flip-block{display:grid;height:var(--h);transform-style:preserve-3d}
+.flip-face{grid-area:1/1;justify-self:start;white-space:nowrap;line-height:var(--h);backface-visibility:hidden;
+  transform:rotateX(calc(var(--i) * -90deg)) translateZ(calc(var(--h) / 2))}
+.flip-cue{flex:none;color:var(--ink-3);transition:color var(--dur-1)}
+.flip:hover:not(:disabled) .flip-cue{color:var(--ink)}
+.flip:disabled{opacity:.4;cursor:default}

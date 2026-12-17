@@ -1,0 +1,18 @@
+[
+  {
+    "active": false,
+    "id": 1,
+    "name": "Stock trading",
+    "panes": [],
+    "symbol": "equity:AAPL",
+    "timeframe": "5m"
+  },
+  {
+    "active": true,
+    "id": 2,
+    "name": "Options",
+    "panes": [],
+    "symbol": null,
+    "timeframe": null
+  }
+]

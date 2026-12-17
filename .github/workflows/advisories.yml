@@ -1,0 +1,76 @@
+name: advisories
+
+# Advisories and yanked crates change without a commit, so they gate no merge (ci.yml's ci-pass): a pull request that
+# touches a manifest or lockfile shows them, and the daily run opens or updates an issue when one turns red.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/deny.toml"
+      - "**/package.json"
+      - "**/pnpm-lock.yaml"
+      - "**/requirements.lock"
+      - "**/go.mod"
+      - "**/go.sum"
+      - .github/workflows/advisories.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # GitHub's dependency graph does not read two-document pnpm lockfiles or uv's requirements.lock.
+      # --config: found on its own, osv-scanner.toml governs only the lockfiles beside it.
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --config=osv-scanner.toml
+            --lockfile=pnpm-lock.yaml
+            --lockfile=docs-site/pnpm-lock.yaml
+            --lockfile=requirements.txt:substrate/taji-python/requirements.lock
+            --lockfile=requirements.txt:plugins/pyvendor/requirements.lock
+            --lockfile=go.mod:plugins/tailscale/sidecar/go.mod
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.1
+      - run: cargo deny check advisories
+      - run: cargo deny check advisories
+        working-directory: substrate
+      - run: cargo deny --manifest-path substrate/taji-sdk/Cargo.toml --config substrate/deny.toml check advisories
+      - run: cargo deny --manifest-path plugins/keyed/Cargo.toml --config deny.toml check advisories
+      - run: cargo deny --manifest-path plugins/outsider/Cargo.toml --config deny.toml check advisories
+      # Go at .mise.toml's line; govulncheck needs mise's go first on PATH.
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: go
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        working-directory: plugins/tailscale/sidecar
+      - name: Open or update the advisories issue
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="A dependency advisory or yanked crate"
+          n="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$n" ]; then gh issue comment "$n" --body "Still red: $RUN"; else gh issue create --title "$title" --body "advisories.yml is red: $RUN"; fi

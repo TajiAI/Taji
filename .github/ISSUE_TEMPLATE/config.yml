@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security issue
+    url: https://github.com/TajiAI/Taji/security/advisories/new
+    about: Report privately, as SECURITY.md says; never in a public issue.
+  - name: Question or help
+    url: https://discord.gg/xSPSSp3VFb
+    about: Ask in Discord; issues are for bugs and requests.

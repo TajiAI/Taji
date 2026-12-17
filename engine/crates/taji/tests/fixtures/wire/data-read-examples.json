@@ -1,0 +1,176 @@
+[
+  {
+    "example": "search with no class",
+    "schema": "Answer",
+    "value": {
+      "missing": [],
+      "parts": [
+        {
+          "clamped": false,
+          "class": "equity",
+          "cost_usd": null,
+          "count": 1,
+          "error": null,
+          "fetched_at_utc": 1791469800,
+          "provider": "tradestation",
+          "rows": [
+            {
+              "Description": "SPDR S&P 500 ETF Trust",
+              "Name": "SPY",
+              "ts_utc": 1791469800
+            }
+          ],
+          "source": "vendor",
+          "symbol": null,
+          "through_utc": null
+        },
+        {
+          "clamped": false,
+          "class": "index",
+          "cost_usd": null,
+          "count": 1,
+          "error": null,
+          "fetched_at_utc": 1791469800,
+          "provider": "tradestation",
+          "rows": [
+            {
+              "Description": "S&P 500 Index",
+              "Name": "$SPX.X",
+              "ts_utc": 1791469800
+            }
+          ],
+          "source": "vendor",
+          "symbol": null,
+          "through_utc": null
+        }
+      ],
+      "product": "search"
+    }
+  },
+  {
+    "example": "a whole-ask refusal",
+    "schema": "ReadError",
+    "value": {
+      "class": "forex",
+      "error": "not_served",
+      "product": "bars",
+      "reason": "alpaca: no forex; databento: no forex",
+      "skipped": [
+        {
+          "provider": "alpaca",
+          "reason": "no forex"
+        },
+        {
+          "provider": "databento",
+          "reason": "no forex"
+        }
+      ]
+    }
+  },
+  {
+    "example": "stream: closed",
+    "schema": "Update",
+    "value": {
+      "bar": {
+        "c": "227.25",
+        "h": "227.5",
+        "l": "226.75",
+        "o": "227",
+        "t": 1791469800,
+        "v": "18400"
+      },
+      "event": "closed",
+      "provider": "alpaca",
+      "symbol": "equity:AAPL",
+      "timeframe": "1m"
+    }
+  },
+  {
+    "example": "stream: forming",
+    "schema": "Update",
+    "value": {
+      "bar": {
+        "c": "227.25",
+        "h": "227.5",
+        "l": "226.75",
+        "o": "227",
+        "t": 1791469800,
+        "v": "18400"
+      },
+      "event": "forming",
+      "provider": "alpaca",
+      "symbol": "equity:AAPL",
+      "timeframe": "5m"
+    }
+  },
+  {
+    "example": "stream: quote",
+    "schema": "Update",
+    "value": {
+      "ask_price": "227.26",
+      "ask_size": "200",
+      "bid_price": "227.24",
+      "bid_size": "300",
+      "class": "equity",
+      "delayed": false,
+      "event": "quote",
+      "halted": null,
+      "provider": "tradestation",
+      "session": null,
+      "symbol": "AAPL",
+      "ts_event": "1791469797500000000",
+      "ts_init": "1791469798000000000"
+    }
+  },
+  {
+    "example": "stream: trade",
+    "schema": "Update",
+    "value": {
+      "aggressor": null,
+      "ask": null,
+      "bid": null,
+      "class": "equity",
+      "conditions": [
+        "@"
+      ],
+      "delayed": false,
+      "event": "trade",
+      "exchange": null,
+      "last_eligible": null,
+      "off_exchange": null,
+      "price": "227.25",
+      "provider": "alpaca",
+      "size": "100",
+      "symbol": "AAPL",
+      "ts_event": "1791469799250000000",
+      "ts_init": "1791469800000000000"
+    }
+  },
+  {
+    "example": "stream: lapsed",
+    "schema": "Update",
+    "value": {
+      "event": "lapsed",
+      "product": "bars",
+      "reason": "alpaca: stream closed by the vendor",
+      "symbol": "equity:AAPL",
+      "timeframe": "1m"
+    }
+  },
+  {
+    "example": "stream: refused",
+    "schema": "Update",
+    "value": {
+      "error": {
+        "error": "rate_limited",
+        "provider": "alpaca",
+        "reason": "alpaca: 429 Too Many Requests",
+        "rest_after": 1790000060
+      },
+      "event": "refused",
+      "product": "bars",
+      "symbol": "equity:MSFT",
+      "timeframe": "1m"
+    }
+  }
+]

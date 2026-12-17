@@ -1,0 +1,27 @@
+{
+  "account": "taji_sim",
+  "alias": "sim",
+  "live": false,
+  "rule": "auto",
+  "why": "taji_sim: the sim charges no fee",
+  "fee": "0",
+  "rows": [
+    {
+      "account": "taji_sim",
+      "alias": "sim",
+      "verdict": "chosen",
+      "reason": null,
+      "fee": "0",
+      "cost": {
+        "fees": "0.00",
+        "slippage": null,
+        "fills": 0,
+        "fill_rate": null,
+        "limits": 0,
+        "all_in": "0.00",
+        "paper": true,
+        "basis": "fees $0.00; no stop, no exit slippage"
+      }
+    }
+  ]
+}

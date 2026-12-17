@@ -1,0 +1,87 @@
+/* The drawing tools' labels over the plot: a pattern's letters haloed in the ground, a note's box and a
+   comment's bubble in the drawing's colour, a table's cells, an emoji, a sticker on its disc, an icon; each sits off
+   its point by side. */
+.draw-letter{position:absolute;z-index:3;padding:0 2px;font-size:var(--fs-ui);font-weight:600;line-height:normal;white-space:nowrap;
+  text-shadow:var(--halo);pointer-events:none}
+.draw-letter[data-side="above"]{transform:translate(-50%,calc(-100% - 4px))}
+.draw-letter[data-side="below"]{transform:translate(-50%,4px)}
+.draw-letter[data-side="center"]{transform:translate(-50%,-50%)}
+.draw-chip{display:flex;flex-direction:column;align-items:center;padding:1px var(--sp-6);border-radius:var(--r-chip);color:var(--ground);text-shadow:none;font-weight:500}
+.draw-label.text-note{display:flex;flex-direction:column;align-items:start;gap:2px;transform:translate(-50%,-50%)}
+.draw-label[data-side="above"]{transform:translate(-50%,calc(-100% - 6px))}
+.draw-label[data-side="right"]{transform:translate(8px,-50%)}
+.draw-label:is([data-look="box"],[data-look="bubble"]){padding:var(--sp-4) var(--sp-8);color:inherit;
+  background:color-mix(in oklch,currentColor 22%,var(--ground));box-shadow:inset 0 0 0 1px currentColor}
+.draw-label:is([data-look="box"],[data-look="bubble"]) span{color:var(--ink)}
+.draw-label[data-look="box"]{border-radius:var(--r-chip)}
+.draw-label[data-look="bubble"]{border-radius:var(--r-control)}
+.draw-label[data-look="table"]{padding:0}
+.draw-label table{border-collapse:collapse;font-size:var(--fs-micro);color:var(--ink)}
+.draw-label td{padding:var(--sp-4) var(--sp-8);background:color-mix(in oklch,currentColor 14%,var(--ground));
+  box-shadow:inset 0 0 0 .5px currentColor}
+.draw-label[data-look="emoji"] .emoji{font-size:var(--fs-figure);line-height:1}
+.draw-label[data-look="sticker"]{display:grid;place-items:center;width:36px;height:36px;padding:0;border-radius:50%;
+  background:currentColor}
+.draw-label[data-look="sticker"] svg{color:var(--ground)}
+.draw-label.text-note[data-selected="true"]{box-shadow:0 0 0 1px var(--focus)}
+/* A note's or callout's Text tab rows: its colours and font inline, its border a ring under the selection's. */
+.draw-label[data-styled]{box-shadow:var(--tx-ring)}
+.draw-label[data-styled] span{color:inherit}
+.draw-label[data-styled][data-selected="true"]{box-shadow:var(--tx-ring),0 0 0 1px var(--focus)}
+/* A note's or callout's words: 14 px lines, one per line break, never wrapped unless Text wrap. */
+.draw-label[data-styled]{gap:0;line-height:1;text-align:left}
+.draw-label[data-styled] span{white-space:pre}
+/* A note's label: its words 6 px under and 9 px beside its 1 px border, radius 4, opaque, no shadow; 28 px tall on one
+   line; the leg ends at its left edge. */
+.draw-label[data-look="box"][data-styled]{box-sizing:border-box;justify-content:center;padding:7px 10px;border-radius:var(--r-chip)}
+.draw-label[data-look="box"][data-styled][data-side="right"]{transform:translate(0,-50%)}
+/* A callout's box: its words 9 px under and 10 px beside its border, which is drawn inside the box. */
+.draw-label[data-look="bubble"][data-styled]{box-sizing:border-box;padding:calc(9px + var(--tx-bw)) calc(10px + var(--tx-bw))}
+/* Text wrap: the box 222 px outside its border, its left edge where its unwrapped words' was (the ghost's). */
+.draw-wrap{position:absolute;z-index:3;width:max-content;transform:translate(-50%,-50%);font-family:var(--sans);pointer-events:none}
+.draw-ghost{display:block;height:0;padding:0 calc(10px + var(--tx-bw));overflow:hidden;visibility:hidden;line-height:1;white-space:pre}
+.draw-wrap .draw-label{position:relative;width:222px;margin-right:-222px;transform:none;pointer-events:auto}
+.draw-label[data-wrap] span{white-space:pre-wrap;overflow-wrap:anywhere}
+textarea.text-note{resize:none;color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px var(--focus);cursor:text;outline:none;
+  font-family:var(--sans);font-size:var(--fs-ui);tab-size:12}
+/* Demonstration: a hollow ring cursor while Alt is held over a drawing tool; Magic: the wand cursor stand-in. */
+.chart[data-pointer="demonstration"] .xh,.chart[data-pointer="magic"] .xh{background:none}
+.chart[data-pointer="demonstration"] .plot{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='white' stroke-width='1.5'/%3E%3Ccircle cx='12' cy='12' r='1.5' fill='white'/%3E%3C/svg%3E") 12 12,crosshair}
+.chart[data-pointer="magic"][data-tool="cursor"] .plot{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M3 21L15 9' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3Cpath d='M18 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1z' fill='%23d8b46a'/%3E%3C/svg%3E") 3 21,default}
+/* The long press's values, beside the pointer. */
+.values-tip{position:absolute;z-index:6;transform:translate(12px,-100%);display:flex;flex-direction:column;gap:2px;
+  padding:var(--sp-6) var(--sp-8);font-size:var(--fs-micro);white-space:nowrap;pointer-events:none}
+/* Pinned (useTipHold), the pointer can move onto it. */
+.layer-tip.pinned{pointer-events:auto}
+/* The floating toolbar: an opaque bar of 38px buttons behind a 24px grip, its shadow
+   0 2px 4px at 40 %, the interval list's token. */
+.drawing-bar.float-bar{gap:0;height:38px;padding:0;border-radius:var(--r-menu);background:var(--menu-bg);box-shadow:var(--menu-drop)}
+.fb-grip{display:grid;place-items:center;width:24px;height:38px;color:var(--ink-3);cursor:grab;touch-action:none}
+.fb-grip:active{cursor:grabbing}
+.fb-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-4);min-width:38px;height:38px;padding:0 var(--sp-6);
+  border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font-size:var(--fs-dense);cursor:pointer}
+.fb-btn:hover{background:var(--surface-2)}
+.fb-btn[data-popup-open]{background:var(--surface-3)}
+.fb-btn[aria-pressed="true"]{color:var(--accent)}
+.fb-colour{position:relative;flex-direction:column;gap:2px}
+.fb-colour i{width:22px;height:4px;border-radius:var(--r-mark)}
+.fb-width{display:inline-flex;align-items:center;gap:var(--sp-6)}
+.fb-width i{display:block;width:16px;background:currentColor}
+.fb-line{display:block;width:22px;border-top:2px solid currentColor}
+.fb-line[data-style="dashed"]{border-top-style:dashed}
+.fb-line[data-style="dotted"]{border-top-style:dotted}
+.fb-opt{display:inline-flex;align-items:center;gap:var(--sp-8)}
+/* the current width or style: the row inverted */
+.fb-menu .ctx[data-checked]{background:var(--ink-on)}
+.fb-menu .ctx[data-checked] .lb{color:var(--ground)}
+.fb-template{justify-content:space-between}
+.fb-drop{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;background:none;color:var(--ink-3);cursor:pointer}
+.fb-drop:hover{color:var(--ink)}
+/* A selected drawing's handles: hollow rings in the accent. */
+.draw-layer circle.handle{stroke:var(--accent)}
+/* forced colours drop a label's box and table rules and the note field's ring: outlines instead */
+@media (forced-colors:active){
+  .draw-label:is([data-look="box"],[data-look="bubble"]){outline:1px solid CanvasText;outline-offset:-1px}
+  .draw-label td{outline:1px solid CanvasText}
+  textarea.text-note{outline:1px solid Highlight}
+}

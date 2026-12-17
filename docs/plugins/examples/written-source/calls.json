@@ -1,0 +1,4 @@
+[
+  {"name": "write", "method": "POST", "route": "/verb/plugins/shorts/write", "wait": 300, "body": {"base": null, "note": "Short interest from my vendor", "files": [{"path": "taji-plugin.toml", "text": {"$file": "shorts/taji-plugin.toml"}}, {"path": "main.py", "text": {"$file": "shorts/main.py"}}]}},
+  {"name": "interest", "method": "GET", "route": "/get/shorts.interest?symbols=equity:AAPL&from={pin-6048000}&to={pin}", "until": "length >= 3"}
+]

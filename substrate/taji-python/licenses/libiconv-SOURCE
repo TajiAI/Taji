@@ -1,0 +1,13 @@
+lxml 6.2.1's compiled modules (python/envs/*/lxml/*.so) statically link GNU libiconv 1.18, Copyright (C) 1999-2024
+Free Software Foundation, Inc., under the GNU Lesser General Public License version 2.1 or later: LGPL-2.1.txt
+beside this file. The macOS and Linux wheels do so; the Windows wheel links no libiconv.
+
+Its complete source is offered at no charge, from the same place as this release:
+- libiconv 1.18: https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz
+  sha256 3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8
+- lxml 6.2.1, which links it: https://files.pythonhosted.org/packages/source/l/lxml/lxml-6.2.1.tar.gz, or
+  https://github.com/lxml/lxml at tag lxml-6.2.1. Its pyproject.toml builds the wheels with STATIC_DEPS=true and
+  LIBICONV_VERSION=1.18.
+
+To use a modified libiconv, rebuild lxml 6.2.1 from that source with STATIC_DEPS=true, its buildlibxml.py taking
+your libiconv tarball, and put the result in python/envs/<name>/lxml/ in place of the shipped one.

@@ -1,0 +1,23 @@
+[
+  {
+    "ts_utc": 1796394600,
+    "open": 141.91,
+    "prior_close": 142.62,
+    "prior_high": 143.43,
+    "prior_low": 141.23,
+    "week_high": 140.3,
+    "week_low": 134.81,
+    "month_high": 140.3,
+    "month_low": 127.08,
+    "swing_above": null,
+    "swing_below": 127.08,
+    "gap_pct": -0.4978263918104052,
+    "gap_atr": -0.39542912110354433,
+    "outside": "inside",
+    "basis": "raw",
+    "knowable_utc": 1796394660,
+    "recorded": false,
+    "version": "0.1.0",
+    "stated": false
+  }
+]

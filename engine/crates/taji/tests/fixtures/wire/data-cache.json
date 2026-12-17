@@ -1,0 +1,15 @@
+{
+  "rows": [
+    {
+      "held_from": "2024-01-02",
+      "held_to": "2024-03-01",
+      "id": "equity/bars/D",
+      "interval": "D",
+      "reach_from": "2016-01-04",
+      "rows": 6,
+      "scope": "mine",
+      "symbols": 1,
+      "target_from": "2020-01-02"
+    }
+  ]
+}

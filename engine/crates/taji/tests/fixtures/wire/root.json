@@ -1,0 +1,1657 @@
+{
+  "active": "01994f5c-8f00-7000-8000-00000000cafe",
+  "agent": {
+    "bridge": "/opt/taji/resources/bin/taji",
+    "first_at": "2026-09-23T13:30:00Z",
+    "platforms": [
+      {
+        "command": "/opt/taji/resources/bin/taji",
+        "config": "~/.claude.json",
+        "current": true,
+        "id": "claude-code",
+        "name": "Claude Code",
+        "registered": true
+      },
+      {
+        "command": "/home/user/.taji/bin/taji-mcp",
+        "config": "~/.cursor/mcp.json",
+        "current": false,
+        "id": "cursor",
+        "name": "Cursor",
+        "registered": true
+      },
+      {
+        "command": null,
+        "config": "~/.codex/config.toml",
+        "current": false,
+        "id": "codex",
+        "name": "Codex",
+        "registered": false
+      }
+    ]
+  },
+  "busy": {
+    "held": [],
+    "running": []
+  },
+  "data": {
+    "cache": "/cache/datasets",
+    "hub": [],
+    "reads": [
+      "bars",
+      "trades",
+      "quotes",
+      "depth",
+      "chains",
+      "corporate_actions",
+      "news",
+      "screener",
+      "fundamentals",
+      "earnings",
+      "filings",
+      "filing_sections",
+      "insider_trades",
+      "holdings",
+      "ownership_stakes",
+      "executive_comp",
+      "search",
+      "statistics",
+      "imbalance",
+      "status",
+      "instrument",
+      "details",
+      "index_daily",
+      "constituents",
+      "option_flow",
+      "datasets",
+      "coverage",
+      "hub",
+      "liveness",
+      "freshness",
+      "cache",
+      "panels"
+    ],
+    "timeframes": [
+      "1m",
+      "5m",
+      "15m",
+      "30m",
+      "1h",
+      "4h",
+      "D",
+      "W",
+      "M",
+      "Y"
+    ],
+    "vendor": "alpaca"
+  },
+  "desk": {
+    "charts": {},
+    "desk": "01994f5c-8f00-7000-8000-00000000cafe",
+    "layout": {
+      "answers": [],
+      "chart_pane_id": null,
+      "layout": {
+        "kind": "empty"
+      },
+      "panes": [],
+      "popup": null,
+      "popup_rect": null,
+      "shown": null,
+      "sync": {
+        "crosshair": true,
+        "date_range": false,
+        "interval": false,
+        "symbol": false,
+        "time": false
+      }
+    },
+    "meta": {
+      "capital_allocation": "0",
+      "created_at": 1788465300,
+      "id": "01994f5c-8f00-7000-8000-00000000cafe",
+      "last_active": 1788465300,
+      "name": "open drive"
+    },
+    "notes": [],
+    "values": {}
+  },
+  "desks": [
+    {
+      "active": true,
+      "created_at": 1788465300,
+      "id": "01994f5c-8f00-7000-8000-00000000cafe",
+      "last_active": 1788465300,
+      "name": "open drive",
+      "notes": 0
+    }
+  ],
+  "link": {
+    "accounts": [
+      {
+        "alias": "sim",
+        "allocated_usd": "0",
+        "approvals": false,
+        "approved": true,
+        "arm": "sim",
+        "bound": true,
+        "brokerage": "sim",
+        "classes": [
+          "equity",
+          "option",
+          "future",
+          "crypto"
+        ],
+        "id": "taji_sim",
+        "kind": "",
+        "linked_at": "2026-09-15T00:00:00Z",
+        "live": false,
+        "reason": null,
+        "record": "",
+        "settling": false,
+        "state": "bound",
+        "strategies": [],
+        "tail": ""
+      },
+      {
+        "alias": "Alpaca paper ····0000",
+        "allocated_usd": "0",
+        "approvals": false,
+        "approved": true,
+        "arm": "paper",
+        "bound": false,
+        "brokerage": "alpaca",
+        "classes": [],
+        "id": "alpaca_paper_0000",
+        "kind": "",
+        "linked_at": "2026-09-16T00:00:00Z",
+        "live": false,
+        "reason": null,
+        "record": "alpaca",
+        "settling": false,
+        "state": "unbound",
+        "strategies": [],
+        "tail": "0000"
+      }
+    ],
+    "data": {
+      "databento": {
+        "enabled": true,
+        "expired": false,
+        "tier": "plan"
+      },
+      "fred": null,
+      "massive": null,
+      "robinhood-web": null,
+      "unusual-whales": null
+    },
+    "data_budget": null,
+    "last": {
+      "accounts": null,
+      "at_utc": null,
+      "err": null,
+      "ok": null,
+      "reason": null,
+      "record": null,
+      "verb": null
+    },
+    "linking": {
+      "record": null,
+      "since_utc": null,
+      "url": null,
+      "verb": null
+    },
+    "metered": [
+      "databento"
+    ],
+    "prefer": {
+      "data": {
+        "equity": [],
+        "future": [],
+        "index": [],
+        "option": []
+      },
+      "orders": {
+        "crypto": "intelligent",
+        "equity": "intelligent",
+        "future": "intelligent",
+        "future_option": "intelligent",
+        "option": "intelligent"
+      },
+      "routing": "auto"
+    },
+    "vault": {
+      "device": {
+        "bound": false,
+        "enrolled": true,
+        "kind": null
+      },
+      "locks_at": 1788469200,
+      "state": "unlocked",
+      "ttl_hours": 12
+    },
+    "venues": {
+      "alpaca": {
+        "method": "key",
+        "provider": "alpaca",
+        "sealed": {
+          "live": false,
+          "paper": true
+        },
+        "source": "env",
+        "tier": "basic"
+      }
+    }
+  },
+  "plugins": [
+    {
+      "claims": [
+        "alpaca"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "alpaca",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/alpaca/mark"
+      },
+      "name": "Alpaca",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "tradestation"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "tradestation",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/tradestation/mark"
+      },
+      "name": "TradeStation",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "robinhood-agentic"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "robinhood-agentic",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/robinhood-agentic/mark"
+      },
+      "name": "Robinhood Agentic",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "robinhood-web"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "robinhood-web",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/robinhood-web/mark"
+      },
+      "name": "Robinhood Web",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "ibkr"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "ibkr",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/ibkr/mark"
+      },
+      "name": "Interactive Brokers",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "schwab"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "schwab",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/schwab/mark"
+      },
+      "name": "Schwab",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "tradovate"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "tradovate",
+      "indicators": [],
+      "kind": "venue",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/tradovate/mark"
+      },
+      "name": "Tradovate",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "databento"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "databento",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/databento/mark"
+      },
+      "name": "Databento",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "massive"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "massive",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/massive/mark"
+      },
+      "name": "Massive",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "unusual-whales"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "unusual-whales",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/unusual-whales/mark"
+      },
+      "name": "Unusual Whales",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "edgar"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "edgar",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/edgar/mark"
+      },
+      "name": "SEC EDGAR",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "fred"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "fred",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/fred/mark"
+      },
+      "name": "FRED",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "cboe-daily"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "cboe-daily",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/cboe-daily/mark"
+      },
+      "name": "Cboe",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "ssga"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "ssga",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/ssga/mark"
+      },
+      "name": "SSGA",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches the public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "coinbase"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "coinbase",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/coinbase/mark"
+      },
+      "name": "Coinbase",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "kraken"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "kraken",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/kraken/mark"
+      },
+      "name": "Kraken",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "terms": "Kraken's public market data needs no key; Taji reads it over Kraken's WebSocket for your own screen and keeps no copy outside this device. Connections turns it off.",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "bitstamp"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "bitstamp",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/bitstamp/mark"
+      },
+      "name": "Bitstamp",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "yahoo"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": true,
+      "id": "yahoo",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/yahoo/mark"
+      },
+      "name": "Yahoo Finance",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "terms": "Yahoo's terms do not permit automated access, which is how Taji reads Yahoo Finance; Connections turns it off.",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "discord"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "discord",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/discord/mark"
+      },
+      "name": "Discord",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": false,
+      "fields": [],
+      "free": false,
+      "id": "echo",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": null,
+      "name": "echo",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "publisher": "Gate",
+      "reason": "disabled",
+      "sidecars": [],
+      "skill": [],
+      "source": "installed",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "gemini"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "gemini",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/gemini/mark"
+      },
+      "name": "Gemini",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "imessage"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "imessage",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/imessage/mark"
+      },
+      "name": "iMessage",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "indicators",
+      "indicators": [
+        "accdist",
+        "adr",
+        "adx",
+        "adx_dmi",
+        "alligator",
+        "alma",
+        "aroon",
+        "aroon_osc",
+        "atr",
+        "awesome",
+        "bb_percent_b",
+        "bbtrend",
+        "bbw",
+        "bollinger",
+        "bop",
+        "bull_bear_power",
+        "cci",
+        "chaikin_osc",
+        "chande_kroll_stop",
+        "chandelier_exit",
+        "chop",
+        "cmf",
+        "cmo",
+        "cog",
+        "connors_rsi",
+        "coppock",
+        "dema",
+        "demarker",
+        "donchian",
+        "dpo",
+        "efi",
+        "ema",
+        "envelope",
+        "eom",
+        "fisher",
+        "highest",
+        "hma",
+        "hv",
+        "ichimoku",
+        "kama",
+        "kcw",
+        "keltner",
+        "klinger",
+        "kst",
+        "lowest",
+        "lsma",
+        "ma_cross",
+        "ma_ribbon",
+        "macd",
+        "mass_index",
+        "mcginley",
+        "median",
+        "mfi",
+        "momentum",
+        "nvi",
+        "obv",
+        "opening_range",
+        "parabolic_sar",
+        "pivot_point_levels",
+        "pmo",
+        "ppo",
+        "premarket_range",
+        "prior_day_levels",
+        "pullback_ma",
+        "pvi",
+        "pvo",
+        "pvt",
+        "pzo",
+        "rci",
+        "rci_ribbon",
+        "relative_volume",
+        "rma",
+        "roc",
+        "rsi",
+        "rvgi",
+        "rvi",
+        "rwi",
+        "sma",
+        "smi",
+        "smi_ergodic",
+        "smi_ergodic_osc",
+        "special_k",
+        "stc",
+        "stdev",
+        "stoch_rsi",
+        "stochastic",
+        "supertrend",
+        "swma",
+        "szo",
+        "tema",
+        "trend_strength",
+        "trix",
+        "tsi",
+        "twap",
+        "ulcer_index",
+        "ultimate",
+        "vhf",
+        "volatility_stop",
+        "volume",
+        "vortex",
+        "vwap",
+        "vwma",
+        "vzo",
+        "williams_r",
+        "wma",
+        "woodies_cci",
+        "iv",
+        "iv_rank",
+        "iv_percentile",
+        "put_call"
+      ],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": null,
+      "name": "Indicators",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "openai"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "openai",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/openai/mark"
+      },
+      "name": "OpenAI",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "slack"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "slack",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/slack/mark"
+      },
+      "name": "Slack",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "taji"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "taji",
+      "indicators": [],
+      "kind": "data",
+      "layers": [
+        {
+          "id": "taji.session_levels",
+          "label": "Session levels",
+          "product": "taji.sessions",
+          "readiness": [
+            {
+              "class": "equity",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            },
+            {
+              "class": "future",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            }
+          ],
+          "renderer": "taji.levels",
+          "slot": "above",
+          "streams": false,
+          "style": [
+            {
+              "default": "prior_close,prior_high,prior_low,week_high,week_low,month_high,month_low,swing_above,swing_below",
+              "doc": "Which price columns draw, comma-separated.",
+              "name": "columns",
+              "type": "string"
+            },
+            {
+              "default": "prior_close",
+              "doc": "The column drawn solid in the accent.",
+              "name": "emphasis",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "future": true,
+          "id": "taji.path_bands",
+          "label": "Path bands",
+          "product": "taji.paths",
+          "readiness": [
+            {
+              "class": "equity",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            },
+            {
+              "class": "index",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            },
+            {
+              "class": "future",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            },
+            {
+              "class": "crypto",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            }
+          ],
+          "renderer": "taji.levels",
+          "slot": "above",
+          "streams": false,
+          "style": [
+            {
+              "default": "step",
+              "doc": "Stepped from offset to offset.",
+              "name": "path",
+              "type": "string",
+              "values": [
+                "flat",
+                "step"
+              ]
+            },
+            {
+              "default": "n",
+              "doc": "The column each label ends with.",
+              "name": "count",
+              "type": "string"
+            },
+            {
+              "default": "one",
+              "doc": "One colour for every band, so none reads as up or down.",
+              "name": "tone",
+              "type": "string",
+              "values": [
+                "each",
+                "one"
+              ]
+            },
+            {
+              "default": "median",
+              "doc": "The band drawn solid in the accent.",
+              "name": "emphasis",
+              "type": "string"
+            },
+            {
+              "default": "p10:p90,p25:p75",
+              "doc": "The lo:hi column pairs filled between, comma-separated.",
+              "name": "fill",
+              "type": "string"
+            },
+            {
+              "default": "inside",
+              "doc": "The count labelled in the last filled band.",
+              "name": "inside",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "future": true,
+          "id": "taji.path_fan",
+          "label": "Path fan",
+          "product": "taji.paths",
+          "readiness": [
+            {
+              "class": "equity",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            },
+            {
+              "class": "index",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            },
+            {
+              "class": "future",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            },
+            {
+              "class": "crypto",
+              "missing": [],
+              "sentence": "Ready: bars from Yahoo Finance"
+            }
+          ],
+          "renderer": "taji.levels",
+          "slot": "above",
+          "streams": false,
+          "style": [
+            {
+              "default": "lines",
+              "doc": "The list column whose entries draw as lines.",
+              "name": "columns",
+              "type": "string"
+            },
+            {
+              "default": "near",
+              "doc": "The count of leading lines drawn lit; empty draws every path alike.",
+              "name": "lit",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "live": false,
+      "mark": null,
+      "name": "Taji",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [
+        {
+          "kind": "taji.table",
+          "label": "Table"
+        },
+        {
+          "kind": "taji.card",
+          "label": "Card"
+        },
+        {
+          "kind": "taji.profile",
+          "label": "Profile"
+        },
+        {
+          "kind": "taji.levels",
+          "label": "Levels"
+        }
+      ],
+      "products": [
+        {
+          "columns": [
+            {
+              "doc": "The session's regular open.",
+              "name": "ts_utc",
+              "nullable": false,
+              "type": "int"
+            },
+            {
+              "doc": "The first regular bar's open.",
+              "name": "open",
+              "nullable": false,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "name": "prior_close",
+              "nullable": false,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "name": "prior_high",
+              "nullable": false,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "name": "prior_low",
+              "nullable": false,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "doc": "The calendar week before the session's.",
+              "name": "week_high",
+              "nullable": true,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "name": "week_low",
+              "nullable": true,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "doc": "The calendar month before the session's.",
+              "name": "month_high",
+              "nullable": true,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "name": "month_low",
+              "nullable": true,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "doc": "The confirmed swing high nearest above the open.",
+              "name": "swing_above",
+              "nullable": true,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "doc": "The confirmed swing low nearest below the open.",
+              "name": "swing_below",
+              "nullable": true,
+              "type": "decimal",
+              "unit": "price"
+            },
+            {
+              "doc": "The open over the prior close, less one.",
+              "name": "gap_pct",
+              "nullable": false,
+              "type": "float",
+              "unit": "percent"
+            },
+            {
+              "doc": "The gap over the prior session's ATR; null before 14 session bars.",
+              "name": "gap_atr",
+              "nullable": true,
+              "type": "float",
+              "unit": "ratio"
+            },
+            {
+              "doc": "above, below or inside the prior session's range.",
+              "name": "outside",
+              "nullable": false,
+              "type": "string"
+            },
+            {
+              "doc": "The bars' adjustment; raw for a future.",
+              "name": "basis",
+              "nullable": false,
+              "type": "string"
+            }
+          ],
+          "description": "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels.",
+          "figures": null,
+          "model": "Prior, week and month levels from the session bars before the session (an equity's D bars, a future's regular 30m bars), swings a high or low beyond the 5 sessions each side, ATR(14, RMA) at the prior session; the gap off the session's first regular bar at the bar word's tier.",
+          "product": "taji.sessions",
+          "shape": "values",
+          "spans": [
+            "history"
+          ],
+          "words": [
+            {
+              "default": "1m",
+              "doc": "The tier whose first regular bar opens the session.",
+              "name": "bar",
+              "type": "string",
+              "values": [
+                "1m",
+                "5m",
+                "15m",
+                "30m"
+              ]
+            }
+          ]
+        },
+        {
+          "columns": [
+            {
+              "doc": "The start of the bar at this offset from entry.",
+              "name": "ts_utc",
+              "nullable": false,
+              "type": "int"
+            },
+            {
+              "name": "p10",
+              "nullable": false,
+              "type": "float",
+              "unit": "price"
+            },
+            {
+              "name": "p25",
+              "nullable": false,
+              "type": "float",
+              "unit": "price"
+            },
+            {
+              "name": "median",
+              "nullable": false,
+              "type": "float",
+              "unit": "price"
+            },
+            {
+              "name": "p75",
+              "nullable": false,
+              "type": "float",
+              "unit": "price"
+            },
+            {
+              "name": "p90",
+              "nullable": false,
+              "type": "float",
+              "unit": "price"
+            },
+            {
+              "doc": "The periods behind the percentiles.",
+              "name": "n",
+              "nullable": false,
+              "type": "int"
+            },
+            {
+              "doc": "Periods whose end lies within the 25th–75th percentile at the end.",
+              "name": "inside",
+              "nullable": false,
+              "type": "int"
+            },
+            {
+              "doc": "Each period's price at this offset off the entry close: the nearest days' first, then the rest in time order.",
+              "name": "lines",
+              "nullable": false,
+              "type": "list<float>",
+              "unit": "price"
+            },
+            {
+              "doc": "How many of lines, from the first, are the nearest days.",
+              "name": "near",
+              "nullable": false,
+              "type": "int"
+            }
+          ],
+          "description": "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path.",
+          "figures": null,
+          "model": "The entry bar's close times one plus each percentile of the study's past mean paths at that offset, and times one plus each period's mean path there, the nearest days' first; the first row at the entry bar, each next one bar on the study's session calendar. No rows under the floor of 30 periods, for a symbol other than the study's, or with no entry still forming.",
+          "product": "taji.paths",
+          "shape": "values",
+          "spans": [
+            "history"
+          ],
+          "words": [
+            {
+              "default": "",
+              "doc": "The path study's id.",
+              "name": "study",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
+      "claims": [
+        "webhook"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "webhook",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/webhook/mark"
+      },
+      "name": "Webhook",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    }
+  ],
+  "trading": null,
+  "ui": {
+    "display_tz": "America/New_York",
+    "floor": null,
+    "stage": "paper"
+  },
+  "update": {
+    "version": "0.2.0"
+  },
+  "version": "[VERSION]"
+}

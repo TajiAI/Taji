@@ -1,0 +1,3 @@
+[
+  { "name": "bars", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=5", "meta": true }
+]

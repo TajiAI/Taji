@@ -1,0 +1,2 @@
+/* The LIVE mark (LiveMark.tsx): red ink after its row's name */
+.live-mark{margin-left:var(--sp-8);font-size:var(--fs-table-3);font-weight:600;color:var(--danger)}

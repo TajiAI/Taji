@@ -1,0 +1,1299 @@
+//! `taji-gex`: dealer exposure from the hub's `chains`, as four feature products
+//! (`levels`, `strikes`, `curve`, `expiries`), and per desk ([`Desks`]): a watch
+//! list kept in the desk's folder, its symbols' levels pulled from held chains read by
+//! `scan`, and a backfill buying the chain days the store lacks. [`model`] holds every
+//! figure; this module turns a batch of chain rows into [`model::Contract`]s and a
+//! [`model::Snapshot`] into each product's row.
+
+pub mod model;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, Once, PoisonError};
+
+use jiff::civil::{Date, Weekday};
+use jiff::{Timestamp, ToSpan};
+use serde_json::json;
+use taji_sdk::hub::{Bars, Batch, Chain, Chains};
+use taji_sdk::{
+    Buy, Call, Cx, Decimal, DeskMove, Event, History, Map, Missing, Pull, Refusal, Scanned, Value,
+};
+
+taji_sdk::products!();
+
+/// The time zone a chain day is.
+pub const NY: &str = "America/New_York";
+/// `levels` and `expiries` take no `window_pct`; the model's default.
+pub const WINDOW_PCT: f64 = 15.0;
+
+/// One priced chain snapshot.
+pub struct Priced {
+    pub ts_utc: i64,
+    pub spot: Decimal,
+    pub snapshot: model::Snapshot,
+    /// The close of the newest daily session ended by the snapshot, where one is known.
+    pub reference: Option<Decimal>,
+    /// How late the live batch priced runs, where its feed is delayed; never set off held days.
+    pub delay_s: Option<i64>,
+}
+
+/// A `levels`, `strikes`, `curve` or `expiries` word set as the model's options.
+#[must_use]
+pub fn opts(
+    lens: &str,
+    expiries: &str,
+    units: &str,
+    rate_pct: f64,
+    window_pct: f64,
+    black76: bool,
+) -> model::Opts {
+    use model::{Expiries as E, Lens as L};
+    // Words::parse holds each string to its manifest `values`.
+    let lens = match lens {
+        "gamma" => L::Gamma,
+        "delta" => L::Delta,
+        "vanna" => L::Vanna,
+        "charm" => L::Charm,
+        "vega" => L::Vega,
+        "iv_oi" => L::IvOi,
+        "oi" => L::Oi,
+        other => unreachable!("lens `{other}`"),
+    };
+    let expiries = match expiries {
+        "all" => E::All,
+        "0dte" => E::ZeroDte,
+        "week" => E::Week,
+        "month" => E::Month,
+        "front" => E::Front,
+        "to_friday" => E::ToFriday,
+        "to_next_friday" => E::ToNextFriday,
+        "to_opex" => E::ToOpex,
+        "to_next_opex" => E::ToNextOpex,
+        "to_q_opex" => E::ToQOpex,
+        other => unreachable!("expiries `{other}`"),
+    };
+    let units = match units {
+        "usd" => model::Units::Usd,
+        "underlying" => model::Units::Underlying,
+        other => unreachable!("units `{other}`"),
+    };
+    model::Opts {
+        lens,
+        expiries,
+        units,
+        rate: rate_pct / 100.0,
+        black76,
+        window_pct,
+    }
+}
+
+fn contract(c: &Chain) -> Option<model::Contract> {
+    let right = match c.right.to_ascii_lowercase().as_str() {
+        "call" => model::Right::Call,
+        "put" => model::Right::Put,
+        _ => return None,
+    };
+    let expiry: Date = c.expiry.parse().ok()?;
+    let am = (c.settlement.as_deref()).is_some_and(|s| s.eq_ignore_ascii_case("am"));
+    // Chain timestamps are epoch microseconds.
+    let last_trade_at = c.last_trade_at.map(|us| us.div_euclid(1_000_000));
+    Some(model::Contract {
+        strike: f64::try_from(c.strike).ok()?,
+        right,
+        expiry,
+        expires_utc: model::expires_at(expiry, last_trade_at, am),
+        iv: c.iv.and_then(|v| f64::try_from(v).ok()),
+        oi: f64::try_from(c.open_interest?).ok()?,
+        multiplier: c
+            .multiplier
+            .map_or(Some(100.0), |m| f64::try_from(m).ok())?,
+    })
+}
+
+/// The snapshot `rows` make at `ts_utc`, `spot` the batch's where no row states one;
+/// `None` with no spot or no priced contract.
+#[must_use]
+pub fn price(
+    rows: &[&Chain],
+    spot: Option<Decimal>,
+    ts_utc: i64,
+    opts: &model::Opts,
+) -> Option<Priced> {
+    let spot = rows.iter().find_map(|c| c.spot).or(spot)?;
+    let contracts: Vec<_> = rows.iter().filter_map(|c| contract(c)).collect();
+    let snapshot = model::snapshot(&contracts, f64::try_from(spot).ok()?, ts_utc, opts)?;
+    Some(Priced {
+        ts_utc,
+        spot,
+        snapshot,
+        reference: None,
+        delay_s: None,
+    })
+}
+
+/// The daily closes one bars read answered, each with the epoch microsecond its session ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closes(
+    /// `(knowable, close)`, ascending.
+    Vec<(i64, Decimal)>,
+);
+
+impl Closes {
+    /// The close of the newest bar whose session ended by `t`; a bar still forming at `t` is not it.
+    #[must_use]
+    pub fn at(&self, t: i64) -> Option<Decimal> {
+        let us = t.saturating_mul(1_000_000);
+        self.0.iter().rev().find(|(k, _)| *k <= us).map(|(_, c)| *c)
+    }
+}
+
+/// The daily closes `get(at, from)` answers for instants in `[from, at]`, asked from ten days
+/// before `from` (a holiday run is shorter). The move is the one figure that needs one, so a read
+/// no source serves ([`Refusal::is_unserved`]) is `None`, leaving it null and the rest of the row
+/// whole.
+///
+/// # Errors
+/// Any other refusal.
+pub fn prior_close(
+    from: i64,
+    at: i64,
+    get: impl FnOnce(i64, i64) -> Result<Batch<Bars>, Refusal>,
+) -> Result<Option<Closes>, Refusal> {
+    match get(at, from - 10 * 86_400) {
+        Ok(bars) => {
+            let mut closes: Vec<_> = bars.rows.iter().map(|b| (b.knowable, b.close)).collect();
+            closes.sort_by_key(|(k, _)| *k);
+            Ok(Some(Closes(closes)))
+        }
+        Err(r) if r.is_unserved() => Ok(None),
+        Err(r) => Err(r),
+    }
+}
+
+/// A live snapshot's prior close at `t`, read afresh: a refusal is handed to `say` and leaves the
+/// close `None`, so the next batch asks again.
+pub fn live_close(
+    t: i64,
+    get: impl FnOnce(i64, i64) -> Result<Batch<Bars>, Refusal>,
+    say: impl FnOnce(&Refusal),
+) -> Option<Decimal> {
+    match prior_close(t, t, get) {
+        Ok(closes) => closes?.at(t),
+        Err(r) => {
+            say(&r);
+            None
+        }
+    }
+}
+
+/// A live batch is one snapshot, knowable at its `knowable_utc`, as late as its `delay_s`.
+#[must_use]
+pub fn price_batch(batch: &Batch<Chains>, opts: &model::Opts) -> Option<Priced> {
+    let rows: Vec<&Chain> = batch.rows.iter().collect();
+    let priced = price(&rows, batch.spot, batch.knowable_utc, opts)?;
+    Some(Priced {
+        delay_s: batch.delay_s,
+        ..priced
+    })
+}
+
+/// A read's batch is the held snapshots of a day (its `knowable_utc` is the kernel's
+/// clock, not theirs): one per `snapshot_dt` microsecond, ascending, each at its own rows' spot,
+/// or where they state none at `spot_at` its second. Two held in one second are two, stamped alike.
+///
+/// # Errors
+/// The first refusal `spot_at` answers.
+pub fn price_snapshots(
+    batch: &Batch<Chains>,
+    spot_at: impl Fn(i64) -> Result<Option<Decimal>, Refusal>,
+    opts: &model::Opts,
+) -> Result<Vec<Priced>, Refusal> {
+    let mut by_snapshot: BTreeMap<i64, Vec<&Chain>> = BTreeMap::new();
+    for c in &batch.rows {
+        by_snapshot.entry(c.snapshot_dt).or_default().push(c);
+    }
+    let mut priced = Vec::new();
+    for rows in by_snapshot.values() {
+        priced.extend(price_snapshot(rows, &spot_at, opts)?);
+    }
+    Ok(priced)
+}
+
+/// One held snapshot's `rows` (one `snapshot_dt`) priced at its own rows' spot,
+/// or where they state none at `spot_at` its second; `None` for no rows.
+///
+/// # Errors
+/// The refusal `spot_at` answers.
+pub fn price_snapshot(
+    rows: &[&Chain],
+    spot_at: impl Fn(i64) -> Result<Option<Decimal>, Refusal>,
+    opts: &model::Opts,
+) -> Result<Option<Priced>, Refusal> {
+    let Some(us) = rows.first().map(|c| c.snapshot_dt) else {
+        return Ok(None);
+    };
+    let ts_utc = us.div_euclid(1_000_000);
+    let spot = if rows.iter().any(|c| c.spot.is_some()) {
+        None
+    } else {
+        spot_at(ts_utc)?
+    };
+    Ok(price(rows, spot, ts_utc, opts))
+}
+
+/// Every snapshot of one day up to `at`, `get(at, from)` asked for its page from `from` (`None`: the
+/// day's start). An answer is one page, so it asks again from the last snapshot's second + 1 until one
+/// is empty or that `from` is not before `at`. A snapshot whose rows state
+/// no spot is priced at the spot a read at its own second states, the one knowable then, as its live
+/// frame was; the page's own spot is the one knowable at `at`.
+///
+/// # Errors
+/// The first refusal `get` answers.
+pub fn read_day(
+    at: i64,
+    get: impl Fn(i64, Option<i64>) -> Result<Batch<Chains>, Refusal>,
+    opts: &model::Opts,
+) -> Result<Vec<Priced>, Refusal> {
+    let mut priced = Vec::new();
+    let mut from = None;
+    loop {
+        let batch = get(at, from)?;
+        let Some(last) = batch.rows.iter().map(|c| c.snapshot_dt).max() else {
+            return Ok(priced);
+        };
+        priced.extend(price_snapshots(
+            &batch,
+            |second| Ok(get(second, None)?.spot),
+            opts,
+        )?);
+        let next = last.div_euclid(1_000_000) + 1;
+        if next >= at {
+            return Ok(priced);
+        }
+        from = Some(next);
+    }
+}
+
+/// Each held snapshot in `[from, to)`, at most `limit`, priced with its prior close: `day(at)` reads
+/// each New York day's snapshots up to `at`, its end or `to`; two held in one second keep the
+/// later. A day no file holds (`409 fetch_first`) has none. The daily bars are read once, at `to`,
+/// on the first snapshot.
+///
+/// # Errors
+/// The first refusal `day`, `bars` or `holds` answers; [`unheld`] where no day of the span is held
+/// and `holds()`, whether the store holds any chain day of the item, says none.
+pub fn history(
+    from: i64,
+    to: i64,
+    limit: usize,
+    mut day: impl FnMut(i64) -> Result<Vec<Priced>, Refusal>,
+    bars: impl FnOnce(i64, i64) -> Result<Batch<Bars>, Refusal>,
+    holds: impl FnOnce() -> Result<bool, Refusal>,
+) -> Result<Vec<Priced>, Refusal> {
+    let (first, last) = (ny_date(from)?, ny_date(to - 1)?);
+    let mut rows = BTreeMap::new();
+    let (mut bars, mut closes) = (Some(bars), None);
+    let (mut date, mut held) = (first, false);
+    while date <= last && rows.len() < limit {
+        match day(cut(date, to)?) {
+            Ok(snapshots) => {
+                held = true;
+                for mut priced in snapshots {
+                    if (from..to).contains(&priced.ts_utc) {
+                        if let Some(get) = bars.take() {
+                            closes = prior_close(from, to, get)?;
+                        }
+                        priced.reference = closes.as_ref().and_then(|c| c.at(priced.ts_utc));
+                        rows.insert(priced.ts_utc, priced);
+                    }
+                }
+            }
+            Err(r) if r.status == 409 && r.error == "fetch_first" => {}
+            Err(r) => return Err(r),
+        }
+        date = date.checked_add(1.day()).map_err(bad)?;
+    }
+    if !held && limit > 0 && !holds()? {
+        return Err(unheld());
+    }
+    Ok(rows.into_values().take(limit).collect())
+}
+
+/// What a symbol of no held chain day is missing, and what starts its history.
+#[must_use]
+pub fn unheld() -> Refusal {
+    Refusal::new(
+        409,
+        "not_held",
+        "Taji holds no option chain day of it yet: read its chain (`get/chains` of it) and Taji holds today's; the recorder also keeps one at each US session close of every symbol a desk watches for GEX, a watchlist lists or a position holds",
+    )
+}
+
+fn cut(day: Date, to: i64) -> Result<i64, Refusal> {
+    let end = day
+        .checked_add(1.day())
+        .map_err(bad)?
+        .at(0, 0, 0, 0)
+        .in_tz(NY)
+        .map_err(bad)?
+        .timestamp()
+        .as_second()
+        - 1;
+    // `at` cuts at its whole second: `to` itself reaches a snapshot inside `to - 1`'s.
+    Ok(end.min(to))
+}
+
+fn dec(price: f64) -> Decimal {
+    Decimal::try_from(price).expect("a price is finite")
+}
+
+fn dec_opt(price: Option<f64>) -> Option<Decimal> {
+    price.map(dec)
+}
+
+#[must_use]
+pub fn levels(p: &Priced) -> Levels {
+    let l = &p.snapshot.levels;
+    let reference = p.reference.and_then(|r| f64::try_from(r).ok());
+    let spot = f64::try_from(p.spot).ok();
+    let mv = spot.and_then(|s| model::expected_move(p.snapshot.front_iv, reference, s));
+    Levels {
+        ts_utc: p.ts_utc,
+        spot: p.spot,
+        net: l.net,
+        calls: l.calls,
+        puts: l.puts,
+        same_day: l.same_day,
+        above_spot: l.above_spot,
+        below_spot: l.below_spot,
+        flip: dec_opt(l.flip),
+        call_wall: dec_opt(l.call_wall),
+        put_wall: dec_opt(l.put_wall),
+        magnet: dec_opt(l.magnet),
+        max_pain: dec_opt(l.max_pain),
+        oi_date: None,
+        move_low: mv.map(|m| dec(m.low)),
+        move_high: mv.map(|m| dec(m.high)),
+        r#move: mv.map(|m| dec(m.half)),
+        move_used: mv.map(|m| m.used),
+        delayed: p.delay_s.map(|_| true),
+        delay_s: p.delay_s,
+    }
+}
+
+#[must_use]
+pub fn strikes(p: &Priced) -> Strikes {
+    let rows = &p.snapshot.strikes;
+    let col = |f: fn(&model::StrikeRow) -> f64| rows.iter().map(f).collect();
+    Strikes {
+        ts_utc: p.ts_utc,
+        price: rows.iter().map(|r| dec(r.price)).collect(),
+        value: col(|r| r.value),
+        calls: col(|r| r.calls),
+        puts: col(|r| r.puts),
+        d0: col(|r| r.d0),
+        d1_7: col(|r| r.d1_7),
+        d8_30: col(|r| r.d8_30),
+        d31_60: col(|r| r.d31_60),
+        d61_120: col(|r| r.d61_120),
+        d121: col(|r| r.d121),
+        delayed: p.delay_s.map(|_| true),
+        delay_s: p.delay_s,
+    }
+}
+
+#[must_use]
+pub fn curve(p: &Priced) -> Curve {
+    Curve {
+        ts_utc: p.ts_utc,
+        price: p.snapshot.curve.iter().map(|(s, _)| dec(*s)).collect(),
+        value: p.snapshot.curve.iter().map(|(_, v)| *v).collect(),
+        delayed: p.delay_s.map(|_| true),
+        delay_s: p.delay_s,
+    }
+}
+
+#[must_use]
+pub fn expiries(p: &Priced) -> Expiries {
+    let rows = &p.snapshot.expiries;
+    Expiries {
+        ts_utc: p.ts_utc,
+        expiry: rows.iter().map(|r| r.expiry_utc).collect(),
+        net: rows.iter().map(|r| r.net).collect(),
+        calls: rows.iter().map(|r| r.calls).collect(),
+        puts: rows.iter().map(|r| r.puts).collect(),
+        delayed: p.delay_s.map(|_| true),
+        delay_s: p.delay_s,
+    }
+}
+
+/// `ts`'s New York date.
+///
+/// # Errors
+/// `400 bad_ask` for an instant off the calendar.
+pub fn ny_date(ts: i64) -> Result<Date, Refusal> {
+    Ok(Timestamp::from_second(ts)
+        .map_err(bad)?
+        .in_tz(NY)
+        .map_err(bad)?
+        .date())
+}
+
+/// `day`'s first second in New York.
+///
+/// # Errors
+/// `400 bad_ask` for a day off the calendar.
+pub fn ny_start(day: Date) -> Result<i64, Refusal> {
+    Ok(day
+        .at(0, 0, 0, 0)
+        .in_tz(NY)
+        .map_err(bad)?
+        .timestamp()
+        .as_second())
+}
+
+/// A calendar error as the ask's refusal.
+#[must_use]
+pub fn bad(e: jiff::Error) -> Refusal {
+    Refusal::new(400, "bad_ask", format!("the span is off the calendar: {e}"))
+}
+
+/// The most symbols one desk watches.
+const WATCHED: usize = 8;
+/// The most days one backfill buys, so its quotes and buys end inside the
+/// kernel's 30 minutes for a call answered 202.
+const BACKFILL_DAYS: usize = 20;
+/// The `[[kernel.fields]]` key of a desk's summary.
+const KEY: &str = "taji-gex";
+/// The symbols named to the recorder at most, as the kernel takes them.
+const RECORDED: usize = 64;
+
+/// A desk's levels node, bound.
+fn levels_path(desk: &str) -> String {
+    format!("desk/{desk}/taji-gex/levels")
+}
+
+/// The desk's records folder the kernel keeps, `$HOME/desks/<desk id>/`; `None`
+/// where it keeps none on this boot (a stateless or snapshot one, whose folder an
+/// earlier boot made is not its records) or `desk` is no desk id.
+fn folder(cx: &Cx, desk: &str) -> Option<PathBuf> {
+    let id = cx.records()
+        && !desk.is_empty()
+        && desk
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let dir = PathBuf::from(std::env::var_os("HOME")?)
+        .join("desks")
+        .join(desk);
+    (id && dir.is_dir()).then_some(dir)
+}
+
+/// [`folder`], refused `409 no_records` where Taji keeps none.
+fn kept(cx: &Cx, desk: &str) -> Result<PathBuf, Refusal> {
+    folder(cx, desk).ok_or_else(|| {
+        Refusal::new(
+            409,
+            "no_records",
+            format!("Taji keeps no folder of desk {desk} for taji-gex's records on this boot: none on a stateless or snapshot boot"),
+        )
+    })
+}
+
+fn record(cx: &Cx, desk: &str, name: &str) -> Result<Option<Value>, Refusal> {
+    let Some(dir) = folder(cx, desk) else {
+        return Ok(None);
+    };
+    let broken = |why: String| Refusal::new(500, "records", format!("desks/{desk}/{name}: {why}"));
+    match std::fs::read(dir.join(name)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| broken(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(broken(e.to_string())),
+    }
+}
+
+/// Writes `value` as `name` in `dir` whole: a reader never sees half of it.
+fn keep(dir: &std::path::Path, name: &str, value: &Value) -> Result<(), Refusal> {
+    let part = dir.join(format!(".{name}.part"));
+    std::fs::write(&part, value.to_string())
+        .and_then(|()| std::fs::rename(&part, dir.join(name)))
+        .map_err(|e| Refusal::new(500, "records", format!("{}: {e}", dir.join(name).display())))
+}
+
+/// The symbols `desk` watches; none where it keeps no list.
+fn watched(cx: &Cx, desk: &str) -> Result<Vec<String>, Refusal> {
+    Ok(record(cx, desk, "watch.json")?
+        .and_then(|w| {
+            (w["symbols"].as_array()).map(|s| {
+                s.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+        })
+        .unwrap_or_default())
+}
+
+fn bad_args(reason: impl Into<String>) -> Refusal {
+    Refusal::new(400, "bad_args", reason)
+}
+
+fn desk_of(bindings: &Map<String, Value>) -> Result<String, Refusal> {
+    match bindings.get("desk").and_then(Value::as_str) {
+        Some(desk) => Ok(desk.to_owned()),
+        None => Err(bad_args("the call is bound to no desk")),
+    }
+}
+
+/// `v` as a chain's underlying, `index:`, `equity:` or `future:` and its symbol.
+fn symbol(v: &Value) -> Result<String, Refusal> {
+    let s = v.as_str().unwrap_or_default();
+    let ok = s.split_once(':').is_some_and(|(class, rest)| {
+        matches!(class, "index" | "equity" | "future")
+            && (1..=24).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"$._-/".contains(&b))
+    });
+    if ok {
+        Ok(s.to_owned())
+    } else {
+        Err(bad_args(format!(
+            "`{v}` is not an index, equity or future item (`index:$SPX`, `equity:SPY`)"
+        )))
+    }
+}
+
+/// `index:$SPX` as `SPX`.
+fn ticker(item: &str) -> &str {
+    let symbol = item.split_once(':').map_or(item, |(_, s)| s);
+    symbol.strip_prefix('$').unwrap_or(symbol)
+}
+
+/// A desk's levels are priced at these words: gamma, every expiry, in dollars at 4%.
+fn desk_opts(item: &str) -> model::Opts {
+    opts(
+        "gamma",
+        "all",
+        "usd",
+        4.0,
+        WINDOW_PCT,
+        item.starts_with("future:"),
+    )
+}
+
+/// Sets `desk`'s summary key and search texts to what it watches; clears both where it watches none.
+fn tell(cx: &Cx, desk: &str, symbols: &[String]) {
+    let node = format!("desk/{desk}");
+    if symbols.is_empty() {
+        cx.field(&node, KEY, Value::Null);
+        cx.search(desk, Vec::<String>::new(), None);
+        return;
+    }
+    cx.field(&node, KEY, json!({ "watching": symbols }));
+    let mut texts = vec!["gex".to_owned(), "gamma".to_owned()];
+    for s in symbols {
+        texts.extend([s.clone(), ticker(s).to_owned()]);
+    }
+    let tickers: Vec<&str> = symbols.iter().map(|s| ticker(s)).collect();
+    cx.search(desk, texts, Some(&format!("GEX of {}", tickers.join(", "))));
+}
+
+/// The held snapshot `rows` of `item` priced at a desk's words ([`price_snapshot`]).
+fn price_held(cx: &Cx, item: &str, rows: &[Chain]) -> Result<Option<Priced>, Refusal> {
+    let rows: Vec<&Chain> = rows.iter().collect();
+    let spot_at = |second| Ok(cx.get(&Chains::of(item).at(second))?.spot);
+    price_snapshot(&rows, spot_at, &desk_opts(item))
+}
+
+/// The `at` a store-only read of the New York day ending at `to` stops at. A
+/// read runs through its `at`'s second, so one at the day's last second reaches
+/// the next day's first instant, and the store must then hold that day too.
+fn read_end(to: i64) -> i64 {
+    to - 2
+}
+
+/// `days` (held New York days, `[from, to)` each, ascending) as runs of
+/// consecutive days, each one span.
+fn runs(days: impl IntoIterator<Item = (i64, i64)>) -> Vec<(i64, i64)> {
+    let mut runs: Vec<(i64, i64)> = Vec::new();
+    for (from, to) in days {
+        match runs.last_mut() {
+            Some(run) if run.1 == from => run.1 = to,
+            _ => runs.push((from, to)),
+        }
+    }
+    runs
+}
+
+/// The New York days Taji holds a chain of, `[from, to)` each, by symbol of `symbols`.
+fn held_days(
+    cx: &Cx,
+    symbols: &[String],
+) -> Result<BTreeMap<String, BTreeSet<(i64, i64)>>, Refusal> {
+    let mut held: BTreeMap<String, BTreeSet<(i64, i64)>> = BTreeMap::new();
+    for row in cx.held("chains", symbols.iter().cloned())? {
+        if symbols.contains(&row.symbol) {
+            (held.entry(row.symbol).or_default()).extend(row.spans.iter().map(|s| (s.from, s.to)));
+        }
+    }
+    Ok(held)
+}
+
+/// Whether the store holds any chain day of `symbol`.
+///
+/// # Errors
+/// The kernel's refusal of the `held` ask.
+pub fn holds_any(cx: &Cx, symbol: &str) -> Result<bool, Refusal> {
+    Ok(held_days(cx, &[symbol.to_owned()])?
+        .values()
+        .any(|days| !days.is_empty()))
+}
+
+/// The newest snapshot of each held day of `symbols` in `[from, at]`, priced
+/// at a desk's words, handed to `each` in the scan's order; answers the scan's
+/// `missing`. The kernel's store-only read of a symbol over a span holding a
+/// day it lacks answers none of its rows, so the span is one the store holds.
+fn scan_closes(
+    cx: &Cx,
+    symbols: Vec<String>,
+    (from, at): (i64, i64),
+    mut each: impl FnMut(&str, Priced) -> Result<(), Refusal>,
+) -> Result<Vec<Missing>, Refusal> {
+    let mut scan = cx.scan(&History::of("chains", symbols, at).from(from))?;
+    let missing = day_closes(&mut scan, |item, rows| match price_held(cx, item, &rows)? {
+        Some(p) => each(item, p),
+        None => Ok(()),
+    })?;
+    match scan.ended() {
+        Some(r) => Err(r.clone()),
+        None => Ok(missing),
+    }
+}
+
+/// A scan's `missing` entry as the refusal its read met.
+fn unread(m: &Missing) -> Value {
+    let mut body = m.error.clone();
+    body.insert("status".to_owned(), json!(m.status));
+    Value::Object(body)
+}
+
+/// Hands `each` the newest snapshot of each New York day of each symbol a scan
+/// yields, once its day's rows have all come, in the scan's order; answers the
+/// scan's `missing`. Only that snapshot's rows are held at once.
+///
+/// # Errors
+/// A row off the `chains` shape, or `each`'s first refusal.
+pub fn day_closes(
+    scanned: impl Iterator<Item = Scanned>,
+    mut each: impl FnMut(&str, Vec<Chain>) -> Result<(), Refusal>,
+) -> Result<Vec<Missing>, Refusal> {
+    let mut day: Option<(String, Date, i64, Vec<Chain>)> = None;
+    for s in scanned {
+        let frame = match s {
+            Scanned::Rows(frame) => frame,
+            Scanned::Missing(missing) => {
+                if let Some((symbol, _, _, rows)) = day.take() {
+                    each(&symbol, rows)?;
+                }
+                return Ok(missing);
+            }
+        };
+        let symbol = frame.symbol.unwrap_or_default();
+        for row in frame.rows {
+            let c: Chain = serde_json::from_value(Value::Object(row)).map_err(|e| {
+                Refusal::new(
+                    502,
+                    "bad_answer",
+                    format!("a scanned chain row is off its shape: {e}"),
+                )
+            })?;
+            let date = ny_date(c.snapshot_dt.div_euclid(1_000_000))?;
+            match &mut day {
+                Some((s, d, newest, rows)) if *s == symbol && *d == date => {
+                    if c.snapshot_dt > *newest {
+                        *newest = c.snapshot_dt;
+                        rows.clear();
+                    }
+                    if c.snapshot_dt == *newest {
+                        rows.push(c);
+                    }
+                }
+                _ => {
+                    if let Some((s, _, _, rows)) = day.take() {
+                        each(&s, rows)?;
+                    }
+                    day = Some((symbol.clone(), date, c.snapshot_dt, vec![c]));
+                }
+            }
+        }
+    }
+    if let Some((symbol, _, _, rows)) = day {
+        each(&symbol, rows)?;
+    }
+    Ok(Vec::new())
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The desk half: the verbs `desk/{desk}/taji-gex/watch` and `…/backfill`, the
+/// pulled node `desk/{desk}/taji-gex/levels`, and what the process tells Taji of
+/// each desk (its summary's `taji-gex` key, search texts, busy items, flips).
+/// Its records live in the folders the kernel keeps for each desk (`desk_records`).
+#[derive(Default)]
+pub struct Desks {
+    /// Each kept desk's key and texts are told once, on the process's first call.
+    told_desks: Once,
+    /// Each open backfill's busy item, by its call.
+    busy: Mutex<BTreeMap<u64, String>>,
+    /// Each flip told, by symbol and the snapshot it was seen at.
+    flips: Mutex<HashSet<(String, i64)>>,
+    /// The symbols last named to the recorder.
+    recorded: Mutex<BTreeSet<String>>,
+}
+
+/// A backfill's item in the plugin's busy list, gone when dropped.
+struct Busy<'a> {
+    desks: &'a Desks,
+    cx: &'a Cx,
+    call: u64,
+}
+
+impl Busy<'_> {
+    fn say(&self, item: String) {
+        let mut busy = lock(&self.desks.busy);
+        busy.insert(self.call, item);
+        self.cx.busy(busy.values().cloned().collect::<Vec<_>>());
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut busy = lock(&self.desks.busy);
+        busy.remove(&self.call);
+        self.cx.busy(busy.values().cloned().collect::<Vec<_>>());
+    }
+}
+
+impl Desks {
+    /// Tells Taji each desk's key and search texts, once a run: pushed state ends with the process.
+    pub fn announce(&self, cx: &Cx) {
+        self.told_desks.call_once(|| {
+            for desk in cx.desks() {
+                Self::tell_kept(cx, &desk);
+            }
+            self.record(cx);
+        });
+    }
+
+    /// Names every symbol any desk watches to the recorder, which holds their
+    /// chains as a watchlist's, where that set moved.
+    fn record(&self, cx: &Cx) {
+        let mut symbols = BTreeSet::new();
+        for desk in cx.desks() {
+            match watched(cx, &desk) {
+                Ok(watched) => symbols.extend(watched),
+                Err(r) => eprintln!("taji-gex: {}", r.reason),
+            }
+        }
+        let mut recorded = lock(&self.recorded);
+        if *recorded != symbols {
+            if let Some(past) = symbols.iter().nth(RECORDED) {
+                eprintln!(
+                    "taji-gex: the recorder holds the chains of {RECORDED} watched symbols at most; from {past} on, {} are not recorded",
+                    symbols.len() - RECORDED
+                );
+            }
+            cx.record(symbols.iter().take(RECORDED));
+            *recorded = symbols;
+        }
+    }
+
+    fn tell_kept(cx: &Cx, desk: &str) {
+        match watched(cx, desk) {
+            Ok(symbols) if !symbols.is_empty() => tell(cx, desk, &symbols),
+            Ok(_) => {}
+            Err(r) => eprintln!("taji-gex: {}", r.reason),
+        }
+    }
+
+    /// A desk made or restored may already hold a watch list (a folder outlives
+    /// a snapshot boot); a deleted one's key and texts go with it in Taji.
+    pub fn moved(&self, cx: &Cx, mv: &DeskMove) {
+        self.announce(cx);
+        if let DeskMove::Made(desk) | DeskMove::Restored(desk) = mv {
+            Self::tell_kept(cx, desk);
+        }
+        self.record(cx);
+    }
+
+    /// `watch {symbols}`: keeps the desk's list in its folder, at most 8, and
+    /// names its levels changed.
+    ///
+    /// # Errors
+    /// `409 no_records` where Taji keeps no folder of the desk on this boot; `400 bad_args` for a list off its shape.
+    pub fn watch(&self, cx: &Cx, call: &Call) -> Result<Value, Refusal> {
+        self.announce(cx);
+        let desk = desk_of(&call.bindings)?;
+        let dir = kept(cx, &desk)?;
+        let asked = (call.args.get("symbols").and_then(Value::as_array))
+            .ok_or_else(|| bad_args("`symbols` is a list of items"))?;
+        let mut symbols: Vec<String> = Vec::new();
+        for v in asked {
+            let s = symbol(v)?;
+            if !symbols.contains(&s) {
+                symbols.push(s);
+            }
+        }
+        if symbols.len() > WATCHED {
+            return Err(bad_args(format!(
+                "a desk watches at most {WATCHED} symbols"
+            )));
+        }
+        keep(&dir, "watch.json", &json!({ "symbols": symbols }))?;
+        cx.changed(&levels_path(&desk));
+        tell(cx, &desk, &symbols);
+        self.record(cx);
+        Ok(json!({ "symbols": symbols }))
+    }
+
+    /// A read of `desk/<id>/taji-gex/levels`: each watched symbol's levels at
+    /// its newest held chain day, read by `scan` over its two newest held days
+    /// alone, with the refusal a held day's read met, and the desk's last
+    /// backfill. A symbol whose sign of net gamma moved from its held day
+    /// before is told once as a notice.
+    ///
+    /// # Errors
+    /// The kernel's refusal of a `held`, `scan` or `get`; `500 records` for a record it cannot read.
+    pub fn levels(&self, cx: &Cx, pull: &Pull) -> Result<Value, Refusal> {
+        self.announce(cx);
+        let desk = desk_of(&pull.bindings)?;
+        let symbols = watched(cx, &desk)?;
+        let levels = self.read_levels(cx, &desk, &symbols)?;
+        Ok(json!({ "symbols": levels, "backfill": record(cx, &desk, "backfill.json")? }))
+    }
+
+    fn read_levels(&self, cx: &Cx, desk: &str, symbols: &[String]) -> Result<Vec<Value>, Refusal> {
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Each symbol's two newest held days, so its newest close has the one
+        // before it: one scan a span, of the symbols holding it.
+        let mut spans: BTreeMap<(i64, i64), Vec<String>> = BTreeMap::new();
+        let mut missing: BTreeMap<String, Value> = BTreeMap::new();
+        let held = held_days(cx, symbols)?;
+        for s in symbols.iter().filter(|s| !held.contains_key(*s)) {
+            let r = unheld();
+            missing.insert(
+                s.clone(),
+                json!({ "status": r.status, "error": r.error, "reason": r.reason }),
+            );
+        }
+        for (symbol, days) in held {
+            for span in runs(days.into_iter().rev().take(2).rev()) {
+                spans.entry(span).or_default().push(symbol.clone());
+            }
+        }
+        let mut closes: BTreeMap<String, Vec<Priced>> = BTreeMap::new();
+        for ((from, to), held) in spans {
+            let unheld = scan_closes(cx, held, (from, read_end(to)), |item, p| {
+                closes.entry(item.to_owned()).or_default().push(p);
+                Ok(())
+            })?;
+            missing.extend(unheld.iter().map(|m| (m.symbol.clone(), unread(m))));
+        }
+        Ok(symbols
+            .iter()
+            .map(|s| {
+                let kept = closes.get(s).map_or(&[][..], Vec::as_slice);
+                if let [before, newest] = kept {
+                    self.flipped(cx, desk, s, before, newest);
+                }
+                json!({ "symbol": s, "levels": kept.last().map(levels), "missing": missing.get(s) })
+            })
+            .collect())
+    }
+
+    /// Tells a sign change of net gamma between two held days as a notice, once.
+    fn flipped(&self, cx: &Cx, desk: &str, item: &str, before: &Priced, newest: &Priced) {
+        let (was, is) = (before.snapshot.levels.net, newest.snapshot.levels.net);
+        if was * is >= 0.0 || !lock(&self.flips).insert((item.to_owned(), newest.ts_utc)) {
+            return;
+        }
+        let regime = if is > 0.0 { "positive" } else { "negative" };
+        let date = |ts: i64| ny_date(ts).map_or_else(|_| ts.to_string(), |d| d.to_string());
+        let flip = newest
+            .snapshot
+            .levels
+            .flip
+            .map_or_else(|| "none".to_owned(), |f| format!("{f:.2}"));
+        cx.notice(
+            &Event::new(format!("{}: dealer gamma turned {regime}", ticker(item)))
+                .words(format!(
+                    "Net dealer gamma at spot went from {was:.0} to {is:.0} USD per 1% move between the held chains of {} and {}; flip {flip}.",
+                    date(before.ts_utc),
+                    date(newest.ts_utc)
+                ))
+                .node(levels_path(desk)),
+        );
+    }
+
+    /// `backfill {symbol, from}`, an `answers = "changes"` verb held open by the
+    /// kernel: quotes, then buys, each weekday from `from`'s New York day up to
+    /// the newest chain day Taji holds of `symbol` that it does not hold, inside
+    /// this call, at most [`BACKFILL_DAYS`], stopping at the first refusal or
+    /// at a buy that leaves Taji holding no chain of its day, which every buy
+    /// of a past day does on today's `/fetch`; reads
+    /// back by `scan` each day Taji then holds; keeps the outcome as the desk's
+    /// `backfill.json`, which its levels serve (a 202's caller sees no answer),
+    /// and names them changed. Its busy item shows until it ends.
+    ///
+    /// # Errors
+    /// `409 no_records` where Taji keeps no folder of the desk on this boot; then, once the outcome is
+    /// kept, `400 bad_args` (past [`BACKFILL_DAYS`] too), `409 fetch_first`
+    /// where Taji holds no chain of the symbol, the first refusal of a quote,
+    /// a buy or the read back, or `502 not_landed` for a buy after which
+    /// Taji holds no chain of its day.
+    pub fn backfill(&self, cx: &Cx, call: &Call) -> Result<Value, Refusal> {
+        self.announce(cx);
+        let desk = desk_of(&call.bindings)?;
+        let dir = kept(cx, &desk)?;
+        let busy = Busy {
+            desks: self,
+            cx,
+            call: call.id,
+        };
+        let mut outcome = json!({
+            "symbol": call.args.get("symbol"),
+            "from": call.args.get("from"),
+            "at": null,
+            "held": [],
+            "quote_usd": Decimal::ZERO,
+            "bought": [],
+            "refused": null,
+            "days": [],
+            "missing": [],
+        });
+        let refused = Self::fill(cx, call, &busy, &mut outcome).err();
+        outcome["refused"] = json!(refused);
+        keep(&dir, "backfill.json", &outcome)?;
+        cx.changed(&levels_path(&desk));
+        drop(busy);
+        match refused {
+            Some(r) => Err(r),
+            None => Ok(outcome),
+        }
+    }
+
+    /// [`Self::backfill`]'s work, each step's result in `outcome`.
+    fn fill(cx: &Cx, call: &Call, busy: &Busy, outcome: &mut Value) -> Result<(), Refusal> {
+        let item = symbol(call.args.get("symbol").unwrap_or(&Value::Null))?;
+        let from = (call.args.get("from").and_then(Value::as_i64))
+            .ok_or_else(|| bad_args("`from` is UTC seconds"))?;
+        let name = ticker(&item);
+        let one = std::slice::from_ref(&item);
+        busy.say(format!("backfill {name}: reading what Taji holds"));
+        let held = held_days(cx, one)?.remove(&item).unwrap_or_default();
+        // The plugin reads no clock: the newest day Taji holds is the backfill's end.
+        let Some(&(newest_from, to)) = held.last() else {
+            return Err(Refusal::new(
+                409,
+                "fetch_first",
+                format!("Taji holds no chain of {item} to backfill up to: read its chain first"),
+            ));
+        };
+        let newest = ny_date(newest_from)?;
+        let at = read_end(to);
+        outcome["at"] = json!(at);
+        if from > at {
+            return Err(bad_args(format!(
+                "`from` {from} is past the newest chain day Taji holds of {item}, {newest}"
+            )));
+        }
+        let held_dates = (held.iter())
+            .map(|&(f, _)| ny_date(f))
+            .collect::<Result<BTreeSet<Date>, _>>()?;
+        let first = ny_date(from)?;
+        let (mut kept_days, mut lacking) = (Vec::new(), Vec::new());
+        let mut day = first;
+        while day <= newest {
+            if held_dates.contains(&day) {
+                kept_days.push(day);
+            } else if !matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday) {
+                lacking.push(day);
+            }
+            day = day.checked_add(1.day()).map_err(bad)?;
+        }
+        let dates = |d: &[Date]| d.iter().map(ToString::to_string).collect::<Vec<_>>();
+        outcome["held"] = json!(dates(&kept_days));
+        if let Some(fits) = lacking.len().checked_sub(BACKFILL_DAYS).map(|n| lacking[n]) {
+            return Err(bad_args(format!(
+                "a backfill buys at most {BACKFILL_DAYS} days a call, and {item} lacks {} from {first}: backfill from {fits} first, then again from earlier",
+                lacking.len()
+            )));
+        }
+
+        let bought = Self::buy_days(cx, call, busy, &item, &lacking, outcome);
+        busy.say(format!("backfill {name}: reading the days back"));
+        // Only the days held once the buys are done: a bought day may land no chain.
+        let after = held_days(cx, one)?.remove(&item).unwrap_or_default();
+        let mut span = Vec::new();
+        for (f, t) in after {
+            if (first..=newest).contains(&ny_date(f)?) {
+                span.push((f, t));
+            }
+        }
+        let (mut days, mut missing) = (Vec::new(), Vec::new());
+        for (f, t) in runs(span) {
+            let unheld = scan_closes(
+                cx,
+                vec![item.clone()],
+                (f.max(from), read_end(t)),
+                |_, p| {
+                    days.push(json!({
+                        "date": ny_date(p.ts_utc)?.to_string(),
+                        "ts_utc": p.ts_utc,
+                        "spot": p.spot,
+                        "net": p.snapshot.levels.net,
+                        "flip": dec_opt(p.snapshot.levels.flip),
+                    }));
+                    Ok(())
+                },
+            )?;
+            for m in &unheld {
+                missing.push(json!({
+                    "from": ny_date(f)?.to_string(),
+                    "to": ny_date(t - 1)?.to_string(),
+                    "refusal": unread(m),
+                }));
+            }
+        }
+        outcome["days"] = json!(days);
+        outcome["missing"] = json!(missing);
+        bought
+    }
+
+    /// Quotes every day of `lacking`, then buys each, inside `call`; a day is
+    /// bought once Taji holds a chain of it after its buy. Stops at the first
+    /// refusal, and at a buy after which Taji holds no chain of its day:
+    /// `/fetch` buys a chain as of now, so no buy lands a past day yet.
+    fn buy_days(
+        cx: &Cx,
+        call: &Call,
+        busy: &Busy,
+        item: &str,
+        lacking: &[Date],
+        outcome: &mut Value,
+    ) -> Result<(), Refusal> {
+        let (name, n) = (ticker(item), lacking.len());
+        let mut quote = Decimal::ZERO;
+        for (i, day) in lacking.iter().enumerate() {
+            busy.say(format!("backfill {name}: quoting {day}, {} of {n}", i + 1));
+            let q = cx.buy(&day_buy(call, item, *day)?.quote())?;
+            quote += (q["cost_usd"].as_str())
+                .and_then(|c| c.parse::<Decimal>().ok())
+                .unwrap_or_default();
+            outcome["quote_usd"] = json!(quote);
+        }
+        let (mut bought, one) = (Vec::new(), [item.to_owned()]);
+        for (i, day) in lacking.iter().enumerate() {
+            busy.say(format!("backfill {name}: buying {day}, {} of {n}", i + 1));
+            cx.buy(&day_buy(call, item, *day)?)?;
+            let held = held_days(cx, &one)?;
+            let landed = (held.get(item).into_iter().flatten())
+                .any(|&(from, _)| ny_date(from).is_ok_and(|d| d == *day));
+            if !landed {
+                return Err(Refusal::new(
+                    502,
+                    "not_landed",
+                    format!(
+                        "a buy of {item}'s chain of {day} was answered, but Taji holds no chain of that day after it"
+                    ),
+                ));
+            }
+            bought.push(day.to_string());
+            outcome["bought"] = json!(bought);
+        }
+        Ok(())
+    }
+}
+
+/// A buy of `item`'s chain over New York `day` alone, inside `call`.
+fn day_buy(call: &Call, item: &str, day: Date) -> Result<Buy, Refusal> {
+    let next = day.checked_add(1.day()).map_err(bad)?;
+    Ok(Buy::of(call, "chains")
+        .word("symbols", item)
+        .word("from", ny_start(day)?)
+        .word("at", read_end(ny_start(next)?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: i64 = 1_796_168_618;
+
+    fn ny_ts(day: Date, h: i8, m: i8, s: i8) -> i64 {
+        day.at(h, m, s, 0)
+            .in_tz(NY)
+            .unwrap()
+            .timestamp()
+            .as_second()
+    }
+
+    #[test]
+    fn cut_caps_at_to_or_day_end() {
+        let day = Date::constant(2026, 6, 15);
+        let to_21 = ny_ts(day, 21, 0, 0);
+        assert_eq!(cut(day, to_21).unwrap(), to_21);
+
+        let next_day_noon = ny_ts(day.checked_add(1.day()).unwrap(), 12, 0, 0);
+        assert_eq!(cut(day, next_day_noon).unwrap(), ny_ts(day, 23, 59, 59));
+    }
+
+    #[test]
+    fn the_cut_reaches_a_snapshot_inside_the_spans_last_second() {
+        let day = Date::constant(2026, 6, 15);
+        let to = ny_ts(day, 21, 0, 0);
+        let snapshot_us = (to - 1) * 1_000_000 + 500_000;
+        assert!(snapshot_us <= cut(day, to).unwrap() * 1_000_000);
+    }
+
+    fn page(second: i64) -> Batch<Chains> {
+        let row = serde_json::json!({
+            "underlying": "$SPX", "snapshot_dt": second * 1_000_000 + 5, "contract": "SPX",
+            "root": "SPX", "expiry": "2026-12-01", "strike": "5000", "right": "call", "listed": true,
+            "computed": [],
+        });
+        Batch {
+            rows: vec![serde_json::from_value(row).unwrap()],
+            knowable_utc: AT,
+            knowable_ms: AT * 1000,
+            symbol: None,
+            shut: None,
+            gap: None,
+            spot: None,
+            scope: None,
+            cursor: None,
+            provider: None,
+            sampled: false,
+            delay_s: None,
+        }
+    }
+
+    fn priced_row(second: i64, spot: Option<&str>) -> Chain {
+        serde_json::from_value(serde_json::json!({
+            "underlying": "$SPX", "snapshot_dt": second * 1_000_000, "contract": "SPX",
+            "root": "SPX", "expiry": "2026-12-18", "strike": "6050", "right": "call", "listed": true,
+            "spot": spot, "open_interest": "1000", "iv": "0.2", "computed": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_prior_close_asks_ten_days_before_from_and_a_bar_ending_after_t_is_none() {
+        let bar = serde_json::from_value(serde_json::json!({
+            "symbol": "$SPX", "start_dt": (AT - 3_600) * 1_000_000, "knowable": AT * 1_000_000,
+            "open": "1", "high": "1", "low": "1", "close": "1", "volume": "0",
+        }))
+        .unwrap();
+        let get = |at: i64, from: i64| {
+            assert_eq!((at, from), (AT, AT - 3_600 - 10 * 86_400));
+            Ok(Batch {
+                rows: vec![bar],
+                knowable_utc: AT,
+                knowable_ms: AT * 1000,
+                symbol: None,
+                shut: None,
+                gap: None,
+                spot: None,
+                scope: None,
+                cursor: None,
+                provider: None,
+                sampled: false,
+                delay_s: None,
+            })
+        };
+        let closes = prior_close(AT - 3_600, AT, get).unwrap().unwrap();
+        assert_eq!(closes.at(AT - 1), None);
+        assert_eq!(closes.at(AT + 1), Some(Decimal::ONE));
+    }
+
+    #[test]
+    fn a_future_option_batch_priced_black76_puts_the_call_wall_at_the_heaped_strike() {
+        let contract = |strike: &str, oi: &str| -> Chain {
+            serde_json::from_value(serde_json::json!({
+                "underlying": "NQZ26", "snapshot_dt": AT * 1_000_000, "contract": "NQZ26",
+                "root": "NQ", "expiry": "2026-12-18", "strike": strike, "right": "call",
+                "listed": true, "multiplier": "20", "open_interest": oi, "iv": "0.2", "computed": [],
+            }))
+            .unwrap()
+        };
+        let mut batch = page(AT);
+        batch.rows = vec![
+            contract("21400", "100"),
+            contract("21480", "5000"),
+            contract("21560", "100"),
+        ];
+        batch.spot = Some("21450".parse().unwrap());
+        let o = opts("gamma", "all", "usd", 4.0, 15.0, true);
+        let row = levels(&price_batch(&batch, &o).unwrap());
+        assert_eq!(row.call_wall, Some("21480".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_snapshot_stating_no_spot_is_priced_at_the_spot_a_read_at_its_second_states() {
+        let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
+        let (older, newer) = (AT - 120, AT - 60);
+        let spot = |s: &str| Some(s.parse::<Decimal>().unwrap());
+        let get = |at: i64, from: Option<i64>| {
+            let rows = match (at, from) {
+                (AT, None) => vec![priced_row(older, None), priced_row(newer, Some("6020"))],
+                (AT, Some(_)) => vec![],
+                (t, None) if t == older => vec![priced_row(older, None)],
+                asked => panic!("no read {asked:?}"),
+            };
+            let spot = if at == older {
+                spot("6000")
+            } else {
+                spot("6030")
+            };
+            Ok(Batch {
+                rows,
+                knowable_utc: at,
+                knowable_ms: at * 1000,
+                symbol: None,
+                shut: None,
+                gap: None,
+                spot,
+                scope: None,
+                cursor: None,
+                provider: None,
+                sampled: false,
+                delay_s: None,
+            })
+        };
+        let priced = read_day(AT, get, &o).unwrap();
+        let spots: Vec<_> = priced.iter().map(|p| (p.ts_utc, Some(p.spot))).collect();
+        assert_eq!(spots, [(older, spot("6000")), (newer, spot("6020"))]);
+    }
+
+    /// The kernel refuses a `from` not before the read's `at`, as `get/chains` does.
+    #[test]
+    fn a_day_whose_newest_snapshot_is_in_the_reads_last_second_asks_no_empty_span() {
+        let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
+        for newest in [AT, AT - 1] {
+            let get = |_, from: Option<i64>| match from {
+                Some(f) if f >= AT => Err(Refusal::new(
+                    400,
+                    "bad_ask",
+                    format!("from {f} is not before to {AT}"),
+                )),
+                _ => Ok(page(newest)),
+            };
+            read_day(AT, get, &o).unwrap_or_else(|r| panic!("{}: {}", r.error, r.reason));
+        }
+    }
+}

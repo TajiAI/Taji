@@ -1,0 +1,7 @@
+[
+  {"name": "quote", "method": "GET", "route": "/get/quotes?symbols=equity:SPY"},
+  {"name": "price", "method": "POST", "route": "/verb/desk/{desk}/watches/add", "body": {"symbol": "equity:SPY", "when": "crosses_up", "price": "{quote.[0].last | ceil + 5}", "trigger": "once", "message": "SPY is through my level"}},
+  {"name": "plot", "method": "POST", "route": "/verb/desk/{desk}/watches/add", "body": {"symbol": "equity:SPY", "when": "crosses_up", "of": {"indicator": {"name": "rsi", "params": {"length": 14}, "plot": "rsi"}}, "price": 70, "interval": "D", "trigger": "every", "message": "SPY's daily RSI crossed 70"}},
+  {"name": "pane", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "alerts", "position": "right"}},
+  {"name": "watches", "method": "GET", "route": "/read/desk/{desk}/watches", "until": "length == 2 and .[1].of_value != null", "shot": "{pane.pane_ids[0]}"}
+]

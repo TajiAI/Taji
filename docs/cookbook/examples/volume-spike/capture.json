@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-04",
+  "commit": "51d98f526d7506ab8a3c62347a13afbe45f48a13",
+  "ran": "Linux 6.12.118+deb13-amd64 x86_64",
+  "sources": {
+    "volume_spike.rs": "dd6144fa33eadc2051edbb41aaec4c9f77516944d93432c435ab4621b1fe7bed"
+  },
+  "outputs": {
+    "shot.png": "7f032742d9c836b5cfec8096cb82ec81a2af96650e741228e4cfd28b5396261c",
+    "volume_spike.json": "1f5011d50f7fabcd1df1276491bc154353a55714e2b281937bd2d70c8062222e"
+  }
+}

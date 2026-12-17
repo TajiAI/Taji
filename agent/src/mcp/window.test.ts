@@ -1,0 +1,47 @@
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { stub, unstub } from "./stub";
+import { openWindow, type Wire } from "./wire";
+
+// A first window whose `taji ui` keeps running, on a state dir of its own.
+const dir = mkdtempSync(join(tmpdir(), "taji-window-"));
+const taji = stub(dir, "taji", "await Bun.sleep(3000);\n");
+const held = { bin: process.env.TAJI_BIN, state: process.env.TAJI_STATE_DIR };
+process.env.TAJI_BIN = taji;
+process.env.TAJI_STATE_DIR = dir;
+afterAll(() => {
+  for (const [key, value] of [["TAJI_BIN", held.bin], ["TAJI_STATE_DIR", held.state]] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  unstub(dir);
+});
+
+/** A kernel whose `ui/clients` reads `counts` in turn, the last one ever after, and how many reads it has answered. */
+function counting(...counts: number[]) {
+  const kernel = {
+    reads: 0,
+    wire: {
+      read: async () => {
+        kernel.reads++;
+        return { status: 200, body: { clients: counts.length > 1 ? counts.shift() : counts[0] } };
+      },
+    } as unknown as Wire,
+  };
+  return kernel;
+}
+
+test("a window the kernel never counts is not open: the wait ends in a refusal naming the log", async () => {
+  const refused = await openWindow([], counting(1).wire, 600).then(() => null, (error: Error) => error.message);
+  expect(refused).toContain("Taji's window has not loaded after 0.6 s");
+  expect(refused).toContain(join(dir, "window.log"));
+});
+
+test("a window the kernel counts is open as soon as it does", async () => {
+  const kernel = counting(1, 1, 1, 2);
+  await openWindow([], kernel.wire);
+  // The count's rise ended the wait: the stub `taji` still runs, and the polls stopped at the read that said 2.
+  expect(kernel.reads).toBe(4);
+});

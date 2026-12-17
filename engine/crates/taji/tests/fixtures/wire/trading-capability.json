@@ -1,0 +1,74 @@
+{
+  "activate": {
+    "crypto": "taji",
+    "equity": "taji",
+    "future": "taji",
+    "future_option": null,
+    "option": "taji"
+  },
+  "capabilities": {
+    "data": false,
+    "index_underlyings": false,
+    "multi_leg": false,
+    "orders": {
+      "constraints": [],
+      "fractional": true,
+      "kinds": [
+        "market",
+        "limit",
+        "stop",
+        "stop_limit",
+        "trailing_stop",
+        "moc",
+        "moo",
+        "loo",
+        "loc",
+        "bracket",
+        "oto",
+        "oco",
+        "multi_bracket"
+      ],
+      "notional": true,
+      "sessions": {
+        "24h": true,
+        "extended": true,
+        "post": false,
+        "pre": false,
+        "regular": true
+      },
+      "short": "Yes",
+      "tifs": [
+        "day",
+        "gtc",
+        "gtd",
+        "ioc",
+        "fok"
+      ]
+    },
+    "trade": true
+  },
+  "protection": {
+    "bracket_depth": 1,
+    "duplicate_protective_ok": "Unverified",
+    "native_bracket": "PairOnPosition",
+    "oco": true,
+    "resting_protective": {
+      "Scoped": {
+        "direction": "Any",
+        "entry_window": null,
+        "sessions": {
+          "24h": false,
+          "extended": false,
+          "post": false,
+          "pre": false,
+          "regular": true
+        },
+        "structure": "SingleLegOnly"
+      }
+    }
+  },
+  "replace": {
+    "lmt": "Yes",
+    "stp": "Yes"
+  }
+}

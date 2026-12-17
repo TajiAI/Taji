@@ -1,0 +1,43 @@
+/* One approval (ApprovalCard.tsx): Taji glass, as every float (`base.css` `.float`), or the phone's sheet's body. Head (who
+   asks and the stage, the verb, the stakes) and foot never shrink; the middle scrolls, so the buttons stay in view at any
+   height the column allows. A live or standing act shows only in its StageTag or LiveMark */
+.ask,.ask.float{display:flex;flex-direction:column;gap:var(--sp-6);min-height:0;font-size:var(--fs-ui);color:var(--ink-2);pointer-events:auto}
+.ask.float{padding:var(--sp-12) var(--sp-16)}
+.ask-head,.ask-foot{flex:none}
+.ask-head{display:flex;flex-direction:column;gap:var(--sp-4)}
+.ask-body{display:flex;flex-direction:column;gap:var(--sp-6);min-height:0;overflow-y:auto}
+.ask-by{display:flex;align-items:center;gap:var(--sp-8);min-width:0}
+.ask-stage{display:inline-flex;align-items:center;margin-left:auto}
+.ask-verb{margin:0;font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
+.ask-sentence{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.ask-acct{display:flex;align-items:center;gap:var(--sp-8);color:var(--ink)}
+.ask-rows{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-2) var(--sp-12);margin:0;padding-top:var(--sp-6);border-top:1px solid var(--hair-glass)}
+.ask-rows div{display:contents}
+.ask-rows dt{color:var(--ink-2)}
+.ask-rows dd{margin:0;text-align:end;color:var(--ink);overflow-wrap:anywhere}
+.ask-rows [data-warn] dd{color:var(--down)}
+.ask-cap{margin:0;font-size:var(--fs-dense);color:var(--ink-2)}
+.ask-reason{display:flex;flex-direction:column;gap:var(--sp-4)}
+.ask-well{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-4);padding:var(--sp-8) var(--sp-12);border-radius:var(--r-well);background:var(--well)}
+.ask-reason-text{display:-webkit-box;margin:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.ask-reason-text[data-open]{display:block}
+.ask-more{padding:0;border:0;background:none;font-size:var(--fs-dense);color:var(--ink-2);cursor:pointer}
+.ask-why,.ask-waits{margin:0}
+.ask-waits{color:var(--ink)}
+/* an origin line: its said in the why's type, the badge cut to what the line leaves, the whole in its tip; with no hover
+   to show a tip (the phone), the badge wraps */
+.ask-origin{display:flex;margin:0;min-width:0}
+.ask-origin .badge{margin-left:.25em;font-size:inherit;line-height:inherit}
+@media (hover:none){.ask-origin{display:block}.ask-origin .badge{margin-left:0;white-space:normal}}
+.ask-said{color:var(--down);overflow-wrap:anywhere}
+.ask-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--sp-8);margin-top:var(--sp-4)}
+.ask-acts{display:flex;gap:var(--sp-8);margin-left:auto}
+.ask-left{margin-right:auto;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
+.ask-warn{flex-basis:100%;margin:0;color:var(--ink)}
+/* the phone's sheet: its words at arm's length, the primary over Decline, each full width, its label wrapping */
+.ask--sheet{padding:var(--sp-4) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom));font-size:var(--fs-page-line)}
+.ask--sheet .ask-verb{font-size:var(--fs-lead)}
+.ask--sheet .ask-foot{display:grid;justify-content:stretch;gap:var(--sp-16);margin-top:var(--sp-8)}
+.ask--sheet .ask-foot .glass-ui-button__label{height:auto;min-height:50px;padding-block:var(--sp-8);white-space:normal;text-align:center;line-height:1.25}
+.ask-ended{margin:0;font-size:var(--fs-page-body);font-weight:600;color:var(--ink)}
+@media (pointer:coarse){.ask .glass-ui-button{min-height:44px}.ask-acts{gap:var(--sp-16)}}

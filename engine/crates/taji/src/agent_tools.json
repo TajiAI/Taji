@@ -1,0 +1,24 @@
+{
+  "read": [
+    "describe",
+    "link_choose",
+    "read",
+    "wait"
+  ],
+  "asks": {
+    "commit": {
+      "account": false,
+      "live": false,
+      "on": [
+        "route"
+      ]
+    },
+    "order": {
+      "account": false,
+      "live": false,
+      "on": [
+        "route"
+      ]
+    }
+  }
+}

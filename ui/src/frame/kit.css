@@ -1,0 +1,9 @@
+/* The kit's sheets a framed plugin's document loads first (`GET /app/frame/kit.css`): `sheets.ts`'s kit four, then the
+   frame's own, its fonts inlined (`vite.config.ts`). */
+@import "@taji/kit/fonts.css";
+@import "@taji/kit/tokens.css";
+@import "@taji/kit/base.css";
+@import "@taji/kit/warm.css";
+@import "@taji/kit/frame.css";
+/* The frame's root takes what a window `.pane-body` gives a pane (`shell.css`): a flex column, and its type. */
+#root{display:flex;flex-direction:column;--fs-micro:12px;--fs-figure:24px;--lh-dense:18px;--lh-body:19px}

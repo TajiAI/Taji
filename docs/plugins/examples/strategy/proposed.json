@@ -1,0 +1,14 @@
+{
+  "rows": [
+    {
+      "digest": "<sha256>",
+      "key": "seat:01a241ad-34c0-75ea-b767-427c00000002/strategy/scheduled_buy",
+      "name": "scheduled_buy"
+    },
+    {
+      "digest": "<sha256>",
+      "key": "seat:01a241ad-34c0-75ea-b767-427c00000002/strategy/on_call",
+      "name": "on_call"
+    }
+  ]
+}

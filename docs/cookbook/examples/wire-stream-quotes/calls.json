@@ -1,0 +1,3 @@
+[
+  {"name": "frames", "stream": "/ws/market", "body": {"type": "stream", "id": "q1", "product": "quotes", "symbols": ["equity:SPY"], "session": "regular"}, "take": 4}
+]

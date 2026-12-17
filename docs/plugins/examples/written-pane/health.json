@@ -1,0 +1,11 @@
+{
+  "state": "live",
+  "processes": [
+    {
+      "name": "window",
+      "faults": [],
+      "log_tail": []
+    }
+  ],
+  "rows": {}
+}

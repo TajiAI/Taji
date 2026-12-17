@@ -1,0 +1,25 @@
+id = "shorts"
+name = "Short interest"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.py"]
+
+[process.python]
+
+[grants.net]
+hosts = ["127.0.0.1:47391"]
+
+[[sources]]
+id = "shorts"
+reads = [{ class = "equity", product = "shorts.interest", span = "history" }]
+
+[[products]]
+name = "interest"
+description = "Shares sold short at each settlement date, as the vendor reports them."
+shape = "values"
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "short_interest", type = "int" },
+]

@@ -1,0 +1,119 @@
+id = "taji"
+name = "Taji"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[[sources]]
+id = "taji"
+reads = [
+  { class = "equity", product = "taji.sessions", span = "history" },
+  { class = "future", product = "taji.sessions", span = "history" },
+  { class = "equity", product = "taji.paths", span = "history" },
+  { class = "index", product = "taji.paths", span = "history" },
+  { class = "future", product = "taji.paths", span = "history" },
+  { class = "crypto", product = "taji.paths", span = "history" },
+]
+
+[[products]]
+name = "sessions"
+description = "One row per regular session: its opening gap and the prior session's, week's, month's and swing levels."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+model = "Prior, week and month levels from the session bars before the session (an equity's D bars, a future's regular 30m bars), swings a high or low beyond the 5 sessions each side, ATR(14, RMA) at the prior session; the gap off the session's first regular bar at the bar word's tier."
+words = [
+  { name = "bar", type = "string", values = ["1m", "5m", "15m", "30m"], default = "1m", doc = "The tier whose first regular bar opens the session." },
+]
+columns = [
+  { name = "ts_utc", type = "int", doc = "The session's regular open." },
+  { name = "open", type = "decimal", unit = "price", doc = "The first regular bar's open." },
+  { name = "prior_close", type = "decimal", unit = "price" },
+  { name = "prior_high", type = "decimal", unit = "price" },
+  { name = "prior_low", type = "decimal", unit = "price" },
+  { name = "week_high", type = "decimal", unit = "price", nullable = true, doc = "The calendar week before the session's." },
+  { name = "week_low", type = "decimal", unit = "price", nullable = true },
+  { name = "month_high", type = "decimal", unit = "price", nullable = true, doc = "The calendar month before the session's." },
+  { name = "month_low", type = "decimal", unit = "price", nullable = true },
+  { name = "swing_above", type = "decimal", unit = "price", nullable = true, doc = "The confirmed swing high nearest above the open." },
+  { name = "swing_below", type = "decimal", unit = "price", nullable = true, doc = "The confirmed swing low nearest below the open." },
+  { name = "gap_pct", type = "float", unit = "percent", doc = "The open over the prior close, less one." },
+  { name = "gap_atr", type = "float", unit = "ratio", nullable = true, doc = "The gap over the prior session's ATR; null before 14 session bars." },
+  { name = "outside", type = "string", doc = "above, below or inside the prior session's range." },
+  { name = "basis", type = "string", doc = "The bars' adjustment; raw for a future." },
+]
+
+[[products]]
+name = "paths"
+description = "A path study's bands and paths: from today's entry, one row per bar offset of its span, the price at five percentiles and on each past period's path."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+model = "The entry bar's close times one plus each percentile of the study's past mean paths at that offset, and times one plus each period's mean path there, the nearest days' first; the first row at the entry bar, each next one bar on the study's session calendar. No rows under the floor of 30 periods, for a symbol other than the study's, or with no entry still forming."
+words = [
+  { name = "study", type = "string", default = "", doc = "The path study's id." },
+]
+columns = [
+  { name = "ts_utc", type = "int", doc = "The start of the bar at this offset from entry." },
+  { name = "p10", type = "float", unit = "price" },
+  { name = "p25", type = "float", unit = "price" },
+  { name = "median", type = "float", unit = "price" },
+  { name = "p75", type = "float", unit = "price" },
+  { name = "p90", type = "float", unit = "price" },
+  { name = "n", type = "int", doc = "The periods behind the percentiles." },
+  { name = "inside", type = "int", doc = "Periods whose end lies within the 25th–75th percentile at the end." },
+  { name = "lines", type = "list<float>", unit = "price", doc = "Each period's price at this offset off the entry close: the nearest days' first, then the rest in time order." },
+  { name = "near", type = "int", doc = "How many of lines, from the first, are the nearest days." },
+]
+
+[[ui.layers]]
+id = "taji.session_levels"
+label = "Session levels"
+product = "taji.sessions"
+renderer = "taji.levels"
+slot = "above"
+style = [
+  { name = "columns", type = "string", default = "prior_close,prior_high,prior_low,week_high,week_low,month_high,month_low,swing_above,swing_below", doc = "Which price columns draw, comma-separated." },
+  { name = "emphasis", type = "string", default = "prior_close", doc = "The column drawn solid in the accent." },
+]
+
+[[ui.layers]]
+id = "taji.path_bands"
+label = "Path bands"
+product = "taji.paths"
+renderer = "taji.levels"
+slot = "above"
+future = true
+style = [
+  { name = "path", type = "string", values = ["flat", "step"], default = "step", doc = "Stepped from offset to offset." },
+  { name = "count", type = "string", default = "n", doc = "The column each label ends with." },
+  { name = "tone", type = "string", values = ["each", "one"], default = "one", doc = "One colour for every band, so none reads as up or down." },
+  { name = "emphasis", type = "string", default = "median", doc = "The band drawn solid in the accent." },
+  { name = "fill", type = "string", default = "p10:p90,p25:p75", doc = "The lo:hi column pairs filled between, comma-separated." },
+  { name = "inside", type = "string", default = "inside", doc = "The count labelled in the last filled band." },
+]
+
+[[ui.layers]]
+id = "taji.path_fan"
+label = "Path fan"
+product = "taji.paths"
+renderer = "taji.levels"
+slot = "above"
+future = true
+style = [
+  { name = "columns", type = "string", default = "lines", doc = "The list column whose entries draw as lines." },
+  { name = "lit", type = "string", default = "near", doc = "The count of leading lines drawn lit; empty draws every path alike." },
+]
+
+[[ui.panes]]
+kind = "taji.table"
+label = "Table"
+
+[[ui.panes]]
+kind = "taji.card"
+label = "Card"
+
+[[ui.panes]]
+kind = "taji.profile"
+label = "Profile"
+
+[[ui.panes]]
+kind = "taji.levels"
+label = "Levels"

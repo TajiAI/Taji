@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-04",
+  "commit": "837dffbdf1a3c257af22188ec0a22c558b00d8c6",
+  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "sources": {
+    "calls.json": "4e88e62e499c933afa76fe0cfef8d844378640a1b22a30f67c37ecc566834a11",
+    "plugins": "726aea849ec6210658178a5141aaf32da2629677198e01d70ab8fc203b898365",
+    "setup.sh": "3087f2855a956fe864dbad3d4d80115aaec3362a8130e21c10e9477eaeaafa5d",
+    "typical.rs": "31112906c3a420d1b74e284b74ec8536027e46177b9cd65e138396c31c971244"
+  },
+  "outputs": {
+    "bars.json": "1a64d880c63f4279265cd236514b696a795d4743f602dee152efe89719acea05",
+    "bind.json": "702f036a6abae2bc868b77c38f4b9781c2cd5df1096b07b292b9dc768cb63425",
+    "chart.json": "724fe3c2bf1bde7e9de61c8306ed82790ad52432e8dbc36b1b5c2c70d3aec043",
+    "keep.json": "9951e636331ec34ec5a97ada8a8ef71aefd11d4d3ee6f8bcd1d5e235cc100bf4",
+    "layouts.json": "0c0a51ba39ff57a4125dfc67ce91c9b2900ba482ac384c7a0ee00fdde81c7118",
+    "memo.json": "ad7bd6b181e13bfbcc7b20136346b3e8579b98d7cd6d0673e827518363c46897",
+    "pane.json": "db0b6f2e5191031bce95ec288a0242119d58b2492d0baad6b9b81fdc4aec50c5",
+    "pin.json": "725c8d0b1faf5ba6b76cc8ea94bfca6c805998f7a0cfd08952d4b8f73c1b0a2b",
+    "shot.png": "48e6d9f4e14c658e5dceb815c64a9e50deff6d00799f21f6fb0a75c6c036b71d",
+    "write.json": "294061e4401932db12719c27244255284b7af338ea03e4df530dda56d406683a"
+  }
+}

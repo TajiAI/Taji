@@ -1,0 +1,12 @@
+{
+  "id": "samplefeed",
+  "kind": "plugin",
+  "title": "Samplefeed",
+  "about": "",
+  "origin": "plugin",
+  "plugin": "samplefeed",
+  "version": "0.1.0",
+  "needs": [],
+  "uses": [],
+  "readiness": []
+}

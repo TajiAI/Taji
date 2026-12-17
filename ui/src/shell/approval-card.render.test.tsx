@@ -1,0 +1,190 @@
+// One approval card per state: its level off the stakes, the standing act's two presses, a warn row, the agent's reason,
+// the sheet's end, busy and a down link; and no surface word that is Taji's machinery or the generic tool prompt's.
+import { mountIn, press, registerDom } from "@taji/kit/test/dom";
+import { afterEach, expect, test } from "bun:test";
+import type { components } from "@taji/wire";
+
+registerDom("http://localhost/app/");
+const { default: ApprovalCard } = await import("./ApprovalCard");
+type Props = Parameters<typeof ApprovalCard>[0];
+type Stakes = components["schemas"]["Stakes"];
+
+const STAKES: Stakes = {
+  verb: "Place order",
+  sentence: "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop",
+  side: "paper",
+  standing: false,
+  notional: "1850.00",
+  buying_power_pct: "1.80",
+  stops: [],
+  risk: null,
+  fee: null,
+  rationale: null,
+  details: [
+    { label: "Order", value: "Buy 10 AAPL limit 185.00, day", warn: false },
+    { label: "Cost", value: "$1,850.00", warn: false },
+    { label: "Stop", value: "None", warn: true },
+  ],
+};
+
+let calls: string[] = [];
+afterEach(() => {
+  calls = [];
+  document.body.innerHTML = "";
+});
+const draw = (over: Partial<Props> = {}, stakes: Partial<Stakes> = {}) =>
+  mountIn(
+    <ApprovalCard
+      surface="card"
+      id="a"
+      eid="approvals.card"
+      by={<span>Claude Code</span>}
+      agent="Claude Code"
+      stakes={{ ...STAKES, ...stakes }}
+      account={null}
+      why="Approvals are on for this account."
+      origin={[]}
+      waits={null}
+      minutesLeft={58}
+      busy={false}
+      refused={null}
+      blocked={null}
+      ended={null}
+      onApprove={() => calls.push("approve")}
+      onDecline={() => calls.push("decline")}
+      onDone={() => calls.push("done")}
+      {...over}
+    />,
+  );
+const q = (host: HTMLElement, eid: string) => host.querySelector<HTMLButtonElement>(`[data-eid="${eid}"]`);
+
+test("plain: paper's tag, the verb as title and primary, the sentence describing the region, Decline before it", async () => {
+  const host = await draw();
+  const card = host.querySelector(".ask")!;
+  expect(card.getAttribute("data-level")).toBe("plain");
+  expect(card.querySelector(".acct-stage")?.textContent).toBe("Paper");
+  expect(document.getElementById(card.getAttribute("aria-labelledby")!)?.textContent).toBe("Place order");
+  expect(document.getElementById(card.getAttribute("aria-describedby")!)?.textContent).toBe(STAKES.sentence);
+  expect([...card.querySelectorAll("button")].map((one) => one.textContent)).toEqual(["Decline", "Place order"]);
+  expect(q(host, "approvals.approve")!.getAttribute("data-variant")).toBe("prominent");
+  expect(host.textContent).toContain("58 min left");
+  expect(document.activeElement).toBe(document.body);
+  await press(q(host, "approvals.approve")!);
+  await press(q(host, "approvals.decline")!);
+  expect(calls).toEqual(["approve", "decline"]);
+});
+
+test("live: the Live tag and the live level, one press approves", async () => {
+  const host = await draw({}, { side: "live" });
+  expect(host.querySelector(".ask")!.getAttribute("data-level")).toBe("live");
+  expect(host.querySelector(".acct-stage.live")?.textContent).toBe("Live");
+  expect(host.querySelector('[data-eid="approvals.live"]')).toBeNull();
+  await press(q(host, "approvals.approve")!);
+  expect(calls).toEqual(["approve"]);
+});
+
+test("sim: the Sim tag at the plain level", async () => {
+  const host = await draw({}, { side: "sim" });
+  expect(host.querySelector(".ask")!.getAttribute("data-level")).toBe("plain");
+  expect(host.querySelector(".acct-stage")?.textContent).toBe("Sim");
+});
+
+test("standing: the first press asks again, Back restores, the second press approves once", async () => {
+  const host = await draw({}, { side: "live", standing: true, verb: "Arm strategy", sentence: "Arm orb on a live account · up to $5,000.00 at a time" });
+  expect(host.querySelector(".ask")!.getAttribute("data-level")).toBe("standing");
+  expect(host.querySelector('[data-eid="approvals.live"]')?.textContent).toBe("LIVE");
+  expect(host.querySelector(".acct-stage")).toBeNull();
+  expect(q(host, "approvals.approve")!.getAttribute("data-variant")).toBe("prominent");
+  await press(q(host, "approvals.approve")!);
+  expect(calls).toEqual([]);
+  expect(host.querySelector('[data-eid="approvals.confirm"]')?.textContent).toContain("This lets it place orders with real money without asking you again.");
+  expect(q(host, "approvals.decline")).toBeNull();
+  await press(q(host, "approvals.back")!);
+  expect(host.querySelector('[data-eid="approvals.confirm"]')).toBeNull();
+  expect(q(host, "approvals.decline")).not.toBeNull();
+  await press(q(host, "approvals.approve")!);
+  await press(q(host, "approvals.approve")!);
+  expect(calls).toEqual(["approve"]);
+});
+
+test("a warn row's value is marked; every row is the kernel's label and value", async () => {
+  const host = await draw();
+  const rows = [...host.querySelectorAll(".ask-rows > div")];
+  expect(rows.map((row) => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent, row.hasAttribute("data-warn")])).toEqual([
+    ["Order", "Buy 10 AAPL limit 185.00, day", false],
+    ["Cost", "$1,850.00", false],
+    ["Stop", "None", true],
+  ]);
+});
+
+test("a rationale sits under its agent's caption, clamped until More, and Less clamps it again", async () => {
+  const tall = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 200 });
+  try {
+    const host = await draw({}, { rationale: "Breakout over the opening range on twice the volume." });
+    expect(host.querySelector(".ask-reason .ask-cap")?.textContent).toBe("Claude Code's reason");
+    const text = host.querySelector(".ask-reason-text")!;
+    expect(text.textContent).toBe("Breakout over the opening range on twice the volume.");
+    expect(text.hasAttribute("data-open")).toBe(false);
+    const more = host.querySelector<HTMLButtonElement>(".ask-more")!;
+    expect([more.textContent, more.getAttribute("aria-expanded")]).toEqual(["More", "false"]);
+    await press(more);
+    expect(text.hasAttribute("data-open")).toBe(true);
+    expect([more.textContent, more.getAttribute("aria-expanded")]).toEqual(["Less", "true"]);
+    await press(more);
+    expect(text.hasAttribute("data-open")).toBe(false);
+  } finally {
+    if (tall) Object.defineProperty(HTMLElement.prototype, "scrollHeight", tall);
+  }
+});
+
+test("no rationale draws no caption", async () => {
+  const host = await draw();
+  expect(host.querySelector(".ask-reason")).toBeNull();
+  expect(host.textContent).not.toContain("reason");
+});
+
+test("the sheet's end draws its line and Done, and no primary", async () => {
+  const host = await draw({ surface: "sheet", ended: "Declined", minutesLeft: null });
+  expect(host.querySelector('[data-eid="approvals.ended"]')?.textContent).toBe("Declined");
+  expect(q(host, "approvals.approve")).toBeNull();
+  expect(q(host, "approvals.decline")).toBeNull();
+  await press(q(host, "approvals.done")!);
+  expect(calls).toEqual(["done"]);
+});
+
+test("the sheet's primary comes over Decline", async () => {
+  const host = await draw({ surface: "sheet", minutesLeft: null });
+  expect([...host.querySelectorAll(".ask-foot button")].map((one) => one.textContent)).toEqual(["Place order", "Decline"]);
+});
+
+test("busy disables both", async () => {
+  const host = await draw({ busy: true });
+  expect(q(host, "approvals.approve")!.disabled).toBe(true);
+  expect(q(host, "approvals.decline")!.disabled).toBe(true);
+});
+
+test("blocked disables the primary alone, described by the link's line", async () => {
+  const host = await draw({ blocked: { line: <p id="down">Can't reach your device</p>, describe: { "aria-describedby": "down" }, refused: true } });
+  expect(q(host, "approvals.approve")!.disabled).toBe(true);
+  expect(q(host, "approvals.approve")!.getAttribute("aria-describedby")).toBe("down");
+  expect(q(host, "approvals.decline")!.disabled).toBe(false);
+  expect(host.textContent).toContain("Can't reach your device");
+});
+
+test("waits draws Taji's line that it asks again", async () => {
+  const host = await draw({ waits: "Approvals are on for this account: Taji asks you again before it sends." });
+  expect(host.querySelector(".ask-waits")?.textContent).toBe("Approvals are on for this account: Taji asks you again before it sends.");
+});
+
+test("no surface word is the generic prompt's or Taji's machinery", async () => {
+  for (const over of [{}, { surface: "row" as const, minutesLeft: null }, { surface: "sheet" as const, minutesLeft: null }]) {
+    const host = await draw(over, { side: "live" });
+    const text = [...host.querySelectorAll("*")].filter((one) => one.children.length === 0).map((one) => one.textContent ?? "");
+    for (const word of text) {
+      expect(["Approve", "Allow", "Reject", "Deny"]).not.toContain(word);
+      expect(word).not.toMatch(/[a-z]+_[a-z]+|\w+\/\w+\/\w+/);
+    }
+    document.body.innerHTML = "";
+  }
+});

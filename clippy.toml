@@ -1,0 +1,11 @@
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "read the wall clock through taji_types::clock" },
+    { path = "jiff::Timestamp::now", reason = "read the wall clock through taji_types::clock" },
+    { path = "jiff::ZonedDateTime::now", reason = "read the wall clock through taji_types::clock" },
+    { path = "chrono::Utc::now", reason = "read the wall clock through taji_types::clock" },
+    { path = "chrono::Local::now", reason = "read the wall clock through taji_types::clock" },
+    { path = "time::OffsetDateTime::now_utc", reason = "read the wall clock through taji_types::clock" },
+    { path = "time::OffsetDateTime::now_local", reason = "read the wall clock through taji_types::clock" },
+    { path = "uuid::Uuid::now_v7", reason = "mint an id through taji_types::ids::mint" },
+    { path = "uuid::Uuid::new_v4", reason = "mint an id through taji_types::ids::mint" },
+]

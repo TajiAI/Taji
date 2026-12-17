@@ -1,0 +1,184 @@
+{
+  "id": "taji-gex.walls",
+  "kind": "layer",
+  "title": "GEX levels",
+  "about": "Each contract priced by Black-Scholes (Black-76 on futures) from its iv at the snapshot's spot, to its last trade time, at rate_pct.",
+  "origin": "plugin",
+  "plugin": "taji-gex",
+  "version": "0.1.0",
+  "needs": [
+    {
+      "product": "chains",
+      "span": "history",
+      "fields": [
+        "iv",
+        "open_interest"
+      ]
+    }
+  ],
+  "uses": [],
+  "readiness": [
+    {
+      "class": "equity",
+      "missing": [
+        {
+          "product": "chains",
+          "span": "history",
+          "providers": [
+            "alpaca",
+            "massive",
+            "robinhood-agentic",
+            "robinhood-web",
+            "schwab",
+            "tradestation",
+            "unusual-whales",
+            "yahoo"
+          ]
+        }
+      ],
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+    },
+    {
+      "class": "index",
+      "missing": [
+        {
+          "product": "chains",
+          "span": "history",
+          "providers": [
+            "alpaca",
+            "massive",
+            "robinhood-agentic",
+            "robinhood-web",
+            "schwab",
+            "tradestation",
+            "unusual-whales",
+            "yahoo"
+          ]
+        }
+      ],
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+    },
+    {
+      "class": "future",
+      "missing": [
+        {
+          "product": "chains",
+          "span": "history",
+          "providers": []
+        }
+      ],
+      "sentence": "Needs option chains on future options: no provider serves it"
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "expiries": {
+        "description": "Which expiries count.",
+        "type": "string",
+        "default": "all",
+        "enum": [
+          "all",
+          "0dte",
+          "week",
+          "month",
+          "front",
+          "to_friday",
+          "to_next_friday",
+          "to_opex",
+          "to_next_opex",
+          "to_q_opex"
+        ]
+      },
+      "lens": {
+        "description": "Which exposure.",
+        "type": "string",
+        "default": "gamma",
+        "enum": [
+          "gamma",
+          "delta",
+          "vanna",
+          "charm",
+          "vega",
+          "iv_oi",
+          "oi"
+        ]
+      },
+      "rate_pct": {
+        "description": "Risk-free rate, percent a year.",
+        "type": "number",
+        "default": 4,
+        "maximum": 20,
+        "minimum": 0
+      },
+      "style": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "description": "Which price columns draw, comma-separated.",
+            "type": "string",
+            "default": "flip,call_wall,put_wall,magnet,max_pain"
+          },
+          "emphasis": {
+            "description": "The column drawn solid in the accent.",
+            "type": "string",
+            "default": "flip"
+          },
+          "move": {
+            "description": "The expected move's low and high columns, as lo:hi: a bracket at the last row, the move and spot marked.",
+            "type": "string",
+            "default": ""
+          },
+          "names": {
+            "description": "Each level's words, as column=Words pairs, comma-separated.",
+            "type": "string",
+            "default": ""
+          },
+          "used": {
+            "description": "With move, the column of the move used, printed beside spot.",
+            "type": "string",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "x-order": [
+          "columns",
+          "emphasis",
+          "names",
+          "move",
+          "used"
+        ]
+      },
+      "units": {
+        "description": "Dollars, or the underlying's own units.",
+        "type": "string",
+        "default": "usd",
+        "enum": [
+          "usd",
+          "underlying"
+        ]
+      }
+    },
+    "x-order": [
+      "lens",
+      "expiries",
+      "units",
+      "rate_pct",
+      "style"
+    ]
+  },
+  "indicator": {
+    "name": "taji-gex.walls",
+    "short": "GEX levels",
+    "category": "Plugins",
+    "pane": "overlay",
+    "defaults": {
+      "expiries": "all",
+      "lens": "gamma",
+      "rate_pct": 4,
+      "units": "usd"
+    },
+    "plots": []
+  },
+  "streams": true
+}

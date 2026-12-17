@@ -1,0 +1,166 @@
+/* The stock card: sentences over the horizon table, the paths and the distribution, the fixed line at the foot.
+   Numbers tabular; the figures' marks in one series colour, the bands as two strengths of it. */
+/* every state of the pane in one root, the first paint's */
+.stock-pane{display:flex;flex-direction:column;min-width:0;height:100%}
+/* the card's tables size each column to its words and wrap a cell rather than cut it: a 301px pane keeps every unit */
+.stock-card .tbl table{table-layout:auto}
+.stock-card .tbl :is(th,td){white-space:normal;overflow:visible}
+.stock-card{display:flex;flex-direction:column;gap:var(--sp-12);font-size:var(--fs-body);line-height:var(--lh-body);color:var(--ink-2);font-variant-numeric:tabular-nums}
+.stock-card p,.stock-card h3,.stock-card ul,.stock-card dl{margin:0}
+.stock-head{display:flex;flex-direction:column;gap:var(--sp-4)}
+.stock-lead{font-size:var(--fs-title);font-weight:500;color:var(--ink)}
+.stock-lead::first-letter,.stock-verdict::first-letter,.stock-kept::first-letter{text-transform:uppercase}
+/* a narrowed card says so over its lead; the words wrap rather than clip, the figure is the point */
+.stock-only{display:flex;align-items:center;gap:var(--sp-6);overflow-wrap:anywhere;font-size:var(--fs-dense);font-weight:600;color:var(--accent)}
+.stock-only::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
+.stock-verdict{font-size:var(--fs-ui);color:var(--ink)}
+/* a period per dot, 8px and wrapping: hits against misses, the base's hits against its outline */
+.dots-row{display:flex;flex-wrap:wrap;gap:3px}
+.dots-row i{width:8px;height:8px;border-radius:50%;box-sizing:border-box}
+.dots-hit .dots-on{background:var(--series-1)}
+.dots-hit .dots-off{background:var(--series-2)}
+.dots-base .dots-on{background:var(--ink-3)}
+.dots-base .dots-off{border:1px dashed var(--ink-2)}
+.dots-caption,.stock-interval{font-size:var(--fs-dense);color:var(--ink-2)}
+/* the first split's sides under the verdict, each a chip */
+.odds-chips{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:var(--sp-6)}
+.odds-chips li{padding:var(--sp-2) var(--sp-8);border:1px solid var(--line);border-radius:var(--r-pill);font-size:var(--fs-dense);color:var(--ink)}
+.stock-kept{font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
+.stock-label{font-size:var(--fs-section);font-weight:500;color:var(--ink-2);margin-bottom:var(--sp-6)}
+.stock-list{padding-left:var(--sp-16)}
+.stock-fixed{padding-top:var(--sp-8);border-top:1px solid var(--line)}
+.stock-empty,.stock-said{color:var(--ink-2)}
+
+.stock-figs{display:flex;flex-direction:column;gap:var(--sp-12)}
+.stock-fig{margin:0;display:flex;flex-direction:column;gap:var(--sp-4)}
+.stock-fig svg{display:block;width:100%;max-width:640px;height:auto;overflow:visible}
+/* a part alone fills its pane's body, and its drawing gives up height down to a legible floor, never gains it; the card scrolls rather than squash */
+.stock-card[data-part]{flex:1;min-height:0;overflow:auto}
+.stock-card[data-part]>.stock-fig{min-height:0}
+.stock-card[data-part] .stock-fig svg{min-height:96px}
+.stock-fig figcaption{font-size:var(--fs-dense);color:var(--ink-2)}
+.stock-fig text{font-size:var(--fs-axis);fill:var(--axis-ink)}
+.stock-fig .grid{stroke:var(--grid)}
+.stock-fig .zero{stroke:var(--base-line)}
+.stock-fig .entry{stroke:var(--line-strong);stroke-dasharray:3 3}
+.stock-fig .outer{fill:color-mix(in oklch,var(--series-1) 18%,transparent)}
+.stock-fig .inner{fill:color-mix(in oklch,var(--series-1) 36%,transparent)}
+.stock-fig .median{fill:none;stroke:var(--series-1);stroke-width:2}
+.stock-fig .case{fill:none;stroke:color-mix(in oklch,var(--ink-2) 50%,transparent);stroke-width:1.25;pointer-events:stroke}
+.stock-fig .case:hover{stroke:var(--ink)}
+.stock-fig .today circle{fill:var(--ink)}
+.stock-fig .today text,.stock-fig .tag-median{fill:var(--ink)}
+.stock-fig .bar{fill:color-mix(in oklch,var(--series-1) 60%,transparent)}
+.stock-fig .count{fill:var(--ink-2)}
+.stock-fig .mark{stroke:var(--ink);stroke-dasharray:2 2}
+
+/* the moves in bins: one hue no hit or miss wears, below entry the fainter, the base a dashed outline over them */
+.stock-fig .dist-lo{fill:color-mix(in oklch,var(--series-3) 45%,transparent)}
+.stock-fig .dist-hi{fill:var(--series-3)}
+.stock-fig .dist-base{fill:none;stroke:var(--ink-2);stroke-dasharray:3 2}
+.stock-fig :is(.dist-entry,.dist-median) line{stroke:var(--base-line);stroke-dasharray:3 3}
+.stock-fig .dist-median line{stroke-dasharray:none}
+.stock-fig .dist-tail line{stroke:var(--ink-2)}
+.stock-fig :is(.dist-median,.dist-tail) text{fill:var(--ink)}
+.dist-key{display:flex;flex-wrap:wrap;gap:var(--sp-12);font-size:var(--fs-dense);color:var(--ink-2)}
+.dist-key span::before{content:"";display:inline-block;width:12px;height:8px;margin-right:var(--sp-4)}
+.dist-key-lo::before{background:color-mix(in oklch,var(--series-3) 45%,transparent)}
+.dist-key-hi::before{background:var(--series-3)}
+.dist-key-base::before{box-sizing:border-box;border:1px dashed var(--ink-2)}
+.dist-edge{margin:0;display:flex;gap:var(--sp-24);font-variant-numeric:tabular-nums}
+.dist-edge div{display:flex;flex-direction:column}
+.dist-edge dt{font-size:var(--fs-dense);color:var(--ink-2)}
+.dist-edge dd{margin:0;font-size:var(--fs-figure);color:var(--ink)}
+.dist-edge small{font-size:var(--fs-dense);color:var(--ink-2)}
+.dist-edge .dist-net{margin-top:var(--sp-8)}
+.dist-edge .edge-up,.odds-ev.edge-up{color:var(--up)}
+.dist-edge .edge-down,.odds-ev.edge-down{color:var(--down)}
+.odds-ev{text-align:right;font-variant-numeric:tabular-nums}
+.dist-stats{color:var(--ink)}
+
+/* the product form: each column's name over its value */
+.stock-values{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:var(--sp-12)}
+.stock-values dt{font-size:var(--fs-dense);color:var(--ink-2)}
+.stock-values dd{margin:0;font-size:var(--fs-title);color:var(--ink)}
+
+@media (forced-colors:active){
+  .stock-fig .outer,.stock-fig .bar{fill:GrayText}
+  .stock-fig .inner{fill:Highlight}
+  .stock-fig :is(.median,.case,.mark){stroke:CanvasText}
+  .dots-row .dots-on{background:CanvasText}
+  .dots-row .dots-off{background:Canvas;border:1px solid CanvasText}
+  .dots-base .dots-off{border-style:dashed}
+  .stock-fig .dist-lo{fill:Highlight}
+  .stock-fig .dist-hi{fill:GrayText}
+  .stock-fig :is(.dist-base,.dist-entry line,.dist-median line,.dist-tail line){stroke:CanvasText}
+  .dist-key-lo::before{background:Highlight}
+  .dist-key-hi::before{background:GrayText}
+  .dist-key-base::before{border-color:CanvasText}
+}
+
+/* the nearest days: a row each, its session a sparkline on one shared scale; today's line drawn against theirs */
+.near{display:flex;flex-direction:column;gap:var(--sp-6)}
+.near-on,.near-foot{font-size:var(--fs-dense);color:var(--ink-2)}
+.near-days{list-style:none;padding:0;display:flex;flex-direction:column;gap:var(--sp-4)}
+.near-days li{display:grid;grid-template-columns:auto auto minmax(48px,180px) auto;justify-content:start;gap:var(--sp-8);align-items:center;color:var(--ink)}
+.near-points{text-align:right}
+.near-spark{display:block;width:100%;height:22px;overflow:visible}
+.near-spark *{vector-effect:non-scaling-stroke}
+.near-spark path{fill:none;stroke-width:1.5}
+.near-hit path{stroke:var(--series-1)}
+.near-miss path{stroke:var(--series-2)}
+.near-zero{stroke:var(--base-line);stroke-dasharray:2 2}
+.stock-fig .like-level line{stroke:var(--base-line);stroke-dasharray:3 3}
+.stock-fig .like-line{fill:none;stroke-width:1.25}
+.stock-fig .like-hit{stroke:color-mix(in oklch,var(--series-1) 70%,transparent)}
+.stock-fig .like-miss{stroke:color-mix(in oklch,var(--series-2) 70%,transparent)}
+.stock-fig .like-today{stroke:var(--ink);stroke-width:2}
+.stock-fig .like-now line{stroke:var(--ink-2)}
+.stock-fig .like-now text{fill:var(--ink)}
+.like-key{display:flex;flex-wrap:wrap;gap:var(--sp-12);font-size:var(--fs-dense);color:var(--ink-2)}
+.like-key span::before{content:"";display:inline-block;width:12px;height:2px;margin-right:var(--sp-4);vertical-align:middle}
+.like-key-today::before{background:var(--ink)}
+.like-key-days::before{background:var(--series-1)}
+.like-key-miss::before{background:var(--series-2)}
+
+@media (forced-colors:active){
+  .near-spark path,.stock-fig :is(.like-line,.like-now line){stroke:CanvasText}
+  .near-miss path,.stock-fig .like-miss{stroke:GrayText}
+  .near-zero,.stock-fig .like-level line{stroke:GrayText}
+  .like-key span::before{background:CanvasText}
+  .like-key-miss::before{background:GrayText}
+}
+
+/* what moves the odds: per side its hit share as a bar, the whole's share a tick across it, the count, the verdict */
+.odds{container-type:inline-size}
+.odds-split{display:grid;grid-template-columns:minmax(0,max-content) minmax(48px,1fr) auto auto auto;align-items:center;column-gap:var(--sp-8);row-gap:var(--sp-4)}
+.odds-split+.odds-split{padding-top:var(--sp-8);border-top:1px solid var(--line)}
+.odds-row{display:contents}
+.odds-counts{grid-column:1/-1;margin-bottom:var(--sp-4);font-size:var(--fs-dense);color:var(--ink-2)}
+.odds-side{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
+.odds-bar{position:relative;height:8px;border-radius:var(--r-pill);background:var(--well)}
+.odds-bar::before{content:"";position:absolute;inset:0 auto 0 0;width:calc(var(--v) * 100%);border-radius:inherit;background:var(--ink-3)}
+.odds-more_often::before{background:var(--series-1)}
+.odds-less_often::before{background:var(--series-2)}
+.odds-tick{position:absolute;top:-3px;bottom:-3px;left:calc(var(--at) * 100% - 1px);width:2px;background:var(--ink)}
+.odds-of{color:var(--ink)}
+.odds-interval{display:block;font-size:var(--fs-dense);color:var(--ink-2)}
+.odds-pill{padding:0 var(--sp-6);border:1px solid var(--line-strong);border-radius:var(--r-pill);font-size:var(--fs-dense);color:var(--ink-2);text-align:center;white-space:nowrap}
+@container (width < 360px){
+  .odds-split{grid-template-columns:minmax(48px,1fr) auto auto auto}
+  .odds-side{grid-column:1/-1}
+}
+@media (forced-colors:active){
+  .odds-bar{background:Canvas;outline:1px solid CanvasText}
+  .odds-bar::before{background:GrayText}
+  .odds-more_often::before{background:Highlight}
+  .odds-tick{background:CanvasText}
+  .odds-pill{border-color:CanvasText}
+}
+/* an indicator card: the stored script, monospace and scrolling, its comments muted, the check in the foot */
+.stock-source{display:flex;flex-direction:column;min-height:0;height:100%}
+.stock-source pre{flex:1;min-height:0;margin:0;overflow:auto;font-family:var(--mono);font-size:var(--fs-dense);line-height:1.5;color:var(--ink)}
+.stock-source-note{color:var(--ink-2)}
+.stock-source-foot{margin:0;padding-top:var(--sp-8);color:var(--up-list);font-size:var(--fs-dense)}
+
+.stock-card .stock-counts{display:block}

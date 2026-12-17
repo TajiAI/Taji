@@ -1,0 +1,9 @@
+id = "coinbase"
+name = "Coinbase"
+version = "0.1.0"
+about = "Coinbase's public market data, with no account: a coin's whole order book and its trades, live off Coinbase Advanced Trade."
+mark = { file = "ui/mark.svg" }
+free = true
+
+[[sources]]
+id = "coinbase"

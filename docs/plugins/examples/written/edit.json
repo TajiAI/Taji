@@ -1,0 +1,57 @@
+{
+  "name": "place@2",
+  "version": 2,
+  "seated": 2,
+  "hosts": [],
+  "added": [],
+  "report": {
+    "lines": [
+      {
+        "step": "packages",
+        "state": "ok",
+        "text": "the head's lock, resolved for the same declaration"
+      },
+      {
+        "step": "lint",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "types",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "manifest",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "hello",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "rows",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "determinism",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "prefix",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "read",
+        "state": "ok",
+        "text": "place.score: 64 rows, 64 equal to live"
+      }
+    ],
+    "diagnostics": []
+  }
+}

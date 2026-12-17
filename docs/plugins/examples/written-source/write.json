@@ -1,0 +1,39 @@
+{
+  "name": "shorts@1",
+  "version": 1,
+  "seated": 1,
+  "hosts": [
+    "127.0.0.1:47391"
+  ],
+  "added": [],
+  "report": {
+    "lines": [
+      {
+        "step": "packages",
+        "state": "ok",
+        "text": "resolved"
+      },
+      {
+        "step": "lint",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "types",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "manifest",
+        "state": "ok",
+        "text": ""
+      },
+      {
+        "step": "hello",
+        "state": "ok",
+        "text": ""
+      }
+    ],
+    "diagnostics": []
+  }
+}

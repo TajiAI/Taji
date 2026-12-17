@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-04",
+  "commit": "ce071d110a37b5acfef30847197a4fc32634f3ea",
+  "ran": "Darwin 27.2.0 arm64",
+  "sources": {
+    "calls.json": "5833a56cdcf7d008deeb33b230d6dd80432c68d509ba44ec8ba435d817896266",
+    "csv-source/csv_source.py": "05d5bcecc3a8f1c370133ceee8341de555ee2c078596aa6db0a52b19b807623a",
+    "csv-source/taji-plugin.toml": "4213669e37df0ed3f27ab645ebbc5a9fda7faa669c823b460c2de70c25775d09",
+    "plugins": "54a12e2a93d184fec63bd10f1f68eb8bcfc174ba3cb85a6fd3785d8c4bbb989b",
+    "setup.sh": "3087f2855a956fe864dbad3d4d80115aaec3362a8130e21c10e9477eaeaafa5d"
+  },
+  "outputs": {
+    "bars.json": "1a64d880c63f4279265cd236514b696a795d4743f602dee152efe89719acea05",
+    "pin.json": "9a031ab6520664ce87a077c1791a41fb0b8ec35c7e2fb383d686410cb77131a1",
+    "shot.png": "a3ddaaf0c3cb5b79bdbaed22631060889cf525e3a7e5dab41003c6b0089789e3"
+  }
+}

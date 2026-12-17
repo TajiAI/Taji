@@ -1,0 +1,3 @@
+[
+  {"name": "route", "method": "POST", "route": "/verb/trading/orders/equity/route", "body": {"kind": {"Order": {"instrument": {"Equity": {"symbol": "SPY"}}, "side": "Buy", "qty": "1", "entry": {"Limit": "500"}, "tif": "Day"}}}}
+]

@@ -1,0 +1,18 @@
+http GET /v2/stocks/bars?symbols=AAPL&timeframe=1Min&start=2024-01-02T14:30:00Z&end=2024-01-02T15:30:00Z&limit=10000&feed=sip&adjustment=split,spin-off
+accept: */*
+accept-encoding: gzip
+apca-api-key-id: PK-TEST
+apca-api-secret-key: SK-TEST
+
+http GET /v2/stocks/meta/exchanges
+accept: */*
+accept-encoding: gzip
+apca-api-key-id: PK-TEST
+apca-api-secret-key: SK-TEST
+
+http GET /v2/clock
+accept: */*
+accept-encoding: gzip
+apca-api-key-id: PK-TEST
+apca-api-secret-key: SK-TEST
+

@@ -1,0 +1,42 @@
+[
+  {
+    "ts_utc": 1796397900,
+    "score": 0.3333,
+    "knowable_utc": 1796397960,
+    "recorded": false,
+    "version": "1",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796397960,
+    "score": 0.4,
+    "knowable_utc": 1796398020,
+    "recorded": false,
+    "version": "1",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398020,
+    "score": 0.8182,
+    "knowable_utc": 1796398080,
+    "recorded": false,
+    "version": "1",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398080,
+    "score": 0.1,
+    "knowable_utc": 1796398140,
+    "recorded": false,
+    "version": "1",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398140,
+    "score": 0.9286,
+    "knowable_utc": 1796398200,
+    "recorded": false,
+    "version": "1",
+    "stated": false
+  }
+]

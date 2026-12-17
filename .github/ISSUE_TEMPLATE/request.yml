@@ -1,0 +1,29 @@
+name: Request
+description: A feature, a provider, a plugin, or a gap in the docs
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of request
+      options:
+        - Feature
+        - Provider
+        - Plugin the platform cannot express
+        - Docs gap
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: What you want, and why
+      description: What you are trying to do and cannot. For a provider or plugin, the vendor or the capability that is missing.
+    validations:
+      required: true
+  - type: textarea
+    id: api
+    attributes:
+      label: Platform product or interface
+      description: If the request needs a new route, word or member, name it, the platform product or interface it belongs to, and a second provider that could fill it (`CONTRIBUTING.md`, API changes).
+    validations:
+      required: false

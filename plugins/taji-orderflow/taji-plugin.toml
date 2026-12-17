@@ -1,0 +1,618 @@
+id = "taji-orderflow"
+name = "Order flow"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+skill = ["SKILL.md"]
+
+[process]
+run = ["taji-orderflow"]
+call_timeout_s = 120
+
+[grants]
+reads = ["depth", "trades"]
+
+[[sources]]
+id = "taji-orderflow"
+reads = [
+  { class = ["equity", "future", "crypto"], product = ["taji-orderflow.depth", "taji-orderflow.prints", "taji-orderflow.delta", "taji-orderflow.bbo", "taji-orderflow.book", "taji-orderflow.footprint", "taji-orderflow.icebergs", "taji-orderflow.largest", "taji-orderflow.resting", "taji-orderflow.absorption", "taji-orderflow.sweeps", "taji-orderflow.large", "taji-orderflow.book_imbalance", "taji-orderflow.book_outside", "taji-orderflow.book_walls", "taji-orderflow.book_lots", "taji-orderflow.book_strength"], span = "live", delay_s = 0 },
+  { class = ["equity", "future", "crypto"], product = ["taji-orderflow.depth", "taji-orderflow.prints", "taji-orderflow.delta", "taji-orderflow.footprint"], span = "history" },
+]
+
+[[products]]
+name = "depth"
+description = "A liquidity heatmap: the peak resting size at every price of the book, both sides, over the span starting at its stamp."
+needs = [{ product = "depth", span = "live" }, { product = "depth", span = "history", optional = true }]
+shape = "cells"
+store = false
+piece_s = 300
+words = [
+  { name = "band", type = "int", default = 200, min = 1, max = 1000, doc = "Price levels a side kept, nearest the touch first." },
+  { name = "span_ms", type = "int", default = 1000, min = 100, max = 3600000, doc = "The width of a column, ms." },
+  { name = "row", type = "float", default = 0, min = 0, doc = "The least price a row spans: the book is folded onto whole ticks at least this wide, 1000 at most; 0 one tick." },
+  { name = "composite", type = "bool", default = false, doc = "Sum every linked venue's book of the item; crypto alone." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "step", type = "decimal", unit = "price" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", doc = "The column's peak resting size at the price." },
+  { name = "bid", type = "decimal", unit = "price", nullable = true, doc = "The best bid at the column's close." },
+  { name = "ask", type = "decimal", unit = "price", nullable = true, doc = "The best ask at the column's close." },
+  { name = "levels", type = "int", nullable = true, doc = "Price levels a side the book states." },
+  { name = "venues", type = "string", nullable = true, doc = "Venues the book is from: a composite's are its providers." },
+  { name = "missing", type = "string", nullable = true, doc = "Venues joined whose book is not in the column." },
+  { name = "feed", type = "string", nullable = true, doc = "The book's feed where not live: behind, stale or lost." },
+]
+
+[[products]]
+name = "largest"
+description = "The largest single order resting at every price of the book, both sides, over the second starting at its stamp."
+needs = [{ product = "depth", span = "live" }]
+shape = "cells"
+store = true
+words = [{ name = "band", type = "int", default = 200, min = 1, max = 1000, doc = "Price levels a side kept, nearest the touch first." }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "step", type = "decimal", unit = "price" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", doc = "The largest single order resting at the price in the second." },
+  { name = "levels", type = "int", nullable = true, doc = "Price levels a side the book states." },
+  { name = "venues", type = "string", nullable = true, doc = "Venues the book is from." },
+  { name = "feed", type = "string", nullable = true, doc = "The book's feed where not live: behind, stale or lost." },
+]
+
+[[products]]
+name = "resting"
+description = "How long the oldest order at every price of the book has rested since Taji first saw it, both sides, over the second starting at its stamp."
+needs = [{ product = "depth", span = "live" }]
+shape = "cells"
+store = true
+words = [{ name = "band", type = "int", default = 200, min = 1, max = 1000, doc = "Price levels a side kept, nearest the touch first." }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "step", type = "decimal", unit = "price" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", doc = "Seconds the price's oldest order has rested, at the second's close, counted from when Taji first saw it." },
+  { name = "levels", type = "int", nullable = true, doc = "Price levels a side the book states." },
+  { name = "venues", type = "string", nullable = true, doc = "Venues the book is from." },
+  { name = "feed", type = "string", nullable = true, doc = "The book's feed where not live: behind, stale or lost." },
+]
+
+[[products]]
+name = "prints"
+description = "Every print with the kernel's side of the print (`trades.side`): the venue's where it states one, else the quote standing at it, else the tick rule; 0 where none decides."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "marks"
+store = true
+piece_s = 300
+reach_s = 86400
+model = "The kernel's side of the print (`trades.side`): the venue's where it states one, else the quote standing at it, else the tick rule; 0 where none decides."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "price", type = "decimal", unit = "price" },
+  { name = "size", type = "float" },
+  { name = "side", type = "int", estimated = true, doc = "1 buyer-initiated, -1 seller-initiated, 0 unknown." },
+]
+
+[[products]]
+name = "icebergs"
+description = "Where an order's size was shown again after its fills exhausted it: a mark a second and price, sized by the size refilled."
+needs = [{ product = "depth", span = "live" }]
+shape = "marks"
+store = true
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "price", type = "decimal", unit = "price" },
+  { name = "size", type = "float", doc = "The size refilled at the price in the second." },
+]
+
+[[products]]
+name = "delta"
+description = "Each second's traded size by side, and its delta."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "values"
+store = true
+piece_s = 300
+reach_s = 86400
+model = "Each print's side is as in prints; buy, sell and unknown are a second's sizes by side, delta is buy minus sell."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "buy", type = "float", fold = "sum", estimated = true },
+  { name = "sell", type = "float", fold = "sum", estimated = true },
+  { name = "unknown", type = "float", fold = "sum", estimated = true },
+  { name = "delta", type = "float", fold = "sum", estimated = true, doc = "buy minus sell." },
+  { name = "gap", type = "int", fold = "sum", doc = "Rows the feed reported dropped in the second." },
+  { name = "tape", type = "string", nullable = true, doc = "The provider whose prints the row counts." },
+  { name = "sampled", type = "bool", nullable = true, doc = "Whether that provider's tape is a conflated sample, not every print." },
+]
+
+[[products]]
+name = "bbo"
+description = "The best bid and ask at each second's close."
+needs = [{ product = "depth", span = "live" }]
+shape = "values"
+store = true
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "bid", type = "decimal", unit = "price", nullable = true },
+  { name = "ask", type = "decimal", unit = "price", nullable = true },
+]
+
+[[products]]
+name = "book"
+description = "The book at each second's close: bids positive, asks negative."
+needs = [{ product = "depth", span = "live" }]
+shape = "profile"
+store = true
+words = [{ name = "band", type = "int", default = 200, min = 1, max = 1000, doc = "Price levels a side kept, nearest the touch first." }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", doc = "Resting size, positive on the bid, negative on the ask." },
+  { name = "size", type = "list<float>", doc = "Resting size at the price." },
+]
+
+[[products]]
+name = "footprint"
+description = "Each second's traded size at every price, by side: summed by the kernel into a chart's bars."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "cells"
+store = true
+piece_s = 300
+reach_s = 86400
+figures = "footprint"
+model = "A print's side is as in prints; value is all sized prints at the price, buy, sell and unknown its parts by side. The figure columns are the kernel's, filled on a folded read only."
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "price", type = "list<decimal>", unit = "price" },
+  { name = "value", type = "list<float>", fold = "sum", doc = "Size traded at the price." },
+  { name = "buy", type = "list<float>", fold = "sum", estimated = true },
+  { name = "sell", type = "list<float>", fold = "sum", estimated = true },
+  { name = "unknown", type = "list<float>", fold = "sum", estimated = true },
+  { name = "gap", type = "int", fold = "sum", doc = "Rows the feed reported dropped." },
+  { name = "tape", type = "string", nullable = true, doc = "The provider whose prints the row counts." },
+  { name = "sampled", type = "bool", nullable = true, doc = "Whether that provider's tape is a conflated sample, not every print." },
+]
+
+[[products]]
+name = "absorption"
+description = "Size traded into one price that held: a mark where one side's prints at a price, inside the window and with no trade through it, reach the threshold."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "marks"
+store = true
+model = "Per price and aggressor side, the sized prints of the last window_s seconds; a trade through the price empties it. A mark where the sum reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of each side's size a window_s window over the last sd_minutes minutes, from 30 samples. The side is the kernel's (as in prints); a print of unknown side is in no study."
+words = [
+  { name = "window_s", type = "float", default = 5.0, min = 0.5, max = 300.0, doc = "Seconds a price's prints are summed over." },
+  { name = "min_volume", type = "float", default = 0.0, min = 0.0, doc = "The size a mark needs; 0 sets it from the tape." },
+  { name = "sd_minutes", type = "int", default = 10, min = 1, max = 120, doc = "Minutes of tape the automatic threshold is computed over." },
+  { name = "sd_mult", type = "float", default = 2.0, min = 0.0, max = 10.0, doc = "Standard deviations over the mean the automatic threshold sits." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "price", type = "decimal", unit = "price" },
+  { name = "size", type = "float", estimated = true, doc = "Size traded into the price in the window." },
+  { name = "side", type = "int", estimated = true, doc = "1 buyers absorbed sellers, -1 sellers absorbed buyers." },
+  { name = "threshold", type = "float", doc = "The threshold the size met." },
+]
+
+[[products]]
+name = "sweeps"
+description = "One side taking successive prices fast: a mark where one side's prints inside the window cross enough prices without retreating, with size at the threshold."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "marks"
+store = true
+model = "Per aggressor side, a run of sized prints inside the last window_s seconds whose prices never retreat. A mark where the run holds prices distinct prices and its size reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of each side's size a window_s window over the last sd_minutes minutes, from 30 samples. The side is the kernel's (as in prints); a print of unknown side is in no study."
+words = [
+  { name = "window_s", type = "float", default = 1.0, min = 0.1, max = 60.0, doc = "Seconds a run may span." },
+  { name = "prices", type = "int", default = 3, min = 2, max = 50, doc = "Distinct prices a run needs." },
+  { name = "min_volume", type = "float", default = 0.0, min = 0.0, doc = "The size a mark needs; 0 sets it from the tape." },
+  { name = "sd_minutes", type = "int", default = 10, min = 1, max = 120, doc = "Minutes of tape the automatic threshold is computed over." },
+  { name = "sd_mult", type = "float", default = 2.0, min = 0.0, max = 10.0, doc = "Standard deviations over the mean the automatic threshold sits." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "price", type = "decimal", unit = "price", doc = "The run's last price." },
+  { name = "size", type = "float", estimated = true, doc = "The run's size." },
+  { name = "side", type = "int", estimated = true, doc = "1 buyers swept the asks, -1 sellers swept the bids." },
+  { name = "from_price", type = "decimal", unit = "price", doc = "The run's first price." },
+  { name = "prices", type = "int", doc = "Distinct prices the run took." },
+  { name = "threshold", type = "float", doc = "The threshold the size met." },
+]
+
+[[products]]
+name = "large"
+description = "One large order: a burst of same-side prints standing for one aggressor's order, marked where its size reaches the threshold."
+needs = [{ product = "trades", span = "live", fields = ["size"] }]
+shape = "marks"
+store = true
+model = "A burst is consecutive sized prints of one side, each at most gap_ms after the one before by event time (else receipt), prices never retreating; no trade carries an aggressor id, so two aggressors inside gap_ms are one burst and a fill further apart splits one. A mark at the burst's first print where its size reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of the bursts of the last sd_minutes minutes, from 30 bursts. The side is the kernel's (as in prints); a print of unknown side is in no burst."
+words = [
+  { name = "gap_ms", type = "int", default = 1, min = 0, max = 1000, doc = "The most ms between two prints of one burst." },
+  { name = "single", type = "bool", default = false, doc = "Judge each print alone." },
+  { name = "min_volume", type = "float", default = 0.0, min = 0.0, doc = "The size a mark needs; 0 sets it from the tape." },
+  { name = "sd_minutes", type = "int", default = 10, min = 1, max = 120, doc = "Minutes of tape the automatic threshold is computed over." },
+  { name = "sd_mult", type = "float", default = 4.0, min = 0.0, max = 10.0, doc = "Standard deviations over the mean the automatic threshold sits." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "ts_ms", type = "int" },
+  { name = "price", type = "decimal", unit = "price", doc = "The burst's last price." },
+  { name = "size", type = "float", estimated = true, doc = "The burst's size." },
+  { name = "side", type = "int", estimated = true, doc = "1 buyer-initiated, -1 seller-initiated." },
+  { name = "prints", type = "int", doc = "Prints in the burst." },
+  { name = "threshold", type = "float", doc = "The threshold the size met." },
+]
+
+[[products]]
+name = "book_imbalance"
+description = "Each second's resting size on the best levels of each side, and how far it leans to one."
+needs = [{ product = "depth", span = "live" }]
+shape = "values"
+store = true
+model = "At each second's close, bid and ask are the summed sizes of the best band price levels a side as the book states them, unweighted; imbalance is (bid - ask) / (bid + ask), from -1 to 1, null where both are 0. Every figure is null while the book is stale or lost."
+words = [{ name = "band", type = "int", default = 10, min = 1, max = 1000, doc = "Price levels a side summed, best first." }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "bid", type = "float", nullable = true, doc = "Resting size on the best levels of the bid." },
+  { name = "ask", type = "float", nullable = true, doc = "Resting size on the best levels of the ask." },
+  { name = "imbalance", type = "float", nullable = true, doc = "(bid - ask) / (bid + ask)." },
+]
+
+[[products]]
+name = "book_outside"
+description = "Each second's resting size further than a stated percent from the mid, each side, and how far the read reached."
+needs = [{ product = "depth", span = "live" }]
+shape = "values"
+store = true
+model = "At each second's close, with mid the mean of the best bid and ask: bid_outside is the summed size of bids under mid x (1 - range_pct/100), ask_outside of asks over mid x (1 + range_pct/100). The book is read on rows of row_ticks ticks, 1000 rows a side; bid_reach and ask_reach are the furthest prices read. Null where a side is empty, and while the book is stale or lost."
+words = [
+  { name = "range_pct", type = "float", default = 1.0, min = 0.05, max = 50.0, doc = "Percent from the mid past which size counts." },
+  { name = "row_ticks", type = "int", default = 100, min = 1, max = 1000, doc = "Ticks a row of the read sums." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "bid_outside", type = "float", nullable = true, doc = "Resting bid size under the range." },
+  { name = "ask_outside", type = "float", nullable = true, doc = "Resting ask size over the range." },
+  { name = "bid_reach", type = "decimal", unit = "price", nullable = true, doc = "The lowest bid read." },
+  { name = "ask_reach", type = "decimal", unit = "price", nullable = true, doc = "The highest ask read." },
+]
+
+[[products]]
+name = "book_walls"
+description = "Each second's largest outlying level each side of the book, and the outlying size added to or pulled from one price over a window."
+needs = [{ product = "depth", span = "live" }]
+shape = "values"
+store = true
+model = "The book is read on a 1-tick grid, band levels a side. A side's outlier size T is min_volume where above 0, else the mean plus sd_mult population standard deviations of its levels' sizes, none under 10 levels or at T <= 0. The wall is the side's largest level at or over T, the one nearest the touch on a tie. Added is the price whose size rose most against its size window_s seconds ago, the rise at or over T now; pulled the price whose size fell most, the fall at or over that earlier second's T, a price gone from the side counting 0. An event is reported once: its price's earlier sizes in the window become its size now. A fall is a cancel or a fill alike. Every figure is null while the book is stale or lost."
+words = [
+  { name = "band", type = "int", default = 200, min = 10, max = 1000, doc = "Price levels a side read, nearest the touch first." },
+  { name = "window_s", type = "int", default = 5, min = 1, max = 60, doc = "Seconds back a size is compared against." },
+  { name = "sd_mult", type = "float", default = 3.0, min = 0.0, max = 10.0, doc = "Standard deviations over the mean the automatic outlier size sits." },
+  { name = "min_volume", type = "float", default = 0.0, min = 0.0, doc = "The outlier size; 0 sets it from the book." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "bid", type = "decimal", unit = "price", nullable = true, doc = "The bid wall's price." },
+  { name = "ask", type = "decimal", unit = "price", nullable = true, doc = "The ask wall's price." },
+  { name = "bid_size", type = "float", nullable = true, doc = "The bid wall's size." },
+  { name = "ask_size", type = "float", nullable = true, doc = "The ask wall's size." },
+  { name = "bid_added_at", type = "decimal", unit = "price", nullable = true, doc = "Where outlying size was added to the bid." },
+  { name = "ask_added_at", type = "decimal", unit = "price", nullable = true, doc = "Where outlying size was added to the ask." },
+  { name = "bid_pulled_at", type = "decimal", unit = "price", nullable = true, doc = "Where outlying size left the bid, by cancel or fill." },
+  { name = "ask_pulled_at", type = "decimal", unit = "price", nullable = true, doc = "Where outlying size left the ask, by cancel or fill." },
+  { name = "bid_added", type = "float", nullable = true, doc = "Size added at bid_added_at; 0 where none." },
+  { name = "ask_added", type = "float", nullable = true, doc = "Size added at ask_added_at; 0 where none." },
+  { name = "bid_pulled", type = "float", nullable = true, doc = "Size gone from bid_pulled_at; 0 where none." },
+  { name = "ask_pulled", type = "float", nullable = true, doc = "Size gone from ask_pulled_at; 0 where none." },
+]
+
+[[products]]
+name = "book_lots"
+description = "Each second's largest outlying lot resting each side: a jump in one level's size, tracked until it goes."
+needs = [{ product = "depth", span = "live" }]
+shape = "values"
+store = true
+model = "The book is read on a 1-tick grid, band levels a side, a frame each 100 ms. A lot is placed where a price's size rises by at least T between two frames, T as in book_walls of the later frame; a later jump at a tracked price adds to its lot. It is gone when the price's size falls under its size at placement minus half the lot, or the price leaves the band. Orders landing on one price inside 100 ms are one lot; an order spread over prices or frames is none; a lot leaves by cancel or fill alike. Each second's row, at its last frame, holds each side's largest tracked lot and the count tracked. Every figure is null while the book is stale or lost."
+words = [
+  { name = "band", type = "int", default = 200, min = 10, max = 1000, doc = "Price levels a side read, nearest the touch first." },
+  { name = "sd_mult", type = "float", default = 3.0, min = 0.0, max = 10.0, doc = "Standard deviations over the mean the automatic outlier size sits." },
+  { name = "min_volume", type = "float", default = 0.0, min = 0.0, doc = "The size a jump needs; 0 sets it from the book." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "bid", type = "decimal", unit = "price", nullable = true, doc = "The largest bid lot's price." },
+  { name = "ask", type = "decimal", unit = "price", nullable = true, doc = "The largest ask lot's price." },
+  { name = "bid_lot", type = "float", nullable = true, doc = "The largest bid lot's size." },
+  { name = "ask_lot", type = "float", nullable = true, doc = "The largest ask lot's size." },
+  { name = "bid_age_s", type = "float", nullable = true, doc = "Seconds the largest bid lot has rested." },
+  { name = "ask_age_s", type = "float", nullable = true, doc = "Seconds the largest ask lot has rested." },
+  { name = "bid_lots", type = "int", nullable = true, doc = "Bid lots tracked." },
+  { name = "ask_lots", type = "int", nullable = true, doc = "Ask lots tracked." },
+]
+
+[[products]]
+name = "book_strength"
+description = "Each second's price each side where more traded than the shown size fell: size refilled while it traded."
+needs = [{ product = "depth", span = "live" }, { product = "trades", span = "live", fields = ["size"] }]
+shape = "values"
+store = true
+model = "Book on a 1-tick grid, band levels a side, a frame a second. Per second and price: traded is the second's prints (event time, else receipt) at the price rounded to the step, bids taking seller-initiated prints, asks buyer-initiated; fell is the size at the second's open less at its close, at least 0; refilled is traded less fell, at least 0. A side's figure is its price of largest refilled where it reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of each second's largest refilled a side over sd_minutes, from 30 samples. A second is computed at the next one's frame: rows trail by one second. Refilled is an iceberg's refill or new orders alike; book and tape may be different venues'. A print of unknown side is in no study. Null while the book is stale or lost."
+words = [
+  { name = "band", type = "int", default = 50, min = 10, max = 1000, doc = "Price levels a side read, nearest the touch first." },
+  { name = "min_volume", type = "float", default = 0.0, min = 0.0, doc = "The refilled size a figure needs; 0 sets it from the book and tape." },
+  { name = "sd_minutes", type = "int", default = 10, min = 1, max = 120, doc = "Minutes the automatic threshold is computed over." },
+  { name = "sd_mult", type = "float", default = 2.0, min = 0.0, max = 10.0, doc = "Standard deviations over the mean the automatic threshold sits." },
+]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "span_ms", type = "int" },
+  { name = "bid", type = "decimal", unit = "price", nullable = true, doc = "The bid price that held most." },
+  { name = "ask", type = "decimal", unit = "price", nullable = true, doc = "The ask price that held most." },
+  { name = "bid_traded", type = "float", nullable = true, estimated = true, doc = "Seller-initiated size traded at bid; 0 where none." },
+  { name = "ask_traded", type = "float", nullable = true, estimated = true, doc = "Buyer-initiated size traded at ask; 0 where none." },
+  { name = "bid_refilled", type = "float", nullable = true, estimated = true, doc = "Size traded at bid past its fall; 0 where none." },
+  { name = "ask_refilled", type = "float", nullable = true, estimated = true, doc = "Size traded at ask past its fall; 0 where none." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.liquidity"
+label = "Liquidity"
+product = "taji-orderflow.depth"
+renderer = "taji.heatmap"
+slot = "behind"
+style = [
+  { name = "ramp", type = "string", default = "thermal", values = ["thermal", "mono", "slate"], doc = "The colours sizes draw in." },
+  { name = "scale", type = "string", default = "log", values = ["linear", "sqrt", "log"], doc = "How a size between the cut-offs maps onto the ramp." },
+  { name = "upper_percentile", type = "int", default = 96, min = 80, max = 100, doc = "The percentile of the sizes in view drawn at the ramp's hot end; lower is brighter." },
+  { name = "lower_percentile", type = "int", default = 15, min = 0, max = 80, doc = "The percentile of the book's cells in view, empty ones counted, at or under which a size draws at the ramp's floor." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.largest"
+label = "Largest order"
+product = "taji-orderflow.largest"
+renderer = "taji.heatmap"
+slot = "behind"
+style = [
+  { name = "ramp", type = "string", default = "thermal", values = ["thermal", "mono", "slate"], doc = "The colours sizes draw in." },
+  { name = "scale", type = "string", default = "log", values = ["linear", "sqrt", "log"], doc = "How a size between the cut-offs maps onto the ramp." },
+  { name = "upper_percentile", type = "int", default = 96, min = 80, max = 100, doc = "The percentile of the sizes in view drawn at the ramp's hot end; lower is brighter." },
+  { name = "lower_percentile", type = "int", default = 15, min = 0, max = 80, doc = "The percentile of the book's cells in view, empty ones counted, at or under which a size draws at the ramp's floor." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.resting"
+label = "Resting time"
+product = "taji-orderflow.resting"
+renderer = "taji.heatmap"
+slot = "behind"
+style = [
+  { name = "ramp", type = "string", default = "thermal", values = ["thermal", "mono", "slate"], doc = "The colours sizes draw in." },
+  { name = "scale", type = "string", default = "log", values = ["linear", "sqrt", "log"], doc = "How a size between the cut-offs maps onto the ramp." },
+  { name = "upper_percentile", type = "int", default = 96, min = 80, max = 100, doc = "The percentile of the sizes in view drawn at the ramp's hot end; lower is brighter." },
+  { name = "lower_percentile", type = "int", default = 15, min = 0, max = 80, doc = "The percentile of the book's cells in view, empty ones counted, at or under which a size draws at the ramp's floor." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.prints"
+label = "Prints"
+product = "taji-orderflow.prints"
+renderer = "taji.bubbles"
+slot = "above"
+
+[[ui.layers]]
+id = "taji-orderflow.icebergs"
+label = "Icebergs"
+product = "taji-orderflow.icebergs"
+renderer = "taji.bubbles"
+slot = "above"
+
+[[ui.layers]]
+id = "taji-orderflow.absorption"
+label = "Absorption"
+product = "taji-orderflow.absorption"
+renderer = "taji.bubbles"
+slot = "above"
+style = [
+  { name = "min_size", type = "float", default = 0, min = 0, doc = "Groups whose size is under it are not drawn; 0 draws every group." },
+  { name = "size_ref", type = "float", default = 0, min = 0, doc = "The size drawn at the largest circle; 0 the view's largest." },
+  { name = "labels", type = "bool", default = true, doc = "Print each mark's size above its circle, after the layer's label." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.sweeps"
+label = "Sweeps"
+product = "taji-orderflow.sweeps"
+renderer = "taji.bubbles"
+slot = "above"
+style = [
+  { name = "min_size", type = "float", default = 0, min = 0, doc = "Groups whose size is under it are not drawn; 0 draws every group." },
+  { name = "size_ref", type = "float", default = 0, min = 0, doc = "The size drawn at the largest circle; 0 the view's largest." },
+  { name = "labels", type = "bool", default = true, doc = "Print each mark's size above its circle, after the layer's label." },
+  { name = "span", type = "string", default = "from_price", doc = "The price column a segment runs from to the mark's price: the range a sweep took." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.large"
+label = "Large trades"
+product = "taji-orderflow.large"
+renderer = "taji.bubbles"
+slot = "above"
+style = [
+  { name = "min_size", type = "float", default = 0, min = 0, doc = "Groups whose size is under it are not drawn; 0 draws every group." },
+  { name = "size_ref", type = "float", default = 0, min = 0, doc = "The size drawn at the largest circle; 0 the view's largest." },
+  { name = "labels", type = "bool", default = true, doc = "Print each mark's size above its circle, after the layer's label." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.bbo"
+label = "Best bid and ask"
+product = "taji-orderflow.bbo"
+renderer = "taji.levels"
+slot = "above"
+style = [{ name = "path", type = "string", default = "step", values = ["flat", "step"], doc = "flat: each column a level line; step: a path joined where the value changes." }]
+
+[[ui.layers]]
+id = "taji-orderflow.volume"
+label = "Volume"
+product = "taji-orderflow.delta"
+renderer = "taji.columns"
+slot = "foot"
+style = [{ name = "columns", type = "string", default = "buy,sell,unknown", doc = "The sizes stacked, bottom-up." }]
+
+[[ui.layers]]
+id = "taji-orderflow.footprint"
+label = "Footprint"
+product = "taji-orderflow.footprint"
+renderer = "taji.footprint"
+slot = "main"
+style = [
+  { name = "mode", type = "string", default = "split", values = ["split", "delta", "total", "profile"], doc = "What a cell shows: sell and buy apart, their difference, their sum, or a bar a row." },
+  { name = "poc", type = "bool", default = true, doc = "Outline the bar's busiest row." },
+  { name = "value_area", type = "bool", default = true, doc = "Mark the bar's 70% value area at its left edge." },
+  { name = "imbalances", type = "bool", default = true, doc = "Fill each diagonal imbalance at full strength and join a stack's rows." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.stats"
+label = "Footprint statistics"
+product = "taji-orderflow.footprint"
+renderer = "taji.stats"
+slot = "foot"
+style = [
+  { name = "columns", type = "string", default = "delta,volume", doc = "The bar's figures, a row each, top first; max_delta and min_delta are served too." },
+  { name = "signed", type = "string", default = "delta", doc = "The rows filled up or down by their sign." },
+  { name = "names", type = "string", default = "Delta,Volume", doc = "The rows' names in the legend, top first." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.profile"
+label = "Volume profile"
+product = "taji-orderflow.footprint"
+renderer = "taji.volume_profile"
+slot = "dock"
+style = [
+  { name = "range", type = "string", default = "session", values = ["session", "view"], doc = "The trades profiled: the session at the view's right edge, or the view." },
+  { name = "sides", type = "bool", default = true, doc = "Split each row's bar into sell, buy and unknown." },
+  { name = "labels", type = "bool", default = true, doc = "Print each row's size." },
+  { name = "opacity", type = "float", default = 0.8, min = 0, max = 1, doc = "The bars' opacity in the value area; rows outside it draw fainter." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.book"
+label = "Book"
+product = "taji-orderflow.book"
+renderer = "taji.profile"
+slot = "dock"
+style = [
+  { name = "anchor", type = "string", default = "edge", values = ["center", "edge"], doc = "Where the bars start: the dock's middle, or its edge at the price axis." },
+  { name = "labels", type = "string", default = "size", doc = "The column printed in each price's row where it leaves room." },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.book_imbalance"
+label = "Book imbalance"
+product = "taji-orderflow.book_imbalance"
+renderer = "taji.columns"
+slot = "foot"
+style = [{ name = "columns", type = "string", default = "bid,ask", doc = "The sizes stacked, bottom-up." }]
+
+[[ui.layers]]
+id = "taji-orderflow.book_outside"
+label = "Outside liquidity"
+product = "taji-orderflow.book_outside"
+renderer = "taji.columns"
+slot = "foot"
+style = [{ name = "columns", type = "string", default = "bid_outside,ask_outside", doc = "The sizes stacked, bottom-up." }]
+
+[[kernel.indicators]]
+name = "cvd"
+source = "indicators/cvd.rs"
+needs = [{ product = "taji-orderflow.delta", span = "live" }]
+
+[[kernel.indicators]]
+name = "absorption"
+source = "indicators/absorption.rs"
+needs = [{ product = "taji-orderflow.absorption", span = "live" }]
+
+[[kernel.indicators]]
+name = "sweeps"
+source = "indicators/sweeps.rs"
+needs = [{ product = "taji-orderflow.sweeps", span = "live" }]
+
+[[kernel.indicators]]
+name = "large_trades"
+source = "indicators/large_trades.rs"
+needs = [{ product = "taji-orderflow.large", span = "live" }]
+
+[[kernel.indicators]]
+name = "volume_imbalance"
+source = "indicators/volume_imbalance.rs"
+needs = [{ product = "taji-orderflow.delta", span = "live" }]
+
+[[kernel.indicators]]
+name = "vpoc"
+source = "indicators/vpoc.rs"
+needs = [{ product = "taji-orderflow.footprint", span = "live" }]
+
+[[kernel.indicators]]
+name = "bar_delta"
+source = "indicators/bar_delta.rs"
+needs = [{ product = "taji-orderflow.delta", span = "live" }]
+
+[[ui.layers]]
+id = "taji-orderflow.book_walls"
+label = "Liquidity walls"
+product = "taji-orderflow.book_walls"
+renderer = "taji.marks"
+slot = "above"
+marks = [
+  { mark = "circle", y = "bid", tone = "up", r = 2 },
+  { mark = "circle", y = "ask", tone = "down", r = 2 },
+  { mark = "label", y = "bid_added_at", text = "bid_added" },
+  { mark = "label", y = "ask_added_at", text = "ask_added" },
+  { mark = "label", y = "bid_pulled_at", text = "bid_pulled" },
+  { mark = "label", y = "ask_pulled_at", text = "ask_pulled" },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.book_lots"
+label = "Large lots"
+product = "taji-orderflow.book_lots"
+renderer = "taji.marks"
+slot = "above"
+marks = [
+  { mark = "circle", y = "bid", tone = "up", r = 4 },
+  { mark = "circle", y = "ask", tone = "down", r = 4 },
+  { mark = "label", y = "bid", text = "bid_lot" },
+  { mark = "label", y = "ask", text = "ask_lot" },
+]
+
+[[ui.layers]]
+id = "taji-orderflow.book_strength"
+label = "Level strength"
+product = "taji-orderflow.book_strength"
+renderer = "taji.marks"
+slot = "above"
+marks = [
+  { mark = "circle", y = "bid", tone = "up" },
+  { mark = "circle", y = "ask", tone = "down" },
+  { mark = "label", y = "bid", text = "bid_refilled" },
+  { mark = "label", y = "ask", text = "ask_refilled" },
+]

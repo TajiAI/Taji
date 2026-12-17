@@ -1,0 +1,48 @@
+[package]
+name = "taji-robinhood"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[features]
+# Points a session at a mock server (`McpSession::at_endpoint`); a dependent's
+# dev-dependency only, so no shipped binary can dial elsewhere.
+test-endpoint = []
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+# Robinhood's frames, decoders and mappers, which web's source reads too.
+taji-robinhood-reads = { workspace = true }
+bytes = "1"
+jiff.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tokio.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+log.workspace = true
+# The order path's prices and quantities: decimal text on the wire, Decimal in
+# the neutral types.
+rust_decimal.workspace = true
+# The intent id an order stakes as its `ref_id`, which upstream deduplicates on.
+uuid.workspace = true
+# The dates `taji_types::calendar` takes, for the extended session's bounds.
+chrono.workspace = true
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+# `hub::fake::round_trips`, which the source's chain-row test reads.
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+# A socket's send error, in `mcp::session`'s tests.
+tokio-tungstenite.workspace = true
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+taji-types = { workspace = true }
+tokio ={ workspace = true, features = ["rt", "macros", "test-util"] }
+tempfile = "3"
+# The tests answer every request from a fake server in-process:
+# no credential, no network, no venue.
+wiremock.workspace = true
+
+[lints]
+workspace = true

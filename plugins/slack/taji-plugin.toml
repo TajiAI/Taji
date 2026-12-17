@@ -1,0 +1,40 @@
+id = "slack"
+name = "Slack"
+version = "0.1.0"
+about = "A direct message with the user's own Slack app over Socket Mode, both ways."
+mark = { file = "ui/mark.svg" }
+
+[[link]]
+form = "slack"
+kind = "fields"
+group = "Channels"
+title = "Slack"
+lede = "Paste the app-level token starting with xapp- and the bot token starting with xoxb-. Both are sealed in your vault."
+next = "Paste the app-level and bot tokens"
+risk = "Whoever holds the tokens can act as your app: send as it, and read what it is sent."
+act = "Link"
+after = "Message your app in Slack to reach your agent."
+pairs = true
+brief = { why = "Alerts in your Slack DMs, and your agent from your phone.", reads = "Taji reads the direct messages your app receives, and sends as it.", never = "Taji reads only direct messages to your app; it never reads a channel.", need = "A Slack workspace where you may install an app." }
+steps = [
+  { id = "app", title = "Make your Slack app", say = "Open Slack's app creation page, which pre-fills Taji's settings.\nPick your workspace, press Next, review the summary, and press Create.", open = "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Taji%22%7D%2C%22features%22%3A%7B%22bot_user%22%3A%7B%22display_name%22%3A%22Taji%22%7D%2C%22app_home%22%3A%7B%22messages_tab_enabled%22%3Atrue%2C%22messages_tab_read_only_enabled%22%3Afalse%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22chat%3Awrite%22%2C%22im%3Awrite%22%2C%22im%3Ahistory%22%2C%22files%3Awrite%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22message.im%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22socket_mode_enabled%22%3Atrue%7D%7D" },
+  { id = "token", title = "Generate the app-level token", say = "On Basic Information under App-Level Tokens, press Generate Token and Scopes.\nAdd the connections:write scope, generate the token, and copy the xapp- value.", open = "https://api.slack.com/apps" },
+  { id = "install", title = "Install the app to your workspace", say = "On OAuth & Permissions, press Install to Workspace, then press Allow.\nCopy the xoxb- bot token shown under OAuth Tokens on that page.", open = "https://api.slack.com/apps" },
+]
+fields = [
+  { name = "app_token", label = "App-level token", kind = "secret" },
+  { name = "bot_token", label = "Bot token", kind = "secret" },
+]
+sources = [
+  ["Socket Mode", "https://docs.slack.dev/apis/events-api/using-socket-mode"],
+  ["message.im", "https://docs.slack.dev/reference/events/message.im"],
+  ["App manifests", "https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests"],
+  ["Manifest reference", "https://docs.slack.dev/reference/app-manifest"],
+  ["Creating an app", "https://docs.slack.dev/tools/bolt-js/creating-an-app"],
+  ["App settings", "https://docs.slack.dev/app-management/quickstart-app-settings"],
+  ["Tokens", "https://docs.slack.dev/authentication/tokens"],
+]
+
+[link.refusals]
+invalid_key = "Slack did not accept that bot token. Paste the xoxb- token from OAuth & Permissions."
+invalid_app_token = "Slack did not accept that app-level token. Paste an xapp- token with connections:write."

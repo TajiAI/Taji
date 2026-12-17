@@ -1,0 +1,27 @@
+id = "place"
+name = "Place in range"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.py"]
+
+[process.python]
+packages = ["polars>=1"]
+
+[grants]
+reads = ["bars"]
+
+[[sources]]
+id = "place"
+reads = [{ class = "equity", product = "place.score", span = "history" }]
+
+[[products]]
+name = "score"
+description = "Where each 1m bar closed in its range: 0 at its low, 1 at its high."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "score", type = "float" },
+]

@@ -1,0 +1,10 @@
+id = "kraken"
+name = "Kraken"
+version = "0.1.0"
+about = "Kraken's free public crypto feed, with no account: the live order book to 1,000 levels and every trade with the side that took it."
+mark = { file = "ui/mark.svg" }
+free = true
+terms = "Kraken's public market data needs no key; Taji reads it over Kraken's WebSocket for your own screen and keeps no copy outside this device. Connections turns it off."
+
+[[sources]]
+id = "kraken"

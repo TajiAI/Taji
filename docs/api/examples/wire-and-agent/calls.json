@@ -1,0 +1,61 @@
+[
+  {
+    "method": "GET",
+    "route": "/read/routes"
+  },
+  {
+    "name": "bars",
+    "method": "GET",
+    "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1"
+  },
+  {
+    "name": "stage",
+    "method": "POST",
+    "route": "/verb/trading/taji_sim/draft/stage",
+    "body": {
+      "symbol": "equity:SPY",
+      "side": "buy",
+      "qty": 10,
+      "order_type": "limit",
+      "price": 140,
+      "spot": "{bars.[-1].close}"
+    }
+  },
+  {
+    "name": "place",
+    "method": "POST",
+    "route": "/verb/trading/taji_sim/draft/place",
+    "body": {
+      "rev": "{stage.rev}"
+    }
+  },
+  {
+    "name": "events",
+    "method": "GET",
+    "route": "/read/events",
+    "until": "any(.rows[]; .kind == \"placed\")"
+  },
+  {
+    "name": "reports",
+    "method": "GET",
+    "route": "/read/reports"
+  },
+  {
+    "method": "GET",
+    "route": "/read/agent"
+  },
+  {
+    "method": "GET",
+    "route": "/read/agent/adapters"
+  },
+  {
+    "name": "chats",
+    "method": "GET",
+    "route": "/read/agent/chats/{desk}"
+  },
+  {
+    "name": "clients",
+    "method": "GET",
+    "route": "/read/agent/clients/{desk}"
+  }
+]

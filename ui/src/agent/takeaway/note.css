@@ -1,0 +1,30 @@
+/* A note pinned beside its anchor: the takeaway card's glass on its layer, its caret toward the anchor. */
+.ta-note{position:fixed;z-index:22;box-sizing:border-box;width:300px;display:flex;align-items:center;gap:var(--sp-12);padding:var(--sp-12);
+  border-radius:var(--r-glass);background:var(--composer);box-shadow:var(--glass-shadow);
+  color:var(--ink);font-size:var(--fs-page-caption);line-height:1.4;font-variant-numeric:tabular-nums}
+.ta-note>div{flex:1;min-width:0}
+.ta-note p{margin:var(--sp-4) 0 0;color:var(--ink-2)}
+.ta-note strong{font-weight:600}
+.ta-note::after{content:"";position:absolute;left:calc(var(--caret) - 6px);width:12px;height:12px;background:var(--composer);rotate:45deg}
+.ta-note[data-edge="top"]::after{top:-6px}
+.ta-note[data-edge="bottom"]::after{bottom:-6px}
+/* The sketch: an illustrative shape in a well, never figures. */
+.ta-sketch{flex:none;width:84px;height:42px;border-radius:var(--r-well);
+  background:color-mix(in oklab,var(--ink) 4%,transparent);box-shadow:inset 0 0 0 1px var(--hair-glass)}
+.ta-sketch line,.ta-sketch polyline{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.ta-base{stroke:var(--ink-2);stroke-width:1;stroke-dasharray:2 3;opacity:.5}
+.ta-level{stroke:var(--c);stroke-width:1.6;stroke-dasharray:4 3}
+.ta-path{stroke:var(--ink);stroke-width:1.6}
+.ta-sketch .ta-arrow{stroke:var(--c);stroke-width:1.4}
+/* Comparison bars, wrapped under a card row's chip and value. */
+.ta-fact:has(>.ta-bars){flex-wrap:wrap}
+.ta-bars{flex-basis:100%;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:var(--sp-6) var(--sp-12);
+  margin-top:var(--sp-4);font-size:var(--fs-page-caption)}
+.ta-track{height:6px;border-radius:var(--r-chip);background:color-mix(in oklab,var(--ink) 8%,transparent);overflow:hidden}
+.ta-track i{display:block;height:100%;width:var(--share);border-radius:inherit;background:var(--c)}
+@media (forced-colors:active){.ta-note,.ta-sketch{outline:1px solid CanvasText}.ta-track i{background:CanvasText}}
+@media (prefers-reduced-motion:no-preference){
+  .ta-path{stroke-dasharray:1;animation:pt-draw var(--dur-morph-height) var(--dur-1) cubic-bezier(.45,0,.2,1) both}
+  .ta-track i{animation:ta-grow var(--dur-morph-height) var(--dur-1) var(--ease-out) both}
+}
+@keyframes ta-grow{from{width:0}}

@@ -1,0 +1,36 @@
+/* The news: the details' card, the symbol's news page. */
+
+/* the card, between the price block and Key stats */
+.nw-card{display:flex;flex-direction:column;gap:2px;width:100%;margin:var(--sp-12) 0 0;padding:var(--sp-8) var(--sp-12);border:0;border-radius:var(--r-menu);
+  background:var(--menu-bg);color:var(--ink);font:inherit;font-size:var(--fs-dense);line-height:var(--lh-dense);text-align:left;cursor:pointer}
+.nw-card:hover{background:var(--surface-2)}
+.nw-card:focus-visible{outline-offset:-2px}
+/* The head wraps where it must; the headline clamps at 4 lines */
+.nw-card-head{display:flex;flex-wrap:wrap;align-items:center;color:var(--ink-2);white-space:nowrap}
+.nw-card-head .dt-dot{margin:0 6px}
+.nw-card-word{font-weight:600;color:var(--accent)}
+.nw-card-line{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.nw-card-more{display:inline-flex;align-items:center;gap:2px;color:var(--ink-2)}
+
+/* the page, filling its pane */
+.pane-body:has(>.nw-page){padding:0;overflow:hidden}
+.nw-page{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;color:var(--ink);font-size:var(--fs-ui)}
+.nw-list{flex:1;min-height:0;overflow-y:auto;padding:0 20px var(--sp-16)}
+/* the headlines on one card: rows split by its hairline, a hovered one --wash */
+.nw-card-list{padding:var(--sp-8)}
+.nw-row{display:grid;grid-template-columns:133px 67px minmax(0,1fr) auto;align-items:center;width:100%;height:49px;padding:0 12px;
+  border:0;border-top:1px solid var(--hair-glass);border-radius:var(--r-glass-row);background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.nw-row:first-child,.nw-row:hover,.nw-row:hover+.nw-row{border-top-color:transparent}
+.nw-row:hover{background:var(--wash)}
+.nw-row:focus-visible{outline-offset:-2px}
+.nw-time,.nw-provider{font-size:var(--fs-ui);color:var(--ink-2);white-space:nowrap}
+.nw-provider{padding-left:var(--sp-16);text-align:right}
+.nw-headline{font-size:var(--fs-title);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@container pane (width < 560px){
+  .nw-list{padding:0 var(--sp-12) var(--sp-12)}
+  .nw-row{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;gap:var(--sp-4) var(--sp-8);height:auto;padding:var(--sp-8) var(--sp-12)}
+  .nw-headline{grid-column:1/-1;grid-row:1;white-space:normal}
+  .nw-time{grid-column:1;grid-row:2}
+  .nw-row .logos{display:none}
+  .nw-provider{grid-column:2;grid-row:2;padding-left:0}
+}

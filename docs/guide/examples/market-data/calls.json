@@ -1,0 +1,7 @@
+[
+  { "name": "bars", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=2", "meta": true },
+  { "name": "quote", "method": "GET", "route": "/get/quotes?symbols=equity:SPY", "meta": true },
+  { "name": "chain", "method": "GET", "route": "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call", "meta": true },
+  { "name": "earnings", "method": "GET", "route": "/get/earnings?symbols=equity:ACME&from=2026-01-01&to=2027-02-01", "meta": true },
+  { "name": "past", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&from=2026-11-24&at=2026-11-27T17:00:00Z", "meta": true }
+]

@@ -1,0 +1,35 @@
+{
+  "annotation": {
+    "id": "01994f5c-8f00-7000-8000-0000000a0001",
+    "label": "the 63 shelf",
+    "locked": false,
+    "primitive": {
+      "kind": "horizontal",
+      "payload": {
+        "anchor": {
+          "kind": "price_only",
+          "price": "63"
+        }
+      }
+    },
+    "scope": {
+      "kind": "desk"
+    },
+    "source": {
+      "desk_id": "01994f5c-8f00-7000-8000-00000000cafe",
+      "owner": "user"
+    },
+    "style": {
+      "color": 4282090230,
+      "line_style": "solid",
+      "opacity": 1.0,
+      "width": 1.5
+    },
+    "visible": true,
+    "z_index": 0
+  },
+  "layouts": [
+    1
+  ],
+  "symbol": "equity:RKLB"
+}

@@ -1,0 +1,248 @@
+[
+  {
+    "account": "tradovate_live_xxxx",
+    "at": 1793889060,
+    "basis_at_close": null,
+    "closed": null,
+    "execution_id": "t-mnq-1",
+    "fee": null,
+    "id": "00000000-0000-0000-0002-16cd9f6188d3",
+    "instrument": {
+      "Future": {
+        "month": 12,
+        "root": "MNQ",
+        "year": 2026
+      }
+    },
+    "item": "future:MNQZ26",
+    "leg": null,
+    "multiplier": null,
+    "order_id": "o-t-mnq-1",
+    "owner": "human",
+    "price": "20862.75",
+    "qty": "1",
+    "realized": null,
+    "side": "Buy",
+    "source": "BrokerWire"
+  },
+  {
+    "account": "schwab_live_0000",
+    "at": 1793889240,
+    "basis_at_close": null,
+    "closed": null,
+    "execution_id": "s-amd-1",
+    "fee": null,
+    "id": "00000000-0000-0000-0002-123417e4ac1e",
+    "instrument": {
+      "Equity": {
+        "symbol": "AMD"
+      }
+    },
+    "item": "equity:AMD",
+    "leg": null,
+    "multiplier": null,
+    "order_id": "o-s-amd-1",
+    "owner": "seat:01994f5c-8f00-7000-8000-00000000cafe/breakout",
+    "price": "99.00",
+    "qty": "500",
+    "realized": null,
+    "side": "Buy",
+    "source": "BrokerWire"
+  },
+  {
+    "account": "robinhood_live_test",
+    "at": 1793889600,
+    "basis_at_close": null,
+    "closed": null,
+    "execution_id": "r-pltr-1",
+    "fee": null,
+    "id": null,
+    "instrument": {
+      "Equity": {
+        "symbol": "PLTR"
+      }
+    },
+    "item": "equity:PLTR",
+    "leg": null,
+    "multiplier": null,
+    "order_id": "o-r-pltr-1",
+    "owner": null,
+    "price": "41.10",
+    "qty": "200",
+    "realized": null,
+    "side": "Buy",
+    "source": "Venue"
+  },
+  {
+    "account": "schwab_live_0000",
+    "at": 1793890260,
+    "basis_at_close": "99.00",
+    "closed": "100",
+    "execution_id": "s-amd-2",
+    "fee": null,
+    "id": "00000000-0000-0000-0002-123417e4ac1f",
+    "instrument": {
+      "Equity": {
+        "symbol": "AMD"
+      }
+    },
+    "item": "equity:AMD",
+    "leg": null,
+    "multiplier": "1",
+    "order_id": "o-s-amd-2",
+    "owner": "seat:01994f5c-8f00-7000-8000-00000000cafe/breakout",
+    "price": "101.50",
+    "qty": "100",
+    "realized": "250.00",
+    "side": "Sell",
+    "source": "BrokerWire"
+  },
+  {
+    "account": "ibkr_live_000007",
+    "at": 1793891100,
+    "basis_at_close": null,
+    "closed": null,
+    "execution_id": "i-tsla-1",
+    "fee": null,
+    "id": "00000000-0000-0000-00f7-cbe6a54e7b2c",
+    "instrument": {
+      "Equity": {
+        "symbol": "TSLA"
+      }
+    },
+    "item": "equity:TSLA",
+    "leg": null,
+    "multiplier": null,
+    "order_id": "o-i-tsla-1",
+    "owner": "agent:claude",
+    "price": "251.40",
+    "qty": "100",
+    "realized": null,
+    "side": "Sell",
+    "source": "BrokerWire"
+  },
+  {
+    "account": "tradovate_live_xxxx",
+    "at": 1793891700,
+    "basis_at_close": "20862.75",
+    "closed": "1",
+    "execution_id": "t-mnq-2",
+    "fee": null,
+    "id": "00000000-0000-0000-0002-16cd9f6188d4",
+    "instrument": {
+      "Future": {
+        "month": 12,
+        "root": "MNQ",
+        "year": 2026
+      }
+    },
+    "item": "future:MNQZ26",
+    "leg": null,
+    "multiplier": "2",
+    "order_id": "o-t-mnq-2",
+    "owner": "human",
+    "price": "20801.00",
+    "qty": "1",
+    "realized": "-123.50",
+    "side": "Sell",
+    "source": "BrokerWire"
+  },
+  {
+    "account": "tradovate_live_xxxx",
+    "at": 1793892000,
+    "basis_at_close": null,
+    "closed": null,
+    "execution_id": "t-mnq-3",
+    "fee": null,
+    "id": "00000000-0000-0000-0002-16cd9f6188d5",
+    "instrument": {
+      "Future": {
+        "month": 12,
+        "root": "MNQ",
+        "year": 2026
+      }
+    },
+    "item": "future:MNQZ26",
+    "leg": null,
+    "multiplier": null,
+    "order_id": "o-t-mnq-3",
+    "owner": "human",
+    "price": "20812.25",
+    "qty": "2",
+    "realized": null,
+    "side": "Buy",
+    "source": "BrokerWire"
+  },
+  {
+    "account": "robinhood_live_test",
+    "at": 1793892600,
+    "basis_at_close": "41.10",
+    "closed": "200",
+    "execution_id": "r-pltr-2",
+    "fee": null,
+    "id": null,
+    "instrument": {
+      "Equity": {
+        "symbol": "PLTR"
+      }
+    },
+    "item": "equity:PLTR",
+    "leg": null,
+    "multiplier": "1",
+    "order_id": "o-r-pltr-2",
+    "owner": null,
+    "price": "40.62",
+    "qty": "200",
+    "realized": "-96.00",
+    "side": "Sell",
+    "source": "Venue"
+  },
+  {
+    "account": "ibkr_live_000007",
+    "at": 1793893320,
+    "basis_at_close": null,
+    "closed": null,
+    "execution_id": "i-amd-1",
+    "fee": null,
+    "id": "00000000-0000-0000-0001-e43d08ea95a4",
+    "instrument": {
+      "Equity": {
+        "symbol": "AMD"
+      }
+    },
+    "item": "equity:AMD",
+    "leg": null,
+    "multiplier": null,
+    "order_id": "o-i-amd-1",
+    "owner": "human",
+    "price": "102.00",
+    "qty": "200",
+    "realized": null,
+    "side": "Buy",
+    "source": "BrokerWire"
+  },
+  {
+    "account": "ibkr_live_000007",
+    "at": 1793895600,
+    "basis_at_close": "251.40",
+    "closed": "100",
+    "execution_id": "i-tsla-2",
+    "fee": null,
+    "id": "00000000-0000-0000-00f7-cbe6a54e7b2d",
+    "instrument": {
+      "Equity": {
+        "symbol": "TSLA"
+      }
+    },
+    "item": "equity:TSLA",
+    "leg": null,
+    "multiplier": "1",
+    "order_id": "o-i-tsla-2",
+    "owner": "agent:claude",
+    "price": "249.15",
+    "qty": "100",
+    "realized": "225.00",
+    "side": "Buy",
+    "source": "BrokerWire"
+  }
+]

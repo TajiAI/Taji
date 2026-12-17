@@ -1,0 +1,20 @@
+http POST /oauth2/token/
+accept: */*
+accept-encoding: gzip
+content-length: 159
+content-type: application/x-www-form-urlencoded
+x-robinhood-api-version: 1.431.4
+body grant_type=refresh_token&refresh_token=RT-TEST-ONE&scope=internal&client_id=CLIENT&expires_in=734000&device_token=DEVICE-TEST
+
+http GET /currency_pairs/
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+x-robinhood-api-version: 1.431.4
+
+http GET /feed/instrument/aapl-id/?size=10
+accept: application/json
+accept-encoding: gzip
+authorization: Bearer AT-TEST-ONE
+x-robinhood-api-version: 1.431.4
+

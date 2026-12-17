@@ -1,0 +1,30 @@
+{
+  "id": "is-this-real",
+  "kind": "playbook",
+  "title": "Is this real",
+  "about": "Does this pattern, level or print have an edge?",
+  "origin": "taji",
+  "needs": [],
+  "uses": [],
+  "readiness": [],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "horizons": {
+        "description": "Bars after each event",
+        "default": [
+          5,
+          20
+        ]
+      },
+      "when": {
+        "description": "The events: a trigger replayed on its symbols, a product's rows, or a list of instants"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "when"
+    ]
+  },
+  "desk": false
+}

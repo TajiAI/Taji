@@ -1,0 +1,120 @@
+/* SEC filings: the page (FilingsPage.tsx) in the chart card's place on the page recipe (packages/kit/ui/page.css), the viewer
+   (Viewer.tsx) over the window. The pills are the Financials' (financials.css). */
+.fl-search{display:inline-flex;align-items:center;gap:var(--sp-8);width:280px;height:34px;padding:0 var(--sp-12);box-sizing:border-box;
+  border-radius:var(--r-field);background:var(--well);box-shadow:var(--rim-well);color:var(--ink-2)}
+.fl-search:focus-within{box-shadow:var(--rim-focus)}
+.fl-search input{flex:1;min-width:0;border:0;background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui);outline:none}
+.fl-body{flex:1;min-height:0;overflow-y:auto;padding:var(--sp-12) 30px var(--sp-32)}
+.fl-body>.tbl{margin-top:var(--sp-12)}
+.fl-purpose{margin:0 0 var(--sp-16);color:var(--ink-2);font-size:var(--fs-title)}
+.fl-body>.fl-search{width:min(560px,100%);margin-bottom:var(--sp-16)}
+.fl-filters{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12);margin-bottom:var(--sp-24)}
+.fl-page .fn-pill[aria-checked="true"]{background:var(--surface-3);color:var(--ink)}
+/* the event cards, three a row under a year */
+.fl-year h2{margin:0 0 var(--sp-16);font-size:var(--fs-figure);font-weight:600}
+.fl-year+.fl-year{margin-top:var(--sp-32)}
+.fl-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-16)}
+/* each a card, its filings' chips rimmed in its hairline */
+.fl-page .fl-card{display:flex;flex-direction:column;gap:var(--sp-4);padding:var(--sp-16)}
+.fl-clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;min-width:0}
+.fl-card-title{display:flex;align-items:center;gap:var(--sp-8);font-size:var(--fs-title);font-weight:600}
+.fl-e{display:grid;place-items:center;width:16px;height:16px;border:1px solid var(--up);border-radius:var(--r-chip);color:var(--up);font-size:var(--fs-micro);font-weight:600}
+.fl-card-date{color:var(--ink-2);font-size:var(--fs-dense)}
+.fl-card-chips{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin-top:var(--sp-16)}
+.fl-doc-chip{display:inline-flex;align-items:center;gap:var(--sp-8);max-width:100%;min-height:30px;padding:var(--sp-4) var(--sp-8);text-align:left;border:1px solid var(--hair-glass);border-radius:var(--r-glass-row);
+  background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui);cursor:pointer}
+.fl-doc-chip:hover{background:var(--wash)}
+.fl-chip{display:inline-flex;align-items:center;height:18px;padding:0 var(--sp-6);border-radius:var(--r-chip);background:var(--surface-3);color:var(--ink);
+  font-size:var(--fs-micro);font-weight:600;white-space:nowrap}
+.fl-title-cell{display:flex;align-items:center;gap:var(--sp-8);min-width:0;overflow:hidden}
+.fl-items{display:inline-flex;gap:var(--sp-4)}
+.fl-items .fl-chip{gap:var(--sp-4);font-weight:400;color:var(--ink-2)}
+.fl-items .fl-chip[data-flag]{background:none;box-shadow:inset 0 0 0 1px var(--danger);color:var(--danger);font-weight:600}
+.fl-card .fl-items{flex-wrap:wrap;margin-top:var(--sp-4)}
+.fl-text h3{margin:var(--sp-24) 0 var(--sp-12);font-size:var(--fs-title);font-weight:600}
+.fl-diff-against{color:var(--ink-2)}
+.fl-text p.fl-diff{padding:var(--sp-8) var(--sp-12);border-left:2px solid;border-radius:0 var(--r-chip) var(--r-chip) 0}
+.fl-diff[data-diff="added"]{border-color:var(--up);background:rgb(from var(--up) r g b/8%)}
+.fl-diff[data-diff="removed"]{border-color:var(--down);background:rgb(from var(--down) r g b/8%);color:var(--ink-2);text-decoration:line-through;text-decoration-color:rgb(from var(--down) r g b/50%)}
+.fl-company{display:inline-flex;align-items:center;gap:var(--sp-8)}
+.fl-snippet{color:var(--ink-2);line-height:var(--lh-body)}
+.fl-count{margin:0;color:var(--ink-2);font-size:var(--fs-dense)}
+.fl-snippet mark{background:none;color:var(--accent);font-weight:600}
+/* the viewer, over the whole window */
+.fl-viewer{position:fixed;inset:0;z-index:45;overflow-y:auto;background:var(--ground);color:var(--ink)}
+.fl-x{position:absolute;top:12px;right:12px}
+.fl-col{width:min(1040px,calc(100% - 96px));margin:0 auto;padding:64px 0 48px}
+.fl-vhead{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-24);padding-bottom:var(--sp-24);border-bottom:1px solid var(--line)}
+.fl-h{margin:0;font-size:var(--fs-page-title);font-weight:700;line-height:1.2}
+.fl-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-4) var(--sp-16);margin-top:var(--sp-12);color:var(--ink-2);font-size:var(--fs-dense)}
+.fl-sec{flex:none;text-decoration:none}
+.fl-doc{display:grid;grid-template-columns:240px minmax(0,1fr);gap:var(--sp-32);padding-top:var(--sp-24)}
+.fl-rail{display:flex;flex-direction:column;gap:var(--sp-2);position:sticky;top:var(--sp-16);align-self:start}
+.fl-railrow{padding:var(--sp-6) var(--sp-8);border:0;border-radius:var(--r-control);background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-body);text-align:left;cursor:pointer}
+.fl-railrow[data-level="2"]{padding-left:var(--sp-24)}
+.fl-railrow:hover{color:var(--ink)}
+.fl-railrow[aria-current]{background:var(--surface-3);color:var(--ink)}
+.fl-text h2{margin:0 0 var(--sp-16);font-size:var(--fs-figure);font-weight:600}
+.fl-text p{margin:0 0 var(--sp-16);font-size:var(--fs-page-line);line-height:var(--lh-page);color:var(--ink)}
+/* the insider, holdings and stakes pages (Insiders.tsx, Holdings.tsx, Stakes.tsx) */
+.fl-page [data-tone="up"]{color:var(--up-list)}
+.fl-page [data-tone="down"]{color:var(--down-detail)}
+.fl-figs{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--sp-16) var(--sp-32);margin-bottom:var(--sp-24)}
+.fl-fig{display:flex;flex-direction:column;gap:var(--sp-4)}
+.fl-fig span{color:var(--ink-2);font-size:var(--fs-dense)}
+.fl-fig b{font-size:var(--fs-figure);font-weight:600}
+.fl-vs{color:var(--ink-3);font-size:var(--fs-ui);font-weight:400}
+.fl-badge{display:inline-flex;align-items:center;gap:var(--sp-6);height:24px;padding:0 var(--sp-8);border:1px solid var(--line-strong);border-radius:var(--r-pill);color:var(--ink);font-size:var(--fs-dense);white-space:nowrap}
+.fl-figs .fl-badge{align-self:center;border-color:var(--up);color:var(--up-list)}
+.fl-cluster{height:20px;border-color:var(--up);color:var(--up);font-size:var(--fs-micro)}
+.fl-block{margin-bottom:var(--sp-24)}
+.fl-block h3{margin:0 0 var(--sp-12);font-size:var(--fs-title);font-weight:600}
+.fl-kind{font-weight:600;color:var(--ink-2)}
+.fl-kind[data-kind="buy"]{color:var(--up-list)}
+.fl-kind[data-kind="sell"]{color:var(--down-detail)}
+.fl-who{display:inline-flex;flex-direction:column;line-height:var(--lh-dense);min-width:0}
+.fl-name{padding:0;border:0;background:none;color:var(--ink);font:inherit;font-weight:500;text-align:left;cursor:pointer}
+.fl-name:hover{color:var(--accent)}
+.fl-link{display:inline-flex;align-items:center;gap:var(--sp-4);color:var(--ink-2);text-decoration:none;white-space:nowrap}
+.fl-link:hover{color:var(--ink)}
+.fl-filter-row{display:flex;align-items:center;gap:var(--sp-16)}
+/* the viewer as the Financials' right drawer: a statement period's filing */
+.fl-viewer[data-drawer]{left:auto;width:min(720px,55vw);border-left:1px solid var(--line-strong);background:var(--surface-1)}
+.fl-drawer-word{position:absolute;top:18px;left:24px;color:var(--ink-2);font-size:var(--fs-ui)}
+.fl-viewer[data-drawer] .fl-col{width:auto;margin:0;padding:56px 24px 32px}
+.fl-viewer[data-drawer] .fl-h{font-size:var(--fs-figure)}
+.fl-viewer[data-drawer] .fl-vhead{flex-direction:column;gap:var(--sp-12)}
+.fl-viewer[data-drawer] .fl-doc{grid-template-columns:180px minmax(0,1fr);gap:var(--sp-24)}
+/* the holdings and stakes pages' own */
+.fl-badge[data-active]{border-color:var(--accent);color:var(--accent)}
+.fl-note{margin:0 0 var(--sp-24);color:var(--ink-2);font-size:var(--fs-body)}
+.fl-more{margin-top:var(--sp-8)}
+.fl-status{color:var(--ink-2)}
+.fl-status:is([data-status="new"],[data-status="added"]){color:var(--up-list)}
+.fl-status:is([data-status="reduced"],[data-status="sold_out"]){color:var(--down-detail)}
+.fl-fund{display:grid;grid-template-columns:minmax(0,1fr) 360px;align-items:start;gap:var(--sp-32);margin-bottom:var(--sp-24)}
+.fl-sectors{display:flex;flex-direction:column;gap:var(--sp-6)}
+.fl-sector{display:grid;grid-template-columns:150px minmax(0,1fr) 64px;align-items:center;gap:var(--sp-8);font-size:var(--fs-body);color:var(--ink-2)}
+.fl-sector i{height:8px;border-radius:var(--r-mark);background:var(--fin-1)}
+.fl-sector b{font-weight:500;color:var(--ink);text-align:right}
+.fl-stake{padding:var(--sp-16);margin-bottom:var(--sp-16);border:1px solid var(--line-strong);border-radius:var(--r-menu)}
+.fl-stake-head{display:flex;align-items:center;gap:var(--sp-12)}
+.fl-stake-name{font-size:var(--fs-title);font-weight:600}
+.fl-stake-pct{margin-left:auto;font-size:var(--fs-title);font-weight:600}
+.fl-steps{display:flex;align-items:flex-end;gap:var(--sp-8);height:64px;margin:var(--sp-16) 0 var(--sp-24)}
+.fl-step{position:relative;display:flex;align-items:flex-end;width:40px;height:100%}
+.fl-step i{width:100%;border-radius:var(--r-mark) var(--r-mark) 0 0;background:var(--fin-0)}
+.fl-step em{position:absolute;bottom:-18px;left:50%;translate:-50% 0;font-style:normal;font-size:var(--fs-micro);color:var(--ink-2);white-space:nowrap}
+.fl-purpose-quote{margin:0 0 var(--sp-16);padding:var(--sp-8) var(--sp-12);border-left:2px solid var(--accent);color:var(--ink);font-size:var(--fs-body);line-height:var(--lh-body)}
+.fl-chain{display:flex;flex-direction:column;margin:0;padding:0;list-style:none}
+.fl-chain .fl-chip{justify-self:start}
+.fl-chain li{display:grid;grid-template-columns:120px 150px 140px 70px minmax(0,1fr) auto;align-items:center;gap:var(--sp-12);height:36px;border-top:1px solid var(--line);font-size:var(--fs-body);color:var(--ink-2)}
+.fl-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-24)}
+@container pane (width < 760px){
+  .fl-body{padding:var(--sp-12)}
+  .fl-cards,.fl-fund,.fl-pair{grid-template-columns:1fr}
+  .fl-filters{flex-wrap:wrap}
+  .fl-search{width:100%;max-width:280px}
+}
+/* forced colours drop the search's rim and a flagged chip's red ring: CanvasText edges instead */
+@media (forced-colors:active){:is(.fl-search,.fl-items .fl-chip[data-flag]){outline:1px solid CanvasText;outline-offset:-1px}}

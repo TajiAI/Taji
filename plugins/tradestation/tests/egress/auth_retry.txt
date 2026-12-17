@@ -1,0 +1,17 @@
+http GET /v3/brokerage/accounts
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-1
+
+http POST /oauth/token
+accept: */*
+accept-encoding: gzip
+content-length: 87
+content-type: application/x-www-form-urlencoded
+body grant_type=refresh_token&client_id=CID-TEST&client_secret=CS-TEST&refresh_token=RT-TEST
+
+http GET /v3/brokerage/accounts
+accept: */*
+accept-encoding: gzip
+authorization: Bearer AT-TEST-2
+

@@ -1,0 +1,39 @@
+[
+  {
+    "id": "strategy",
+    "name": "Strategy",
+    "version": "0.1.0",
+    "publisher": "Me",
+    "panes": [],
+    "lines": [
+      "Strategy (strategy) 0.1.0, published by Me.",
+      "Proposes strategies that place equity orders (limit) on an account you choose; none trades until you arm it in Taji's window.",
+      "Runs its own program, strategy, confined to its own folder.",
+      "Runs from the moment Taji starts, whether or not anything reads it.",
+      "Has no network access.",
+      "Reads bars from Taji, from any source you have linked.",
+      "Adds the verb desk/{desk}/strategy/propose, your agent's tool strategy_propose for local and agent; it says: “Proposes this desk's two strategies on a sim account (`taji_sim` unless `account` names another), for you to arm in Taji's window: `scheduled_buy`, a program Taji starts that buys one SPY share at the”",
+      "Adds the verb desk/{desk}/strategy/buy, your agent's tool strategy_buy for local and agent; it says: “Has this desk's armed `on_call` strategy buy one QQQ share with a day limit at the close of the newest closed one-minute bar from `from` (UTC seconds) that the row's own bars read: `{intent, outcome}`”",
+      "Adds the verb desk/{desk}/strategy/hold, your agent's tool strategy_hold for local and agent; it says: “Holds one of this desk's strategies, `scheduled_buy` or `on_call`, as this plugin: its new orders are refused and its unfilled entries cancelled until `strategy/release`.”",
+      "Adds the verb desk/{desk}/strategy/release, your agent's tool strategy_release for local and agent; it says: “Lifts this plugin's own hold of one of this desk's strategies, never yours or Taji's: `{released}`.”",
+      "Can ask for data purchases while its verbs run, up to a budget you set for it, which starts at $0."
+    ],
+    "added": [
+      "Strategy (strategy) 0.1.0, published by Me.",
+      "Proposes strategies that place equity orders (limit) on an account you choose; none trades until you arm it in Taji's window.",
+      "Runs its own program, strategy, confined to its own folder.",
+      "Runs from the moment Taji starts, whether or not anything reads it.",
+      "Has no network access.",
+      "Reads bars from Taji, from any source you have linked.",
+      "Adds the verb desk/{desk}/strategy/propose, your agent's tool strategy_propose for local and agent; it says: “Proposes this desk's two strategies on a sim account (`taji_sim` unless `account` names another), for you to arm in Taji's window: `scheduled_buy`, a program Taji starts that buys one SPY share at the”",
+      "Adds the verb desk/{desk}/strategy/buy, your agent's tool strategy_buy for local and agent; it says: “Has this desk's armed `on_call` strategy buy one QQQ share with a day limit at the close of the newest closed one-minute bar from `from` (UTC seconds) that the row's own bars read: `{intent, outcome}`”",
+      "Adds the verb desk/{desk}/strategy/hold, your agent's tool strategy_hold for local and agent; it says: “Holds one of this desk's strategies, `scheduled_buy` or `on_call`, as this plugin: its new orders are refused and its unfilled entries cancelled until `strategy/release`.”",
+      "Adds the verb desk/{desk}/strategy/release, your agent's tool strategy_release for local and agent; it says: “Lifts this plugin's own hold of one of this desk's strategies, never yours or Taji's: `{released}`.”",
+      "Can ask for data purchases while its verbs run, up to a budget you set for it, which starts at $0."
+    ],
+    "digest": "<sha256>",
+    "refused": null,
+    "installed": null,
+    "layers": []
+  }
+]

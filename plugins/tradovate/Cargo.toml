@@ -1,0 +1,42 @@
+[package]
+name = "taji-tradovate"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+bytes = "1"
+chrono.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+serde = { workspace = true }
+sha2 = "0.11"
+serde_json.workspace = true
+jiff.workspace = true
+rust_decimal.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[features]
+test-support = []
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+# `egress::harness`: `tests/egress.rs`'s loopback upstream and goldens.
+taji-brokerage = { path = "../../substrate/taji-brokerage", features = ["egress-harness"] }
+taji-live = { path = "../../substrate/taji-live" }
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "net", "test-util"] }
+wiremock.workspace = true
+tempfile.workspace = true
+# A test login's fields, handed to its table.
+zeroize = "1.9"
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+[
+  {
+    "ts_utc": 1796398200,
+    "spot": 6200,
+    "net": -65041581.26987319,
+    "calls": 30574369.215315327,
+    "puts": -95615950.48518851,
+    "same_day": 58.86465575852352,
+    "above_spot": 0.0,
+    "below_spot": -65041581.26987318,
+    "flip": 6109.7435302734,
+    "call_wall": null,
+    "put_wall": 6150,
+    "magnet": 6150,
+    "max_pain": 6050,
+    "oi_date": null,
+    "move_low": null,
+    "move_high": null,
+    "move": null,
+    "move_used": null,
+    "delayed": null,
+    "delay_s": null,
+    "knowable_utc": 1796398200,
+    "recorded": false,
+    "version": "0.1.0",
+    "stated": false
+  }
+]

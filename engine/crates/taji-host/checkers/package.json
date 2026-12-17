@@ -1,0 +1,7 @@
+{
+  "dependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/react": "19.3.3",
+    "typescript": "7.0.2"
+  }
+}

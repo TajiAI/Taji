@@ -1,0 +1,15 @@
+http GET /v3/snapshot/options/SPY/O:SPY251219C00650000
+accept: */*
+accept-encoding: gzip
+authorization: Bearer k-TEST
+
+http GET /v3/trades/AAPL?timestamp.gte=1704205800000000000&timestamp.lt=1704205860000000000&limit=50000&order=asc&sort=timestamp
+accept: */*
+accept-encoding: gzip
+authorization: Bearer k-TEST
+
+http GET /v3/trades/AAPL?cursor=p2
+accept: */*
+accept-encoding: gzip
+authorization: Bearer k-TEST
+

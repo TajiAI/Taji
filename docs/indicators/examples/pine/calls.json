@@ -1,0 +1,10 @@
+[
+  {"name": "ma_cross", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "ma_cross.rs"}}},
+  {"name": "bars_counted", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "bars_counted.rs"}}},
+  {"name": "highest_high", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "highest_high.rs"}}},
+  {"name": "last_cross", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "last_cross.rs"}}},
+  {"name": "source_average", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "source_average.rs"}}},
+  {"name": "rsi_zones", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "rsi_zones.rs"}}},
+  {"name": "daily_dividends", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "daily_dividends.rs"}}},
+  {"name": "daily_no_lookahead", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "daily_no_lookahead.rs"}}}
+]

@@ -1,0 +1,12 @@
+.logo{flex:none;position:relative;display:inline-block;border-radius:50%}
+.logo-disc{position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;border-radius:50%;background:var(--surface-2);
+  font-style:normal;font-size:var(--fs-micro);font-weight:600;color:var(--ink)}
+.logo-disc[data-letter]::before{content:attr(data-letter)}
+.logo-disc img{position:absolute;inset:0;width:100%;height:100%;opacity:0}
+.logo-disc img[data-loaded]{opacity:1}
+/* the news stories' row of stacked marks */
+.nw-logos{display:flex}
+.nw-logos .logo{border-radius:50%;box-shadow:0 0 0 1px var(--surface-1)}
+.nw-logos .logo+.logo{margin-left:-6px}
+/* forced colours drop the ring parting stacked marks: a Canvas outline parts them instead */
+@media (forced-colors:active){.nw-logos .logo{outline:1px solid Canvas}}

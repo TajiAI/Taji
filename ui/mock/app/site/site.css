@@ -1,0 +1,23 @@
+/* Chapter 3's chart head: its levels' source. */
+.site-from{flex:none;margin-left:var(--sp-8);padding:0 var(--sp-6);border:1px solid var(--line-strong);border-radius:var(--r-capsule);
+  color:var(--ink-2);font-size:var(--fs-micro);line-height:16px;white-space:nowrap}
+.site-warn{border-color:var(--accent);color:var(--accent)}
+
+/* The quiet skin: only what the storyboard shows. */
+:root[data-film] :is(
+  [data-eid="pane.tools"] > *, [data-eid="pane.ask"], [data-eid="pane.menu"], [data-eid="pane.close"],
+  [data-eid="pane.legend.strip"], [data-eid="pane.legend.series.acts"],
+  [data-eid="bottom.date"], [data-eid="bottom.back-adjust"], [data-eid="bottom.settlement"], [data-eid="bottom.maximize"],
+  [data-eid="ladder.head"], [data-eid="ladder.acts"], [data-eid="ladder.foot"],
+  [data-eid="toolbar.side"], [data-eid="toolbar.quick"], [data-eid="toolbar.fullscreen"], [data-eid="toolbar.layouts.add"],
+  .fr-toolbar .lt-more, .fr-toolbar .glass-ui-select__icon,
+  [data-eid="dock.handle"], [data-eid="stock.table.head"], [data-eid="tk"], [data-eid="pane.layer.tip"],
+  .stk :is(col, th):last-child, .stk td:has(> [data-eid="stock.table.ask"])
+){display:none}
+/* A print arriving on Flow: lit, then settled. */
+@media (prefers-reduced-motion:no-preference){
+  :root[data-film] .pane[data-kind="taji.table"] tbody tr{animation:site-lit .9s var(--film-ease)}
+}
+@keyframes site-lit{from{background:color-mix(in srgb,var(--up) 18%,transparent)}}
+/* The storyboard's verdict pill, in the card's head. */
+.pane-head .badge{flex:none;padding:0 var(--sp-6);border:1px solid var(--line-strong);border-radius:var(--r-pill)}

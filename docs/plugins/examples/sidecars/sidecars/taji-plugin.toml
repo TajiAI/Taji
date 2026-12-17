@@ -1,0 +1,25 @@
+id = "sidecars"
+name = "Sidecars"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["sidecars"]
+start = "boot"
+
+[process.children]
+max = 2
+
+[[sidecars]]
+name = "tally"
+run = ["sidecars", "tally"]
+
+[grants]
+reads = ["bars"]
+
+[[kernel.verbs]]
+route = "sidecars/range"
+name = "sidecars_range"
+description = "A symbol's range over its last 390 one-minute bars, found by a child the plugin starts in the sandbox: `{symbol, bars, high, low, child, kept}`, `kept` how many ranges of the symbol its sidecar has counted since it started."
+schema = { type = "object", properties = { symbol = { type = "string" } }, required = ["symbol"] }
+scopes = ["local", "agent"]

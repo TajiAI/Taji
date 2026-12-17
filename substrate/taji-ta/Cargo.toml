@@ -1,0 +1,16 @@
+[package]
+name = "taji-ta"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+description = "The streaming ta primitives, serde-free and no_std on alloc: the built-ins' and a written indicator's."
+
+# Explicit pin, not `workspace = true`: the indicator SDK builds it outside
+# this workspace, and a written indicator's values hang on `libm`'s bits.
+[dependencies]
+libm = "=0.2.16"
+
+[lints]
+workspace = true

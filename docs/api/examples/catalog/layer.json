@@ -1,0 +1,93 @@
+{
+  "id": "taji.session_levels",
+  "kind": "layer",
+  "title": "Session levels",
+  "about": "Prior, week and month levels from the session bars before the session (an equity's D bars, a future's regular 30m bars), swings a high or low beyond the 5 sessions each side, ATR(14, RMA) at the prior session; the gap off the session's first regular bar at the bar word's tier.",
+  "origin": "taji",
+  "plugin": "taji",
+  "version": "0.1.0",
+  "needs": [
+    {
+      "product": "bars",
+      "span": "history"
+    }
+  ],
+  "uses": [],
+  "readiness": [
+    {
+      "class": "equity",
+      "missing": [],
+      "sentence": "Ready: bars from CSV source or Samplefeed"
+    },
+    {
+      "class": "future",
+      "missing": [
+        {
+          "product": "bars",
+          "span": "history",
+          "providers": [
+            "databento",
+            "ibkr",
+            "massive",
+            "robinhood-web",
+            "schwab",
+            "tradestation",
+            "yahoo"
+          ]
+        }
+      ],
+      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Robinhood Web, Schwab or TradeStation or turn on Yahoo Finance"
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "bar": {
+        "description": "The tier whose first regular bar opens the session.",
+        "type": "string",
+        "default": "1m",
+        "enum": [
+          "1m",
+          "5m",
+          "15m",
+          "30m"
+        ]
+      },
+      "style": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "description": "Which price columns draw, comma-separated.",
+            "type": "string",
+            "default": "prior_close,prior_high,prior_low,week_high,week_low,month_high,month_low,swing_above,swing_below"
+          },
+          "emphasis": {
+            "description": "The column drawn solid in the accent.",
+            "type": "string",
+            "default": "prior_close"
+          }
+        },
+        "additionalProperties": false,
+        "x-order": [
+          "columns",
+          "emphasis"
+        ]
+      }
+    },
+    "x-order": [
+      "bar",
+      "style"
+    ]
+  },
+  "indicator": {
+    "name": "taji.session_levels",
+    "short": "Session levels",
+    "category": "Plugins",
+    "pane": "overlay",
+    "defaults": {
+      "bar": "1m"
+    },
+    "plots": []
+  },
+  "streams": false
+}

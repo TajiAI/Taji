@@ -1,0 +1,43 @@
+nextest-version = { required = "0.9.115" }
+
+[profile.default]
+# Named past 30 s, killed and failed past 90 s (35 s on CI's Linux, below): a slow test is a bug to fix, never a per-test override.
+slow-timeout = { period = "30s", terminate-after = 3 }
+# One retry, and a pass on it fails the run as FLAKY: a flaky test is named, never hidden.
+retries = 1
+flaky-result = "fail"
+
+# Inherits default's timeout and retry.
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"
+
+# Windows runs a test up to 2.6x Linux's time and runs only nightly: a test past 35 s on Linux fails the PR before it nears Windows' 90 s.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "linux")'
+slow-timeout = { period = "35s", terminate-after = 1 }
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# The two stages, with ci's settings: unit runs every test not named heavy_, heavy the rest; a heavy seam reached under unit ends its test (taji_types::stage).
+[profile.unit]
+inherits = "ci"
+default-filter = "not (binary(/^heavy_/) | test(/(^|::)heavy_/))"
+
+[profile.heavy]
+inherits = "ci"
+default-filter = "binary(/^heavy_/) | test(/(^|::)heavy_/)"
+
+# The headless suite boots the `headless` example, which an archive holds only when named; one OS's spelling is absent.
+[profile.ci.archive]
+include = [
+    { path = "debug/examples/headless", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "debug/examples/headless.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
+]
+
+# A slow shared runner's load: 64 tests at once (4 per core on a 16-core machine, more on fewer), no retry, so a test that leans on the machine's speed fails here first.
+[profile.stress]
+test-threads = 64
+retries = 0
+fail-fast = false

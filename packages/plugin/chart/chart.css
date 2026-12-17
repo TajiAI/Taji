@@ -1,0 +1,113 @@
+/* `Chart` (index.tsx): a pane's Shapes as positioned boxes and text. Its box is `.chart-box`: a pane folder's sheets join the
+   window's, where `.chart` is the price chart's. */
+.chart-box {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-tile {
+  position: absolute;
+}
+.chart-tile:hover {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+/* The kit's focus outline (base.css) reaches past the tile's 1px gap, so the focused tile draws over its neighbours. */
+.chart-tile:focus-visible {
+  z-index: 1;
+}
+
+.chart-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.chart-label {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: var(--mono);
+  line-height: 1.25;
+  color: var(--ink);
+}
+.chart-label > :first-child {
+  font-weight: 500;
+}
+.chart-label.start {
+  align-items: flex-start;
+  padding-inline: 3px;
+  font-family: inherit;
+  font-size: var(--fs-micro);
+  color: var(--ink-2);
+  text-overflow: clip;
+}
+.chart-label.start > :first-child {
+  font-weight: 400;
+}
+
+/* Solid, not glass: a frame cannot see the page under it. Its place is `placeTip`'s, set as --tip-x and --tip-y. */
+.chart-tip {
+  position: absolute;
+  left: var(--tip-x);
+  top: var(--tip-y);
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 12px;
+  padding: 6px 8px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  font-size: var(--fs-dense);
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Pinned (useTipHold), the pointer can move onto it. */
+.chart-tip.pinned {
+  pointer-events: auto;
+}
+.chart-tip > :nth-child(odd) {
+  color: var(--ink-2);
+}
+.chart-tip > :nth-child(even) {
+  color: var(--ink);
+  font-family: var(--mono);
+  text-align: right;
+}
+
+.chart-said {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 12px;
+  text-align: center;
+  font-size: var(--fs-ui);
+  color: var(--ink-2);
+}
+
+@media (pointer: coarse) {
+  .chart-tip {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .chart-tile:hover {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .chart-tile:focus {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}

@@ -1,0 +1,31 @@
+id = "fred"
+name = "FRED"
+version = "0.1.0"
+about = "The St. Louis Fed's free economic database: point-in-time values and past dates of the US headline releases, such as CPI, jobs and interest rates."
+free = true
+mark = { file = "ui/mark.svg" }
+
+[[sources]]
+id = "fred"
+
+[[link]]
+form = "fred"
+kind = "fields"
+group = "Data providers"
+title = "FRED"
+lede = "Paste the API key; Taji seals it in your vault."
+next = "Paste the API key"
+risk = "FRED's terms forbid storing or caching its data and using it to train AI. This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis."
+act = "Link"
+brief = { why = "The economic calendar: each release's time and what it said.", reads = "Taji reads economic series only.", never = "FRED is data, not a brokerage: this key places no orders and reads no account.", need = "A free FRED API key from the St. Louis Fed." }
+steps = [
+  { id = "account", yours = true, title = "Make a FRED account", say = "Open the Create New Account tab, complete the form, and press Create Account.", open = "https://fredaccount.stlouisfed.org/login/secure/" },
+  { id = "context", title = "Answer FRED's question", say = "In the user's browser, the New Account Created modal asks In what context do you use FRED?\nAsk the user in chat, pick their answer and press Okay." },
+  { id = "keys", title = "Copy your API key", say = "In your FRED account menu, open API Keys.\nRequest an API key and copy it.", open = "https://fredaccount.stlouisfed.org/apikeys" },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+]
+sources = [
+  ["Sign up and get a key", "https://fredaccount.stlouisfed.org/apikeys"],
+]

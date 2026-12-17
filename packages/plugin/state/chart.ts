@@ -1,0 +1,366 @@
+// A pane's bars and the facts of their load: its view's pair on `/ws/market`,
+// held once per pair however many surfaces read it; a frozen pane's, the one
+// `get` of the span its kernel pane holds.
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import type { Session } from "@taji/kit/state/item";
+import type { WireSpec } from "@taji/kit/chart/instrument";
+import { decimalNumber } from "@taji/kit/state/arrow";
+import { feedBars, feedStyled, getBars, styleQuery, type BarFrame, type BarStatus, type Candidate, type Draw, type Segment, type StyledFrame, type StyleWords } from "./bars";
+import { schedule } from "./frame";
+import { useNode } from "./store";
+import type { Row } from "@taji/kit/chart/row";
+
+/** A chart's bars node: its rows with the feed's liveness, segments and gaps. */
+export type BarsNode = {
+  rows?: Row[];
+  count?: number;
+  error?: string | null;
+  /** The refusal's `ReadError` tag, null while none. */
+  code?: string | null;
+  source?: string | null;
+  liveness?: string | null;
+  /** Seconds late a `delayed` feed's bars arrive; null otherwise. */
+  delay_s?: number | null;
+  last_tick_utc?: number | null;
+  segments?: Segment[];
+  gaps?: [number, number][];
+  draws?: Draw[];
+  providers?: Candidate[];
+  /** Where older history ends, the status frame's `older`; null while it may go on. */
+  older?: "none" | "refused" | null;
+  older_error?: string | null;
+  extent?: { first_utc: number; last_utc: number } | null;
+  /** What the load DID, not what it was asked for; `null` until one stamps it. */
+  session?: Session | null;
+  adjusted?: boolean | null;
+  /** The kernel's previous close for the view, the status frame's `prev_close`. */
+  prev_close?: number | null;
+  /** What the symbol is and trades by, off the pane's view. */
+  instrument?: WireSpec | null;
+  /** The load's status frame came, after its last history frame: its rows are all here. */
+  whole?: boolean;
+  /** Moves on each history frame, the one change of `rows` beyond the last bar's: a derivation over the history keys on it. */
+  epoch?: number;
+};
+
+/** A frozen pane's span, `[from, to)`: the span its load reads. */
+type Span = { from: number; to: number };
+/** `pin` the provider the pane is pinned to (`chart/set_provider`), null the hub's ranking. */
+type View = { symbol?: string | null; timeframe?: string | null; adjust_dividends?: boolean; session?: Session | null; pin?: string | null; instrument?: WireSpec | null; window?: Span | null };
+/** The view's fields the bars are keyed by, so the rest of the view (its held window, its instrument) neither renders nor
+ *  resubscribes a reader: the read keeps this object while they hold. */
+const barsOf = ({ symbol, timeframe, adjust_dividends, session, pin, window }: View): View => ({ symbol, timeframe, adjust_dividends, session, pin, window });
+const instrumentOf = (view: View) => view.instrument;
+
+/** The bar fields of the view at `chart` and its instrument. */
+function useBarsView(chart: string | null) {
+  const path = chart === null ? null : `${chart}/view`;
+  const view = useNode<View>(path, barsOf);
+  const instrument = useNode<View, View["instrument"]>(path, instrumentOf).data;
+  return { view: view.data, instrument, error: view.error };
+}
+
+/** The adjustment word that folds dividends in, ADJ's (`adjustment_word`, taji-brokerage). */
+export const DIVIDENDS = "split-dividend-spinoff";
+
+/** `node` is rebuilt when the bars' shape changes (history, status, a new or closed bar), never on a tick that rewrites the last row in place; `epoch` moves per history frame. */
+type Pair = { rows: Row[]; status: BarStatus | null; epoch: number; node: BarsNode | undefined; heard: Set<() => void>; stop: () => void };
+const pairs = new Map<string, Pair>();
+
+const row = ({ t, o, h, l, c, v, closed }: BarFrame): Row => (closed ? { t, o, h, l, c, v } : { t, o, h, l, c, v, closed });
+
+function publish(pair: Pair): void {
+  const { rows, status } = pair;
+  pair.node = {
+    rows,
+    count: rows.length,
+    extent: rows.length > 0 ? { first_utc: rows[0]!.t, last_utc: rows.at(-1)!.t } : null,
+    source: status?.provider ?? null,
+    error: status?.error ?? null,
+    code: status?.code ?? null,
+    liveness: status?.liveness ?? null,
+    delay_s: status?.delay_s ?? null,
+    last_tick_utc: status?.last_tick_utc ?? null,
+    segments: status?.segments ?? [],
+    gaps: status?.gaps ?? [],
+    draws: status?.draws ?? [],
+    providers: status?.providers ?? [],
+    older: status?.older === "none" || status?.older === "refused" ? status.older : null,
+    older_error: status?.older_error ?? null,
+    session: (status?.session as Session | null | undefined) ?? null,
+    adjusted: status?.adjusted ?? null,
+    prev_close: decimalNumber(status?.prev_close),
+    whole: status !== null,
+    epoch: pair.epoch,
+  };
+  for (const wake of pair.heard) wake();
+}
+
+/** Whether a load back to `asked.from` is over: the rows reach it, or older history ended. */
+export function settled(asked: { from: number }, node: BarsNode | undefined): boolean {
+  if (!node) return false;
+  if (node.older) return true;
+  return node.extent != null && node.extent.first_utc <= asked.from;
+}
+
+/** The pair at `key` while any reader is on it, opened by `open`, whose stop the last `leave` calls. */
+function join(key: string, wake: () => void, open: (pair: Pair) => () => void): { node(): BarsNode | undefined; leave(): void } {
+  let pair = pairs.get(key);
+  if (!pair) {
+    const held: Pair = { rows: [], status: null, epoch: 0, node: undefined, heard: new Set(), stop: () => {} };
+    pairs.set(key, held);
+    held.stop = open(held);
+    pair = held;
+  }
+  const joined = pair;
+  joined.heard.add(wake);
+  return {
+    node: () => joined.node,
+    leave: () => {
+      joined.heard.delete(wake);
+      if (joined.heard.size > 0) return;
+      pairs.delete(key);
+      joined.stop();
+    },
+  };
+}
+
+const pairKey = (item: string, timeframe: string, adjustment: string | undefined, session: Session | undefined, pin: string | undefined) => `${item}|${timeframe}|${adjustment ?? ""}|${session ?? ""}|${pin ?? ""}`;
+const spanKey = (item: string, timeframe: string, { from, to }: Span) => `${item}|${timeframe}|${from}-${to}`;
+
+/**
+ * `held` with a history frame's `rows` merged by bucket, as the wire says a client merges a load's later frames
+ * (oldest first, each next one newer) and a reach's (older); a frame's row replaces the held one at its `t`. A new
+ * array each time. A load's first frame (`load`) is not merged: it replaces.
+ */
+export function mergeHistory(held: Row[], rows: Row[]): Row[] {
+  if (rows.length === 0) return held.slice();
+  if (held.length === 0) return rows;
+  if (rows.at(-1)!.t < held[0]!.t) return [...rows, ...held];
+  if (rows[0]!.t > held.at(-1)!.t) return [...held, ...rows];
+  const fresh = new Set(rows.map((one) => one.t));
+  return held
+    .filter((one) => !fresh.has(one.t))
+    .concat(rows)
+    .sort((a, b) => a.t - b.t);
+}
+
+/**
+ * Holds the pair's rows while any reader is on it: a load's first history frame replaces them, so a reload never
+ * mixes two vendors' bars; its next frames and a reach's merge by bucket ([`mergeHistory`]); a live row replaces its
+ * `t` or goes in order, in the same array, so the rows' identity changes on a history frame alone.
+ * A live frame wakes `wake` only when the bars' shape changes (a new bar, a bar closing): a tick rewriting the last row
+ * wakes no one, and the surface that draws that row hears it off `subscribeBars`. Nothing until the first history or status frame. The last `leave` unsubscribes.
+ */
+export function joinPair(item: string, timeframe: string, adjustment: string | undefined, session: Session | undefined, pin: string | undefined, wake: () => void): { node(): BarsNode | undefined; leave(): void } {
+  return join(pairKey(item, timeframe, adjustment, session, pin), wake, (held) =>
+    feedBars(item, timeframe, adjustment, session, pin, {
+      history: (frames, load) => {
+        held.rows = load ? frames.map(row) : mergeHistory(held.rows, frames.map(row));
+        held.epoch++;
+        publish(held);
+      },
+      live: (frames) => {
+        // In place: the array is the history a pane rebuilds on, and its own tail already took the tick (`subscribeBars`).
+        // A close for an earlier t (it may land after the next bar formed) replaces that row where it is;
+        // a forming frame older than the tail, or for a closed row, is dropped, as the pane's `applyBar` drops it.
+        const rows = held.rows;
+        const was = rows.length;
+        let reshaped = false;
+        for (const frame of frames) {
+          const at = rows.findLastIndex((one) => one.t <= frame.t);
+          const stale = !frame.closed && (frame.t < (rows.at(-1)?.t ?? -Infinity) || (at >= 0 && rows[at]!.t === frame.t && rows[at]!.closed !== false));
+          if (stale) continue;
+          if (at >= 0 && rows[at]!.t === frame.t) {
+            reshaped ||= (rows[at]!.closed === false) === frame.closed;
+            rows[at] = row(frame);
+          } else rows.splice(at + 1, 0, row(frame));
+        }
+        // A cold load's live rows come before its history: published alone they would frame a forming bar as the series.
+        if (held.node !== undefined && (reshaped || rows.length !== was)) publish(held);
+      },
+      status: (status) => {
+        held.status = status;
+        publish(held);
+      },
+      from: () => held.rows[0]?.t,
+    }),
+  );
+}
+
+/** A frozen pane's rows: one `get` of `[from, to)` off the store, as the kernel pane loaded them, and no stream. */
+export function joinSpan(item: string, timeframe: string, span: Span, wake: () => void): { node(): BarsNode | undefined; leave(): void } {
+  return join(spanKey(item, timeframe, span), wake, (held) => {
+    const query = new URLSearchParams({ symbols: item, timeframe, from: String(span.from), to: String(span.to), store_only: "1", limit: "10000" });
+    return getBars(item, timeframe, query.toString(), (frames, error, got) => {
+      held.rows = frames?.map(row) ?? [];
+      held.epoch++;
+      // A past window off the store: no tape, and the page names no session.
+      const adjusted = got?.adjustment ? got.adjustment !== "raw" : null;
+      held.status = { provider: got?.provider ?? null, liveness: got ? "historical" : null, delay_s: null, last_tick_utc: null, session: null, adjusted, error };
+      publish(held);
+    });
+  });
+}
+
+/** The read a view's pane takes, keyed by its item (`view.symbol`): its frozen span's `get`, else its pair's stream; null for none. */
+function keyOf(view: View | undefined): string | null {
+  const { symbol, timeframe, window: span } = view ?? {};
+  if (!symbol || !timeframe) return null;
+  if (span == null) return pairKey(symbol, timeframe, view?.adjust_dividends ? DIVIDENDS : undefined, view?.session ?? undefined, view?.pin ?? undefined);
+  return spanKey(symbol, timeframe, span);
+}
+
+/** Joins the read `view`'s pane takes ([`keyOf`]), null where it takes none. */
+export function joinView(view: View | undefined, wake: () => void): { node(): BarsNode | undefined; leave(): void } | null {
+  if (keyOf(view) === null) return null;
+  const { timeframe, window: span, adjust_dividends, session, pin } = view as View & { symbol: string; timeframe: string };
+  const item = (view as View & { symbol: string }).symbol;
+  return span != null ? joinSpan(item, timeframe, span, wake) : joinPair(item, timeframe, adjust_dividends ? DIVIDENDS : undefined, session ?? undefined, pin ?? undefined, wake);
+}
+
+/**
+ * Joins `view`'s read for a surface; its leave. The pair takes each frame at once, `wake` runs in the next animation
+ * frame: a load's history frames, the kernel's 4,096 rows each, render the surface once, not once a frame.
+ */
+export function watchView(view: View | undefined, wake: () => void): () => void {
+  return joinView(view, () => schedule("bars", wake))?.leave ?? (() => {});
+}
+
+/**
+ * The bars of the pane at `chart` (`desk/<id>/chart[/<n>]`); null reads none. The view's `instrument` rides before the first frame.
+ * A live tick rewrites the last row in place and renders no reader; the rest render when the bars' shape changes. A surface
+ * that needs less takes [`useBarsPick`].
+ */
+export function useChartBars(chart: string | null): { data: BarsNode | undefined; error: Error | null } {
+  const { view, instrument, error } = useBarsView(chart);
+  const key = keyOf(view);
+  const subscribe = useCallback((wake: () => void) => watchView(view, wake), [view]);
+  const held = () => (key === null ? undefined : pairs.get(key)?.node);
+  const node = useSyncExternalStore(subscribe, held, held);
+  const data = useMemo(() => (node ? { ...node, instrument } : instrument === undefined ? undefined : { instrument }), [node, instrument]);
+  return { data, error };
+}
+
+/**
+ * What `select` reads off the bars of the pane at `chart`, and its `instrument`, rendering the caller only when that changes
+ * (`Object.is`): a primitive, or a value the store keeps whole, such as `rows` (new only on a history frame).
+ */
+export function useBarsPick<S>(chart: string | null, select: (node: BarsNode | undefined, instrument: WireSpec | null | undefined) => S): S {
+  const { view, instrument } = useBarsView(chart);
+  const key = keyOf(view);
+  const subscribe = useCallback((wake: () => void) => watchView(view, wake), [view]);
+  const held = () => select(key === null ? undefined : pairs.get(key)?.node, instrument);
+  return useSyncExternalStore(subscribe, held, held);
+}
+
+// A pane's rows in a chart style, the kernel's.
+
+/** A styled row as the pane draws it: a brick's direction and Point & figure's one-step-back level beside the bar. */
+export type StyledRow = Row & { up?: boolean; back?: number };
+/**
+ * A pane's styled rows: `refused` the kernel's words when it would not style them (`too_many_rows`), the rows then
+ * empty. `epoch` moves when the rows are others than an in-place change (a history frame, a shorter series, a refusal);
+ * within one epoch `from` is the first row the last frame changed, which a pane writes in place.
+ */
+export type StyledNode = { rows: StyledRow[]; refused: string | null; epoch: number; from: number };
+
+type Styled = { node: StyledNode | undefined; heard: Set<() => void>; stop: () => void };
+const styles = new Map<string, Styled>();
+
+const styledRow = ({ t, o, h, l, c, v, closed, up, back }: StyledFrame): StyledRow => ({
+  t,
+  o,
+  h,
+  l,
+  c,
+  v,
+  ...(closed ? {} : { closed }),
+  ...(up === undefined ? {} : { up }),
+  ...(back === undefined ? {} : { back }),
+});
+
+/**
+ * Held rows with a styled frame folded in, as the kernel's frames say: a brick history frame (its rows carry `n`) and a
+ * `from` frame truncate at their first row's `n` and append; a Heikin Ashi history frame (no `n`) merges by bucket, as
+ * time bars; an empty history frame empties them. A new array each time, which the pane rebuilds on.
+ */
+export function foldStyled(held: StyledRow[], frames: StyledFrame[], at: { history: true } | { from: number }): StyledRow[] {
+  const rows = frames.map(styledRow);
+  if ("from" in at) return held.slice(0, at.from).concat(rows);
+  // An empty history frame is an empty series (a fold of no bars).
+  if (rows.length === 0) return [];
+  const n = frames[0]!.n;
+  if (n !== undefined) return held.slice(0, n).concat(rows);
+  const fresh = new Set(rows.map((row) => row.t));
+  return held.filter((row) => !fresh.has(row.t)).concat(rows).sort((a, b) => a.t - b.t);
+}
+
+function holdStyled(key: string, wake: () => void, open: (held: Styled, publish: (node: StyledNode) => void) => () => void): { node(): StyledNode | undefined; leave(): void } {
+  let held = styles.get(key);
+  if (!held) {
+    const one: Styled = { node: undefined, heard: new Set(), stop: () => {} };
+    styles.set(key, one);
+    one.stop = open(one, (node) => {
+      one.node = node;
+      for (const hear of one.heard) hear();
+    });
+    held = one;
+  }
+  const joined = held;
+  joined.heard.add(wake);
+  return {
+    node: () => joined.node,
+    leave: () => {
+      joined.heard.delete(wake);
+      if (joined.heard.size > 0) return;
+      styles.delete(key);
+      joined.stop();
+    },
+  };
+}
+
+const styledKey = (view: View, words: StyleWords) => `${keyOf(view)}|${JSON.stringify(styleQuery(words))}`;
+
+/** The read a view's pane takes in `words`' style: its frozen span's one styled `get`, else its pair's styled stream. */
+export function joinStyled(view: View, words: StyleWords, wake: () => void): { node(): StyledNode | undefined; leave(): void } | null {
+  if (keyOf(view) === null) return null;
+  const { timeframe, window: span, adjust_dividends, session, pin } = view as View & { symbol: string; timeframe: string };
+  const item = (view as View & { symbol: string }).symbol;
+  return holdStyled(styledKey(view, words), wake, (_held, publish) => {
+    if (span != null) {
+      const query = new URLSearchParams({ symbols: item, timeframe, from: String(span.from), to: String(span.to), store_only: "1", limit: "10000" });
+      for (const [word, value] of Object.entries(styleQuery(words))) query.set(word, String(value));
+      return getBars(item, timeframe, query.toString(), (frames, error) => publish({ rows: frames?.map(styledRow) ?? [], refused: error, epoch: 1, from: 0 }));
+    }
+    let [rows, epoch, afresh] = [[] as StyledRow[], 0, true];
+    return feedStyled(item, timeframe, adjust_dividends ? DIVIDENDS : undefined, session ?? undefined, pin ?? undefined, words, {
+      rows: (frames, at) => {
+        // The first history frame after a (re)stream is the series afresh: nothing held is merged into it.
+        const held = afresh && "history" in at ? [] : rows;
+        afresh = afresh && !("history" in at);
+        const next = foldStyled(held, frames, at);
+        const from = "from" in at ? at.from : 0;
+        if ("history" in at || next.length < rows.length) epoch += 1;
+        rows = next;
+        publish({ rows, refused: null, epoch, from });
+      },
+      restart: () => {
+        afresh = true;
+      },
+      refused: (reason) => {
+        rows = [];
+        epoch += 1;
+        publish({ rows, refused: reason, epoch, from: 0 });
+      },
+    });
+  });
+}
+
+/** The styled rows of the pane at `chart` in `words`' style; null words (a time-bar style, or no box yet) read none. */
+export function useStyledBars(chart: string | null, words: StyleWords | null): StyledNode | undefined {
+  const { view } = useBarsView(chart);
+  const key = words === null || !view || keyOf(view) === null ? null : styledKey(view, words);
+  const subscribe = useCallback((wake: () => void) => (words === null || !view ? () => {} : (joinStyled(view, words, wake)?.leave ?? (() => {}))), [view, words]);
+  return useSyncExternalStore(subscribe, () => (key === null ? undefined : styles.get(key)?.node));
+}

@@ -1,0 +1,15 @@
+{
+  "tape": "f11419095a8521a34f3cc61e55904b3c203a4de45202d11e70fd96acc658c443",
+  "window_s": 5,
+  "min_volume": 700,
+  "rows": [
+    {
+      "ts_utc": 1796842626,
+      "ts_ms": 1796842626977,
+      "price": 21480,
+      "size": 890,
+      "side": -1,
+      "threshold": 700
+    }
+  ]
+}

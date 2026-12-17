@@ -1,0 +1,293 @@
+{
+  "account": "routed: taji_sim",
+  "actor": null,
+  "can_send": true,
+  "class": "Equity",
+  "controls": {
+    "budget": "",
+    "budgets": [
+      {
+        "label": "$200",
+        "on": false,
+        "value": "200"
+      },
+      {
+        "label": "$450",
+        "on": false,
+        "value": "450"
+      },
+      {
+        "label": "$900",
+        "on": false,
+        "value": "900"
+      }
+    ],
+    "exits": {
+      "disabled": false
+    },
+    "outside_rth": "extended",
+    "session": [
+      {
+        "disabled": false,
+        "label": "REGULAR",
+        "on": true,
+        "value": "regular"
+      },
+      {
+        "disabled": false,
+        "label": "EXTENDED",
+        "on": false,
+        "value": "extended"
+      },
+      {
+        "disabled": false,
+        "label": "24H",
+        "on": false,
+        "value": "24h"
+      }
+    ],
+    "tif": [
+      {
+        "disabled": false,
+        "label": "DAY",
+        "on": true,
+        "value": "DAY"
+      },
+      {
+        "disabled": false,
+        "label": "GTC",
+        "on": false,
+        "value": "GTC"
+      },
+      {
+        "disabled": true,
+        "label": "IOC",
+        "on": false,
+        "value": "IOC"
+      }
+    ],
+    "track": [
+      {
+        "disabled": false,
+        "label": "Bid",
+        "on": false,
+        "value": "bid"
+      },
+      {
+        "disabled": false,
+        "label": "Mid",
+        "on": false,
+        "value": "mid"
+      },
+      {
+        "disabled": false,
+        "label": "Ask",
+        "on": false,
+        "value": "ask"
+      }
+    ]
+  },
+  "discard": "Discard",
+  "disposition": {
+    "chip": "ADVISORY · CLEAR",
+    "note": "10 shares, nothing refuses it",
+    "tone": "ok"
+  },
+  "drops": null,
+  "gate": [
+    [
+      "symbol",
+      "SPY",
+      ""
+    ],
+    [
+      "side",
+      "BUY",
+      ""
+    ],
+    [
+      "quantity",
+      "10 shares",
+      ""
+    ],
+    [
+      "type",
+      "LIMIT",
+      ""
+    ],
+    [
+      "price",
+      "140.00",
+      ""
+    ],
+    [
+      "stops",
+      "none",
+      ""
+    ],
+    [
+      "time in force",
+      "DAY",
+      ""
+    ],
+    [
+      "session",
+      "regular",
+      "trade.ticket.session.face"
+    ],
+    [
+      "account",
+      "taji_sim",
+      ""
+    ],
+    [
+      "notional",
+      "$1,426.20",
+      ""
+    ],
+    [
+      "source",
+      "Human",
+      ""
+    ]
+  ],
+  "header": "SPY · BUY · LIMIT 140.00",
+  "instrument": {
+    "class": "equity",
+    "facts": {
+      "min_qty": "1",
+      "multiplier": "1",
+      "qty_step": "1",
+      "ticks": [
+        {
+          "from": "0",
+          "increment": "0.0001"
+        },
+        {
+          "from": "1",
+          "increment": "0.01"
+        }
+      ]
+    },
+    "item": "equity:SPY",
+    "price_format": "decimal",
+    "trades_as": {
+      "Equity": {
+        "symbol": "SPY"
+      }
+    }
+  },
+  "kind": {
+    "Order": {
+      "entry": {
+        "Limit": "140"
+      },
+      "instrument": {
+        "Equity": {
+          "symbol": "SPY"
+        }
+      },
+      "qty": "10",
+      "side": "Buy",
+      "tif": "Day"
+    }
+  },
+  "legs": "none — naked entry",
+  "limit_against": null,
+  "notice": null,
+  "order_type": "limit",
+  "price_against": "Ask − 129",
+  "prices": {
+    "defaults": {
+      "stop": "139.75",
+      "stop_by": {
+        "balance_pct": null,
+        "pct": "0.18",
+        "ticks": "25",
+        "usd": "2.50"
+      },
+      "take": "140.75",
+      "take_by": {
+        "balance_pct": null,
+        "pct": "0.54",
+        "ticks": "75",
+        "usd": "7.50"
+      }
+    },
+    "entry": "140",
+    "funds_pct": null,
+    "next_pair_qty": "10",
+    "pairs": []
+  },
+  "quote": {
+    "ask": "141.29",
+    "bid": "141.27",
+    "mid": "141.28",
+    "ts": "2026-12-04T15:30:00Z"
+  },
+  "rev": "01a241ad-34c0-7053-986f-9c8e00000002",
+  "route": {
+    "account": "taji_sim",
+    "alias": "sim",
+    "fee": "0",
+    "live": false,
+    "rows": [
+      {
+        "account": "taji_sim",
+        "alias": "sim",
+        "cost": {
+          "all_in": "0.00",
+          "basis": "fees $0.00; no stop, no exit slippage",
+          "fees": "0.00",
+          "fill_rate": null,
+          "fills": 0,
+          "limits": 0,
+          "paper": true,
+          "slippage": null
+        },
+        "fee": "0",
+        "reason": null,
+        "verdict": "chosen"
+      }
+    ],
+    "rule": "named",
+    "why": "account named: taji_sim"
+  },
+  "send": "Send — 10 shares SPY LIMIT",
+  "spread": "0.02",
+  "staged": true,
+  "stats": [
+    {
+      "basis": "the clip, 100 shares — set a risk budget and a stop to size by risk",
+      "label": "Quantity",
+      "value": "10"
+    },
+    {
+      "basis": "10 shares × 140.00 × $1 per point",
+      "label": "Cost",
+      "value": "$1,400.00"
+    },
+    {
+      "basis": "$0.01 = 0.01 pt × $1",
+      "label": "Tick",
+      "value": "$0.01"
+    },
+    {
+      "basis": "10 × the 142.62 you saw",
+      "label": "Notional",
+      "value": "$1,426.20"
+    }
+  ],
+  "ticks": [
+    {
+      "from": "0",
+      "increment": "0.0001"
+    },
+    {
+      "from": "1",
+      "increment": "0.01"
+    }
+  ],
+  "track": null,
+  "trail": null
+}

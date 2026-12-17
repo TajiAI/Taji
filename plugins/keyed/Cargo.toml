@@ -1,0 +1,13 @@
+[package]
+name = "keyed"
+description = "A process data source built outside Taji's tree: a keyed vendor read and streamed through the relay, holding only the key's marker"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace: it is built alone, never as a member of Taji's.
+[workspace]
+
+[dependencies]
+serde_json = "1"

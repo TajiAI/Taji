@@ -1,0 +1,32 @@
+[package]
+name = "taji-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Taji's Rust plugin SDK: a plugin process speaking taji-plugin/1"
+repository = "https://github.com/TajiAI/Taji"
+readme = "README.md"
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# `raw_value`: a `get` answer's rows are read typed off the line, no `Value` between.
+serde_json = { version = "1", features = ["raw_value"] }
+toml = "1.1"
+rust_decimal = { version = "1", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The test binary is the plugin it spawns: the protocol owns its stdout from
+# the first byte, and libtest prints first.
+[[test]]
+name = "serve"
+harness = false
+
+# The test binary is the armed child it spawns, as `serve`'s is the plugin.
+[[test]]
+name = "automation"
+harness = false

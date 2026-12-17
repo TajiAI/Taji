@@ -1,0 +1,4 @@
+/* The ticket's Track row (`TrackRow.tsx`): its label, the Bid | Mid | Ask | Off choice and, where the price holds, why. */
+.trk{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8)}
+.trk-label{font-size:var(--fs-ui);color:var(--ink-2)}
+.trk-held{font-size:var(--fs-dense);color:var(--ink-2)}

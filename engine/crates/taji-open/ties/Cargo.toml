@@ -1,0 +1,15 @@
+[package]
+name = "taji-open-ties"
+description = "Taji's order among its vendors and its no-adapter rows, which the composer hands the kernel"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-brokerage = { workspace = true }
+taji-plugin = { path = "../../taji-plugin", features = ["vendor"] }
+
+[lints]
+workspace = true

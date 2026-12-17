@@ -1,0 +1,3 @@
+[
+  {"method": "POST", "route": "/verb/desk/{desk}/playbooks/is-this-real/run", "body": {"params": {"when": {"trigger": {"symbol": "equity:SPY", "when": "moving_down_pct", "value": 1.5, "bars": 1, "interval": "D", "session": "regular"}, "symbols": ["equity:SPY", "equity:QQQ"], "timeframe": "D"}}}}
+]

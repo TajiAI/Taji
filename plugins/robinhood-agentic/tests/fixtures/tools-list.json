@@ -1,0 +1,2805 @@
+[
+ {
+  "name": "add_legend_indicator",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "chart_id": {
+     "type": "string"
+    },
+    "indicator": {
+     "type": "string"
+    },
+    "parameters": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "value": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "value"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "chart_id",
+    "indicator"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "add_option_to_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "option_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "position_type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "option_ids"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "add_to_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "currency_pair_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "index_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "list_id": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "list_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "cancel_advanced_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "order_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "order_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "cancel_crypto_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "order_id": {
+     "type": "string"
+    },
+    "rhs_account_number": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "rhs_account_number",
+    "order_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "cancel_equity_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "order_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "order_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "cancel_option_exercise",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "option_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "option_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "cancel_option_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "order_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "order_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "create_alert",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_class": {
+     "type": "string"
+    },
+    "condition_type": {
+     "type": "string"
+    },
+    "indicator": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "fast_period": {
+       "type": "integer"
+      },
+      "interval_secs": {
+       "type": "integer"
+      },
+      "ma_type": {
+       "type": "string"
+      },
+      "period": {
+       "type": "integer"
+      },
+      "signal_period": {
+       "type": "integer"
+      },
+      "slow_period": {
+       "type": "integer"
+      },
+      "std_dev": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "interval_secs"
+     ],
+     "additionalProperties": false
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "threshold": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "symbol",
+    "condition_type"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "create_scan",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "columns": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "display_name": {
+        "type": "string"
+       },
+       "expression": {
+        "type": "string"
+       },
+       "order": {
+        "type": [
+         "null",
+         "integer"
+        ]
+       },
+       "visible": {
+        "type": [
+         "null",
+         "boolean"
+        ]
+       }
+      },
+      "required": [
+       "display_name"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "filters": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "display_title": {
+        "type": "string"
+       },
+       "expression": {
+        "type": "string"
+       },
+       "filter_type": {
+        "type": "string"
+       },
+       "interval": {
+        "type": "string"
+       },
+       "length": {
+        "type": "integer"
+       },
+       "plot": {
+        "type": "string"
+       },
+       "predicate": {
+        "type": "string"
+       },
+       "values": {
+        "type": [
+         "null",
+         "array"
+        ],
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      "required": [
+       "predicate",
+       "values"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "preset": {
+     "type": "string"
+    },
+    "scan_id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "create_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "display_description": {
+     "type": "string"
+    },
+    "display_name": {
+     "type": "string"
+    },
+    "icon_emoji": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "display_name"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "decline_trade_approval",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "approval_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "approval_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "delete_alert",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "alert_id": {
+     "type": "string"
+    },
+    "confirm": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "alert_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "exercise_option",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "allow_shorts": {
+     "type": "boolean"
+    },
+    "option_id": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "integer"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "ref_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "option_id",
+    "quantity"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "follow_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "list_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "list_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_accounts",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_advanced_orders",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "contingency_type": {
+     "type": "string"
+    },
+    "created_at_gte": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "order_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_alert_log",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_class": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "since": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_alerts",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_class": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_bank_accounts",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_banking_transactions",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_id": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "end_date": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "max_amount": {
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "min_amount": {
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "start_date": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_credit_card_account",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_credit_transactions",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "cursor": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "end_date": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "max_amount": {
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "min_amount": {
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "start_date": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_crypto_account_onboarding_info",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_crypto_orders",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "created_at_gte": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "order_id": {
+     "type": "string"
+    },
+    "rhs_account_number": {
+     "type": "string"
+    },
+    "side": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    },
+    "state_group": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "updated_at_gte": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "rhs_account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_crypto_positions",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "cursor": {
+     "type": "string"
+    },
+    "rhs_account_number": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "rhs_account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_crypto_quotes",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "rhs_account_number": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "timezone": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "symbols"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_currency_pairs",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "cursor": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_earnings_calendar",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "days": {
+     "type": "integer"
+    },
+    "end_date": {
+     "type": "string"
+    },
+    "filter": {
+     "type": "string"
+    },
+    "start_date": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_earnings_results",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "symbol": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "symbol"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_analyst_ratings",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "symbols"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_fundamentals",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "bounds": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "symbols"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_historicals",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "adjustment_type": {
+     "type": "string"
+    },
+    "bounds": {
+     "type": "string"
+    },
+    "end_time": {
+     "type": "string"
+    },
+    "interval": {
+     "type": "string"
+    },
+    "start_time": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "symbols",
+    "start_time"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_orders",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "agent_initiated": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "created_at_gte": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "order_id": {
+     "type": "string"
+    },
+    "placed_agent": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    },
+    "state_group": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "updated_at_gte": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_positions",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_price_book",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "symbols"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_quotes",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "symbols"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_tax_lots",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "symbol"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_technical_indicators",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "adjustment_type": {
+     "type": "string"
+    },
+    "bounds": {
+     "type": "string"
+    },
+    "end_time": {
+     "type": "string"
+    },
+    "fast_period": {
+     "type": [
+      "null",
+      "integer"
+     ]
+    },
+    "interval": {
+     "type": "string"
+    },
+    "method": {
+     "type": "string"
+    },
+    "multiplier": {
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "num_std": {
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "output": {
+     "type": "string"
+    },
+    "period": {
+     "type": [
+      "null",
+      "integer"
+     ]
+    },
+    "signal_period": {
+     "type": [
+      "null",
+      "integer"
+     ]
+    },
+    "slow_period": {
+     "type": [
+      "null",
+      "integer"
+     ]
+    },
+    "start_time": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "interval",
+    "start_time"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_equity_tradability",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "account_number",
+    "symbols"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_financials",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": "integer"
+    },
+    "period": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "symbols"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_index_historicals",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "end_time": {
+     "type": "string"
+    },
+    "instrument_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "interval": {
+     "type": "string"
+    },
+    "start_time": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "instrument_ids",
+    "start_time",
+    "interval"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_index_quotes",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "instrument_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_indexes",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "symbols": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_legend_charts",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_legend_indicator_catalog",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_legend_indicators",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_legend_layouts",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_limited_margin_upgrade_info",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_chains",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ids": {
+     "type": "string"
+    },
+    "underlying_symbol": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_historicals",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "bounds": {
+     "type": "string"
+    },
+    "end_time": {
+     "type": "string"
+    },
+    "instrument_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "interval": {
+     "type": "string"
+    },
+    "start_time": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "instrument_ids",
+    "start_time"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_instruments",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "chain_id": {
+     "type": "string"
+    },
+    "chain_symbol": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "expiration_dates": {
+     "type": "string"
+    },
+    "ids": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    },
+    "strike_price": {
+     "type": "string"
+    },
+    "tradability": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_level_upgrade_info",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_orders",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "agent_initiated": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "chain_ids": {
+     "type": "string"
+    },
+    "created_at_gte": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "order_id": {
+     "type": "string"
+    },
+    "placed_agent": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    },
+    "state_group": {
+     "type": "string"
+    },
+    "underlying_type": {
+     "type": "string"
+    },
+    "updated_at_gte": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_positions",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "chain_ids": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "expiration_date": {
+     "type": "string"
+    },
+    "expiration_date_gte": {
+     "type": "string"
+    },
+    "expiration_date_lte": {
+     "type": "string"
+    },
+    "nonzero": {
+     "type": "boolean"
+    },
+    "option_ids": {
+     "type": "string"
+    },
+    "option_type": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_quotes",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "instrument_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "instrument_ids"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_option_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_pnl_trade_history",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    },
+    "span": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_politician_trades",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "equity_symbol": {
+     "type": "string"
+    },
+    "politician_name": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_popular_watchlists",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_portfolio",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_realized_pnl",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "asset_classes": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "display_currency": {
+     "type": "string"
+    },
+    "end_date": {
+     "type": "string"
+    },
+    "span": {
+     "type": "string"
+    },
+    "start_date": {
+     "type": "string"
+    },
+    "timezone": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_scanner_datapoints",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "category": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "category"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_scanner_filter_specs",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_scans",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_sec_filing",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "filing_id": {
+     "type": "string"
+    },
+    "section": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "filing_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_sec_filing_facts",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "concepts": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "filing_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "filing_ids",
+    "concepts"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_sec_filing_facts_catalog",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "axis_name_in": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "concept_contains": {
+     "type": "string"
+    },
+    "filing_id": {
+     "type": "string"
+    },
+    "offset": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "filing_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_sec_filing_index",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "cursor": {
+     "type": "string"
+    },
+    "form_type": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "since": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "until": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "symbol"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_trade_approval_setting",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_trade_approvals",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "approval_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "asset_class": {
+     "type": "string"
+    },
+    "cursor": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_watchlist_items",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "list_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "list_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_watchlists",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "mark_alerts_read",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "alert_log_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "all_through": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "place_advanced_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "market_hours": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "side": {
+     "type": "string"
+    },
+    "stop_loss_stop_price": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "take_profit_limit_price": {
+     "type": "string"
+    },
+    "time_in_force": {
+     "type": "string"
+    },
+    "ref_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "symbol",
+    "side",
+    "quantity",
+    "take_profit_limit_price",
+    "stop_loss_stop_price"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "place_crypto_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "dollar_amount": {
+     "type": "string"
+    },
+    "limit_price": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "rhs_account_number": {
+     "type": "string"
+    },
+    "side": {
+     "type": "string"
+    },
+    "stop_price": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "tax_lots": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "open_lot_id": {
+        "type": "string"
+       },
+       "quantity": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "open_lot_id",
+       "quantity"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "time_in_force": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "ref_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "rhs_account_number",
+    "symbol",
+    "side",
+    "type"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "place_equity_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "dollar_amount": {
+     "type": "string"
+    },
+    "limit_price": {
+     "type": "string"
+    },
+    "market_hours": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "side": {
+     "type": "string"
+    },
+    "stop_price": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "tax_lots": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "open_lot_id": {
+        "type": "string"
+       },
+       "quantity": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "open_lot_id",
+       "quantity"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "time_in_force": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "ref_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "symbol",
+    "side",
+    "type"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "place_option_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "direction": {
+     "type": "string"
+    },
+    "legs": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "option_id": {
+        "type": "string"
+       },
+       "position_effect": {
+        "type": "string"
+       },
+       "ratio_quantity": {
+        "type": "integer"
+       },
+       "side": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "option_id",
+       "side",
+       "position_effect"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "market_hours": {
+     "type": "string"
+    },
+    "price": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "stop_price": {
+     "type": "string"
+    },
+    "time_in_force": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "ref_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "legs",
+    "quantity"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "preview_crypto_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "dollar_amount": {
+     "type": "string"
+    },
+    "limit_price": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "rhs_account_number": {
+     "type": "string"
+    },
+    "side": {
+     "type": "string"
+    },
+    "stop_price": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "tax_lots": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "open_lot_id": {
+        "type": "string"
+       },
+       "quantity": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "open_lot_id",
+       "quantity"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "time_in_force": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "rhs_account_number",
+    "symbol",
+    "side",
+    "type"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "preview_scan",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "columns": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "display_name": {
+        "type": "string"
+       },
+       "expression": {
+        "type": "string"
+       },
+       "order": {
+        "type": [
+         "null",
+         "integer"
+        ]
+       },
+       "visible": {
+        "type": [
+         "null",
+         "boolean"
+        ]
+       }
+      },
+      "required": [
+       "display_name"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "filters": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "display_title": {
+        "type": "string"
+       },
+       "expression": {
+        "type": "string"
+       },
+       "filter_type": {
+        "type": "string"
+       },
+       "interval": {
+        "type": "string"
+       },
+       "length": {
+        "type": "integer"
+       },
+       "plot": {
+        "type": "string"
+       },
+       "predicate": {
+        "type": "string"
+       },
+       "values": {
+        "type": [
+         "null",
+         "array"
+        ],
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      "required": [
+       "predicate",
+       "values"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "filters"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "remove_from_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "currency_pair_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "index_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "list_id": {
+     "type": "string"
+    },
+    "symbols": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "list_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "remove_legend_indicator",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "indicator_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "indicator_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "remove_option_from_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "option_ids": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "position_type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "option_ids"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "review_advanced_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "market_hours": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "side": {
+     "type": "string"
+    },
+    "stop_loss_stop_price": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "take_profit_limit_price": {
+     "type": "string"
+    },
+    "time_in_force": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "symbol",
+    "side",
+    "quantity",
+    "take_profit_limit_price",
+    "stop_loss_stop_price"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "review_equity_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "dollar_amount": {
+     "type": "string"
+    },
+    "limit_price": {
+     "type": "string"
+    },
+    "market_hours": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "side": {
+     "type": "string"
+    },
+    "stop_price": {
+     "type": "string"
+    },
+    "symbol": {
+     "type": "string"
+    },
+    "tax_lots": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "open_lot_id": {
+        "type": "string"
+       },
+       "quantity": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "open_lot_id",
+       "quantity"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "time_in_force": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "symbol",
+    "side",
+    "type"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "review_option_order",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "account_number": {
+     "type": "string"
+    },
+    "direction": {
+     "type": "string"
+    },
+    "legs": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "option_id": {
+        "type": "string"
+       },
+       "position_effect": {
+        "type": "string"
+       },
+       "ratio_quantity": {
+        "type": "integer"
+       },
+       "side": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "option_id",
+       "side",
+       "position_effect"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "market_hours": {
+     "type": "string"
+    },
+    "price": {
+     "type": "string"
+    },
+    "quantity": {
+     "type": "string"
+    },
+    "stop_price": {
+     "type": "string"
+    },
+    "time_in_force": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "chain_symbol": {
+     "type": "string"
+    },
+    "underlying_type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "account_number",
+    "legs",
+    "quantity"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "run_scan",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "scan_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "scan_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "search",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_type": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "query": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "set_legend_chart_settings",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "chart_id": {
+     "type": "string"
+    },
+    "chart_type": {
+     "type": "string"
+    },
+    "interval": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "amount": {
+       "type": "integer"
+      },
+      "unit": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "amount",
+      "unit"
+     ],
+     "additionalProperties": false
+    },
+    "timeframe": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "chart_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "unfollow_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "list_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "list_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_alert",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "alert_id": {
+     "type": "string"
+    },
+    "condition_type": {
+     "type": "string"
+    },
+    "enabled": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    },
+    "indicator": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "fast_period": {
+       "type": "integer"
+      },
+      "interval_secs": {
+       "type": "integer"
+      },
+      "ma_type": {
+       "type": "string"
+      },
+      "period": {
+       "type": "integer"
+      },
+      "signal_period": {
+       "type": "integer"
+      },
+      "slow_period": {
+       "type": "integer"
+      },
+      "std_dev": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "interval_secs"
+     ],
+     "additionalProperties": false
+    },
+    "threshold": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "alert_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_legend_indicator",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "indicator_id": {
+     "type": "string"
+    },
+    "parameters": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "value": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "value"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "plots": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "color": {
+        "type": "string"
+       },
+       "plot": {
+        "type": "string"
+       },
+       "style": {
+        "type": "string"
+       },
+       "thickness": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "plot"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "visible": {
+     "type": [
+      "null",
+      "boolean"
+     ]
+    }
+   },
+   "required": [
+    "indicator_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_scan_config",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "columns": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "display_name": {
+        "type": "string"
+       },
+       "expression": {
+        "type": "string"
+       },
+       "order": {
+        "type": [
+         "null",
+         "integer"
+        ]
+       },
+       "visible": {
+        "type": [
+         "null",
+         "boolean"
+        ]
+       }
+      },
+      "required": [
+       "display_name"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "scan_id": {
+     "type": "string"
+    },
+    "sorting_column": {
+     "type": "string"
+    },
+    "sorting_direction": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "scan_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_scan_filters",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "filters": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "display_title": {
+        "type": "string"
+       },
+       "expression": {
+        "type": "string"
+       },
+       "filter_type": {
+        "type": "string"
+       },
+       "interval": {
+        "type": "string"
+       },
+       "length": {
+        "type": "integer"
+       },
+       "plot": {
+        "type": "string"
+       },
+       "predicate": {
+        "type": "string"
+       },
+       "values": {
+        "type": [
+         "null",
+         "array"
+        ],
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      "required": [
+       "predicate",
+       "values"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "scan_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "scan_id",
+    "filters"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_watchlist",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "display_description": {
+     "type": "string"
+    },
+    "display_name": {
+     "type": "string"
+    },
+    "icon_emoji": {
+     "type": "string"
+    },
+    "list_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "list_id"
+   ],
+   "additionalProperties": false
+  }
+ }
+]

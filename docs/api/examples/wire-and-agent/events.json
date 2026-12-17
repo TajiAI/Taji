@@ -1,0 +1,43 @@
+{
+  "seq": 1796398200000001,
+  "rows": [
+    {
+      "seq": 1796398200000001,
+      "at_utc": 1796398200,
+      "kind": "placed",
+      "title": "Limit order placed on SPY",
+      "words": null,
+      "order": "01a241ad-34c0-7053-986f-9c8e00000002",
+      "side": "buy",
+      "qty": "10",
+      "price": "140",
+      "stop": null,
+      "was": null,
+      "instrument": {
+        "Equity": {
+          "symbol": "SPY"
+        }
+      },
+      "source": "Human",
+      "who": "you",
+      "sent_by": "you",
+      "draft_rev": "01a241ad-34c0-7053-986f-9c8e00000001",
+      "account": {
+        "id": "taji_sim",
+        "alias": "sim",
+        "brokerage": "sim",
+        "tail": "",
+        "live": false
+      },
+      "approval": null,
+      "venue": null,
+      "agent": null,
+      "call": null,
+      "node": null,
+      "undo": null,
+      "desk": null,
+      "client": null,
+      "session": null
+    }
+  ]
+}

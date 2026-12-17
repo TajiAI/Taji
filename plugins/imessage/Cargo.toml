@@ -1,0 +1,16 @@
+[package]
+name = "taji-imessage"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "The Mac's own iMessage self-chat, both ways."
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin" }
+rusqlite.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

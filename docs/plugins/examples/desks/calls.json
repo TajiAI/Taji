@@ -1,0 +1,9 @@
+[
+  {"method": "GET", "route": "/get/chains?symbols=equity:SPY"},
+  {"name": "watch", "method": "POST", "route": "/verb/desk/{desk}/taji-gex/watch", "body": {"symbols": ["equity:SPY"]}},
+  {"method": "GET", "route": "/read/desk/{desk}", "until": "has(\"taji-gex\")"},
+  {"name": "describe", "method": "GET", "route": "/describe/desk/{desk}/taji-gex/levels"},
+  {"name": "levels", "method": "GET", "route": "/read/desk/{desk}/taji-gex/levels"},
+  {"name": "backfill", "method": "POST", "route": "/verb/desk/{desk}/taji-gex/backfill", "body": {"symbol": "equity:SPY", "from": "{pin-345600}"}},
+  {"name": "backfilled", "method": "GET", "route": "/read/desk/{desk}/taji-gex/levels", "until": ".backfill != null"}
+]

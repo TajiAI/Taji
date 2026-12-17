@@ -1,0 +1,4 @@
+[
+  {"name": "coverage", "method": "GET", "route": "/read/data/coverage/crypto"},
+  {"name": "limits", "method": "GET", "route": "/read/link/rate_limits"}
+]

@@ -1,0 +1,953 @@
+[
+ {
+  "crate": "duckdb",
+  "version": "1.20001.0",
+  "name": "duckdb 1.20001.0 (the crate)",
+  "repo": "https://github.com/duckdb/duckdb-rs",
+  "commit": "e3b2d244c90e9074db5e4af635bad58ab469b672",
+  "path": "LICENSE",
+  "file": "duckdb/duckdb-rs-LICENSE",
+  "sha256": "e00a318e49c9ff90254194864b2b695efc04c0384a8682c93ef51518e77ff5ea"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "DuckDB v2.0.1",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "LICENSE",
+  "file": "duckdb/duckdb-LICENSE",
+  "sha256": "075c33400ffcb0c586dd106a029d3e733e9da3693f8fcb9cebfc651c8a2f14e3"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "brotli (DuckDB v2.0.1's third_party/brotli)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/brotli/LICENSE",
+  "file": "duckdb/duckdb-third_party-brotli-LICENSE",
+  "sha256": "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "concurrentqueue (DuckDB v2.0.1's third_party/concurrentqueue)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/concurrentqueue/LICENSE",
+  "file": "duckdb/duckdb-third_party-concurrentqueue-LICENSE",
+  "sha256": "eaf0df40f77e929cd83cd4485de2bdf806c7908db84a52007a700588f6566331"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "fast_float (DuckDB v2.0.1's third_party/fast_float)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/fast_float/LICENSE",
+  "file": "duckdb/duckdb-third_party-fast_float-LICENSE",
+  "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "fastpforlib (DuckDB v2.0.1's third_party/fastpforlib)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/fastpforlib/LICENSE",
+  "file": "duckdb/duckdb-third_party-fastpforlib-LICENSE",
+  "sha256": "9ff562631a04b8cb1030c53fdf461bd749c9af0655d86e4f17eb270e935a7fe2"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "fmt (DuckDB v2.0.1's third_party/fmt)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/fmt/LICENSE",
+  "file": "duckdb/duckdb-third_party-fmt-LICENSE",
+  "sha256": "825c9324e70f8c839c8ba910543dd4a7daee243b86ef960594c11381a19980b8"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "fsst (DuckDB v2.0.1's third_party/fsst)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/fsst/LICENSE",
+  "file": "duckdb/duckdb-third_party-fsst-LICENSE",
+  "sha256": "20e9c14ff437a73a6e2b105f1b5aaf9ef24a84d962741c0ab01d04b4910294ab"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "httplib (DuckDB v2.0.1's third_party/httplib)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/httplib/LICENSE",
+  "file": "duckdb/duckdb-third_party-httplib-LICENSE",
+  "sha256": "4b45cbe16d7b71b89ae6127e26e0d90a029198ca5e958ad8e3d0b8bbed364d8b"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "hyperloglog (DuckDB v2.0.1's third_party/hyperloglog)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/hyperloglog/LICENSE",
+  "file": "duckdb/duckdb-third_party-hyperloglog-LICENSE",
+  "sha256": "3a3fcdbaecbeb1e7dea97843961100c637766e59de4674fed809760283b716e1"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "jaro_winkler (DuckDB v2.0.1's third_party/jaro_winkler)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/jaro_winkler/LICENSE",
+  "file": "duckdb/duckdb-third_party-jaro_winkler-LICENSE",
+  "sha256": "077815ffd10f0677d060e9d5c0059592d28c41d1e9985c848435e0ea17ea06c3"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "lz4 (DuckDB v2.0.1's third_party/lz4)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/lz4/LICENSE",
+  "file": "duckdb/duckdb-third_party-lz4-LICENSE",
+  "sha256": "99b8d2d8011d1ce548c5aaf3270c6bee014507fa821c4f9a7e300a9e11015db7"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "mbedtls (DuckDB v2.0.1's third_party/mbedtls)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/mbedtls/LICENSE",
+  "file": "duckdb/duckdb-third_party-mbedtls-LICENSE",
+  "sha256": "9b405ef4c89342f5eae1dd828882f931747f71001cfba7d114801039b52ad09b"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "miniz (DuckDB v2.0.1's third_party/miniz)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/miniz/LICENSE",
+  "file": "duckdb/duckdb-third_party-miniz-LICENSE",
+  "sha256": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "parquet (DuckDB v2.0.1's third_party/parquet)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/parquet/LICENSE",
+  "file": "duckdb/duckdb-third_party-parquet-LICENSE",
+  "sha256": "70b6a7d630fae9f49643f9b16bee42a2feda68301f9c14470e7fb5ad0599bb9f"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "pcg (DuckDB v2.0.1's third_party/pcg)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/pcg/LICENSE",
+  "file": "duckdb/duckdb-third_party-pcg-LICENSE",
+  "sha256": "3febf788fd814bf1f350db169bdc51b28ff7e7596ff1f09cc0181e4fde42b480"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "pdqsort (DuckDB v2.0.1's third_party/pdqsort)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/pdqsort/LICENSE",
+  "file": "duckdb/duckdb-third_party-pdqsort-LICENSE",
+  "sha256": "323fc18e35fcf058d69d684022ef844f206cb8fefb2bac1298fa1767e0b9ae38"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "re2 (DuckDB v2.0.1's third_party/re2)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/re2/LICENSE",
+  "file": "duckdb/duckdb-third_party-re2-LICENSE",
+  "sha256": "6040cda75d90b1738292a631d89934c411ef7ffd543c4d6a1b7edfc8edf29449"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "ska_sort (DuckDB v2.0.1's third_party/ska_sort)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/ska_sort/LICENSE",
+  "file": "duckdb/duckdb-third_party-ska_sort-LICENSE",
+  "sha256": "3c3a838f6ac2201bb8255b374fad34e3e1de07940c3acdc09e661e118fb75078"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "skiplist (DuckDB v2.0.1's third_party/skiplist)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/skiplist/LICENSE",
+  "file": "duckdb/duckdb-third_party-skiplist-LICENSE",
+  "sha256": "3b9cac57dbb2d7ec76298cb0d33afe12f891e1d0dbb38ff17993a14f3480ee7c"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "snappy (DuckDB v2.0.1's third_party/snappy)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/snappy/LICENSE",
+  "file": "duckdb/duckdb-third_party-snappy-LICENSE",
+  "sha256": "55172044f7e241207117448a4d9d6ba1d0925c8ad66b5d4c08c70adfa9cc3de6"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "tdigest (DuckDB v2.0.1's third_party/tdigest)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/tdigest/LICENSE",
+  "file": "duckdb/duckdb-third_party-tdigest-LICENSE",
+  "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "utf8proc (DuckDB v2.0.1's third_party/utf8proc)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/utf8proc/LICENSE",
+  "file": "duckdb/duckdb-third_party-utf8proc-LICENSE",
+  "sha256": "fbc720fcc90fb44396985646f67e4d19be03e0c0539f7138ed9dc6efba49dc49"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "vergesort (DuckDB v2.0.1's third_party/vergesort)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/vergesort/LICENSE",
+  "file": "duckdb/duckdb-third_party-vergesort-LICENSE",
+  "sha256": "12dd392860ea2a3633bce5f33d7eebd4308a7e3386b4372260e5e72be7a64033"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "yyjson (DuckDB v2.0.1's third_party/yyjson)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/yyjson/LICENSE",
+  "file": "duckdb/duckdb-third_party-yyjson-LICENSE",
+  "sha256": "734d7fb3eb56f0a04e6b7ab0c5d3634624a8bfaa2acc87a2c03a029b20868cf8"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "zstd (DuckDB v2.0.1's third_party/zstd)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/zstd/LICENSE",
+  "file": "duckdb/duckdb-third_party-zstd-LICENSE",
+  "sha256": "8b7bc50ec3ecee27224e17d4d316a939fa2ddda9c88e0ddc2f059ce432edbfb9"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "tdigest (DuckDB v2.0.1's third_party/tdigest)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/tdigest/NOTICES",
+  "file": "duckdb/duckdb-third_party-tdigest-NOTICES",
+  "sha256": "5ded9726da6c5360c0b0ba0725455f57b367dc9b4954bed7ca8f235d26cee33b"
+ },
+ {
+  "crate": "libduckdb-sys",
+  "version": "1.20001.0",
+  "name": "thrift (DuckDB v2.0.1's third_party/thrift)",
+  "repo": "https://github.com/duckdb/duckdb",
+  "commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+  "path": "third_party/thrift/thrift/LICENSE",
+  "file": "duckdb/duckdb-third_party-thrift-thrift-LICENSE",
+  "sha256": "23df881cec3192d1f4474633c14eb2ec30a45b84f8daeb82b9de5d2bd3ac8218"
+ },
+ {
+  "crate": "openssl-src",
+  "version": "300.6.1+3.6.3",
+  "name": "OpenSSL 3.6.3 (openssl-src 300.6.1+3.6.3, statically linked on Linux)",
+  "repo": "https://github.com/openssl/openssl",
+  "commit": "aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f",
+  "path": "LICENSE.txt",
+  "file": "openssl/openssl-LICENSE.txt",
+  "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+ },
+ {
+  "crate": "async-stream",
+  "version": "0.3.6",
+  "name": "async-stream 0.3.6",
+  "repo": "https://github.com/tokio-rs/async-stream",
+  "commit": "b0b2f22df8e87b7fed7b2fa234509797adbff7db",
+  "path": "async-stream/LICENSE",
+  "file": "crates/async-stream-LICENSE",
+  "sha256": "157d381f6304eba77459fc10dfb5b1b22fc0d04e384a32865f32d8e67a34c0eb"
+ },
+ {
+  "crate": "async-stream-impl",
+  "version": "0.3.6",
+  "name": "async-stream-impl 0.3.6",
+  "repo": "https://github.com/tokio-rs/async-stream",
+  "commit": "b0b2f22df8e87b7fed7b2fa234509797adbff7db",
+  "path": "async-stream-impl/LICENSE",
+  "file": "crates/async-stream-impl-LICENSE",
+  "sha256": "157d381f6304eba77459fc10dfb5b1b22fc0d04e384a32865f32d8e67a34c0eb"
+ },
+ {
+  "crate": "vsimd",
+  "version": "0.8.0",
+  "name": "vsimd 0.8.0",
+  "repo": "https://github.com/Nugine/simd",
+  "commit": "d74c030d9dc4f3cae02146d1f497ff62726ef09a",
+  "path": "LICENSE",
+  "file": "crates/vsimd-LICENSE",
+  "sha256": "71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d"
+ },
+ {
+  "crate": "uuid-simd",
+  "version": "0.8.0",
+  "name": "uuid-simd 0.8.0",
+  "repo": "https://github.com/Nugine/simd",
+  "commit": "d74c030d9dc4f3cae02146d1f497ff62726ef09a",
+  "path": "LICENSE",
+  "file": "crates/uuid-simd-LICENSE",
+  "sha256": "71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d"
+ },
+ {
+  "crate": "jsonschema-graph",
+  "version": "0.66.1",
+  "name": "jsonschema-graph 0.66.1",
+  "repo": "https://github.com/Stranger6667/jsonschema",
+  "commit": "0399b89fe0145d6be90492f513d6319b44d479bf",
+  "path": "LICENSE",
+  "file": "crates/jsonschema-graph-LICENSE",
+  "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038"
+ },
+ {
+  "crate": "jsonschema-regex",
+  "version": "0.66.1",
+  "name": "jsonschema-regex 0.66.1",
+  "repo": "https://github.com/Stranger6667/jsonschema",
+  "commit": "0399b89fe0145d6be90492f513d6319b44d479bf",
+  "path": "LICENSE",
+  "file": "crates/jsonschema-regex-LICENSE",
+  "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038"
+ },
+ {
+  "crate": "jsonschema-value",
+  "version": "0.66.1",
+  "name": "jsonschema-value 0.66.1",
+  "repo": "https://github.com/Stranger6667/jsonschema",
+  "commit": "0399b89fe0145d6be90492f513d6319b44d479bf",
+  "path": "LICENSE",
+  "file": "crates/jsonschema-value-LICENSE",
+  "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038"
+ },
+ {
+  "crate": "libm",
+  "version": "0.2.16",
+  "name": "libm 0.2.16",
+  "binaries": [
+   "bin/taji",
+   "bin/taji-rustc",
+   "bin/uv",
+   "plugins/taji-gex/taji-gex",
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/rust-lang/compiler-builtins",
+  "commit": "dfd2203a4d6110820ad7bb65cafe1bf331a03a3d",
+  "path": "libm/LICENSE.txt",
+  "file": "crates/libm-LICENSE.txt",
+  "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+ },
+ {
+  "crate": "mxc-sdk",
+  "version": "1.2.0",
+  "name": "mxc-sdk 1.2.0",
+  "repo": "https://github.com/microsoft/mxc",
+  "commit": "d666552e8d88074f337ac522973341221f5f15cb",
+  "path": "LICENSE.md",
+  "file": "crates/mxc-sdk-LICENSE.md",
+  "sha256": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb"
+ },
+ {
+  "crate": "polars-arrow",
+  "version": "0.55.2",
+  "name": "polars-arrow 0.55.2",
+  "repo": "https://github.com/pola-rs/polars",
+  "commit": "d7488c71ecfbc77790292ff5b365b991c08380ce",
+  "path": "crates/polars-arrow/LICENSE",
+  "file": "crates/polars-arrow-LICENSE",
+  "sha256": "3b6a01cb120cb12798d0800824736f38011a066c6ddaea1e69e69966308959a9"
+ },
+ {
+  "crate": "polars-parquet",
+  "version": "0.55.2",
+  "name": "polars-parquet 0.55.2",
+  "repo": "https://github.com/pola-rs/polars",
+  "commit": "d7488c71ecfbc77790292ff5b365b991c08380ce",
+  "path": "crates/polars-parquet/LICENSE",
+  "file": "crates/polars-parquet-LICENSE",
+  "sha256": "33dc71bd3627a81f6d5b9a341e844fffa6e2290a72800ce2db71b9c11fa1a870"
+ },
+ {
+  "crate": "tracelogging",
+  "version": "1.2.4",
+  "name": "tracelogging 1.2.4",
+  "repo": "https://github.com/microsoft/tracelogging",
+  "commit": "bdd914bd827ff6b9d6d65972d622834fdf04518a",
+  "path": "LICENSE",
+  "file": "crates/tracelogging-LICENSE",
+  "sha256": "7dc541691bf807a74bf7c1090662712af131571f9be8fb8a6f6c1e6dbfbe2fbb"
+ },
+ {
+  "crate": "tracelogging_macros",
+  "version": "1.2.3",
+  "name": "tracelogging_macros 1.2.3",
+  "repo": "https://github.com/microsoft/tracelogging",
+  "commit": "4d3c8b02da568d34daf977db7052a819ab4b18ec",
+  "path": "LICENSE",
+  "file": "crates/tracelogging_macros-LICENSE",
+  "sha256": "7dc541691bf807a74bf7c1090662712af131571f9be8fb8a6f6c1e6dbfbe2fbb"
+ },
+ {
+  "crate": "arrow",
+  "version": "60.2.0",
+  "name": "Apache Arrow's NOTICE (arrow-rs 60.2.0: arrow and its arrow-* crates)",
+  "repo": "https://github.com/apache/arrow-rs",
+  "commit": "5d46410e46b2f5c09fc5dbdef856efcc28541c85",
+  "path": "NOTICE.txt",
+  "file": "crates/arrow-NOTICE.txt",
+  "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
+ },
+ {
+  "crate": "object_store",
+  "version": "0.13.2",
+  "name": "Apache Arrow Object Store's NOTICE (object_store 0.13.2)",
+  "repo": "https://github.com/apache/arrow-rs-object-store",
+  "commit": "7a65b75b0d26fd8a282999462cb7030fb85fdcc3",
+  "path": "NOTICE.txt",
+  "file": "crates/object_store-NOTICE.txt",
+  "sha256": "ce50585d0a01fc345ea216f3c4fee8f1c4efcb6d79ef4af9a0af7e6ba78d7204"
+ },
+ {
+  "crate": "block2",
+  "version": "0.6.2",
+  "name": "block2 0.6.2",
+  "binaries": [
+   "bin/uv",
+   "checkers/ty"
+  ],
+  "repo": "https://github.com/madsmtm/objc2",
+  "commit": "b4167b582b2f75f9a1be75495c41b765344fd03c",
+  "path": "LICENSE.md",
+  "file": "crates/block2-LICENSE.md",
+  "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+ },
+ {
+  "crate": "objc2",
+  "version": "0.6.4",
+  "name": "objc2 0.6.4",
+  "binaries": [
+   "bin/uv"
+  ],
+  "repo": "https://github.com/madsmtm/objc2",
+  "commit": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+  "path": "LICENSE.md",
+  "file": "crates/objc2-LICENSE.md",
+  "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+ },
+ {
+  "crate": "objc2-encode",
+  "version": "4.1.0",
+  "name": "objc2-encode 4.1.0",
+  "binaries": [
+   "bin/uv",
+   "checkers/ty"
+  ],
+  "repo": "https://github.com/madsmtm/objc2",
+  "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+  "path": "LICENSE.md",
+  "file": "crates/objc2-encode-LICENSE.md",
+  "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+ },
+ {
+  "crate": "seahash",
+  "version": "4.1.0",
+  "name": "seahash 4.1.0",
+  "binaries": [
+   "bin/uv",
+   "checkers/ruff",
+   "checkers/ty"
+  ],
+  "repo": "https://gitlab.redox-os.org/redox-os/seahash",
+  "commit": "3088c5c912b70b586d27bf553fbe964e025a2c89",
+  "path": "LICENSE",
+  "file": "crates/seahash-LICENSE",
+  "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+ },
+ {
+  "crate": "rust",
+  "version": "1.100.0",
+  "name": "Rust 1.100.0 (rustc, librustc_driver, and the wasm32 core and alloc)",
+  "binaries": [
+   "bin/taji-rustc"
+  ],
+  "licence": "Apache-2.0 OR MIT",
+  "repo": "https://github.com/rust-lang/rust",
+  "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "path": "COPYRIGHT",
+  "file": "rust/rust-COPYRIGHT",
+  "sha256": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af"
+ },
+ {
+  "crate": "rust",
+  "version": "1.100.0",
+  "name": "Rust 1.100.0 (rustc, librustc_driver, and the wasm32 core and alloc)",
+  "binaries": [
+   "bin/taji-rustc"
+  ],
+  "licence": "MIT",
+  "repo": "https://github.com/rust-lang/rust",
+  "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "path": "LICENSE-MIT",
+  "file": "rust/rust-LICENSE-MIT",
+  "sha256": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1"
+ },
+ {
+  "crate": "rust",
+  "version": "1.100.0",
+  "name": "compiler_builtins (Rust 1.100.0's library/compiler-builtins, in the wasm32 sysroot)",
+  "binaries": [
+   "bin/taji-rustc"
+  ],
+  "licence": "MIT AND Apache-2.0 WITH LLVM-exception",
+  "repo": "https://github.com/rust-lang/rust",
+  "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "path": "library/compiler-builtins/LICENSE.txt",
+  "file": "rust/compiler-builtins-LICENSE.txt",
+  "sha256": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b"
+ },
+ {
+  "crate": "rust",
+  "version": "1.100.0",
+  "name": "LLVM 23.1.5 (Rust 1.100.0's src/llvm-project: lib/libLLVM.so.*)",
+  "binaries": [
+   "bin/taji-rustc"
+  ],
+  "licence": "Apache-2.0 WITH LLVM-exception AND NCSA",
+  "repo": "https://github.com/rust-lang/llvm-project",
+  "commit": "7738295178045041669876bf32b0543ec8319a5c",
+  "path": "llvm/LICENSE.TXT",
+  "file": "rust/llvm-LICENSE.TXT",
+  "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
+ },
+ {
+  "crate": "rust",
+  "version": "1.100.0",
+  "name": "lld, LLVM 23.1.5's linker (Rust 1.100.0's src/llvm-project: rust-lld)",
+  "binaries": [
+   "bin/taji-rustc"
+  ],
+  "licence": "Apache-2.0 WITH LLVM-exception AND NCSA",
+  "repo": "https://github.com/rust-lang/llvm-project",
+  "commit": "7738295178045041669876bf32b0543ec8319a5c",
+  "path": "lld/LICENSE.TXT",
+  "file": "rust/lld-LICENSE.TXT",
+  "sha256": "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0"
+ },
+ {
+  "crate": "dlmalloc",
+  "version": "0.2.14",
+  "name": "dlmalloc 0.2.14",
+  "binaries": [
+   "bin/taji-rustc"
+  ],
+  "repo": "https://github.com/alexcrichton/dlmalloc-rs",
+  "commit": "f2c9f2b0c356e173b34c902f74641b8b3aeffb22",
+  "path": "LICENSE-MIT",
+  "file": "crates/dlmalloc-LICENSE-MIT",
+  "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+ },
+ {
+  "crate": "cfg-if",
+  "version": "1.0.5",
+  "name": "cfg-if 1.0.5",
+  "binaries": [
+   "bin/taji-rustc"
+  ],
+  "repo": "https://github.com/rust-lang/cfg-if",
+  "commit": "8b0a2b0fc1fa3b3741b9e72895f390cf499fe36f",
+  "path": "LICENSE-MIT",
+  "file": "crates/cfg-if-LICENSE-MIT",
+  "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+ },
+ {
+  "crate": "collection_literals",
+  "version": "1.0.2",
+  "name": "collection_literals 1.0.2",
+  "binaries": [
+   "checkers/ruff"
+  ],
+  "repo": "https://github.com/staedoix/collection_literals",
+  "commit": "bca8df6a403b774e817869a6a031f441e008712c",
+  "path": "LICENSE",
+  "file": "crates/collection_literals-LICENSE",
+  "sha256": "4db045835f216d50e0ac5bc3742ddd91756257a8c96578f9f98545d58a1237df"
+ },
+ {
+  "crate": "libcst",
+  "version": "1.9.0",
+  "name": "libcst 1.9.0",
+  "binaries": [
+   "checkers/ruff"
+  ],
+  "licence": "MIT AND PSF-2.0",
+  "repo": "https://github.com/Instagram/LibCST",
+  "commit": "c029c17bf45a3737fc8d1347001ab2422f42ae58",
+  "path": "native/libcst/LICENSE",
+  "file": "crates/libcst-LICENSE",
+  "sha256": "e09b2c94517c6a191153fe0407c0a546c4d24a7295ae3bb26d59b544c74162dc"
+ },
+ {
+  "crate": "libcst_derive",
+  "version": "1.9.0",
+  "name": "libcst_derive 1.9.0",
+  "binaries": [
+   "checkers/ruff"
+  ],
+  "repo": "https://github.com/Instagram/LibCST",
+  "commit": "c029c17bf45a3737fc8d1347001ab2422f42ae58",
+  "path": "native/libcst_derive/LICENSE",
+  "file": "crates/libcst_derive-LICENSE",
+  "sha256": "e09b2c94517c6a191153fe0407c0a546c4d24a7295ae3bb26d59b544c74162dc"
+ },
+ {
+  "crate": "objc2",
+  "version": "0.6.3",
+  "name": "objc2 0.6.3",
+  "binaries": [
+   "checkers/ty"
+  ],
+  "repo": "https://github.com/madsmtm/objc2",
+  "commit": "b4167b582b2f75f9a1be75495c41b765344fd03c",
+  "path": "LICENSE.md",
+  "file": "crates/objc2-LICENSE.md",
+  "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+ },
+ {
+  "crate": "boa_ast",
+  "version": "0.22.0",
+  "name": "boa_ast 0.22.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "337a3668a0dc86dd401ea20906e782249a64a228",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "boa_engine",
+  "version": "0.22.0",
+  "name": "boa_engine 0.22.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "337a3668a0dc86dd401ea20906e782249a64a228",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "boa_gc",
+  "version": "0.22.0",
+  "name": "boa_gc 0.22.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "337a3668a0dc86dd401ea20906e782249a64a228",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "boa_interner",
+  "version": "0.22.0",
+  "name": "boa_interner 0.22.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "337a3668a0dc86dd401ea20906e782249a64a228",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "boa_macros",
+  "version": "0.22.0",
+  "name": "boa_macros 0.22.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "337a3668a0dc86dd401ea20906e782249a64a228",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "boa_parser",
+  "version": "0.22.0",
+  "name": "boa_parser 0.22.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "337a3668a0dc86dd401ea20906e782249a64a228",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "boa_string",
+  "version": "0.22.0",
+  "name": "boa_string 0.22.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "337a3668a0dc86dd401ea20906e782249a64a228",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "small_btree",
+  "version": "0.1.0",
+  "name": "small_btree 0.1.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "ad8739f5e0b51d20faf7a2cce98afa5c40121438",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "tag_ptr",
+  "version": "0.1.0",
+  "name": "tag_ptr 0.1.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/boa-dev/boa",
+  "commit": "ad8739f5e0b51d20faf7a2cce98afa5c40121438",
+  "path": "LICENSE-MIT",
+  "file": "crates/boa-LICENSE-MIT",
+  "sha256": "60d7cf4b66cef6bab24701e25f87829c4ce01fb734def53c41e5ed79ab434cb3"
+ },
+ {
+  "crate": "grit-pattern-matcher",
+  "version": "0.5.2",
+  "name": "grit-pattern-matcher 0.5.2",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/getgrit/gritql",
+  "commit": "b3e9e54fd5f99a4f7c5e4272b8b671c6919062d0",
+  "path": "LICENSE",
+  "file": "crates/gritql-LICENSE",
+  "sha256": "dbc450002a5c7de645e7f35baeffcc1b13f4eced2fd5669d72615303f0ea5825"
+ },
+ {
+  "crate": "grit-util",
+  "version": "0.5.2",
+  "name": "grit-util 0.5.2",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/getgrit/gritql",
+  "commit": "b3e9e54fd5f99a4f7c5e4272b8b671c6919062d0",
+  "path": "LICENSE",
+  "file": "crates/gritql-LICENSE",
+  "sha256": "dbc450002a5c7de645e7f35baeffcc1b13f4eced2fd5669d72615303f0ea5825"
+ },
+ {
+  "crate": "react_compiler",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_ast",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_ast 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_diagnostics",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_diagnostics 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_hir",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_hir 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_inference",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_inference 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_lowering",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_lowering 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_optimization",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_optimization 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_reactive_scopes",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_reactive_scopes 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_ssa",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_ssa 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_typeinference",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_typeinference 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_utils",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_utils 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ },
+ {
+  "crate": "react_compiler_validation",
+  "version": "0.0.1-oidc.0",
+  "name": "react_compiler_validation 0.0.1-oidc.0",
+  "binaries": [
+   "checkers/biome"
+  ],
+  "repo": "https://github.com/facebook/react",
+  "commit": "78c2d377d79a7284339fc24b560dd503daf314cc",
+  "path": "LICENSE",
+  "file": "crates/react-LICENSE",
+  "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+ }
+]

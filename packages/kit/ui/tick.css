@@ -1,0 +1,4 @@
+/* The tick cue (Tick.tsx): `--tick-k` of the move's ink over the colour the figure inherits */
+.tick[data-tick]{color:color-mix(in oklch, var(--tick-ink) calc(var(--tick-k, 0) * 100%), currentColor)}
+.tick[data-tick="up"]{--tick-ink:var(--up-list)}
+.tick[data-tick="down"]{--tick-ink:var(--down)}

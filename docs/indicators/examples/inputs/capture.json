@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-04",
+  "commit": "51d98f526d7506ab8a3c62347a13afbe45f48a13",
+  "ran": "Linux 6.12.118+deb13-amd64 x86_64",
+  "sources": {
+    "period_open.rs": "0299ee3577c916355e19704d6891490c9d6e4acc0a4e5b083e3bbd7b8d462957"
+  },
+  "outputs": {
+    "period_open.json": "9519f4dbd1f4265e05c38382bab3bcfaec20617dd451710cd717aaf8c8d8cf81",
+    "shot.png": "65be27bef2b3fed18687f57226541ef96006ef8fb71cb47fabcfec5fbb4ea0dc"
+  }
+}

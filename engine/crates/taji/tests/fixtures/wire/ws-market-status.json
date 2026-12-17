@@ -1,0 +1,60 @@
+{
+  "adjusted": true,
+  "code": null,
+  "delay_s": null,
+  "draws": [
+    {
+      "limit": "bar_credits",
+      "login": "0000B",
+      "provider": "tradestation"
+    },
+    {
+      "limit": "data",
+      "login": "0000A",
+      "provider": "alpaca"
+    }
+  ],
+  "error": null,
+  "id": "b1",
+  "last_tick_utc": 1791469800,
+  "liveness": "live",
+  "pin": null,
+  "prev_close": "685.12",
+  "provider": "alpaca",
+  "providers": [
+    {
+      "basis": "split-spinoff",
+      "provider": "alpaca",
+      "serves": true,
+      "tier": "realtime"
+    },
+    {
+      "basis": "split-spinoff",
+      "provider": "tradestation",
+      "serves": true,
+      "tier": "realtime"
+    },
+    {
+      "basis": "split-spinoff",
+      "provider": "databento",
+      "reason": "not_linked",
+      "serves": false,
+      "tier": "realtime"
+    }
+  ],
+  "segments": [
+    {
+      "from_utc": 1791297000,
+      "provider": "tradestation",
+      "to_utc": 1791383400
+    },
+    {
+      "from_utc": 1791383400,
+      "provider": "alpaca",
+      "to_utc": 1791469800
+    }
+  ],
+  "session": "extended",
+  "symbol": "equity:SPY",
+  "type": "status"
+}

@@ -1,0 +1,93 @@
+/* the Alerts panel: a 48px head holding the 28px switch, a 39px
+   row of 38px buttons ruled under, then the list scrolling on its own */
+.ot{display:flex;flex-direction:column;font-size:var(--fs-ui);color:var(--ink)}
+.ot-head{height:48px;padding:12px 16px 0;box-sizing:border-box;flex:none}
+.ot-switch{display:flex;gap:3px;height:34px;padding:3px;box-sizing:border-box;border-radius:var(--r-field);background:var(--surface-2)}
+.ot-tab{flex:1;height:28px;padding:0 12px;border:0;border-radius:calc(var(--r-field) - 3px);background:var(--surface-2);font:inherit;font-size:var(--fs-ui);font-weight:500;line-height:var(--lh-body);
+  color:var(--ink-seg);cursor:pointer}
+.ot-tab[aria-selected="true"]{background:var(--line-strong);color:var(--ink-white)}
+.ot-tab:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.ap{height:100%}
+.ap-logtab{position:relative}
+/* the pill covers all of the word but its L */
+.ap-logtab:has(.ap-badge) .ap-logword{clip-path:inset(0 calc(100% - 8px) 0 0)}
+/* the Log tab's unread count over its word */
+.ap-badge{position:absolute;top:7px;left:calc(50% + 8px);min-width:14px;height:14px;padding:0 3px;box-sizing:border-box;border-radius:var(--r-pill);
+  background:var(--danger);color:var(--ink-white);font-size:var(--fs-section);font-weight:400;line-height:14px}
+.ap-sub{display:flex;align-items:center;flex:none;height:39px;padding:0 var(--sp-8);box-sizing:border-box;border-bottom:1px solid var(--line-strong)}
+.ap-fill{flex:1}
+.ap-btn{position:relative;isolation:isolate;display:grid;place-items:center;width:38px;height:38px;padding:0;border:0;background:none;color:var(--ink);cursor:default}
+.ap-btn::before{content:"";position:absolute;z-index:-1;inset:3px;border-radius:var(--r-card)}
+.ap-btn:hover:not(:disabled)::before{background:var(--surface-2)}
+.ap-btn:is([aria-pressed="true"],[data-popup-open])::before{background:var(--surface-3)}
+.ap-btn:disabled{opacity:.4}
+.ap-btn:focus-visible{outline-offset:-2px}
+
+/* Search: the field under the buttons, 42px in, the count row under it */
+.ap-find{flex:none;height:39px;padding:2px;box-sizing:border-box;border-bottom:1px solid var(--line-strong)}
+.ap-field{display:flex;align-items:center;height:34px;border:1px solid transparent;border-radius:var(--r-field);color:var(--ink)}
+.ap-field:focus-within{border-color:var(--line-strong)}
+.ap-field>svg{flex:none;margin:0 var(--sp-6) 0 15px}
+.ap-field input{flex:1;min-width:0;height:30px;margin-right:2px;padding:0;border:0;background:none;outline:none;font:inherit;font-size:var(--fs-ui);color:var(--ink-search)}
+.ap-reset{display:grid;place-items:center;margin:0 14px;padding:0;border:0;background:none;color:var(--ink-2);cursor:pointer}
+.ap-count{flex:none;height:34px;padding:var(--sp-8) var(--sp-16);box-sizing:border-box;font-size:var(--fs-ui);line-height:var(--lh-dense);color:var(--ink-2)}
+
+/* a row: its name, condition and message lines, then logo, ticker, status and last fire, each after a dot; a stopped
+   one in the secondary ink */
+.ap-list{flex:1;min-height:0;overflow-y:auto;outline:none}
+.ap-row,.ap-event{position:relative;padding:7.5px var(--sp-16);box-sizing:border-box;border-bottom:1px solid var(--line);color:var(--ink-2);cursor:default}
+.ap-row[data-state="active"],.ap-event{color:var(--ink)}
+/* The alert an import page's ref asked for: selection's fill, until a row is clicked. */
+.ap-row[data-lit]{background:var(--surface-3)}
+.ap-name,.ap-desc{height:21px;font-size:var(--fs-ui);line-height:21px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ap-name{font-weight:700}
+.ap-attrs{display:flex;align-items:center;gap:var(--sp-4);height:18px;font-size:var(--fs-dense);line-height:var(--lh-dense);white-space:nowrap;overflow:hidden}
+.ap-attr{display:flex;align-items:center;gap:var(--sp-4)}
+.ap-attr:not(:last-child)::after{content:"\2022";margin-left:calc(-1 * var(--sp-4));padding:0 var(--sp-6)}
+.ap-status[data-state="active"]{color:var(--up)}
+.ap-status[data-state="triggered"]{color:var(--alert-triggered)}
+.ap-status[data-state="expired"]{color:var(--down)}
+.ap-time{color:var(--ink-2);white-space:pre}
+.ap-muted{color:var(--ink-3)}
+/* a row's Pause or Restart, Edit and Delete: 22px keys 4px apart, 6px from its top right, while it is hovered */
+.ap-acts{position:absolute;top:var(--sp-6);right:var(--sp-6);display:none;gap:var(--sp-4);background:var(--surface-2);box-shadow:-8px 0 8px var(--surface-2)}
+.ap-row:is(:hover,:focus-within) .ap-acts{display:flex}
+.ap-act{display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:var(--r-card);background:none;color:var(--ink-2);cursor:pointer}
+.ap-act:hover{color:var(--ink);background:var(--surface-3)}
+.ap-act:focus-visible{outline-offset:-2px}
+.ap-tip{position:fixed;z-index:60;padding:10px var(--sp-12);border-radius:var(--r-card);background:var(--tooltip);font-size:var(--fs-ui);line-height:21px;color:var(--ink);
+  white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
+.ap-tip-cond{color:var(--alert-triggered)}
+/* --ink-2 reads 4.1:1 on --tooltip; halfway to --ink, 6.2:1 */
+.ap-tip-2{color:color-mix(in srgb,var(--ink) 50%,var(--ink-2))}
+/* its notch, pointing at the row */
+.ap-tip::after{content:"";position:absolute;top:calc(50% + var(--notch-dy,0px));right:-5px;margin-top:-5px;border:5px solid transparent;border-right:0;border-left-color:var(--tooltip)}
+
+/* the log: a day's caps title, then its fires, unread ones tinted until read */
+.ap-day{height:40px;padding:var(--sp-16) var(--sp-16) var(--sp-8);box-sizing:border-box;font-size:var(--fs-section);line-height:16px;text-transform:uppercase;color:var(--ink-2)}
+.ap-event{padding:var(--sp-8) var(--sp-16)}
+.ap-event[data-read="false"]{background:var(--alert-unread)}
+
+.ap-empty{display:flex;flex-direction:column;align-items:center;gap:var(--sp-8);padding:var(--sp-48) var(--sp-24);text-align:center}
+.ap-empty p{margin:0;font-size:var(--fs-ui);line-height:21px}
+.ap-empty-t{color:var(--ink)}
+.ap-empty-s{color:var(--ink-2)}
+.ap-empty-go{margin-top:var(--sp-8)}
+
+/* the menus: Sort's and More's 260 wide, right edge on the button's */
+.ap-menu[data-wide]{width:260px}
+.ap-menu .ctx.ap-pick[data-checked]{background:var(--ink-on);color:var(--ground)}
+.ap-scroll{max-height:calc(100dvh - 140px);overflow-y:auto}
+.ap-head{display:flex;align-items:center;justify-content:space-between;width:100%;height:24px;padding:0 var(--sp-12);border:0;background:none;font:inherit;
+  font-size:var(--fs-section);letter-spacing:.4px;text-transform:uppercase;color:var(--ink-act);cursor:default}
+.ap-head[data-highlighted]{background:var(--wash)}
+.ap-head[aria-expanded="false"] svg{rotate:180deg}
+.ap-n{margin-left:auto;padding-left:var(--sp-8);color:var(--ink-2)}
+/* the types ticked in the menu beside it (Taji's secondary ink) */
+.ap-ticked{font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.ap-box,.ap-radio{display:grid;place-items:center;width:18px;height:18px;box-sizing:border-box;border:1px solid var(--ink-on)}
+.ap-box{border-radius:var(--r-box);color:var(--ground)}
+.ap-box[data-on]{background:var(--ink-on)}
+.ap-radio{border-radius:50%}
+.ap-radio[data-on]{border-width:5px;background:var(--ground)}
+.ctxmenu .ap-box svg{width:14px;height:14px;padding:0}

@@ -1,0 +1,44 @@
+id = "gatemarks"
+name = "Gate marks"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.py"]
+
+[process.python]
+packages = ["polars>=1"]
+
+[grants]
+reads = ["bars"]
+
+[[sources]]
+id = "gatemarks"
+reads = [{ class = "equity", product = "gatemarks.zones", span = "history" }]
+
+[[products]]
+name = "zones"
+description = "Each hour's range and which way it closed."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "until_utc", type = "int", nullable = true },
+  { name = "low", type = "decimal", unit = "price" },
+  { name = "high", type = "decimal", unit = "price" },
+  { name = "mid", type = "decimal", unit = "price" },
+  { name = "bias", type = "int" },
+  { name = "width", type = "decimal", unit = "price" },
+]
+
+[[ui.layers]]
+id = "gatemarks.zones"
+label = "Zones"
+product = "gatemarks.zones"
+renderer = "taji.marks"
+slot = "behind"
+marks = [
+  { mark = "rect", x2 = "until_utc", y = "low", y2 = "high", side = "bias" },
+  { mark = "circle", y = "mid", tone = "ink", r = 3 },
+  { mark = "label", y = "high", text = "width" },
+]

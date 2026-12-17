@@ -1,0 +1,26 @@
+{
+  "date": "2026-12-04",
+  "commit": "746957938bce500347d4ecfb1d3096d7ca0bbefc",
+  "ran": "Darwin 27.2.0 arm64",
+  "sources": {
+    "bars_counted.rs": "a6d1aaa705be0b3d409f174fc3b7159e889f9929819ec22a1b2c9c71fc00259d",
+    "calls.json": "b5ecd6d04399da0d22f85eecd35c0d9c2ec73a22e085670098edd6e8b589b6f4",
+    "daily_dividends.rs": "fba5f863652980f9a018c983e9b33ae4c4e01cfef723e85f26cdf6aadcb2e00b",
+    "daily_no_lookahead.rs": "b98106d7c971cf5269a314997ca4f2b09d7cc80476788d56b8364a547d5a08b9",
+    "highest_high.rs": "cae61037890f90197a16006656c1334887f92905b99a7aac2604bea2bf09d927",
+    "last_cross.rs": "1b0353066862416575373183848f8a1e1c51e6bf020d3b7d70e958944170ea9e",
+    "ma_cross.rs": "ec3c7ad9a369cad24bc1b59ba04a91e0127c7fecac816de5aefa64a84124784b",
+    "rsi_zones.rs": "508dbece7b201185a88879ff7aee245425b41b144a37b6c2fea811a3ba975ee7",
+    "source_average.rs": "1402dc89131e670e636dda5bf793ca25b9b3f4cecabe5c5d7466fe18ca4e679d"
+  },
+  "outputs": {
+    "bars_counted.json": "d070a8b11bb0497e0e7e825d1c3b4683cc6405b1ef0596206e3722dd69f78f34",
+    "daily_dividends.json": "a10ee5ba9a77cf18d8b16e63c5ca2de78c5cddee6c4e18fbb389f7c46a75b5ae",
+    "daily_no_lookahead.json": "27603f6786bac78c65ce37386dbeafd0d862dd1e52a73fda83cfc081f4fd5878",
+    "highest_high.json": "d4706da3321112e888e98e0440efddab79eb157eae3bb0e7352adfe28df98198",
+    "last_cross.json": "ae8d24e940f9b239a7789ca333cb0f32437a5a0bb9484b7e5509cbc3164e9bca",
+    "ma_cross.json": "b9efd36dd8ddb926ecb8bc8de4049bf4248c2bd9fdd1a9a62390bd550d1969e9",
+    "rsi_zones.json": "69bfa3ccf69fab9ccd5263c1685b9684883ad6cf38559860e7254026e3ca9f33",
+    "source_average.json": "843c9fe670eeeda05329998afb76574bdb77d2e812b1d483f10ccb97fcfa2439"
+  }
+}

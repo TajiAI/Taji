@@ -1,0 +1,543 @@
+name: ci
+
+# A pull request runs what its changed files can break (.github/scripts/changes.py, after Zed's run_tests.yml); the merge
+# queue runs everything on the commit main would become. A push to main is that commit again: it only builds, to save
+# the caches every other run reads. macOS and Windows: platforms.yml, nightly and from release.yml; the queue also runs its Windows clippy and TypeScript legs. `ci-pass` is the required check.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to a pull request supersedes its run. Elsewhere the group is the commit: one group holds one running and one
+  # pending run and cancels an older pending one, so a shared group per ref would drop a commit on main, which release.yml
+  # then refuses to release.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # pipefail on every step.
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  # Full debuginfo overflowed a hosted runner's disk (ld SIGBUS, ENOSPC).
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # sccache, beside rust-cache's target dir: it caches each rustc call that links nothing, so a pull request's narrowed
+  # feature set still hits main's dependencies, and, through cc's RUSTC_WRAPPER detection, the C and C++ that duckdb
+  # and aws-lc compile. Clippy's calls pass through it uncached. A job without the bucket's key caches on its runner alone.
+  # Never exits between steps: a server restarted under the offline group, or without the key, could not reach the cache.
+  SCCACHE_IDLE_TIMEOUT: "0"
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.pick.outputs.rust }}
+      filter: ${{ steps.pick.outputs.filter }}
+      scope: ${{ steps.pick.outputs.scope }}
+      shards: ${{ steps.pick.outputs.shards }}
+      substrate: ${{ steps.pick.outputs.substrate }}
+      ts: ${{ steps.pick.outputs.ts }}
+      ts_full: ${{ steps.pick.outputs.ts_full }}
+      docs: ${{ steps.pick.outputs.docs }}
+      gates: ${{ steps.pick.outputs.gates }}
+      code: ${{ steps.pick.outputs.code }}
+      sidecar: ${{ steps.pick.outputs.sidecar }}
+      setup: ${{ steps.pick.outputs.setup }}
+      workspaces: ${{ steps.pick.outputs.workspaces }}
+      warm: ${{ steps.pick.outputs.warm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          everything() { echo .github/workflows/ci.yml | python3 -I .github/scripts/changes.py >> "$GITHUB_OUTPUT"; }
+          # The queue tested this commit in full; a push to main saves the caches test-linux's first shard, lint and workspaces build.
+          [ "$GITHUB_EVENT_NAME" != push ] || { printf 'rust=true\nfilter=\nscope=--workspace\nshards=[1]\nsubstrate=false\nts=false\nts_full=false\ndocs=false\ngates=false\ncode=true\nsidecar=false\nsetup=true\nworkspaces=true\nwarm=true\n' >> "$GITHUB_OUTPUT"; exit 0; }
+          [ -n "$PR" ] || { everything; exit 0; }
+          files="$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')"
+          # The files API stops at 3,000.
+          [ "$(printf '%s\n' "$files" | wc -l)" -lt 3000 ] || { everything; exit 0; }
+          printf '%s\n' "$files" | python3 -I .github/scripts/changes.py | tee -a "$GITHUB_OUTPUT"
+
+  # Every test, sliced four ways (a narrowed pull request: one), each shard building its scope off main's caches.
+  test-linux:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+    env:
+      RUSTC_WRAPPER: sccache
+      SCOPE: ${{ needs.changes.outputs.scope }}
+      FILTER: ${{ needs.changes.outputs.filter }}
+      PARTITION: slice:${{ matrix.shard }}/${{ strategy.job-total }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+      - run: rustup toolchain install
+      - &sccache-action
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: "v0.21.0"
+      # Before any cargo call starts a server of its own. The server alone holds the key: with it (main, a dispatch, this
+      # repo's pull request) the shared bucket, read and written, under a prefix per OS and rustc; without it (a fork's or
+      # Dependabot's pull request) the runner's own disk: the Actions cache refused most of a Dependabot run's writes.
+      - &sccache-server
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_S3_KEY_ID != '' && vars.SCCACHE_BUCKET || '' }}
+          SCCACHE_ENDPOINT: ${{ vars.SCCACHE_ENDPOINT }}
+          SCCACHE_REGION: ${{ vars.SCCACHE_REGION }}
+          SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET }}
+        run: SCCACHE_S3_KEY_PREFIX="$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # One entry for every shard and the extras, saved by main's first shard alone: a pull request reads
+          # main's cache and cannot write one main would read.
+          shared-key: test-linux
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' && strategy.job-index == 0 }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.152
+      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      - if: needs.changes.outputs.setup == 'true'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
+      - if: needs.changes.outputs.setup == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
+      # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
+      - if: needs.changes.outputs.setup == 'true'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The Rust tests drive no browser: no Electron, Chromium or WebKit download.
+      - if: needs.changes.outputs.setup == 'true'
+        run: make deps
+      - if: needs.changes.outputs.setup == 'true'
+        run: pnpm --filter @taji/ui build
+      - if: needs.changes.outputs.filter == ''
+        run: cargo build --locked -p taji-open
+      - run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-run
+      # Egress refused to the group `offline <command>` runs in, loopback open: a test that dials out fails, while the
+      # runner's own connections and the caches' saves, outside the group, stay up.
+      - &offline
+        run: |
+          sudo groupadd offline && sudo usermod -aG offline "$USER"
+          for table in iptables ip6tables; do sudo "$table" -A OUTPUT -m owner --gid-owner offline ! -o lo -j REJECT; done
+          sudo tee /usr/local/bin/offline > /dev/null <<'EOF'
+          #!/usr/bin/env bash
+          exec sg offline -c "$(printf '%q ' "$@")"
+          EOF
+          sudo chmod +x /usr/local/bin/offline
+      # Stage 1 first: a unit failure ends the shard before stage 2 runs. Stage 2 less the TypeScript plugins' suite,
+      # which the `bun` step runs whole.
+      - if: needs.changes.outputs.warm != 'true'
+        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile unit "${scope[@]}" --partition "$PARTITION" --no-tests=warn ${FILTER:+-E "$FILTER"}
+      - if: needs.changes.outputs.warm != 'true'
+        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile heavy "${scope[@]}" --partition "$PARTITION" --no-tests=warn -E "not binary_id(taji-host::heavy_bun)${FILTER:+ & ($FILTER)}"
+      # Each stage's results and times, kept for the slow and flaky ones: nextest writes them, failed or not.
+      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-linux-${{ matrix.shard }}
+          path: target/nextest/*/junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
+      # The tests that run Python (python_gate.sh's cargo legs), on Taji's interpreter; not those that lay from PyPI
+      # (`network::`), which the registry step runs.
+      - if: needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true'
+        env:
+          PYTHON_TESTS: (binary_id(taji-host::python) & !test(/^network::/)) | (package(taji-host) & kind(lib) & test(/^registry::/)) | (package(taji) & kind(lib) & test(/^plugin_check::/)) | (package(taji) & kind(lib) & test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/)) | (package(taji-edgar) & kind(lib)) | (package(taji-yahoo) & kind(lib))
+        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --partition "$PARTITION" --no-tests=warn --run-ignored only -E "($PYTHON_TESTS)${FILTER:+ & ($FILTER)}"
+      # `[process.bun]` plugins on .mise.toml's Bun under bubblewrap (T22), in one shard so one log holds the suite; it runs
+      # whatever the shards said.
+      - name: bun
+        if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn -E "binary_id(taji-host::heavy_bun)${FILTER:+ & ($FILTER)}"
+      # The bun step's results and times, as the slice's are kept.
+      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-linux-bun
+          path: target/nextest/ci/junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
+      # The tests that lay from PyPI and npm (`lays from a registry`), beside the bun step: a written plugin's own
+      # environment and the four checkers, under bubblewrap behind the one registry's proxy, and taji's writes through
+      # them (the Python step runs the one of those that needs no network). Not `offline`: they need it.
+      - name: registry
+        if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        env:
+          REGISTRY_TESTS: binary_id(taji-host::heavy_bun) | (binary_id(taji-host::python) & test(/^network::/)) | (package(taji) & kind(lib) & (test(/^written::tests::heavy_routes::/) | test(=wire::tests::a_written_plugins_write_answers_plugin_written)) & !test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/))
+        run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn --run-ignored only -E "($REGISTRY_TESTS)${FILTER:+ & ($FILTER)}"
+      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-linux-registry
+          path: target/nextest/ci/junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
+      - run: git diff --exit-code
+      - &sccache-stats
+        if: always()
+        run: sccache --show-stats
+
+  # What nextest does not run, beside the shards: doc tests, the release profile's tests, substrate's own workspaces, and
+  # the gates.
+  test-extras:
+    needs: changes
+    if: (needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true') && needs.changes.outputs.warm != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: sccache
+      SCOPE: ${{ needs.changes.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+      - run: rustup toolchain install
+      - *sccache-action
+      - *sccache-server
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # test-linux's entry, which its first shard saves.
+          shared-key: test-linux
+          add-job-id-key: false
+          save-if: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.152
+      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
+      # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: make deps
+      - run: pnpm --filter @taji/ui build
+      - if: needs.changes.outputs.gates == 'true'
+        run: cargo build --locked -p taji-open
+      - if: needs.changes.outputs.substrate == 'true'
+        run: cargo nextest run --locked --profile ci --workspace --no-run
+        working-directory: substrate
+      - if: needs.changes.outputs.substrate == 'true'
+        run: cargo test --locked --no-run
+        working-directory: substrate/taji-sdk
+      # The doc tests' dependencies, which no build above fetched.
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo fetch --locked
+      # The sidecars example's, which sidecar_gate.sh builds offline: its own workspace.
+      - if: needs.changes.outputs.gates == 'true'
+        run: cargo fetch --locked
+        working-directory: docs/plugins/examples/sidecars/sidecars
+      - *offline
+      - if: needs.changes.outputs.code == 'true'
+        run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
+      # The release profile's own tests (`cfg(not(debug_assertions))`), which every debug run compiles out: a release
+      # kernel's written plugin names no address (decision 14), and a release sidecar runs no checkout source and no Bun
+      # from PATH. Filtered, as taji's release write routes need a staged taji-process.js beside the test binary.
+      - if: needs.changes.outputs.code == 'true'
+        run: >-
+          offline cargo test --release --locked -p taji-host --lib hosts
+          && offline cargo test --release --locked -p taji-host --test heavy_sidecar a_release_build
+          && offline cargo test --release --locked -p taji --lib written::tests::admits::a_release_build
+      - if: needs.changes.outputs.substrate == 'true'
+        run: offline cargo nextest run --locked --profile ci --workspace && offline cargo test --locked --doc --workspace
+        working-directory: substrate
+      # Its own workspace, which no workspace run reaches.
+      - if: needs.changes.outputs.substrate == 'true'
+        run: offline cargo test --locked
+        working-directory: substrate/taji-sdk
+      # Each boots the whole kernel: run when every test runs, or a gate's script or Python changed. python_gate.sh's
+      # cargo legs ran in test-linux.
+      - if: needs.changes.outputs.gates == 'true'
+        run: GATE_CARGO_TESTS=0 offline bash engine/crates/taji/scripts/python_gate.sh
+      - if: needs.changes.outputs.gates == 'true'
+        run: offline bash engine/crates/taji/scripts/desk_gate.sh
+      - if: needs.changes.outputs.gates == 'true'
+        run: offline bash engine/crates/taji/scripts/register_gate.sh
+      # Linux alone (it reads /proc), under bubblewrap; its child's socket path needs TMPDIR's real path at 48 bytes or
+      # fewer. It runs on /tmp: `offline` is setuid `sg`, which drops TMPDIR.
+      - if: needs.changes.outputs.gates == 'true'
+        run: offline bash engine/crates/taji/scripts/sidecar_gate.sh
+      - run: git diff --exit-code
+      - *sccache-stats
+
+  test-ts:
+    needs: changes
+    if: needs.changes.outputs.ts == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit's base, for `--changed`.
+          fetch-depth: 2
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+      - run: rustup toolchain install
+      # The one browser a test here drives: headless Chromium and its system libraries. No test runs Electron or WebKit.
+      - run: make deps && pnpm --filter @taji/ui exec playwright-core install --with-deps chromium-headless-shell
+      - *offline
+      # uv reads the Pillow `make deps` fetched, never the index.
+      - if: needs.changes.outputs.ts_full == 'true'
+        env:
+          UV_OFFLINE: "1"
+        run: offline make test
+      # A pull request changing only .ts/.tsx files runs the test files importing them: the merge commit's first parent
+      # is the base. Then boundaries.test.ts, which reads the tree rather than importing it, and `make test`'s clip encode.
+      - if: needs.changes.outputs.ts_full != 'true'
+        env:
+          UV_OFFLINE: "1"
+        run: offline pnpm test --changed=HEAD^1 && offline pnpm --filter @taji/ui exec bun test --timeout 90000 ./src/boundaries.test.ts && offline pnpm --filter @taji/ui run test:clip
+      - run: make type-check
+      - run: make lint
+      - run: git diff --exit-code
+
+
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: node pnpm
+      - run: pnpm --dir docs-site install --frozen-lockfile
+      - run: pnpm --dir docs-site exec playwright-core install --with-deps chromium-headless-shell
+      - *offline
+      - run: offline make docs
+      # `make docs` rewrites llms.txt before its test reads it, so only a diff here catches a committed one gone stale.
+      - run: git diff --exit-code -- llms.txt
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCOPE: ${{ needs.changes.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain and the rustfmt and clippy components rust-toolchain.toml pins.
+      - run: rustup toolchain install
+      - *sccache-action
+      - *sccache-server
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Saved by main alone, so a pull request reads main's cache and cannot write one main would read.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - run: cargo fmt --all --check
+      - run: cargo fmt --all --check
+        working-directory: substrate
+      - run: read -ra scope <<< "$SCOPE" && cargo clippy --locked "${scope[@]}" --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: substrate
+      # Out of tree, so no workspace run reaches them.
+      - run: cargo fmt --all --check
+        working-directory: plugins/outsider
+      - run: cargo fmt --all --check
+        working-directory: plugins/keyed
+      - run: cargo fmt --all --check
+        working-directory: substrate/taji-sdk
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: plugins/outsider
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: plugins/keyed
+      # Its rlibs ship in the installer for wasm32, the one target it is linted for.
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+        working-directory: substrate/taji-sdk
+      - *sccache-stats
+
+  # The separate Cargo workspaces, which no root run reaches (changes.py's WORKSPACES): the Rust SDK, three plugins and
+  # the sidecars example.
+  workspaces:
+    needs: changes
+    if: needs.changes.outputs.workspaces == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [packages/taji-rs, plugins/taji-gex, plugins/taji-darkpool, plugins/taji-orderflow, docs/plugins/examples/sidecars/sidecars, docs/plugins/examples/strategy/strategy]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain and the rustfmt and clippy components the root's rust-toolchain.toml pins, at the channel each pins.
+      - run: rustup toolchain install
+        working-directory: .
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ matrix.dir }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-run
+      - *offline
+      - run: offline cargo test --locked
+      - run: cargo deny --manifest-path "$GITHUB_WORKSPACE/$DIR/Cargo.toml" --config "$GITHUB_WORKSPACE/deny.toml" check
+        env:
+          DIR: ${{ matrix.dir }}
+      - run: git diff --exit-code
+
+  licences:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.1
+      # Advisories are advisories.yml's: a yanked crate or a new advisory turns red without a commit, so it gates no merge.
+      - run: cargo deny check bans licenses sources
+      - run: cargo deny check bans licenses sources
+        working-directory: substrate
+      - run: cargo deny --manifest-path substrate/taji-sdk/Cargo.toml --config substrate/deny.toml check bans licenses sources
+      # 0.10.3 matches supply-chain/'s store version; a newer cargo-vet fails --locked.
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-vet@0.10.3
+      - run: cargo vet --locked
+      - run: cargo vet --locked
+        working-directory: substrate
+      # The release's staging holds the vendored notices to the lockfiles; these catch a stale row on the pull request.
+      - run: python3 -I engine/crates/taji/scripts/notices_test.py
+      - run: python3 -I engine/crates/taji/scripts/stage_check_test.py
+
+  sidecar:
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.sidecar == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: plugins/tailscale/sidecar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Go at .mise.toml's line.
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: go
+      - run: go mod verify
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go test -race ./...
+      # The release's three targets (stage.sh), so a go.mod compile error fails here, not in the signed job.
+      - run: |
+          for target in darwin/arm64 linux/amd64 windows/amd64; do
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o /dev/null .
+          done
+
+  workflows:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          collect: workflows
+          advanced-security: false
+      - run: python3 -I .github/scripts/changes_test.py
+      # release.yml's signing split and tag.sh's checks, held here as no release run can hold them before a tag.
+      - run: python3 -I engine/crates/taji/scripts/release_test.py
+      - run: bash engine/crates/taji/scripts/tag_test.sh
+      # docs_capture.sh refuses another checkout's Python SDK before it builds.
+      - run: bash engine/crates/taji/scripts/docs_capture_test.sh
+      # rhysd/actionlint 1.7.12.
+      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+  # The queue's Windows legs: platforms.yml's clippy and TypeScript suite, where a Linux-only queue let M6 break Windows.
+  windows:
+    if: github.event_name == 'merge_group'
+    permissions:
+      contents: read
+    # actionlint 1.7.12 rejects the `$/` form zizmor asks for (rhysd/actionlint#711).
+    uses: ./.github/workflows/platforms.yml # zizmor: ignore[self-repository]
+    with:
+      windows-checks-only: true
+    secrets:
+      SCCACHE_S3_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
+      SCCACHE_S3_SECRET: ${{ secrets.SCCACHE_S3_SECRET }}
+
+  ci-pass:
+    if: always()
+    needs: [changes, test-linux, test-extras, test-ts, docs, lint, workspaces, licences, sidecar, workflows, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            case "$result" in success | skipped) ;; *) exit 1 ;; esac
+          done

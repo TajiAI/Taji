@@ -1,0 +1,90 @@
+[
+  {
+    "added_utc": 1796398200,
+    "and": [],
+    "bars": null,
+    "calendar": null,
+    "drawing": null,
+    "expires_utc": null,
+    "fire": null,
+    "fired": null,
+    "fires": [],
+    "id": "01a241ad-34c0-73b5-a34c-82d300000001",
+    "interval": null,
+    "level": null,
+    "message": "SPY is through my level",
+    "name": null,
+    "next_utc": null,
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/watches/01a241ad-34c0-73b5-a34c-82d300000001",
+    "notify": {
+      "schedule": "24/7",
+      "sound": true,
+      "sound_secs": 0,
+      "toast": true
+    },
+    "of": null,
+    "of_value": null,
+    "price": 147.0,
+    "refused": null,
+    "schedule_tz": "America/New_York",
+    "session": "regular",
+    "shape": null,
+    "source": "samplefeed",
+    "spot": 141.28,
+    "state": "active",
+    "symbol": "equity:SPY",
+    "trigger": "once",
+    "upper": null,
+    "value": null,
+    "waiting": null,
+    "when": "crosses_up"
+  },
+  {
+    "added_utc": 1796398200,
+    "and": [],
+    "bars": null,
+    "calendar": null,
+    "drawing": null,
+    "expires_utc": null,
+    "fire": null,
+    "fired": null,
+    "fires": [],
+    "id": "01a241ad-34c0-73b5-a34c-82d300000002",
+    "interval": "D",
+    "level": 70.0,
+    "message": "SPY's daily RSI crossed 70",
+    "name": null,
+    "next_utc": null,
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/watches/01a241ad-34c0-73b5-a34c-82d300000002",
+    "notify": {
+      "schedule": "24/7",
+      "sound": true,
+      "sound_secs": 0,
+      "toast": true
+    },
+    "of": {
+      "indicator": {
+        "name": "rsi@1",
+        "params": {
+          "length": 14
+        },
+        "plot": "rsi"
+      }
+    },
+    "of_value": 70.06947715320169,
+    "price": 70.0,
+    "refused": null,
+    "schedule_tz": "America/New_York",
+    "session": "regular",
+    "shape": null,
+    "source": "samplefeed",
+    "spot": 141.28,
+    "state": "active",
+    "symbol": "equity:SPY",
+    "trigger": "every",
+    "upper": null,
+    "value": null,
+    "waiting": null,
+    "when": "crosses_up"
+  }
+]

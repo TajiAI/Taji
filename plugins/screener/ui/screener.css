@@ -1,0 +1,97 @@
+/* The Stock Screener pane. On the page recipe (packages/kit/ui/page.css):
+   the screen's head, filters and views one card, the table a flat well. */
+.scr{flex:1;overflow:clip;display:flex;flex-direction:column;min-width:0;min-height:0;
+  color:var(--ink);font-size:var(--fs-ui);line-height:18px}
+.scr-card{flex:none;margin:0 var(--sp-12) var(--sp-12);padding:var(--sp-8) 0}
+.scr-fill{flex:1}
+
+
+.scr-head{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:40px;padding:0 var(--sp-12) 0 var(--sp-12)}
+
+/* the screen's acts in the base family (base.css) at the dropdowns' height */
+.scr-btn{flex:none;gap:var(--sp-6);height:var(--h-select);font-size:var(--fs-select)}
+:is(.scr,.scr-btn,.scr-tab,.scr-pill-main,.scr-pill-x,.scr-th):focus-visible{outline-offset:-2px}
+
+/* The pills wrap at the dropdown's height and an 8px gap; a narrow pane's bar scrolls past five rows. */
+.scr-filters{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8);max-height:180px;overflow-y:auto;padding:var(--sp-4) 20px var(--sp-4) var(--sp-12)}
+/* a filter is a dropdown; set, its value after its name and its clear inside the pill */
+.scr-pill-main{gap:var(--sp-4)}
+.scr-pill-main>svg{color:var(--ink-2)}
+.scr-pill.split>button.scr-pill-x{justify-content:center;width:var(--h-select);padding:0;color:var(--ink-2)}
+.scr-pill-x:hover{color:var(--ink)}
+
+.scr-views{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:50px;padding:0 20px 0 var(--sp-12)}
+.scr-tabs{display:none;align-items:center;gap:var(--sp-4);min-width:0;overflow:hidden;padding-left:var(--sp-8);border-left:1px solid var(--line-strong)}
+/* A pane 720px wide or more (Maximize): every filter shows, and the column sets are a row of buttons */
+@container pane (width >= 720px){
+  .scr-filters{max-height:none}
+  .scr-tabs{display:flex}
+  .scr-sets{display:none}
+}
+.scr-tab{flex:none;display:inline-flex;align-items:center;gap:var(--sp-4);height:34px;padding:0 10px;border:0;border-radius:var(--r-menu);background:none;
+  color:var(--ink);font:inherit;font-size:var(--fs-title);cursor:pointer;white-space:nowrap}
+.scr-tab:hover{background:var(--surface-2)}
+.scr-tab[aria-pressed="true"]{background:var(--surface-3);color:var(--ink-white);font-weight:600}
+
+/* The table: a 50px two-line head, 41px rows ruled in --line; numbers right, words left. */
+.scr-scroll{flex:1;min-height:0;overflow:auto;scroll-padding-top:50px;margin:0 var(--sp-12) var(--sp-12)}
+.scr-table{border-collapse:collapse;min-width:100%;white-space:nowrap}
+.scr-table thead th{position:sticky;top:0;z-index:1;height:50px;padding:0;background:var(--surface-1);border-bottom:1px solid var(--line);
+  font-weight:400;color:var(--ink-2);text-align:right;vertical-align:middle}
+.scr-th{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--sp-4);width:100%;height:50px;padding:0 var(--sp-12) 0 20px;border:0;background:none;
+  color:inherit;font:inherit;text-align:right;cursor:pointer}
+.scr-th:hover{color:var(--ink)}
+.scr-th-words{display:flex;flex-direction:column;align-items:flex-end}
+.scr-th-sub{font-size:var(--fs-micro);line-height:13px;color:var(--ink-2)}
+.scr-word .scr-th{justify-content:flex-start}
+.scr-word .scr-th-words,.scr-left{align-items:flex-start}
+.scr-sym-h{text-align:left}
+.scr-sym-h-in{display:flex;align-items:center;padding-left:var(--sp-4)}
+.scr-sym-h .scr-th{justify-content:flex-start;padding-left:var(--sp-8)}
+.scr-tr{height:41px;cursor:pointer}
+.scr-tr>td{border-bottom:1px solid var(--line)}
+.scr-tr[data-on]{background:var(--surface-3)}
+.scr-td{padding:0 var(--sp-12);text-align:right}
+.scr-td.scr-word{text-align:left}
+.scr-td[data-tone="up"]{color:var(--up-list)}
+.scr-td[data-tone="down"]{color:var(--down-detail)}
+.scr-unit{margin-left:var(--sp-2);font-size:var(--fs-unit);font-weight:600;color:var(--ink-2);text-transform:uppercase}
+.scr-sym{padding:0 var(--sp-12) 0 var(--sp-8)}
+.scr-sym-in{display:flex;align-items:center;gap:var(--sp-12)}
+.scr-sym .logo-disc{font-size:var(--fs-micro);font-weight:700;color:var(--ink-hint);background:var(--surface-2)}
+.scr-chip{display:inline-flex;align-items:center;height:24px;padding:0 var(--sp-8);border-radius:var(--r-menu);background:var(--surface-2);
+  font-size:var(--fs-dense);font-weight:600;color:var(--ink)}
+.scr-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
+.scr-type{font-size:var(--fs-micro);color:var(--ink-3)}
+.scr-empty{height:82px;text-align:center;color:var(--ink-2)}
+
+/* Menus and popovers */
+.scr-pop.float{display:flex;flex-direction:column;width:240px;max-height:min(420px,70dvh);padding:var(--sp-4) 0}
+.scr-pop.scr-filters-pop{width:320px}
+.scr-pop-title{display:flex;align-items:center;gap:var(--sp-6);height:32px;padding:0 var(--sp-8);font-weight:600}
+.scr-pop-sub{margin-left:var(--sp-6);font-size:var(--fs-micro);font-weight:400;color:var(--ink-2)}
+.scr-back{display:inline-flex;align-items:center;gap:var(--sp-4);height:28px;padding:0 var(--sp-4);border:0;border-radius:var(--r-menu);background:none;
+  color:var(--ink);font:inherit;font-weight:600;cursor:pointer}
+.scr-back:hover{background:var(--surface-2)}
+.scr-pop-list{flex:1;min-height:0;overflow-y:auto}
+.scr-field{box-sizing:border-box;height:32px;padding:0 var(--sp-8);border:0;border-radius:var(--r-field);background:var(--well);box-shadow:var(--rim-well);
+  color:var(--ink);font:inherit}
+.scr-field:focus{outline:none;box-shadow:var(--rim-focus)}
+.scr-search{margin:var(--sp-4) var(--sp-4) var(--sp-4)}
+.scr-item{display:flex;align-items:center;gap:var(--sp-8);width:100%;min-height:32px;padding:0 var(--sp-8);border:0;background:none;color:var(--ink);
+  font:inherit;text-align:left;cursor:pointer}
+.scr-item:hover:not(:disabled){background:var(--surface-2)}
+.scr-item[aria-pressed="true"]{background:var(--surface-3);color:var(--ink)}
+.scr-item:disabled{opacity:.4;cursor:default}
+.scr-grow{flex:1}
+.scr-count{flex:none;font-size:var(--fs-micro);color:var(--ink-2)}
+.scr-test-form{display:flex;flex-direction:column;gap:var(--sp-8);padding:var(--sp-4) var(--sp-8) var(--sp-8)}
+.scr-ops{display:flex;gap:var(--sp-4)}
+.scr-op{flex:1;height:30px;border:0;border-radius:var(--r-menu);background:var(--surface-2);color:var(--ink);font:inherit;cursor:pointer}
+.scr-op[aria-checked="true"]{background:var(--surface-3);color:var(--ink)}
+.scr-test-form .scr-btn{font-size:var(--fs-ui)}
+.sheet.scr-settings .sh-rail{width:124px}
+.sheet.scr-settings .sh-l,.sheet.scr-settings .sh-c{min-height:30px}
+.sheet.scr-settings .sh-check{grid-column:1/-1;align-items:center;min-height:30px}
+/* forced colours drop the field's rim: a CanvasText edge instead */
+@media (forced-colors:active){.scr-field{outline:1px solid CanvasText;outline-offset:-1px}}

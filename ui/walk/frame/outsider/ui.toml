@@ -1,0 +1,12 @@
+
+[[ui.panes]]
+kind = "outsider.levels"
+label = "Levels"
+
+[[ui.layers]]
+id = "outsider.heavy"
+label = "Heavy"
+product = "outsider.levels"
+renderer = "ui/heavy.js"
+shader = "ui/heavy.wgsl"
+slot = "behind"

@@ -1,0 +1,4 @@
+[
+  {"method": "GET", "route": "/read/plugins"},
+  {"name": "layer", "method": "GET", "route": "/read/catalog/layer/taji-gex.walls"}
+]

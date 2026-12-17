@@ -1,0 +1,7 @@
+[
+  {"name": "bars", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1"},
+  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 10, "order_type": "limit", "price": "{bars.[-1].close}", "spot": "{bars.[-1].close}", "track": "mid"}},
+  {"name": "ticket", "method": "GET", "route": "/read/trading/taji_sim/ticket", "until": ".track.held == null and .quote != null"},
+  {"name": "typed", "method": "POST", "route": "/verb/trading/taji_sim/draft/edit", "body": {"rev": "{stage.rev}", "price": 140}},
+  {"name": "after", "method": "GET", "route": "/read/trading/taji_sim/ticket"}
+]

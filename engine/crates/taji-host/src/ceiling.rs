@@ -1,0 +1,606 @@
+//! The ceiling on a supervised program ([`crate::supervise::Slot`]): its
+//! tree, the program and every descendant `sysinfo` finds by parent, and on
+//! Unix by the group the program leads, sampled each [`SAMPLE`]. A
+//! descendant whose parent has exited is reparented: in the bubblewrap
+//! sandbox to its init, in the tree; outside it, out of the tree, where
+//! only the group counts it, so one that has also left the group
+//! (`setsid`), and on Windows any, is not counted. Past
+//! [`Ceiling::resident`] bytes resident together, or
+//! where it has a [`Ceiling::cpu`] past its CPU-seconds within any window,
+//! the [`Sampler`] records why and ends the run through the run's own kill,
+//! never by pid, so its exit reads the sentence and counts as an exit.
+//! A written plugin's process runs under [`Ceiling::WRITTEN`] (decision 17,
+//! Fault4), every sidecar under [`Ceiling::SIDECAR`], every registry run and
+//! checker under [`Ceiling::TOOL`], every child under [`crate::child::CHILD`],
+//! and a plugin's children together, their [`Trees`], under
+//! [`crate::child::CHILDREN`].
+//! A descendant born and reaped between two samples is never seen: on Linux
+//! its CPU counts as it lands in its reaper's `cutime` and `cstime`, past
+//! what was counted of it while seen, where its reaper is in the tree (an
+//! orphan's is the bubblewrap sandbox's init; outside the sandbox, not).
+//! macOS and Windows do not read that counter, so there such a descendant's
+//! CPU is not counted; nor, anywhere, is that of a child no one waits for.
+//! `taji-script`'s `rustc.rs` watchdog is a compile's tree's memory and
+//! wall clock within one wait; this is a tree's memory and CPU over a life.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+use crate::process::seconds;
+
+/// How often a run's tree is sampled.
+pub(crate) const SAMPLE: Duration = Duration::from_secs(1);
+
+/// What a process tree may hold: `resident` bytes, and where it has one,
+/// its `cpu`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ceiling {
+    pub resident: u64,
+    pub cpu: Option<CpuWindow>,
+}
+
+/// `s` CPU-seconds within any `window`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuWindow {
+    pub s: u64,
+    pub window: Duration,
+}
+
+impl Ceiling {
+    /// A written plugin's: 2 GiB, and 240 s of CPU in 60 s.
+    pub const WRITTEN: Self = Self {
+        resident: 2 << 30,
+        cpu: Some(CpuWindow {
+            s: 240,
+            window: Duration::from_secs(60),
+        }),
+    };
+
+    /// A sidecar's: 2 GiB, and no CPU window.
+    pub const SIDECAR: Self = Self {
+        resident: 2 << 30,
+        cpu: None,
+    };
+
+    /// A registry run's or a checker's, a toolchain's run as a child's is:
+    /// 4 GiB, and no CPU window, which a lay's compile would pass.
+    pub const TOOL: Self = Self {
+        resident: 4 << 30,
+        cpu: None,
+    };
+}
+
+/// One process of a tree: its pid and start time, so a recycled pid is another.
+type Key = (u32, u64);
+
+/// A process's CPU so far in ms: its own, and its waited-for descendants'
+/// (`reaped`), `None` where not read.
+#[derive(Debug, Clone, Copy)]
+struct Cpu {
+    own: u64,
+    reaped: Option<u64>,
+}
+
+/// One sample of a process: who, its resident bytes, its CPU.
+type Seen = (Key, u64, Cpu);
+
+/// A tree's samples against its ceiling.
+struct Tally {
+    ceiling: Ceiling,
+    /// Each process's own and reaped CPU at the last sample.
+    last: HashMap<Key, (u64, u64)>,
+    /// What was counted of processes now gone, own and reaped, that no
+    /// reaper's `reaped` has yet been seen to take in.
+    owed: u64,
+    /// The CPU each sample found spent since the one before, in ms, with when.
+    spent: VecDeque<(Instant, u64)>,
+}
+
+impl Tally {
+    fn new(ceiling: Ceiling) -> Self {
+        Self {
+            ceiling,
+            last: HashMap::new(),
+            owed: 0,
+            spent: VecDeque::new(),
+        }
+    }
+
+    /// The breach `tree`, sampled `at`, makes, said. A process first seen
+    /// counts all its CPU; one gone since counts nothing more itself, and
+    /// what its reaper's `reaped` grows by counts past what was counted of it.
+    fn take(&mut self, at: Instant, tree: &[Seen]) -> Option<String> {
+        let Ceiling { resident, cpu } = self.ceiling;
+        if tree.iter().map(|&(_, bytes, _)| bytes).sum::<u64>() > resident {
+            return Some(format!("ceiling: memory past {}", size(resident)));
+        }
+        let CpuWindow { s: cpu_s, window } = cpu?;
+        let (mut own, mut reaped) = (0, 0);
+        let now: HashMap<Key, (u64, u64)> = (tree.iter())
+            .map(|&(key, _, cpu)| {
+                let (was, were) = self.last.get(&key).copied().unwrap_or((0, 0));
+                // Not read (another OS, or its process gone since the sample): as it was.
+                let are = cpu.reaped.unwrap_or(were);
+                own += cpu.own.saturating_sub(was);
+                reaped += are.saturating_sub(were);
+                (key, (cpu.own, are))
+            })
+            .collect();
+        self.owed += (self.last.iter())
+            .filter(|(key, _)| !now.contains_key(key))
+            .map(|(_, (was, were))| was + were)
+            .sum::<u64>();
+        let landed = reaped.min(self.owed);
+        self.owed -= landed;
+        let spent = own + reaped - landed;
+        self.last = now;
+        self.spent.push_back((at, spent));
+        while (self.spent.front()).is_some_and(|&(then, _)| at.duration_since(then) >= window) {
+            self.spent.pop_front();
+        }
+        let within: u64 = self.spent.iter().map(|&(_, ms)| ms).sum();
+        (within > cpu_s.saturating_mul(1000))
+            .then(|| format!("ceiling: {cpu_s} s of CPU in {}", seconds(window)))
+    }
+}
+
+/// `2 GiB`, `256 MiB`, or bytes.
+pub(crate) fn size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 && b % (1 << 30) == 0 => format!("{} GiB", b >> 30),
+        b if b >= 1 << 20 && b % (1 << 20) == 0 => format!("{} MiB", b >> 20),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// `root`, the processes of the group it leads where it leads one, and
+/// their descendants, as `system` last saw them. A child is one whose
+/// parent is in the tree and that started no earlier than it, so a process
+/// naming a recycled pid as its parent (Windows keeps a dead parent's pid)
+/// is not taken in; nor is a process of the group that started before `root`.
+fn tree(system: &System, root: Pid) -> Vec<Seen> {
+    let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
+    let mut next = vec![(root, 0)];
+    // A root in another's group, the kernel's say, leads none.
+    let led = system.process(root).and_then(|p| {
+        let group = group(root)?;
+        (u32::try_from(group).ok() == Some(root.as_u32())).then_some((group, p.start_time()))
+    });
+    for (pid, p) in system.processes() {
+        if p.thread_kind().is_some() {
+            continue;
+        }
+        if let Some(parent) = p.parent() {
+            children.entry(parent).or_default().push(*pid);
+        }
+        if let Some((led, started)) = led
+            && *pid != root
+            && group(*pid) == Some(led)
+        {
+            next.push((*pid, started));
+        }
+    }
+    let (mut tree, mut taken) = (Vec::new(), HashSet::new());
+    while let Some((pid, after)) = next.pop() {
+        let Some(p) = system.process(pid) else {
+            continue;
+        };
+        if p.start_time() < after || !taken.insert(pid) {
+            continue;
+        }
+        let cpu = Cpu {
+            own: p.accumulated_cpu_time(),
+            reaped: reaped(pid),
+        };
+        tree.push(((pid.as_u32(), p.start_time()), p.memory(), cpu));
+        let started = p.start_time();
+        next.extend((children.get(&pid).into_iter().flatten()).map(|&c| (c, started)));
+    }
+    tree
+}
+
+/// The process group `pid` is in, `None` where it is not read. A group's
+/// id is its leader's pid, and no pid is given out while a group holds it.
+#[cfg(unix)]
+pub(crate) fn group(pid: Pid) -> Option<i32> {
+    let pid = i32::try_from(pid.as_u32()).ok()?;
+    // SAFETY: getpgid(2) on a pid reads its group and writes nothing.
+    let group = unsafe { libc::getpgid(pid) };
+    (group > 0).then_some(group)
+}
+
+/// Windows has no process group a descendant stays in: see the module's
+/// paragraph.
+#[cfg(not(unix))]
+pub(crate) fn group(_: Pid) -> Option<i32> {
+    None
+}
+
+/// The CPU, in ms, of the descendants `pid` has waited for: `cutime` and
+/// `cstime`, fields 16 and 17 of `/proc/<pid>/stat`, which `sysinfo` leaves.
+#[cfg(target_os = "linux")]
+fn reaped(pid: Pid) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Past the command, which may hold spaces and parentheses, the state is field 3.
+    let mut fields = stat
+        .get(stat.rfind(')')? + 1..)?
+        .split_whitespace()
+        .skip(13);
+    let mut field = || fields.next()?.parse::<u64>().ok();
+    let ticks = field()?.checked_add(field()?)?;
+    // SAFETY: sysconf(3) with a constant name reads a figure and writes nothing.
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    ticks.saturating_mul(1000).checked_div(hz)
+}
+
+/// Not read off Linux: see the module's paragraph.
+#[cfg(not(target_os = "linux"))]
+fn reaped(_: Pid) -> Option<u64> {
+    None
+}
+
+/// A run's sampler, on a thread of its own until it is dropped, its tree is
+/// gone, or it breaches.
+pub(crate) struct Sampler {
+    _stop: mpsc::Sender<()>,
+    breach: Arc<OnceLock<String>>,
+}
+
+impl Sampler {
+    /// Samples the tree of process `pid` against `ceiling`; at a breach,
+    /// records it and sends `kill`.
+    pub(crate) fn start(pid: u32, ceiling: Ceiling, kill: mpsc::Sender<()>) -> Self {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let breach = Arc::new(OnceLock::new());
+        let said = breach.clone();
+        std::thread::spawn(move || {
+            let Ok(mut system) = System::new() else {
+                return;
+            };
+            let (root, mut tally) = (Pid::from_u32(pid), Tally::new(ceiling));
+            loop {
+                refresh(&mut system);
+                let tree = tree(&system, root);
+                if tree.is_empty() {
+                    return;
+                }
+                if let Some(why) = tally.take(Instant::now(), &tree) {
+                    let _ = said.set(why);
+                    let _ = kill.send(());
+                    return;
+                }
+                if !matches!(stopped.recv_timeout(SAMPLE), Err(RecvTimeoutError::Timeout)) {
+                    return;
+                }
+            }
+        });
+        Self {
+            _stop: stop,
+            breach,
+        }
+    }
+
+    /// The breach that ended its run, said.
+    pub(crate) fn breach(&self) -> Option<String> {
+        self.breach.get().cloned()
+    }
+}
+
+/// Every process's memory and CPU read again.
+fn refresh(system: &mut System) {
+    let what = ProcessRefreshKind::nothing()
+        .without_tasks()
+        .with_memory()
+        .with_cpu();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+}
+
+/// Several programs' trees, sampled together: a plugin's children's total.
+pub(crate) struct Trees(Option<System>);
+
+impl Trees {
+    pub(crate) fn new() -> Self {
+        Self(System::new().ok())
+    }
+
+    /// The bytes resident in the trees of `roots` together, a process in
+    /// two of them counted once.
+    pub(crate) fn resident(&mut self, roots: impl IntoIterator<Item = u32>) -> u64 {
+        let Some(system) = self.0.as_mut() else {
+            return 0;
+        };
+        refresh(system);
+        let mut seen = HashSet::new();
+        (roots.into_iter())
+            .flat_map(|root| tree(system, Pid::from_u32(root)))
+            .filter(|&(key, _, _)| seen.insert(key))
+            .map(|(_, bytes, _)| bytes)
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Kind;
+
+    const SMALL: Ceiling = Ceiling {
+        resident: 100 << 20,
+        cpu: Some(CpuWindow {
+            s: 2,
+            window: Duration::from_secs(10),
+        }),
+    };
+
+    fn at(start: Instant, s: u64) -> Instant {
+        start + Duration::from_secs(s)
+    }
+
+    /// `ms` of its own, its reaped not read.
+    fn own(ms: u64) -> Cpu {
+        Cpu {
+            own: ms,
+            reaped: None,
+        }
+    }
+
+    /// `own` ms of its own, and `reaped` of the descendants it waited for.
+    fn and(own: u64, reaped: u64) -> Cpu {
+        Cpu {
+            own,
+            reaped: Some(reaped),
+        }
+    }
+
+    #[test]
+    fn the_sentences_name_the_figures() {
+        let mut tally = Tally::new(Ceiling::WRITTEN);
+        let start = Instant::now();
+        assert_eq!(
+            tally.take(start, &[((7, 1), (2 << 30) + 1, own(0))]),
+            Some("ceiling: memory past 2 GiB".into())
+        );
+        assert_eq!(
+            tally.take(start, &[((7, 1), 1, own(240_001))]),
+            Some("ceiling: 240 s of CPU in 60 s".into())
+        );
+        assert_eq!(size(256 << 20), "256 MiB");
+        assert_eq!(size(1000), "1000 bytes");
+    }
+
+    #[test]
+    fn a_sidecars_ceiling_bounds_memory_and_no_cpu() {
+        let mut tally = Tally::new(Ceiling::SIDECAR);
+        let start = Instant::now();
+        // An hour of CPU each second, for a minute.
+        for s in 0..60 {
+            let tree = [((7, 1), 2 << 30, own(3_600_000 * (s + 1)))];
+            assert_eq!(tally.take(at(start, s), &tree), None, "{s} s");
+        }
+        assert_eq!(
+            tally.take(at(start, 60), &[((7, 1), (2 << 30) + 1, own(0))]),
+            Some("ceiling: memory past 2 GiB".into())
+        );
+    }
+
+    #[test]
+    fn memory_is_the_trees_together() {
+        let mut tally = Tally::new(SMALL);
+        let start = Instant::now();
+        let half = 50 << 20;
+        assert_eq!(
+            tally.take(start, &[((1, 1), half, own(0)), ((2, 1), half, own(0))]),
+            None
+        );
+        assert_eq!(
+            tally.take(
+                at(start, 1),
+                &[((1, 1), half, own(0)), ((2, 1), half + 1, own(0))]
+            ),
+            Some("ceiling: memory past 100 MiB".into())
+        );
+    }
+
+    #[test]
+    fn cpu_counts_within_the_window_alone() {
+        let mut tally = Tally::new(SMALL);
+        let start = Instant::now();
+        // 1.5 s, then 1 s more eleven seconds on: the first has left the window.
+        assert_eq!(tally.take(start, &[((1, 1), 0, own(1500))]), None);
+        assert_eq!(tally.take(at(start, 11), &[((1, 1), 0, own(2500))]), None);
+        // 1.1 s more within it: 2.1 s in 10 s.
+        assert_eq!(
+            tally.take(at(start, 12), &[((1, 1), 0, own(3600))]),
+            Some("ceiling: 2 s of CPU in 10 s".into())
+        );
+    }
+
+    #[test]
+    fn a_child_counts_all_it_spent_and_a_gone_one_nothing_more() {
+        let mut tally = Tally::new(SMALL);
+        let start = Instant::now();
+        assert_eq!(
+            tally.take(start, &[((1, 1), 0, own(900)), ((2, 1), 0, own(900))]),
+            None
+        );
+        // The child is gone: its 900 ms stay spent, nothing is taken back.
+        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, own(1000))]), None);
+        // A new child under the gone one's pid counts from nothing: 1.8 + 0.1 + 0.201 s.
+        assert_eq!(
+            tally.take(
+                at(start, 2),
+                &[((1, 1), 0, own(1000)), ((2, 5), 0, own(201))]
+            ),
+            Some("ceiling: 2 s of CPU in 10 s".into())
+        );
+    }
+
+    #[test]
+    fn a_reaped_childs_cpu_counts_past_what_was_counted_of_it() {
+        let mut tally = Tally::new(SMALL);
+        let start = Instant::now();
+        assert_eq!(
+            tally.take(start, &[((1, 1), 0, and(0, 0)), ((2, 1), 0, and(900, 0))]),
+            None
+        );
+        // Reaped at 1 s: 100 ms past the 900 counted, not its 1 s again.
+        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, and(0, 1000))]), None);
+        // Children never sampled, 999 ms of them: 1.999 s.
+        assert_eq!(tally.take(at(start, 2), &[((1, 1), 0, and(0, 1999))]), None);
+        assert_eq!(
+            tally.take(at(start, 3), &[((1, 1), 0, and(0, 2001))]),
+            Some("ceiling: 2 s of CPU in 10 s".into())
+        );
+    }
+
+    #[test]
+    fn a_child_gone_before_its_reaper_is_seen_to_take_it_in_counts_once() {
+        let mut tally = Tally::new(SMALL);
+        let start = Instant::now();
+        assert_eq!(
+            tally.take(start, &[((1, 1), 0, and(0, 0)), ((2, 1), 0, and(900, 0))]),
+            None
+        );
+        // The child gone, its reaper read before it waited for it.
+        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, and(0, 0))]), None);
+        assert_eq!(tally.take(at(start, 2), &[((1, 1), 0, and(0, 1000))]), None);
+        assert_eq!(tally.take(at(start, 3), &[((1, 1), 0, and(0, 1999))]), None);
+        assert_eq!(
+            tally.take(at(start, 4), &[((1, 1), 0, and(0, 2001))]),
+            Some("ceiling: 2 s of CPU in 10 s".into())
+        );
+    }
+
+    #[test]
+    fn a_reaped_count_not_read_stays_as_it_was() {
+        let mut tally = Tally::new(SMALL);
+        let start = Instant::now();
+        assert_eq!(tally.take(start, &[((1, 1), 0, and(0, 500))]), None);
+        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, own(0))]), None);
+        // 1.5 s more, not 2 s: 2 s in all.
+        assert_eq!(tally.take(at(start, 2), &[((1, 1), 0, and(0, 2000))]), None);
+        assert_eq!(
+            tally.take(at(start, 3), &[((1, 1), 0, and(0, 2001))]),
+            Some("ceiling: 2 s of CPU in 10 s".into())
+        );
+    }
+
+    /// The stop condition's question, asked of this OS: `sysinfo` sees a grandchild.
+    #[cfg(unix)]
+    #[test]
+    fn heavy_the_tree_holds_a_grandchild() {
+        use std::os::unix::process::CommandExt;
+
+        use taji_types::testing::until;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "/bin/sh -c 'sleep 60; :'; :"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let root = Pid::from_u32(child.id());
+        let mut system = System::new().unwrap();
+        let what = ProcessRefreshKind::nothing().without_tasks();
+        until("sh, sh and sleep in one tree", || {
+            system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+            tree(&system, root).len() == 3
+        });
+        let group = i32::try_from(child.id()).unwrap();
+        // SAFETY: kill(2) on the group this test made, the sh, sh and sleep it started.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+        child.wait().unwrap();
+    }
+
+    /// A root left in its starter's group leads none: a process started
+    /// after it in that group, not its descendant, is not its tree.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_leads_no_group_is_its_tree_alone() {
+        let sleep = || {
+            std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .unwrap()
+        };
+        let (mut root, mut sibling) = (sleep(), sleep());
+        let mut system = System::new().unwrap();
+        let what = ProcessRefreshKind::nothing().without_tasks();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+        let seen: Vec<u32> = (tree(&system, Pid::from_u32(root.id())).iter())
+            .map(|&((pid, _), _, _)| pid)
+            .collect();
+        for child in [&mut root, &mut sibling] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert_eq!(seen, [root.id()]);
+    }
+
+    /// A shell whose children each burn some 10 ms and are reaped long before
+    /// a sample sees them: about a third of a core, sampled almost never.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn heavy_children_reaped_between_samples_count() {
+        use std::os::unix::process::CommandExt;
+        let busy = "while :; do ( i=0; while [ $i -lt 3000 ]; do i=$((i+1)); done ); done";
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", busy])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let (kill, killed) = mpsc::channel();
+        let ceiling = Ceiling {
+            cpu: Some(CpuWindow {
+                s: 1,
+                window: Duration::from_secs(10),
+            }),
+            ..SMALL
+        };
+        let sampler = Sampler::start(child.id(), ceiling, kill);
+        let breached = killed.recv_timeout(Duration::from_secs(20));
+        let group = i32::try_from(child.id()).unwrap();
+        // SAFETY: kill(2) on the group this test made, the shell and its subshell.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+        child.wait().unwrap();
+        assert!(breached.is_ok(), "no breach in 20 s");
+        assert_eq!(sampler.breach(), Some("ceiling: 1 s of CPU in 10 s".into()));
+    }
+
+    #[test]
+    fn a_written_plugin_alone_runs_under_the_ceiling() {
+        let (code, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let toml = "id = \"w\"\nname = \"W\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"bin\"]\n";
+        std::fs::write(code.path().join("bin"), "").unwrap();
+        let manifest = taji_plugin::Manifest::try_parse(toml).unwrap();
+        let program = code.path().join("bin");
+        let ceiling = |kind| {
+            let python = Err(String::new());
+            let home = state.path().join("w");
+            crate::spec(
+                code.path(),
+                &program,
+                &manifest,
+                &python,
+                kind,
+                state.path(),
+                home,
+            )
+            .unwrap()
+            .ceiling
+        };
+        assert_eq!(
+            ceiling(Kind::Written { version: 1 }),
+            Some(Ceiling::WRITTEN)
+        );
+        for kind in [Kind::Dev, Kind::Installed, Kind::Bundled] {
+            assert_eq!(ceiling(kind), None, "{kind:?}");
+        }
+    }
+}

@@ -1,0 +1,22 @@
+/* The stock table pane: a one-line head over the kit's dense table, its columns sized to their figures, scrolling
+   under its own sticky head. */
+.stk{flex:1;display:flex;flex-direction:column;gap:var(--sp-8);min-width:0;min-height:0}
+.stk-head{flex:none;margin:0;font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stk>.tbl{flex:0 1 auto;min-height:0}
+.stk>.tbl table{table-layout:auto}
+.stk>.tbl th{position:sticky;top:0;z-index:1;background:var(--surface-1)}
+.stk-empty{margin:0;padding:var(--sp-24) var(--sp-16);text-align:center;color:var(--ink-2);font-size:var(--fs-body);line-height:var(--lh-body)}
+.stk-caveats{flex:none;display:flex;flex-direction:column;gap:var(--sp-8);font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.stk-caveats :is(h3,ul,p){margin:0}
+/* a column a Desk custom computed: "yours" as a caption, not a status */
+.stk .stk-yours{margin-left:var(--sp-4);font-weight:400;color:var(--ink-3)}
+/* a stored column head's menu, just before its words so it reads as theirs; shown while its head is pointed at or holds
+   focus, always on a touch screen */
+.stk .stk-th-menu{margin-right:var(--sp-2);vertical-align:middle;opacity:0}
+.stk th:is(:hover,:focus-within) .stk-th-menu,.stk .stk-th-menu[data-popup-open]{opacity:1}
+@media (hover:none){.stk .stk-th-menu{opacity:1}}
+.stk-said{flex:none;margin:0;font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+/* the running line above the rows: area and stroke in the up tone, scaled to the pane's width */
+.stk-line{flex:none;width:100%;height:6rem}
+.stk-area{fill:var(--up);opacity:.12}
+.stk-stroke{fill:none;stroke:var(--up);stroke-width:1.5;vector-effect:non-scaling-stroke}

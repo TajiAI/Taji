@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Taji
+Comment=Local trading terminal
+Exec=/opt/Taji/Taji
+Icon=taji
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=Taji

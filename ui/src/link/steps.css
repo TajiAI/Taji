@@ -1,0 +1,40 @@
+/* A flow's steps: the progress row folded (one segment a step), its list one line a step on a press, the standing
+   step's header over the body slot. The body fades in on opacity alone; reduced motion zeroes `--dur-2`. */
+.ls-steps-box{display:flex;flex-direction:column;gap:var(--sp-12)}
+.ls-progress{display:flex;align-items:center;gap:var(--sp-12)}
+.ls-fold{display:inline-flex;align-items:center;flex:none;gap:var(--sp-4);height:24px;padding:0 var(--sp-4) 0 0;font-size:var(--fs-dense);color:var(--ink-2)}
+.ls-fold:hover{color:var(--ink)}
+.ls-segs{display:flex;flex:1;gap:var(--sp-4);min-width:0}
+.ls-seg{flex:1;height:3px;border-radius:var(--r-mark);background:var(--line-strong)}
+.ls-seg[data-state="done"]{background:var(--yours)}
+.ls-seg[data-state="now"]{background:var(--accent)}
+.ls-rail-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--sp-2);min-width:0}
+.ls-rail-step{display:flex;align-items:baseline;gap:var(--sp-8);width:100%;padding:var(--sp-4) var(--sp-8);border-radius:var(--r-control);
+  text-align:left;transition:background-color var(--dur-1)}
+.ls-rail-step:hover:not([aria-disabled="true"]){background:var(--wash)}
+.ls-rail-step[aria-disabled="true"]{cursor:default}
+.ls-rail-step-standing{background:var(--wash);box-shadow:inset 2px 0 0 var(--accent)}
+.ls-rail-step-num{flex:none;font-size:var(--fs-dense);font-weight:600;color:var(--ink-2)}
+.ls-rail-step-label{flex:1;min-width:0;font-size:var(--fs-dense);font-weight:500;color:var(--ink);line-height:var(--lh-dense)}
+.ls-rail-step-standing .ls-rail-step-num,.ls-rail-step-standing .ls-rail-step-label{color:var(--accent)}
+.ls-rail-step-state{display:inline-flex;flex:none;align-items:center;gap:var(--sp-6);font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.ls-rail-step-state.done{color:var(--yours)}
+.ls-rail-step-state.now{color:var(--accent)}
+.ls-rail-step-state .dot{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block;background:currentColor}
+.ls-rail-step-state .glyph{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.ls-rail-step-state .glyph.ring{border:1px solid var(--line-strong)}
+.ls-yours{font-weight:400;color:var(--ink-2)}
+.ls-steps-body{display:flex;flex-direction:column;gap:var(--sp-12);min-width:0}
+.ls-enter{transition:opacity var(--dur-2)}
+@starting-style{.ls-enter{opacity:0}}
+.ls-steps-head{display:flex;flex-direction:column;gap:var(--sp-6)}
+.ls-steps-title{font-size:var(--fs-title);font-weight:600;color:var(--ink);letter-spacing:-.005em}
+/* The title takes focus only so a screen reader starts there; it is no control, so it draws no ring. */
+.ls-steps-title:focus{outline:none}
+.ls-steps-say{color:var(--ink-2);white-space:pre-line}
+.ls-steps-status{padding:var(--sp-8) var(--sp-12);border-radius:var(--r-card);background:var(--well-card);box-shadow:var(--rim-well);color:var(--ink)}
+/* forced colours drop the standing step's mark and the status well's rim: a Highlight bar and a CanvasText edge */
+@media (forced-colors:active){
+  .ls-rail-step-standing{border-left:2px solid Highlight}
+  .ls-steps-status{outline:1px solid CanvasText;outline-offset:-1px}
+}

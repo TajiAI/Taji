@@ -1,0 +1,156 @@
+[
+  {
+    "ts_utc": 1796398430,
+    "ts_ms": 1796398430433,
+    "price": 4998.5,
+    "size": 11.0,
+    "side": -1,
+    "knowable_utc": 1796398430,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398430,
+    "ts_ms": 1796398430525,
+    "price": 4998.75,
+    "size": 9.0,
+    "side": 1,
+    "knowable_utc": 1796398430,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398431,
+    "ts_ms": 1796398431804,
+    "price": 4998.5,
+    "size": 6.0,
+    "side": -1,
+    "knowable_utc": 1796398431,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398431,
+    "ts_ms": 1796398431880,
+    "price": 4998.5,
+    "size": 8.0,
+    "side": -1,
+    "knowable_utc": 1796398431,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398432,
+    "ts_ms": 1796398432508,
+    "price": 4998.75,
+    "size": 9.0,
+    "side": 1,
+    "knowable_utc": 1796398432,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398432,
+    "ts_ms": 1796398432673,
+    "price": 4998.5,
+    "size": 12.0,
+    "side": -1,
+    "knowable_utc": 1796398432,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398432,
+    "ts_ms": 1796398432906,
+    "price": 4998.5,
+    "size": 12.0,
+    "side": -1,
+    "knowable_utc": 1796398432,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398433,
+    "ts_ms": 1796398433303,
+    "price": 4998.5,
+    "size": 11.0,
+    "side": -1,
+    "knowable_utc": 1796398433,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398433,
+    "ts_ms": 1796398433666,
+    "price": 4998.5,
+    "size": 8.0,
+    "side": -1,
+    "knowable_utc": 1796398433,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398433,
+    "ts_ms": 1796398433926,
+    "price": 4998.5,
+    "size": 12.0,
+    "side": -1,
+    "knowable_utc": 1796398433,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398434,
+    "ts_ms": 1796398434261,
+    "price": 4998.5,
+    "size": 7.0,
+    "side": -1,
+    "knowable_utc": 1796398434,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398434,
+    "ts_ms": 1796398434522,
+    "price": 4998.5,
+    "size": 7.0,
+    "side": -1,
+    "knowable_utc": 1796398434,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398434,
+    "ts_ms": 1796398434873,
+    "price": 4998.5,
+    "size": 8.0,
+    "side": -1,
+    "knowable_utc": 1796398434,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398434,
+    "ts_ms": 1796398434898,
+    "price": 4998.75,
+    "size": 15.0,
+    "side": 1,
+    "knowable_utc": 1796398434,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  }
+]

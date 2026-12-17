@@ -1,0 +1,186 @@
+[
+  {
+    "definition": {
+      "id": "cvd",
+      "pane": "subplot",
+      "params": {},
+      "source": "Cumulative delta"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000015",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000015",
+    "series": [
+      "cvd"
+    ]
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.absorption",
+      "pane": "overlay",
+      "params": {},
+      "source": "Absorption"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000000c",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000000c",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.bbo",
+      "pane": "overlay",
+      "params": {},
+      "source": "Best bid and ask"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000000f",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000000f",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.book",
+      "pane": "overlay",
+      "params": {},
+      "source": "Book"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000014",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000014",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.footprint",
+      "pane": "overlay",
+      "params": {},
+      "source": "Footprint"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000011",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000011",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.icebergs",
+      "pane": "overlay",
+      "params": {},
+      "source": "Icebergs"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000000b",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000000b",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.large",
+      "pane": "overlay",
+      "params": {},
+      "source": "Large trades"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000000e",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000000e",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.largest",
+      "pane": "overlay",
+      "params": {},
+      "source": "Largest order"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000008",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000008",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.liquidity",
+      "pane": "overlay",
+      "params": {},
+      "source": "Liquidity"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000007",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000007",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.prints",
+      "pane": "overlay",
+      "params": {},
+      "source": "Prints"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000000a",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000000a",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.profile",
+      "pane": "overlay",
+      "params": {},
+      "source": "Volume profile"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000013",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000013",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.resting",
+      "pane": "overlay",
+      "params": {},
+      "source": "Resting time"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000009",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000009",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.stats",
+      "pane": "overlay",
+      "params": {},
+      "source": "Footprint statistics"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000012",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000012",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.sweeps",
+      "pane": "overlay",
+      "params": {},
+      "source": "Sweeps"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000000d",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000000d",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.volume",
+      "pane": "overlay",
+      "params": {},
+      "source": "Volume"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000010",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000010",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "volume@1",
+      "pane": "overlay",
+      "params": {
+        "ma_length": 20,
+        "prev_close": false
+      },
+      "source": "Vol"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000006",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000006",
+    "series": [
+      "volume",
+      "ma"
+    ]
+  }
+]

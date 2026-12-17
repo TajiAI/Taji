@@ -1,0 +1,11 @@
+Package: taji
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Taji <taji@taji.is>
+Installed-Size: @SIZE@
+Section: misc
+Priority: optional
+Homepage: https://taji.is
+Depends: bubblewrap, apparmor, xdg-utils, libgtk-3-0t64, libnss3, libasound2t64, libgbm1, libxss1, libxtst6, libnotify4, libsecret-1-0, libdrm2, libatspi2.0-0t64, libuuid1
+Description: Local trading terminal
+ One process owns all state; the window and your agent are its two clients.

@@ -1,0 +1,22 @@
+[
+  {
+    "ts_utc": 1796398421,
+    "ts_ms": 1796398421000,
+    "price": 4998.5,
+    "size": 500.0,
+    "knowable_utc": 1796398422,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  },
+  {
+    "ts_utc": 1796398444,
+    "ts_ms": 1796398444000,
+    "price": 4998.5,
+    "size": 500.0,
+    "knowable_utc": 1796398445,
+    "recorded": true,
+    "version": "0.1.0",
+    "stated": false
+  }
+]

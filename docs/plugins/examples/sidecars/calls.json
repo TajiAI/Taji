@@ -1,0 +1,4 @@
+[
+  {"method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=1m&limit=390"},
+  {"name": "range", "method": "POST", "route": "/verb/sidecars/range", "body": {"symbol": "SPY"}}
+]

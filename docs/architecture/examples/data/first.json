@@ -1,0 +1,26 @@
+{
+  "metadata": {
+    "adjustment": "raw",
+    "dataset_id": "bars:csv-source:SPY:D:raw",
+    "provider": "{\"equity:SPY\":\"csv-source\"}",
+    "source": "{\"equity:SPY\":\"vendor\"}",
+    "timeframe": "D"
+  },
+  "rows": [
+    {
+      "symbol": "SPY",
+      "provider": "csv-source",
+      "start_dt": "2025-06-02T00:00:00+00:00",
+      "knowable": "2025-06-02T20:00:00+00:00",
+      "open": 119.56,
+      "high": 119.98,
+      "low": 119.16,
+      "close": 119.65,
+      "volume": 5500000,
+      "vwap": null,
+      "trade_count": null,
+      "up_volume": null,
+      "down_volume": null
+    }
+  ]
+}

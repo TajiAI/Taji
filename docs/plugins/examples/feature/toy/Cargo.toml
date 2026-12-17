@@ -1,0 +1,13 @@
+[package]
+name = "toy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+taji-sdk = "0.1"
+
+[build-dependencies]
+taji-sdk = "0.1"

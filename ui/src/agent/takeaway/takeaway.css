@@ -1,0 +1,114 @@
+/* The takeaway card: anchored to the chart card's foot, 8 px over where the orb's row ends, or over the composer while it
+   shows; over the prompt (19–20) and the rings and connectors (21), under the voice dock and popups. Docked center, left or right by `dockOf`. */
+.ta{position:fixed;position-anchor:--chart-card;z-index:22;box-sizing:border-box;width:420px;max-height:360px;overflow-y:auto;
+  --ta-over:calc(var(--prompt-orb-row) - var(--frame-gap));bottom:calc(anchor(bottom) + var(--ta-over) + 8px);
+  padding:var(--sp-12) var(--sp-16) var(--sp-16);border-radius:var(--r-glass);background:var(--composer);box-shadow:var(--glass-shadow);
+  color:var(--ink);font-size:var(--fs-page-line);line-height:1.5;font-variant-numeric:tabular-nums}
+:root:has(.fr-center>.prompt:not([data-hide])) .ta{--ta-over:var(--prompt-h)}
+.ta[data-dock="center"]{left:anchor(center);translate:-50% 0}
+.ta[data-dock="left"]{left:calc(anchor(left) + 6px)}
+.ta[data-dock="right"]{right:calc(anchor(right) + 6px)}
+/* Folded (no dock clears the agent's proposal), or folded in place (none clears an anchor) where no folded dock clears: over the proposal, 8 px above it, its left edge; folded beside the agent's float, or in place where a folded dock clears, at its dock. */
+.ta-proposal{anchor-name:--ta-proposal}
+.ta[data-over="proposal"]{position-anchor:--ta-proposal;left:anchor(left);bottom:calc(anchor(top) + 8px)}
+.ta p{margin:0 0 var(--sp-8)}
+.ta em{font-style:normal;font-weight:600;color:var(--accent)}
+.ta strong{font-weight:600}
+.ta-head{display:flex;align-items:center;gap:var(--sp-8);margin-bottom:var(--sp-4);font-size:var(--fs-page-caption);font-weight:600}
+.ta-head>:first-child{flex:1}
+/* Its head opens and folds a card folded in place; folded, the whole card is the target, Dismiss above it. */
+.ta-toggle{padding:0;border:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.ta[data-folded] .ta-toggle::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.ta-head .ta-dismiss{position:relative}
+.ta-tally{color:var(--ink-2);font-weight:400}
+.ta-dismiss{opacity:0}
+.ta:hover .ta-dismiss,.ta:focus-within .ta-dismiss{opacity:1}
+@media (hover:none){.ta-dismiss{opacity:1}}
+.ta-fact{display:flex;align-items:baseline;gap:var(--sp-8);padding:var(--sp-6) 0;border-top:1px solid var(--hair-glass)}
+.ta-fact>:first-child{flex:none;min-width:96px;box-sizing:border-box}
+.ta-label{color:var(--ink-2)}
+.ta .ta-aside{margin:0;padding:var(--sp-6) 0;border-top:1px solid var(--hair-glass);color:var(--ink-2);font-size:var(--fs-page-caption)}
+.ta-aside s{margin-right:var(--sp-6)}
+.ta .ta-next{margin:var(--sp-8) 0 0;padding-top:var(--sp-8);border-top:1px solid var(--hair-glass);color:var(--ink-2)}
+.ta-arrow{color:var(--accent)}
+@media (forced-colors:active){.ta{outline:1px solid CanvasText}:is(.ta-asks,.ta-acts) button{border-color:ButtonText}}
+@media (prefers-reduced-motion:no-preference){.fr-center .grid .pane[data-pane-id]{transition:filter var(--dur-slow) ease-out}}
+/* The working card: the takeaway's glass, the question in its head, one status row, the one before leaving above. */
+.ta-ask{min-width:0;max-width:75%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2);font-weight:400}
+.ta-rows{display:grid;overflow:hidden}
+.ta-row{grid-area:1/1;display:flex;align-items:center;gap:var(--sp-6);min-width:0}
+.ta-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ta-row:not([data-running])>span{font-weight:600}
+.ta-row svg,.ta-row .cp-dots{flex:none}
+.ta-row .cp-dots{margin-left:0}
+/* The working card opens the conversation: its head's Agent stretched over the card, its focus ring the card's. */
+.ta-open{padding:0;border:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.ta-open::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.ta-open:focus-visible{outline:none}
+.ta:has(.ta-open:focus-visible){outline:2px solid var(--focus);outline-offset:-2px}
+.ta-row[data-waiting]>span{color:var(--accent)}
+/* The agent's asks under its takeaway, and the proposal's acts in the same pills. */
+.ta-asks{display:flex;flex-wrap:wrap;gap:var(--sp-6);margin:var(--sp-8) 0 0;padding:0;list-style:none}
+:is(.ta-asks,.ta-acts) button{padding:var(--sp-4) var(--sp-12);border:1px solid var(--hair-glass);border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;cursor:pointer}
+:is(.ta-asks,.ta-acts) button:hover:not(:disabled){border-color:var(--ink-2)}
+:is(.ta-asks,.ta-acts) button:disabled{color:var(--ink-2);cursor:default}
+:is(.ta-asks,.ta-acts) button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+/* The agent's proposal (Proposal.tsx): the takeaway's glass docked left, clear of the draft's pills on the price axis. Its
+   figures a label/value grid, what the agent read in the Approvals caption, Review the accent pill. */
+.ta-proposal .ta-head{color:var(--ink-2);letter-spacing:.04em}
+.ta .ta-legs{margin-top:calc(-1 * var(--sp-4));color:var(--ink-2)}
+.ta-figs{display:grid;grid-template-columns:auto 1fr;column-gap:var(--sp-16);margin:0 0 var(--sp-8);padding:var(--sp-6) 0;
+  border-block:1px solid var(--hair-glass)}
+.ta-figs>div{display:grid;grid-template-columns:subgrid;grid-column:1/-1;align-items:center;min-height:24px;padding:var(--sp-2) 0}
+.ta-figs dt{color:var(--ink-2)}
+.ta-figs dd{margin:0;text-align:end;font-weight:600}
+/* Instrument, Route and All-in: a button row each, label left, value right; the open table sits under them. */
+.ta-picks{display:grid;margin:0 0 var(--sp-8)}
+.ta-picks button{display:flex;align-items:center;min-height:24px;box-sizing:border-box;justify-content:space-between;gap:var(--sp-16);padding:var(--sp-2) 0;border:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.ta-picks button span:first-child{color:var(--ink-2)}
+.ta-picks button span:last-child{font-weight:600;text-align:end}
+.ta-picks button:disabled{cursor:default}
+.ta-picks button[aria-expanded="true"] span:first-child{color:var(--ink)}
+.ta-picks button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.ta-table{width:100%;margin:0 0 var(--sp-6);border-collapse:collapse;font-size:var(--fs-page-caption)}
+.ta-table th{color:var(--ink-2);font-weight:400;text-align:end}
+.ta-table :is(th,td):first-child{text-align:start}
+.ta-table td{text-align:end;padding:var(--sp-2) var(--sp-4)}
+.ta-table td[colspan]{color:var(--ink-2);text-align:start}
+.ta-table tr[aria-current="true"]{background:var(--wash);color:var(--ink);font-weight:600}
+.ta-table .acct-mk{margin-right:var(--sp-4);vertical-align:middle}
+.ta .ta-terms{margin:0 0 var(--sp-8);color:var(--ink-2);font-size:var(--fs-page-caption)}
+/* a flex line drops the lead's space before its badge: the margin stands in for it */
+.ta .ta-origin{display:flex;min-width:0;margin:0 0 var(--sp-4);color:var(--ink-2);font-size:var(--fs-page-caption)}
+.ta-origin .badge{margin-left:.25em;font-size:inherit;line-height:inherit}
+@media (hover:none){.ta .ta-origin{display:block}.ta-origin .badge{margin-left:0;white-space:normal}}
+.ta .ta-verbatim{margin:var(--sp-8) 0 0;color:var(--ink-2);font-size:var(--fs-page-caption)}
+.ta-acts{display:flex;gap:var(--sp-6);margin-top:var(--sp-12)}
+.ta-acts button:first-child{border-color:var(--accent);background:var(--accent-fill);box-shadow:var(--accent-edge);color:var(--on-accent);font-weight:600}
+.ta-acts button:first-child:hover:not(:disabled){border-color:var(--accent)}
+.ta-acts button:disabled{opacity:.4}
+.ta-proposal[data-state="placed"]{display:flex;align-items:center;gap:var(--sp-8)}
+.ta .ta-placed{flex:1;margin:0;font-weight:600}
+.ta-placed::before{content:"✓" / "";margin-right:var(--sp-6);color:var(--up)}
+/* a transform, not `translate`: the center dock's translate holds through the rise */
+@media (prefers-reduced-motion:no-preference){.ta:is(.ta-proposal,[data-eid="agent.takeaway"]){animation:ta-rise var(--dur-slow) var(--ease-out)}}
+@keyframes ta-rise{from{opacity:0;transform:translateY(8px)}}
+.ta:has(>.ta-sources){width:720px}
+.ta:has(.ta-table){width:720px;max-height:min(600px,calc(100vh - 160px))}
+.ta-sources{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:var(--sp-8);margin:0 0 var(--sp-8);padding:0;list-style:none}
+.ta-source{display:flex;flex-direction:column;gap:var(--sp-4);min-width:0}
+.ta-well{aspect-ratio:16/9;overflow:hidden;border-radius:var(--r-glass);background:var(--surface-2)}
+.ta-well img{display:block;width:100%;height:100%;object-fit:cover}
+.ta-source strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ta-part{display:flex;align-items:center;gap:var(--sp-4);min-width:0;color:var(--ink-2);font-size:var(--fs-page-caption)}
+.ta-part svg{flex:none}
+/* The agent's attention (Attention.tsx): a rim on the pane its latest call worked in, gliding to the next; a write pulses it once. */
+.ta-attention{position:fixed;z-index:18;box-sizing:border-box;border-radius:var(--r-chrome);pointer-events:none;
+  box-shadow:var(--attention-rim)}
+@media (forced-colors:active){.ta-attention{outline:1.5px solid Highlight}.ta-table tr[aria-current="true"]{forced-color-adjust:none;background:Highlight;color:HighlightText}}
+.ta-attention>i{position:absolute;inset:0;border-radius:inherit}
+@media (prefers-reduced-motion:no-preference){
+  .ta-attention{transition:left var(--dur-dom) var(--ease-dom),top var(--dur-dom) var(--ease-dom),width var(--dur-dom) var(--ease-dom),height var(--dur-dom) var(--ease-dom)}
+  .ta-attention>i{animation:ta-wrote calc(var(--dur-spin)) var(--ease-out)}
+}
+@keyframes ta-wrote{30%{box-shadow:var(--attention-pulse)}}

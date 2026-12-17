@@ -1,0 +1,23 @@
+import { describe, expect, test } from "bun:test";
+import { until } from "./until";
+
+describe("until", () => {
+  test("gives the first answer that is not null", async () => {
+    let tries = 0;
+    expect(await until(async () => (++tries === 3 ? "three" : null), 60_000, 10)).toBe("three");
+    expect(tries).toBe(3);
+  });
+
+  test("null once the time is up", async () => {
+    expect(await until(async () => null, 200, 10)).toBeNull();
+  });
+
+  test("one slow try does not overrun the time", async () => {
+    // A locator matching nothing waits out Playwright's 30 s; here, a try that never answers: awaiting it would hang.
+    expect(await until(() => new Promise<string>(() => {}), 200, 10)).toBeNull();
+  });
+
+  test("a try that throws throws", async () => {
+    await expect(until(async () => Promise.reject(new Error("no page")), 200, 10)).rejects.toThrow("no page");
+  });
+});

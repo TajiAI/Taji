@@ -1,0 +1,78 @@
+{
+  "errors": [],
+  "report": {
+    "bars": 1024,
+    "ms": 0.0,
+    "plots": [
+      {
+        "name": "fast",
+        "na": 13,
+        "first": 1705666500,
+        "min": 92.36357142857142,
+        "max": 101.40785714285714,
+        "last": 96.50357142857142
+      },
+      {
+        "name": "slow",
+        "na": 27,
+        "first": 1705679100,
+        "min": 92.64250000000001,
+        "max": 101.17035714285714,
+        "last": 96.2182142857143
+      },
+      {
+        "name": "up",
+        "na": 1004,
+        "first": 1705920300,
+        "min": 92.98,
+        "max": 101.28,
+        "last": null
+      },
+      {
+        "name": "down",
+        "na": 1005,
+        "first": 1705941000,
+        "min": 96.04,
+        "max": 101.1,
+        "last": null
+      }
+    ],
+    "logs": [],
+    "invariants": [
+      {
+        "name": "determinism",
+        "ok": true,
+        "detail": null,
+        "fix": "compute from the bar, its inputs and data alone"
+      },
+      {
+        "name": "prefix",
+        "ok": true,
+        "detail": null,
+        "fix": "a bar's value may depend only on the bars up to it"
+      },
+      {
+        "name": "ticks_then_close",
+        "ok": true,
+        "detail": null,
+        "fix": "keep what carries from bar to bar in your struct's fields, which a tick rolls back"
+      },
+      {
+        "name": "declared",
+        "ok": true,
+        "detail": null,
+        "fix": "read every input and write every plot you declare, or drop them"
+      }
+    ],
+    "fault": null,
+    "drawings": {
+      "lines": 0,
+      "labels": 0,
+      "boxes": 0,
+      "polylines": 0,
+      "tables": 0,
+      "cards": 0,
+      "bar_categories": 0
+    }
+  }
+}

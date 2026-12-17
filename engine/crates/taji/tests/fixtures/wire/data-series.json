@@ -1,0 +1,37 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"series:vix1d\":null}",
+    "source": "{\"series:vix1d\":\"store\"}"
+  },
+  "pretty": "+--------+----------------------+----------------------+--------+-------+\n| series | knowable             | timestamp            | column | value |\n+--------+----------------------+----------------------+--------+-------+\n| vix1d  | 2024-01-03T01:00:00Z | 2024-01-02T00:00:00Z | value  | 13.2  |\n| vix1d  | 2024-01-04T01:00:00Z | 2024-01-03T00:00:00Z | value  | 14.1  |\n+--------+----------------------+----------------------+--------+-------+",
+  "rows": 2,
+  "schema": [
+    [
+      "series",
+      "Utf8",
+      false
+    ],
+    [
+      "knowable",
+      "Timestamp(µs, \"UTC\")",
+      false
+    ],
+    [
+      "timestamp",
+      "Timestamp(µs, \"UTC\")",
+      false
+    ],
+    [
+      "column",
+      "Utf8",
+      false
+    ],
+    [
+      "value",
+      "Float64",
+      false
+    ]
+  ]
+}

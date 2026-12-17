@@ -1,0 +1,9 @@
+handshake /stream
+connection: Upgrade
+sec-websocket-version: 13
+upgrade: websocket
+
+frame {"action":"auth","key":"PK-TEST","secret":"SK-TEST"}
+
+frame {"action":"listen","data":{"streams":["trade_updates"]}}
+

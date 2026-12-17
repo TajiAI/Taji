@@ -1,0 +1,82 @@
+{
+  "content_type": "application/vnd.apache.arrow.stream",
+  "json": [],
+  "metadata": {
+    "provider": "{\"\":\"alpaca\"}",
+    "source": "{\"\":\"vendor\"}"
+  },
+  "pretty": "+--------+------------+--------------+----------+-----------+------------------------+--------+------+----------+------+--------+----------+------------+-------------+\n| symbol | item       | knowable_utc | provider | served_by | name                   | class  | kind | exchange | mic  | active | delisted | underlying | expiry_date |\n+--------+------------+--------------+----------+-----------+------------------------+--------+------+----------+------+--------+----------+------------+-------------+\n| SPY    | equity:SPY | 1791469800   | alpaca   | []        | SPDR S&P 500 ETF Trust | equity |      | ARCA     | ARCX | true   |          |            |             |\n+--------+------------+--------------+----------+-----------+------------------------+--------+------+----------+------+--------+----------+------------+-------------+",
+  "rows": 1,
+  "schema": [
+    [
+      "symbol",
+      "Utf8",
+      false
+    ],
+    [
+      "item",
+      "Utf8",
+      true
+    ],
+    [
+      "knowable_utc",
+      "Int64",
+      false
+    ],
+    [
+      "provider",
+      "Utf8",
+      true
+    ],
+    [
+      "served_by",
+      "List(Utf8)",
+      false
+    ],
+    [
+      "name",
+      "Utf8",
+      true
+    ],
+    [
+      "class",
+      "Utf8",
+      true
+    ],
+    [
+      "kind",
+      "Utf8",
+      true
+    ],
+    [
+      "exchange",
+      "Utf8",
+      true
+    ],
+    [
+      "mic",
+      "Utf8",
+      true
+    ],
+    [
+      "active",
+      "Boolean",
+      true
+    ],
+    [
+      "delisted",
+      "Boolean",
+      true
+    ],
+    [
+      "underlying",
+      "Utf8",
+      true
+    ],
+    [
+      "expiry_date",
+      "Date32",
+      true
+    ]
+  ]
+}

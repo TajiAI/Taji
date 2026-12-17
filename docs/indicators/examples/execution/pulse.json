@@ -1,0 +1,62 @@
+{
+  "errors": [],
+  "report": {
+    "bars": 1024,
+    "ms": 0.0,
+    "plots": [
+      {
+        "name": "change",
+        "na": 1,
+        "first": 1705655700,
+        "min": -0.4309880400818922,
+        "max": 0.4196255648805769,
+        "last": -0.2274607113316729
+      },
+      {
+        "name": "avg",
+        "na": 9,
+        "first": 1705662900,
+        "min": -0.24276065717267192,
+        "max": 0.21412616231653991,
+        "last": -0.03842140794957199
+      }
+    ],
+    "logs": [],
+    "invariants": [
+      {
+        "name": "determinism",
+        "ok": true,
+        "detail": null,
+        "fix": "compute from the bar, its inputs and data alone"
+      },
+      {
+        "name": "prefix",
+        "ok": true,
+        "detail": null,
+        "fix": "a bar's value may depend only on the bars up to it"
+      },
+      {
+        "name": "ticks_then_close",
+        "ok": true,
+        "detail": null,
+        "fix": "keep what carries from bar to bar in your struct's fields, which a tick rolls back"
+      },
+      {
+        "name": "declared",
+        "ok": true,
+        "detail": null,
+        "fix": "read every input and write every plot you declare, or drop them"
+      }
+    ],
+    "fault": null,
+    "drawings": {
+      "lines": 0,
+      "labels": 0,
+      "boxes": 0,
+      "polylines": 0,
+      "tables": 0,
+      "cards": 0,
+      "bar_categories": 0
+    }
+  }
+}

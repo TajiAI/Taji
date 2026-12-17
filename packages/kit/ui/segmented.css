@@ -1,0 +1,17 @@
+/* Underline tabs shared by Segmented and TabBar: muted words, bright pick and hover, 2px sliding bar, 1px baseline. */
+/* the words stand 4px clear of the bar, so a keyboard's ring on a tab (base.css) never covers it */
+.seg{position:relative;display:flex;flex:none;align-items:stretch;gap:var(--sp-16);width:fit-content;height:28px;padding-bottom:4px;
+  box-shadow:inset 0 -1px 0 var(--hair-glass)}
+.seg-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;padding:0 var(--sp-4);border:0;border-radius:var(--r-pill);
+  background:none;color:var(--ink-2);font-family:var(--sans);font-size:var(--fs-ui);font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;
+  transition:color var(--dur-1)}
+.seg-btn:hover:not(:disabled,[data-disabled]),
+.seg-btn:is([aria-checked="true"],[aria-selected="true"]){color:var(--ink)}
+.seg-btn:is(:disabled,[data-disabled]){opacity:.4;cursor:default}
+.seg-bar{position:absolute;left:0;bottom:0;height:2px;border-radius:var(--r-bar);background:var(--accent);pointer-events:none;
+  @media (prefers-reduced-motion:no-preference){transition:transform var(--dur-2) var(--ease-out),width var(--dur-2) var(--ease-out)}}
+/* forced colours drop the baseline and force the sliding bar to Canvas: system colours instead */
+@media (forced-colors:active){
+  .seg{border-bottom:1px solid CanvasText}
+  .seg-bar{background:Highlight}
+}

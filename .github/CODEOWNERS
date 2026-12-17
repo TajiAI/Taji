@@ -1,0 +1,6 @@
+# Changes here need a maintainer's review; everything else merges on ci-pass.
+/.github/ @TajiAI/maintainers
+/.cargo/ @TajiAI/maintainers
+/supply-chain/ @TajiAI/maintainers
+/deny.toml @TajiAI/maintainers
+/engine/crates/taji/scripts/package.sh @TajiAI/maintainers

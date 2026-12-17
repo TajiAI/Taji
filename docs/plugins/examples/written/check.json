@@ -1,0 +1,38 @@
+{
+  "ok": false,
+  "report": {
+    "lines": [
+      {
+        "step": "packages",
+        "state": "ok",
+        "text": "the head's lock, resolved for the same declaration"
+      },
+      {
+        "step": "lint",
+        "state": "fail",
+        "text": "main.py:1:8 F401: `os` imported but unused"
+      },
+      {
+        "step": "types",
+        "state": "fail",
+        "text": "main.py:10:49 unsupported-operator: Operator `-` is not supported between objects of type `Literal[\"high\"]` and `Literal[1]`"
+      }
+    ],
+    "diagnostics": [
+      {
+        "file": "main.py",
+        "line": 1,
+        "column": 8,
+        "rule": "F401",
+        "message": "`os` imported but unused"
+      },
+      {
+        "file": "main.py",
+        "line": 10,
+        "column": 49,
+        "rule": "unsupported-operator",
+        "message": "Operator `-` is not supported between objects of type `Literal[\"high\"]` and `Literal[1]`"
+      }
+    ]
+  }
+}

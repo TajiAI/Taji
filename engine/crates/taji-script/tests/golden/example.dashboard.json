@@ -1,0 +1,60 @@
+{
+  "batch": {
+    "drawings": "{\"boxes\":[],\"labels\":[],\"lines\":[],\"polylines\":[],\"tables\":[{\"bg\":\"#1e222d\",\"border\":null,\"cells\":[{\"bg\":null,\"color\":\"#d1d4dc\",\"column\":0,\"halign\":\"center\",\"row\":0,\"size\":\"normal\",\"text\":\"RSI 14\"},{\"bg\":null,\"color\":\"#d1d4dc\",\"column\":1,\"halign\":\"center\",\"row\":0,\"size\":\"normal\",\"text\":\"48.98\"},{\"bg\":null,\"color\":\"#d1d4dc\",\"column\":0,\"halign\":\"center\",\"row\":1,\"size\":\"normal\",\"text\":\"EMA 20\"},{\"bg\":null,\"color\":\"#d1d4dc\",\"column\":1,\"halign\":\"center\",\"row\":1,\"size\":\"normal\",\"text\":\"96.53\"},{\"bg\":null,\"color\":\"#d1d4dc\",\"column\":0,\"halign\":\"center\",\"row\":2,\"size\":\"normal\",\"text\":\"Close\"},{\"bg\":null,\"color\":\"#d1d4dc\",\"column\":1,\"halign\":\"center\",\"row\":2,\"size\":\"normal\",\"text\":\"96.50\"}],\"columns\":2,\"frame\":null,\"frame_width\":0,\"position\":\"top_right\",\"rows\":3}]}",
+    "paints": [],
+    "repaints": false,
+    "values": []
+  },
+  "manifest": {
+    "inputs": [],
+    "max_boxes": 50,
+    "max_labels": 50,
+    "max_lines": 50,
+    "max_polylines": 50,
+    "name": "Dashboard",
+    "pane": "price",
+    "plots": []
+  },
+  "name": "example.dashboard",
+  "report": {
+    "bars": 1024,
+    "drawings": {
+      "bar_categories": 0,
+      "boxes": 0,
+      "cards": 0,
+      "labels": 0,
+      "lines": 0,
+      "polylines": 0,
+      "tables": 1
+    },
+    "fault": null,
+    "invariants": [
+      {
+        "detail": null,
+        "fix": "compute from the bar, its inputs and data alone",
+        "name": "determinism",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "fix": "a bar's value may depend only on the bars up to it",
+        "name": "prefix",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "fix": "keep what carries from bar to bar in your struct's fields, which a tick rolls back",
+        "name": "ticks_then_close",
+        "ok": true
+      },
+      {
+        "detail": null,
+        "fix": "read every input and write every plot you declare, or drop them",
+        "name": "declared",
+        "ok": true
+      }
+    ],
+    "logs": [],
+    "plots": []
+  }
+}

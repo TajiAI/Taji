@@ -1,0 +1,94 @@
+.mimic-wrap {
+  padding: var(--sp-16);
+  display: flex;
+  justify-content: center;
+}
+
+.mimic-card {
+  width: min(100%, 420px);
+  box-sizing: border-box;
+  padding: var(--sp-24);
+  border-radius: var(--r-glass-dialog);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--sans);
+}
+
+.mimic-group {
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.mimic-title {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-dialog);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.mimic-lede {
+  margin: var(--sp-4) 0 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--ink-2);
+}
+
+.mimic-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-6);
+  margin-top: var(--sp-16);
+}
+
+.mimic-field + .mimic-field {
+  margin-top: var(--sp-12);
+}
+
+.mimic-label {
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.mimic-input {
+  height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-glass-field);
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--hair-glass);
+  color: inherit;
+  font: 400 var(--fs-page-name) / 1 var(--sans);
+  outline: none;
+}
+
+.mimic-input:focus {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.mimic-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  margin-top: var(--sp-24);
+}
+
+.mimic-risk {
+  font-size: var(--fs-body);
+  color: var(--ink-2);
+}
+
+.mimic-btn {
+  flex: none;
+  height: 36px;
+  padding: 0 var(--sp-16);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 var(--fs-ui) / 1 var(--sans);
+  cursor: pointer;
+}

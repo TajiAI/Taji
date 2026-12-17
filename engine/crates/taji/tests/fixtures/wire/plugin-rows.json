@@ -1,0 +1,3162 @@
+{
+  "alpaca": {
+    "id": "alpaca",
+    "layers": [],
+    "name": "Alpaca",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "bitstamp": {
+    "id": "bitstamp",
+    "layers": [],
+    "name": "Bitstamp",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "cboe-daily": {
+    "id": "cboe-daily",
+    "layers": [],
+    "name": "Cboe",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "coinbase": {
+    "id": "coinbase",
+    "layers": [],
+    "name": "Coinbase",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "databento": {
+    "id": "databento",
+    "layers": [],
+    "name": "Databento",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "discord": {
+    "id": "discord",
+    "layers": [],
+    "name": "Discord",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "echo": {
+    "id": "echo",
+    "layers": [],
+    "name": "Echo",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "edgar": {
+    "id": "edgar",
+    "layers": [],
+    "name": "SEC EDGAR",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "fred": {
+    "id": "fred",
+    "layers": [],
+    "name": "FRED",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "gemini": {
+    "id": "gemini",
+    "layers": [],
+    "name": "Gemini",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "gexfeed": {
+    "id": "gexfeed",
+    "layers": [],
+    "name": "Gexfeed",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "hello": {
+    "id": "hello",
+    "layers": [],
+    "name": "Hello",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "ibkr": {
+    "id": "ibkr",
+    "layers": [],
+    "name": "Interactive Brokers",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "imessage": {
+    "id": "imessage",
+    "layers": [],
+    "name": "iMessage",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "indicators": {
+    "id": "indicators",
+    "layers": [],
+    "name": "Indicators",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "keyed": {
+    "id": "keyed",
+    "layers": [],
+    "name": "Keyed",
+    "products": [
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "decimal"
+          }
+        ],
+        "description": "A keyed vendor's prints: time and price.",
+        "figures": null,
+        "product": "keyed.ticks",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": []
+      }
+    ],
+    "version": "0.1.0"
+  },
+  "kraken": {
+    "id": "kraken",
+    "layers": [],
+    "name": "Kraken",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "massive": {
+    "id": "massive",
+    "layers": [],
+    "name": "Massive",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "openai": {
+    "id": "openai",
+    "layers": [],
+    "name": "OpenAI",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "outsider": {
+    "id": "outsider",
+    "layers": [],
+    "name": "Outsider",
+    "products": [
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "decimal"
+          },
+          {
+            "name": "size",
+            "nullable": true,
+            "type": "float"
+          }
+        ],
+        "description": "A toy ladder: three resting sizes around $TOY's last close.",
+        "figures": null,
+        "product": "outsider.levels",
+        "shape": "marks",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": []
+      }
+    ],
+    "version": "0.1.0"
+  },
+  "probe": {
+    "id": "probe",
+    "layers": [],
+    "name": "Probe",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "pyecho": {
+    "id": "pyecho",
+    "layers": [],
+    "name": "Python echo",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "pyfeed": {
+    "id": "pyfeed",
+    "layers": [],
+    "name": "Pyfeed",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "pyvendor": {
+    "id": "pyvendor",
+    "layers": [],
+    "name": "Pyvendor",
+    "products": [
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "decimal"
+          }
+        ],
+        "description": "A keyed vendor's prints: time and price.",
+        "figures": null,
+        "product": "pyvendor.ticks",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": []
+      }
+    ],
+    "version": "0.1.0"
+  },
+  "robinhood-agentic": {
+    "id": "robinhood-agentic",
+    "layers": [],
+    "name": "Robinhood Agentic",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "robinhood-web": {
+    "id": "robinhood-web",
+    "layers": [],
+    "name": "Robinhood Web",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "samplefeed": {
+    "id": "samplefeed",
+    "layers": [],
+    "name": "Samplefeed",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "schwab": {
+    "id": "schwab",
+    "layers": [],
+    "name": "Schwab",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "slack": {
+    "id": "slack",
+    "layers": [],
+    "name": "Slack",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "ssga": {
+    "id": "ssga",
+    "layers": [],
+    "name": "SSGA",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "tailscale": {
+    "id": "tailscale",
+    "layers": [],
+    "name": "Tailscale",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "taji-darkpool": {
+    "id": "taji-darkpool",
+    "layers": [
+      {
+        "id": "taji-darkpool.prints",
+        "label": "Off-exchange prints",
+        "product": "taji-darkpool.prints",
+        "renderer": "taji.bubbles",
+        "slot": "above",
+        "streams": true,
+        "style": [
+          {
+            "default": 0,
+            "doc": "Hide groups of prints under this many shares.",
+            "min": 0,
+            "name": "min_size",
+            "type": "float"
+          },
+          {
+            "default": 0,
+            "doc": "Shares drawn at the largest bubble; 0 is the view's largest.",
+            "min": 0,
+            "name": "size_ref",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "id": "taji-darkpool.levels",
+        "label": "Off-exchange levels",
+        "product": "taji-darkpool.levels",
+        "renderer": "taji.profile",
+        "slot": "dock",
+        "streams": true,
+        "style": [
+          {
+            "default": "edge",
+            "doc": "Where the bars start: the dock's edge at the price axis, or its middle.",
+            "name": "anchor",
+            "type": "string",
+            "values": [
+              "center",
+              "edge"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "Dark pool",
+    "products": [
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "name": "size",
+            "nullable": false,
+            "type": "float",
+            "unit": "shares"
+          },
+          {
+            "doc": "Price times size.",
+            "name": "notional",
+            "nullable": false,
+            "type": "float",
+            "unit": "usd"
+          },
+          {
+            "doc": "1 where the print states a buy aggressor, -1 a sell, 0 where it states none.",
+            "name": "side",
+            "nullable": false,
+            "type": "int"
+          }
+        ],
+        "description": "Off-exchange prints of at least min_usd.",
+        "figures": null,
+        "product": "taji-darkpool.prints",
+        "shape": "marks",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 1000000,
+            "doc": "Minimum notional, price times size, in dollars.",
+            "min": 0,
+            "name": "min_usd",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "Notional at the price.",
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>",
+            "unit": "usd"
+          }
+        ],
+        "description": "Notional of the off-exchange prints of at least min_usd, by price, per New York session.",
+        "figures": null,
+        "model": "Each row is the sum of price times size per print price over the prints seen since the stream opened in the current New York calendar day whose off_exchange is true and whose notional is at least min_usd; a new session starts at midnight in New York.",
+        "product": "taji-darkpool.levels",
+        "shape": "profile",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 1000000,
+            "doc": "Minimum notional, price times size, in dollars.",
+            "min": 0,
+            "name": "min_usd",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "Off-exchange volume over stated volume.",
+            "name": "share",
+            "nullable": false,
+            "type": "float",
+            "unit": "ratio"
+          },
+          {
+            "doc": "Volume of the prints that state off_exchange.",
+            "name": "volume",
+            "nullable": false,
+            "type": "float",
+            "unit": "shares"
+          }
+        ],
+        "description": "Off-exchange share of traded volume, one row a minute.",
+        "figures": null,
+        "model": "Per minute, off-exchange volume over the volume of the prints that state off_exchange; a print that states none counts on neither side, and a minute with no stated print has no row.",
+        "product": "taji-darkpool.share",
+        "shape": "values",
+        "spans": [
+          "live"
+        ],
+        "words": []
+      }
+    ],
+    "version": "0.1.0"
+  },
+  "taji-gex": {
+    "id": "taji-gex",
+    "layers": [
+      {
+        "id": "taji-gex.walls",
+        "label": "GEX levels",
+        "product": "taji-gex.levels",
+        "renderer": "taji.levels",
+        "slot": "above",
+        "streams": true,
+        "style": [
+          {
+            "default": "flip,call_wall,put_wall,magnet,max_pain",
+            "doc": "Which price columns draw, comma-separated.",
+            "name": "columns",
+            "type": "string"
+          },
+          {
+            "default": "flip",
+            "doc": "The column drawn solid in the accent.",
+            "name": "emphasis",
+            "type": "string"
+          },
+          {
+            "default": "",
+            "doc": "Each level's words, as column=Words pairs, comma-separated.",
+            "name": "names",
+            "type": "string"
+          },
+          {
+            "default": "",
+            "doc": "The expected move's low and high columns, as lo:hi: a bracket at the last row, the move and spot marked.",
+            "name": "move",
+            "type": "string"
+          },
+          {
+            "default": "",
+            "doc": "With move, the column of the move used, printed beside spot.",
+            "name": "used",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "id": "taji-gex.profile",
+        "label": "GEX profile",
+        "product": "taji-gex.strikes",
+        "renderer": "taji.profile",
+        "shader": "ui/profile.wgsl",
+        "slot": "dock",
+        "streams": true,
+        "style": [
+          {
+            "default": false,
+            "doc": "Stack each strike by days to expiry.",
+            "name": "buckets",
+            "type": "bool"
+          },
+          {
+            "default": 0.8,
+            "max": 1,
+            "min": 0,
+            "name": "opacity",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "id": "taji-gex.curve",
+        "label": "GEX curve",
+        "product": "taji-gex.curve",
+        "renderer": "taji.profile",
+        "slot": "dock",
+        "streams": true,
+        "style": [
+          {
+            "default": 0.6,
+            "max": 1,
+            "min": 0,
+            "name": "opacity",
+            "type": "float"
+          }
+        ]
+      }
+    ],
+    "name": "GEX",
+    "products": [
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "spot",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Net dealer exposure, in the lens's units.",
+            "estimated": true,
+            "name": "net",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "estimated": true,
+            "name": "calls",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "estimated": true,
+            "name": "puts",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "doc": "Net of the expiries ending today.",
+            "estimated": true,
+            "name": "same_day",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "estimated": true,
+            "name": "above_spot",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "estimated": true,
+            "name": "below_spot",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "estimated": true,
+            "name": "flip",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "estimated": true,
+            "name": "call_wall",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "estimated": true,
+            "name": "put_wall",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The strike of the largest absolute net.",
+            "estimated": true,
+            "name": "magnet",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The front expiry's strike of least payout to holders.",
+            "name": "max_pain",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "name": "oi_date",
+            "nullable": true,
+            "type": "date"
+          },
+          {
+            "doc": "The day's expected low: the prior close less the front expiry's one-day move.",
+            "estimated": true,
+            "name": "move_low",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The day's expected high.",
+            "estimated": true,
+            "name": "move_high",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Half the expected range, in the price's units.",
+            "estimated": true,
+            "name": "move",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "How far spot has travelled from the prior close, in whole percent of the move.",
+            "estimated": true,
+            "name": "move_used",
+            "nullable": true,
+            "type": "int"
+          },
+          {
+            "doc": "Computed live off a delayed chain feed (Yahoo's); null on a row read off held chain days.",
+            "name": "delayed",
+            "nullable": true,
+            "type": "bool"
+          },
+          {
+            "doc": "How late that feed runs, in seconds.",
+            "name": "delay_s",
+            "nullable": true,
+            "type": "int"
+          }
+        ],
+        "description": "Dealer exposure at spot: net, calls, puts, flip, walls, magnet and max pain.",
+        "figures": null,
+        "model": "Each contract priced by Black-Scholes (Black-76 on futures) from its iv at the snapshot's spot, to its last trade time, at rate_pct. gamma x OI x multiplier x spot^2 x 0.01 (USD per 1% move); delta x OI x multiplier x spot; vanna and charm (per calendar day) x OI x multiplier x spot; vega x OI x multiplier; iv x OI; OI. Dealers assumed long calls, short puts (delta keeps its sign). Flip: the root of exposure over hypothetical spot nearest spot, stepping 0.25% out to 50% each side, bisected. Walls: the strike at or above spot with the largest positive net, and at or below it with the most negative. Expected move: the front expiry's at-the-money iv (the mean of its call and put at the strike nearest spot) x the last completed daily close x sqrt(1/365), either side of that close; move_used is the whole percent of it spot has travelled from the close; null with no front iv or no prior close.",
+        "product": "taji-gex.levels",
+        "shape": "values",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": [
+          {
+            "default": "gamma",
+            "doc": "Which exposure.",
+            "name": "lens",
+            "type": "string",
+            "values": [
+              "gamma",
+              "delta",
+              "vanna",
+              "charm",
+              "vega",
+              "iv_oi",
+              "oi"
+            ]
+          },
+          {
+            "default": "all",
+            "doc": "Which expiries count.",
+            "name": "expiries",
+            "type": "string",
+            "values": [
+              "all",
+              "0dte",
+              "week",
+              "month",
+              "front",
+              "to_friday",
+              "to_next_friday",
+              "to_opex",
+              "to_next_opex",
+              "to_q_opex"
+            ]
+          },
+          {
+            "default": "usd",
+            "doc": "Dollars, or the underlying's own units.",
+            "name": "units",
+            "type": "string",
+            "values": [
+              "usd",
+              "underlying"
+            ]
+          },
+          {
+            "default": 4,
+            "doc": "Risk-free rate, percent a year.",
+            "max": 20,
+            "min": 0,
+            "name": "rate_pct",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The strikes, ascending.",
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "Net exposure at each strike, in the lens's units.",
+            "estimated": true,
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "name": "calls",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "name": "puts",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Net of the expiries ending today.",
+            "estimated": true,
+            "name": "d0",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Net of the expiries 1 to 7 days out.",
+            "estimated": true,
+            "name": "d1_7",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "name": "d8_30",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "name": "d31_60",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "name": "d61_120",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Net of the expiries 121 or more days out.",
+            "estimated": true,
+            "name": "d121",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Computed live off a delayed chain feed (Yahoo's); null on a row read off held chain days.",
+            "name": "delayed",
+            "nullable": true,
+            "type": "bool"
+          },
+          {
+            "doc": "How late that feed runs, in seconds.",
+            "name": "delay_s",
+            "nullable": true,
+            "type": "int"
+          }
+        ],
+        "description": "Dealer exposure by strike, and by days to expiry, inside a window of spot.",
+        "figures": null,
+        "model": "Each contract's exposure is priced as for levels and summed by strike: net, calls and puts, and net by calendar days to expiry (0, 1-7, 8-30, 31-60, 61-120, 121 and over); the strikes inside the price window around spot, at most 1,024, the nearest to spot kept.",
+        "product": "taji-gex.strikes",
+        "shape": "profile",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": [
+          {
+            "default": "gamma",
+            "doc": "Which exposure.",
+            "name": "lens",
+            "type": "string",
+            "values": [
+              "gamma",
+              "delta",
+              "vanna",
+              "charm",
+              "vega",
+              "iv_oi",
+              "oi"
+            ]
+          },
+          {
+            "default": "all",
+            "doc": "Which expiries count.",
+            "name": "expiries",
+            "type": "string",
+            "values": [
+              "all",
+              "0dte",
+              "week",
+              "month",
+              "front",
+              "to_friday",
+              "to_next_friday",
+              "to_opex",
+              "to_next_opex",
+              "to_q_opex"
+            ]
+          },
+          {
+            "default": "usd",
+            "doc": "Dollars, or the underlying's own units.",
+            "name": "units",
+            "type": "string",
+            "values": [
+              "usd",
+              "underlying"
+            ]
+          },
+          {
+            "default": 4,
+            "doc": "Risk-free rate, percent a year.",
+            "max": 20,
+            "min": 0,
+            "name": "rate_pct",
+            "type": "float"
+          },
+          {
+            "default": 15,
+            "doc": "Half-width of the price window around spot, percent.",
+            "max": 50,
+            "min": 1,
+            "name": "window_pct",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The hypothetical spots, ascending.",
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "Net exposure at each spot, in the lens's units.",
+            "estimated": true,
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Computed live off a delayed chain feed (Yahoo's); null on a row read off held chain days.",
+            "name": "delayed",
+            "nullable": true,
+            "type": "bool"
+          },
+          {
+            "doc": "How late that feed runs, in seconds.",
+            "name": "delay_s",
+            "nullable": true,
+            "type": "int"
+          }
+        ],
+        "description": "Net dealer exposure at hypothetical spots around spot.",
+        "figures": null,
+        "model": "Net exposure as for levels, with every contract repriced at hypothetical spots across the price window around spot, in 0.25% steps.",
+        "product": "taji-gex.curve",
+        "shape": "profile",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": [
+          {
+            "default": "gamma",
+            "doc": "Which exposure.",
+            "name": "lens",
+            "type": "string",
+            "values": [
+              "gamma",
+              "delta",
+              "vanna",
+              "charm",
+              "vega",
+              "iv_oi",
+              "oi"
+            ]
+          },
+          {
+            "default": "all",
+            "doc": "Which expiries count.",
+            "name": "expiries",
+            "type": "string",
+            "values": [
+              "all",
+              "0dte",
+              "week",
+              "month",
+              "front",
+              "to_friday",
+              "to_next_friday",
+              "to_opex",
+              "to_next_opex",
+              "to_q_opex"
+            ]
+          },
+          {
+            "default": "usd",
+            "doc": "Dollars, or the underlying's own units.",
+            "name": "units",
+            "type": "string",
+            "values": [
+              "usd",
+              "underlying"
+            ]
+          },
+          {
+            "default": 4,
+            "doc": "Risk-free rate, percent a year.",
+            "max": 20,
+            "min": 0,
+            "name": "rate_pct",
+            "type": "float"
+          },
+          {
+            "default": 15,
+            "doc": "Half-width of the price window around spot, percent.",
+            "max": 50,
+            "min": 1,
+            "name": "window_pct",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "Expiry instants, epoch seconds, ascending.",
+            "name": "expiry",
+            "nullable": false,
+            "type": "list<int>"
+          },
+          {
+            "doc": "Net exposure of each expiry, in the lens's units.",
+            "estimated": true,
+            "name": "net",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "name": "calls",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "name": "puts",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Computed live off a delayed chain feed (Yahoo's); null on a row read off held chain days.",
+            "name": "delayed",
+            "nullable": true,
+            "type": "bool"
+          },
+          {
+            "doc": "How late that feed runs, in seconds.",
+            "name": "delay_s",
+            "nullable": true,
+            "type": "int"
+          }
+        ],
+        "description": "Dealer exposure by expiry.",
+        "figures": null,
+        "model": "Each contract's exposure is priced as for levels and summed by its expiry instant (its last trade time): net, calls and puts.",
+        "product": "taji-gex.expiries",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": [
+          {
+            "default": "gamma",
+            "doc": "Which exposure.",
+            "name": "lens",
+            "type": "string",
+            "values": [
+              "gamma",
+              "delta",
+              "vanna",
+              "charm",
+              "vega",
+              "iv_oi",
+              "oi"
+            ]
+          },
+          {
+            "default": "all",
+            "doc": "Which expiries count.",
+            "name": "expiries",
+            "type": "string",
+            "values": [
+              "all",
+              "0dte",
+              "week",
+              "month",
+              "front",
+              "to_friday",
+              "to_next_friday",
+              "to_opex",
+              "to_next_opex",
+              "to_q_opex"
+            ]
+          },
+          {
+            "default": "usd",
+            "doc": "Dollars, or the underlying's own units.",
+            "name": "units",
+            "type": "string",
+            "values": [
+              "usd",
+              "underlying"
+            ]
+          },
+          {
+            "default": 4,
+            "doc": "Risk-free rate, percent a year.",
+            "max": 20,
+            "min": 0,
+            "name": "rate_pct",
+            "type": "float"
+          }
+        ]
+      }
+    ],
+    "version": "0.1.0"
+  },
+  "taji-orderflow": {
+    "id": "taji-orderflow",
+    "layers": [
+      {
+        "id": "taji-orderflow.liquidity",
+        "label": "Liquidity",
+        "product": "taji-orderflow.depth",
+        "renderer": "taji.heatmap",
+        "slot": "behind",
+        "streams": true,
+        "style": [
+          {
+            "default": "thermal",
+            "doc": "The colours sizes draw in.",
+            "name": "ramp",
+            "type": "string",
+            "values": [
+              "thermal",
+              "mono",
+              "slate"
+            ]
+          },
+          {
+            "default": "log",
+            "doc": "How a size between the cut-offs maps onto the ramp.",
+            "name": "scale",
+            "type": "string",
+            "values": [
+              "linear",
+              "sqrt",
+              "log"
+            ]
+          },
+          {
+            "default": 96,
+            "doc": "The percentile of the sizes in view drawn at the ramp's hot end; lower is brighter.",
+            "max": 100,
+            "min": 80,
+            "name": "upper_percentile",
+            "type": "int"
+          },
+          {
+            "default": 15,
+            "doc": "The percentile of the book's cells in view, empty ones counted, at or under which a size draws at the ramp's floor.",
+            "max": 80,
+            "min": 0,
+            "name": "lower_percentile",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.largest",
+        "label": "Largest order",
+        "product": "taji-orderflow.largest",
+        "renderer": "taji.heatmap",
+        "slot": "behind",
+        "streams": true,
+        "style": [
+          {
+            "default": "thermal",
+            "doc": "The colours sizes draw in.",
+            "name": "ramp",
+            "type": "string",
+            "values": [
+              "thermal",
+              "mono",
+              "slate"
+            ]
+          },
+          {
+            "default": "log",
+            "doc": "How a size between the cut-offs maps onto the ramp.",
+            "name": "scale",
+            "type": "string",
+            "values": [
+              "linear",
+              "sqrt",
+              "log"
+            ]
+          },
+          {
+            "default": 96,
+            "doc": "The percentile of the sizes in view drawn at the ramp's hot end; lower is brighter.",
+            "max": 100,
+            "min": 80,
+            "name": "upper_percentile",
+            "type": "int"
+          },
+          {
+            "default": 15,
+            "doc": "The percentile of the book's cells in view, empty ones counted, at or under which a size draws at the ramp's floor.",
+            "max": 80,
+            "min": 0,
+            "name": "lower_percentile",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.resting",
+        "label": "Resting time",
+        "product": "taji-orderflow.resting",
+        "renderer": "taji.heatmap",
+        "slot": "behind",
+        "streams": true,
+        "style": [
+          {
+            "default": "thermal",
+            "doc": "The colours sizes draw in.",
+            "name": "ramp",
+            "type": "string",
+            "values": [
+              "thermal",
+              "mono",
+              "slate"
+            ]
+          },
+          {
+            "default": "log",
+            "doc": "How a size between the cut-offs maps onto the ramp.",
+            "name": "scale",
+            "type": "string",
+            "values": [
+              "linear",
+              "sqrt",
+              "log"
+            ]
+          },
+          {
+            "default": 96,
+            "doc": "The percentile of the sizes in view drawn at the ramp's hot end; lower is brighter.",
+            "max": 100,
+            "min": 80,
+            "name": "upper_percentile",
+            "type": "int"
+          },
+          {
+            "default": 15,
+            "doc": "The percentile of the book's cells in view, empty ones counted, at or under which a size draws at the ramp's floor.",
+            "max": 80,
+            "min": 0,
+            "name": "lower_percentile",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.prints",
+        "label": "Prints",
+        "product": "taji-orderflow.prints",
+        "renderer": "taji.bubbles",
+        "slot": "above",
+        "streams": true
+      },
+      {
+        "id": "taji-orderflow.icebergs",
+        "label": "Icebergs",
+        "product": "taji-orderflow.icebergs",
+        "renderer": "taji.bubbles",
+        "slot": "above",
+        "streams": true
+      },
+      {
+        "id": "taji-orderflow.absorption",
+        "label": "Absorption",
+        "product": "taji-orderflow.absorption",
+        "renderer": "taji.bubbles",
+        "slot": "above",
+        "streams": true,
+        "style": [
+          {
+            "default": 0,
+            "doc": "Groups whose size is under it are not drawn; 0 draws every group.",
+            "min": 0,
+            "name": "min_size",
+            "type": "float"
+          },
+          {
+            "default": 0,
+            "doc": "The size drawn at the largest circle; 0 the view's largest.",
+            "min": 0,
+            "name": "size_ref",
+            "type": "float"
+          },
+          {
+            "default": true,
+            "doc": "Print each mark's size above its circle, after the layer's label.",
+            "name": "labels",
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.sweeps",
+        "label": "Sweeps",
+        "product": "taji-orderflow.sweeps",
+        "renderer": "taji.bubbles",
+        "slot": "above",
+        "streams": true,
+        "style": [
+          {
+            "default": 0,
+            "doc": "Groups whose size is under it are not drawn; 0 draws every group.",
+            "min": 0,
+            "name": "min_size",
+            "type": "float"
+          },
+          {
+            "default": 0,
+            "doc": "The size drawn at the largest circle; 0 the view's largest.",
+            "min": 0,
+            "name": "size_ref",
+            "type": "float"
+          },
+          {
+            "default": true,
+            "doc": "Print each mark's size above its circle, after the layer's label.",
+            "name": "labels",
+            "type": "bool"
+          },
+          {
+            "default": "from_price",
+            "doc": "The price column a segment runs from to the mark's price: the range a sweep took.",
+            "name": "span",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.large",
+        "label": "Large trades",
+        "product": "taji-orderflow.large",
+        "renderer": "taji.bubbles",
+        "slot": "above",
+        "streams": true,
+        "style": [
+          {
+            "default": 0,
+            "doc": "Groups whose size is under it are not drawn; 0 draws every group.",
+            "min": 0,
+            "name": "min_size",
+            "type": "float"
+          },
+          {
+            "default": 0,
+            "doc": "The size drawn at the largest circle; 0 the view's largest.",
+            "min": 0,
+            "name": "size_ref",
+            "type": "float"
+          },
+          {
+            "default": true,
+            "doc": "Print each mark's size above its circle, after the layer's label.",
+            "name": "labels",
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.bbo",
+        "label": "Best bid and ask",
+        "product": "taji-orderflow.bbo",
+        "renderer": "taji.levels",
+        "slot": "above",
+        "streams": true,
+        "style": [
+          {
+            "default": "step",
+            "doc": "flat: each column a level line; step: a path joined where the value changes.",
+            "name": "path",
+            "type": "string",
+            "values": [
+              "flat",
+              "step"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.volume",
+        "label": "Volume",
+        "product": "taji-orderflow.delta",
+        "renderer": "taji.columns",
+        "slot": "foot",
+        "streams": true,
+        "style": [
+          {
+            "default": "buy,sell,unknown",
+            "doc": "The sizes stacked, bottom-up.",
+            "name": "columns",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.footprint",
+        "label": "Footprint",
+        "product": "taji-orderflow.footprint",
+        "renderer": "taji.footprint",
+        "slot": "main",
+        "streams": true,
+        "style": [
+          {
+            "default": "split",
+            "doc": "What a cell shows: sell and buy apart, their difference, their sum, or a bar a row.",
+            "name": "mode",
+            "type": "string",
+            "values": [
+              "split",
+              "delta",
+              "total",
+              "profile"
+            ]
+          },
+          {
+            "default": true,
+            "doc": "Outline the bar's busiest row.",
+            "name": "poc",
+            "type": "bool"
+          },
+          {
+            "default": true,
+            "doc": "Mark the bar's 70% value area at its left edge.",
+            "name": "value_area",
+            "type": "bool"
+          },
+          {
+            "default": true,
+            "doc": "Fill each diagonal imbalance at full strength and join a stack's rows.",
+            "name": "imbalances",
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "bars": true,
+        "id": "taji-orderflow.stats",
+        "label": "Footprint statistics",
+        "product": "taji-orderflow.footprint",
+        "renderer": "taji.stats",
+        "slot": "foot",
+        "streams": true,
+        "style": [
+          {
+            "default": "delta,volume",
+            "doc": "The bar's figures, a row each, top first; max_delta and min_delta are served too.",
+            "name": "columns",
+            "type": "string"
+          },
+          {
+            "default": "delta",
+            "doc": "The rows filled up or down by their sign.",
+            "name": "signed",
+            "type": "string"
+          },
+          {
+            "default": "Delta,Volume",
+            "doc": "The rows' names in the legend, top first.",
+            "name": "names",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.profile",
+        "label": "Volume profile",
+        "product": "taji-orderflow.footprint",
+        "renderer": "taji.volume_profile",
+        "slot": "dock",
+        "streams": true,
+        "style": [
+          {
+            "default": "session",
+            "doc": "The trades profiled: the session at the view's right edge, or the view.",
+            "name": "range",
+            "type": "string",
+            "values": [
+              "session",
+              "view"
+            ]
+          },
+          {
+            "default": true,
+            "doc": "Split each row's bar into sell, buy and unknown.",
+            "name": "sides",
+            "type": "bool"
+          },
+          {
+            "default": true,
+            "doc": "Print each row's size.",
+            "name": "labels",
+            "type": "bool"
+          },
+          {
+            "default": 0.8,
+            "doc": "The bars' opacity in the value area; rows outside it draw fainter.",
+            "max": 1,
+            "min": 0,
+            "name": "opacity",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.book",
+        "label": "Book",
+        "product": "taji-orderflow.book",
+        "renderer": "taji.profile",
+        "slot": "dock",
+        "streams": true,
+        "style": [
+          {
+            "default": "edge",
+            "doc": "Where the bars start: the dock's middle, or its edge at the price axis.",
+            "name": "anchor",
+            "type": "string",
+            "values": [
+              "center",
+              "edge"
+            ]
+          },
+          {
+            "default": "size",
+            "doc": "The column printed in each price's row where it leaves room.",
+            "name": "labels",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.book_imbalance",
+        "label": "Book imbalance",
+        "product": "taji-orderflow.book_imbalance",
+        "renderer": "taji.columns",
+        "slot": "foot",
+        "streams": true,
+        "style": [
+          {
+            "default": "bid,ask",
+            "doc": "The sizes stacked, bottom-up.",
+            "name": "columns",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.book_outside",
+        "label": "Outside liquidity",
+        "product": "taji-orderflow.book_outside",
+        "renderer": "taji.columns",
+        "slot": "foot",
+        "streams": true,
+        "style": [
+          {
+            "default": "bid_outside,ask_outside",
+            "doc": "The sizes stacked, bottom-up.",
+            "name": "columns",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "id": "taji-orderflow.book_walls",
+        "label": "Liquidity walls",
+        "marks": [
+          {
+            "mark": "circle",
+            "r": 2,
+            "tone": "up",
+            "y": "bid"
+          },
+          {
+            "mark": "circle",
+            "r": 2,
+            "tone": "down",
+            "y": "ask"
+          },
+          {
+            "mark": "label",
+            "text": "bid_added",
+            "y": "bid_added_at"
+          },
+          {
+            "mark": "label",
+            "text": "ask_added",
+            "y": "ask_added_at"
+          },
+          {
+            "mark": "label",
+            "text": "bid_pulled",
+            "y": "bid_pulled_at"
+          },
+          {
+            "mark": "label",
+            "text": "ask_pulled",
+            "y": "ask_pulled_at"
+          }
+        ],
+        "product": "taji-orderflow.book_walls",
+        "renderer": "taji.marks",
+        "slot": "above",
+        "streams": true
+      },
+      {
+        "id": "taji-orderflow.book_lots",
+        "label": "Large lots",
+        "marks": [
+          {
+            "mark": "circle",
+            "r": 4,
+            "tone": "up",
+            "y": "bid"
+          },
+          {
+            "mark": "circle",
+            "r": 4,
+            "tone": "down",
+            "y": "ask"
+          },
+          {
+            "mark": "label",
+            "text": "bid_lot",
+            "y": "bid"
+          },
+          {
+            "mark": "label",
+            "text": "ask_lot",
+            "y": "ask"
+          }
+        ],
+        "product": "taji-orderflow.book_lots",
+        "renderer": "taji.marks",
+        "slot": "above",
+        "streams": true
+      },
+      {
+        "id": "taji-orderflow.book_strength",
+        "label": "Level strength",
+        "marks": [
+          {
+            "mark": "circle",
+            "tone": "up",
+            "y": "bid"
+          },
+          {
+            "mark": "circle",
+            "tone": "down",
+            "y": "ask"
+          },
+          {
+            "mark": "label",
+            "text": "bid_refilled",
+            "y": "bid"
+          },
+          {
+            "mark": "label",
+            "text": "ask_refilled",
+            "y": "ask"
+          }
+        ],
+        "product": "taji-orderflow.book_strength",
+        "renderer": "taji.marks",
+        "slot": "above",
+        "streams": true
+      }
+    ],
+    "name": "Order flow",
+    "products": [
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "step",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "The column's peak resting size at the price.",
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "The best bid at the column's close.",
+            "name": "bid",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The best ask at the column's close.",
+            "name": "ask",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Price levels a side the book states.",
+            "name": "levels",
+            "nullable": true,
+            "type": "int"
+          },
+          {
+            "doc": "Venues the book is from: a composite's are its providers.",
+            "name": "venues",
+            "nullable": true,
+            "type": "string"
+          },
+          {
+            "doc": "Venues joined whose book is not in the column.",
+            "name": "missing",
+            "nullable": true,
+            "type": "string"
+          },
+          {
+            "doc": "The book's feed where not live: behind, stale or lost.",
+            "name": "feed",
+            "nullable": true,
+            "type": "string"
+          }
+        ],
+        "description": "A liquidity heatmap: the peak resting size at every price of the book, both sides, over the span starting at its stamp.",
+        "figures": null,
+        "piece_s": 300,
+        "product": "taji-orderflow.depth",
+        "shape": "cells",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": [
+          {
+            "default": 200,
+            "doc": "Price levels a side kept, nearest the touch first.",
+            "max": 1000,
+            "min": 1,
+            "name": "band",
+            "type": "int"
+          },
+          {
+            "default": 1000,
+            "doc": "The width of a column, ms.",
+            "max": 3600000,
+            "min": 100,
+            "name": "span_ms",
+            "type": "int"
+          },
+          {
+            "default": 0,
+            "doc": "The least price a row spans: the book is folded onto whole ticks at least this wide, 1000 at most; 0 one tick.",
+            "min": 0,
+            "name": "row",
+            "type": "float"
+          },
+          {
+            "default": false,
+            "doc": "Sum every linked venue's book of the item; crypto alone.",
+            "name": "composite",
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "step",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "The largest single order resting at the price in the second.",
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Price levels a side the book states.",
+            "name": "levels",
+            "nullable": true,
+            "type": "int"
+          },
+          {
+            "doc": "Venues the book is from.",
+            "name": "venues",
+            "nullable": true,
+            "type": "string"
+          },
+          {
+            "doc": "The book's feed where not live: behind, stale or lost.",
+            "name": "feed",
+            "nullable": true,
+            "type": "string"
+          }
+        ],
+        "description": "The largest single order resting at every price of the book, both sides, over the second starting at its stamp.",
+        "figures": null,
+        "product": "taji-orderflow.largest",
+        "shape": "cells",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 200,
+            "doc": "Price levels a side kept, nearest the touch first.",
+            "max": 1000,
+            "min": 1,
+            "name": "band",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "step",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "Seconds the price's oldest order has rested, at the second's close, counted from when Taji first saw it.",
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Price levels a side the book states.",
+            "name": "levels",
+            "nullable": true,
+            "type": "int"
+          },
+          {
+            "doc": "Venues the book is from.",
+            "name": "venues",
+            "nullable": true,
+            "type": "string"
+          },
+          {
+            "doc": "The book's feed where not live: behind, stale or lost.",
+            "name": "feed",
+            "nullable": true,
+            "type": "string"
+          }
+        ],
+        "description": "How long the oldest order at every price of the book has rested since Taji first saw it, both sides, over the second starting at its stamp.",
+        "figures": null,
+        "product": "taji-orderflow.resting",
+        "shape": "cells",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 200,
+            "doc": "Price levels a side kept, nearest the touch first.",
+            "max": 1000,
+            "min": 1,
+            "name": "band",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "name": "size",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "doc": "1 buyer-initiated, -1 seller-initiated, 0 unknown.",
+            "estimated": true,
+            "name": "side",
+            "nullable": false,
+            "type": "int"
+          }
+        ],
+        "description": "Every print with the kernel's side of the print (`trades.side`): the venue's where it states one, else the quote standing at it, else the tick rule; 0 where none decides.",
+        "figures": null,
+        "model": "The kernel's side of the print (`trades.side`): the venue's where it states one, else the quote standing at it, else the tick rule; 0 where none decides.",
+        "piece_s": 300,
+        "product": "taji-orderflow.prints",
+        "shape": "marks",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": []
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The size refilled at the price in the second.",
+            "name": "size",
+            "nullable": false,
+            "type": "float"
+          }
+        ],
+        "description": "Where an order's size was shown again after its fills exhausted it: a mark a second and price, sized by the size refilled.",
+        "figures": null,
+        "product": "taji-orderflow.icebergs",
+        "shape": "marks",
+        "spans": [
+          "live"
+        ],
+        "words": []
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "estimated": true,
+            "fold": "sum",
+            "name": "buy",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "estimated": true,
+            "fold": "sum",
+            "name": "sell",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "estimated": true,
+            "fold": "sum",
+            "name": "unknown",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "doc": "buy minus sell.",
+            "estimated": true,
+            "fold": "sum",
+            "name": "delta",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "doc": "Rows the feed reported dropped in the second.",
+            "fold": "sum",
+            "name": "gap",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The provider whose prints the row counts.",
+            "name": "tape",
+            "nullable": true,
+            "type": "string"
+          },
+          {
+            "doc": "Whether that provider's tape is a conflated sample, not every print.",
+            "name": "sampled",
+            "nullable": true,
+            "type": "bool"
+          }
+        ],
+        "description": "Each second's traded size by side, and its delta.",
+        "figures": null,
+        "model": "Each print's side is as in prints; buy, sell and unknown are a second's sizes by side, delta is buy minus sell.",
+        "piece_s": 300,
+        "product": "taji-orderflow.delta",
+        "shape": "values",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": []
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "bid",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "name": "ask",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          }
+        ],
+        "description": "The best bid and ask at each second's close.",
+        "figures": null,
+        "product": "taji-orderflow.bbo",
+        "shape": "values",
+        "spans": [
+          "live"
+        ],
+        "words": []
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "Resting size, positive on the bid, negative on the ask.",
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Resting size at the price.",
+            "name": "size",
+            "nullable": false,
+            "type": "list<float>"
+          }
+        ],
+        "description": "The book at each second's close: bids positive, asks negative.",
+        "figures": null,
+        "product": "taji-orderflow.book",
+        "shape": "profile",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 200,
+            "doc": "Price levels a side kept, nearest the touch first.",
+            "max": 1000,
+            "min": 1,
+            "name": "band",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "list<decimal>",
+            "unit": "price"
+          },
+          {
+            "doc": "Size traded at the price.",
+            "fold": "sum",
+            "name": "value",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "fold": "sum",
+            "name": "buy",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "fold": "sum",
+            "name": "sell",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "estimated": true,
+            "fold": "sum",
+            "name": "unknown",
+            "nullable": false,
+            "type": "list<float>"
+          },
+          {
+            "doc": "Rows the feed reported dropped.",
+            "fold": "sum",
+            "name": "gap",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The provider whose prints the row counts.",
+            "name": "tape",
+            "nullable": true,
+            "type": "string"
+          },
+          {
+            "doc": "Whether that provider's tape is a conflated sample, not every print.",
+            "name": "sampled",
+            "nullable": true,
+            "type": "bool"
+          },
+          {
+            "doc": "The row height the figures were computed at.",
+            "name": "row",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Price row with the most size.",
+            "name": "poc",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Highest price row of the 70% value area.",
+            "name": "vah",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Lowest price row of the 70% value area.",
+            "name": "val",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Size traded over the slice.",
+            "name": "volume",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Buy size less sell size over the slice.",
+            "estimated": true,
+            "name": "delta",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Largest running delta of the slice, at least 0.",
+            "estimated": true,
+            "name": "max_delta",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Smallest running delta of the slice, at most 0.",
+            "estimated": true,
+            "name": "min_delta",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Stacked buy imbalance runs.",
+            "estimated": true,
+            "name": "stacks_buy",
+            "nullable": true,
+            "type": "int"
+          },
+          {
+            "doc": "Stacked sell imbalance runs.",
+            "estimated": true,
+            "name": "stacks_sell",
+            "nullable": true,
+            "type": "int"
+          },
+          {
+            "doc": "Buy less sell at each price row.",
+            "estimated": true,
+            "name": "delta_at",
+            "nullable": true,
+            "type": "list<float>"
+          },
+          {
+            "doc": "1 where a price row is a buy imbalance, else 0.",
+            "estimated": true,
+            "name": "imbalance_buy",
+            "nullable": true,
+            "type": "list<int>"
+          },
+          {
+            "doc": "1 where a price row is a sell imbalance, else 0.",
+            "estimated": true,
+            "name": "imbalance_sell",
+            "nullable": true,
+            "type": "list<int>"
+          },
+          {
+            "doc": "Length of the buy stack through a price row, else 0.",
+            "estimated": true,
+            "name": "stack_buy",
+            "nullable": true,
+            "type": "list<int>"
+          },
+          {
+            "doc": "Length of the sell stack through a price row, else 0.",
+            "estimated": true,
+            "name": "stack_sell",
+            "nullable": true,
+            "type": "list<int>"
+          }
+        ],
+        "description": "Each second's traded size at every price, by side: summed by the kernel into a chart's bars.",
+        "figures": "footprint",
+        "model": "A print's side is as in prints; value is all sized prints at the price, buy, sell and unknown its parts by side. The figure columns are the kernel's, filled on a folded read only.",
+        "piece_s": 300,
+        "product": "taji-orderflow.footprint",
+        "shape": "cells",
+        "spans": [
+          "history",
+          "live"
+        ],
+        "words": [
+          {
+            "default": 0.0,
+            "doc": "Height of a row in price, a whole number of ticks where the tick is known; 0 is the tick, else the smallest gap between two traded prices.",
+            "max": 1000000000.0,
+            "min": 0.0,
+            "name": "row",
+            "type": "float"
+          },
+          {
+            "default": 3.0,
+            "doc": "Ratio of a side's size to the diagonal opposite side's that flags an imbalance.",
+            "max": 100.0,
+            "min": 1.0,
+            "name": "imbalance",
+            "type": "float"
+          },
+          {
+            "default": 0.0,
+            "doc": "Smallest size that flags an imbalance; 0 is the slice's mean size a cell.",
+            "max": 1000000000000.0,
+            "min": 0.0,
+            "name": "imbalance_min",
+            "type": "float"
+          },
+          {
+            "default": 3,
+            "doc": "Adjacent flagged rows that make a stack.",
+            "max": 20,
+            "min": 2,
+            "name": "stack",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "price",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Size traded into the price in the window.",
+            "estimated": true,
+            "name": "size",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "doc": "1 buyers absorbed sellers, -1 sellers absorbed buyers.",
+            "estimated": true,
+            "name": "side",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The threshold the size met.",
+            "name": "threshold",
+            "nullable": false,
+            "type": "float"
+          }
+        ],
+        "description": "Size traded into one price that held: a mark where one side's prints at a price, inside the window and with no trade through it, reach the threshold.",
+        "figures": null,
+        "model": "Per price and aggressor side, the sized prints of the last window_s seconds; a trade through the price empties it. A mark where the sum reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of each side's size a window_s window over the last sd_minutes minutes, from 30 samples. The side is the kernel's (as in prints); a print of unknown side is in no study.",
+        "product": "taji-orderflow.absorption",
+        "shape": "marks",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 5.0,
+            "doc": "Seconds a price's prints are summed over.",
+            "max": 300.0,
+            "min": 0.5,
+            "name": "window_s",
+            "type": "float"
+          },
+          {
+            "default": 0.0,
+            "doc": "The size a mark needs; 0 sets it from the tape.",
+            "min": 0.0,
+            "name": "min_volume",
+            "type": "float"
+          },
+          {
+            "default": 10,
+            "doc": "Minutes of tape the automatic threshold is computed over.",
+            "max": 120,
+            "min": 1,
+            "name": "sd_minutes",
+            "type": "int"
+          },
+          {
+            "default": 2.0,
+            "doc": "Standard deviations over the mean the automatic threshold sits.",
+            "max": 10.0,
+            "min": 0.0,
+            "name": "sd_mult",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The run's last price.",
+            "name": "price",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The run's size.",
+            "estimated": true,
+            "name": "size",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "doc": "1 buyers swept the asks, -1 sellers swept the bids.",
+            "estimated": true,
+            "name": "side",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The run's first price.",
+            "name": "from_price",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Distinct prices the run took.",
+            "name": "prices",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The threshold the size met.",
+            "name": "threshold",
+            "nullable": false,
+            "type": "float"
+          }
+        ],
+        "description": "One side taking successive prices fast: a mark where one side's prints inside the window cross enough prices without retreating, with size at the threshold.",
+        "figures": null,
+        "model": "Per aggressor side, a run of sized prints inside the last window_s seconds whose prices never retreat. A mark where the run holds prices distinct prices and its size reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of each side's size a window_s window over the last sd_minutes minutes, from 30 samples. The side is the kernel's (as in prints); a print of unknown side is in no study.",
+        "product": "taji-orderflow.sweeps",
+        "shape": "marks",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 1.0,
+            "doc": "Seconds a run may span.",
+            "max": 60.0,
+            "min": 0.1,
+            "name": "window_s",
+            "type": "float"
+          },
+          {
+            "default": 3,
+            "doc": "Distinct prices a run needs.",
+            "max": 50,
+            "min": 2,
+            "name": "prices",
+            "type": "int"
+          },
+          {
+            "default": 0.0,
+            "doc": "The size a mark needs; 0 sets it from the tape.",
+            "min": 0.0,
+            "name": "min_volume",
+            "type": "float"
+          },
+          {
+            "default": 10,
+            "doc": "Minutes of tape the automatic threshold is computed over.",
+            "max": 120,
+            "min": 1,
+            "name": "sd_minutes",
+            "type": "int"
+          },
+          {
+            "default": 2.0,
+            "doc": "Standard deviations over the mean the automatic threshold sits.",
+            "max": 10.0,
+            "min": 0.0,
+            "name": "sd_mult",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "ts_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The burst's last price.",
+            "name": "price",
+            "nullable": false,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The burst's size.",
+            "estimated": true,
+            "name": "size",
+            "nullable": false,
+            "type": "float"
+          },
+          {
+            "doc": "1 buyer-initiated, -1 seller-initiated.",
+            "estimated": true,
+            "name": "side",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "Prints in the burst.",
+            "name": "prints",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The threshold the size met.",
+            "name": "threshold",
+            "nullable": false,
+            "type": "float"
+          }
+        ],
+        "description": "One large order: a burst of same-side prints standing for one aggressor's order, marked where its size reaches the threshold.",
+        "figures": null,
+        "model": "A burst is consecutive sized prints of one side, each at most gap_ms after the one before by event time (else receipt), prices never retreating; no trade carries an aggressor id, so two aggressors inside gap_ms are one burst and a fill further apart splits one. A mark at the burst's first print where its size reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of the bursts of the last sd_minutes minutes, from 30 bursts. The side is the kernel's (as in prints); a print of unknown side is in no burst.",
+        "product": "taji-orderflow.large",
+        "shape": "marks",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 1,
+            "doc": "The most ms between two prints of one burst.",
+            "max": 1000,
+            "min": 0,
+            "name": "gap_ms",
+            "type": "int"
+          },
+          {
+            "default": false,
+            "doc": "Judge each print alone.",
+            "name": "single",
+            "type": "bool"
+          },
+          {
+            "default": 0.0,
+            "doc": "The size a mark needs; 0 sets it from the tape.",
+            "min": 0.0,
+            "name": "min_volume",
+            "type": "float"
+          },
+          {
+            "default": 10,
+            "doc": "Minutes of tape the automatic threshold is computed over.",
+            "max": 120,
+            "min": 1,
+            "name": "sd_minutes",
+            "type": "int"
+          },
+          {
+            "default": 4.0,
+            "doc": "Standard deviations over the mean the automatic threshold sits.",
+            "max": 10.0,
+            "min": 0.0,
+            "name": "sd_mult",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "Resting size on the best levels of the bid.",
+            "name": "bid",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Resting size on the best levels of the ask.",
+            "name": "ask",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "(bid - ask) / (bid + ask).",
+            "name": "imbalance",
+            "nullable": true,
+            "type": "float"
+          }
+        ],
+        "description": "Each second's resting size on the best levels of each side, and how far it leans to one.",
+        "figures": null,
+        "model": "At each second's close, bid and ask are the summed sizes of the best band price levels a side as the book states them, unweighted; imbalance is (bid - ask) / (bid + ask), from -1 to 1, null where both are 0. Every figure is null while the book is stale or lost.",
+        "product": "taji-orderflow.book_imbalance",
+        "shape": "values",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 10,
+            "doc": "Price levels a side summed, best first.",
+            "max": 1000,
+            "min": 1,
+            "name": "band",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "Resting bid size under the range.",
+            "name": "bid_outside",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Resting ask size over the range.",
+            "name": "ask_outside",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "The lowest bid read.",
+            "name": "bid_reach",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The highest ask read.",
+            "name": "ask_reach",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          }
+        ],
+        "description": "Each second's resting size further than a stated percent from the mid, each side, and how far the read reached.",
+        "figures": null,
+        "model": "At each second's close, with mid the mean of the best bid and ask: bid_outside is the summed size of bids under mid x (1 - range_pct/100), ask_outside of asks over mid x (1 + range_pct/100). The book is read on rows of row_ticks ticks, 1000 rows a side; bid_reach and ask_reach are the furthest prices read. Null where a side is empty, and while the book is stale or lost.",
+        "product": "taji-orderflow.book_outside",
+        "shape": "values",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 1.0,
+            "doc": "Percent from the mid past which size counts.",
+            "max": 50.0,
+            "min": 0.05,
+            "name": "range_pct",
+            "type": "float"
+          },
+          {
+            "default": 100,
+            "doc": "Ticks a row of the read sums.",
+            "max": 1000,
+            "min": 1,
+            "name": "row_ticks",
+            "type": "int"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The bid wall's price.",
+            "name": "bid",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The ask wall's price.",
+            "name": "ask",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The bid wall's size.",
+            "name": "bid_size",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "The ask wall's size.",
+            "name": "ask_size",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Where outlying size was added to the bid.",
+            "name": "bid_added_at",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Where outlying size was added to the ask.",
+            "name": "ask_added_at",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Where outlying size left the bid, by cancel or fill.",
+            "name": "bid_pulled_at",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Where outlying size left the ask, by cancel or fill.",
+            "name": "ask_pulled_at",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Size added at bid_added_at; 0 where none.",
+            "name": "bid_added",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Size added at ask_added_at; 0 where none.",
+            "name": "ask_added",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Size gone from bid_pulled_at; 0 where none.",
+            "name": "bid_pulled",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Size gone from ask_pulled_at; 0 where none.",
+            "name": "ask_pulled",
+            "nullable": true,
+            "type": "float"
+          }
+        ],
+        "description": "Each second's largest outlying level each side of the book, and the outlying size added to or pulled from one price over a window.",
+        "figures": null,
+        "model": "The book is read on a 1-tick grid, band levels a side. A side's outlier size T is min_volume where above 0, else the mean plus sd_mult population standard deviations of its levels' sizes, none under 10 levels or at T <= 0. The wall is the side's largest level at or over T, the one nearest the touch on a tie. Added is the price whose size rose most against its size window_s seconds ago, the rise at or over T now; pulled the price whose size fell most, the fall at or over that earlier second's T, a price gone from the side counting 0. An event is reported once: its price's earlier sizes in the window become its size now. A fall is a cancel or a fill alike. Every figure is null while the book is stale or lost.",
+        "product": "taji-orderflow.book_walls",
+        "shape": "values",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 200,
+            "doc": "Price levels a side read, nearest the touch first.",
+            "max": 1000,
+            "min": 10,
+            "name": "band",
+            "type": "int"
+          },
+          {
+            "default": 5,
+            "doc": "Seconds back a size is compared against.",
+            "max": 60,
+            "min": 1,
+            "name": "window_s",
+            "type": "int"
+          },
+          {
+            "default": 3.0,
+            "doc": "Standard deviations over the mean the automatic outlier size sits.",
+            "max": 10.0,
+            "min": 0.0,
+            "name": "sd_mult",
+            "type": "float"
+          },
+          {
+            "default": 0.0,
+            "doc": "The outlier size; 0 sets it from the book.",
+            "min": 0.0,
+            "name": "min_volume",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The largest bid lot's price.",
+            "name": "bid",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The largest ask lot's price.",
+            "name": "ask",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The largest bid lot's size.",
+            "name": "bid_lot",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "The largest ask lot's size.",
+            "name": "ask_lot",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Seconds the largest bid lot has rested.",
+            "name": "bid_age_s",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Seconds the largest ask lot has rested.",
+            "name": "ask_age_s",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Bid lots tracked.",
+            "name": "bid_lots",
+            "nullable": true,
+            "type": "int"
+          },
+          {
+            "doc": "Ask lots tracked.",
+            "name": "ask_lots",
+            "nullable": true,
+            "type": "int"
+          }
+        ],
+        "description": "Each second's largest outlying lot resting each side: a jump in one level's size, tracked until it goes.",
+        "figures": null,
+        "model": "The book is read on a 1-tick grid, band levels a side, a frame each 100 ms. A lot is placed where a price's size rises by at least T between two frames, T as in book_walls of the later frame; a later jump at a tracked price adds to its lot. It is gone when the price's size falls under its size at placement minus half the lot, or the price leaves the band. Orders landing on one price inside 100 ms are one lot; an order spread over prices or frames is none; a lot leaves by cancel or fill alike. Each second's row, at its last frame, holds each side's largest tracked lot and the count tracked. Every figure is null while the book is stale or lost.",
+        "product": "taji-orderflow.book_lots",
+        "shape": "values",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 200,
+            "doc": "Price levels a side read, nearest the touch first.",
+            "max": 1000,
+            "min": 10,
+            "name": "band",
+            "type": "int"
+          },
+          {
+            "default": 3.0,
+            "doc": "Standard deviations over the mean the automatic outlier size sits.",
+            "max": 10.0,
+            "min": 0.0,
+            "name": "sd_mult",
+            "type": "float"
+          },
+          {
+            "default": 0.0,
+            "doc": "The size a jump needs; 0 sets it from the book.",
+            "min": 0.0,
+            "name": "min_volume",
+            "type": "float"
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ts_utc",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "name": "span_ms",
+            "nullable": false,
+            "type": "int"
+          },
+          {
+            "doc": "The bid price that held most.",
+            "name": "bid",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "The ask price that held most.",
+            "name": "ask",
+            "nullable": true,
+            "type": "decimal",
+            "unit": "price"
+          },
+          {
+            "doc": "Seller-initiated size traded at bid; 0 where none.",
+            "estimated": true,
+            "name": "bid_traded",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Buyer-initiated size traded at ask; 0 where none.",
+            "estimated": true,
+            "name": "ask_traded",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Size traded at bid past its fall; 0 where none.",
+            "estimated": true,
+            "name": "bid_refilled",
+            "nullable": true,
+            "type": "float"
+          },
+          {
+            "doc": "Size traded at ask past its fall; 0 where none.",
+            "estimated": true,
+            "name": "ask_refilled",
+            "nullable": true,
+            "type": "float"
+          }
+        ],
+        "description": "Each second's price each side where more traded than the shown size fell: size refilled while it traded.",
+        "figures": null,
+        "model": "Book on a 1-tick grid, band levels a side, a frame a second. Per second and price: traded is the second's prints (event time, else receipt) at the price rounded to the step, bids taking seller-initiated prints, asks buyer-initiated; fell is the size at the second's open less at its close, at least 0; refilled is traded less fell, at least 0. A side's figure is its price of largest refilled where it reaches the threshold: min_volume where above 0, else the mean plus sd_mult population standard deviations of each second's largest refilled a side over sd_minutes, from 30 samples. A second is computed at the next one's frame: rows trail by one second. Refilled is an iceberg's refill or new orders alike; book and tape may be different venues'. A print of unknown side is in no study. Null while the book is stale or lost.",
+        "product": "taji-orderflow.book_strength",
+        "shape": "values",
+        "spans": [
+          "live"
+        ],
+        "words": [
+          {
+            "default": 50,
+            "doc": "Price levels a side read, nearest the touch first.",
+            "max": 1000,
+            "min": 10,
+            "name": "band",
+            "type": "int"
+          },
+          {
+            "default": 0.0,
+            "doc": "The refilled size a figure needs; 0 sets it from the book and tape.",
+            "min": 0.0,
+            "name": "min_volume",
+            "type": "float"
+          },
+          {
+            "default": 10,
+            "doc": "Minutes the automatic threshold is computed over.",
+            "max": 120,
+            "min": 1,
+            "name": "sd_minutes",
+            "type": "int"
+          },
+          {
+            "default": 2.0,
+            "doc": "Standard deviations over the mean the automatic threshold sits.",
+            "max": 10.0,
+            "min": 0.0,
+            "name": "sd_mult",
+            "type": "float"
+          }
+        ]
+      }
+    ],
+    "version": "0.1.0"
+  },
+  "taji-sectors": {
+    "id": "taji-sectors",
+    "layers": [],
+    "name": "Sector heatmap",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "tradestation": {
+    "id": "tradestation",
+    "layers": [],
+    "name": "TradeStation",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "tradovate": {
+    "id": "tradovate",
+    "layers": [],
+    "name": "Tradovate",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "unusual-whales": {
+    "id": "unusual-whales",
+    "layers": [],
+    "name": "Unusual Whales",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "webhook": {
+    "id": "webhook",
+    "layers": [],
+    "name": "Webhook",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "yahoo": {
+    "id": "yahoo",
+    "layers": [],
+    "name": "Yahoo Finance",
+    "products": [],
+    "version": "0.1.0"
+  }
+}

@@ -1,0 +1,161 @@
+.trigger,
+.dialog {
+  --sb-bg: var(--surface-card, var(--ifm-background-surface-color));
+  --sb-hover: var(--surface-2, var(--ifm-hover-overlay));
+  --sb-ink: var(--ink, var(--ifm-font-color-base));
+  --sb-ink-2: var(--ink-2, var(--ifm-color-emphasis-700));
+  --sb-line: var(--line, var(--ifm-color-emphasis-300));
+  --sb-accent: var(--accent, var(--ifm-color-primary));
+  --sb-focus: var(--focus-ring, var(--ifm-color-primary));
+}
+
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--sb-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sb-ink-2);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.trigger:hover:not(:disabled) {
+  background: var(--sb-hover);
+  color: var(--sb-ink);
+}
+.trigger:focus-visible {
+  outline: 3px solid var(--sb-focus);
+  outline-offset: 1px;
+}
+.kbd {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--sb-line);
+  background: none;
+  color: inherit;
+}
+@media (max-width: 576px) {
+  .label,
+  .kbd {
+    display: none;
+  }
+}
+
+.dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(70vh, 640px);
+  margin: 12vh auto auto;
+  padding: 0;
+  border: 1px solid var(--sb-line);
+  border-radius: 12px;
+  background: var(--sb-bg);
+  color: var(--sb-ink);
+  overflow: hidden;
+}
+.dialog[open] {
+  display: flex;
+}
+.dialog:modal {
+  overscroll-behavior: contain;
+}
+.dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+}
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.input {
+  flex: none;
+  padding: 14px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--sb-line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--sb-ink);
+  font: inherit;
+  font-size: 16px;
+}
+.input:focus-visible {
+  outline: 3px solid var(--sb-focus);
+  outline-offset: -3px;
+}
+.status {
+  flex: none;
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--sb-ink-2);
+  font-size: 13px;
+}
+.status:empty {
+  display: none;
+}
+
+.results {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.hit {
+  padding: 4px 0 8px;
+  border-top: 1px solid var(--sb-line);
+}
+.page,
+.sub {
+  display: block;
+  padding: 8px 16px;
+  color: var(--sb-ink);
+  text-decoration: none;
+}
+.sub {
+  padding-left: 32px;
+}
+.page:hover,
+.sub:hover,
+.page:focus-visible,
+.sub:focus-visible {
+  background: var(--sb-hover);
+}
+.page:focus-visible,
+.sub:focus-visible {
+  outline: 3px solid var(--sb-focus);
+  outline-offset: -3px;
+}
+.title,
+.heading {
+  display: block;
+  font-weight: 600;
+}
+.heading {
+  font-size: 14px;
+}
+.excerpt {
+  display: block;
+  margin-top: 2px;
+  color: var(--sb-ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.excerpt mark {
+  background: none;
+  color: var(--sb-accent);
+  font-weight: 600;
+}

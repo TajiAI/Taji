@@ -1,0 +1,9 @@
+id = "bitstamp"
+name = "Bitstamp"
+version = "0.1.0"
+about = "Bitstamp's public market data, with no account: a coin's orders one by one and its trades, live off Bitstamp's WebSocket."
+mark = { file = "ui/mark.svg" }
+free = true
+
+[[sources]]
+id = "bitstamp"

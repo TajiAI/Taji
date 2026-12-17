@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-04",
+  "commit": "d354fc511ffe96207b0c391a89d814433f8b31a1",
+  "ran": "Darwin 27.2.0 arm64",
+  "sources": {
+    "calls.json": "4048f6045d1952d4de23ed880f485eb1c97a01b97ce7930b178de0476d500cb4"
+  },
+  "outputs": {
+    "frames.json": "3c0b96625f385f9a8a9bf59a2c9e924a00cb703c25c9ea7a652e6ea01c81f1b5"
+  }
+}

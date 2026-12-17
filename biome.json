@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": ["**/*.ts", "**/*.tsx", "!packages/wire/wire.ts", "!packages/kit/liquikit"]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "preset": "none",
+      "correctness": { "useExhaustiveDependencies": "warn", "useHookAtTopLevel": "warn" },
+      "suspicious": { "noImportCycles": "warn" }
+    }
+  }
+}

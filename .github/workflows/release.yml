@@ -1,0 +1,620 @@
+# A v* tag builds, signs and attests Taji-macos-arm64.dmg and Taji-windows-x64-setup.exe from its tree and leaves them
+# on a draft release; a dispatch signs and notarizes for real but drafts and attests nothing.
+# A `check` job first requires the built commit on main and, for a tag, its signature against main's .github/allowed_signers
+# and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md, and a passed ci.yml run on the commit.
+# platforms.yml's macOS and Windows tests run beside the builds unless a platforms.yml run already passed on the commit
+# (the nightly's), and so do the window's scenes and eiddump. Each signed installer is installed and its kernel booted headless
+# and quit, and the Windows one's refuses a written plugin with its sandbox gate's sentence; the draft waits for all.
+# Each platform's build job runs the toolchains, and with them every dependency's build scripts, holding no environment,
+# id-token or secret, and hands its unsigned package to a sign job, which holds them and runs no toolchain (`package.sh`).
+# The repo cannot hold what the sign jobs need: the `release` environment (deployment branches and tags `main` and `v*`),
+# with the secrets MACOS_SIGNING_P12 (the Developer ID Application .p12, base64), MACOS_SIGNING_P12_PASSWORD, ASC_KEY_ID,
+# ASC_ISSUER_ID and ASC_PRIVATE_KEY_P8 (an App Store Connect API key, for notarization), AZURE_CLIENT_ID,
+# AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID (an identity federated to this repo's `release` environment, allowed to
+# sign with Azure Trusted Signing), and the variable TAJI_SIGN_ALIAS (<account>/<profile>).
+# After the draft, tag.sh's printed steps have the maintainer verify the installers, attach the source tarball, its signature and
+# the signed SHA256SUMS, then publish the release.
+# No toolchain cache is restored or saved: a poisoned one would reach the release build.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # pipefail on every step.
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      platforms: ${{ steps.runs.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # fetch-depth 0 fetched every branch; a fetch of its own has no credentials to reach a private repo.
+      - name: The commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
+      # The signers are main's, so a tag cannot bring its own.
+      - name: The tag is signed and names its version
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          refuse() { echo "::error::$*"; exit 1; }
+          version="${TAG#v}"
+          # checkout may leave a lightweight tag where an annotated one was pushed.
+          git fetch -q --force origin "+refs/tags/$TAG:refs/tags/$TAG"
+          git show origin/main:.github/allowed_signers > "$RUNNER_TEMP/allowed_signers"
+          git -c gpg.minTrustLevel=fully -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/allowed_signers" tag -v "$TAG" ||
+            refuse "$TAG does not verify against main's .github/allowed_signers"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          [ "$cargo_version" = "$version" ] || refuse "Cargo.toml's [workspace.package] is version $cargo_version, not $version"
+          package_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head -1)"
+          [ "$package_version" = "$version" ] || refuse "package.json is version $package_version, not $version"
+          grep -q -F "## [$version] - " CHANGELOG.md || refuse "CHANGELOG.md has no '## [$version] - <date>' section"
+      - name: The commit passed ci.yml; platforms.yml's pass, if any
+        id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          runs() {
+            gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$GITHUB_SHA&per_page=100" \
+              --jq '.workflow_runs[] | "\(.conclusion // .status) \(.html_url)"'
+          }
+          ci="$(runs ci.yml)"
+          grep -q '^success ' <<< "$ci" ||
+            { echo "::error::no ci.yml run on $GITHUB_SHA passed: $(tr '\n' ' ' <<< "${ci:-none ran}")"; exit 1; }
+          platforms="$(runs platforms.yml)"
+          if grep -q '^success ' <<< "$platforms"; then echo "platforms=passed" >> "$GITHUB_OUTPUT"; fi
+
+  platforms:
+    needs: check
+    if: needs.check.outputs.platforms != 'passed'
+    permissions:
+      contents: read
+    # actionlint 1.7.12 rejects the `$/` form zizmor asks for (rhysd/actionlint#711).
+    uses: ./.github/workflows/platforms.yml # zizmor: ignore[self-repository]
+    # Tests, which ship nothing: the bucket's key alone, as the nightly holds it.
+    secrets:
+      SCCACHE_S3_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
+      SCCACHE_S3_SECRET: ${{ secrets.SCCACHE_S3_SECRET }}
+
+  mac-build:
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node, Bun, pnpm, Go and Rust at .mise.toml's lines, verified against mise.lock.
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: --locked
+      - name: Check the Electron pin
+        run: bash engine/crates/taji/scripts/electron_pin.sh
+      # uv, for `make setup`'s python.sh (which pins its own 0.13.10).
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      # The toolchain rust-toolchain.toml pins; rustup does not install it on first use.
+      - run: rustup toolchain install
+      - run: make setup
+      # stage.sh's notices.
+      - run: cargo install --locked --features cli cargo-about@0.9.3
+      - run: bash engine/crates/taji/scripts/package.sh mac build
+        env:
+          TAJI_COMMIT: ${{ github.sha }}
+      # The artifact's zip drops the bundle's symlinks and modes; a tar keeps them.
+      - run: tar -cf target/Taji-mac-unsigned.tar -C target Taji.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-mac-unsigned.tar
+          archive: false
+          retention-days: 1
+
+  mac-sign:
+    needs: mac-build
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # package.sh, at the built commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-mac-unsigned.tar
+          path: target
+      - run: tar -xf target/Taji-mac-unsigned.tar -C target
+      - name: Configure signing keychain and notary credentials
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          P12_PATH="$RUNNER_TEMP/signing.p12"
+          P8_PATH="$RUNNER_TEMP/AuthKey.p8"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          # -x: codesign can use the private key, and nothing can export it.
+          printf '%s' "$MACOS_SIGNING_P12" | base64 --decode > "$P12_PATH"
+          security import "$P12_PATH" -P "$MACOS_SIGNING_P12_PASSWORD" -f pkcs12 -k "$KEYCHAIN_PATH" -T /usr/bin/codesign -x
+          rm -f "$P12_PATH"
+
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          # shellcheck disable=SC2046 # one keychain path per line, no spaces on the runner
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+
+          printf '%s\n' "$ASC_PRIVATE_KEY_P8" > "$P8_PATH"
+          xcrun notarytool store-credentials taji-release \
+            --key "$P8_PATH" \
+            --key-id "$ASC_KEY_ID" \
+            --issuer "$ASC_ISSUER_ID" \
+            --keychain "$KEYCHAIN_PATH"
+          rm -f "$P8_PATH"
+      - name: Read the signing identity
+        run: |
+          IDENTITY="$(security find-identity -v -p codesigning "$RUNNER_TEMP/signing.keychain-db" |
+            sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p')"
+          [[ $(grep -c . <<< "$IDENTITY") == 1 ]] ||
+            { echo "::error::the keychain holds $(grep -c . <<< "$IDENTITY") Developer ID Application identities, not one"; exit 1; }
+          echo "TAJI_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+      - run: bash engine/crates/taji/scripts/package.sh mac sign
+        env:
+          TAJI_NOTARY_PROFILE: taji-release
+      - name: Verify the app's and the image's notarization
+        run: |
+          codesign --verify --deep --strict target/Taji.app
+          xcrun stapler validate target/Taji.app
+          spctl -a -vv -t exec target/Taji.app
+          SPCTL_OUT="$(spctl -a -vv -t open --context context:primary-signature target/Taji.dmg 2>&1)"
+          echo "$SPCTL_OUT"
+          grep -q "Notarized Developer ID" <<< "$SPCTL_OUT"
+          xcrun stapler validate target/Taji.dmg
+      - run: mv target/Taji.dmg target/Taji-macos-arm64.dmg
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push'
+        with:
+          subject-path: target/Taji-macos-arm64.dmg
+      # Unzipped, the artifact is the file itself, named after it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-macos-arm64.dmg
+          archive: false
+          retention-days: 1
+      - name: Delete temporary keychain
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
+          fi
+
+  windows-build:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      XWIN_VERSION: "17"
+      XWIN_SDK_VERSION: "10.0.26100"
+      XWIN_CRT_VERSION: "14.44.17.14"
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: --locked
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - run: rustup toolchain install
+      # cargo-xwin builds for it; rust-toolchain.toml does not list it.
+      - run: rustup target add x86_64-pc-windows-msvc
+      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
+      - run: make setup
+      - run: cargo install --locked --features cli cargo-about@0.9.3
+      - run: cargo install --locked cargo-xwin@0.24.1
+      # The image's clang stops at 18 and the MSVC STL wants 19 (stage.sh); 21 is the version release builds use.
+      - name: Install LLVM 21's clang-cl and lld-link
+        env:
+          LLVM: LLVM-21.1.8-Linux-X64
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$LLVM.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM.tar.xz"
+          echo "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b  $RUNNER_TEMP/$LLVM.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$LLVM.tar.xz" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/$LLVM.tar.xz"
+          echo "$RUNNER_TEMP/$LLVM/bin" >> "$GITHUB_PATH"
+      - run: bash engine/crates/taji/scripts/package.sh windows build
+        env:
+          TAJI_COMMIT: ${{ github.sha }}
+      - run: tar -cf target/Taji-windows-unsigned.tar -C target Taji-win32-x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-windows-unsigned.tar
+          archive: false
+          retention-days: 1
+
+  windows-sign:
+    needs: windows-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # package.sh, taji.nsi and the icon, at the built commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-windows-unsigned.tar
+          path: target
+      - run: tar -xf target/Taji-windows-unsigned.tar -C target
+      # makensis 3 for the installer and osslsigncode to verify it.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis osslsigncode
+      - name: Install jsign
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jsign_7.6_all.deb" https://github.com/ebourg/jsign/releases/download/7.6/jsign_7.6_all.deb
+          echo "0fef4c11fde986d04134bd59d9bb241226170c84fd14c5285811ca27ee0c6dbc  $RUNNER_TEMP/jsign_7.6_all.deb" | sha256sum -c -
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/jsign_7.6_all.deb"
+      # package.sh fetches its Trusted Signing token from this session.
+      - uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: bash engine/crates/taji/scripts/package.sh windows sign
+        env:
+          TAJI_SIGN_ALIAS: ${{ vars.TAJI_SIGN_ALIAS }}
+      # Trusted Signing's certificates and timestamps chain to Microsoft's identity root, which Ubuntu's CA bundle lacks.
+      - name: Verify the installer's Authenticode signature
+        run: |
+          ROOT="$RUNNER_TEMP/ms-identity-root-2020"
+          curl -fsSL -o "$ROOT.crt" "https://www.microsoft.com/pkiops/certs/Microsoft%20Identity%20Verification%20Root%20Certificate%20Authority%202020.crt"
+          echo "5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270  $ROOT.crt" | sha256sum -c -
+          openssl x509 -inform DER -in "$ROOT.crt" -out "$ROOT.pem"
+          osslsigncode verify -CAfile "$ROOT.pem" -TSA-CAfile "$ROOT.pem" -in target/Taji-Setup.exe
+      - run: mv target/Taji-Setup.exe target/Taji-windows-x64-setup.exe
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push'
+        with:
+          subject-path: target/Taji-windows-x64-setup.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-windows-x64-setup.exe
+          archive: false
+          retention-days: 1
+
+  # Boots what ships: the signed app's kernel, headless, then quits it. No secret, so the code built under the toolchains
+  # runs nowhere one is held.
+  mac-smoke:
+    needs: mac-sign
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # boot.sh, at the built commit.
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-macos-arm64.dmg
+          path: ${{ runner.temp }}
+      - run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/Taji-macos-arm64.dmg"
+          echo "KERNEL=$RUNNER_TEMP/dmg/Taji.app/Contents/Resources/bin/taji" >> "$GITHUB_ENV"
+      - &smoke
+        name: Boot the shipped kernel headless and quit it
+        run: |
+          . engine/crates/taji/scripts/boot.sh
+          # Windows' C:/… form, which bash and the kernel both read.
+          scratch() { (cd "$(mktemp -d)" && { pwd -W 2> /dev/null || pwd; }); }
+          STATE=$(scratch)
+          TAJI_STORE_DIR=$(scratch)
+          TAJI_HOME=$(scratch)
+          export TAJI_STORE_DIR TAJI_HOME TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1
+          taji_boot "$STATE" "$RUNNER_TEMP/smoke.log" "$KERNEL"
+          TAJI_STATE_DIR=$STATE TAJI_WIRE=0 "$KERNEL" quit
+          wait "$PID"
+
+  windows-smoke:
+    needs: windows-sign
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-windows-x64-setup.exe
+          path: ${{ runner.temp }}
+      # Per-user, into %LOCALAPPDATA%\Programs\Taji (taji.nsi); it then opens the window, whose kernel holds its own state.
+      - run: |
+          MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/Taji-windows-x64-setup.exe" /S
+          echo "KERNEL=$(cygpath -m "$LOCALAPPDATA")/Programs/Taji/resources/bin/taji.exe" >> "$GITHUB_ENV"
+      - *smoke
+      # The checkout's .python, which drives written_gate.sh's wire.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - run: bash engine/crates/taji/scripts/python.sh .python
+      # The installed package's write. Windows Server lacks the process security environment, so its kernel's sandbox gate
+      # refuses each write, and the gate holds that refusal; a write under the process container waits on a runner that has it.
+      - env:
+          WRITTEN_GATE_SANDBOX: refused
+        run: bash engine/crates/taji/scripts/written_gate.sh "$(cygpath -m "$LOCALAPPDATA")/Programs/Taji/resources"
+
+  # No secret: the .deb is unsigned (dpkg checks none), so the attestation and SHA256SUMS are its check.
+  linux-build:
+    needs: check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: --locked
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - run: rustup toolchain install
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
+      - run: make setup
+      - run: cargo install --locked --features cli cargo-about@0.9.3
+      - run: bash engine/crates/taji/scripts/package.sh linux build
+        env:
+          TAJI_COMMIT: ${{ github.sha }}
+      - run: dpkg-deb -I target/Taji-linux-x64.deb && dpkg-deb -c target/Taji-linux-x64.deb
+      - run: mv target/Taji-linux-x64.deb target/Taji-linux-x64.deb.unattested
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-linux-x64.deb.unattested
+          archive: false
+          retention-days: 1
+
+  # Runs no build code. The maintainer scripts and the AppArmor profile run as root on install, and the build job ran
+  # third-party code, so they must be the commit's own, byte for byte.
+  linux-attest:
+    needs: linux-build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-linux-x64.deb.unattested
+          path: target
+      - name: The root-run files are the commit's
+        run: |
+          deb=target/Taji-linux-x64.deb.unattested
+          dpkg-deb -e "$deb" "$RUNNER_TEMP/control"
+          cmp "$RUNNER_TEMP/control/postinst" window/linux/postinst
+          cmp "$RUNNER_TEMP/control/prerm" window/linux/prerm
+          [ ! -e "$RUNNER_TEMP/control/preinst" ] && [ ! -e "$RUNNER_TEMP/control/postrm" ]
+          dpkg-deb --fsys-tarfile "$deb" | tar -xO ./etc/apparmor.d/taji-window | cmp - window/linux/apparmor
+          mv "$deb" target/Taji-linux-x64.deb
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push'
+        with:
+          subject-path: target/Taji-linux-x64.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Taji-linux-x64.deb
+          archive: false
+          retention-days: 1
+
+  # Stock Ubuntu: the user-namespace restriction stays on, as a user's is.
+  linux-smoke:
+    needs: linux-attest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-linux-x64.deb
+          path: ${{ runner.temp }}
+      - run: sudo apt-get update && sudo apt-get install -y "$RUNNER_TEMP/Taji-linux-x64.deb" xvfb jq
+      - name: Installed as a user's, nothing system-wide loosened
+        run: |
+          [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1 ]
+          sudo aa-status | grep -qw taji-window
+          [ ! -u /opt/Taji/chrome-sandbox ]
+          [ "$(readlink -f /usr/bin/taji)" = /opt/Taji/resources/bin/taji ]
+      - name: The kernel runs a bundled plugin in bubblewrap
+        run: |
+          . engine/crates/taji/scripts/boot.sh
+          STATE=$(mktemp -d)
+          TAJI_STORE_DIR=$(mktemp -d)
+          TAJI_HOME=$(mktemp -d)
+          export TAJI_STORE_DIR TAJI_HOME TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1
+          taji_boot "$STATE" "$RUNNER_TEMP/smoke.log" /usr/bin/taji
+          plugins=$(curl -sf -H "x-taji-token: $TOKEN" "localhost:$PORT/read/plugins")
+          TAJI_STATE_DIR=$STATE TAJI_WIRE=0 taji quit
+          wait "$PID"
+          jq -e '.[] | select(.id == "taji-gex") | .enabled' <<< "$plugins"
+          ! jq -r '.[] | select(.enabled | not) | .reason' <<< "$plugins" | grep -i sandbox | grep -iv network
+      # The window's kernel inherits its profile (an unconfined-mode profile ignores exec rules), whose `userns` lets the
+      # network gate pass: a Python data worker, a network process, starts under Ubuntu's own unpriv_bwrap.
+      - name: The window opens sandboxed and its kernel runs a network worker in bubblewrap
+        run: |
+          STATE=$HOME/.local/share/taji
+          xvfb-run -a /opt/Taji/Taji > "$RUNNER_TEMP/window.log" 2>&1 &
+          for _ in $(seq 300); do [ -s "$STATE/wire-token" ] && break; sleep 0.2; done
+          [ -s "$STATE/wire-token" ] || { cat "$RUNNER_TEMP/window.log"; exit 1; }
+          # The wire port's listener: the sandbox gate's canary runs the kernel's binary too.
+          kernel=$(ss -Hltnp "sport = :$(cat "$STATE/wire-port")" | grep -om1 'pid=[0-9]*' | cut -d= -f2)
+          label=$(cat "/proc/$kernel/attr/current")
+          [ "$label" = "taji-window (unconfined)" ] || { echo "the kernel runs as $label"; exit 1; }
+          worker=""
+          for _ in $(seq 120); do
+            worker=$(pgrep -f 'python3\.15 .*boot\.py --worker' | head -1) && [ -n "$worker" ] && break
+            sleep 1
+          done
+          [ -n "$worker" ] || { echo "no Python worker started"; exit 1; }
+          label=$(cat "/proc/$worker/attr/current")
+          [[ $label == "bwrap//&unpriv_bwrap "* ]] || { echo "the worker runs as $label"; exit 1; }
+          taji quit
+          if grep -Ei 'FATAL|sandbox' "$RUNNER_TEMP/window.log"; then exit 1; fi
+
+  # A sample of the scenes, not every one (a full run is minutes): `reach.ts` exits with its FAIL count.
+  # docs/contribute/testing.md names the globs. Too heavy for every pull request, so a release runs it.
+  scenes:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: node pnpm bun
+      - run: pnpm install --frozen-lockfile
+      # The phone's engine is iOS Safari: Playwright's WebKit, with its system libraries.
+      - run: pnpm --filter @taji/ui exec playwright-core install --with-deps webkit
+      # Egress refused to the group `offline <command>` runs in, loopback open: a scene that dials out fails.
+      - &offline
+        run: |
+          sudo groupadd offline && sudo usermod -aG offline "$USER"
+          for table in iptables ip6tables; do sudo "$table" -A OUTPUT -m owner --gid-owner offline ! -o lo -j REJECT; done
+          sudo tee /usr/local/bin/offline > /dev/null <<'EOF'
+          #!/usr/bin/env bash
+          exec sg offline -c "$(printf '%q ' "$@")"
+          EOF
+          sudo chmod +x /usr/local/bin/offline
+      # The runner's Google Chrome, which `reach.ts` launches.
+      - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach" --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'
+      - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach-webkit" --engine webkit
+
+  # Every scene plays and settles in the production build: `eiddump.ts` exits 1 on any `!error` row.
+  eiddump:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+          install_args: node pnpm bun
+      - run: pnpm install --frozen-lockfile
+      - *offline
+      - env:
+          SHARD: ${{ matrix.shard }}
+        run: offline pnpm --filter @taji/ui exec bun run mock/app/eiddump.ts "$RUNNER_TEMP/eid.tsv" --shard "$SHARD/6"
+      - if: failure()
+        run: grep -P '\t!error\t' "$RUNNER_TEMP/eid.tsv"
+
+  draft:
+    needs: [check, platforms, mac-smoke, windows-smoke, linux-smoke, scenes, eiddump]
+    # platforms is skipped where platforms.yml already passed on the commit.
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.mac-smoke.result == 'success' &&
+      needs.windows-smoke.result == 'success' && needs.linux-smoke.result == 'success' && needs.scenes.result == 'success' &&
+      needs.eiddump.result == 'success' && (needs.platforms.result == 'success' ||
+      needs.platforms.result == 'skipped' && needs.check.outputs.platforms == 'passed')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-macos-arm64.dmg
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-windows-x64-setup.exe
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Taji-linux-x64.deb
+          path: dist
+      # A draft, never published here: the maintainer completes and publishes it.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/Taji-macos-arm64.dmg dist/Taji-windows-x64-setup.exe dist/Taji-linux-x64.deb --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/Taji-macos-arm64.dmg dist/Taji-windows-x64-setup.exe dist/Taji-linux-x64.deb --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "Taji ${TAG#v}"
+          fi

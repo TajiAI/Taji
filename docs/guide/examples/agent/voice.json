@@ -1,0 +1,119 @@
+[
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "fields": [
+      "key"
+    ],
+    "state": "unlinked",
+    "error": null,
+    "voices": [
+      {
+        "id": "marin",
+        "name": "Marin",
+        "tone": "Recommended by OpenAI"
+      },
+      {
+        "id": "cedar",
+        "name": "Cedar",
+        "tone": "Recommended by OpenAI"
+      },
+      {
+        "id": "alloy",
+        "name": "Alloy",
+        "tone": null
+      },
+      {
+        "id": "ash",
+        "name": "Ash",
+        "tone": null
+      },
+      {
+        "id": "ballad",
+        "name": "Ballad",
+        "tone": null
+      },
+      {
+        "id": "coral",
+        "name": "Coral",
+        "tone": null
+      },
+      {
+        "id": "echo",
+        "name": "Echo",
+        "tone": null
+      },
+      {
+        "id": "sage",
+        "name": "Sage",
+        "tone": null
+      },
+      {
+        "id": "shimmer",
+        "name": "Shimmer",
+        "tone": null
+      },
+      {
+        "id": "verse",
+        "name": "Verse",
+        "tone": null
+      }
+    ]
+  },
+  {
+    "id": "gemini",
+    "name": "Gemini",
+    "fields": [
+      "key"
+    ],
+    "state": "unlinked",
+    "error": null,
+    "voices": [
+      {
+        "id": "Kore",
+        "name": "Kore",
+        "tone": "Firm"
+      },
+      {
+        "id": "Charon",
+        "name": "Charon",
+        "tone": "Informative"
+      },
+      {
+        "id": "Sulafat",
+        "name": "Sulafat",
+        "tone": "Warm"
+      },
+      {
+        "id": "Iapetus",
+        "name": "Iapetus",
+        "tone": "Clear"
+      },
+      {
+        "id": "Erinome",
+        "name": "Erinome",
+        "tone": "Clear"
+      },
+      {
+        "id": "Schedar",
+        "name": "Schedar",
+        "tone": "Even"
+      },
+      {
+        "id": "Vindemiatrix",
+        "name": "Vindemiatrix",
+        "tone": "Gentle"
+      },
+      {
+        "id": "Achird",
+        "name": "Achird",
+        "tone": "Friendly"
+      },
+      {
+        "id": "Puck",
+        "name": "Puck",
+        "tone": "Upbeat"
+      }
+    ]
+  }
+]

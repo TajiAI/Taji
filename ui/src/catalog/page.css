@@ -1,0 +1,47 @@
+/* The Catalog page, scoped, on the page recipe (packages/kit/ui/page.css): the head, the search, the kinds' tabs and one
+   flat table. Its breakpoint is its own width (`container: catalog`): under 600px each row stacks as a card. */
+.catalog{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;
+  color:var(--ink);font:400 var(--fs-page-body)/var(--lh-page) var(--sans)}
+.cat-main{flex:1;min-height:0;overflow:auto;container:catalog/inline-size;scrollbar-color:var(--scrollbar-thumb) transparent;
+  padding:var(--sp-32) clamp(var(--sp-16),2.5vw,var(--sp-32)) var(--sp-48)}
+.cat-page{max-width:1320px;margin:0 auto;display:flex;flex-direction:column;gap:var(--sp-16)}
+.catalog h1{margin:0;font-size:var(--fs-page-title);font-weight:500;letter-spacing:-0.02em;line-height:1.25}
+.catalog .purpose{margin:var(--sp-6) 0 0;color:var(--ink-2)}
+
+.cat-find{display:flex;align-items:center;gap:var(--sp-8);height:36px;max-width:480px;padding:0 var(--sp-12);
+  border-radius:var(--r-control);background:var(--well);box-shadow:var(--rim-well);color:var(--ink-2)}
+.cat-find:hover{background:var(--well-hover);box-shadow:var(--rim-well-hover)}
+.cat-find:focus-within{background:var(--well-hover);box-shadow:var(--rim-focus)}
+.cat-find input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui);outline:none}
+.cat-find input::placeholder{color:var(--ink-2)}
+.cat-said{margin:0;font-size:var(--fs-table-2);color:var(--ink-2)}
+
+/* a row: its name over what it is, then plain words in ink tones; the act at the right */
+.catalog .tbl td{height:auto;padding-top:var(--sp-12);padding-bottom:var(--sp-12);vertical-align:top}
+.catalog .tbl td:is(.cat-name,.cat-ready,.cat-badge){white-space:normal}
+.cat-title{display:block}
+.cat-about{display:block;margin-top:var(--sp-2);font-size:var(--fs-table-3);font-weight:400;color:var(--ink-2)}
+.cat-ready [data-state="link"],.cat-ready [data-state="none"]{color:var(--ink)}
+.catalog .tbl td.cat-act{overflow:visible;text-align:right}
+/* a focusable row's ring inside it: outside, `.tbl`'s overflow cuts its sides and the last row's bottom */
+.catalog .tbl tr:focus-visible{outline-offset:-3px}
+
+.cat-sheet{display:grid;padding:0 0 calc(var(--sp-8) + env(safe-area-inset-bottom))}
+.cat-sheet-item{display:flex;align-items:center;width:100%;min-height:48px;padding:0 20px;border:0;background:none;color:var(--ink);font:inherit;text-align:left}
+
+@container catalog (width < 600px){
+  .catalog .tbl :is(table,tbody,tr,td){display:block;width:auto}
+  .catalog .tbl :is(thead,colgroup){display:none}
+  .catalog .tbl tr{padding:var(--sp-12) 0;border-bottom:1px solid var(--line)}
+  .catalog .tbl td{height:auto;padding:var(--sp-2) var(--sp-16);border-bottom:0;white-space:normal}
+  .catalog .tbl td.cat-act{padding-top:var(--sp-8);text-align:left}
+  .catalog .tbl td:empty{display:none}
+}
+
+/* a touch screen: every act and tab a 44px target */
+@media (pointer:coarse){
+  .catalog :is(.act,.seg-btn){min-width:44px;min-height:44px}
+  .catalog .seg{height:48px}
+  .cat-find{height:44px}
+}
+@media (forced-colors:active){.cat-find{border:1px solid CanvasText}.cat-find:focus-within{outline:2px solid Highlight}}

@@ -1,0 +1,3 @@
+/* The one pane fills the never-shown page, whose size `window/src/main.ts` sets. */
+.capture{position:fixed;inset:0;display:flex;margin:0;background:var(--surface-1)}
+.capture>.grid-col,.capture .pane{display:flex;flex:1}

@@ -1,0 +1,59 @@
+[package]
+name = "taji-alpaca"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
+
+reqwest.workspace = true
+serde = { workspace = true }
+# `raw_value`: a batch page cut per name with its values untouched.
+serde_json = { workspace = true, features = ["raw_value"] }
+bytes = "1"
+chrono = { workspace = true }
+jiff = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time", "rt-multi-thread", "macros"] }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
+log.workspace = true
+# `exec/` module: OrderIntent quantities (`OrderKind::Equity.qty`) are
+# `rust_decimal::Decimal`; needed to name the type (`Decimal::ZERO`, `.trunc()`,
+# `.fract()`) in `exec::orders`'s strictness checks.
+rust_decimal.workspace = true
+# Alpaca's WS supports application/msgpack content-type (matches alpaca-py /
+# alpaca-go SDK defaults); ~2-3× bandwidth reduction + ~5× decode speedup
+# vs JSON. Decoded via rmp-serde with the same serde-derived structs.
+# No permessage-deflate (RFC 7692): tungstenite 0.30 does not implement it;
+# msgpack alone captures the bulk of the bandwidth + decode-speed win.
+rmp-serde = "1"
+# Untyped msgpack Value with native Ext-type support. Used by
+# `decode_envelopes_msgpack` to handle the standard msgpack Timestamp
+# Ext type (-1) that Alpaca emits for trade/bar `t` fields. Decode goes:
+# bytes → rmpv::Value → walk-and-convert Ext-timestamps to RFC3339
+# strings → serde_json::Value. See live.rs::rmpv_to_json_value.
+rmpv = "1"
+
+[features]
+# `Alpaca::over`: a source whose every read goes through a test's client, for
+# taji-trading's tests.
+test-support = []
+
+[dev-dependencies]
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
+# The source's tests read its typed rows' columns.
+arrow = { version = "60", default-features = false }
+taji-brokerage = { workspace = true, features = ["egress-harness"] }
+taji-live = { path = "../../substrate/taji-live" }
+# `exec::orders`/`exec::mod` tests construct `taji_brokerage::intent::OrderIntent`
+# fixtures, whose `intent_id: Uuid` field requires `Uuid::now_v7()`.
+uuid.workspace = true
+tokio = { workspace = true, features = ["net", "test-util"] }
+wiremock.workspace = true
+zeroize = "1.9"
+
+[lints]
+workspace = true

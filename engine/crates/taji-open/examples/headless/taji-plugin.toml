@@ -1,0 +1,36 @@
+id = "fake"
+name = "Fake"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+about = "The headless suite's made-up market: one equity, FAKE, its 1m and daily bars, a quote now, a two-level book and three prints, an option chain, every bar price a function of its minute; FAKE00 to FAKE19, whose bars drift up after each planted jump, with earnings and statistics rows on the jumps; FAKEGAP's levels, a call wall its bars cross, and two of FAKE's, a wall its quote crosses."
+free = true
+
+[[sources]]
+id = "fake"
+reads = [
+  { class = "equity", product = "fake.levels", span = "history" },
+  { class = "equity", product = "fake.levels", span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "levels"
+description = "Planted walls: one row per session of FAKEGAP, at its open, and two of FAKE."
+shape = "values"
+columns = [
+  { name = "ts_utc", type = "int", doc = "The session's regular open." },
+  { name = "spot", type = "decimal", unit = "price", doc = "The open's price." },
+  { name = "net", type = "float", doc = "Planted net exposure: its sign is the regime." },
+  { name = "call_wall", type = "decimal", unit = "price" },
+  { name = "put_wall", type = "decimal", unit = "price" },
+]
+
+[[ui.layers]]
+id = "fake.walls"
+label = "Fake walls"
+product = "fake.levels"
+renderer = "taji.levels"
+slot = "above"
+style = [
+  { name = "columns", type = "string", default = "call_wall,put_wall", doc = "Which price columns draw, comma-separated." },
+  { name = "emphasis", type = "string", default = "call_wall", doc = "The column drawn solid in the accent." },
+]

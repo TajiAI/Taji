@@ -1,0 +1,11 @@
+id = "moves"
+name = "Moves"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[grants]
+reads = ["quotes"]
+
+[[ui.panes]]
+kind = "moves.board"
+label = "Moves"

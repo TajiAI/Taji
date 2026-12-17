@@ -1,0 +1,26 @@
+id = "rank"
+name = "Rank"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.py"]
+
+[process.python]
+
+[grants]
+reads = ["bars"]
+
+[[sources]]
+id = "rank"
+reads = [{ class = "crypto", product = "rank.score", span = "history" }]
+
+[[products]]
+name = "score"
+description = "Each minute scored by its place in the hour."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "score", type = "float" },
+]

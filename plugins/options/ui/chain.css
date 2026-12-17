@@ -1,0 +1,79 @@
+/* The Option chain's wide table, its head and statistics: shared with a fork of the chain, so plain CSS. The hues no
+   token holds are named once here. */
+.ox,.ox-pop,.ob-dlg{--ox-itm:rgb(24 6 7);--ox-near-ink:rgb(247 124 128);--ox-near:var(--st-problem-bg);
+  --ox-shade:rgb(255 255 255 / 5%);--ox-fill:rgb(255 255 255 / 10%);--ox-fill-hover:rgb(255 255 255 / 19%);--ox-rule:rgb(255 255 255 / 10%);
+  --ox-dots:rgb(255 255 255 / 25%);--ox-ticket:rgb(32 32 32 / 60%);--ox-ticket-shadow:0 12px 32px 9px rgb(0 0 0 / 25%)}
+.ox{flex:1;position:relative;display:flex;min-width:0;min-height:0;overflow:clip;background:var(--agent);color:var(--ink);
+  font-size:var(--fs-ui);line-height:var(--lh-body);outline:none}
+.ox-content{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+
+/* ── the chain: 13px tabular, rows 40, no dividers ── */
+.ox-chain{flex:1;min-height:0;display:flex;flex-direction:column}
+.ox-filters{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8);padding:12px 20px 0;margin-bottom:0}
+.ox-quote{color:var(--ink-2);font-size:var(--fs-body)}
+.ox-asof{color:var(--ink-3);font-size:var(--fs-dense)}
+.ox-said{margin:0;padding:12px 20px;color:var(--ink-2)}
+/* the head's option statistics (strip.tsx): label and figure pairs, wrapping as the pane narrows, the source at the end;
+   a pair's 6px inset lines its words up with the filters' 20px */
+.oxs{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;margin:0;padding:8px 14px 0;font-size:var(--fs-body);font-variant-numeric:tabular-nums}
+.oxs-cell{display:inline-flex;align-items:baseline;gap:6px;height:24px;padding:0 6px;border-radius:var(--r-chip);white-space:nowrap;cursor:default}
+.oxs-cell:hover{background:var(--surface-2)}
+.oxs-l{color:var(--ink-2);font-size:var(--fs-dense)}
+.oxs-v{color:var(--ink);font-weight:500;line-height:24px}
+.oxs-cell[data-none] .oxs-v{color:var(--ink-3);font-weight:400}
+.oxs-via{margin-left:auto;padding:0 6px;color:var(--ink-3);font-size:var(--fs-dense);white-space:nowrap}
+.oxs-note{color:var(--ink-3);font-size:var(--fs-dense)}
+.oxs-need{gap:12px;padding:8px 20px 0;color:var(--ink-2)}
+.oxs-link.act{height:24px}
+.ox-table{flex:1;min-height:0;margin-top:12px;overflow:auto;scroll-padding-top:113px;outline:none;font-size:var(--fs-body);font-variant-numeric:tabular-nums}
+.ox-head{position:sticky;top:0;z-index:3;background:var(--agent);color:var(--ink-2);font-weight:700}
+.ox-h1,.ox-h2,.ox-row{display:flex;box-sizing:border-box}
+.ox-h1{height:32px;border-bottom:1px solid var(--ox-rule)}
+.ox-h1>span{flex:1 1 0}
+.ox-h1 .ox-mid{grid-template-columns:1fr 1fr;border-color:transparent}
+.ox-h1 .ox-mid>span{display:flex;align-items:center;padding-left:8px}
+.ox-h2{height:41px;border-bottom:1px solid var(--ox-rule)}
+.ox-h2 .ox-c{justify-content:flex-start}
+.ox-h2 .ox-mid>span{display:flex;align-items:center;justify-content:center}
+/* each side's whole columns that fit (ChainMode `sideFit`), scrolled together, the row centred on the strike */
+.ox-h2,.ox-row{justify-content:center}
+.ox-sx{flex:0 0 var(--ox-fit);min-width:0;overflow-x:auto;scrollbar-width:none}
+.ox-sx::-webkit-scrollbar{display:none}
+.ox-row .ox-sx{overflow-x:hidden}
+.ox-sx:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
+.ox-cols{display:flex;height:100%}
+.ox-c{flex:none;box-sizing:border-box;display:flex;align-items:center;justify-content:flex-end;padding:0 8px;white-space:nowrap;overflow:hidden}
+.ox-mid{flex:none;box-sizing:border-box;display:grid;grid-template-columns:82px 82px 146px 82px 82px;width:476px;border-inline:1px solid var(--line)}
+.ox-k{display:flex;align-items:center;justify-content:center}
+.ox-group{position:relative}
+.ox-exp{position:sticky;top:73px;z-index:2;display:flex;align-items:center;gap:var(--sp-8);box-sizing:border-box;width:100%;height:40px;padding-left:8px;
+  border-bottom:1px solid var(--ox-rule);background:var(--ox-fill);backdrop-filter:blur(24px);color:var(--ink)}
+.ox-exp .shut{transform:rotate(-90deg)}
+.ox-exp .ox-dte{justify-content:center;min-width:40px;height:24px;padding:4px;box-sizing:border-box;background:var(--ox-fill);font-size:var(--fs-body);font-weight:400}
+.ox-dim{color:var(--ink-3)}
+.ox-dte{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:var(--r-chip);font-size:var(--fs-micro);font-weight:600;white-space:nowrap}
+.ox-rows{padding-bottom:15px}
+.ox-row{height:40px}
+/* a side is its scrolled cells and its Bid and Ask: shaded in the money, lit hovered or staged; the strike never */
+.ox-row[data-itm="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-itm="put"] :is(.ox-sx.put,.ox-q.put){background:var(--ox-shade)}
+.ox-row[data-lit~="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-lit~="put"] :is(.ox-sx.put,.ox-q.put){background:var(--surface-2)}
+.ox-row:has(:is(.ox-sx.call,.ox-q.call):hover) :is(.ox-sx.call,.ox-q.call),.ox-row:has(:is(.ox-sx.put,.ox-q.put):hover) :is(.ox-sx.put,.ox-q.put){background:var(--surface-2)}
+.ox-q{display:flex;align-items:center}
+.ox-q.bid{justify-content:flex-end;padding:0 4px 0 8px}
+.ox-q.ask{justify-content:flex-start;padding:0 8px 0 4px}
+.ox-none{width:70px;text-align:center;color:var(--ink-3)}
+.ox-qb{box-sizing:border-box;width:70px;height:24px;padding:4px 8px;border-radius:var(--r-chip);background:var(--ox-fill);font-weight:700;cursor:pointer}
+.ox-qb.bid{color:var(--ox-sell)}
+.ox-qb.ask{color:var(--ox-buy)}
+.ox-qb:hover:not(:disabled){background:var(--ox-fill-hover)}
+.ox-qb.bid[aria-pressed="true"]{background:var(--ox-sell);color:var(--on-accent)}
+.ox-qb.ask[aria-pressed="true"]{background:var(--ox-buy);color:var(--on-accent)}
+.ox-qb:disabled{opacity:.4;cursor:default}
+/* the spot: a pill on a dotted rule, 15px under the strike above it */
+.ox-spot{position:relative;display:flex;align-items:center;justify-content:center;height:40px;margin-top:15px}
+.ox-spot::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dotted var(--ox-dots)}
+.ox-pill{position:relative;display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:var(--r-pill);background:var(--menu-bg);font-weight:700;white-space:nowrap}
+.ox-note{margin:0;padding:8px 20px 0;color:var(--over)}
+@media (prefers-reduced-transparency:reduce){
+  .ox-exp{background:linear-gradient(var(--ox-fill) 0 0) var(--agent);backdrop-filter:none}
+}

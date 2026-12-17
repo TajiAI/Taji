@@ -1,0 +1,14 @@
+/* The film layer over the whole window, above everything Taji draws (`.site-reads-at` 50, the prompt 19-20, popups to 70).
+   Its parts take no pointer: the film is watched, not used. */
+.film-layer{position:fixed;inset:0;z-index:100;pointer-events:none}
+:root[data-film]{
+  /* The agent's own mark and send, as the prototype's: no Taji token carries Claude's orange. */
+  --film-claude:#d97757;
+  --film-ease:cubic-bezier(.2,.8,.2,1);
+  --film-lit-glow:0 0 22px color-mix(in srgb,var(--accent) 60%,transparent)}
+/* The storyboard's orb is bright. */
+:root[data-film] .prompt-orb:not([data-shown]){opacity:1}
+/* The canvas keeps Taji's own name for it, which the toast stack is placed by (`shell/notices.css`); the film lays the stack
+   low on the chart, left of centre, as the storyboard does, clear of the last bars, the bracket and the call wall. */
+:root[data-film] .fr-center{anchor-name:--chart-card,--film-canvas}
+:root[data-film] .notices{top:calc(anchor(top) + 300px);left:calc(anchor(left) + 390px)}
