@@ -15,6 +15,7 @@ import { QuitButton } from "../shell/Quit";
 import { nextStep, stepsFor, type Step } from "../shell/first";
 import { keep, type LinkNode, useNode } from "@taji/plugin";
 import { Art, Lead } from "./Hero";
+import Plugins from "./Plugins";
 import Progress from "./Progress";
 
 // Loaded when the board first shows: the welcome draws without it.
@@ -25,8 +26,6 @@ const Connections = lazy(() => import("../connections/Page"));
 
 /** A browser tab has no view to unlock in. */
 const UNAVAILABLE = "Unlock your vault in Taji's window.";
-/** The plugins every Taji carries, as the Plugins step names them. */
-const BUILT_IN = ["taji-orderflow", "taji-gex", "taji-darkpool", "taji-sectors"];
 
 export default function First({ link, onContinue }: { link: LinkNode | undefined; onContinue: () => void }) {
   const vault = vaultOf(link);
@@ -76,8 +75,6 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
     return () => welcomeUp(false);
   }, [holding]);
 
-  const plugins = useNode<{ id: string; name: string }[]>("plugins").data;
-  const builtIn = BUILT_IN.flatMap((id) => plugins?.find((row) => row.id === id) ?? []);
   const floor = useNode("ui").data?.floor ?? null;
 
   const sheetOpen = useLinkOpen();
@@ -159,13 +156,7 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
               )}
             </div>
           ) : at === "plugins" ? (
-            <ul className="first-plugins" data-eid="first.plugins">
-              {builtIn.map((row) => (
-                <li key={row.id} data-eid={`first.plugin.${row.id}`}>
-                  {row.name}
-                </li>
-              ))}
-            </ul>
+            <Plugins onContinue={go} />
           ) : (
             at !== null && (
               <Suspense fallback={null}>
@@ -182,11 +173,11 @@ export default function First({ link, onContinue }: { link: LinkNode | undefined
               . Until then Taji refuses those; nothing runs unconfined.
             </p>
           )}
-          {at !== null && at !== "seal" && (
+          {at !== null && at !== "seal" && at !== "plugins" && (
             <div className="first-next">
               <span className="first-status">{at === "accounts" && <TermsLink eid="first.terms" />}</span>
               <Button variant="prominent" data-eid="first.continue" onClick={go}>
-                {at === "agents" ? (agent.data?.platforms?.some((row) => row.current) ? "Continue" : "Not now") : at === "plugins" ? "Open my desk" : "Continue"}
+                {at === "agents" ? (agent.data?.platforms?.some((row) => row.current) ? "Continue" : "Not now") : "Continue"}
               </Button>
             </div>
           )}
