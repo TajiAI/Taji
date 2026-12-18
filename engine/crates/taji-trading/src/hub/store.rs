@@ -1099,14 +1099,17 @@ impl Store {
         }
     }
 
-    /// A store under a directory of its own in the temp dir, removed once
-    /// nothing holds it.
+    /// A store under a new directory in the temp dir, removed once nothing
+    /// holds it.
+    ///
+    /// # Panics
+    /// When the temp dir refuses a new directory.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn temp() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("taji-hub-{}-{n}", std::process::id()));
+        let dir = (tempfile::Builder::new().prefix("taji-hub-").tempdir())
+            .expect("a temp dir")
+            .keep();
         let root = dir.join("datasets");
         Self {
             handle: db::root(&root, Some(dir)),
@@ -3625,6 +3628,25 @@ mod tests {
 
     /// The store's files and their logs count toward its size, a stranger in
     /// its directory does not, and a store in memory takes none.
+    /// A temp store never opens a directory a dead test process left behind
+    /// under a reused process id.
+    #[test]
+    fn a_temp_store_never_opens_a_leftover_directory() {
+        let left: Vec<_> = (0..64)
+            .map(|n| std::env::temp_dir().join(format!("taji-hub-{}-{n}", std::process::id())))
+            .collect();
+        for dir in &left {
+            fs::create_dir_all(dir.join("datasets")).unwrap();
+            fs::write(dir.join("datasets/left.txt"), "").unwrap();
+        }
+        let store = Store::temp();
+        let opened = store.root.join("left.txt").exists();
+        for dir in &left {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        assert!(!opened, "{}", store.root.display());
+    }
+
     #[test]
     fn disk_bytes_are_the_store_files() {
         let (_tmp, store) = store();
