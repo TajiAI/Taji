@@ -95,7 +95,6 @@ html:not(.sheet-view) .lsheet:not(.glass-pane){z-index:41;top:var(--frame-gap);r
 .ls-lines{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-4) var(--sp-16);margin-top:var(--sp-16);font-size:var(--fs-ui)}
 .ls-lines dt{color:var(--ink-2)}
 .ls-lines dd{color:var(--ink)}
-.ls-money{margin-top:var(--sp-16);color:var(--danger)}
 .ls-brief{display:flex;flex-direction:column;margin:var(--sp-16) 0 0}
 .ls-brief dt{margin-top:var(--sp-12)}
 .ls-brief dt:first-child{margin-top:0}

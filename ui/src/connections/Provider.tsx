@@ -225,7 +225,7 @@ export default function ProviderPage({
   const when = (utc: number) =>
     new Date(utc * 1000).toLocaleString("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
-  const status = keyless(key, forms) ? "On · no key needed" : data ? "Linked · key in your vault" : oauth ? "Linked · signed in" : env ? "Linked · key from the environment" : "Linked · key in your vault";
+  const status = keyless(key, forms) ? `${on ? "On" : "Off"} · no key needed` : data ? "Linked · key in your vault" : oauth ? "Linked · signed in" : env ? "Linked · key from the environment" : "Linked · key in your vault";
   const unlink = async () => {
     const ok = await post("unlink", data ? "link/data/unlink" : "link/venue/unlink", data ? { provider: key } : { venue: key });
     // A refusal is said under the act, so the confirm closes over it.

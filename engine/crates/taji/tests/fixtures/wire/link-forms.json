@@ -294,6 +294,105 @@
       "waiting": null
     },
     {
+      "act": "Sign in",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
+        "need": "Your own TradeStation API key and secret, which TradeStation issues for a funded account, then a sign-in in your browser.",
+        "never": "Taji never moves money in or out, and never asks for your password.",
+        "reads": "Taji reads your balances, positions and orders, and TradeStation's market data.",
+        "why": "Trade your funded TradeStation account in this window; your agent reads it."
+      },
+      "env": "live",
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        },
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API secret",
+          "name": "secret",
+          "on": null
+        }
+      ],
+      "form": "tradestation-live",
+      "group": "Brokerages",
+      "handoff": false,
+      "holds": {},
+      "hosts": [],
+      "kind": "oauth",
+      "lede": "Paste the API key and secret; Taji seals them in your vault, then you sign in in your browser.",
+      "next": "Paste your API key and secret",
+      "opens": [
+        "signin.tradestation.com"
+      ],
+      "pairs": false,
+      "paste": false,
+      "plugin": "tradestation",
+      "post": {
+        "body": {
+          "venue": "tradestation"
+        },
+        "route": "link/venue/oauth"
+      },
+      "record": "tradestation",
+      "redo": null,
+      "refusals": {},
+      "relink": null,
+      "risk": "Real money: orders on your funded accounts are real. The same sign-in lists your simulated accounts.",
+      "sources": [
+        [
+          "API key FAQ",
+          "https://api.tradestation.com/docs/faq"
+        ],
+        [
+          "Authentication",
+          "https://api.tradestation.com/docs/fundamentals/authentication/auth-overview"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "account",
+          "open": "https://www.tradestation.com/platforms-and-tools/trading-api/",
+          "say": "Open a TradeStation account; TradeStation issues API keys only to funded accounts.\nFund the account with at least the $10,000 minimum balance shown on the API page.",
+          "title": "Fund your TradeStation account",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "ask",
+          "open": "https://developer.tradestation.com",
+          "say": "Press Request an API Key, or ask TradeStation's Client Experience team for one by email.\nTradeStation sends your key once the account is funded.",
+          "title": "Ask for an API key",
+          "wait_s": null,
+          "yours": false
+        },
+        {
+          "fails": [],
+          "id": "issued",
+          "open": "https://api.tradestation.com/docs/fundamentals/authentication/api-keys",
+          "say": "TradeStation sends your API key and secret after your request is reviewed.\nNothing to do until then.",
+          "title": "Wait for the key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "TradeStation",
+      "waiting": null
+    },
+    {
       "act": "Connect",
       "after": null,
       "after_open": null,

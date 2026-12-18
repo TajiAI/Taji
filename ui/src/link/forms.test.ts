@@ -179,7 +179,7 @@ test("a failed link's tagged 409 is the flow's `at` to say, none here; any other
 
 test("a form whose sign-in returns to the device's browser is the device's alone, as is the pairing form", () => {
   const needing = FORMS.filter((one) => deviceOnly(one) === "sign_in").map((one) => one.form);
-  expect(needing.sort()).toEqual(["robinhood-agentic", "schwab", "tradestation-sim"]);
+  expect(needing.sort()).toEqual(["robinhood-agentic", "schwab", "tradestation-live", "tradestation-sim"]);
   expect(FORMS.filter((one) => !needing.includes(one.form)).every((one) => deviceOnly(one) === null)).toBe(true);
   expect(deviceOnly({ ...at("fred"), post: { route: "remote/link", body: {} } })).toBe("pair");
   expect(deviceOnly({ ...at("schwab"), post: { route: "remote/link", body: {} } })).toBe("pair");

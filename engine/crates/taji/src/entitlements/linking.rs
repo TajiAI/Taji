@@ -10,8 +10,9 @@
 //! A `lock` wins over an unlock, by password or device, runs at once over a
 //! device enrol (whose write then answers `locked`) or a proof (which answers
 //! `locked`) and waits for a mint or a rekey. `vault/{unlock_device,enroll_device}` hold the slot the same way
-//! while the device asks, and so does a live `venue/{link,start}` while the
-//! device proves the person is there, before its link takes the link lock.
+//! while the device asks, and so does a live `venue/{link,oauth,start}` while the
+//! device proves the person is there, before its link takes the link lock; a
+//! `venue/cancel` then frees the slot and ends that link.
 
 use crate::wire::Code;
 use std::sync::{Mutex, mpsc};
@@ -417,6 +418,7 @@ impl Vaulting {
                 | "vault/enroll_device"
                 | "vault/prove"
                 | "venue/link"
+                | "venue/oauth"
                 | "venue/start"
         ) {
             held.locked = true;
@@ -427,6 +429,12 @@ impl Vaulting {
         let (answer, pending) = mpsc::sync_channel(1);
         held.locks.push(answer);
         Some(pending)
+    }
+
+    /// The derive in flight, freeing the slot whatever its token: a cancelled
+    /// link's proof, whose outcome then lands nothing.
+    pub fn abandon(&mut self) -> Option<Deriving> {
+        self.in_flight.take()
     }
 
     /// The derive `token` names, freeing the slot; `None` for any other.
