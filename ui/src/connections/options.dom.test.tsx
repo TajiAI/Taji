@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { press, registerDom, until } from "@taji/kit/test/dom";
+import { answered, press, registerDom, until } from "@taji/kit/test/dom";
 import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
@@ -30,6 +30,8 @@ async function mount(option: object, enabled = true) {
       <ProviderPage {...pageProps("edgar", link)} onBack={() => {}} />
     </QueryClientProvider>,
   );
+  // The page's reads answer at once; their renders land inside act, not in a later test.
+  await answered(client);
 }
 
 afterEach(() => void (posts.length = 0));
