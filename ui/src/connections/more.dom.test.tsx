@@ -39,19 +39,34 @@ test("a linked provider's disclosure opens to what it gives and its Coverage, an
   expect(find("prov.page.classes")).toBeNull();
 });
 
-test("a data provider's per-class plan table opens inside the disclosure, one row per class", async () => {
+async function planOpened(link: unknown) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
   client.setQueryData(["read", "data/coverage/equity"], equity);
   client.setQueryData(["read", "link/forms"], forms);
   client.setQueryData(["read", "plugins"], root.plugins);
   await mountIn(
     <QueryClientProvider client={client}>
-      <ProviderPage {...pageProps("massive", massiveTiers, massiveLinked)} onBack={() => {}} />
+      <ProviderPage {...pageProps("massive", link, massiveLinked)} onBack={() => {}} />
     </QueryClientProvider>,
   );
   await answered(client);
   expect(find("prov.page.plan")).toBeNull();
   await press(find("prov.page.more.show")!);
-  const plan = find("prov.page.more")!.querySelector<HTMLElement>('[data-eid="prov.page.plan"]')!;
-  expect([...plan.querySelectorAll("tbody tr")].map((row) => row.textContent)).toEqual(["equityrealtime", "optionrefused", "indexunknown"]);
+  return find("prov.page.more")!.querySelector<HTMLElement>('[data-eid="prov.page.plan"]');
+}
+
+test("a data provider's plan opens inside the disclosure as Connections words it, a known class a row, as its Coverage sheet is drawn", async () => {
+  const plan = (await planOpened(massiveTiers))!;
+  const rows = [...plan.querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => cell.textContent));
+  expect(rows).toEqual([
+    ["Equities", "Real-time"],
+    ["Options", "Not on your plan"],
+  ]);
+  expect(plan.querySelector(".tbl")!.className).toBe("tbl fit sheet one");
+  expect([...plan.querySelectorAll("td.c")].map((cell) => cell.getAttribute("data-state"))).toEqual(["covered", null]);
+});
+
+test("a plan with no class known draws no table", async () => {
+  const none = { ...massiveTiers, data: { ...massiveTiers.data, massive: { tier: { equity: "unknown", option: null }, live: true } } };
+  expect(await planOpened(none)).toBeNull();
 });

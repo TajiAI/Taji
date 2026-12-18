@@ -41,7 +41,7 @@ import "../link/sheet.css";
 import Wipe from "./Wipe";
 import { deviceIcon, deviceName, deviceNote } from "../link/device";
 import QrStep from "../link/QrStep";
-import { standing, walked, when, yoursOf, type Can, type Flow, type FlowAt, type FlowsNode, type Hand as FlowHand } from "../link/flows";
+import { CAN_LINES, standing, walked, when, yoursOf, type Flow, type FlowAt, type FlowsNode, type Hand as FlowHand } from "../link/flows";
 import HandStrip from "../agent/HandStrip";
 import { StepHead, Steps } from "../link/Steps";
 import { Saved, VaultRows } from "../link/Vault";
@@ -94,14 +94,6 @@ const FRONTS = ["account", "public"];
 /** `channels/link`'s and `remote/link`'s 200: the pairing code for an arm whose owner pairs by one, and `hint`, the
  *  address a phone opens it at (the QR's). */
 type Linked = { pair?: string; hint?: string };
-
-/** What a plan holds per class, said in this order: what it serves, then what it delays, then what it lacks. */
-const CAN_LINES: [Can[string], string][] = [
-  ["realtime", "Real-time"],
-  ["history", "History"],
-  ["delayed", "Delayed"],
-  ["refused", "Not on your plan"],
-];
 
 /** The last screen: the check and `line` ("<title> is linked."), what the user does now and where it opens, then what the plan serves. */
 function LinkedLine({ line, flow, onOpen }: { line: string; flow: Flow | undefined; onOpen: () => void }) {

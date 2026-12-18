@@ -5231,9 +5231,9 @@ export const SCENES: Scene[] = [
   { id: "connections-databento", title: "Connections › Databento's page: plan, data routing, and its Coverage per class on Data", url: "?view=connections&provider=databento", tree: CONNECTIONS },
   {
     id: "connections-databento-plans",
-    title: "Databento's page, its plan measured per class: the Plan table inside What Databento gives you, opened",
+    title: "Databento's page, its plan measured per class: the Plan table inside What Databento gives you, opened; a class not on the plan in caption ink, one not measured left out",
     url: "?view=connections&provider=databento",
-    get tree() { return { ...CONNECTIONS, link: linked({ data: { ...clone(root.link.data), databento: { ...clone(root.link.data).databento, tier: { equity: "realtime", option: "delayed", future: null } } } as LinkNode["data"] }) }; },
+    get tree() { return { ...CONNECTIONS, link: linked({ data: { ...clone(root.link.data), databento: { ...clone(root.link.data).databento, tier: { equity: "realtime", option: "delayed", future: "refused", index: null } } } as LinkNode["data"] }) }; },
     height: 1900,
     click: { at: '[data-eid="prov.page.more.show"]' },
   },

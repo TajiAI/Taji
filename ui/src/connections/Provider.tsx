@@ -6,7 +6,7 @@ import { createColumnHelper } from "@tanstack/react-table";
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { isFree, refusal, type FormsNode } from "../link/forms";
-import type { FlowsNode } from "../link/flows";
+import { CAN_LINES, type FlowsNode } from "../link/flows";
 import { named } from "@taji/kit/link/forms";
 import Mark from "@taji/kit/shell/Mark";
 import { openLink, unlockAgain } from "../link/Sheet";
@@ -37,6 +37,7 @@ import {
   addsLine,
   strategyActs,
   strategyPath,
+  CLASSES,
   classesOf,
   dataOn,
   formFor,
@@ -58,7 +59,6 @@ import { enter } from "@taji/kit/shell/keys";
 import Act, { actClass } from "@taji/kit/ui/Act";
 
 const TIER: Record<string, string> = { basic: "Basic", atp: "Algo Trader Plus", plan: "Monthly plan", usage: "Pay as you go" };
-const PLANS = ["realtime", "delayed", "history", "refused"];
 /** The kernel's fixed tail on a failed or unbound row's reason: `<why>; retries after <UTC second>`, or `rebinds after` once rate limited. */
 const AFTER = /; (retries|rebinds) after (\S+)$/;
 /** Routing shows this many accounts as faces; the rest are a count. */
@@ -295,8 +295,8 @@ export default function ProviderPage({
     else setUnlinking(false);
   };
 
-  // A data provider's plan per class.
-  const plans = rawTier !== null && typeof rawTier === "object" ? rawTier : null;
+  // A data provider's plan per class, the classes known; none known draws nothing.
+  const plans = rawTier !== null && typeof rawTier === "object" ? planRows(rawTier) : [];
   // Linked, what it gives, its Coverage and its plans sit behind one closed disclosure, so the page ends at the Connection group.
   const facts = (
     <>
@@ -327,9 +327,9 @@ export default function ProviderPage({
           <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
         </Section>
       )}
-      {plans && (
+      {plans.length > 0 && (
         <Section label="Plan" eid="prov.page.plan">
-          <PlanTable tiers={plans} />
+          <PlanTable rows={plans} />
         </Section>
       )}
     </>
@@ -525,7 +525,7 @@ export default function ProviderPage({
             </div>
           </Section>
         )}
-        {linked && (covers.length > 0 || classes.length > 0 || plans) ? (
+        {linked && (covers.length > 0 || classes.length > 0 || plans.length > 0) ? (
           <div className="ppage-more" data-eid="prov.page.more">
             <h3 className="psec-label">
               <button type="button" className="ppage-fold" data-eid="prov.page.more.show" aria-expanded={more} onClick={() => setMore((was) => !was)}>
@@ -610,14 +610,40 @@ function ProviderCoverage(props: {
   );
 }
 
-function PlanTable({ tiers }: { tiers: Record<string, string | null> }) {
-  const rows = Object.entries(tiers).map(([cls, plan]) => ({ cls, plan: plan && PLANS.includes(plan) ? plan : "unknown" }));
-  const col = createColumnHelper<typeof features, (typeof rows)[number]>();
-  const columns = col.columns([
-    col.accessor("cls", { header: "Class" }),
-    col.accessor("plan", { header: "Plan" }),
-  ]);
-  return <Table columns={columns} rows={rows} rowKey={(row) => row.cls} empty="No plan measured yet." />;
+/** A per-class plan in Connections' words, a class whose plan is not known left out. */
+function planRows(tiers: Record<string, string | null>) {
+  return CLASSES.flatMap((one) => {
+    const word = CAN_LINES.find(([grant]) => grant === tiers[one.id])?.[1];
+    return word ? [{ name: one.name, word, held: tiers[one.id] !== "refused" }] : [];
+  });
+}
+
+/** A data provider's plan per class, drawn as its Coverage sheet is. */
+function PlanTable({ rows }: { rows: { name: string; word: string; held: boolean }[] }) {
+  return (
+    <div className="tbl fit sheet one">
+      <table aria-label="Plan">
+        <thead>
+          <tr>
+            <th scope="col">Class</th>
+            <th scope="col" className="c">
+              Plan
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ name, word, held }) => (
+            <tr key={name} className="row">
+              <td className="type">{name}</td>
+              <td className="c" data-state={held ? "covered" : undefined}>
+                <span className="v">{word}</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 type Editing = { id: string; text: string } | null;
