@@ -22,8 +22,8 @@ async function shown(down?: { name: string; reason: string; state: State; reopen
 
 test("a down row draws its title, its reason and a Reopen that runs once", async () => {
   let reopened = 0;
-  const { host, done } = await shown([{ name: "Robinhood Web", reason, state: "stopped", reopen: () => void reopened++ }]);
-  expect(host.textContent).toContain("Robinhood Web: Stopped");
+  const { host, done } = await shown([{ name: "Robinhood", reason, state: "stopped", reopen: () => void reopened++ }]);
+  expect(host.textContent).toContain("Robinhood: Stopped");
   expect(host.textContent).toContain(`${reason}.`);
   const button = host.querySelector<HTMLButtonElement>('[data-eid="pane.legend.reopen"]')!;
   expect(button.textContent).toBe("Reopen");
@@ -33,8 +33,8 @@ test("a down row draws its title, its reason and a Reopen that runs once", async
 });
 
 test("a down row without reopen draws no button", async () => {
-  const { host, done } = await shown([{ name: "Robinhood Web", reason, state: "stopped", reopen: null }]);
-  expect(host.textContent).toContain("Robinhood Web: Stopped");
+  const { host, done } = await shown([{ name: "Robinhood", reason, state: "stopped", reopen: null }]);
+  expect(host.textContent).toContain("Robinhood: Stopped");
   expect(host.querySelector('[data-eid="pane.legend.reopen"]')).toBeNull();
   await done();
 });
@@ -54,8 +54,8 @@ test("a down row's title and act follow its state, never \"feed broken\"", async
     ["stopped", "Stopped", "Reopen"],
   ];
   for (const [state, title, label] of cases) {
-    const { host, done } = await shown([{ name: "Robinhood Web", reason, state, reopen: () => {} }]);
-    expect(host.textContent).toContain(`Robinhood Web: ${title}`);
+    const { host, done } = await shown([{ name: "Robinhood", reason, state, reopen: () => {} }]);
+    expect(host.textContent).toContain(`Robinhood: ${title}`);
     expect(host.textContent).not.toContain("feed broken");
     expect(host.querySelector('[data-eid="pane.legend.reopen"]')?.textContent ?? null).toBe(label);
     await done();

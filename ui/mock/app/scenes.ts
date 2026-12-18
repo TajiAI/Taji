@@ -9628,7 +9628,7 @@ SCENES.push(
     ] as [string, Pick<Scene, "width" | "height" | "press">][]
   ).map(([id, size]): Scene => ({
     id,
-    title: `The Plugins dialog over the dimmed frame${size.width ? ` at ${size.width} × ${size.height}` : ""}: Plugins over its say line; Brief under Installed with its pane, Hello under Development; under Built in the Taji card with its panes and chart layers, GEX, Order flow, Dark pool and Sector heatmap with their marks, and Robinhood Web, its helper running with your access; Tide, Ping and Solo under Available, each card a mark tile, a by-line where one says something, its description and one line of what it adds`,
+    title: `The Plugins dialog over the dimmed frame${size.width ? ` at ${size.width} × ${size.height}` : ""}: Plugins over its say line; Brief under Installed with its pane, Hello under Development; under Built in the Taji card with its panes and chart layers, GEX, Order flow, Dark pool and Sector heatmap with their marks, and Robinhood, its helper running with your access; Tide, Ping and Solo under Available, each card a mark tile, a by-line where one says something, its description and one line of what it adds`,
     url: "?view=desk",
     tree: { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS },
     book: PAPER,
@@ -9647,7 +9647,7 @@ SCENES.push(
   { id: "apps-opaque", title: "The Plugins dialog under reduced transparency: the same cards on solid glass", url: "?view=desk", tree: { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }, book: PAPER, press: ["Plugins"] },
   {
     id: "apps-shipped",
-    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood Web's helper runs with your access, outside Taji's sandbox",
+    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood's helper runs with your access, outside Taji's sandbox",
     url: "?view=desk",
     tree: { ...barScene(), plugins: [...APPS_ROWS, scanRow(false)], "plugins/index": APPS_OFFERS },
     book: PAPER,
