@@ -27,7 +27,6 @@ pub static BUILD: Ties = Ties {
         "coinbase",
         "kraken",
         "bitstamp",
-        "robinhood-web",
         "schwab",
         "robinhood-agentic",
     ],
@@ -41,7 +40,6 @@ pub static BUILD: Ties = Ties {
         "databento",
         "massive",
         "unusual-whales",
-        "robinhood-web",
         "fred",
         "edgar",
         "cboe-daily",
@@ -55,7 +53,6 @@ pub static BUILD: Ties = Ties {
         "alpaca",
         "tradestation",
         "robinhood-agentic",
-        "robinhood-web",
         "ibkr",
         "schwab",
         "tradovate",
@@ -76,7 +73,6 @@ pub static BUILD: Ties = Ties {
         "tradestation",
         "databento",
         "robinhood-agentic",
-        "robinhood-web",
         "massive",
         "unusual-whales",
         "ibkr",
@@ -96,7 +92,6 @@ pub static BUILD: Ties = Ties {
         ("tradestation", 0),
         ("databento", 0),
         ("robinhood-agentic", 0),
-        ("robinhood-web", 1), // Below Robinhood agentic.
         ("massive", 0),
         ("unusual-whales", 0),
         ("ibkr", 1), // A point waits up to 5 s on its snapshot.
@@ -117,10 +112,9 @@ pub static BUILD: Ties = Ties {
         ("databento", 0),
         ("massive", 0),
         ("unusual-whales", 1), // After Databento and Massive, as `OptionFlow`'s reference row.
-        // Gated: a real-time plan (1) ahead of Robinhood Web's 2; an unknown
+        // Gated: a real-time plan (1) ahead of Robinhood's 3; an unknown
         // one (11) and a delayed one (21) behind it.
         ("tradestation", 1),
-        ("robinhood-web", 2), // A 250 ms push ahead of a 2/s poll.
         ("robinhood-agentic", 3),
         ("ibkr", 4), // Behind Robinhood's proven poll.
         ("alpaca", 5),

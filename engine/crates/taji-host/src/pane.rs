@@ -71,7 +71,9 @@ pub struct Transformed {
 /// `files`, each `.ts` and `.tsx` under a version's `ui/` by its path from
 /// the version and its text, bundled by one Bun run started at `/`, which
 /// every sandbox's root holds: bubblewrap cannot start a child in a directory
-/// it does not bind, and the version's is not granted. `env` is the version's
+/// it does not bind, and the version's is not granted. On Windows it starts
+/// in an empty directory of `runs`' that it may write: Bun lists its cwd, which
+/// the container refuses under a read grant (oven-sh/bun#48581). `env` is the version's
 /// npm environment, read by its real path. A source in a directory under
 /// `ui/`, or two whose stems are one with case folded, is a `files` error,
 /// and then nothing runs. Blocks its caller's thread, which must be no
@@ -112,9 +114,13 @@ fn helped(
         .chain(taji_bun::GUARDS.map(String::from))
         .chain(["-e".into(), helper.into()])
         .collect();
+    let scratch = (cfg!(windows).then(|| runs.scratch("pane"))).transpose()?;
+    let cwd = (scratch.as_ref())
+        .map(|s| real(s.path()).map_err(|e| format!("{}: {e}", s.path().display())))
+        .transpose()?;
     let policy = Policy {
         read: std::iter::once(bun).chain(env.clone()).collect(),
-        write: Vec::new(),
+        write: cwd.iter().cloned().collect(),
         env: Vec::new(),
         proxy: None,
     };
@@ -133,7 +139,7 @@ fn helped(
         .map_err(|e| format!("bun: its runtime: {e}"))?
         .block_on(runs.ran(
             argv,
-            Path::new("/"),
+            cwd.as_deref().unwrap_or(Path::new("/")),
             Confine::sandboxed(backend, policy),
             WAIT,
             || false,
@@ -285,6 +291,7 @@ mod tests {
 mod heavy_transform {
     use std::path::PathBuf;
     use std::sync::Arc;
+    #[cfg(not(windows))]
     use std::time::Instant;
 
     use super::*;
@@ -435,6 +442,7 @@ mod heavy_transform {
     /// isolated store) and `react-loading-skeleton` (importing `react`, with
     /// its sheet), from an environment laid off npm as a version's is, then
     /// bundled in the sandbox granted that environment. Prints both times.
+    #[cfg(not(windows))]
     #[test]
     #[ignore = "lays from a registry: needs the network"]
     fn a_pane_bundles_its_packages_from_a_laid_environment() {
@@ -531,6 +539,63 @@ mod heavy_transform {
         );
         assert_ne!(helper, HELPER);
         format!("{tries}{helper}")
+    }
+
+    /// On Windows the helper's child writes its cwd, the scratch the kernel removes after, and nothing else.
+    #[cfg(windows)]
+    #[test]
+    fn the_child_writes_nowhere_but_its_scratch_which_is_removed() {
+        let w = write(&[("ui/plugin.tsx", PLUGIN), ("ui/row.tsx", ROW)]);
+        let bun = real(&taji_bun::tool("bun").unwrap()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let paths = [
+            PathBuf::from("mine.txt"),
+            bun.parent().unwrap().join("pane-probe.txt"),
+            real(w.dir.path()).unwrap().join("ui/pane-probe.txt"),
+            real(w.home.path()).unwrap().join("pane-probe.txt"),
+            real(outside.path()).unwrap().join("pane-probe.txt"),
+            std::env::temp_dir().join("pane-probe.txt"),
+            PathBuf::from(std::env::var("USERPROFILE").unwrap()).join("pane-probe.txt"),
+        ];
+        let listed = serde_json::to_string(&paths).unwrap();
+        let tries = format!(
+            "const tried = [];\nfor (const p of {listed}) {{\n  try {{ await Bun.write(p, \"x\"); tried.push({{ file: p, message: \"wrote\" }}); }}\n  catch (e) {{ tried.push({{ file: p, message: String(e?.code ?? e) }}); }}\n}}\n"
+        );
+        let helper = HELPER.replacen(
+            "JSON.stringify({ bundle, errors })",
+            "JSON.stringify({ bundle, errors: tried.map((t) => ({ ...t, line: 0, column: 0, rule: \"write\" })) })",
+            1,
+        );
+        let t = helped(
+            &format!("{tries}{helper}"),
+            &w.files,
+            None,
+            &probe(false),
+            &w.runs,
+        )
+        .unwrap();
+        assert!(
+            bundle(&t).code.contains("row-marker-"),
+            "Bun ran the helper"
+        );
+        let tried: Vec<(String, String)> = (t.errors.into_iter())
+            .map(|e| (e.file, e.message))
+            .collect();
+        let wrote: Vec<&str> = (tried.iter())
+            .filter(|(_, said)| said == "wrote")
+            .map(|(file, _)| file.as_str())
+            .collect();
+        assert_eq!(wrote, ["mine.txt"], "{tried:?}");
+        for path in &paths[1..] {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        let left: Vec<_> = std::fs::read_dir(w.home.path().join("run"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("pane-"))
+            .collect();
+        assert_eq!(left, Vec::<String>::new());
     }
 
     /// The helper, under the sandbox, its child first reading the Bun binary,

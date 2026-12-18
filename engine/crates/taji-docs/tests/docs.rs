@@ -599,7 +599,6 @@ const NOT_CONFIGURATION: &[&str] = &[
     "TAJI_HARDEN_CHILD",
     "TAJI_HELD_STORE",
     "TAJI_LAUNCH_CANARY",
-    "TAJI_LINK_PROFILE",
     "TAJI_LIVE_A",
     "TAJI_LIVE_B",
     "TAJI_LIVE_C",

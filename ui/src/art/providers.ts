@@ -12,7 +12,7 @@ export function declaredMark(toml: string): { file: string; optical?: number } |
 
 /**
  * `manifests` is each `plugins/<id>/taji-plugin.toml` by path, `files` each file's URL by its path beside them. A vendor
- * with two plugins (`robinhood-agentic`, `robinhood-web`) is one mark: the first, by id.
+ * with two plugins is one mark: the first, by id.
  */
 export function providers(manifests: Record<string, string>, files: Record<string, string>): Provider[] {
   const vendors = new Set<string>();

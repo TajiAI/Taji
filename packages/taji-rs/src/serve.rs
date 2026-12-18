@@ -1751,11 +1751,11 @@ mod tests {
         let b = batch(json!({ "rows": [], "knowable_utc": 1, "cursor": "c1" }));
         assert_eq!(b.cursor.as_deref(), Some("c1"));
         let b = batch(
-            json!({ "rows": [], "knowable_utc": 1, "provider": "robinhood-web", "sampled": true }),
+            json!({ "rows": [], "knowable_utc": 1, "provider": "robinhood-agentic", "sampled": true }),
         );
         assert_eq!(
             (b.provider.as_deref(), b.sampled),
-            (Some("robinhood-web"), true)
+            (Some("robinhood-agentic"), true)
         );
         let b = batch(json!({ "rows": [], "knowable_utc": 1 }));
         assert_eq!((b.cursor, b.provider, b.sampled), (None, None, false));

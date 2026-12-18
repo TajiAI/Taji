@@ -1,25 +1,29 @@
-//! Robinhood Legend's window against Robinhood (the contract: `taji-live`'s header):
-//! `cargo build -p taji-robinhood-window`, then `TAJI_ROBINHOOD_WINDOW_STATE=<dir> cargo test -p taji-robinhood-web
-//! --test live -- --ignored --test-threads=1`. `<dir>` is a state dir of its own, never your Taji's, whose
+//! The window against Robinhood (the contract: `taji-live`'s header):
+//! `cargo build -p taji-robinhood-window`, then `TAJI_ROBINHOOD_WINDOW_STATE=<dir> cargo test -p taji-robinhood --lib
+//! window::live_tests -- --ignored --test-threads=1`. `<dir>` is a state dir of its own, never your Taji's, whose
 //! `robinhood-window/profile` a person signed in to Robinhood once, by hand: a kernel on it
-//! (`TAJI_STATE_DIR=<dir>`) with the switch on, or a run of this test, whose window shows while signed out. The test
-//! enters no credential and reads none. Without the variable it prints SKIP and passes.
+//! (`TAJI_STATE_DIR=<dir>`) with the window option on, or a run of this test, whose window shows while signed out.
+//! The test enters no credential and reads none. Without the variable it prints SKIP and passes.
 //!
-//! The plugin as a kernel builds it, its supervisor a launcher of the helper built beside this test: the switch on,
-//! SPY's live 1m bars asked once the window is ready, one bar within 90 s of the switch; the switch off, then the
-//! helper and every Chrome process of the profile gone within 10 s. Reads only.
+//! The window as the kernel's supervisor runs it, its launcher the helper built beside this test: the window started,
+//! BTC/USD's live 1m bars asked once it is ready, one bar within 90 s; the window stopped, then the helper and every
+//! Chrome process of the profile gone within 10 s. Reads only.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use taji_plugin::launch::{Ended, Launch, Refused, Run};
+use taji_plugin::BoxFuture;
+use taji_plugin::launch::{Ended, Launch, Refused, Run, Sidecar};
+use taji_plugin::vendor::brokerage::traits::LiveStream;
 use taji_plugin::vendor::brokerage::{BarEvent, Subject};
 use taji_plugin::vendor::types::Timeframe;
-use taji_plugin::{BoxFuture, Build, Cx, Plugin as _, Post};
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout};
+
+use super::Shared;
+use super::stream::WindowStream;
 
 const STATE: &str = "TAJI_ROBINHOOD_WINDOW_STATE";
 const HELPER: &str = "taji-robinhood-window";
@@ -29,7 +33,7 @@ const GONE: Duration = Duration::from_secs(10);
 const GRACE: Duration = Duration::from_secs(10);
 
 fn cell(outcome: &str) {
-    taji_live::cell(taji_robinhood_web::ID, "equity", "bars_1m", outcome);
+    taji_live::cell(crate::ID, "crypto", "bars_1m", outcome);
 }
 
 /// The helper `cargo build -p taji-robinhood-window` put in the target's profile dir, the nearest of this test's
@@ -118,9 +122,9 @@ async fn first_bar(rx: &mut broadcast::Receiver<BarEvent>, deadline: Instant) ->
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "opens Chrome on a profile signed in to Robinhood: needs TAJI_ROBINHOOD_WINDOW_STATE"]
-fn equity_bars_1m() {
+async fn crypto_bars_1m() {
     let Some(state) = std::env::var_os(STATE).filter(|dir| !dir.is_empty()) else {
         taji_live::note("SKIP: TAJI_ROBINHOOD_WINDOW_STATE unset");
         cell("SKIP TAJI_ROBINHOOD_WINDOW_STATE unset");
@@ -128,36 +132,17 @@ fn equity_bars_1m() {
     };
     let state = PathBuf::from(state);
     assert!(state.is_dir(), "{STATE} names no directory");
-    let program = helper();
-    // SAFETY: before the runtime starts, on the one test thread `--test-threads=1` runs. The plugin reads its
-    // window's directory off the state dir, so it never opens the person's own.
-    unsafe { std::env::set_var("TAJI_STATE_DIR", &state) };
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime")
-        .block_on(run(&state, program));
-}
-
-async fn run(state: &Path, program: PathBuf) {
     let launch = Arc::new(Helper {
-        program,
+        program: helper(),
         ends: Mutex::default(),
     });
-    let mut build = Build::new(Post::new(|_| {})).with_launch(launch.clone());
-    taji_robinhood_web::Plugin.build(&mut build);
-    let [make] = &build.sources[..] else {
-        panic!("one source");
-    };
-    let source = make();
-    let cx = Cx::new(taji_robinhood_web::ID, Post::new(|_| {}));
-    let live = source
-        .seat(&cx)
-        .and_then(|seated| seated.live)
-        .expect("a live stream");
-    let spy: Subject = "equity:SPY".parse().expect("a subject");
+    let sidecar = Sidecar::new("window", launch.clone());
+    let shared = Arc::new(Shared::new(sidecar, state.join("robinhood-window")));
+    let stream = Arc::new(WindowStream::window(shared.end()));
+    shared.seat(&stream);
+    let btc: Subject = "crypto:BTC/USD".parse().expect("a subject");
 
-    source.switch(&cx, true);
+    shared.start(|task| tokio::spawn(task).abort_handle(), || {}, |_| {});
     let deadline = Instant::now() + BAR;
     let mut why = None;
     let bar = loop {
@@ -165,19 +150,21 @@ async fn run(state: &Path, program: PathBuf) {
             break None;
         }
         // A subscription before ready lapses with each state the window passes, so one is asked once it is ready.
-        if let Some(down) = source.down() {
+        if let Some(down) = shared.down() {
             why = Some(down.reason);
             sleep(Duration::from_millis(250)).await;
             continue;
         }
-        let mut rx =
-            (live.subscribe_bars(&spy, Timeframe::OneMinute, None).await).expect("SPY's 1m bars");
+        let mut rx = (stream
+            .subscribe_bars(&btc, Timeframe::OneMinute, None)
+            .await)
+            .expect("BTC/USD's 1m bars");
         if let Some(bar) = first_bar(&mut rx, deadline).await {
             break Some(bar);
         }
     };
-    let down = source.down().map(|down| down.reason);
-    source.switch(&cx, false);
+    let down = shared.down().map(|down| down.reason);
+    shared.stop();
 
     let profile = state.join("robinhood-window/profile");
     let off = Instant::now();
@@ -186,13 +173,13 @@ async fn run(state: &Path, program: PathBuf) {
         let ended = timeout(GONE, end.wait_for(Option::is_some)).await;
         assert!(
             ended.is_ok(),
-            "the helper still runs 10 s after the switch off"
+            "the helper still runs 10 s after the window stops"
         );
     }
     while chrome_on(&profile) {
         assert!(
             off.elapsed() < GONE,
-            "Chrome on {} still runs 10 s after the switch off",
+            "Chrome on {} still runs 10 s after the window stops",
             profile.display()
         );
         sleep(Duration::from_millis(250)).await;
@@ -203,11 +190,11 @@ async fn run(state: &Path, program: PathBuf) {
             .or(why)
             .unwrap_or_else(|| "ready, but no bar came".into());
         cell("FAIL no_bar");
-        panic!("no SPY 1m bar within 90 s of the switch on: {why}");
+        panic!("no BTC/USD 1m bar within 90 s of the start: {why}");
     };
     assert_eq!(
         (bar.symbol, bar.timeframe),
-        (spy.key(), Timeframe::OneMinute)
+        (btc.key(), Timeframe::OneMinute)
     );
     assert!(bar.bar.close > rust_decimal::Decimal::ZERO, "{:?}", bar.bar);
     cell("PASS");

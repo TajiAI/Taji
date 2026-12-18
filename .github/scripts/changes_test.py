@@ -1,6 +1,7 @@
 import glob
 import importlib.util
 import os
+import re
 import unittest
 
 spec = importlib.util.spec_from_file_location("changes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "changes.py"))
@@ -183,6 +184,42 @@ class Suites(unittest.TestCase):
         for path in ("engine/crates/taji/scripts/tag.sh", "engine/crates/taji/scripts/notices.py", "engine/crates/taji/scripts/secret_scan.sh", "agent/src/mcp/stdio.test.ts", "docs/guide/app.md"):
             with self.subTest(path=path):
                 self.assertFalse(run(path)["gates"])
+
+    def test_every_job_running_the_heavy_stage_builds_the_plugins_its_tests_lay_built_first(self):
+        # A cold plugin build inside the test outruns its timeout on a loaded runner.
+        root = changes.ROOT
+        laid = set()
+        for path in glob.glob(os.path.join(root, "engine/crates/taji-open/tests/**/*.rs"), recursive=True):
+            with open(path, encoding="utf-8") as f:
+                laid.update(re.findall(r'lay_built\("([\w-]+)"', f.read()))
+        self.assertTrue(laid)
+        for workflow in glob.glob(os.path.join(root, ".github/workflows/*.yml")):
+            with open(workflow, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            anchors, name = {}, None
+            for line in lines:
+                anchor = re.match(r"(\s*)- &([\w-]+)$", line)
+                if anchor:
+                    name, indent = anchor[2], len(anchor[1])
+                    anchors[name] = []
+                elif name and len(line) - len(line.lstrip()) > indent:
+                    anchors[name].append(line)
+                else:
+                    name = None
+            jobs, job = {}, None
+            for line in lines:
+                header = re.match(r"  ([\w-]+):$", line)
+                if header:
+                    job = jobs.setdefault(header[1], [])
+                elif job is not None:
+                    alias = re.match(r"\s*- \*([\w-]+)$", line)
+                    job.extend(anchors.get(alias[1], []) if alias else [line])
+            for job, body in jobs.items():
+                if not any("--profile heavy" in line for line in body):
+                    continue
+                built = {plugin for line in body if "cargo build --locked" in line for plugin in laid if f"plugins/{plugin}" in line}
+                with self.subTest(workflow=os.path.basename(workflow), job=job):
+                    self.assertEqual(built, laid)
 
     def test_code_is_rust_source_manifests_and_lockfiles_and_sidecar_is_its_directory(self):
         for path in ("engine/crates/taji/src/lib.rs", "plugins/discord/Cargo.toml", "plugins/taji-gex/Cargo.lock"):

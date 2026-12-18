@@ -12221,21 +12221,13 @@
         "description": "A data provider's key into the vault.",
         "properties": {
           "key": {
-            "description": "The provider's API key; a captured sign-in's refresh token. Blank is 400.",
+            "description": "The provider's API key. Blank is 400.",
             "type": "string",
             "writeOnly": true
           },
           "provider": {
-            "description": "The provider's wire word: a metered, keyed or series source, a captured\nsign-in, or a plugin whose `[sign_in]` is a key.",
+            "description": "The provider's wire word: a metered, keyed or series source, or a\nplugin whose `[sign_in]` is a key.",
             "type": "string"
-          },
-          "secret": {
-            "description": "A captured sign-in's device token, beside its refresh token; refused for any other provider.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "writeOnly": true
           }
         },
         "required": [
@@ -24540,10 +24532,6 @@
             "description": "The heading its title sits under (`Brokerages`).",
             "type": "string"
           },
-          "handoff": {
-            "description": "Its post only hands the sign-in to `taji-link`: the 200 is no verdict\n(`link.last` is), and no kernel link waits to be cancelled.",
-            "type": "boolean"
-          },
           "holds": {
             "additionalProperties": {
               "format": "uint64",
@@ -24701,7 +24689,6 @@
           "post",
           "again",
           "record",
-          "handoff",
           "opens",
           "hosts"
         ],
@@ -25025,6 +25012,58 @@
         ],
         "type": "object"
       },
+      "LinkedOption": {
+        "description": "A setting below a provider, as `link.data` lists it.",
+        "properties": {
+          "caption": {
+            "description": "What it adds.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Its key: `data.<provider>.<key>` switches it (`ui/settings/set`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Its name to the person.",
+            "type": "string"
+          },
+          "on": {
+            "description": "Whether `data.<provider>.<key>` is `true`.",
+            "type": "boolean"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkedOptionState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How it fares while on: down as `data/liveness` names a provider, or its health sentence; `null` where it says nothing."
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "caption",
+          "on",
+          "state"
+        ],
+        "type": "object"
+      },
+      "LinkedOptionState": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DownProvider"
+          },
+          {
+            "description": "Its health sentence.",
+            "type": "string"
+          }
+        ],
+        "description": "How an option that is on fares."
+      },
       "LinkedSource": {
         "description": "A data source this device has linked, as `link.data` keys it by the provider's word.",
         "properties": {
@@ -25035,6 +25074,13 @@
           "expired": {
             "description": "Whether its sign-in was refused as spent, which only a new link repairs; `false` for a key.",
             "type": "boolean"
+          },
+          "options": {
+            "description": "Its settings below the provider; absent where it declares none.",
+            "items": {
+              "$ref": "#/components/schemas/LinkedOption"
+            },
+            "type": "array"
           },
           "tier": {
             "anyOf": [
@@ -27179,7 +27225,7 @@
             ]
           },
           "down": {
-            "description": "A bars stream's: each linked provider reading the class's bars whose feed is down, in the hub's order; absent on a tick stream's.",
+            "description": "Each linked provider whose feed is down that would serve the item, in the hub's order: a bars stream's, those reading the class's bars, an option's only where it alone serves the class's bars; a tick stream's, those streaming the product, an option's likewise, absent while none.",
             "items": {
               "$ref": "#/components/schemas/DownProvider"
             },
@@ -40004,7 +40050,7 @@
         "description": "The sign-in a browser hands over unasked.",
         "properties": {
           "venue": {
-            "description": "A venue that signs in as a public client, or a provider whose sign-in\nis captured off the user's browser.",
+            "description": "A venue that signs in as a public client.",
             "type": "string"
           }
         },
@@ -40253,6 +40299,13 @@
               "string",
               "null"
             ]
+          },
+          "with_option": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Per product only an option serves for the class, by product word, `with <option label> on`; empty where none.",
+            "type": "object"
           }
         },
         "required": [
@@ -40275,7 +40328,8 @@
           "offered_data",
           "reads",
           "fills",
-          "sampled"
+          "sampled",
+          "with_option"
         ],
         "type": "object"
       },
@@ -40343,7 +40397,7 @@
             }
           ]
         },
-        "description": "Each provider that links a record of its own, `null` with none held; any other linked provider is here only while its data is switched off.",
+        "description": "Each provider that links a record of its own, `null` with none held; any other linked provider is here while its data is switched off or while it declares options.",
         "type": "object"
       },
       "Spec": {
@@ -47123,17 +47177,6 @@
         ],
         "type": "object"
       },
-      "VenueStart": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/VenueLinked"
-          },
-          {
-            "$ref": "#/components/schemas/WebStarted"
-          }
-        ],
-        "description": "What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running."
-      },
       "VenueUnlink": {
         "additionalProperties": false,
         "description": "A venue's credential to take out of the vault.",
@@ -49894,19 +49937,6 @@
             "default": "symbol"
           }
         },
-        "type": "object"
-      },
-      "WebStarted": {
-        "description": "A captured provider's `taji-link`, running.",
-        "properties": {
-          "started": {
-            "description": "The provider's word.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "started"
-        ],
         "type": "object"
       },
       "Weekday": {
@@ -63286,7 +63316,7 @@
     },
     "/read/data/liveness": {
       "get": {
-        "description": "200 `Liveness` — whether the feed is up, folded off those rows, and `down` `[{provider, reason, reopen}]` each linked provider whose source is down, whatever class it reads, as a bars `status` names it. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
+        "description": "200 `Liveness` — whether the feed is up, folded off those rows, and `down` `[{provider, reason, reopen}]` each linked provider whose source is down, whatever class it reads, else whose option is down (`link.data`'s `options`), as a bars `status` names it. Staleness is the reader's subtraction, not a word chosen here. `/describe/data/liveness` gives the line",
         "operationId": "read.data.liveness",
         "parameters": [],
         "responses": {
@@ -66802,11 +66832,6 @@
                     },
                     "fred": null,
                     "massive": null,
-                    "robinhood-web": {
-                      "enabled": false,
-                      "expired": false,
-                      "tier": null
-                    },
                     "unusual-whales": null
                   },
                   "data_budget": null,
@@ -66969,7 +66994,7 @@
                 }
               }
             },
-            "description": "Each provider that links a record of its own, `null` with none held; any other linked provider is here only while its data is switched off."
+            "description": "Each provider that links a record of its own, `null` with none held; any other linked provider is here while its data is switched off or while it declares options."
           },
           "default": {
             "$ref": "#/components/responses/Refusal"
@@ -72821,7 +72846,7 @@
     },
     "/verb/agent/start": {
       "post": {
-        "description": "`ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its \"always\" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its \"always\" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and \"the chat was deleted\" when it was deleted while it opened, the chat closed; 404 `desk` \"the desk was deleted\" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first",
+        "description": "`ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its \"always\" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its \"always\" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and \"the chat was deleted\" when it was deleted while it opened, the chat closed; 404 `desk` \"the desk was deleted\" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first",
         "operationId": "verb.agent.start",
         "parameters": [],
         "requestBody": {
@@ -72883,6 +72908,16 @@
               }
             },
             "description": "`starting`, `node`, `stopped`"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`spawn`"
           },
           "502": {
             "content": {
@@ -81399,7 +81434,7 @@
     },
     "/verb/link/data/link": {
       "post": {
-        "description": "`DataKey`; 400 `bad_ask` (`provider is not one that links a key or signs in`) for a provider word this build does not have or a provider that takes no key (the metered, keyed and series sources, a captured sign-in and a plugin whose `[sign_in]` is a key do), a missing `key`, a missing `secret` for a captured sign-in or a `secret` (`secret is for a captured sign-in`) for any other, 409 `{\"error\": \"budget_unset\", \"needs\": \"link/data/budget\"}` for a metered provider (`link.metered`) while the device's data budget is unset, before any vendor call, 409 `vault` while the vault is not open, 409 `linking` while a venue link is in flight; 200 `DataLinked` and `changed link`. It BLOCKS on the vendor first, on the provider's own check (each vendor GET five seconds at most; the metered source prices one daily bar and buys none; the keyed source one stocks minute-bars GET and, on its 200, each class's sockets, which set the plan; a series source one `series` GET; a plugin whose `[sign_in]` is a key its process's `check`, within its `call_timeout_s`; a captured sign-in the token grant, whose rotated token is sealed into the checked sign-in before it is used, then a streaming-token GET; a yes seals the pair, then the rotation), and only the vendor's yes seals the key: any other answer is 409 `rejected`, `reason` the vendor's own words, and a vendor that cannot be reached is 502 `unreachable`; both seal nothing and frame `failed link`. The key never comes back out. A data link touches neither the venue nor the arm. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
+        "description": "`DataKey`; 400 `bad_ask` (`provider is not one that links a key or signs in`) for a provider word this build does not have or a provider that takes no key (the metered, keyed and series sources and a plugin whose `[sign_in]` is a key do), a missing `key`, 409 `{\"error\": \"budget_unset\", \"needs\": \"link/data/budget\"}` for a metered provider (`link.metered`) while the device's data budget is unset, before any vendor call, 409 `vault` while the vault is not open, 409 `linking` while a venue link is in flight; 200 `DataLinked` and `changed link`. It BLOCKS on the vendor first, on the provider's own check (each vendor GET five seconds at most; the metered source prices one daily bar and buys none; the keyed source one stocks minute-bars GET and, on its 200, each class's sockets, which set the plan; a series source one `series` GET; a plugin whose `[sign_in]` is a key its process's `check`, within its `call_timeout_s`), and only the vendor's yes seals the key: any other answer is 409 `rejected`, `reason` the vendor's own words, and a vendor that cannot be reached is 502 `unreachable`; both seal nothing and frame `failed link`. The key never comes back out. A data link touches neither the venue nor the arm. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
         "operationId": "verb.link.data.link",
         "parameters": [],
         "requestBody": {
@@ -81483,7 +81518,7 @@
     },
     "/verb/link/data/reopen": {
       "post": {
-        "description": "`Reopening`; starts again the provider's source whose `down` a bars status names with `reopen: true` (Robinhood Web's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below)",
+        "description": "`Reopening`; starts again the provider's source whose `down` a status or `data/liveness` names with `reopen: true`, its own or an option's (Robinhood's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below)",
         "operationId": "verb.link.data.reopen",
         "parameters": [],
         "requestBody": {
@@ -82684,7 +82719,7 @@
     },
     "/verb/link/venue/start": {
       "post": {
-        "description": "`SignInStart`, 200 `VenueStart`; 400 `bad_ask` for a word neither the agentic venue nor a captured provider's. A captured provider starts `taji link <provider>` beside the kernel and answers 200 `WebStarted` at once (409 `linking` while an earlier one's `taji-link` still runs, 409 `vault` while the vault is not open, 500 `spawn` when it cannot start): it opens the user's own Chrome on the provider's login and posts the pair it captures to `link/data/link`, whose verdict is `link.last` (`verb` `data/link`) and a `changed link` or `failed link` frame naming the provider; one that ends without posting (no Chrome, Chrome closed, the sign-in left, a kill) is refused the same way, `verb` `venue/start` and `err` `taji link ended (<its exit status>)`, then `: ` and its last stderr line, and the kernel ends the Chrome it left and removes its temporary profile. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, five minutes at most, counted after the device's proof `venue/link` asks for a live record (409 `cancelled`, `device_unavailable` or `device_invalid` before the browser opens, nothing granted): `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
+        "description": "`SignInStart`, 200 `VenueLinked`; 400 `bad_ask` for a word that is not the agentic venue. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, five minutes at most, counted after the device's proof `venue/link` asks for a live record (409 `cancelled`, `device_unavailable` or `device_invalid` before the browser opens, nothing granted): `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
         "operationId": "verb.link.venue.start",
         "parameters": [],
         "requestBody": {
@@ -82701,11 +82736,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VenueStart"
+                  "$ref": "#/components/schemas/VenueLinked"
                 }
               }
             },
-            "description": "What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running."
+            "description": "What `link/venue/{link,oauth,start,redetect}` answer once the record is sealed and its rows minted, before the boot that binds them."
           },
           "202": {
             "content": {
@@ -82735,17 +82770,7 @@
                 }
               }
             },
-            "description": "`linking`, `vault`, `cancelled`, `device_unavailable`, `device_invalid`, `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key`"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Refusal"
-                }
-              }
-            },
-            "description": "`spawn`"
+            "description": "`cancelled`, `device_unavailable`, `device_invalid`, `vault`, `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key`"
           },
           "504": {
             "content": {
@@ -88175,7 +88200,7 @@
     },
     "/ws/market": {
       "get": {
-        "description": "market data on a WebSocket: upgraded, refused, authed and framed as `/ws/live`, but it also takes `x-taji-token` on the upgrade, as an HTTP route does (wrong is 401 before any 101, right needs no auth message). The client sends text `{\"type\":\"stream\",\"id\":<its own>,\"product\":\"bars\",\"symbols\":[…],\"timeframe\",\"adjustment\"?,\"session\",\"provider\"?,\"from\"?,\"style\"?,\"box\"?,\"reversal\"?,\"lines\"?,\"one_step_back\"?}` (one subscription per item under the `id`, each `kind:text` as a read's, an item named twice once, `parent:` and `class` 400; `adjustment` one of `get/bars`' four (`raw`, `split`, `split-spinoff`, `split-dividend-spinoff`), absent the provider's own basis, a provider without the basis asked answering `status` `provider: \"failed\"` with the hub's words as `error`; `session` `regular`\\|`extended`\\|`24h`\\|`pre`\\|`post`, required of an equity (on D, W and M bars `regular` alone); a future's `regular`\\|`extended`, absent `extended`; an option's intraday `extended` (07:30 to 16:15 ET, an index option's 09:30 to 17:00), absent `regular`; else ignored, absent on an equity's bars 400 `bad_ask`, an equity's `24h` minutes upstream on a live provider before a delayed one and, from 20:00 to 04:00 ET, only on one whose live runs through the night (`data/freshness` `hours`), moving at those edges; `provider` a pin as `get`'s, an unlinked one 422 `not_linked`, every read and the live upstream on it alone, never falling through to another; `from` reaches the first load back to that UTC second; a refusal an `error` frame `{\"type\":\"error\",\"seq\",\"id\",\"status\",\"error\":<a `ReadError` body>}`, as every refusal on this socket), `{\"type\":\"stream\",\"id\",\"product\":\"quotes\"\\|\"depth\"\\|\"trades\"\\|\"option_flow\"\\|\"status\"\\|\"imbalance\"\\|\"statistics\"\\|\"chains\"\\|<a plugin's product, `<id>.<name>`>,\"symbols\":[…],\"provider\"?,\"session\"?,\"ticks\"?,\"levels\"?,\"expiry\"?,\"right\"?,\"strike_min\"?,\"strike_max\"?}` (a depth stream's `ticks` and `levels` as `get/depth`'s, each frame folded, any other product's 400 `bad_ask`; a `chains` stream's `expiry`, `right`, `strike_min` and `strike_max` as the live `get/chains`' (`hold=`), its frames on `chains_schema`, any other tick product's 400 `bad_ask`; a `statistics` stream's live rows are robinhood-web's, a day figure's `ts_ref` its session's UTC midnight, a `close` stated only once final, an `expiry_iv`'s `ts_ref` its expiration's; a plugin's product's own words beside them, its frames on its `GET /read/plugins` columns, as `status`' are framed, a written plugin's the `agent` token's `error` frame 403 `scope` naming `GET /get/<id>.<name>`, where its read is marked; each item `kind:text` as a read's, once; `class` 400; `provider` a pin as `get`'s, an unlinked one 422 `not_linked`; `session`, a bars stream's word, required of an equity's `quotes`, `trades` and `depth` (absent 400 `bad_ask`) and else ignored, keeps on `quotes` and `trades` the ticks whose event time (else arrival) is in it on the NYSE calendar, `24h` every session's), `{\"type\":\"stream\",\"id\",\"product\":\"positions\",\"accounts\":[…]}` (each account once; none 400 `bad_ask`, one not bound 404 `not_listed`), `{\"type\":\"unsubscribe\",\"id\"}`, and `{\"type\":\"get\",\"id\",\"product\":<any `GET /get/<product>` product>,\"query\":<that product's query string, cursor=<id> included>}` (a written plugin's product the `agent` token's 403 `scope`, as its `stream`). A subscription is the chart's own pipeline on the (symbol, timeframe, adjustment, session, pin), charted by a pane or not, identical keys sharing one load: per subscription, Arrow `taji_brokerage::read::bars_stream_schema` (`get/bars`' `bars_schema`, then `closed Boolean`; `provider` per row, `vwap` null, `timeframe` and `adjustment` in the schema metadata as `get/bars` writes them), first `{\"type\":\"rows\",\"seq\",\"id\",\"history\":true}` its history in frames of at most 4,096 rows, oldest first, every row closed but a tail whose bucket still runs (again for the reach before it, older rows, and for a gap once filled, its rows; neither is final, so a client merges by bucket; a load's first frame, whether its first or one afresh (a relink, a reload, a joiner's greet), adds `\"load\":true`, and replaces whatever rows the client held), then `{\"type\":\"rows\",\"seq\",\"id\",\"history\":false}` its live bars, a later row for a bucket replacing one not yet sent, none dropped, and `{\"type\":\"status\",\"seq\",\"id\",\"symbol\",\"provider\",\"liveness\",\"delay_s\",\"last_tick_utc\",\"session\",\"adjusted\",\"prev_close\",\"gaps\"?,\"segments\"?,\"older\"?,\"older_error\"?,\"partial\"?,\"error\",\"code\",\"draws\",\"providers\",\"down\",\"pin\"}` whenever one of them changes: `provider` the provider of the newest bars (the history load's — read where the class streams unless the class's `link/prefer` list names a source — until a live upstream delivers, then that upstream's), `delay_s` how many seconds late a `delayed` feed's bars arrive (the `lag_s` `data/freshness` reports, the key-and-secret venue off `atp` 900; `null` unless `delayed`), `session` the session word its bars cover, the subscription's (its history, seed and live fold each keep only that session's minutes, an hour or more counting from that session's open; a future's intraday bar its view, a coin and a daily bar `regular`), `adjusted` `true` off a venue fetch, `null` off the store, which does not say; both `null` until a load stamps them; `prev_close` the close of the trading day before the newest bar's (an equity's, option's or index's New York date, in the `24h` view its day from 20:00 ET; a future's Globex trade date; a coin's UTC date; a pair's UTC date, Friday's from Friday's 17:00 ET to Sunday's, its day before the UTC weekday before): that day's daily bar's close exactly as the vendor serves it (`taji_trading::quotes::close_before`, as `get/quotes`' `prev_close`), a decimal string, read again once a bar opens the next trading day and said before that bar, `null` on D, W and M bars and where none is served (an agent's `get/bars` carries none: the session's is `get/quotes`' `prev_close`); `gaps` `[[from_utc, to_utc]]` the spans inside the history no source vouches for, each asked to fill once per stream span and once its provider holds it, absent when none; `segments` `[{provider, from_utc, to_utc}]` which provider answers each stretch of a composed history (as `get/bars`' `segments`), absent when one series answers; `draws` `[{provider, login, limit}]` the rate limits the series spends, each scope serving bars of every login of each provider that answered it (history, `segments` or live), named as `link/rate_limits` names them; `providers` `[{provider, serves, tier, basis, reason?}]` every provider reading the class's bars, those serving the item, timeframe and adjustment first in the hub's order, then the rest with `serves: false` and `reason` the hub's word (`not_linked`, `vault_locked`, the basis it lacks, `delayed`, `not_served`), `tier` its plan's access to the class's bars (`realtime`\\|`delayed`\\|`history`\\|`refused`\\|`unknown`), `basis` the adjustment it answers on; `down` `[{provider, reason, reopen}]` each linked provider reading the class's bars whose feed is down, `reason` its words, `reopen` whether `POST /verb/link/data/reopen` `{provider}` starts it again; `pin` the ask's `provider`, else `null`; `older` `\"none\"` once a read before the first row found nothing (the sources hold no older bars; a client stops asking), `\"refused\"` with the hub's words as `older_error` when one was refused; absent while older bars may exist, cleared by a load afresh or older rows; `partial` `true` while a daily equity bar's forming day carries no vendor day bar (its volume the sum of the regular-session minutes Taji streams), absent otherwise; `error` a refused load's reason and `code` its `ReadError` tag (`not_served` no linked source serves it, `not_listed` the vendor lists no such symbol, `fetch_first` the store lacks a span), `null` while none. A spread, a symbol spelled as its 2-4 option legs in the `spread:` grammar (`buy:1:<OCC>,sell:1:<OCC>`): its rows are the net of its legs' closes, bar for bar (`o = h = l = c` = Σ ±ratio × close, buy +, sell −, `v` 0), only at a `t` every leg has; live, the `spread:` quotes stream's newest net mid at each minute's end. A styled `stream` (`style` and its words as `get/bars` takes them, each a string, number or boolean) carries that read's rows, one fold a subscription: `{\"type\":\"rows\",\"seq\",\"id\",\"history\":true}` the whole series (the first load, every older reach, a closed bar at or before the last closed one) in frames of at most 4,096 rows, oldest first, the first (rows from `n` 0) in place of the client's rows and each next appended (`heikin`'s merged by bucket, as time bars), and `{\"type\":\"rows\",\"seq\",\"id\",\"from\":<n>}` the rows from `n` for an in-order live bar, closed or forming, which the client truncates at `n` then appends (no rows: truncate only, a vanished projection); `heikin` in `bars_stream_schema`, the others in `get/bars`' styled schema; past 50,000 rows an `error` frame 422 `too_many_rows` and the subscription ends. A tick stream attaches to the hub's one upstream per symbol, as a `hold=` read: `{\"type\":\"rows\",\"seq\",\"id\",\"history\":false}` one Arrow batch on that product's `get` schema, every symbol's frames since the last drain (a `depth` symbol's newest book alone, a `quotes` symbol's newest row, as a `hold=` read's), and per symbol a `status` when it opens, its provider changes (`provider`, `liveness` `live`, else `delayed` with `delay_s`) or its `prev_close` moves (the symbol's `get/quotes` `prev_close`, on every status: a `quotes` row's own, else read beside the ticks, never holding one back, at the open and again once its day turns; `null` until read and where none is served), when its upstream lapses or its source is shut for its hours (`liveness: \"disconnected\"`, the lapse or the hours as `error`; a shut symbol `live` again on its next row) or when it is refused (`provider: \"failed\"`, `error` and `code`); a stream is best effort and latest first, an upstream keeping its newest 128 rows, so a consumer further behind resumes at the oldest kept row and is never told; the whole ask refused (a product no linked source streams `not_served`) is an `error` frame. A `spread:` symbol's `quotes` row is its legs' net, on the first linked provider in routing order that streams every leg, legs never mixing providers: class `option`, `bid`/`ask` the net's (sizes the refresh-token venue's alone), `last` and `last_ts` null (no vendor prints a complex order), the day figures null; streamed as one instrument where its provider does (the refresh-token venue's `stream/options/quotes`, its option-quote streams not full), `book_ts` then null, else composed of each leg's own upstream (shared with any reader of the leg), `book_ts` the oldest leg's; a leg with no bid counts 0.00, as that venue's own net does; a leg lapsed, with no ask or crossed is its `disconnected` with `error` `<leg>: <why>`, no row until every leg is priced again (a lapse ends the stream); its statuses add `native`, whether streamed as one instrument; a leg no linked provider streams is `not_served` naming it. A `positions` stream is the account node's own figures, pushed: `{\"type\":\"rows\",\"seq\",\"id\",\"view\":\"positions\",\"rows\":[{id, body}]}` with no Arrow, first every row, then only the rows a mark or an account change touched, the latest per row id, a `body` `null` a row closed; a row `<account>/<symbol>` is `{account, symbol, item, net, basis, mark, unrealized, day_pnl, pct, ticks, pnl_per_point, tick, as_of, liveness, unconfirmed}` as `…/account`'s `positions` row, the totals `<account>/*` `{unrealized, day}`, `unrealized` the rows' own summed (since entry) and `day` its `day`. An `indicators` stream, `{\"type\":\"stream\",\"id\",\"product\":\"indicators\",\"chart\":\"desk/<id>/chart[/<pane>]\"}`, is the chart's bound indicators' values in `get/indicators`' schema (the `agent` token's is an `error` frame 403 `scope` naming `GET /get/indicators`, where its read is marked), one binding a frame, `{\"type\":\"rows\",\"seq\",\"id\",\"binding\":<its object id>}`: on subscribe every binding's full slice in frames of at most 4,096 rows, oldest first; after that each changed binding's rows from the first that changed, one row on a tick, a binding's changes inside one drain merged from the earliest. A frame's rows replace every row held for its binding at or after its first `start_dt`. `{\"type\":\"dropped\",\"seq\",\"id\",\"binding\"}` is a binding gone, and comes before a binding resent whole, so none of its older rows stay: every binding when the pane's bindings or their looks change (a bind or params, a style edit among them), and one whose changed rows start at its first (a reload, none). A chart off the active Desk frames nothing, and every binding whole once its Desk is active again; no `chart` is 400 `bad_ask`, and a chart no Desk has, or one that stops naming a pane, an `error` frame 404 `not_listed` that ends the stream. A `quotes` row's day figures (`taji_trading::quotes`), a live read's and a stream's alike: `prev_close` the close of the trading day before this one's daily bar exactly as the vendor serves it (an equity's, option's or index's session before, a future's previous trade date, a coin's previous UTC date), `null` while that bar is not served, read again 15 min on; `session_close` the session's regular close once it ended; `change` `session_close`, else `last`, less `prev_close`; `session_change` `last` less `session_close` where `last` traded after that close (an equity's alone: an index has one session), `null` where nothing traded past it; each `*_pct` over its base × 100 at 4 dp, `null` at a base ≤ 0; `market_session` `pre`\\|`regular`\\|`post`\\|`overnight`\\|`closed` (an equity `overnight` from 20:00 to 04:00 ET on the night before a session day, its chart's word, a weekend's and a holiday eve's `closed`; an index `regular` in its one session, 09:30 to 16:10 ET, to the equities' close on an early-close day, else `closed`; an option `regular` in its root's session (to 16:15 ET, 13:15 on an early-close day, on an index or ETF root but an expiring PM index series' last day, else to the equities' close), else `closed`, never `pre`, `post` or `overnight`; a future `regular` inside its trade date's hours, the daily break `closed`; a coin always `regular`); `next_session` and `next_at` the next word and its instant (a coin's `regular` at the next 00:00 UTC, where its day and `prev_close` roll). An equity's session turns at its regular open, so before it `change` is the last session's. A stream's row comes on each book or print of its symbol, the closes read again on the first past `next_at`. Frames drain at most once per 16 ms, a burst inside one window one frame. A `get` answers `{\"type\":\"rows\",\"seq\",\"id\",\"cursor\"}` with the read's Arrow page, `cursor` its metadata's or `null`, `{\"type\":\"json\",\"seq\",\"id\",\"body\"}` with the parsed body of a product that answers JSON, or `{\"type\":\"error\",\"seq\",\"id\",\"status\",\"error\"}` with the read's refusal. Another `product` than one of `GET /get/<product>`'s, an unread timeframe, adjustment or session, or no `symbols`, is `{\"type\":\"error\",\"seq\",\"id\",\"status\":400,\"error\"}`. A row the Arrow cannot carry exactly (a price or volume past `Decimal128(38,10)`, a negative volume) is not sent: `status` `provider: \"failed\"` with the reason as `error`, and later rows stream. A subscription whose pipeline died is `status` `provider: \"failed\"`, `liveness: \"disconnected\"` and its `error`, never left standing on `live`. On a `TAJI_SNAPSHOT` boot a pair the recording holds streams the recording, its rows as history then `provider: \"store\"`, `liveness: \"not_connected\"` and nothing live, and a bars `get` of one symbol it holds reads the recording as `get/bars` words it (`at`, a `limit` tail), a word it cannot honour (another basis, `session`, `provider`, `refresh`, a span over `limit`) a 400 naming it. A frame unread for 30 s closes 4409 `overflow`; a closed socket ends its subscriptions",
+        "description": "market data on a WebSocket: upgraded, refused, authed and framed as `/ws/live`, but it also takes `x-taji-token` on the upgrade, as an HTTP route does (wrong is 401 before any 101, right needs no auth message). The client sends text `{\"type\":\"stream\",\"id\":<its own>,\"product\":\"bars\",\"symbols\":[…],\"timeframe\",\"adjustment\"?,\"session\",\"provider\"?,\"from\"?,\"style\"?,\"box\"?,\"reversal\"?,\"lines\"?,\"one_step_back\"?}` (one subscription per item under the `id`, each `kind:text` as a read's, an item named twice once, `parent:` and `class` 400; `adjustment` one of `get/bars`' four (`raw`, `split`, `split-spinoff`, `split-dividend-spinoff`), absent the provider's own basis, a provider without the basis asked answering `status` `provider: \"failed\"` with the hub's words as `error`; `session` `regular`\\|`extended`\\|`24h`\\|`pre`\\|`post`, required of an equity (on D, W and M bars `regular` alone); a future's `regular`\\|`extended`, absent `extended`; an option's intraday `extended` (07:30 to 16:15 ET, an index option's 09:30 to 17:00), absent `regular`; else ignored, absent on an equity's bars 400 `bad_ask`, an equity's `24h` minutes upstream on a live provider before a delayed one and, from 20:00 to 04:00 ET, only on one whose live runs through the night (`data/freshness` `hours`), moving at those edges; `provider` a pin as `get`'s, an unlinked one 422 `not_linked`, every read and the live upstream on it alone, never falling through to another; `from` reaches the first load back to that UTC second; a refusal an `error` frame `{\"type\":\"error\",\"seq\",\"id\",\"status\",\"error\":<a `ReadError` body>}`, as every refusal on this socket), `{\"type\":\"stream\",\"id\",\"product\":\"quotes\"\\|\"depth\"\\|\"trades\"\\|\"option_flow\"\\|\"status\"\\|\"imbalance\"\\|\"statistics\"\\|\"chains\"\\|<a plugin's product, `<id>.<name>`>,\"symbols\":[…],\"provider\"?,\"session\"?,\"ticks\"?,\"levels\"?,\"expiry\"?,\"right\"?,\"strike_min\"?,\"strike_max\"?}` (a depth stream's `ticks` and `levels` as `get/depth`'s, each frame folded, any other product's 400 `bad_ask`; a `chains` stream's `expiry`, `right`, `strike_min` and `strike_max` as the live `get/chains`' (`hold=`), its frames on `chains_schema`, any other tick product's 400 `bad_ask`; a `statistics` stream's live rows are the provider's, a day figure's `ts_ref` its session's UTC midnight, a `close` stated only once final, an `expiry_iv`'s `ts_ref` its expiration's; a plugin's product's own words beside them, its frames on its `GET /read/plugins` columns, as `status`' are framed, a written plugin's the `agent` token's `error` frame 403 `scope` naming `GET /get/<id>.<name>`, where its read is marked; each item `kind:text` as a read's, once; `class` 400; `provider` a pin as `get`'s, an unlinked one 422 `not_linked`; `session`, a bars stream's word, required of an equity's `quotes`, `trades` and `depth` (absent 400 `bad_ask`) and else ignored, keeps on `quotes` and `trades` the ticks whose event time (else arrival) is in it on the NYSE calendar, `24h` every session's), `{\"type\":\"stream\",\"id\",\"product\":\"positions\",\"accounts\":[…]}` (each account once; none 400 `bad_ask`, one not bound 404 `not_listed`), `{\"type\":\"unsubscribe\",\"id\"}`, and `{\"type\":\"get\",\"id\",\"product\":<any `GET /get/<product>` product>,\"query\":<that product's query string, cursor=<id> included>}` (a written plugin's product the `agent` token's 403 `scope`, as its `stream`). A subscription is the chart's own pipeline on the (symbol, timeframe, adjustment, session, pin), charted by a pane or not, identical keys sharing one load: per subscription, Arrow `taji_brokerage::read::bars_stream_schema` (`get/bars`' `bars_schema`, then `closed Boolean`; `provider` per row, `vwap` null, `timeframe` and `adjustment` in the schema metadata as `get/bars` writes them), first `{\"type\":\"rows\",\"seq\",\"id\",\"history\":true}` its history in frames of at most 4,096 rows, oldest first, every row closed but a tail whose bucket still runs (again for the reach before it, older rows, and for a gap once filled, its rows; neither is final, so a client merges by bucket; a load's first frame, whether its first or one afresh (a relink, a reload, a joiner's greet), adds `\"load\":true`, and replaces whatever rows the client held), then `{\"type\":\"rows\",\"seq\",\"id\",\"history\":false}` its live bars, a later row for a bucket replacing one not yet sent, none dropped, and `{\"type\":\"status\",\"seq\",\"id\",\"symbol\",\"provider\",\"liveness\",\"delay_s\",\"last_tick_utc\",\"session\",\"adjusted\",\"prev_close\",\"gaps\"?,\"segments\"?,\"older\"?,\"older_error\"?,\"partial\"?,\"error\",\"code\",\"draws\",\"providers\",\"down\",\"pin\"}` whenever one of them changes: `provider` the provider of the newest bars (the history load's — read where the class streams unless the class's `link/prefer` list names a source — until a live upstream delivers, then that upstream's), `delay_s` how many seconds late a `delayed` feed's bars arrive (the `lag_s` `data/freshness` reports, the key-and-secret venue off `atp` 900; `null` unless `delayed`), `session` the session word its bars cover, the subscription's (its history, seed and live fold each keep only that session's minutes, an hour or more counting from that session's open; a future's intraday bar its view, a coin and a daily bar `regular`), `adjusted` `true` off a venue fetch, `null` off the store, which does not say; both `null` until a load stamps them; `prev_close` the close of the trading day before the newest bar's (an equity's, option's or index's New York date, in the `24h` view its day from 20:00 ET; a future's Globex trade date; a coin's UTC date; a pair's UTC date, Friday's from Friday's 17:00 ET to Sunday's, its day before the UTC weekday before): that day's daily bar's close exactly as the vendor serves it (`taji_trading::quotes::close_before`, as `get/quotes`' `prev_close`), a decimal string, read again once a bar opens the next trading day and said before that bar, `null` on D, W and M bars and where none is served (an agent's `get/bars` carries none: the session's is `get/quotes`' `prev_close`); `gaps` `[[from_utc, to_utc]]` the spans inside the history no source vouches for, each asked to fill once per stream span and once its provider holds it, absent when none; `segments` `[{provider, from_utc, to_utc}]` which provider answers each stretch of a composed history (as `get/bars`' `segments`), absent when one series answers; `draws` `[{provider, login, limit}]` the rate limits the series spends, each scope serving bars of every login of each provider that answered it (history, `segments` or live), named as `link/rate_limits` names them; `providers` `[{provider, serves, tier, basis, reason?}]` every provider reading the class's bars, those serving the item, timeframe and adjustment first in the hub's order, then the rest with `serves: false` and `reason` the hub's word (`not_linked`, `vault_locked`, the basis it lacks, `delayed`, `not_served`), `tier` its plan's access to the class's bars (`realtime`\\|`delayed`\\|`history`\\|`refused`\\|`unknown`), `basis` the adjustment it answers on; `down` `[{provider, reason, reopen}]` each linked provider reading the class's bars whose feed is down, or whose option is down where the class's bars are among the option's products, `reason` its words, `reopen` whether `POST /verb/link/data/reopen` `{provider}` starts it again; `pin` the ask's `provider`, else `null`; `older` `\"none\"` once a read before the first row found nothing (the sources hold no older bars; a client stops asking), `\"refused\"` with the hub's words as `older_error` when one was refused; absent while older bars may exist, cleared by a load afresh or older rows; `partial` `true` while a daily equity bar's forming day carries no vendor day bar (its volume the sum of the regular-session minutes Taji streams), absent otherwise; `error` a refused load's reason and `code` its `ReadError` tag (`not_served` no linked source serves it, `not_listed` the vendor lists no such symbol, `fetch_first` the store lacks a span), `null` while none. A spread, a symbol spelled as its 2-4 option legs in the `spread:` grammar (`buy:1:<OCC>,sell:1:<OCC>`): its rows are the net of its legs' closes, bar for bar (`o = h = l = c` = Σ ±ratio × close, buy +, sell −, `v` 0), only at a `t` every leg has; live, the `spread:` quotes stream's newest net mid at each minute's end. A styled `stream` (`style` and its words as `get/bars` takes them, each a string, number or boolean) carries that read's rows, one fold a subscription: `{\"type\":\"rows\",\"seq\",\"id\",\"history\":true}` the whole series (the first load, every older reach, a closed bar at or before the last closed one) in frames of at most 4,096 rows, oldest first, the first (rows from `n` 0) in place of the client's rows and each next appended (`heikin`'s merged by bucket, as time bars), and `{\"type\":\"rows\",\"seq\",\"id\",\"from\":<n>}` the rows from `n` for an in-order live bar, closed or forming, which the client truncates at `n` then appends (no rows: truncate only, a vanished projection); `heikin` in `bars_stream_schema`, the others in `get/bars`' styled schema; past 50,000 rows an `error` frame 422 `too_many_rows` and the subscription ends. A tick stream attaches to the hub's one upstream per symbol, as a `hold=` read: `{\"type\":\"rows\",\"seq\",\"id\",\"history\":false}` one Arrow batch on that product's `get` schema, every symbol's frames since the last drain (a `depth` symbol's newest book alone, a `quotes` symbol's newest row, as a `hold=` read's), and per symbol a `status` when it opens, its provider changes (`provider`, `liveness` `live`, else `delayed` with `delay_s`) or its `prev_close` moves (the symbol's `get/quotes` `prev_close`, on every status: a `quotes` row's own, else read beside the ticks, never holding one back, at the open and again once its day turns; `null` until read and where none is served), when its upstream lapses or its source is shut for its hours (`liveness: \"disconnected\"`, the lapse or the hours as `error`; a shut symbol `live` again on its next row) or when it is refused (`provider: \"failed\"`, `error` and `code`), each carrying `down` as a bars status's while a linked provider streaming the product is down, or one's option whose products hold the class's product, else absent; a stream is best effort and latest first, an upstream keeping its newest 128 rows, so a consumer further behind resumes at the oldest kept row and is never told; the whole ask refused (a product no linked source streams `not_served`) is an `error` frame. A `spread:` symbol's `quotes` row is its legs' net, on the first linked provider in routing order that streams every leg, legs never mixing providers: class `option`, `bid`/`ask` the net's (sizes the refresh-token venue's alone), `last` and `last_ts` null (no vendor prints a complex order), the day figures null; streamed as one instrument where its provider does (the refresh-token venue's `stream/options/quotes`, its option-quote streams not full), `book_ts` then null, else composed of each leg's own upstream (shared with any reader of the leg), `book_ts` the oldest leg's; a leg with no bid counts 0.00, as that venue's own net does; a leg lapsed, with no ask or crossed is its `disconnected` with `error` `<leg>: <why>`, no row until every leg is priced again (a lapse ends the stream); its statuses add `native`, whether streamed as one instrument; a leg no linked provider streams is `not_served` naming it. A `positions` stream is the account node's own figures, pushed: `{\"type\":\"rows\",\"seq\",\"id\",\"view\":\"positions\",\"rows\":[{id, body}]}` with no Arrow, first every row, then only the rows a mark or an account change touched, the latest per row id, a `body` `null` a row closed; a row `<account>/<symbol>` is `{account, symbol, item, net, basis, mark, unrealized, day_pnl, pct, ticks, pnl_per_point, tick, as_of, liveness, unconfirmed}` as `…/account`'s `positions` row, the totals `<account>/*` `{unrealized, day}`, `unrealized` the rows' own summed (since entry) and `day` its `day`. An `indicators` stream, `{\"type\":\"stream\",\"id\",\"product\":\"indicators\",\"chart\":\"desk/<id>/chart[/<pane>]\"}`, is the chart's bound indicators' values in `get/indicators`' schema (the `agent` token's is an `error` frame 403 `scope` naming `GET /get/indicators`, where its read is marked), one binding a frame, `{\"type\":\"rows\",\"seq\",\"id\",\"binding\":<its object id>}`: on subscribe every binding's full slice in frames of at most 4,096 rows, oldest first; after that each changed binding's rows from the first that changed, one row on a tick, a binding's changes inside one drain merged from the earliest. A frame's rows replace every row held for its binding at or after its first `start_dt`. `{\"type\":\"dropped\",\"seq\",\"id\",\"binding\"}` is a binding gone, and comes before a binding resent whole, so none of its older rows stay: every binding when the pane's bindings or their looks change (a bind or params, a style edit among them), and one whose changed rows start at its first (a reload, none). A chart off the active Desk frames nothing, and every binding whole once its Desk is active again; no `chart` is 400 `bad_ask`, and a chart no Desk has, or one that stops naming a pane, an `error` frame 404 `not_listed` that ends the stream. A `quotes` row's day figures (`taji_trading::quotes`), a live read's and a stream's alike: `prev_close` the close of the trading day before this one's daily bar exactly as the vendor serves it (an equity's, option's or index's session before, a future's previous trade date, a coin's previous UTC date), `null` while that bar is not served, read again 15 min on; `session_close` the session's regular close once it ended; `change` `session_close`, else `last`, less `prev_close`; `session_change` `last` less `session_close` where `last` traded after that close (an equity's alone: an index has one session), `null` where nothing traded past it; each `*_pct` over its base × 100 at 4 dp, `null` at a base ≤ 0; `market_session` `pre`\\|`regular`\\|`post`\\|`overnight`\\|`closed` (an equity `overnight` from 20:00 to 04:00 ET on the night before a session day, its chart's word, a weekend's and a holiday eve's `closed`; an index `regular` in its one session, 09:30 to 16:10 ET, to the equities' close on an early-close day, else `closed`; an option `regular` in its root's session (to 16:15 ET, 13:15 on an early-close day, on an index or ETF root but an expiring PM index series' last day, else to the equities' close), else `closed`, never `pre`, `post` or `overnight`; a future `regular` inside its trade date's hours, the daily break `closed`; a coin always `regular`); `next_session` and `next_at` the next word and its instant (a coin's `regular` at the next 00:00 UTC, where its day and `prev_close` roll). An equity's session turns at its regular open, so before it `change` is the last session's. A stream's row comes on each book or print of its symbol, the closes read again on the first past `next_at`. Frames drain at most once per 16 ms, a burst inside one window one frame. A `get` answers `{\"type\":\"rows\",\"seq\",\"id\",\"cursor\"}` with the read's Arrow page, `cursor` its metadata's or `null`, `{\"type\":\"json\",\"seq\",\"id\",\"body\"}` with the parsed body of a product that answers JSON, or `{\"type\":\"error\",\"seq\",\"id\",\"status\",\"error\"}` with the read's refusal. Another `product` than one of `GET /get/<product>`'s, an unread timeframe, adjustment or session, or no `symbols`, is `{\"type\":\"error\",\"seq\",\"id\",\"status\":400,\"error\"}`. A row the Arrow cannot carry exactly (a price or volume past `Decimal128(38,10)`, a negative volume) is not sent: `status` `provider: \"failed\"` with the reason as `error`, and later rows stream. A subscription whose pipeline died is `status` `provider: \"failed\"`, `liveness: \"disconnected\"` and its `error`, never left standing on `live`. On a `TAJI_SNAPSHOT` boot a pair the recording holds streams the recording, its rows as history then `provider: \"store\"`, `liveness: \"not_connected\"` and nothing live, and a bars `get` of one symbol it holds reads the recording as `get/bars` words it (`at`, a `limit` tail), a word it cannot honour (another basis, `session`, `provider`, `refresh`, a span over `limit`) a 400 naming it. A frame unread for 30 s closes 4409 `overflow`; a closed socket ends its subscriptions",
         "operationId": "ws.market",
         "parameters": [],
         "responses": {
@@ -88494,7 +88519,6 @@
         "kraken",
         "massive",
         "robinhood-agentic",
-        "robinhood-web",
         "schwab",
         "ssga",
         "tradestation",

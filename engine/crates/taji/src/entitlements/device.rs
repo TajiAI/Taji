@@ -1,4 +1,5 @@
-//! The device that opens the vault's second slot: Touch ID through the
+//! The device that opens the vault's second slot and asks the person before
+//! a live link ([`prove`]): Touch ID through the
 //! `taji-unlock` helper beside the kernel binary on macOS; Windows Hello in
 //! the kernel itself on Windows 11 24H2 or later, its prompt owned by the
 //! foreground window; nothing on Linux. The one place that names an OS. The
@@ -37,7 +38,7 @@ pub(crate) enum DeviceError {
     /// No sensor, no helper, or the OS will not ask now.
     Unavailable,
     /// The user or the system dismissed the prompt, or it went unanswered.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     Cancelled,
     /// The slot's credential no longer derives: a changed enrolment or
     /// another device's file.
@@ -50,7 +51,7 @@ impl DeviceError {
     pub(crate) const fn wire(self) -> Code {
         match self {
             Self::Unavailable => Code::DeviceUnavailable,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", test))]
             Self::Cancelled => Code::Cancelled,
             Self::Invalid => Code::DeviceInvalid,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -102,12 +103,54 @@ pub(super) fn enroll() -> Result<DeviceSlot, DeviceError> {
     os::enroll()
 }
 
-/// The secret `credential_id` answers for `salt`: one prompt.
+/// The secret `credential_id` answers for `salt`. Windows Hello's key can
+/// sign with no prompt shown (I-223), so a derive is no proof anyone is
+/// present: [`prove`] is.
 pub(super) fn derive(
     credential_id: &[u8],
     salt: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 32]>, DeviceError> {
+    #[cfg(test)]
+    if let Some(fake) = fake() {
+        return fake.derived.map(Zeroizing::new);
+    }
     os::derive(credential_id, salt)
+}
+
+/// The person at the device, asked now: one prompt every call. Touch ID
+/// derives through `credential_id`, each in a new helper process; Windows
+/// asks its consent prompt, not the slot's key.
+pub(super) fn prove(credential_id: &[u8], salt: &[u8; 32]) -> Result<(), DeviceError> {
+    #[cfg(test)]
+    if let Some(fake) = fake() {
+        fake.proves
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        return fake.proved;
+    }
+    os::prove(credential_id, salt)
+}
+
+/// A device answered in-process on every OS, each prompt counted.
+#[cfg(test)]
+pub(crate) struct Fake {
+    pub(crate) proved: Result<(), DeviceError>,
+    pub(crate) derived: Result<[u8; 32], DeviceError>,
+    pub(crate) proves: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+static FAKE: Mutex<Option<std::sync::Arc<Fake>>> = Mutex::new(None);
+
+/// The device every call asks, `None` the OS's again. Taken under
+/// `vault::SESSION_LOCK` and set back to `None` before it is released.
+#[cfg(test)]
+pub(crate) fn set_fake(fake: Option<std::sync::Arc<Fake>>) {
+    *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = fake;
+}
+
+#[cfg(test)]
+fn fake() -> Option<std::sync::Arc<Fake>> {
+    FAKE.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 /// Windows Hello's slot secret: SHA-256 of the key's signature over the salt.
@@ -274,6 +317,10 @@ mod os {
         unhex_32(out.split(|b| *b == b'\n').next().unwrap_or_default())
     }
 
+    pub(super) fn prove(credential_id: &[u8], salt: &[u8; 32]) -> Result<(), DeviceError> {
+        derive(credential_id, salt).map(drop)
+    }
+
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -315,8 +362,9 @@ mod os {
 
     use super::super::hello::{
         CryptographicBuffer, IKeyCredentialManagerCreateWithWindowStatics,
-        IKeyCredentialWithWindow, KeyCredential, KeyCredentialCreationOption, KeyCredentialManager,
-        KeyCredentialStatus, WindowId,
+        IKeyCredentialWithWindow, IUserConsentVerifierInterop, KeyCredential,
+        KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus,
+        UserConsentVerificationResult, UserConsentVerifier, WindowId,
     };
     use super::{ASK, DeviceError, DeviceSlot, Kind, hello_secret};
 
@@ -330,14 +378,18 @@ mod os {
 
     /// The prompt's owner: the window the user just clicked in, or whatever
     /// is in front of a headless kernel.
-    fn window() -> Result<WindowId, DeviceError> {
+    fn foreground() -> Result<*mut core::ffi::c_void, DeviceError> {
         // SAFETY: takes nothing and returns a handle, null when no window is in front.
         let hwnd = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         if hwnd.is_null() {
             return Err(DeviceError::Unavailable);
         }
+        Ok(hwnd)
+    }
+
+    fn window() -> Result<WindowId, DeviceError> {
         Ok(WindowId {
-            value: hwnd.addr() as u64,
+            value: foreground()?.addr() as u64,
         })
     }
 
@@ -432,6 +484,30 @@ mod os {
         })
     }
 
+    /// The consent prompt, not the slot's key, which signed with no prompt
+    /// shown minutes after the last Hello approval (I-223).
+    pub(super) fn prove(_credential_id: &[u8], _salt: &[u8; 32]) -> Result<(), DeviceError> {
+        let interop = windows_core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
+            .map_err(|_| DeviceError::Unavailable)?;
+        let message = windows_core::HSTRING::from("Turn on live trading in Taji");
+        // SAFETY: a live window handle and a message that outlives the call.
+        let verifying = unsafe {
+            interop.RequestVerificationForWindowAsync::<
+                IAsyncOperation<UserConsentVerificationResult>,
+            >(foreground()?.cast(), &message)
+        }
+        .map_err(|_| DeviceError::Unavailable)?;
+        match ask(verifying)? {
+            UserConsentVerificationResult::Verified => Ok(()),
+            UserConsentVerificationResult::Canceled => Err(DeviceError::Cancelled),
+            UserConsentVerificationResult::DeviceNotPresent
+            | UserConsentVerificationResult::NotConfiguredForUser
+            | UserConsentVerificationResult::DisabledByPolicy
+            | UserConsentVerificationResult::DeviceBusy => Err(DeviceError::Unavailable),
+            _ => Err(DeviceError::Failed),
+        }
+    }
+
     pub(super) fn derive(
         credential_id: &[u8],
         salt: &[u8; 32],
@@ -464,6 +540,10 @@ mod os {
         _credential_id: &[u8],
         _salt: &[u8; 32],
     ) -> Result<Zeroizing<[u8; 32]>, DeviceError> {
+        Err(DeviceError::Unavailable)
+    }
+
+    pub(super) fn prove(_credential_id: &[u8], _salt: &[u8; 32]) -> Result<(), DeviceError> {
         Err(DeviceError::Unavailable)
     }
 }

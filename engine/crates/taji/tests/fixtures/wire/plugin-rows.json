@@ -370,24 +370,7 @@
       "optical": null,
       "src": "/plugin/robinhood-agentic/mark"
     },
-    "name": "Robinhood Agentic",
-    "products": [],
-    "version": "0.1.0"
-  },
-  "robinhood-web": {
-    "card": {
-      "cost": "Free",
-      "feed": "Live",
-      "needs": "Robinhood web sign-in",
-      "value": "Your Robinhood market data, no orders"
-    },
-    "id": "robinhood-web",
-    "layers": [],
-    "mark": {
-      "optical": null,
-      "src": "/plugin/robinhood-web/mark"
-    },
-    "name": "Robinhood Web",
+    "name": "Robinhood",
     "products": [],
     "version": "0.1.0"
   },

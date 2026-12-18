@@ -1562,6 +1562,7 @@ impl Process {
         let networked = || (self.0.gate)(true);
         let runs = registry::Runs::new(log.clone(), spec.home.join("run"));
         if let Some(bun) = &spec.bun {
+            backend.runs_bun()?;
             policy.read.extend(bun.reads());
             if let Some(lock) = &bun.lock {
                 let env = npm::environment(lock, &spec.state, spec.resolve, networked, &runs)

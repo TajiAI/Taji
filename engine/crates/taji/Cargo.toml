@@ -170,7 +170,6 @@ taji-massive = { workspace = true }
 taji-fred = { workspace = true }
 taji-unusual-whales = { workspace = true }
 taji-databento = { workspace = true }
-taji-robinhood-web = { workspace = true }
 taji-yahoo = { workspace = true }
 taji-edgar = { workspace = true }
 # `link::Auth::at`, Schwab's sign-in on a fake vendor.
