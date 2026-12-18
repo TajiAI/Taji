@@ -36,13 +36,11 @@ use data::{DataMessage, UserEvent};
 type Ceremony = (String, CeremonyWork);
 type CeremonyWork = std::pin::Pin<Box<dyn std::future::Future<Output = CeremonyOutcome> + Send>>;
 
-/// A live link held while the device proves the person is there: what
-/// `link_ceremony` begins once the proof lands.
+/// A live link held while the device proves the person is there: the verb
+/// `link_ceremony` begins once the proof lands, and the record it links.
 struct Proving {
     record: String,
-    work: CeremonyWork,
-    url: Option<String>,
-    bound: Duration,
+    verb: LinkVerb,
 }
 
 /// Wall clock in Unix seconds.
@@ -2364,23 +2362,69 @@ impl App {
     /// A ceremony verb: take the lock, run the ceremony bounded, and answer the
     /// pending reply the connection thread blocks on until the commit sends
     /// the verdict. A refusal before the ceremony is the answer at once. A
-    /// live `venue/{link,oauth,start}` on a vault with a device slot asks the device
-    /// first ([`Self::link_proven`]), so every caller, the window, an approved
-    /// agent and `taji link`, meets the same proof.
+    /// live `venue/{link,oauth,start}` on a vault with a device slot asks the
+    /// device before the ceremony begins ([`Self::link_proven`]), so no port is
+    /// bound and no certificate trusted ahead of the prompt (I-274), and every
+    /// caller, the window, an approved agent and `taji link`, meets the same proof.
     fn link_ceremony(&mut self, verb: LinkVerb) -> crate::wire::Reply {
-        use crate::entitlements::linking::{PROBE, SIGN_IN};
-        let live = match &verb {
-            LinkVerb::Venue { env, .. } => *env == taji_trading::Env::Live,
-            // One sign-in can list live accounts beside paper ones under one
-            // record, so any live record makes it live.
-            LinkVerb::VenueOauth { venue, .. } | LinkVerb::VenueStart { venue } => {
-                (taji_trading::venues::facts(*venue).records)
-                    .iter()
-                    .any(|(env, _)| *env == taji_trading::Env::Live)
-            }
-            _ => false,
+        // One sign-in can list live accounts beside paper ones under one
+        // record, so any live record makes it live.
+        let holds_live = |venue: Venue| {
+            (taji_trading::venues::facts(venue).records)
+                .iter()
+                .any(|(env, _)| *env == taji_trading::Env::Live)
         };
-        let started = match verb {
+        let live = match &verb {
+            LinkVerb::Venue { venue, env, .. } if *env == taji_trading::Env::Live => Some((
+                taji_trading::config::key_record(*env, *venue).unwrap_or(venue.wire()),
+                "venue/link",
+            )),
+            LinkVerb::VenueOauth { venue, .. } if holds_live(*venue) => {
+                Some((venue.wire(), "venue/oauth"))
+            }
+            LinkVerb::VenueStart { venue } if holds_live(*venue) => {
+                Some((venue.wire(), "venue/start"))
+            }
+            _ => None,
+        };
+        // A closed vault is refused by the ceremony's start, before any prompt.
+        if let Some((record, name)) = live
+            && vault::state() == VaultState::Unlocked
+            && vault::device_at(&vault::dir())
+        {
+            let derive = crate::entitlements::vault::Derive::ProveDevice;
+            return match self.derive_off_loop(name, derive, crate::entitlements::vault::Derive::run)
+            {
+                Ok(pending) => {
+                    self.proving = Some(Proving {
+                        record: record.to_string(),
+                        verb,
+                    });
+                    crate::wire::Reply::later(pending)
+                }
+                Err(refused) => refused,
+            };
+        }
+        let (name, (record, work), url, bound) = match self.start_ceremony(verb) {
+            Ok(started) => started,
+            Err(code) => return crate::wire::Reply::refusal(code, code),
+        };
+        let pending = match self.linking.begin(name, &record, url.clone()) {
+            Ok(pending) => pending,
+            Err(_) => return self.linking.refusal().expect("the lock is held"),
+        };
+        self.run_ceremony(work, url, bound);
+        crate::wire::Reply::later(pending)
+    }
+
+    /// `verb`'s ceremony begun: its verb name, record and work, the URL it
+    /// opens and its bound. A sign-in's port is bound here.
+    fn start_ceremony(
+        &self,
+        verb: LinkVerb,
+    ) -> Result<(&'static str, Ceremony, Option<String>, Duration), Code> {
+        use crate::entitlements::linking::{PROBE, SIGN_IN};
+        match verb {
             LinkVerb::Venue { venue, env, typed } => {
                 let auth = self.plugins.vendors().auth(venue.wire());
                 Self::link_venue(venue, env, typed, auth)
@@ -2416,49 +2460,18 @@ impl App {
                     .map(|work| ("venue/redetect", work, None, PROBE))
             }
             other => unreachable!("not a ceremony: {other:?}"),
-        };
-        let (name, (record, work), url, bound) = match started {
-            Ok(started) => started,
-            Err(code) => return crate::wire::Reply::refusal(code, code),
-        };
-        if live && vault::device_at(&vault::dir()) {
-            let derive = crate::entitlements::vault::Derive::ProveDevice;
-            return match self.derive_off_loop(name, derive, crate::entitlements::vault::Derive::run)
-            {
-                Ok(pending) => {
-                    self.proving = Some(Proving {
-                        record,
-                        work,
-                        url,
-                        bound,
-                    });
-                    crate::wire::Reply::later(pending)
-                }
-                Err(refused) => refused,
-            };
         }
-        let pending = match self.linking.begin(name, &record, url.clone()) {
-            Ok(pending) => pending,
-            Err(_) => return self.linking.refusal().expect("the lock is held"),
-        };
-        self.run_ceremony(work, url, bound);
-        crate::wire::Reply::later(pending)
     }
 
-    /// A live link's device proof landed: its link begins on the caller the
-    /// proof held, its bound counted from now. Refused, or the vault closed
-    /// while the device asked, nothing is dialed or sealed.
+    /// A live link's device proof landed: its ceremony begins on the caller
+    /// the proof held, its bound counted from now. Refused, or the vault
+    /// closed while the device asked, nothing is begun, dialed or sealed.
     fn link_proven(
         &mut self,
         held: crate::entitlements::linking::Deriving,
         proven: Result<(), Code>,
     ) {
-        let Proving {
-            record,
-            work,
-            url,
-            bound,
-        } = self.proving.take().expect("a proof holds its link");
+        let Proving { record, verb } = self.proving.take().expect("a proof holds its link");
         let refused = match proven {
             Err(code) => Some(code),
             Ok(()) if vault::state() != VaultState::Unlocked => Some(Code::Vault),
@@ -2470,10 +2483,13 @@ impl App {
             return;
         }
         log::info!("link {record}: the device proved");
-        let verb = held.verb;
+        let (name, (record, work), url, bound) = match self.start_ceremony(verb) {
+            Ok(started) => started,
+            Err(code) => return held.answer(crate::wire::Reply::refusal(code, code)),
+        };
         // No link begins while the proof holds the vault slot.
         self.linking
-            .begin_answering(verb, &record, url.clone(), held.into_answer())
+            .begin_answering(name, &record, url.clone(), held.into_answer())
             .expect("no link in flight");
         self.run_ceremony(work, url, bound);
     }
@@ -2499,14 +2515,14 @@ impl App {
     /// device still proves takes the lock to end in it, and the proof that
     /// lands after holds no slot, so lands nothing.
     fn cancel_link(&mut self) -> Result<serde_json::Value, crate::wire::Reply> {
-        if let Some(Proving { record, url, .. }) = self.proving.take() {
+        if let Some(Proving { record, .. }) = self.proving.take() {
             crate::entitlements::device::dismiss();
             let held = self
                 .vaulting
                 .abandon()
                 .expect("a proof holds the vault slot");
             self.linking
-                .begin_answering(held.verb, &record, url, held.into_answer())
+                .begin_answering(held.verb, &record, None, held.into_answer())
                 .expect("no link in flight");
         }
         let record = self.linking.cancel()?;
@@ -12558,6 +12574,36 @@ mod link_venue_tests {
     #[test]
     fn a_sign_in_whose_record_holds_live_asks_the_device_first() {
         an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
+    }
+
+    /// The device proves before the sign-in begins (I-274): on a callback port
+    /// already held, a refused proof answers `cancelled`, not `port`, so no
+    /// listener was bound and no certificate trusted ahead of the prompt.
+    #[test]
+    fn a_live_sign_in_asks_the_device_before_it_binds_its_port() {
+        let _vault = Open::with_device();
+        let device = Device::cancelled();
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let mut rig = app_fixture::app(desks);
+        let mut registry = crate::plugin::Registry::default();
+        registry.add(
+            Arc::new(Given("toy-lapses", &TOY_LAPSES)),
+            &rig.app.wake,
+            None,
+        );
+        rig.app.plugins = Arc::new(registry);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+        let port = held.local_addr().expect("bound").port();
+        let body = json!({"venue": "toy-lapses", "key": "toy", "secret": "first",
+            "callback": format!("http://localhost:{port}/cb")});
+        let (status, answered) = linked(&mut rig, "oauth", &body);
+        assert_eq!(
+            (status, &answered["error"]),
+            (409, &json!("cancelled")),
+            "{answered}"
+        );
+        assert_eq!(device.asks(), 1);
+        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
     }
 
     /// A key venue re-detects on the pair sealed under its first record,
