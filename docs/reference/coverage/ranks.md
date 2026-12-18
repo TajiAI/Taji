@@ -130,6 +130,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | crypto | depth | live | — | ibkr, coinbase, kraken, bitstamp, alpaca |
 | crypto | screener | history | — | massive, alpaca |
 | crypto | search | history | — | tradestation, robinhood-agentic, massive, ibkr, yahoo |
+| crypto | statistics | history | — | robinhood-agentic |
 | crypto | instrument | history | — | robinhood-agentic, massive, ibkr, alpaca, tradestation, yahoo |
 | crypto | details.identity | history | — | alpaca, robinhood-agentic, ibkr, massive, tradestation, yahoo, listings |
 | crypto | details.profile | history | — | yahoo, listings |

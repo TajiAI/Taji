@@ -643,6 +643,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | depth | — / sent / sent | — / — / — | — / — / — | — / — / — | — / offered / — | — / sent / — | — / — / — | — / — / — |
 | screener | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — |
 | search | — / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
+| statistics | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
 | details | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
 
@@ -705,6 +706,12 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | kind | filled | — | filled | filled |
 | exchange | — | — | — | filled |
 | active | — | — | filled | — |
+
+## crypto statistics fields
+
+| Field | robinhood-agentic |
+|---|---|
+| open | filled |
 
 ## crypto instrument fields
 

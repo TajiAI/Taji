@@ -75,7 +75,7 @@ impl Ticked {
         (&self.key, self.class, crate::provider())
     }
 
-    /// `book` as a quote, the day volume on it.
+    /// `book` as a quote, the day volume on it. No sizes: the poll states none, and a symbol moves between the two.
     fn quote(&self, book: Book) -> Option<TickEvent> {
         let ns = book.at_ms.map(|ms| ms * 1_000_000);
         let mut quote = ticks::quote_tick(
