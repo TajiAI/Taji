@@ -9718,6 +9718,30 @@ SCENES.push(
     press: ["Plugins"],
   },
   {
+    id: "apps-detail",
+    title:
+      "The Plugins dialog opened on GEX: Back, its mark, name and On, Turn off and Set budget in its head; its screenshot strip, its About in two paragraphs, its chart layers, its agent tool, what it may do and its facts",
+    url: "?view=desk",
+    get tree() {
+      const plugins = APPS_ROWS.map((row) =>
+        row.id === "taji-gex"
+          ? {
+              ...gexBuys(row),
+              verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })),
+              details: {
+                text: "Where dealers are positioned to hedge: the call wall, the put wall, the gamma flip and the magnet, drawn on your chart.\n\nThe strike profile and the curve sit at the price axis, so each level reads beside the bars it moved.",
+                shots: [{ src: "/plugin/taji-gex/shot/0", caption: "Call wall, put wall, flip and magnet on SPX, with the strike profile" }],
+              },
+            }
+          : row,
+      );
+      return { ...barScene(), plugins, "plugins/index": APPS_OFFERS };
+    },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.taji-gex.open"]' },
+  },
+  {
     id: "apps-states",
     title: "The Plugins dialog's states: Brief On, LIVE beside its name, its Trades line, Turn off and Remove; Echo installed and Off, its pane, Turn on and Remove",
     url: "?view=desk",
