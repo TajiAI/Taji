@@ -4,12 +4,12 @@
 import { AudioLines, CircleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type Dispatch, type PropsWithChildren } from "react";
 import type { components } from "@taji/wire";
-import { keep, setting, useNode } from "@taji/plugin";
+import { keep, onSettings, setting, useNode } from "@taji/plugin";
 import { openView, unlockAgain } from "@taji/plugin/window";
 import { is, tipKeys, useKeymap } from "@taji/kit/shell/keymap";
 import IconAct from "@taji/kit/ui/IconAct";
 import Said, { useSaid } from "@taji/kit/ui/Said";
-import { type Call, callStep, type Ended, type Hears, OFF, opener, type Session, statusOf, step, type VoiceEvent, type VoiceState } from "./voiceState";
+import { type Call, callStep, type Ended, type Hears, OFF, opener, type Session, type Speed, speedOf, statusOf, step, type VoiceEvent, type VoiceState } from "./voiceState";
 import { useWakeLock } from "../shell/wakeLock";
 import { useChats } from "./chats";
 import { chime } from "./chimes";
@@ -72,6 +72,11 @@ export function providerOf(rows: VoiceRow[], kept = setting<string | null>(PROVI
 }
 const keptKey = (row: VoiceRow) => `voice.${row.id}.voice`;
 
+/** The speed every call plays at, one setting for the call bar and Settings; a change applies to a call at once. */
+const keptSpeed = () => speedOf(setting<number>("voice.speed", 1));
+export const useSpeed = () => useSyncExternalStore(onSettings, keptSpeed, keptSpeed);
+export const keepSpeed = (speed: Speed) => keep("voice.speed", speed);
+
 /** The session and its state for `desk`'s composers; closes the session when it unmounts. */
 export function VoiceLayer({ desk, children }: PropsWithChildren<{ desk: string | null }>) {
   const [state, dispatch] = useReducer(step, OFF);
@@ -122,7 +127,7 @@ export function VoiceLayer({ desk, children }: PropsWithChildren<{ desk: string 
         ready: (ready) => {
           if (!mine()) return;
           record({ type: "ready", at: performance.now() });
-          dispatch({ type: "ready", ready, at: performance.now(), speed: setting<number>("voice.speed", 1), working: workingNow.current });
+          dispatch({ type: "ready", ready, at: performance.now(), working: workingNow.current });
         },
         caption: (role, id, text, final) => {
           if (!mine()) return;
@@ -250,7 +255,8 @@ export function VoiceLayer({ desk, children }: PropsWithChildren<{ desk: string 
   useEffect(() => session.current?.mute(muted), [muted]);
   const silent = state.at === "on" && state.voiceMuted;
   useEffect(() => session.current?.muteVoice(silent), [silent]);
-  const speed = state.at === "on" ? state.speed : 1;
+  const kept = useSpeed();
+  const speed = state.at === "on" ? kept : 1;
   useEffect(() => session.current?.speed(speed), [speed]);
   useEffect(() => {
     mounted = latest;
