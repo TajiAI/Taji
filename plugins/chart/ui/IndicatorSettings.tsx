@@ -28,7 +28,7 @@ import { addable, catalogRowOf, type CatalogRow, type ServedRow } from "./Catalo
 import { InputRows, readyOf, type Params, type Schema } from "./InputRows";
 import { inputTick, specOf, type WireSpec } from "@taji/kit/chart/instrument";
 import type { Indicator } from "./marks";
-import { usePalette } from "./palette";
+import { documentPalette } from "./palette";
 import { SettingsShell } from "@taji/kit/chart/Sheet";
 import { StyleRows, VisibilityRows, edited, pruned, styled, type Edit, type Style } from "./StyleRows";
 import "./indicator-sheet.css";
@@ -214,7 +214,7 @@ export default function IndicatorSettings({
     };
   }, [open]);
   const onStyle: Edit = (path, value) => setStyle((was) => edited(was, path, value));
-  const palette = usePalette();
+  const palette = documentPalette();
   /**
    * Posts `post` as the chart's new params; a refusal is said and the chart keeps what it drew, an edit elsewhere adopted.
    * `reverted` when the refusal found the kept params back (the kernel reverted the preview's lease): the chart shows them.

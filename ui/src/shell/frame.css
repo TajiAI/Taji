@@ -34,10 +34,6 @@ html:not([data-input="pointer"]) :is(.tb-btn,.tl-main):focus-visible::before{out
    hover and a press paint a 34px box 2px down (::before), under the label; an open menu's trigger a step lighter off the pointer ── */
 .fr-top{display:flex;min-width:0}
 .fr-toolbar{flex:1;display:flex;align-items:center;min-width:0;overflow:hidden;container:bar / inline-size}
-.tb-logos{flex:none;align-self:center;padding:0 var(--sp-12);font-size:var(--fs-micro);color:var(--ink-3);white-space:nowrap;text-decoration:none}
-.tb-logos:hover{color:var(--ink-2)}
-/* The credit stays at phone width (its terms), its name alone. */
-@container win (width < 580px){.tb-logos{padding:0 var(--sp-6)}.tb-logos .lg-by{display:none}}
 /* The right-anchored Trade group stays whole, the book chip's stage tag always visible */
 .fr-toolbar .trade{position:sticky;right:0;margin-left:auto;background:var(--surface-1)}
 .tb-btn{position:relative;isolation:isolate;display:inline-flex;align-items:center;justify-content:center;flex:none;
