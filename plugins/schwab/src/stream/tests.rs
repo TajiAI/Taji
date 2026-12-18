@@ -423,21 +423,22 @@ async fn each_connect_wakes_account_activity() {
     let (server, mut conns) = streamer().await;
     let stream = SchwabStream::of(client(&server));
     let mut activity = stream.account_activity();
-    let heard = |activity: &mut broadcast::Receiver<Value>| {
-        let row = activity.try_recv().expect("a wake");
+    let heard = async |activity: &mut broadcast::Receiver<Value>| {
+        let row = tokio::time::timeout(Duration::from_secs(10), activity.recv())
+            .await
+            .expect("a wake")
+            .expect("a row");
         assert_eq!(row["status"], "connected", "{row}");
     };
     let mut first = next(&mut conns).await;
     first.logged_in().await;
     first.request("ACCT_ACTIVITY", "SUBS").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    heard(&mut activity);
+    heard(&mut activity).await;
     first.push.send(None).expect("closed");
     let mut second = next(&mut conns).await;
     second.logged_in().await;
     second.request("ACCT_ACTIVITY", "SUBS").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    heard(&mut activity);
+    heard(&mut activity).await;
 }
 
 #[test]
@@ -1126,6 +1127,8 @@ async fn the_stream_row_counts_the_distinct_symbols_it_carries() {
         .unsubscribe(&it("equity:AAPL"), Timeframe::OneMinute)
         .await
         .expect("unsubscribed");
+    // Paused, so each look waits on no real time.
+    tokio::time::pause();
     for _ in 0..1500 {
         if stream.spend().used == 0 {
             return;

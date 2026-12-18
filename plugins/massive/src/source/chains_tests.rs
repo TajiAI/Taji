@@ -404,6 +404,17 @@ async fn a_mixed_day_rebuilds_to_the_live_store_past_the_close() {
     a_mixed_day(1_796_162_400).await; // 2026-12-01 22:00Z, 17:00 ET
 }
 
+/// Answers its template and says so on its sender as each request arrives:
+/// before the template's delay.
+struct Arrives(ResponseTemplate, tokio::sync::mpsc::UnboundedSender<()>);
+
+impl wiremock::Respond for Arrives {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        let _ = self.1.send(());
+        self.0.clone()
+    }
+}
+
 async fn a_mixed_day(clock: i64) {
     let now = taji_plugin::clock::now().as_second();
     let server = vendor(now, std::time::Duration::ZERO).await;
@@ -414,13 +425,15 @@ async fn a_mixed_day(clock: i64) {
                "publisher": {"name": "p"}, "article_url": "https://x.test"})
     };
     let jan_2 = 1_704_153_600;
+    let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
     Mock::given(method("GET"))
         .and(path("/v2/reference/news"))
-        .respond_with(
+        .respond_with(Arrives(
             ResponseTemplate::new(200)
                 .set_body_json(json!({"results": [story(1, jan_2 + 3_600), story(2, clock - 60)]}))
                 .set_delay(std::time::Duration::from_millis(500)),
-        )
+            arrived,
+        ))
         .mount(&server)
         .await;
     let (_tmp, store) = a_store();
@@ -494,8 +507,7 @@ async fn a_mixed_day(clock: i64) {
     store.assert_rebuilds();
 
     let tail_dataset = store::layout::dataset_id(&store::product_id(&tail));
-    let asked = || async { server.received_requests().await.map_or(0, |r| r.len()) };
-    let before = asked().await;
+    while arrival.try_recv().is_ok() {}
     let again = Unit {
         refresh: true,
         ..news.clone()
@@ -503,9 +515,7 @@ async fn a_mixed_day(clock: i64) {
     let (read, said) = tokio::join!(
         fake::serve_product_at(&hub, crate::provider(), &again, &store, clock),
         async {
-            while asked().await == before {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            arrival.recv().await.expect("the news asked again");
             store.dump(tail_dataset)
         }
     );

@@ -3,13 +3,12 @@
 //! taken exits 1 and mints none.
 
 use std::process::{Child, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
 
 const KERNEL: &str = env!("CARGO_BIN_EXE_taji");
 
 mod kernel;
 
-use kernel::{HANG, Kernel, command};
+use kernel::{Kernel, command};
 
 /// Kills a child however the test ends.
 struct Spawned(Child);
@@ -22,17 +21,9 @@ impl Drop for Spawned {
 }
 
 impl Spawned {
-    /// Its exit status, once it exits; `alive` checked on each poll until then.
-    fn exited(&mut self, alive: impl Fn()) -> ExitStatus {
-        let deadline = Instant::now() + HANG;
-        loop {
-            if let Some(status) = self.0.try_wait().unwrap() {
-                return status;
-            }
-            alive();
-            assert!(Instant::now() < deadline, "the taji is still running");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+    /// Its exit status, once it exits.
+    fn exited(&mut self) -> ExitStatus {
+        kernel::exit_of(&mut self.0, "the taji is still running", String::new)
     }
 }
 
@@ -53,7 +44,7 @@ fn heavy_a_second_taji_on_a_held_state_dir_exits_0_without_binding() {
             .spawn()
             .unwrap(),
     );
-    let status = second.exited(|| {});
+    let status = second.exited();
     assert!(status.success(), "{status:?}");
     let mut said = String::new();
     std::io::Read::read_to_string(&mut second.0.stderr.take().unwrap(), &mut said).unwrap();
@@ -76,14 +67,12 @@ fn a_taken_port_ends_the_boot_with_no_token() {
             .spawn()
             .unwrap(),
     );
-    let status = taken.exited(|| {
-        assert!(
-            !token.exists(),
-            "a token was minted while 127.0.0.1:{port} is taken"
-        );
-    });
+    let status = taken.exited();
     let said = std::fs::read_to_string(root.path().join("kernel.log")).unwrap();
     assert_eq!(status.code(), Some(1), "{said}");
     assert!(said.contains(&format!("127.0.0.1:{port}")), "{said}");
-    assert!(!token.exists());
+    assert!(
+        !token.exists(),
+        "a token was minted while 127.0.0.1:{port} is taken"
+    );
 }

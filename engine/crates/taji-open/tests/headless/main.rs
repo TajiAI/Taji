@@ -227,19 +227,11 @@ fn skeleton() {
     let (code, placed) = kernel.json("POST", "/verb/trading/orders/equity/place", place);
     assert_eq!(code, 202, "{placed}");
 
-    let deadline = Instant::now() + kernel::HANG;
-    let fill = loop {
+    let fill = kernel.settled("a fill", || {
         let (code, fills) = kernel.json("GET", "/read/trading/taji_sim/fills", "");
         assert_eq!(code, 200, "{fills}");
-        if let Some(fill) = fills.as_array().and_then(|rows| rows.first()) {
-            break fill.clone();
-        }
-        if Instant::now() > deadline {
-            let (_, orders) = kernel.json("GET", "/read/trading/taji_sim/orders", "");
-            panic!("no fill: {orders}");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+        fills.as_array().and_then(|rows| rows.first()).cloned()
+    });
     assert_eq!(fill["item"], "equity:FAKE", "{fill}");
     assert_eq!(fill["qty"], "1", "{fill}");
     // The fake's last: the place names no `ref_price`, so the kernel reads it

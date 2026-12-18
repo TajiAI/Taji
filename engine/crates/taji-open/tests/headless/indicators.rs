@@ -130,11 +130,7 @@ pub(super) fn drawn(kernel: &Kernel, chart: &str, binding: &str) -> Vec<(i64, f6
 pub(super) fn quit(mut kernel: Kernel) -> tempfile::TempDir {
     let (code, said) = kernel.json("POST", "/verb/ui/quit", "");
     assert_eq!(code, 200, "{said}");
-    let deadline = Instant::now() + kernel::HANG;
-    while kernel.child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "the kernel never quit");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    kernel.exited();
     std::mem::replace(&mut kernel.root, tempfile::tempdir().unwrap())
 }
 

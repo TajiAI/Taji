@@ -3,11 +3,16 @@
 //! ready at the first answer under that token that satisfies the test; a dead
 //! kernel fails the boot at once. [`HANG`] bounds only a hung kernel.
 
+// Each test binary uses its own part of this module.
+#![allow(dead_code)]
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+
+use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
 /// Under nextest's 90 s kill (`.config/nextest.toml`), so a hung boot's panic prints the kernel's log.
 pub use taji_types::testing::HANG;
@@ -196,6 +201,103 @@ impl Kernel {
             .position(|w| w == b"\r\n\r\n")
             .map_or_else(Vec::new, |at| answer[at + 4..].to_vec());
         Some((status, body))
+    }
+}
+
+impl Kernel {
+    /// Its exit status once it exits, as after `ui/quit`; panics with its tails at [`HANG`].
+    pub fn exited(&mut self) -> ExitStatus {
+        let root = self.root.path();
+        exit_of(&mut self.child, "the kernel never exited", || tails(root))
+    }
+
+    /// `/ws/live` opened under the token, past its `hello`.
+    pub fn changes(&self) -> Changes {
+        let ask = format!("ws://127.0.0.1:{}/ws/live", self.port)
+            .into_client_request()
+            .unwrap();
+        let tcp = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let (mut socket, _) = tungstenite::client(ask, tcp).unwrap();
+        let auth = serde_json::json!({"type": "auth", "token": self.token});
+        socket.send(Message::text(auth.to_string())).unwrap();
+        let mut changes = Changes {
+            socket,
+            deadline: Instant::now() + HANG,
+        };
+        assert_eq!(changes.frame("the live feed's hello")["type"], "hello");
+        changes
+    }
+
+    /// What `read` answers once it is `Some`, read again after each frame of
+    /// the live feed, which opens first so no change slips between.
+    pub fn settled<T>(&self, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+        let mut changes = self.changes();
+        loop {
+            if let Some(said) = read() {
+                return said;
+            }
+            changes.next(what);
+        }
+    }
+}
+
+/// `child`'s exit status once it exits; past [`HANG`] it is killed and the
+/// panic names `what` and `tails`.
+pub fn exit_of(child: &mut Child, what: &str, tails: impl FnOnce() -> String) -> ExitStatus {
+    let pid = child.id();
+    let (sent, heard) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || sent.send(child.wait().unwrap()));
+        heard.recv_timeout(HANG).unwrap_or_else(|_| {
+            // Its waiter returns once it dies, so the scope can end.
+            #[cfg(unix)]
+            let kill = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            #[cfg(windows)]
+            let kill = Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .status();
+            let _ = kill;
+            panic!("{what} in {HANG:?}\n{}", tails())
+        })
+    })
+}
+
+/// A kernel's `/ws/live`, read blocking up to [`HANG`] from its opening.
+pub struct Changes {
+    socket: tungstenite::WebSocket<TcpStream>,
+    deadline: Instant,
+}
+
+impl Changes {
+    /// The next frame's header but a `beat`.
+    fn frame(&mut self, what: &str) -> serde_json::Value {
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "{what}: not within {HANG:?}");
+            self.socket.get_ref().set_read_timeout(Some(left)).unwrap();
+            match self.socket.read() {
+                Ok(Message::Binary(bytes)) => {
+                    let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+                    let header: serde_json::Value =
+                        serde_json::from_slice(&bytes[4..4 + n]).unwrap();
+                    if header["type"] != "beat" {
+                        return header;
+                    }
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => panic!("{what}: the live feed broke: {e}"),
+            }
+        }
+    }
+
+    /// Blocks until the kernel frames a change (`changed`, `lagged` or `failed`).
+    pub fn next(&mut self, what: &str) {
+        self.frame(what);
     }
 }
 

@@ -5,8 +5,6 @@
 //! carries one; a bad lease word is refused; and the sweep ends one a day
 //! after it was last focused, across a relaunch.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{Value, json};
 
 const KERNEL: &str = env!("CARGO_BIN_EXE_taji");
@@ -37,11 +35,7 @@ fn boot_in(root: tempfile::TempDir, clock: Option<String>) -> Kernel {
 /// `ui/quit`, then a kernel on the same dirs.
 fn relaunch(mut kernel: Kernel, clock: Option<String>) -> Kernel {
     ask(&kernel, "POST", "/verb/ui/quit", "");
-    let deadline = Instant::now() + kernel::HANG;
-    while kernel.child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "the kernel never quit");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    kernel.exited();
     let root = std::mem::replace(&mut kernel.root, tempfile::tempdir().unwrap());
     drop(kernel);
     boot_in(root, clock)
@@ -291,9 +285,7 @@ fn the_sweep_ends_an_answer_a_day_after_its_last_focus_across_a_relaunch() {
         .as_secs() as i64;
     let day_on = jiff::Timestamp::from_second(real + 86_400 + 60).unwrap();
     let kernel = relaunch(kernel, Some(format!("{day_on}@{real}")));
-    let deadline = Instant::now() + kernel::HANG;
-    while !answer_ids(&layout(&kernel, &desk)).is_empty() {
-        assert!(Instant::now() < deadline, "{}", layout(&kernel, &desk));
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    kernel.settled("the day-old answer closed", || {
+        answer_ids(&layout(&kernel, &desk)).is_empty().then_some(())
+    });
 }

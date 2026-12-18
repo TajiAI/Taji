@@ -1028,21 +1028,27 @@ pub(crate) mod tests {
             .respond_with(ResponseTemplate::new(401))
             .mount(&server)
             .await;
-        for (route, delay) in [("/v1/order/list", 500), ("/v1/fill/list", 0)] {
-            Mock::given(method("GET"))
-                .and(path(route))
-                .and(header("authorization", "Bearer t1"))
-                .respond_with(ResponseTemplate::new(401).set_delay(Duration::from_millis(delay)))
-                .mount(&server)
-                .await;
-        }
+        let (arrives, mut arrival) =
+            Arrives::new(ResponseTemplate::new(401).set_delay(Duration::from_millis(500)));
+        Mock::given(method("GET"))
+            .and(path("/v1/order/list"))
+            .and(header("authorization", "Bearer t1"))
+            .respond_with(arrives)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/fill/list"))
+            .and(header("authorization", "Bearer t1"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
         let session = session_with_hold(&server, None);
         assert_eq!(token(&session).await.unwrap(), "t1");
         let slow = {
             let session = session.clone();
             tokio::spawn(async move { session.get("/order/list").await })
         };
-        arrived(&server, "/v1/order/list").await;
+        arrived(&mut arrival).await;
         assert!(session.get("/fill/list").await.is_err());
         assert_eq!(token(&session).await.unwrap(), "t2");
         assert!(slow.await.unwrap().is_err());
@@ -1315,16 +1321,29 @@ pub(crate) mod tests {
         assert!(!file.exists());
     }
 
-    /// Waits until `server` has received a call on `route`: in flight, whatever its delay.
-    async fn arrived(server: &MockServer, route: &str) {
-        tokio::time::timeout(Duration::from_secs(60), async {
-            while !(server.received_requests().await.unwrap().iter()).any(|r| r.url.path() == route)
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the call reached the server");
+    /// Answers its template and tells its receiver of each call, as it
+    /// arrives: before the template's delay.
+    struct Arrives(ResponseTemplate, tokio::sync::mpsc::UnboundedSender<()>);
+
+    impl Arrives {
+        fn new(answer: ResponseTemplate) -> (Self, tokio::sync::mpsc::UnboundedReceiver<()>) {
+            let (arrived, arrival) = tokio::sync::mpsc::unbounded_channel();
+            (Arrives(answer, arrived), arrival)
+        }
+    }
+
+    impl wiremock::Respond for Arrives {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            let _ = self.1.send(());
+            self.0.clone()
+        }
+    }
+
+    /// Waits until an [`Arrives`] heard a call: in flight, whatever its delay.
+    async fn arrived(arrival: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        tokio::time::timeout(Duration::from_secs(60), arrival.recv())
+            .await
+            .expect("the call reached the server");
     }
 
     /// The logins `server` received.
@@ -1417,13 +1436,14 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_success_in_flight_when_a_429_lands_leaves_the_hold() {
         let server = MockServer::start().await;
+        let (arrives, mut arrival) = Arrives::new(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([]))
+                .set_delay(Duration::from_millis(500)),
+        );
         Mock::given(method("GET"))
             .and(path("/v1/order/list"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!([]))
-                    .set_delay(Duration::from_millis(500)),
-            )
+            .respond_with(arrives)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -1437,7 +1457,7 @@ pub(crate) mod tests {
             let session = session.clone();
             tokio::spawn(async move { session.get("/order/list").await })
         };
-        arrived(&server, "/v1/order/list").await;
+        arrived(&mut arrival).await;
         assert!(matches!(
             session.get("/fill/list").await,
             Err(TradovateError::Http { status: 429, .. })

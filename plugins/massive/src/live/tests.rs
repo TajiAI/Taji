@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use taji_brokerage::traits::LiveStream as _;
 use taji_brokerage::{Access, BarEvent};
 use taji_types::Timeframe;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Channel, Cluster, HANDSHAKE, MassiveStream};
@@ -30,6 +30,8 @@ pub(crate) struct Fake {
     heard: Arc<Mutex<Vec<Value>>>,
     /// A pusher per authenticated connection, in order.
     conns: Arc<Mutex<Vec<mpsc::UnboundedSender<Message>>>>,
+    /// Woken at each frame heard and each connection authenticated.
+    moved: Arc<Notify>,
 }
 
 impl Fake {
@@ -43,8 +45,14 @@ impl Fake {
             paths: Arc::default(),
             heard: Arc::default(),
             conns: Arc::default(),
+            moved: Arc::default(),
         };
-        let (paths, heard, conns) = (fake.paths.clone(), fake.heard.clone(), fake.conns.clone());
+        let (paths, heard, conns, moved) = (
+            fake.paths.clone(),
+            fake.heard.clone(),
+            fake.conns.clone(),
+            fake.moved.clone(),
+        );
         tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
                 tokio::spawn(serve(
@@ -53,6 +61,7 @@ impl Fake {
                     paths.clone(),
                     heard.clone(),
                     conns.clone(),
+                    moved.clone(),
                 ));
             }
         });
@@ -83,6 +92,7 @@ async fn serve(
     paths: Arc<Mutex<Vec<String>>>,
     heard: Arc<Mutex<Vec<Value>>>,
     conns: Arc<Mutex<Vec<mpsc::UnboundedSender<Message>>>>,
+    moved: Arc<Notify>,
 ) {
     let seen = paths.clone();
     // tungstenite's callback signature, not ours.
@@ -106,6 +116,7 @@ async fn serve(
         .lock()
         .expect("heard")
         .push(serde_json::from_str(text.as_str()).expect("json"));
+    moved.notify_waiters();
     let _ = tx.send(status(auth, auth)).await;
     if auth != "auth_success" {
         let _ = tx.close().await;
@@ -113,13 +124,17 @@ async fn serve(
     }
     let (push, mut pushed) = mpsc::unbounded_channel();
     conns.lock().expect("conns").push(push);
+    moved.notify_waiters();
     loop {
         tokio::select! {
             frame = rx.next() => match frame {
-                Some(Ok(Message::Text(text))) => heard
-                    .lock()
-                    .expect("heard")
-                    .push(serde_json::from_str(text.as_str()).expect("json")),
+                Some(Ok(Message::Text(text))) => {
+                    heard
+                        .lock()
+                        .expect("heard")
+                        .push(serde_json::from_str(text.as_str()).expect("json"));
+                    moved.notify_waiters();
+                }
                 Some(Ok(_)) => {}
                 _ => return,
             },
@@ -134,14 +149,21 @@ async fn serve(
     }
 }
 
-async fn settle(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..500 {
-        if done() {
-            return;
+/// Until `done` holds of `fake`, looked at again each time it hears a frame
+/// or authenticates a connection.
+async fn settle(fake: &Fake, what: &str, done: impl Fn() -> bool) {
+    let settled = async {
+        loop {
+            let moved = fake.moved.notified();
+            if done() {
+                return;
+            }
+            moved.await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("never settled: {what}");
+    };
+    tokio::time::timeout(Duration::from_secs(5), settled)
+        .await
+        .unwrap_or_else(|_| panic!("never settled: {what}"));
 }
 
 /// The plane over [`KEY`], dialing `hosts`.
@@ -186,7 +208,7 @@ async fn the_key_rides_the_auth_frame_and_never_the_url() {
     let _t = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&fake, "T.AAPL")).await;
+    settle(&fake, "the subscribe", || subscribed(&fake, "T.AAPL")).await;
     assert!(fake.host.starts_with("ws://127.0.0.1:"));
     assert_eq!(fake.paths(), ["/stocks"]);
     assert!(fake.paths().iter().all(|p| !p.contains(KEY)));
@@ -265,7 +287,7 @@ async fn an_open_cluster_answers_the_probe_without_a_second_socket() {
     let _t = live
         .subscribe_ticks(Channel::Quote, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&delayed, "Q.AAPL")).await;
+    settle(&delayed, "the subscribe", || subscribed(&delayed, "Q.AAPL")).await;
     assert_eq!(
         live.probe(Cluster::Stocks).await,
         Some(Access::Delayed { late_s: 900 })
@@ -282,7 +304,10 @@ async fn seconds_fold_into_one_forming_minute_and_the_minute_closes_it() {
         .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&fake, "AM.AAPL,A.AAPL")).await;
+    settle(&fake, "the subscribe", || {
+        subscribed(&fake, "AM.AAPL,A.AAPL")
+    })
+    .await;
     let ms = MINUTE * 1000;
     fake.elements(
         0,
@@ -320,12 +345,12 @@ async fn a_one_second_subscription_fans_each_a_frame_as_a_closed_bar() {
         .subscribe_bars(&aapl, Timeframe::OneSecond, None)
         .await
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&fake, "A.AAPL")).await;
+    settle(&fake, "the subscribe", || subscribed(&fake, "A.AAPL")).await;
     let mut minutes = live
         .subscribe_bars(&aapl, Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("the minute's AM", || subscribed(&fake, "AM.AAPL")).await;
+    settle(&fake, "the minute's AM", || subscribed(&fake, "AM.AAPL")).await;
     assert!(
         !subscribed(&fake, "AM.AAPL,A.AAPL"),
         "A is subscribed once: {:?}",
@@ -361,7 +386,7 @@ async fn a_one_second_subscription_fans_each_a_frame_as_a_closed_bar() {
     live.unsubscribe(&aapl, Timeframe::OneMinute)
         .await
         .expect("unsubscribed");
-    settle("the minute's AM leaves", || {
+    settle(&fake, "the minute's AM leaves", || {
         fake.heard()
             .iter()
             .any(|f| *f == json!({"action": "unsubscribe", "params": "AM.AAPL"}))
@@ -398,7 +423,10 @@ async fn a_minute_closes_on_its_own_aggregate_before_the_next_forms() {
         .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&fake, "AM.AAPL,A.AAPL")).await;
+    settle(&fake, "the subscribe", || {
+        subscribed(&fake, "AM.AAPL,A.AAPL")
+    })
+    .await;
     let ms = MINUTE * 1000;
     fake.elements(
         0,
@@ -439,7 +467,10 @@ async fn a_missing_minute_aggregate_releases_the_next_minute_after_the_grace() {
         .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&fake, "AM.AAPL,A.AAPL")).await;
+    settle(&fake, "the subscribe", || {
+        subscribed(&fake, "AM.AAPL,A.AAPL")
+    })
+    .await;
     let ms = MINUTE * 1000;
     fake.elements(
         0,
@@ -470,12 +501,15 @@ async fn a_refused_bar_subscription_closes_mid_minute() {
     let _trades = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("trades", || subscribed(&fake, "T.AAPL")).await;
+    settle(&fake, "trades", || subscribed(&fake, "T.AAPL")).await;
     let mut bars = live
         .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&fake, "AM.AAPL,A.AAPL")).await;
+    settle(&fake, "the subscribe", || {
+        subscribed(&fake, "AM.AAPL,A.AAPL")
+    })
+    .await;
     let ms = MINUTE * 1000;
     fake.elements(
         0,
@@ -504,7 +538,10 @@ async fn a_realtime_refusal_lapses_bars_and_moves_ticks_to_delayed() {
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("subscribed");
     assert!(next(&mut bars).await.is_none(), "the bars lapsed");
-    settle("ticks on delayed", || subscribed(&delayed, "T.AAPL")).await;
+    settle(&delayed, "ticks on delayed", || {
+        subscribed(&delayed, "T.AAPL")
+    })
+    .await;
     assert!(
         delayed
             .heard()
@@ -533,13 +570,16 @@ async fn each_channel_reaches_its_own_consumer() {
             .expect("subscribed")
     };
     let mut trades = tick(Channel::Trade, "equity:AAPL");
-    settle("stocks", || subscribed(&fake, "T.AAPL")).await;
+    settle(&fake, "stocks", || subscribed(&fake, "T.AAPL")).await;
     let mut quotes = tick(Channel::Quote, "equity:AAPL");
     let mut luld = tick(Channel::Luld, "equity:AAPL");
     let mut noi = tick(Channel::Noi, "equity:AAPL");
-    settle("the rest of stocks", || subscribed(&fake, "NOI.AAPL")).await;
+    settle(&fake, "the rest of stocks", || {
+        subscribed(&fake, "NOI.AAPL")
+    })
+    .await;
     let mut value = tick(Channel::Value, "index:SPX");
-    settle("indices", || subscribed(&fake, "V.I:SPX")).await;
+    settle(&fake, "indices", || subscribed(&fake, "V.I:SPX")).await;
     assert_eq!(fake.paths(), ["/stocks", "/indices"]);
 
     let t = json!({"ev": "T", "sym": "AAPL", "p": 1.5, "s": 100, "t": 1});
@@ -565,11 +605,11 @@ async fn a_status_error_lapses_one_subscription_and_the_socket_lives() {
     let mut trades = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("trades", || subscribed(&fake, "T.AAPL")).await;
+    settle(&fake, "trades", || subscribed(&fake, "T.AAPL")).await;
     let mut luld = live
         .subscribe_ticks(Channel::Luld, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("luld", || subscribed(&fake, "LULD.AAPL")).await;
+    settle(&fake, "luld", || subscribed(&fake, "LULD.AAPL")).await;
     let refusal = "Your plan doesn't include LULD.AAPL";
     fake.elements(
         0,
@@ -596,12 +636,12 @@ async fn an_unnamed_error_answers_the_oldest_subscribe_waiting() {
     let mut luld = live
         .subscribe_ticks(Channel::Luld, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("LULD", || subscribed(&fake, "LULD.AAPL")).await;
+    settle(&fake, "LULD", || subscribed(&fake, "LULD.AAPL")).await;
     let mut bars = live
         .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("AM", || subscribed(&fake, "AM.AAPL,A.AAPL")).await;
+    settle(&fake, "AM", || subscribed(&fake, "AM.AAPL,A.AAPL")).await;
     fake.elements(
         0,
         json!([
@@ -629,7 +669,10 @@ async fn a_late_second_after_its_minute_closed_is_dropped() {
         .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("the subscribe", || subscribed(&fake, "AM.AAPL,A.AAPL")).await;
+    settle(&fake, "the subscribe", || {
+        subscribed(&fake, "AM.AAPL,A.AAPL")
+    })
+    .await;
     let ms = MINUTE * 1000;
     fake.elements(
         0,
@@ -656,11 +699,11 @@ async fn an_error_lapses_exactly_the_subscription_it_names() {
     let mut a = live
         .subscribe_ticks(Channel::Trade, &it("equity:A"))
         .expect("subscribed");
-    settle("A", || subscribed(&fake, "T.A")).await;
+    settle(&fake, "A", || subscribed(&fake, "T.A")).await;
     let mut aapl = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("AAPL", || subscribed(&fake, "T.AAPL")).await;
+    settle(&fake, "AAPL", || subscribed(&fake, "T.AAPL")).await;
     fake.elements(
         0,
         json!([{"ev": "status", "status": "error", "message": "not authorized: T.AAPL"}]),
@@ -678,19 +721,19 @@ async fn a_close_reconnects_and_resubscribes_what_is_held() {
     let mut trades = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("subscribed");
-    settle("trades", || subscribed(&fake, "T.AAPL")).await;
+    settle(&fake, "trades", || subscribed(&fake, "T.AAPL")).await;
     let _bars = live
         .subscribe_bars(&it("equity:MSFT"), Timeframe::OneMinute, None)
         .await
         .expect("subscribed");
-    settle("bars", || subscribed(&fake, "AM.MSFT,A.MSFT")).await;
+    settle(&fake, "bars", || subscribed(&fake, "AM.MSFT,A.MSFT")).await;
     let before = fake.heard().len();
     fake.push(0, Message::Close(None));
-    settle("the reconnect", || {
+    settle(&fake, "the reconnect", || {
         fake.conns.lock().expect("conns").len() == 2
     })
     .await;
-    settle("the resubscribe", || fake.heard().len() > before + 2).await;
+    settle(&fake, "the resubscribe", || fake.heard().len() > before + 2).await;
     let heard = fake.heard();
     assert_eq!(heard[before], json!({"action": "auth", "params": KEY}));
     // One frame per subscription, so an error that follows names one.
@@ -809,6 +852,8 @@ async fn the_stream_row_counts_the_distinct_symbols_it_carries() {
     let msft = (live.subscribe_ticks(Channel::Trade, &it("equity:MSFT"))).expect("subscribed");
     assert_eq!((live.spend().used, live.spend().quota), (2, None));
     drop((trades, quotes, msft));
+    // Paused, so each look waits on no real time.
+    tokio::time::pause();
     for _ in 0..1500 {
         if live.spend().used == 0 {
             break;
@@ -879,11 +924,14 @@ async fn stream_status_is_isolated_per_cluster() {
     let _s = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
         .expect("stocks subscribed");
-    settle("stocks subscribe", || subscribed(&fake, "T.AAPL")).await;
+    settle(&fake, "stocks subscribe", || subscribed(&fake, "T.AAPL")).await;
     let _c = live
         .subscribe_ticks(Channel::Trade, &it("crypto:BTC/USD"))
         .expect("crypto subscribed");
-    settle("crypto subscribe", || subscribed(&fake, "XT.BTC-USD")).await;
+    settle(&fake, "crypto subscribe", || {
+        subscribed(&fake, "XT.BTC-USD")
+    })
+    .await;
     // Drain initial Connected events.
     while stock_status.try_recv().is_ok() {}
     while crypto_status.try_recv().is_ok() {}
