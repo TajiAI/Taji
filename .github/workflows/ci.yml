@@ -151,7 +151,7 @@ jobs:
       # built here, so a test's own build is a no-op inside its timeout; the strategy example builds in its test's dir.
       - if: needs.changes.outputs.warm != 'true'
         run: |
-          for dir in plugins/taji-gex plugins/taji-orderflow; do (cd "$dir" && cargo build --locked); done
+          make build-plugin-workspaces
           (cd docs/plugins/examples/strategy/strategy && cargo fetch --locked)
       # Egress refused to the group `offline <command>` runs in, loopback open: a test that dials out fails, while the
       # runner's own connections and the caches' saves, outside the group, stay up.

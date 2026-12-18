@@ -156,7 +156,7 @@ jobs:
       # The plugins taji-open's heavy tests build (catalog, flow), as test-linux builds them: cold inside a test, the
       # build outran its timeout.
       - &plugins
-        run: for dir in plugins/taji-gex plugins/taji-orderflow; do (cd "$dir" && cargo build --locked); done
+        run: make build-plugin-workspaces
       # Stage 1, then stage 2 only when it passed, as test-linux runs them.
       - run: cargo nextest run --profile unit --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
       - run: cargo nextest run --profile heavy --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
