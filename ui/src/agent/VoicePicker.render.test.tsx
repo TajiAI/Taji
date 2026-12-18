@@ -46,11 +46,11 @@ afterEach(async () => {
   hold("voice.volume", null);
 });
 
-async function open({ kept = null as string | null, first = false } = {}) {
+async function open({ kept = null as string | null } = {}) {
   const said: string[] = [];
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(<VoicePicker provider={OPENAI} voices={VOICES} kept={kept} first={first} onUse={(id) => said.push(`use ${id}`)} onClose={() => said.push("close")} />));
+  await act(async () => root.render(<VoicePicker provider={OPENAI} voices={VOICES} kept={kept} onUse={(id) => said.push(`use ${id}`)} onClose={() => said.push("close")} />));
   unmount = async () => {
     await act(async () => root.unmount());
     host.remove();
@@ -60,10 +60,10 @@ async function open({ kept = null as string | null, first = false } = {}) {
   return { said, find, picker: find("voice.picker")! };
 }
 
-test("on first start: the title, the subtitle naming the provider and that the voice is AI-generated, the first voice with its tone, the previous chevron disabled, Use focused", async () => {
-  const { find, picker } = await open({ first: true });
-  expect(picker.textContent).toContain("Choose Taji's voice");
-  expect(find("voice.picker.sub")!.textContent).toBe("AI-generated, from OpenAI · You can change this in Connections later.");
+test("with no voice kept: the title, the line naming the provider and that the voice is AI-generated, the first voice with its tone, the previous chevron disabled, Use focused", async () => {
+  const { find, picker } = await open();
+  expect(picker.querySelector("h2")!.textContent).toBe("Choose Taji's voice");
+  expect(find("voice.picker.sub")!.textContent).toBe("AI-generated · OpenAI");
   expect(find("voice.picker.name")!.textContent).toBe("Marin");
   expect(find("voice.picker.tone")!.textContent).toBe("Recommended by OpenAI");
   expect(find("voice.picker.dots")!.textContent).toBe("Marin, voice 1 of 3");
@@ -76,9 +76,8 @@ test("on first start: the title, the subtitle naming the provider and that the v
   expect(document.activeElement?.getAttribute("data-eid")).toBe("voice.picker.use");
 });
 
-test("from Connections it opens on the kept voice, with no subtitle and no tone line where the voice has none", async () => {
+test("with a voice kept it opens on it, with no tone line where the voice has none", async () => {
   const { find } = await open({ kept: "cedar" });
-  expect(find("voice.picker.sub")).toBeNull();
   expect(find("voice.picker.name")!.textContent).toBe("Cedar");
   expect(find("voice.picker.tone")).toBeNull();
   expect(find("voice.picker.dots")!.textContent).toBe("Cedar, voice 2 of 3");

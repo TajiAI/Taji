@@ -1,16 +1,20 @@
-/* The voice picker (`VoicePicker.tsx`): centred, 420 wide on the desk; the phone's sheet holds the same column. */
-.float.vpick{position:fixed;inset:0;z-index:41;width:420px;max-width:calc(100vw - 2 * var(--sp-16));height:fit-content;margin:auto;padding:var(--sp-16) var(--sp-24) var(--sp-24);box-shadow:var(--menu-drop)}
+/* The voice picker (`VoicePicker.tsx`), Antigravity's: a 420px column centred on the desk, the title centred and Close at the
+   top right, the orb the focus with the arrows at the dialog's sides; the phone's sheet holds the same column. */
+.float.vpick{position:fixed;inset:0;z-index:41;width:468px;max-width:calc(100vw - 2 * var(--sp-16));height:fit-content;margin:auto;padding:var(--sp-24);box-shadow:var(--menu-drop)}
 .vpick{display:flex;flex-direction:column;align-items:center;text-align:center}
 .ks-body .vpick{padding:0 20px calc(var(--sp-24) + env(safe-area-inset-bottom))}
-.vp-top{align-self:stretch;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}
-.vp-title{margin:0;font-size:var(--fs-dialog);font-weight:600;color:var(--ink)}
-.vp-sub{align-self:stretch;margin:var(--sp-4) 0 0;font-size:var(--fs-ui);color:var(--ink-2);text-align:left}
-.vp-stage{display:flex;align-items:center;gap:var(--sp-24);margin-top:var(--sp-24)}
-.vp-name{margin-top:var(--sp-16);font-size:var(--fs-title);font-weight:500;color:var(--ink)}
+.vp-title{margin:0;padding-inline:var(--sp-32);font-size:var(--fs-dialog);font-weight:600;color:var(--ink)}
+.vp-close{position:absolute;top:var(--sp-16);right:var(--sp-16)}
+.vp-sub{margin:var(--sp-4) 0 0;font-size:var(--fs-body);color:var(--ink-2)}
+.vp-stage{align-self:stretch;display:flex;align-items:center;justify-content:space-between;margin-top:var(--sp-16)}
+.vp-arrow{display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:var(--r-control);background:none;color:var(--ink-2);cursor:pointer}
+.vp-arrow:hover:not(:disabled){color:var(--ink)}
+.vp-arrow:disabled{opacity:.4;cursor:default}
+.vp-name{margin-top:var(--sp-16);font-size:var(--fs-figure);font-weight:600;color:var(--ink)}
 .vp-tone{margin-top:var(--sp-4);font-size:var(--fs-ui);color:var(--ink-2)}
-.vp-dots{display:flex;gap:var(--sp-6);margin-top:var(--sp-16)}
-.vp-dots i{width:6px;height:6px;border-radius:50%;background:var(--ink-3)}
-.vp-dots i[data-on]{background:var(--ink)}
+.vp-dots{display:flex;align-items:center;gap:var(--sp-6);margin-top:var(--sp-16)}
+.vp-dots i{width:6px;height:6px;border-radius:var(--r-pill);background:var(--ink-3)}
+.vp-dots i[data-on]{width:18px;background:var(--accent)}
 .vp-said{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.vp-use{align-self:stretch;margin-top:var(--sp-24)}
+.vp-use{align-self:stretch;height:40px;margin-top:var(--sp-24);border-radius:var(--r-control);font-size:var(--fs-ui)}
 @media (forced-colors:active){.vp-dots i{background:GrayText}.vp-dots i[data-on]{background:CanvasText}}

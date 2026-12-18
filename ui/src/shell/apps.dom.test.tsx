@@ -315,15 +315,15 @@ test("a built-in card names its helpers, one outside the sandbox said so; one sh
   await show();
   expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill"]);
   expect(find("apps.mill.turn")!.textContent).toBe("Turn off");
-  expect(find("apps.tailscale.helpers")!.textContent).toBe("Runs a helper program with your access, outside Taji's sandbox: tailscale.");
+  expect(find("apps.tailscale.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: tailscale");
   expect(find("apps.tailscale.turn")).toBeNull();
   expect(find("apps.scan.state")!.textContent).toBe("Off");
   expect(find("apps.scan.why")!.textContent).toBe("Waits for your consent");
-  expect(find("apps.scan.helpers")!.textContent).toBe("Runs a helper program: fetch.");
+  expect(find("apps.scan.helpers")!.textContent).toBe("Sandboxed helper: fetch");
   expect(find("apps.scan.turn")!.textContent).toBe("Turn on");
   expect(find("apps.tape.turn")!.textContent).toBe("Turn off");
   expect(find("apps.tape.helpers")).toBeNull();
-  expect(find("apps.pair.helpers")!.textContent).toBe("Runs a helper program with your access, outside Taji's sandbox: window. Runs helper programs: fetch, parse.");
+  expect(find("apps.pair.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: window · Sandboxed helpers: fetch, parse");
 
   await press(find("apps.tape.turn")!);
   expect(opened).toEqual([["plugins", undefined]]);

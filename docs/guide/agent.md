@@ -94,7 +94,7 @@ With the window closed, Taji in the tray still starts the turn; an approval wait
 
 ## Talk to it
 
-Speak to the agent instead of typing: [Talk to your agent](../ai/voice.md). Link [OpenAI](../../plugins/openai/README.md) or [Gemini](../../plugins/gemini/README.md) in Settings › Voice first.
+Speak to the agent instead of typing: [Talk to your agent](../ai/voice.md). Link [OpenAI](../../plugins/openai/README.md) or [Gemini](../../plugins/gemini/README.md) in Settings › Voice mode first.
 
 `GET /read/voice` lists each voice provider with its `state` (`unlinked` until you link its key) and its voices, the recommended one first.
 

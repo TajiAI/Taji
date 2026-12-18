@@ -55,6 +55,8 @@ afterEach(async () => {
   acted.length = 0;
   chimed.length = 0;
   hold("voice.openai.voice", null);
+  hold("voice.gemini.voice", null);
+  hold("voice.provider", null);
 });
 
 /** `bar`: a composer's call bar is mounted, as every composer mounts one; `drawn`, its composer is on screen. */
@@ -303,6 +305,36 @@ test("with a kept voice the toggle opens a session at once, given the linked pro
   expect(script.calls).toEqual([["open", "d1", "openai"]]);
 });
 
+test("the session opens on Provider's pick over the first linked; an unlinked pick falls back to the first linked", async () => {
+  hold("voice.openai.voice", "cedar");
+  hold("voice.gemini.voice", "cedar");
+  const script = scripted();
+  const gemini = { ...OPENAI, id: "gemini", name: "Gemini", voices: VOICES };
+  hold("voice.provider", "gemini");
+  await mount({ rows: [{ ...OPENAI, voices: VOICES }, gemini] });
+  await click("agent.voice");
+  expect(script.calls).toEqual([["open", "d1", "gemini"]]);
+  await click("agent.voice");
+  await run(() => hold("voice.provider", "claude"));
+  await click("agent.voice");
+  expect(script.calls.filter(([call]) => call === "open")).toEqual([["open", "d1", "gemini"], ["open", "d1", "openai"]]);
+});
+
+test("with Provider Off the toggle opens nothing and says voice is off, its act Open Settings", async () => {
+  hold("voice.openai.voice", "cedar");
+  hold("voice.provider", "off");
+  const script = scripted();
+  await mount({ rows: [{ ...OPENAI, voices: VOICES }] });
+  await click("agent.voice");
+  expect(script.calls).toEqual([]);
+  expect($("voice.picker")).toBeNull();
+  expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  expect($("agent.voice.said")!.textContent).toContain("Voice is off: its provider is set to Off in Settings.");
+  expect($("agent.voice.act")!.textContent).toBe("Open Settings");
+  await run(() => toggleVoice());
+  expect(script.calls).toEqual([]);
+});
+
 test("during a call ⌥M from the composer's field toggles the mic mute and ⌥⇧M the voice mute; with no call it dispatches nothing", async () => {
   const script = scripted();
   await mount();
@@ -337,7 +369,6 @@ test("a voice end's act reads Choose a voice and opens the picker; Use keeps the
   expect($("agent.voice.act")!.textContent).toBe("Choose a voice");
   await click("agent.voice.act");
   expect($("voice.picker")).not.toBeNull();
-  expect($("voice.picker.sub")).toBeNull();
   await click("voice.picker.use");
   expect(script.calls.filter(([call]) => call === "open")).toEqual([["open", "d1", "openai"], ["open", "d1", "openai"]]);
   expect(toggle().dataset.at).toBe("opening");

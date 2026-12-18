@@ -8,12 +8,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use taji_trading::hub::MAX_LIMIT;
 
 use super::health::HealthRead;
+
+/// Taken to read a kept file, and alone to rename one into place: Windows
+/// refuses an open of a file while a rename replaces it, where POSIX swaps
+/// the name under the reader.
+static REPLACING: RwLock<()> = RwLock::new(());
 
 /// One read's last answer.
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,6 +51,7 @@ pub(crate) fn keep(state: &Path, read: &HealthRead, rows: &[Value]) {
     let part = path.with_extension(format!("{}.part", PARTS.fetch_add(1, Ordering::Relaxed)));
     let written = (path.parent().map_or(Ok(()), std::fs::create_dir_all)).and_then(|()| {
         std::fs::write(&part, serde_json::to_vec(&served)?)?;
+        let _alone = REPLACING.write().unwrap_or_else(PoisonError::into_inner);
         std::fs::rename(&part, &path)
     });
     if written.is_err() {
@@ -57,7 +64,11 @@ pub(crate) fn keep(state: &Path, read: &HealthRead, rows: &[Value]) {
 
 /// `read`'s last answer, `None` where none is kept.
 pub(crate) fn held(state: &Path, read: &HealthRead) -> Option<Served> {
-    let bytes = std::fs::read(path(state, read)?).ok()?;
+    let path = path(state, read)?;
+    let bytes = {
+        let _reading = REPLACING.read().unwrap_or_else(PoisonError::into_inner);
+        std::fs::read(path).ok()?
+    };
     serde_json::from_slice(&bytes)
         .inspect_err(|e| log::warn!("{}: its served rows unreadable: {e}", read.product))
         .ok()

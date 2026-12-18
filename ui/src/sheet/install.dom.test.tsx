@@ -93,7 +93,7 @@ test("a consented bundled plugin has a switch that disables it", async () => {
   expect(find("plugins.row.alpaca")).toBeNull();
   const row = find("plugins.row.scan")!;
   expect(row.textContent).toContain("0.1.0 · On");
-  expect(find("plugins.row.scan.helpers")!.textContent).toBe("Runs a helper program: fetch.");
+  expect(find("plugins.row.scan.helpers")!.textContent).toBe("Sandboxed helper: fetch");
   expect(find("plugins.row.scan.uninstall")).toBeNull();
   expect(find("plugins.row.scan.turn")!.textContent).toBe("Turn off");
   answers["/verb/plugins/disable"] = [{ status: 200, body: scan(false) }];

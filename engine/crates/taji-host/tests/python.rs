@@ -1139,6 +1139,29 @@ mod network {
         );
     }
 
+    /// ty is given no `--python` (it resolves that path to its DOS name,
+    /// which Windows' container refuses), so it would find a `.venv` in its
+    /// project: the author's own `.venv` hides no undeclared package, and
+    /// the author's own modules still import.
+    #[test]
+    #[ignore = "lays from a registry: needs the network"]
+    fn an_authors_venv_hides_no_undeclared_package() {
+        let state = tempfile::tempdir().unwrap();
+        let cfg = format!("home = {}\nversion = 3.15.2\n", state.path().display());
+        let files = [
+            (
+                "main.py",
+                "import helper\nimport ghost\n\nprint(helper.X, ghost)\n",
+            ),
+            ("helper.py", "X = 1\n"),
+            (".venv/pyvenv.cfg", cfg.as_str()),
+            (".venv/lib/python3.15/site-packages/ghost.py", "Y = 1\n"),
+            (".venv/Lib/site-packages/ghost.py", "Y = 1\n"),
+        ];
+        let found = linted(state.path(), None, &files).unwrap();
+        assert_eq!(placed(&found), [("main.py", 2, 8, "import-not-found")]);
+    }
+
     #[test]
     #[ignore = "lays from a registry: needs the network"]
     fn an_undeclared_package_is_tys_import_not_found_at_its_line_and_column() {
