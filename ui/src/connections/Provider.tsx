@@ -23,7 +23,7 @@ import Switch from "@taji/kit/ui/Switch";
 import { useWakeOptIn } from "../agent/wakeOptIn";
 import LiveMark from "@taji/kit/ui/LiveMark";
 import SaidLine, { type SaidValue, useSaid } from "@taji/kit/ui/Said";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { useMarks } from "@taji/kit/book/AccountFace";
 import Pick from "./Pick";
 import { Back } from "./Back";
 import RowConfirm from "./Confirm";
@@ -182,6 +182,7 @@ export default function ProviderPage({
   const { key, kind, linked } = row;
   const zone = useDisplayTz();
   const name = named(key);
+  const logo = useMarks()(key);
   const data = kind === "data";
   const flows = useNode<FlowsNode>("flows").data;
   const venue = link?.venues?.[key];
@@ -248,8 +249,7 @@ export default function ProviderPage({
         <Back onBack={onBack} eid="prov.page.back" />
         <div className="ppage-title">
           <h2 key={key} ref={focusIn} tabIndex={-1}>
-            {markOf(key) && <img className="prov-logo" src={markOf(key)!.src} style={{ height: markOf(key)!.height }} alt="" />}
-            {!markOf(key) && <Mark size={20} />}
+            {logo ? <img className="prov-logo" src={logo.src} style={{ height: logo.height }} alt="" /> : <Mark size={20} />}
             {name}
             {isFree(key) && <span className="tier">(Free)</span>}
           </h2>

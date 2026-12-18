@@ -7,7 +7,7 @@ import rows from "../../../engine/crates/taji/tests/fixtures/wire/plugin-rows.js
 type Schemas = components["schemas"];
 /** A layer as its manifest declares it: the kernel's `readiness` is a scene's to stage, absent where it stages none. */
 export type LayerDecl = Omit<Schemas["PluginLayer"], "readiness"> & { readiness?: Readiness };
-type Parsed = Pick<Schemas["Plugin"], "id" | "name" | "version" | "products" | "card"> & { layers: LayerDecl[] };
+type Parsed = Pick<Schemas["Plugin"], "id" | "name" | "version" | "products" | "card" | "mark"> & { layers: LayerDecl[] };
 const PARSED = rows as unknown as Record<string, Parsed>;
 
 /** `all`'s entries named by `ids`, in that order; every one where `ids` is absent. */
@@ -39,7 +39,7 @@ export function pluginRow(id: string, pick: { layers?: string[]; products?: stri
     card: row.card,
     free: false,
     kind: "data",
-    mark: null,
+    mark: row.mark,
     claims: [id],
     verbs: [] as string[],
     nodes: [] as string[],

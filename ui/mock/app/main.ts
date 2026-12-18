@@ -80,7 +80,6 @@ if (scene.id.startsWith("site-")) {
   const overlay = await import("./site/overlay");
   overlay.levels();
   overlay.printable();
-  (await import("./site/marks")).markProviders();
 }
 if (scene.id === "display-p3") {
   const row = document.createElement("div");
