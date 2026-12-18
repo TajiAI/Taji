@@ -54,7 +54,7 @@ import { APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS,
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
 import { SPY_SMILE, statsHistory, statsPanes, statsStrip } from "./optstats";
 import { heatBars, heatDepth, heatPrints, HEAT_PLUGIN, type HeatSpec } from "./heat";
-import { layerDecl, pluginRow } from "./manifests";
+import { layerDecl, pluginRow, stubPlugin } from "./manifests";
 import { siteScenes } from "./site";
 import type { FilmState } from "./site/film/state";
 import { siteLevelsScenes } from "./siteLevels";
@@ -1124,7 +1124,7 @@ const builderScript = (build: string, spinMs = 0) =>
 /** A stand-in for `ui/walk/frame/outsider/`: `heavy`, eight faint rects over the view under `heavy.wgsl`, which runs over the GPU budget; `slow`, a band at its row's price built in 80 ms.
  *  The frame's document and script load over HTTP, which the in-page mock kernel does not answer: a shot routes them from `OUTSIDER_TREE`. */
 const OUTSIDER_PLUGIN = {
-  id: "outsider", version: "0.1.0", source: "dev", enabled: true, reason: null, consent: null, relaunch: null, live: false, orders: false, written: null, name: "Outsider", free: false, kind: "data", mark: null, card: null, claims: ["outsider"], verbs: [], nodes: [], fields: [], skill: [], indicators: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui: null,
+  ...stubPlugin("outsider", "Outsider"),
   layers: [
     { id: "outsider.heavy", label: "Heavy", product: "outsider.levels", renderer: "ui/heavy.js", shader: "ui/heavy.wgsl", slot: "behind", streams: true, style: [] },
     { id: "outsider.slow", label: "Slow", product: "outsider.levels", renderer: "ui/slow.js", shader: null, slot: "above", streams: true, style: [] },
@@ -1628,28 +1628,7 @@ export function layerScene(input: CheckInput, layer: string): Tree {
     [`${chart}/series`]: { ...chartBars, indicators: [indicator] },
     [`${chart}/indicators/${id}`]: { id, node: `${chart}/indicators/${id}`, definition: { id: decl.id, params: { style: {} }, source: decl.label, pane: "overlay" }, series: [] },
     [`get/${decl.product}`]: { rows: productRows },
-    plugins: [{
-      source: "dev",
-      enabled: true,
-      reason: null,
-      consent: null,
-      relaunch: null,
-      live: false,
-      written: null,
-      free: false,
-      kind: "data",
-      mark: null,
-      card: null,
-      claims: [input.plugin.id],
-      verbs: [],
-      nodes: [], fields: [],
-      skill: [],
-      indicators: [],
-      panes: [],
-      sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false,
-      ui: null,
-      ...input.plugin,
-    }],
+    plugins: [{ ...stubPlugin(input.plugin.id, input.plugin.name, input.plugin.version), ...input.plugin }],
   };
   itemizeTree(result);
   return result;
@@ -4293,7 +4272,7 @@ const PIXEL: RemoteDevice = {
 /** `GET /read/remote`, unset unless `patch` says otherwise, with the forms that seat it and the plugin row that serves them. */
 const remoteTree = (patch: Partial<RemoteNode> = {}): Tree => ({
   "link/forms": { forms: [...linkForms.forms, REMOTE_FORM] },
-  plugins: [...root.plugins, { ...pluginRow("tailscale"), source: "build" }],
+  plugins: [...pluginRows, { ...pluginRow("tailscale"), source: "build" }],
   remote: { state: "unset", via: "Tailscale", error: null, host: null, owner: null, expires_utc: null, open: null, devices: [], ...patch } satisfies RemoteNode,
 });
 /** `GET /read/recorder`: three chains read at each close, one off Databento, and a product no linked provider streams; the store at 48.3 MB. */
@@ -4757,7 +4736,7 @@ const TICKET_CRYPTO_UNITS: Tree = {
 };
 
 /** A first run's plugin rows: the fixture's and the four built-ins its Plugins step shows, each with its manifest's card. */
-const FIRST_PLUGINS = [...root.plugins, ...["taji-orderflow", "taji-gex", "taji-darkpool", "taji-sectors"].map((id) => pluginRow(id))];
+const FIRST_PLUGINS = [...pluginRows, ...["taji-orderflow", "taji-gex", "taji-darkpool", "taji-sectors"].map((id) => pluginRow(id))];
 /** The welcome on a fresh device: no desk, no venue, an unsealed vault. */
 export const firstRun = (device: { kind: "touchid" | null; enrolled: false; bound: boolean } = NO_SLOT): Tree => ({
   ...BASE,
@@ -8524,7 +8503,7 @@ export function pluginPaneScene(input: PaneInput, kind: string): Tree {
   const result: Tree = {
     ...tree,
     ...Object.fromEntries(Object.entries(input.rows).map(([product, rows]) => [`get/${product}`, { rows }])),
-    plugins: [{ id: plugin.id, version: plugin.version, source: "dev", enabled: true, reason: null, consent: null, relaunch: null, live: false, orders: false, written: null, name: plugin.name, free: false, kind: "data", mark: null, card: null, claims: [plugin.id], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: plugin.products, layers: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui }],
+    plugins: [{ ...stubPlugin(plugin.id, plugin.name, plugin.version), products: plugin.products, ui }],
   };
   itemizeTree(result);
   return result;
@@ -8575,9 +8554,7 @@ function installedScene(
   return {
     ...tree,
     [`desk/${DESK}/layout`]: { ...node, panes: node.panes.map((pane) => (pane.paneId === 2 ? { paneId: 2, kind: of.kind } : pane)) },
-    plugins: panes
-      ? [{ id: of.id, version: "0.1.0", source: "dev", enabled: true, reason: null, consent: null, relaunch: null, live: false, orders: false, written: null, name: of.name, free: false, kind: "data", mark: null, card: null, claims: [of.id], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: [], layers: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui }]
-      : [],
+    plugins: panes ? [{ ...stubPlugin(of.id, of.name), ui }] : [],
   };
 }
 
@@ -9167,9 +9144,12 @@ const SCAN_LINES = [
 ];
 /** Overnight scan's `GET /read/plugins` row: waiting for your consent, or seated on it, the consent it carries the one you gave. */
 const scanRow = (on: boolean) => ({
-  id: "scan", version: "0.1.0", source: "build", enabled: on, reason: on ? null : "consent", consent: { lines: SCAN_LINES, digest: "5ca17e0b9f1d2c3a4b5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4" },
-  relaunch: null, live: false, orders: false, written: null, name: "Overnight scan", free: false, kind: "data", mark: null, card: null, claims: ["scan"], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: [], layers: [], panes: [],
-  sidecars: [{ name: "fetch", confined: true }], data_budget: "0", spent_usd: "0", desk_records: false, notices: false,
+  ...stubPlugin("scan", "Overnight scan"),
+  source: "build",
+  enabled: on,
+  reason: on ? null : "consent",
+  consent: { lines: SCAN_LINES, digest: "5ca17e0b9f1d2c3a4b5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4" },
+  sidecars: [{ name: "fetch", confined: true }],
 });
 /** The build's own plugins, Tailscale's helper among them, which runs outside the sandbox. */
 const BUILD_ROWS = PLUGIN_ROWS.filter((row) => row.source === "build");
@@ -9722,7 +9702,7 @@ SCENES.push(
   {
     id: "apps-detail",
     title:
-      "The Plugins dialog opened on GEX: Back, its mark, name and On, Turn off and Set budget in its head; its screenshot strip, its About in two paragraphs, its chart layers, its agent tool, what it may do and its facts",
+      "The Plugins dialog opened on GEX: Back, its mark, name and On, Turn off and Set budget in its head; its screenshot strip, its About in three paragraphs, its chart layers, its agent tool, what it may do and its facts",
     url: "?view=desk",
     get tree() {
       const plugins = APPS_ROWS.map((row) =>
@@ -9730,10 +9710,6 @@ SCENES.push(
           ? {
               ...gexBuys(row),
               verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })),
-              details: {
-                text: "Where dealers are positioned to hedge: the call wall, the put wall, the gamma flip and the magnet, drawn on your chart.\n\nThe strike profile and the curve sit at the price axis, so each level reads beside the bars it moved.",
-                shots: [{ src: "/plugin/taji-gex/shot/0", caption: "Call wall, put wall, flip and magnet on SPX, with the strike profile" }],
-              },
             }
           : row,
       );
@@ -17231,7 +17207,7 @@ SCENES.push(...SITE_TRADE.scenes);
 /** `tree` with the feature plugins listed after the build's, each layer's and pane's readiness the kernel's for the
  *  fixture's links or `over`'s, and their layers after `builtins` (the catalog's, else these) in its Desk's catalog. */
 function withFeatures(tree: Tree, builtins: object[] = CATALOG, over: Parameters<typeof featureRows>[0] = {}): Tree {
-  return { ...tree, plugins: [...root.plugins, ...featureRows(over)], [`desk/${DESK}/catalog`]: [...builtins, ...featureCatalog(over)] };
+  return { ...tree, plugins: [...pluginRows, ...featureRows(over)], [`desk/${DESK}/catalog`]: [...builtins, ...featureCatalog(over)] };
 }
 /** Five built-ins, so a scene's catalog shows its plugin groups without a scroll. */
 const FEW_BUILTINS = CATALOG.filter((row) => ["bollinger", "ema", "rsi", "sma", "vwap"].includes(row.indicator.name));
@@ -17695,7 +17671,7 @@ const answersBands = (): Tree => {
   const answers = [{ pane_id: 13, kind: "taji.card", props: { study: GAP.id }, title: "Gap day: AAPL", chat: null, at_utc: NOW - 120, last_focus_utc: NOW - 120, lease }];
   return {
     ...tree,
-    plugins: [...((tree.plugins as unknown[] | undefined) ?? []), root.plugins.find((p) => p.id === "taji")!],
+    plugins: [...((tree.plugins as unknown[] | undefined) ?? []), pluginRows.find((p) => p.id === "taji")!],
     "get/taji.paths": { rows: GAP_PATHS },
     "get/taji.sessions": { rows: [GAP_SESSION] },
     [`desk/${DESK}/studies/${GAP.id}`]: GAP,
