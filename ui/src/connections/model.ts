@@ -367,6 +367,15 @@ export const paperOnly = (forms: LinkForm[], key: string): boolean => /^No real 
 
 export const formFor = (key: string, env: Env, forms: LinkForm[]): Form => staged(forms, key, env)?.form ?? formOf(key, forms)!;
 
+/** A row's Link: its first stage's form, else its one form. */
+export const doorOf = (link: LinkNode | undefined, row: ProviderRow, forms: LinkForm[]): Form | null => {
+  const stages = stagesOf(link, row.key, forms);
+  return stages.length ? formFor(row.key, stages[0]!.env, forms) : row.form;
+};
+
+/** The brokerages a form links, as the Brokerages card and the brokerage picker list them. */
+export const brokerages = (rows: ProviderRow[]): ProviderRow[] => rows.filter((row) => row.kind === "venue" && row.form !== null);
+
 /** Per class what `key` trades (a measured `offered`, never an unmeasured one) and serves, dropped when neither. */
 export function classesOf(node: CoverageNode, key: string): { cls: string; name: string; trades: boolean; serves: boolean }[] {
   return CLASSES.map((c) => ({

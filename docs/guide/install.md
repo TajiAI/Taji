@@ -1,6 +1,6 @@
 # Build and run Taji from source
 
-You finish with Taji's kernel built from this checkout, running windowed or headless. You need macOS 26 or later on Apple Silicon, Linux (builds on Debian 13, where the sandbox suite passes; CI runs the workspace tests on Ubuntu 24.04, but no installed build has been walked there), or Windows 11 24H2, build 26100.9278 or later (x64); a network, since the build downloads dependencies and keyless data sources read the internet; and disk and time: a cold build takes minutes and `target/` passes 10 GB. To use the app instead, [install it](app.md). Run every command at the repository root, in Git Bash on Windows.
+You finish with Taji's kernel built from this checkout, running windowed or headless. You need macOS 27 or later on Apple Silicon, Linux (builds on Debian 13, where the sandbox suite passes; CI runs the workspace tests on Ubuntu 24.04, but no installed build has been walked there), or Windows 11 24H2, build 26100.9278 or later (x64); a network, since the build downloads dependencies and keyless data sources read the internet; and disk and time: a cold build takes minutes and `target/` passes 10 GB. To use the app instead, [install it](app.md). Run every command at the repository root, in Git Bash on Windows.
 
 ## Prerequisites
 

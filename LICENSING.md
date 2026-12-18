@@ -28,6 +28,7 @@ The project's own, binary:
 - `plugins/fred/ui/mark.svg`: a generic line chart drawn for Taji; the service is named in words only.
 - `plugins/edgar/ui/mark.svg`: a generic document drawn for Taji; the service is named in words only.
 - `plugins/gemini/ui/mark.svg`: a generic sound wave drawn for Taji; the service is named in words only.
+- `plugins/taji-gex/ui/mark.svg`, `plugins/taji-orderflow/ui/mark.svg`, `plugins/taji-darkpool/ui/mark.svg`, `plugins/taji-sectors/ui/mark.svg`: drawn for Taji.
 
 `plugins/webhook/ui/mark.svg` is Lucide's `webhook` icon, ISC:
 

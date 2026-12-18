@@ -5039,6 +5039,8 @@ pub(crate) mod automated {
         }
 
         /// [`super::Wake::Children`] woken under `vault`.
+        // Its callers start armed children, which Windows refuses until P3.
+        #[cfg(not(windows))]
         pub(crate) fn children_woke(
             &mut self,
             vault: Option<&UnlockedVault>,

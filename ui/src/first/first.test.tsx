@@ -2,7 +2,7 @@
 // hero is the page's, a locked vault's welcome that does not stay up leaves one line and Retry, and an ask heard while
 // that welcome holds the stage waits for it.
 import { registerDom } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import type { LinkNode } from "@taji/plugin";
 
 registerDom("http://localhost/app/");
@@ -62,6 +62,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = null;
+  jest.useRealTimers();
 });
 
 /** The first run as `Shell.tsx` draws it: the stage, and the sheet beside it. */
@@ -177,6 +178,8 @@ test("the steps one at a time: Agents' Not now, Vault's seal in the view until i
   expect(steps()).toEqual(["Agents:done", "Vault:done", "Accounts:now", "Plugins:next"]);
   expect(find("first.accounts")).not.toBeNull();
   expect(find("first.continue")?.textContent).toBe("Skip for now");
+  // Plugins' demo ticks every 28 ms without end: on the wall's clock a tick lands between two acts.
+  jest.useFakeTimers();
   await act(async () => find("first.continue")!.click());
   expect(steps()[3]).toBe("Plugins:now");
   expect([...document.querySelectorAll<HTMLElement>('li[data-eid^="first.plugin."]')].map((row) => row.dataset.eid)).toEqual(["first.plugin.taji-orderflow", "first.plugin.taji-gex", "first.plugin.taji-sectors"]);

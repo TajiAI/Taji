@@ -327,7 +327,7 @@
       "card": {
         "cost": "Free",
         "feed": "Real-time",
-        "needs": "Robinhood sign-in",
+        "needs": "Robinhood Agentic account",
         "value": "Agentic Trading account"
       },
       "claims": [
@@ -411,7 +411,7 @@
     {
       "card": {
         "cost": "Free",
-        "feed": "Real-time",
+        "feed": "Real-time if entitled",
         "needs": "Schwab API app",
         "value": "Your Schwab account, weekly sign-in"
       },

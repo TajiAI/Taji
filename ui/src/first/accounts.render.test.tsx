@@ -31,8 +31,7 @@ const offer = (linked: string[]) =>
     const key = this.venue ?? this.provider ?? "";
     return name === "linked" && keyed.has(key) ? linked.includes(key) : value;
   });
-const withCards = (extra: Record<string, unknown> = {}) =>
-  root.plugins.map((row) => ({ ...row, card: (cards as Record<string, { card: unknown }>)[row.id]?.card ?? extra[row.id] ?? null }));
+const withCards = () => root.plugins.map((row) => ({ ...row, card: (cards as Record<string, { card: unknown }>)[row.id]?.card ?? null }));
 const none = { ...(root.link as unknown as LinkNode), accounts: [], venues: {} } as LinkNode;
 
 async function draw(client: InstanceType<typeof QueryClient>, onContinue = () => {}) {
@@ -75,11 +74,12 @@ test("two panels of the carded vendors in the step's order, each row its card's 
 });
 
 test("a carded vendor the step does not name follows the named ones; one with no card is not listed", async () => {
-  await draw(reads({ plugins: withCards({ yahoo: { value: "Free quotes and bars", cost: null, needs: null, feed: null } }) }));
+  const yahoo = { value: "Free quotes and bars", cost: null, needs: null, feed: null };
+  await draw(reads({ plugins: withCards().map((row) => (row.id === "yahoo" ? { ...row, card: yahoo } : row)) }));
   expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred", "yahoo"]);
   await act(async () => mounted!.unmount());
   mounted = null;
-  await draw(reads({ plugins: withCards() }));
+  await draw(reads());
   expect(rows("first.data")).not.toContain("yahoo");
 });
 

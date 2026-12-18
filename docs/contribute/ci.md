@@ -80,7 +80,7 @@ The same jobs, with two differences. A first-time contributor's workflows wait u
 
 ## What runs on the nightly?
 
-`platforms.yml` tests macOS (`macos-26`) and Windows (`windows-2025`), and the packaged write on Linux, at 07:23 UTC, on dispatch, and when `release.yml` calls it. It exists so a platform break shows before a release finds it.
+`platforms.yml` tests macOS (`macos-latest`) and Windows (`windows-latest`), and the packaged write on Linux, at 07:23 UTC, on dispatch, and when `release.yml` calls it. It exists so a platform break shows before a release finds it.
 
 ```mermaid
 flowchart LR
@@ -127,7 +127,7 @@ flowchart LR
 
 - **macOS.** `mac-build` checks that `window/package.json` pins its Electron line's latest release, builds `Taji.app` and tars it. `mac-sign`, in the `release` environment, imports the Developer ID certificate into a temporary keychain, signs, notarizes (an App Store Connect API key) and staples, verifies with `codesign`, `stapler` and `spctl`, and deletes the keychain. The disk image is `Taji-macos-arm64.dmg`.
 - **Windows.** `windows-build` cross-builds on Linux with cargo-xwin and LLVM 21's clang-cl. `windows-sign`, in the `release` environment, signs every PE file and the NSIS installer through Azure Trusted Signing (jsign, after an Azure login by federated identity), then checks the Authenticode signature with osslsigncode against Microsoft's identity root, whose digest the job pins. The installer is `Taji-windows-x64-setup.exe`.
-- **Linux.** `linux-build` builds `Taji-linux-x64.deb` on `ubuntu-26.04` (`package.sh linux`). Nothing signs it: `linux-attest`, which runs no build code, fails unless its maintainer scripts and AppArmor profile, which run as root on install, are byte-equal to `window/linux/`'s.
+- **Linux.** `linux-build` builds `Taji-linux-x64.deb` on `ubuntu-latest` (`package.sh linux`). Nothing signs it: `linux-attest`, which runs no build code, fails unless its maintainer scripts and AppArmor profile, which run as root on install, are byte-equal to `window/linux/`'s.
 - **Provenance.** On a tag push, each installer gets a build-provenance attestation. `gh attestation verify` checks it ([Install Taji](../guide/app.md)).
 - **Smoke.** `mac-smoke` mounts the signed disk image and `windows-smoke` runs the installer silently; each boots the installed kernel headless, then quits it. `windows-smoke` then runs `written_gate.sh` on the installed package with `WRITTEN_GATE_SANDBOX=refused`: Windows Server lacks the process security environment, so the kernel's sandbox gate refuses each write, and the gate holds that refusal. `linux-smoke` installs the `.deb` with `apt` on a stock runner (the user-namespace restriction on), boots its kernel and checks that `taji-gex` runs under `bwrap`, then opens the window under Xvfb with Chromium's sandbox on, its kernel under the window's profile and a Python data worker, a network process, under Ubuntu's `unpriv_bwrap`. They hold no secret.
 - **Scenes.** `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build. Both are too heavy for every pull request, so a release runs them.

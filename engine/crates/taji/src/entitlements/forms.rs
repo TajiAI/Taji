@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn every_form_has_a_seat() {
         let all = forms(&crate::wire::fixture::composed());
-        assert_eq!(all.len(), 19);
+        assert_eq!(all.len(), 20);
         let unseated: Vec<_> = all
             .iter()
             .filter(|f| f.post.is_none())

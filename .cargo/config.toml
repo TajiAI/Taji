@@ -2,7 +2,7 @@
 # Check a build with `otool -l target/<profile>/taji | grep -A2 LC_BUILD_VERSION`.
 # Other hosts ignore the variable.
 [env]
-MACOSX_DEPLOYMENT_TARGET = "26.0"
+MACOSX_DEPLOYMENT_TARGET = "27.0"
 # Checkout root; cargo rebuilds what reads it when the checkout moves, unlike CARGO_MANIFEST_DIR.
 TAJI_CHECKOUT = { value = ".", relative = true }
 
