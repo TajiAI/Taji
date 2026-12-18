@@ -1689,9 +1689,9 @@ impl Series {
             limit: Some(tail_len(tf)),
             ..Get::new(DataProduct::Bars, vec![item], now)
         };
-        let (store, grants) = (self.hub.store.clone(), self.hub.grants());
+        let grants = self.hub.grants();
         let now = taji_types::clock::now().as_second();
-        let part = tokio::task::spawn_blocking(move || {
+        let part = self.hub.store.blocking(move |store| {
             let policy = Policy::default();
             super::sole_part(super::read::held_bars_at(
                 &store, &g, &policy, true, &grants, now,
@@ -1705,12 +1705,7 @@ impl Series {
     /// series' session; `None` where it holds nothing in that session. A
     /// future's RTH view folds its Globex tape's [`super::read::rth_base`] tier.
     pub(super) async fn stored(&self, from: i64, to: i64) -> Option<Vec<OHLCV>> {
-        let (store, symbol, tf, session) = (
-            self.hub.store.clone(),
-            self.ask.symbol.key(),
-            self.ask.timeframe,
-            self.ask.session,
-        );
+        let (symbol, tf, session) = (self.ask.symbol.key(), self.ask.timeframe, self.ask.session);
         let basis = self.basis.unwrap_or(Adjustment::SplitSpinoff);
         let rth = self.ask.symbol.class() == Some(InstrumentClass::Future)
             && session == EquitySession::Regular
@@ -1721,7 +1716,7 @@ impl Series {
             tf
         };
         let interval = Interval::of_item(base, &self.ask.symbol);
-        let read = tokio::task::spawn_blocking(move || {
+        let read = self.hub.store.blocking(move |store| {
             let held = (store.find(&symbol, interval, basis, None, session))
                 .filter(|p| !p.held().is_empty())?;
             let rows = store.read(&held, base, from, to).ok()?;
@@ -1917,8 +1912,7 @@ impl Level {
     /// level's basis ([`compose::held`]).
     async fn refresh(&mut self, store: &Store, symbol: &Subject, session: EquitySession, now: i64) {
         if !self.segments.is_empty() {
-            let (store, interval, class, symbol) = (
-                store.clone(),
+            let (interval, class, symbol) = (
                 Interval::of_item(self.timeframe, symbol),
                 symbol.class().unwrap_or(InstrumentClass::Equity),
                 symbol.clone(),
@@ -1927,7 +1921,7 @@ impl Level {
             // class's series are each on its provider's own.
             let basis = self.basis.unwrap_or(Adjustment::SplitSpinoff);
             let from = (self.segments.iter().map(|s| s.from_utc)).fold(self.from, i64::min);
-            let held = tokio::task::spawn_blocking(move || {
+            let held = store.blocking(move |store| {
                 compose::held(
                     &store,
                     &symbol,
@@ -1946,8 +1940,7 @@ impl Level {
         let Some(id) = self.dataset.clone() else {
             return;
         };
-        let store = store.clone();
-        let found = tokio::task::spawn_blocking(move || store.find_id(&id));
+        let found = store.blocking(move |store| store.find_id(&id));
         if let Some(p) = found.await.ok().flatten().map(|p| p.view(session)) {
             self.held = p.held().to_vec();
             self.basis = p.request().map(|request| request.adjustment);

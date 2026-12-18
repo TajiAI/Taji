@@ -2865,8 +2865,7 @@ impl Hub {
                 // fundamentals' income).
                 if landed {
                     // Sent once its write landed: the woken join reads the store.
-                    let store = hub.store.clone();
-                    let settled = tokio::task::spawn_blocking(move || store.settled()).await;
+                    let settled = hub.store.blocking(|store| store.settled()).await;
                     if let Err(why) = settled.map_err(|e| e.to_string()).flatten() {
                         log::warn!("behind: {why}");
                     }

@@ -2161,6 +2161,18 @@ fn serve_over(
     )
 }
 
+/// The series [`daily_ask`] reads off Alpaca.
+fn daily_series() -> Series {
+    Series {
+        symbol: SYMBOL.to_string(),
+        class: InstrumentClass::Equity,
+        interval: Interval::Daily,
+        adjustment: Adjustment::SplitSpinoff,
+        provider: taji_alpaca::provider(),
+        session: EquitySession::Regular,
+    }
+}
+
 fn held_series(store: &Store) -> super::Provenance {
     store
         .find(
@@ -2862,10 +2874,11 @@ fn two_concurrent_asks_beside_a_queued_write_fetch_twice() {
             .collect(),
     );
     let start = std::sync::Barrier::new(2);
+    let fetching = store.fetching(&daily_series());
     let answers: Vec<History> = std::thread::scope(|scope| {
         let asks: Vec<_> = (0..2)
             .map(|_| {
-                let (store, vendor, start) = (&store, &vendor, &start);
+                let (store, vendor, start, fetching) = (&store, &vendor, &start, &fetching);
                 scope.spawn(move || {
                     start.wait();
                     serve_behind(
@@ -2877,8 +2890,9 @@ fn two_concurrent_asks_beside_a_queued_write_fetch_twice() {
                         (None, None),
                         false,
                         &|timeframe, from, to| {
-                            // Long enough for the other ask to enter `serve`.
-                            std::thread::sleep(Duration::from_millis(300));
+                            until("the other ask waits on this fetch", || {
+                                fetching.refused() > 0
+                            });
                             vendor.serve(timeframe, from, to)
                         },
                     )
@@ -2910,6 +2924,7 @@ fn two_overlapping_asks_beside_a_queued_write_ask_their_whole_spans() {
             .collect(),
     );
     let (fetching, first_fetching) = std::sync::mpsc::channel::<()>();
+    let claims = store.fetching(&daily_series());
     let answers: Vec<History> = std::thread::scope(|scope| {
         let asks: Vec<_> = [
             (None, D0, D0 + 10 * DAY),
@@ -2917,7 +2932,7 @@ fn two_overlapping_asks_beside_a_queued_write_ask_their_whole_spans() {
         ]
         .into_iter()
         .map(|(after, from, to)| {
-            let (store, vendor, fetching) = (&store, &vendor, fetching.clone());
+            let (store, vendor, fetching, claims) = (&store, &vendor, fetching.clone(), &claims);
             scope.spawn(move || {
                 // The second ask enters `serve` once the first is fetching.
                 if let Some(first) = after {
@@ -2933,7 +2948,7 @@ fn two_overlapping_asks_beside_a_queued_write_ask_their_whole_spans() {
                     false,
                     &|timeframe, from, to| {
                         let _ = fetching.send(());
-                        std::thread::sleep(Duration::from_millis(300));
+                        until("the later ask waits on this fetch", || claims.refused() > 0);
                         vendor.serve(timeframe, from, to)
                     },
                 )
@@ -7023,15 +7038,15 @@ fn daily_wires(symbols: &[String]) -> StreamAsk {
     }
 }
 
-/// The symbols `feed` closed [`TODAY`]'s bar on, once `want` have. A paused
-/// clock is moved by hand: a read on the blocking pool holds it still.
-async fn closed_on(feed: &mut Feed, want: usize, paused: bool) -> BTreeSet<String> {
+/// The symbols `feed` closed [`TODAY`]'s bar on, once `want` have. A clock
+/// `paused` is moved by hand, each step once the store's blocking reads landed.
+async fn closed_on(feed: &mut Feed, want: usize, paused: Option<&Store>) -> BTreeSet<String> {
     let today = |update: Update| match update {
         Update::Closed { symbol, bar, .. } if bar.t == TODAY => Some(symbol.key()),
         _ => None,
     };
     let mut closed = BTreeSet::new();
-    if !paused {
+    let Some(store) = paused else {
         while closed.len() < want {
             let update = tokio::time::timeout(fake::HANG, feed.recv())
                 .await
@@ -7040,14 +7055,13 @@ async fn closed_on(feed: &mut Feed, want: usize, paused: bool) -> BTreeSet<Strin
             closed.extend(today(update));
         }
         return closed;
-    }
+    };
     for _ in 0..2_000 {
         closed.extend(feed.drain().into_iter().filter_map(today));
         if closed.len() >= want {
             return closed;
         }
-        tokio::time::advance(Duration::from_millis(500)).await;
-        std::thread::sleep(Duration::from_millis(1));
+        step(store).await;
     }
     panic!("{} of {want} wires closed", closed.len());
 }
@@ -7065,7 +7079,7 @@ async fn daily_wires_close_in_batches() {
         .stream(&daily_wires(&names), &Policy::default())
         .expect("linked");
 
-    let closed = closed_on(&mut feed, 250, false).await;
+    let closed = closed_on(&mut feed, 250, None).await;
 
     assert_eq!(closed, names.iter().cloned().collect::<BTreeSet<_>>());
     let calls = vendor.calls();
@@ -7095,7 +7109,7 @@ async fn a_rate_limited_close_waits_retry_after() {
         .stream(&daily_wires(&names), &Policy::default())
         .expect("linked");
 
-    assert_eq!(closed_on(&mut feed, 3, true).await.len(), 3);
+    assert_eq!(closed_on(&mut feed, 3, Some(&hub.store)).await.len(), 3);
 
     let (calls, at) = (vendor.calls(), vendor.at());
     assert_eq!(calls[1].0, names, "{calls:?}");
@@ -7118,7 +7132,7 @@ async fn missing_names_are_re_asked_alone() {
         .stream(&daily_wires(&names(10)), &Policy::default())
         .expect("linked");
 
-    assert_eq!(closed_on(&mut feed, 10, true).await.len(), 10);
+    assert_eq!(closed_on(&mut feed, 10, Some(&hub.store)).await.len(), 10);
 
     let calls = vendor.calls();
     assert_eq!(calls[0].0.len(), 10, "{calls:?}");
@@ -7152,11 +7166,25 @@ fn refusals(updates: Vec<Update>) -> Vec<(String, ReadError)> {
         .collect()
 }
 
-/// Moves a paused clock `secs`, letting the blocking pool's reads land.
-async fn pass(secs: u64) {
+/// Moves a paused clock half a second, then waits until `store` has no
+/// blocking read in flight, nor one a landed read's task began on its turn.
+async fn step(store: &Store) {
+    tokio::time::advance(Duration::from_millis(500)).await;
+    loop {
+        until("the store's blocking reads land", || {
+            store.blocking_reads() == 0
+        });
+        tokio::task::yield_now().await;
+        if store.blocking_reads() == 0 {
+            return;
+        }
+    }
+}
+
+/// Moves a paused clock `secs` in [`step`]s.
+async fn pass(store: &Store, secs: u64) {
     for _ in 0..secs * 2 {
-        tokio::time::advance(Duration::from_millis(500)).await;
-        std::thread::sleep(Duration::from_millis(1));
+        step(store).await;
     }
 }
 
@@ -7172,7 +7200,7 @@ async fn a_metered_close_buys_below_the_ceiling_at_its_cost() {
         .expect("a plan admits a D wire");
     assert_eq!(feed.provider(), taji_databento::provider());
 
-    assert_eq!(closed_on(&mut feed, 3, false).await.len(), 3);
+    assert_eq!(closed_on(&mut feed, 3, None).await.len(), 3);
 
     assert_eq!(spent(&hub), Decimal::from(3));
 }
@@ -7189,7 +7217,7 @@ async fn a_metered_close_at_the_ceiling_says_why_until_it_rises() {
         .stream(&daily_wires(&names), &Policy::default())
         .expect("a plan admits a D wire");
 
-    pass(5).await;
+    pass(&hub.store, 5).await;
     let told = refusals(feed.drain());
     assert_eq!(told.len(), 2, "{told:?}");
     for (_, error) in &told {
@@ -7202,12 +7230,12 @@ async fn a_metered_close_at_the_ceiling_says_why_until_it_rises() {
     assert!(vendor.calls().is_empty() && lock(&vendor.singles).is_empty());
     assert_eq!(spent(&hub), Decimal::ZERO);
 
-    pass(130).await;
+    pass(&hub.store, 130).await;
     assert_eq!(refusals(feed.drain()), Vec::new(), "said once");
     assert!(vendor.calls().is_empty());
 
     budget::set_device_at(dir.path(), Decimal::TEN).expect("raised");
-    assert_eq!(closed_on(&mut feed, 2, true).await.len(), 2);
+    assert_eq!(closed_on(&mut feed, 2, Some(&hub.store)).await.len(), 2);
     assert_eq!(spent(&hub), Decimal::from(2));
 }
 
@@ -7223,11 +7251,11 @@ async fn a_metered_close_buys_nothing_unpriced() {
         .stream(&daily_wires(&names(1)), &Policy::default())
         .expect("a plan admits a D wire");
 
-    pass(5).await;
+    pass(&hub.store, 5).await;
     assert_eq!(refusals(feed.drain()).len(), 1);
     assert!(vendor.calls().is_empty() && lock(&vendor.singles).is_empty());
 
-    assert_eq!(closed_on(&mut feed, 1, true).await.len(), 1);
+    assert_eq!(closed_on(&mut feed, 1, Some(&hub.store)).await.len(), 1);
     assert_eq!(spent(&hub), Decimal::ONE);
 }
 
@@ -7256,8 +7284,7 @@ async fn an_alpaca_close_waits_out_its_ceiling() {
         if rows.len() == 2 {
             break;
         }
-        tokio::time::advance(Duration::from_millis(500)).await;
-        std::thread::sleep(Duration::from_millis(1));
+        step(&store).await;
     }
 
     assert_eq!(rows.len(), 2, "{rows:?}");
@@ -7466,7 +7493,7 @@ async fn the_closer_ends_with_its_last_wire() {
     let mut feed = hub
         .stream(&daily_wires(&names(3)), &Policy::default())
         .expect("linked");
-    closed_on(&mut feed, 3, true).await;
+    closed_on(&mut feed, 3, Some(&hub.store)).await;
     assert_eq!(vendor.calls().len(), 1);
 
     drop(feed);
