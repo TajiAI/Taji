@@ -2826,11 +2826,13 @@ mod tests {
     }
 
     /// A relay behind the vendor's own channel lost what it skipped: a re-dial,
-    /// the span breaking where the next event was forwarded.
+    /// the span breaking where the next event was forwarded. The vendor's
+    /// history holds every minute it streamed: mid-session, a dense answer
+    /// short of its ask is minutes not out yet.
     #[tokio::test]
     async fn a_vendor_channel_lag_is_one_gap_until_filled() {
         let vendor = FakeStream::new();
-        let tape = Tape::of(hour());
+        let tape = Tape::of((T0 - 3_600..T0 + 1_380).step_by(60));
         let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
@@ -2872,8 +2874,9 @@ mod tests {
     }
 
     /// A refused fill is asked again at the first close once the provider
-    /// holds through its end (Alpaca on Basic, 960 s behind; the minutes
-    /// TradeStation's, as they happen), and not before.
+    /// holds through its end (Alpaca on Basic, 960 s behind; the stream
+    /// TradeStation's, as it happens), and not before; the seam that lateness
+    /// leaves at the open fills with it.
     #[tokio::test]
     async fn a_refused_fill_is_asked_again_once_its_end_is_complete() {
         let vendor = FakeStream::new();
@@ -2890,8 +2893,24 @@ mod tests {
         hub.seat_grants(alpaca, taji_alpaca::source::plan(false));
         hub.seat_grants(ts, crate::hub::grants::tradestation_entitled());
         let mut series = opened(&hub, T0).await;
-        live_at_t0(&hub, &vendor, &mut series).await;
-        refused_fill(&hub, &vendor, &tape, &mut series).await;
+        let seam = (T0 - 900, T0);
+        subscribed(&vendor).await;
+        at(&hub, T0 + 61);
+        vendor.publish(FakeStream::closed_bar(T0, 1.0));
+        let first = until(&mut series, closed_at(T0)).await;
+        assert_eq!(gaps_of(&first), [vec![seam]], "{first:?}");
+        vendor.announce(StreamStatus::Reconnecting);
+        vendor.announce(StreamStatus::Connected);
+        at(&hub, T0 + 200);
+        vendor.publish(FakeStream::closed_bar(T0 + 180, 1.0));
+        let landed = until(&mut series, closed_at(T0 + 180)).await;
+        tape.refuse.store(true, Ordering::Relaxed);
+        at(&hub, T0 + 301);
+        vendor.publish(FakeStream::closed_bar(T0 + 240, 1.0));
+        let refused = [landed, until(&mut series, closed_at(T0 + 240)).await].concat();
+        tape.refuse.store(false, Ordering::Relaxed);
+        let fill = (T0 + 60, T0 + 240);
+        assert_eq!(gaps_of(&refused), [vec![seam, fill]], "{refused:?}");
 
         at(&hub, T0 + 361);
         vendor.publish(FakeStream::closed_bar(T0 + 300, 1.0));
@@ -4154,7 +4173,6 @@ mod tests {
         let vendor = FakeStream::new();
         let (hub, tmp) = rig(taji_tradestation::provider(), vendor.clone(), tape);
         hub.clock_at(T0);
-        hub.fetch_on_clock();
         let mut series = hub.series(&aapl_minutes(), &Policy::default());
         let first = next(&mut series).await;
         assert!(
@@ -4221,7 +4239,6 @@ mod tests {
         let holed = Tape::of(hour().filter(|t| !(hole.0..hole.1).contains(t)));
         let (first, tmp) = rig(ts, FakeStream::new(), &holed);
         first.clock_at(T0);
-        first.fetch_on_clock();
         let read = (first.series(&aapl_minutes(), &Policy::default()))
             .read(Timeframe::OneMinute, T0 - 3_600, T0, &Policy::default())
             .await;
@@ -4235,7 +4252,6 @@ mod tests {
         let hub = Hub::stored(vec![(ts, vendor)], tokio::runtime::Handle::current(), store);
         hub.seat(ts, tape.clone());
         hub.clock_at(T0);
-        hub.fetch_on_clock();
         let mut series = hub.series(&aapl_minutes(), &Policy::default());
         let first = next(&mut series).await;
         let SeriesEvent::History { gaps, .. } = &first else {

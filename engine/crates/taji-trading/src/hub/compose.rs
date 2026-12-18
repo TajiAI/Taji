@@ -2346,12 +2346,13 @@ mod tests {
         assert_eq!(part.count, 0);
     }
 
-    /// The same at a held clock: Alpaca's ceiling stands before the hub's now,
-    /// not the real one, so it is asked nothing.
+    /// The same at a held clock: Alpaca's ceiling on Basic stands 960 s before
+    /// the hub's now, not the real one, so it is asked nothing.
     #[tokio::test]
     async fn an_empty_read_to_a_held_now_misses_nothing_past_a_ceiling() {
         let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
         let (hub, _tmp) = rig(&ts, &alpaca);
+        hub.seat_grants(taji_alpaca::provider(), taji_alpaca::source::plan(false));
         hub.clock_at(day(1) + 3_600);
         let now = hub.wall();
         let part = read_at(&hub, &ask(now - 600, now, None), now)
