@@ -81,6 +81,7 @@
 //! an account read waits out the spent second once, a write goes into debt. A
 //! throttle ([`McpError::RateLimited`], a `RATE_LIMITED` answer or an HTTP
 //! 429) holds both budgets 5 s and is the caller's at once; nothing is re-sent.
+//! A throttle on a list write (the lane) holds the lists budget alone, 60 s.
 //!
 //! `get_equity_quotes` silently drops symbols it cannot resolve — measured twice on
 //! 2026-08-21, 4 requested / 1 returned, then 4 requested / 3 returned — with no

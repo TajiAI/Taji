@@ -46,7 +46,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::mcp::McpSession;
-use crate::mcp::calls::McpError;
+use crate::mcp::calls::{self, DataCall, McpError, data_of, rows_of};
 use crate::mcp::session::Lane;
 use cdp::{Cdp, CdpError, Event, Method};
 use dxlink::Kind;
@@ -1258,9 +1258,15 @@ async fn flow(
         }
         escaped = false;
         if let Some(stream) = &stream {
-            let shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
+            let mut shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
             let subs = locked(&life.tap).subscribed();
             let session = locked(&shared.mcp).upgrade();
+            if let Some(s) = &session
+                && blocked.is_none()
+                && life.visible_now()
+            {
+                shown = repick(&p, s, rows, shown).await?;
+            }
             let at = Facing {
                 session: session.as_deref(),
                 stream,
@@ -1452,6 +1458,53 @@ async fn add_watchlists(
     Ok(bound)
 }
 
+/// The `Missing` re-mount: each slot whose list Taji made again but no widget shows is picked again in a watchlist
+/// widget's list chooser by name, at most once a minute. Which slots a widget shows after.
+async fn repick(
+    p: &Page<'_>,
+    s: &McpSession,
+    rows: &mut Rows,
+    mut shown: [bool; 2],
+) -> Result<[bool; 2], Health> {
+    let now = rows.now_ms();
+    for slot in 0..2 {
+        if shown[slot]
+            || *rows.live.widget(slot) != Widget::Missing
+            || rows.lists.kept()[slot].id.is_none()
+            || now < rows.repick_after[slot]
+        {
+            continue;
+        }
+        rows.repick_after[slot] = now + READ_RETRY_MS;
+        let names = match list_names(s).await {
+            Ok(names) => names,
+            Err(e) => {
+                log::info!("robinhood: the account's list names were not read: {e:?}");
+                continue;
+            }
+        };
+        match p.repick(lists::NAMES[slot], &names).await {
+            Ok(()) => shown[slot] = true,
+            Err(Miss::Cdp(e)) => return Err(e.into()),
+            Err(m) => log::warn!(
+                "robinhood: {} was not picked again in its widget: {m:?}",
+                lists::NAMES[slot]
+            ),
+        }
+    }
+    Ok(shown)
+}
+
+/// Every list's name on the account: `get_watchlists` answers `data.results[].display_name`, assumed until X1
+/// records it.
+async fn list_names(s: &McpSession) -> Result<Vec<String>, McpError> {
+    const TOOL: &str = "get_watchlists";
+    let data = data_of(TOOL, &s.read(DataCall::Watchlists).await?)?;
+    (rows_of(TOOL, &data, "results")?.iter())
+        .map(|row| calls::text(TOOL, row, "display_name"))
+        .collect()
+}
+
 /// Taji's layout built from scratch, its id kept the moment the URL shows it.
 async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<String, Health> {
     let before = match at(&life.url(ids).await?) {
@@ -1535,6 +1588,8 @@ struct Rows {
     reloaded: Option<u64>,
     /// No read-back of a slot before this, after one failed.
     read_after: [u64; 2],
+    /// No re-pick of a slot's list in a widget before this, after one.
+    repick_after: [u64; 2],
     /// The rows each widget draws.
     drawn: usize,
 }
@@ -1557,6 +1612,7 @@ impl Rows {
             spelled: BTreeMap::new(),
             reloaded: None,
             read_after: [0; 2],
+            repick_after: [0; 2],
             drawn: rows,
         }
     }
@@ -1739,13 +1795,17 @@ impl Rows {
         }
     }
 
-    /// What keeps the lists from carrying every held symbol: a widget drifted or drawing fewer rows, the lane paused,
-    /// the day's writes spent.
+    /// What keeps the lists from carrying every held symbol: a list no widget shows, a widget drifted or drawing fewer
+    /// rows, the lane paused, the day's writes spent.
     fn note(&self, paused: bool, now: u64) -> Option<String> {
         let mut said: Vec<String> = (0..2)
             .filter_map(|slot| match self.live.widget(slot) {
                 Widget::Drift(why) => Some(format!(
                     "Robinhood Legend's watchlist {why}, so its symbols poll"
+                )),
+                Widget::Missing if self.lists.kept()[slot].id.is_some() => Some(format!(
+                    "Robinhood Legend shows no watchlist on {}, so its symbols poll",
+                    lists::NAMES[slot]
                 )),
                 Widget::Showing if self.live.cap(slot) < self.drawn => Some(format!(
                     "Robinhood Legend draws {} rows of {}, so symbols past them poll",
@@ -3407,6 +3467,140 @@ pub(crate) mod tests {
         let (bound, made, _, pressed) = add_on(&[], 0, false).await;
         assert_eq!(bound, [false, false]);
         assert!(made.is_empty() && pressed.is_empty());
+    }
+
+    /// Taji's layout after "Taji 2" was deleted and made again: widget A on "Taji", widget B fallen to the person's
+    /// `fell_to` (E23); B's chooser, once pressed, lists every list, and the item pressed is what B shows.
+    fn fallen_page(fell_to: &'static str) -> legend::tests::Look {
+        use legend::tests::{chart, node, within};
+        legend::tests::Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = within(&["root", "chart"], chart("Secondary Foreground", "SPY"));
+            let b = match presses {
+                0 | 1 => fell_to,
+                _ => "Taji 2",
+            };
+            for (k, list) in [(0, "Taji"), (1, b)] {
+                let id = 100 + 10 * k;
+                ns.extend(within(
+                    &["root", &format!("watchlist {k}")],
+                    vec![
+                        node("button", "Secondary Foreground", id),
+                        node("button", "AAPL", id + 1),
+                        node("button", list, id + 2),
+                    ],
+                ));
+            }
+            if presses == 1 {
+                ns.extend(within(
+                    &["root", "menu"],
+                    vec![
+                        node("menuitem", "foo", 201),
+                        node("menuitem", "Taji 2", 202),
+                        node("menuitem", "Taji", 203),
+                    ],
+                ));
+            }
+            ns
+        })
+    }
+
+    #[tokio::test]
+    async fn a_recreated_list_is_picked_again_in_the_widget_that_fell_off_it_and_noted_until() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let lists = json!({"data": {"results": [
+            {"id": "list-1", "display_name": "Taji"},
+            {"id": "mine", "display_name": "foo"},
+            {"id": "list-9", "display_name": "Taji 2"},
+        ]}});
+        Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(
+                json!({"method": "tools/call", "params": {"name": "get_watchlists"}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": lists}}),
+            ))
+            .mount(&server)
+            .await;
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let mut rows = Rows::drawing(dir.path(), 2);
+        rows.loaded([true, false], Instant::now());
+        assert_eq!(
+            rows.note(false, rows.now_ms()).as_deref(),
+            Some("Robinhood Legend shows no watchlist on Taji 2, so its symbols poll")
+        );
+
+        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        let p = legend::tests::page(&cdp);
+        let shown = |ns: &[legend::Node]| lists::NAMES.map(|l| legend::shows_list(ns, l));
+        let before = shown(&p.nodes().await.unwrap());
+        assert_eq!(before, [true, false]);
+        assert_eq!(
+            repick(&p, &s, &mut rows, before).await.unwrap(),
+            [true, true]
+        );
+        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            pressed,
+            [json!(112), json!(202)],
+            "B's chooser, then Taji 2"
+        );
+        assert!(legend::tests::keys(&log).is_empty());
+        assert_eq!(shown(&p.nodes().await.unwrap()), [true, true]);
+        rows.loaded([true, true], Instant::now());
+        assert_eq!(rows.note(false, rows.now_ms()), None);
+    }
+
+    #[tokio::test]
+    async fn a_missed_re_pick_waits_a_minute_and_a_shown_or_unmade_list_is_never_re_picked() {
+        use wiremock::MockServer;
+        let server = MockServer::start().await;
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let mut rows = Rows::drawing(dir.path(), 2);
+        rows.loaded([true, false], Instant::now());
+        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        let p = legend::tests::page(&cdp);
+
+        // No list names read: no click, and none again within the minute.
+        assert_eq!(
+            repick(&p, &s, &mut rows, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        let asked = server.received_requests().await.unwrap().len();
+        assert_eq!(
+            repick(&p, &s, &mut rows, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), asked);
+        assert!(legend::tests::of(&log, "Input.dispatchMouseEvent").is_empty());
+
+        // Both shown, or the slot's list not made: nothing is read or clicked.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\n-\n").unwrap();
+        let mut unmade = Rows::drawing(dir.path(), 2);
+        unmade.loaded([true, false], Instant::now());
+        assert_eq!(
+            repick(&p, &s, &mut unmade, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        let mut both = Rows::drawing(dir.path(), 2);
+        both.loaded([true, true], Instant::now());
+        assert_eq!(
+            repick(&p, &s, &mut both, [true, true]).await.unwrap(),
+            [true, true]
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), asked);
     }
 
     #[test]

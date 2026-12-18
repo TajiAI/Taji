@@ -387,6 +387,30 @@ async fn quotes_go_out_only_while_served_with_the_day_volume() {
     assert!(drained(&mut quotes).is_empty(), "served no more");
 }
 
+/// A `TradeETH` row's `dayVolume` is the extended hours' alone: the quote keeps the last `Trade` row's day volume.
+#[tokio::test]
+async fn an_extended_print_leaves_the_quotes_day_volume_the_trade_rows() {
+    let (stream, _orders, _) = window();
+    let aapl = subject("equity:AAPL");
+    let mut quotes = (stream.hold_ticks(&aapl, DataProduct::Quotes)).unwrap();
+    stream.serve(["AAPL".to_string()].into());
+    let ms = 1_800_000_000_000_i64;
+    stream.deliver_ticks(vec![
+        book("AAPL", 190.0, 190.1, ms),
+        trade("Trade", "AAPL", ms, 190.05, 52_000_000.0),
+        trade("TradeETH", "AAPL", ms + 100, 190.2, 1_900_000.0),
+        book("AAPL", 190.1, 190.3, ms + 200),
+    ]);
+    let volumes: Vec<_> = (drained(&mut quotes).iter())
+        .filter_map(|event| match event {
+            TickEvent::Quote(q) => Some(q.volume),
+            _ => None,
+        })
+        .collect();
+    let day = Some(Decimal::from(52_000_000));
+    assert_eq!(volumes, [None, day, day]);
+}
+
 /// What the ready tick places: each symbol held per product, its class and spelling.
 #[tokio::test]
 async fn held_names_each_symbol_by_product_class_and_row_spelling() {

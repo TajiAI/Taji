@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use super::cdp::{Cdp, CdpError, Method};
+use super::lists::NAMES;
 
 const ROLES: &[&str] = &["button", "menuitem", "textbox", "dialog", "alertdialog"];
 const NEVER: &[&str] = &[
@@ -44,6 +45,8 @@ const SEARCH: &str = "Search symbols";
 pub(crate) const ROW: &str = "the symbol's row";
 pub(crate) const VISIBLE: &str = "a visible page";
 pub(crate) const BOUND: &str = "a watchlist widget on its list";
+pub(crate) const CHOOSER: &str = "a watchlist widget's list chooser";
+const LIST_ITEM: &str = "the chooser's item for Taji's list";
 const UNLINKED: &str = "Secondary Foreground";
 /// The link menu's no-link entry (R14 n15).
 const UNLINK: &str = "Secondary Foreground Unlinked";
@@ -129,12 +132,18 @@ pub(crate) fn symbol_buttons(nodes: &[Node]) -> Vec<(&Node, &Node)> {
 /// Whether `link` heads a chart: the smallest subtree holding it and a `Select an Interval` button holds no other
 /// link button, so both are one widget's.
 fn charted(link: &Node, links: &[&Node], intervals: &[&Node]) -> bool {
-    intervals.iter().any(|i| {
+    chart_scope(link, links, intervals).is_some()
+}
+
+/// The containers of `link`'s chart widget: the smallest subtree holding it and a `Select an Interval` button that
+/// holds no other link button.
+fn chart_scope<'n>(link: &'n Node, links: &[&Node], intervals: &[&Node]) -> Option<&'n [String]> {
+    intervals.iter().find_map(|i| {
         let shared = (link.path.iter().zip(&i.path))
             .take_while(|(a, b)| a == b)
             .count();
         let scope = &link.path[..shared];
-        (links.iter()).filter(|l| l.path.starts_with(scope)).count() == 1
+        ((links.iter()).filter(|l| l.path.starts_with(scope)).count() == 1).then_some(scope)
     })
 }
 
@@ -143,10 +152,46 @@ pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
     nodes.iter().any(|n| n.role == "button" && n.name == list)
 }
 
+/// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a button outside
+/// the one chart named for another list on the account (`lists`), never a ticker (a row), a link colour or a control
+/// Taji presses, and the only button so named, or, for Taji's other list, one of exactly two, the other its own
+/// widget's. `None` unless the tree holds exactly one chart and one such name.
+pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Option<&'n Node> {
+    let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
+    let links: Vec<&Node> = (b.iter().copied())
+        .filter(|n| LINKS.contains(&n.name.as_str()))
+        .collect();
+    let intervals: Vec<&Node> = (b.iter().copied())
+        .filter(|n| n.name == SELECT_INTERVAL)
+        .collect();
+    let (link, _) = symbol_button(nodes).ok()?;
+    let chart = chart_scope(link, &links, &intervals)?;
+    let outside: Vec<&Node> = (b.into_iter())
+        .filter(|n| !n.path.starts_with(chart))
+        .collect();
+    let named = |name: &str| outside.iter().filter(|n| n.name == name).count();
+    let alone = |name: &str| if NAMES.contains(&name) { 2 } else { 1 };
+    let mut choosers = (outside.iter().copied()).filter(|n| {
+        n.name != list
+            && !never(n)
+            && !ticker(&n.name)
+            && !LINKS.contains(&n.name.as_str())
+            && !BUTTONS.contains(&n.name.as_str())
+            && lists.contains(&n.name)
+            && named(&n.name) == alone(&n.name)
+    });
+    let first = choosers.next()?;
+    choosers.all(|n| n.name == first.name).then_some(first)
+}
+
+fn never(n: &Node) -> bool {
+    let lower = n.name.to_lowercase();
+    NEVER.iter().any(|w| lower.contains(w))
+}
+
 /// Whether `n` may be clicked: on the closed list and off the never list.
 pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
-    let lower = n.name.to_lowercase();
-    if NEVER.iter().any(|w| lower.contains(w)) {
+    if never(n) {
         return false;
     }
     match n.role.as_str() {
@@ -158,7 +203,12 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                 || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
         }
-        "menuitem" => n.name == ONE_MINUTE || n.name == UNLINK || n.name == ADD_WATCHLIST,
+        "menuitem" => {
+            n.name == ONE_MINUTE
+                || n.name == UNLINK
+                || n.name == ADD_WATCHLIST
+                || NAMES.contains(&n.name.as_str())
+        }
         _ => false,
     }
 }
@@ -303,7 +353,12 @@ impl Page<'_> {
     /// before any call, and a zoomed or scaled page. A hover tooltip over it is moved off once, by the mouse to the
     /// viewport's bottom-right corner.
     pub(crate) async fn press(&self, n: &Node, nodes: &[Node]) -> Result<(), Miss> {
-        if !clickable(n, nodes) {
+        self.click(n, clickable(n, nodes)).await
+    }
+
+    /// As [`Page::press`], `allowed` the caller's closed-list check.
+    async fn click(&self, n: &Node, allowed: bool) -> Result<(), Miss> {
+        if !allowed || never(n) {
             return Err(Miss::Refused);
         }
         let mut at = None;
@@ -612,6 +667,24 @@ impl Page<'_> {
             .await?;
         self.press(&entry, &ns).await?;
         self.or_escape(self.until(BOUND, |ns| shown(ns) > before, Duration::from_secs(10)))
+            .await
+            .map(drop)
+    }
+
+    /// Puts `list` back in the watchlist widget that fell off it: its list chooser ([`fallen`], `lists` the account's
+    /// list names), then the menu item named `list`, done once a button names `list`. Escape and a miss otherwise.
+    pub(crate) async fn repick(&self, list: &str, lists: &[String]) -> Result<(), Miss> {
+        let ns = self.nodes().await?;
+        let chooser = fallen(&ns, list, lists).ok_or(Miss::NotThere(CHOOSER))?;
+        self.click(chooser, true).await?;
+        let (item, ns) = (self.or_escape(self.wait_for(
+            LIST_ITEM,
+            named("menuitem", list),
+            Duration::from_secs(3),
+        )))
+        .await?;
+        self.press(&item, &ns).await?;
+        self.or_escape(self.until(BOUND, |ns| shows_list(ns, list), Duration::from_secs(5)))
             .await
             .map(drop)
     }
@@ -1283,6 +1356,102 @@ pub(crate) mod tests {
             })
             .collect();
         assert!(symbol_button(&flat).is_err());
+    }
+
+    /// Taji's chart and two watchlist widgets, A's chooser reading `a` and B's `b`, B's first row `row`.
+    fn two_widgets(a: &str, b: &str, row: &str) -> Vec<Node> {
+        let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+        ns.extend(within(
+            &["root", "a"],
+            vec![
+                node("button", UNLINKED, 30),
+                node("button", "AAPL", 31),
+                node("button", a, 32),
+            ],
+        ));
+        ns.extend(within(
+            &["root", "b"],
+            vec![
+                node("button", "Blue", 40),
+                node("button", row, 41),
+                node("button", b, 42),
+            ],
+        ));
+        ns
+    }
+
+    /// The only chooser Taji clicks is the one a widget fell to, named for another list on the account; never a
+    /// chart's button, a row, a name it cannot tell apart, or a never word.
+    #[test]
+    fn only_a_fallen_widgets_chooser_is_taken() {
+        let lists = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let fell =
+            |ns: &[Node], names: &[&str]| fallen(ns, "Taji 2", &lists(names)).map(|n| n.backend);
+        let all = ["Taji", "Taji 2", "foo", "SPY", "AAPL", "Buy the dip"];
+        assert_eq!(fell(&two_widgets("Taji", "foo", "MSFT"), &all), Some(42));
+        assert_eq!(
+            fell(&two_widgets("Taji", "foo", "MSFT"), &["Taji"]),
+            None,
+            "not a list"
+        );
+        // A list named like a ticker, a link colour or a control: never taken, the chart's buttons included.
+        let named = ["Taji", "Taji 2", "SPY", "Blue", ADD_WIDGETS];
+        for b in ["SPY", "Blue", ADD_WIDGETS] {
+            assert_eq!(fell(&two_widgets("Taji", b, "MSFT"), &named), None, "{b}");
+        }
+        // A list named like a row: two buttons read it, so neither is taken.
+        assert_eq!(fell(&two_widgets("Taji", "AAPL", "MSFT"), &all), None);
+        assert_eq!(
+            fell(&two_widgets("Taji", "Buy the dip", "MSFT"), &all),
+            None
+        );
+        // Two names it could be: neither.
+        let mut two = two_widgets("Taji", "foo", "MSFT");
+        two.push(node("button", "bar", 60));
+        assert_eq!(fell(&two, &["foo", "bar"]), None);
+        // Fallen to Taji's other list: one of the two reading it; one alone is its own widget's.
+        assert_eq!(fell(&two_widgets("Taji", "Taji", "MSFT"), &all), Some(32));
+        let mut one = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+        one.extend(within(&["root", "a"], vec![node("button", "Taji", 32)]));
+        assert_eq!(fell(&one, &all), None);
+        // Shown already, or no chart to scope by.
+        assert_eq!(fell(&two_widgets("Taji", "Taji 2", "MSFT"), &all), None);
+        let flat: Vec<Node> = (two_widgets("Taji", "foo", "MSFT").into_iter())
+            .map(|n| Node {
+                path: Vec::new(),
+                ..n
+            })
+            .collect();
+        assert_eq!(fell(&flat, &all), None);
+
+        // `press` takes no chooser and no button named for Taji's list; the menu item named for it, it does.
+        let ns = two_widgets("Taji", "foo", "MSFT");
+        assert!(!clickable(&ns[8], &ns) && !clickable(&ns[5], &ns));
+        assert!(clickable(&node("menuitem", "Taji 2", 50), &ns));
+        assert!(!clickable(&node("menuitem", "foo", 51), &ns));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repick_with_no_fallen_widget_or_no_item_clicks_nothing_more() {
+        let lists = vec!["Taji".to_string(), "Taji 2".to_string(), "foo".to_string()];
+        let (cdp, log) = rig(Look::of(|_| two_widgets("Taji", "Taji 2", "MSFT"))).await;
+        assert_eq!(
+            page(&cdp).repick("Taji 2", &lists).await,
+            Err(Miss::NotThere(CHOOSER))
+        );
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
+
+        // The chooser opens no item for the list: Escape, and the one press.
+        let (cdp, log) = rig(Look::of(|_| two_widgets("Taji", "foo", "MSFT"))).await;
+        assert_eq!(
+            page(&cdp).repick("Taji 2", &lists).await,
+            Err(Miss::NotThere(LIST_ITEM))
+        );
+        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(pressed, [json!(42)]);
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
     /// Add Widgets; its watchlist entry once pressed; after the entry, a watchlist widget on `list`.

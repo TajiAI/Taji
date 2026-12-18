@@ -8,13 +8,14 @@
 //! Its tick holds ([`WindowStream::hold_ticks`]) are an equity's, an index's or a pair's `Quote`, `Trade` and
 //! `TradeETH` rows, which the page receives for the rows Taji's watchlists draw. A print goes out once and in order:
 //! one no newer than the last sent, or the same, as a reconnect's snapshot resends, is dropped. A quote carries the
-//! newest print's day volume. Quotes go out only for the symbols the window serves ([`WindowStream::serve`]), which
+//! newest `Trade` row's day volume. Quotes go out only for the symbols the window serves ([`WindowStream::serve`]), which
 //! the poll's rotation leaves out; a lapse serves none, so every quote hold is the poll's again, and ends each trades
 //! hold, which has no other upstream here.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
+use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::data_request::{continuous_rank, future_root};
 use taji_plugin::vendor::brokerage::traits::LiveStream;
@@ -65,6 +66,8 @@ struct Ticked {
     book: Option<Book>,
     /// The newest print sent.
     printed: Option<Print>,
+    /// The newest `Trade` row's day volume sent.
+    volume: Option<Decimal>,
 }
 
 impl Ticked {
@@ -72,7 +75,7 @@ impl Ticked {
         (&self.key, self.class, crate::provider())
     }
 
-    /// `book` as a quote, the newest print's day volume on it.
+    /// `book` as a quote, the day volume on it.
     fn quote(&self, book: Book) -> Option<TickEvent> {
         let ns = book.at_ms.map(|ms| ms * 1_000_000);
         let mut quote = ticks::quote_tick(
@@ -81,7 +84,7 @@ impl Ticked {
             (ns, ticks::now_ns()),
             None,
         )?;
-        quote.volume = self.printed.and_then(|p| p.day_volume);
+        quote.volume = self.volume;
         Some(TickEvent::Quote(quote))
     }
 
@@ -95,6 +98,7 @@ impl Ticked {
         let ns = print.at_ms.map(|ms| ms * 1_000_000);
         let trade = ticks::trade_tick(self.of(), (print.price, None), (ns, ticks::now_ns()), None)?;
         self.printed = Some(print);
+        self.volume = print.day_volume.or(self.volume);
         Some(TickEvent::Trade(trade))
     }
 
@@ -279,6 +283,7 @@ impl WindowStream {
             trades: broadcast::channel(DEPTH).0,
             book: None,
             printed: None,
+            volume: None,
         });
         let rx = match product {
             DataProduct::Quotes => ticked.quotes.subscribe(),
@@ -319,14 +324,14 @@ impl WindowStream {
                 let Some((_, print)) = print else {
                     continue;
                 };
-                let was = ticked.printed.and_then(|p| p.day_volume);
+                let was = ticked.volume;
                 let Some(trade) = ticked.print(print) else {
                     continue;
                 };
                 let _ = ticked.trades.send(trade.clone());
                 if served {
                     let _ = ticked.quotes.send(trade);
-                    if ticked.printed.and_then(|p| p.day_volume) != was
+                    if ticked.volume != was
                         && let Some(quote) = ticked.book.and_then(|book| ticked.quote(book))
                     {
                         let _ = ticked.quotes.send(quote);
