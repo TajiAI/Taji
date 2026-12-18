@@ -157,6 +157,7 @@ pub enum DataCall {
     CreditCardAccount,
     CreditTransactions(account::Transactions),
     LegendLayouts,
+    LegendIndicators,
 }
 
 impl DataCall {
@@ -227,6 +228,7 @@ impl DataCall {
             DataCall::CreditCardAccount => "get_credit_card_account",
             DataCall::CreditTransactions(_) => "get_credit_transactions",
             DataCall::LegendLayouts => "get_legend_layouts",
+            DataCall::LegendIndicators => "get_legend_indicators",
         }
     }
 
@@ -384,7 +386,8 @@ impl DataCall {
             | DataCall::ScannerFilterSpecs
             | DataCall::BankAccounts
             | DataCall::CreditCardAccount
-            | DataCall::LegendLayouts => json!({}),
+            | DataCall::LegendLayouts
+            | DataCall::LegendIndicators => json!({}),
         }
     }
 }
@@ -1553,6 +1556,7 @@ mod tests {
                 "get_credit_card_account",
                 "get_credit_transactions",
                 "get_legend_layouts",
+                "get_legend_indicators",
             ],
             "widening this list widens what the READ dispatch can name"
         );

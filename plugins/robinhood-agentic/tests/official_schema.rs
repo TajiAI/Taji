@@ -483,6 +483,7 @@ fn examples() -> Vec<(&'static str, Value)> {
         DataCall::CreditCardAccount,
         DataCall::CreditTransactions(transactions()),
         DataCall::LegendLayouts,
+        DataCall::LegendIndicators,
     ];
 
     let mut exercise =
@@ -794,7 +795,6 @@ const LEGEND_TOOLS: &[&str] = &[
     "get_legend_custom_indicators",
     "get_legend_drawings",
     "get_legend_indicator_catalog",
-    "get_legend_indicators",
     "get_legend_script_reference",
     "remove_legend_indicator",
     "update_legend_custom_indicator",
