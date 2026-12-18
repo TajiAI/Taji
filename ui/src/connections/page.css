@@ -24,14 +24,10 @@
 /* one box for every mark, so the names start at one x; the widest mark is 22px at its height */
 :is(.connections,.settings) .prov-logo{width:22px;flex:none;object-fit:contain}
 /* the left column is as wide as its widest card's content (auto layout); a row's name takes the slack, so its control sits at the right edge */
-:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"],.arms) .tbl table{table-layout:auto}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) .tbl table{table-layout:auto}
 /* the list never scrolls, so nothing clips the switch's lens when pressed (it overhangs its box) */
-:is(.connections,.settings) :is(.arms,[data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) .tbl{overflow:visible;mask-image:none;animation:none}
-:is(.connections,.settings) :is(.arms,[data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) td{overflow:visible}
-/* a channel's caption (an arm's error among them) wraps under its name, never widening the column */
-:is(.connections,.settings) .arms .prov-cap{width:0;min-width:100%}
-/* "Vault locked" is wider than a switch: the trailing cell keeps every control at the right edge */
-:is(.connections,.settings) .arms td:last-child{text-align:right}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) .tbl{overflow:visible;mask-image:none;animation:none}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) td{overflow:visible}
 /* The Vault and providers cards: a 24 px pane with 24 px of padding, no head and no
    row boxes, content left and the control a --sp-16 gap on, sections split by a hairline, secondary text --ink-2. */
 /* the Vault card's rows (the Vault, Remote Control, the Recorder) draw no box: table.css's hover and picked fills are a full-bleed table's */
@@ -39,21 +35,11 @@
 /* the open page's row (the Vault, the Recorder) carries an accent edge in the card's margin instead */
 :is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="recorder.list"]) .tbl tbody tr[aria-current="true"] td:first-child{position:relative}
 :is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="recorder.list"]) .tbl tbody tr[aria-current="true"] td:first-child::before{content:"";position:absolute;left:calc(-1 * var(--sp-12));top:var(--sp-12);bottom:var(--sp-12);width:2px;border-radius:var(--r-pill);background:var(--accent)}
-:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"],.arms) thead{display:none}
-:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"],.arms) :is(th,td){padding:0 0 0 var(--sp-16);border-bottom:0}
-:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"],.arms) td{height:56px}
-:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"],.arms) td:first-child{width:100%;padding-left:0}
-:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"],.arms) th[scope="colgroup"]{padding:var(--sp-24) 0 var(--sp-8);border-top:1px solid var(--hair-glass);color:var(--ink-2)}
-:is(.connections,.settings) :is(.arms) tr:first-child th[scope="colgroup"]{padding-top:0;border-top:0}
-/* a list's hover (a row with an act) and pick are a rounded box, as the frame's rows, not table.css's full-bleed fill: the
-   cells paint it (a row draws no corners), the words --sp-8 in from its edge and the group labels in line with them */
-:is(.connections,.settings) :is(.arms) table{border-collapse:separate;border-spacing:0}
-:is(.connections,.settings) :is(.arms) tbody tr:is(:hover,[aria-current="true"]){background:none}
-:is(.connections,.settings) :is(.arms) tr.pick:hover>td{background:var(--surface-2)}
-:is(.connections,.settings) :is(.arms) tr[aria-current="true"]>td{background:var(--surface-3)}
-:is(.connections,.settings) :is(.arms) td:first-child{padding-left:var(--sp-8);border-start-start-radius:var(--r-glass-row);border-end-start-radius:var(--r-glass-row)}
-:is(.connections,.settings) :is(.arms) td:last-child{padding-right:var(--sp-8);border-start-end-radius:var(--r-glass-row);border-end-end-radius:var(--r-glass-row)}
-:is(.connections,.settings) :is(.arms) th[scope="colgroup"]{padding-left:var(--sp-8)}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) thead{display:none}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) :is(th,td){padding:0 0 0 var(--sp-16);border-bottom:0}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) td{height:56px}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) td:first-child{width:100%;padding-left:0}
+:is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="remote.list"],[data-eid="recorder.list"]) th[scope="colgroup"]{padding:var(--sp-24) 0 var(--sp-8);border-top:1px solid var(--hair-glass);color:var(--ink-2)}
 .connections .prov-sw,.connections .prov-sw-anchor{display:inline-flex}
 /* Remote Control, the Vault card's second section under a hairline: ••• before its switch; a phone in its menu is its
    name over its caption, Forget at the row's end */
@@ -62,9 +48,10 @@
 /* the Recorder, the Vault card's third section under a hairline; a row no provider holds says why in --ink-2 */
 :is(.connections,.settings) [data-eid="recorder.list"]{border-top:1px solid var(--hair-glass)}
 :is(.connections,.settings) .rec-none{color:var(--ink-2);overflow-wrap:anywhere}
-/* Voice's settings under its providers, past a hairline: a provider row's name and caption, the control right; never widening the card */
-:is(.connections,.settings) .vc-set{width:0;min-width:100%;margin-top:var(--sp-8);padding-top:var(--sp-8);border-top:1px solid var(--hair-glass)}
-:is(.connections,.settings) .vc-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-16);min-height:56px;padding:var(--sp-8)}
+/* Voice mode's rows (Settings), Antigravity's: a name over its line, the control right, a hairline between; never widening the card */
+:is(.connections,.settings) .vc-set{width:0;min-width:100%}
+:is(.connections,.settings) .vc-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-16);min-height:64px;padding-block:var(--sp-12)}
+:is(.connections,.settings) .vc-row+.vc-row{border-top:1px solid var(--hair-glass)}
 :is(.connections,.settings) .vc-row .prov-id{flex:0 1 auto;min-width:min-content}
 :is(.connections,.settings) .vc-ctl{display:inline-flex;flex:none;align-items:center;gap:var(--sp-8)}
 /* the volume's track gives way first, down to 48px, before the row's name */
@@ -101,7 +88,6 @@
 :is(.connections,.settings) .linked.connecting{color:var(--ink-2)}
 :is(.connections,.settings) .connecting .dot{background:var(--ink-2)}
 :is(.connections,.settings) .mark.failed svg{color:var(--over)}
-:is(.connections,.settings) .hint{margin-top:var(--sp-12);font-size:var(--fs-page-caption);color:var(--ink-2)}
 /* The headline, centred, --sp-32 above and below. */
 .connections-head{padding:var(--sp-32) 0;text-align:center}
 .connections .connections-head h1{font-size:var(--fs-heading);font-weight:500;letter-spacing:-0.01em}
@@ -306,7 +292,6 @@
 /* while a link is in flight every act on the page waits */
 :is(.connections,.settings) .ppage-acts:disabled :is(.pick-word,.cell-edit),:is(.connections,.settings) .cell-edit:disabled{opacity:.4;cursor:default}
 
-:is(.connections,.settings) .arms+.vr-act{margin-top:var(--sp-12)}
 
 /* The page's width, at the end so these beat the rules above as the attribute's did. A container is not styled by its own
    query: the type variables and size go on its children. */

@@ -4878,7 +4878,7 @@ export const SCENES: Scene[] = [
   { id: "connections-channels-narrow", title: "Connections › Channels at 940: the cards in one column", url: "?view=connections", tree: CHANNELS_LINKED, width: 940, height: 1900 },
   {
     id: "settings-voice",
-    title: "Settings › Voice: OpenAI linked, Turn voice on in the composer; Gemini unlinked, Talk to your agent and hear it answer; the hint: the microphone is open while voice is on",
+    title: "Settings › Voice mode, its own card: Voice Marin (the provider's default) with Change, Provider OpenAI (Gemini not linked), Speed Normal, Microphone, Volume, each over its line",
     url: "?view=settings",
     tree: {
       ...CONNECTIONS,
@@ -5220,8 +5220,8 @@ export const SCENES: Scene[] = [
     url: "?view=connections&provider=alpaca",
     tree: { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: "2026-09-30T19:44:00Z" } }) },
   },
-  { id: "settings", title: "Settings: Vault, Recorder, Startup (Open Taji at login, in Taji's window) and Voice (OpenAI linked, Gemini not), each under its h2, one column", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, height: 1200 },
-  { id: "settings-narrow", title: "Settings at 800: the four sections in one column, nothing cut", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, width: 800, height: 1200 },
+  { id: "settings", title: "Settings: Vault, Recorder and Startup (Open Taji at login, in Taji's window) in one card, each under its h2; then Voice mode's own card (OpenAI linked, Gemini not)", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, height: 1200 },
+  { id: "settings-narrow", title: "Settings at 800: the card and Voice mode's in one column, nothing cut", url: "?view=settings", tree: { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }, width: 800, height: 1200 },
   { id: "settings-vault", title: "Settings › Vault's page, unlocked: the 12-hour lock on", url: "?view=settings&vault=1", tree: CONNECTIONS },
   {
     id: "settings-vault-device",
@@ -11279,7 +11279,7 @@ SCENES.push(
   },
 );
 
-// Voice (`ui/src/agent/VoiceLayer.tsx`) over the scripted session: the call bar above the composer, the picker, Connections' rows.
+// Voice (`ui/src/agent/VoiceLayer.tsx`) over the scripted session: the call bar above the composer, the picker, Settings' Voice mode.
 const preset = (id: string, name: string, tone: string | null = null) => ({ id, name, tone });
 const OPENAI_VOICE = {
   id: "openai",
@@ -11336,9 +11336,9 @@ const voicing = (voice: VoiceSay[], frames: [string, unknown][] = [], row: Parti
     voice,
   };
 };
-/** Connections with `voice`'s rows, the `kept` settings and two microphones. */
-const voiceConnections = (voice: (typeof OPENAI_VOICE)[], kept: Record<string, unknown>) => ({
-  url: "?view=connections",
+/** Settings with `voice`'s rows, the `kept` settings and two microphones. */
+const voiceSettings = (voice: (typeof OPENAI_VOICE)[], kept: Record<string, unknown>) => ({
+  url: "?view=settings",
   tree: { ...CONNECTIONS, voice },
   settings: kept,
   microphones: MICROPHONES,
@@ -11361,24 +11361,41 @@ const ON_PHONE = {
 SCENES.push(
   {
     id: "voice-settings",
-    title: "Connections › Voice: OpenAI linked, Gemini unlinked; under them Voice reading Marin with Change, Microphone a dropdown on USB Microphone, Volume 100%",
-    ...voiceConnections([OPENAI_VOICE, GEMINI_VOICE], { ...VOICE_KEPT, "voice.microphone": MICROPHONES[1] }),
+    title: "Settings › Voice mode, one provider linked: Voice Marin with Change, Provider OpenAI with Manage, Speed Faster, Microphone on USB Microphone, Volume 80%",
+    ...voiceSettings([OPENAI_VOICE, GEMINI_VOICE], { ...VOICE_KEPT, "voice.speed": 1.25, "voice.volume": 80, "voice.microphone": MICROPHONES[1] }),
   },
   {
     id: "voice-settings-unset",
-    title: "Connections › Voice with no voice kept: the Voice row reading Not set with Change, Microphone on System default, Volume 100%",
-    ...voiceConnections([OPENAI_VOICE, GEMINI_VOICE], VOICE_KEYS),
+    title: "Settings › Voice mode with no voice kept: Voice reads Marin, OpenAI's default, with Change; Speed Normal, Microphone on System default, Volume 100%",
+    ...voiceSettings([OPENAI_VOICE, GEMINI_VOICE], VOICE_KEYS),
+  },
+  {
+    id: "voice-settings-none",
+    title: "Settings › Voice mode with no provider linked: the one Provider row saying so, with Link listing OpenAI and Gemini",
+    ...voiceSettings([{ ...OPENAI_VOICE, state: "unlinked" }, GEMINI_VOICE], VOICE_KEYS),
+  },
+  {
+    id: "voice-settings-manage",
+    title: "Settings › Voice mode with Provider's Manage open beside its select: Unlink OpenAI…, Link Gemini",
+    ...voiceSettings([OPENAI_VOICE, GEMINI_VOICE], VOICE_KEPT),
+    click: { at: '[data-eid="voice.set.provider.manage"]' },
+  },
+  {
+    id: "voice-settings-two",
+    title: "Settings › Voice mode with OpenAI and Gemini both linked and Provider on Gemini: Voice Kore, Gemini's default; Provider's list open, Off, OpenAI, Gemini picked",
+    ...voiceSettings([OPENAI_VOICE, { ...GEMINI_VOICE, state: "linked" }], { ...VOICE_KEPT, "voice.provider": "gemini" }),
+    click: { at: '[data-eid="voice.set.provider.pick"]' },
   },
   {
     id: "voice-picker-first",
-    title: "Voice turned on with no voice kept: the picker Choose Taji's voice with its first-start subtitle, Marin and its tone line (voice 1 of 10), the previous chevron disabled, Use Marin focused",
+    title: "Voice turned on with no voice kept: the picker Choose Taji's voice over AI-generated · OpenAI, the orb between the arrows, Marin and its tone (voice 1 of 10), the previous chevron disabled, Use Marin focused",
     ...voicing([READY], [], {}, VOICE_KEYS),
     ...VOICE_ON,
   },
   {
     id: "voice-picker-change",
-    title: "The picker from Connections' Change, Gemini linked with Iapetus kept: no subtitle, Iapetus and its tone line Clear (voice 4 of 9), both chevrons live",
-    ...voiceConnections([{ ...OPENAI_VOICE, state: "unlinked" }, { ...GEMINI_VOICE, state: "linked" }], { ...VOICE_KEYS, "voice.gemini.voice": "Iapetus" }),
+    title: "The picker from Settings' Change, Gemini linked with Iapetus kept: AI-generated · Gemini, Iapetus and its tone Clear (voice 4 of 9), both chevrons live",
+    ...voiceSettings([{ ...OPENAI_VOICE, state: "unlinked" }, { ...GEMINI_VOICE, state: "linked" }], { ...VOICE_KEYS, "voice.gemini.voice": "Iapetus" }),
     press: ["Change"],
   },
   {

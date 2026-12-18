@@ -48,7 +48,7 @@ const watchCalling = (watch: () => void) => {
 };
 const isCalling = () => calling;
 
-/** Whether a call is opening or on, for components outside the layer (Connections is not inside the composer's). */
+/** Whether a call is opening or on, for components outside the layer (Settings is not inside the composer's). */
 export const useCalling = () => useSyncExternalStore(watchCalling, isCalling, isCalling);
 
 /** The mounted layer's toggle, for the voice key: nothing while no layer is mounted or no toggle is shown. */
@@ -60,7 +60,16 @@ export const toggleVoice = () => {
 const RING_FIRST = 1_000;
 const RING_EVERY = 2_000;
 
-const linkedOf = (rows: VoiceRow[]) => rows.find((row) => row.state === "linked");
+/** Settings' Provider: a provider's id, or `off`; unset, the first linked provider. */
+export const PROVIDER_KEY = "voice.provider";
+const SET_OFF: Ended = { reason: "off", say: "Voice is off: its provider is set to Off in Settings." };
+
+/** The provider a call opens on: the kept one where it is linked, else the first linked; `off` while Provider is Off. */
+export function providerOf(rows: VoiceRow[], kept = setting<string | null>(PROVIDER_KEY, null)): VoiceRow | "off" | undefined {
+  if (kept === "off") return "off";
+  const linked = rows.filter((row) => row.state === "linked");
+  return linked.find((row) => row.id === kept) ?? linked[0];
+}
 const keptKey = (row: VoiceRow) => `voice.${row.id}.voice`;
 
 /** The session and its state for `desk`'s composers; closes the session when it unmounts. */
@@ -74,7 +83,7 @@ export function VoiceLayer({ desk, children }: PropsWithChildren<{ desk: string 
   const stateNow = useRef<VoiceState>(OFF);
   // The call's start, which Use in the picker makes once it keeps the voice.
   const begun = useRef<(provider: string | undefined) => void>(() => {});
-  const [picking, pick] = useState<{ row: VoiceRow; first: boolean } | null>(null);
+  const [picking, pick] = useState<VoiceRow | null>(null);
   const session = useRef<Session | null>(null);
   // The current session's own token: its callbacks after a close or an end find another and are dropped.
   const live = useRef<object | null>(null);
@@ -168,14 +177,15 @@ export function VoiceLayer({ desk, children }: PropsWithChildren<{ desk: string 
         dispatch({ type: "off" });
         return;
       }
-      const row = linkedOf(rowsNow.current);
+      const row = providerOf(rowsNow.current);
+      if (row === "off") return dispatch({ type: "ended", ended: SET_OFF });
       // The first start lets the user hear the voices before the call is made with one.
-      if (row && opener() && deskNow.current !== null && row.voices.length > 0 && !row.voices.some((one) => one.id === setting<string | null>(keptKey(row), null))) pick({ row, first: true });
+      if (row && opener() && deskNow.current !== null && row.voices.length > 0 && !row.voices.some((one) => one.id === setting<string | null>(keptKey(row), null))) pick(row);
       else begin(row?.id);
     };
     const choose = () => {
-      const row = linkedOf(rowsNow.current);
-      if (row) pick({ row, first: false });
+      const row = providerOf(rowsNow.current);
+      if (row && row !== "off") pick(row);
     };
     const bar = () => {
       setBars((n) => n + 1);
@@ -260,14 +270,13 @@ export function VoiceLayer({ desk, children }: PropsWithChildren<{ desk: string 
       {children}
       {picking && (
         <VoicePicker
-          provider={picking.row}
-          voices={picking.row.voices}
-          kept={setting<string | null>(keptKey(picking.row), null)}
-          first={picking.first}
+          provider={picking}
+          voices={picking.voices}
+          kept={setting<string | null>(keptKey(picking), null)}
           onUse={(id) => {
-            keep(keptKey(picking.row), id);
+            keep(keptKey(picking), id);
             pick(null);
-            begun.current(picking.row.id);
+            begun.current(picking.id);
           }}
           onClose={() => pick(null)}
         />
@@ -334,7 +343,7 @@ export function VoiceNotice() {
 /** The one act an end offers: the way back from its reason. */
 function EndedAct({ reason, toggle, choose }: { reason: Ended["reason"]; toggle: () => void; choose: () => void }) {
   const [word, act] =
-    reason === "not_linked" ? ["Open Settings", () => openView("settings")] : reason === "vault_locked" ? ["Unlock", unlockAgain] : reason === "voice" ? ["Choose a voice", choose] : ["Turn voice on", toggle];
+    reason === "not_linked" || reason === "off" ? ["Open Settings", () => openView("settings")] : reason === "vault_locked" ? ["Unlock", unlockAgain] : reason === "voice" ? ["Choose a voice", choose] : ["Turn voice on", toggle];
   return (
     <Act eid="agent.voice.act" onClick={act}>
       {word}

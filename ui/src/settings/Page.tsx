@@ -1,5 +1,5 @@
 // Settings: this device's settings, apart from Connections, in one card of titled sections: the vault's row (its page in place), the
-// Recorder's row (its page in place), Open Taji at login where the window can, and Voice. Every figure is the kernel's (`link`, `recorder`,
+// Recorder's row (its page in place) and Open Taji at login where the window can; then Voice mode, its own titled card. Every figure is the kernel's (`link`, `recorder`,
 // the voice reads); the page holds only which page is open.
 import { createColumnHelper } from "@tanstack/react-table";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -85,10 +85,15 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
                     <OpenAtLogin />
                   </Group>
                 )}
-                <Group eid="settings.voice" title="Voice">
-                  <Voice />
-                </Group>
               </Card>
+              <section className="settings-sec" data-eid="settings.voice" aria-labelledby="settings.voice.title">
+                <h2 className="settings-sec-title" id="settings.voice.title">
+                  Voice mode
+                </h2>
+                <Card className="settings-card">
+                  <Voice />
+                </Card>
+              </section>
             </>
           )}
         </div>
