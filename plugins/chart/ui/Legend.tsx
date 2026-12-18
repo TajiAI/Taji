@@ -233,7 +233,7 @@ export default function Legend({
   // No quotes row names its overnight venue (Alpaca's quotes are SIP's; BOATS feeds only its overnight bars): claim none.
   // The rate-limit card shows who served the bars whenever there is a source; the status card says it only without one.
   const carded = source !== null;
-  const sections = statusOf({ market, day, venue: null, now, liveness, simulated, late: late && remaining(delay!), why, feed, symbol: symbol ?? "", tick: ticked === null ? null : asOf(ticked), error, code, quoteDelay, spans: carded ? undefined : { segments, gaps, at: asOf }, down: down.map(downRow) });
+  const sections = statusOf({ market, day, venue: null, now, liveness, simulated, late: late && remaining(delay!), why, feed, symbol: symbol ?? "", tick: ticked === null ? null : asOf(ticked), error, code, quoteDelay, spans: carded ? undefined : { segments, gaps, at: asOf }, gaps, down: down.map(downRow) });
   const view = useNode<{ profile?: boolean }>(`${chart}/view`).data;
   const profile = view?.profile ?? false;
   /** The volume band's bindings: their rows read volumes, not prices. */
