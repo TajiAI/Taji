@@ -16704,8 +16704,7 @@ SCENES.push(
     settings: { "taji.bar": "closed" },
   },
   // Keys, not a press: a submenu a pointer opened closes when `play` rests the pointer at the viewport's foot, one a key opened stays.
-  { ...LOOK_FRAME, id: "look-accent", title: "The look over canvas-trading's desk in the sky accent: the Account menu's Accent submenu open on its four swatches with Sky checked, the focus ring, Buy and the selected rows sky", settings: { ...LOOK_FRAME.settings, "taji.accent": "sky" }, press: ["Account"], key: ["ArrowUp", "ArrowUp", "ArrowRight"] },
-  { ...LOOK_FRAME, id: "look-mac", title: "The Mac look's desk: the chart pane, the Account menu with its Accent submenu open, and the conversation floating over the chart", press: ["Account"], key: ["ArrowUp", "ArrowUp", "ArrowRight"] },
+  { ...LOOK_FRAME, id: "look-mac", title: "The Mac look's desk: the chart pane, the Account menu open, and the conversation floating over the chart", press: ["Account"] },
   { ...LOOK_FRAME, id: "look-narrow", title: "look-frame at 680px, the narrowest the top bar's items fit side by side (Toolbar.tsx `FOLD_FLOOR`): the left bar a drawer opened over the dimmed frame", width: 680, press: ["Sidebar"] },
 );
 

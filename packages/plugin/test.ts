@@ -1,5 +1,5 @@
 // The render-test harness: the fake `/ws/market` and pending verbs, the store's client an act paints, framed mode's floor, the watchers a test drives by
-// hand, the decoders and the kernel's Arrow builders a test feeds fixtures through, the kernel's fixtures, the settings' first read, and the look follower.
+// hand, the decoders and the kernel's Arrow builders a test feeds fixtures through, the kernel's fixtures, and the settings' first read.
 export { install, live, sent } from "./state/market.fake";
 export { reopen } from "./state/reopen.fake";
 export { withPending } from "./state/pending.fake";
@@ -8,7 +8,6 @@ export { bookAccount } from "./state/account";
 export { barsFromArrow, chainFromArrow } from "./state/data";
 export { watchPositions } from "./state/positions";
 export { watchQuote } from "./state/quotes";
-export { followLook } from "./look";
 export { loadSettings } from "./state/settings";
 export { heard, queryClient } from "./state/store";
 export { closeTopmost } from "./ui/overlays";

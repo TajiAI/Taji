@@ -50,7 +50,7 @@ test("index.ts, window.ts, host.ts and kit/index.ts export pairwise disjoint nam
 // The public surface. `index.ts` is the frame contract: a name leaves or changes only as a declared API change, made in this
 // list (while the version is 0.x, `docs/reference/compatibility.md`); `window.ts` is Taji's own, and an addition to either is declared here.
 const INDEX = [
-    "ACCENTS", "ACCENT_KEY", "ACK_MS", "AccountRow", "Act", "Alignment", "ArrowRow", "Ask", "AwaitingOrder", "AwaitingOrders", "BarFrame", "BarRow", "BarsNode", "BarsQuery",
+    "ACK_MS", "AccountRow", "Act", "Alignment", "ArrowRow", "Ask", "AwaitingOrder", "AwaitingOrders", "BarFrame", "BarRow", "BarsNode", "BarsQuery",
     "BookAccount", "BookFill", "BookLeg", "BookNode", "BookPlaced", "BookPosition", "BookStop", "BookTotals", "Candidate", "ChainBody",
     "ChainQuery", "ChainRow", "ChevronDown", "CommandAt", "Commands", "Coverage", "DEFAULT_ZONE", "DIVIDENDS", "DayQuote", "DelayedChip", "DetailsRow",
     "DockProps", "Dot", "DownProvider", "DraftVerb", "Draw", "Expiry", "Fill", "FrameCommands", "FramePlugin", "FundamentalRow", "Header", "INDICATIVE", "IconAct",
@@ -59,8 +59,8 @@ const INDEX = [
     "RefreshCw", "Refused", "Row", "RowProduct", "RowsBody", "STAGE_LOADING", "SearchRow", "Segment", "Slots", "Stage", "StyleWords",
     "StyledNode", "StyledRow", "TickWords", "Ticks", "ToolbarProps", "TradingSettings", "Unserved", "Updown", "Versions", "View", "ViewPatch", "act",
     "asOfIn", "ask", "bookAccountOf", "bookPath", "classOf", "clockIn", "compactNumber", "decimalNumber", "definePlugin", "draft", "fieldPatch",
-    "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "look", "markNote", "marksNote",
-    "mention", "onFrame", "onLook", "onSettings", "paneKey", "paneSetting", "pickSymbol", "positionOf", "positionsRefusalOf",
+    "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "markNote", "marksNote",
+    "mention", "onFrame", "onSettings", "paneKey", "paneSetting", "pickSymbol", "positionOf", "positionsRefusalOf",
     "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say",
     "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
     "trackTerms", "tradingSettings", "unservedWords", "useBars", "useBarsEach", "useBarsPick", "useBook", "useChain", "useChainEach", "useChartBars",

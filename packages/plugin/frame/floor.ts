@@ -46,8 +46,8 @@ export function floor(path: string, body: unknown, at: At): Refused | null {
   return own ? null : new Refused(path, 403, { error: "scope", reason: `A framed pane may not call ${path}` });
 }
 
-/** The `taji.*` settings the kit reads inside a frame: the accent, and the ticket's track (`trackTerms`). */
-const FRAME_SETTINGS = ["taji.accent", "taji.ticket.track"];
+/** The `taji.*` settings the kit reads inside a frame: the ticket's track (`trackTerms`). */
+const FRAME_SETTINGS = ["taji.ticket.track"];
 
 /** The settings map as a frame is answered its `ui/settings` read: its own `plugin.<id>.*` keys and `FRAME_SETTINGS`,
  *  never another plugin's or the window's. */

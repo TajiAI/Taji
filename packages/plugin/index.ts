@@ -16,7 +16,6 @@ export { useTicks, useTicksEach, type Ticks, type TickWords } from "./state/tick
 export { ACK_MS, act, written, type Patch } from "./state/act";
 export { schedule } from "./state/frame";
 export { keep, keepPane, keepPaneOwn, paneKey, paneSetting, setting, subscribe as onSettings } from "./state/settings";
-export { ACCENT_KEY, ACCENTS, look, onLook } from "./look";
 export type { Header } from "./state/socket";
 export { STAGE_LOADING, useStage, useStageFailure, type Stage } from "./state/stage";
 export { DEFAULT_ZONE, useDisplayTz, wallParts, wallUtc } from "./state/zone";

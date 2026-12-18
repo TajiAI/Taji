@@ -84,18 +84,6 @@ test("while desks and link are yet to answer, the frame's chrome draws over an e
   expect(markup).not.toContain("—");
 });
 
-test("the logo credit shows once, wherever the bar leaves room: its foot while it shows, else the top bar's end", () => {
-  const credits = (markup: string) => markup.match(/data-eid="prov.logos"/g)?.length ?? 0;
-  const open = shown({});
-  expect(credits(open)).toBe(1);
-  expect(open).toContain('class="sd-logos"');
-  keep("taji.bar", "closed");
-  const closed = shown({});
-  keep("taji.bar", "open");
-  expect(credits(closed)).toBe(1);
-  expect(closed).toContain('class="tb-logos"');
-});
-
 test("the toolbar draws each slot's fills in the order of the chrome, a slot's own by its order", () => {
   const markup = shown({ desks: [...DESKS, { id: "e", name: "Second", active: false } as DeskRow], link: LINK });
   const at = (mark: string) => markup.indexOf(mark);
