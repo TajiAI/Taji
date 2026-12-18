@@ -36,18 +36,20 @@ impl Default for Lane {
 /// A MAC of its input under a key no other program holds, `None` while there is none (a locked vault).
 pub type Seal = Box<dyn Fn(&[u8]) -> Option<[u8; 32]> + Send + Sync>;
 
-/// A cache directory and what its files are sealed by.
+/// A cache directory and what its files are sealed by, and a package's directory of modules beside it,
+/// read where the cache has none and never written.
 struct Disk {
     dir: PathBuf,
     seal: Seal,
+    packaged: Option<PathBuf>,
 }
 
 static CACHE: OnceLock<Disk> = OnceLock::new();
 
 /// `dir` as the process's cache of compiled modules (M7i decision 17), read by every [`Lane`], each file
-/// loaded only under `seal`'s MAC of its name and bytes; the first call alone sets it. Unset, nothing is
-/// cached on disk.
-pub fn set_cache(dir: PathBuf, seal: Seal) {
+/// loaded only under `seal`'s MAC of its name and bytes, then `packaged`, the modules `stage.sh` laid in the
+/// package under the same names; the first call alone sets it. Unset, nothing is cached on disk.
+pub fn set_cache(dir: PathBuf, packaged: Option<PathBuf>, seal: Seal) {
     let _ = std::fs::create_dir_all(&dir);
     // A compile directory a killed kernel left beside it: none lives past the compiler's wall.
     let old = |p: &std::path::Path| {
@@ -61,7 +63,11 @@ pub fn set_cache(dir: PathBuf, seal: Seal) {
             let _ = std::fs::remove_dir_all(left.path());
         }
     }
-    let _ = CACHE.set(Disk { dir, seal });
+    let _ = CACHE.set(Disk {
+        dir,
+        seal,
+        packaged,
+    });
 }
 
 /// Where a compile makes its directory: beside the process's cache, `None` with none set.
@@ -478,10 +484,12 @@ impl Cache<'_> {
         Ok(def)
     }
 
-    /// `source`'s definition from its module in the cache, `None` where there is none that loads; a
-    /// `.cwasm` compiled again is written there only where `fill`.
+    /// `source`'s definition from its module in the cache, else the package's, `None` where there is none
+    /// that loads; a `.cwasm` compiled again is written in the cache only where `fill`.
     fn stored(&self, source: &str, fill: bool) -> Option<wasm::Def> {
-        let wasm = self.read(&self.wasm(source)?)?;
+        let name = self.name(source)?;
+        let packaged = || self.read(&self.disk.packaged.as_ref()?.join(&name));
+        let wasm = self.read(&self.disk.dir.join(&name)).or_else(packaged)?;
         self.module(&wasm, fill).ok()
     }
 
@@ -534,10 +542,15 @@ impl Cache<'_> {
 
     /// `source`'s module's file; `None` without a bundle id, a miss that is not written.
     fn wasm(&self, source: &str) -> Option<PathBuf> {
+        Some(self.disk.dir.join(self.name(source)?))
+    }
+
+    /// `source`'s module's file name, the cache's and the package's.
+    fn name(&self, source: &str) -> Option<String> {
         let mut sha = Sha256::new();
         sha.update(self.id?);
         sha.update(source.as_bytes());
-        Some(self.disk.dir.join(format!("{}.wasm", hex(&sha.finalize()))))
+        Some(format!("{}.wasm", hex(&sha.finalize())))
     }
 
     fn cwasm(&self, wasm: &[u8]) -> PathBuf {
@@ -871,7 +884,11 @@ mod heavy_tests {
     fn sealed(dir: &Dir, seal: Seal) -> Lane {
         let dir = dir.0.clone();
         Lane {
-            cache: Some(Arc::new(Disk { dir, seal })),
+            cache: Some(Arc::new(Disk {
+                dir,
+                seal,
+                packaged: None,
+            })),
             ..Lane::start()
         }
     }
@@ -901,6 +918,52 @@ mod heavy_tests {
             .values;
         lane.drop_instance(id);
         cols[0].clone()
+    }
+
+    /// A lane of its own over `dir`'s cache and `packaged`'s modules.
+    fn beside(dir: &Dir, packaged: &Dir) -> Lane {
+        Lane {
+            cache: Some(Arc::new(Disk {
+                dir: dir.0.clone(),
+                seal: seal(),
+                packaged: Some(packaged.0.clone()),
+            })),
+            ..Lane::start()
+        }
+    }
+
+    /// `stage.sh` lays the `.wasm` a boot wrote to its cache: the name a lookup of the same source reads.
+    #[test]
+    fn a_packaged_module_is_named_as_the_cache_looks_it_up() {
+        let laid = Dir::new("laid");
+        let source = own("laid");
+        over(&laid).compile(&source).unwrap();
+        let wasm = laid.one(".wasm");
+        let looked = Dir::new("looked");
+        let lane = beside(&looked, &laid);
+        let name = lane.cache().unwrap().name(&source).unwrap();
+        assert_eq!(wasm.file_name().unwrap().to_str(), Some(name.as_str()));
+    }
+
+    /// An empty cache beside a package holding the module runs no rustc and writes nothing in the package.
+    #[test]
+    fn an_empty_cache_beside_a_packaged_module_compiles_nothing() {
+        let package = Dir::new("package");
+        let source = own("package");
+        let first = rsi_on(&over(&package), &source);
+        std::fs::remove_file(package.one(".cwasm")).unwrap();
+        let laid = package.files();
+        let own = Dir::new("own");
+        let before = compiles();
+        let second = rsi_on(&beside(&own, &package), &source);
+        assert_eq!(compiles().0, before.0, "rustc ran");
+        assert_bitwise(&second, &first, "the packaged module");
+        assert_eq!(package.files(), laid, "the package written");
+        assert!(
+            own.files().iter().all(|f| !f.ends_with(".wasm")),
+            "{:?}",
+            own.files()
+        );
     }
 
     #[test]
@@ -938,7 +1001,7 @@ mod heavy_tests {
         let kept = std::env::temp_dir().join(format!("taji-cache-shared-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&kept);
         let cache = kept.join("cache");
-        crate::set_cache(cache.clone(), seal());
+        crate::set_cache(cache.clone(), None, seal());
         let source = own("shared");
         let first = rsi_on(Lane::shared(), &source);
         let before = compiles();
@@ -1090,6 +1153,7 @@ mod heavy_tests {
         let disk = Disk {
             dir: dir.0.clone(),
             seal: seal(),
+            packaged: None,
         };
         let cache = Cache {
             disk: &disk,
