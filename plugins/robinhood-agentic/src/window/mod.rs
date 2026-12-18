@@ -424,6 +424,23 @@ fn port(dir: &Path) -> std::io::Result<u16> {
     Ok(port)
 }
 
+/// The launch's line for its Chrome and Legend `build`, with the pair kept in `<dir>/seen` where either changed;
+/// keeps them.
+fn seen_line(dir: &Path, chrome: &str, build: &str) -> String {
+    let path = dir.join("seen");
+    let now = format!("{chrome}\n{build}\n");
+    let mut line = format!("the window's Chrome is {chrome}, Legend build {build}");
+    match std::fs::read_to_string(&path) {
+        Ok(was) if was == now => return line,
+        Ok(was) => line += &format!(" (was {})", was.trim().replace('\n', ", ")),
+        Err(_) => {}
+    }
+    if let Err(e) = std::fs::write(&path, now) {
+        log::warn!("robinhood: the window's Chrome and Legend build were not kept: {e}");
+    }
+    line
+}
+
 /// Taji's layout id, as built: one line of 36 of `0-9a-f-`.
 fn stored_layout(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dir.join("layout")).ok()?;
@@ -965,6 +982,17 @@ async fn flow(
             sleep(Duration::from_millis(250)).await;
         }
     };
+    // Read once the layouts are, so the reloaded page's scripts are in.
+    let version = life
+        .call(Method::BrowserGetVersion, json!({}), None)
+        .await?;
+    let legend = locked(&life.tap).legend_build();
+    let seen = seen_line(
+        &shared.dir,
+        version["product"].as_str().unwrap_or("unknown"),
+        legend.as_deref().unwrap_or("unknown"),
+    );
+    log::info!("robinhood: {seen}");
     let p = Page {
         cdp: &life.cdp,
         session: &ids.session,
@@ -1215,6 +1243,8 @@ mod tests {
         symbol: Arc<Mutex<String>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
+        /// `Browser.getVersion`'s `product`.
+        product: Arc<Mutex<String>>,
     }
 
     impl Launch for Chrome {
@@ -1241,6 +1271,7 @@ mod tests {
             let state = self.state.clone();
             let symbol = self.symbol.clone();
             let ended = self.ended.clone();
+            let product = self.product.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(program_in).lines();
                 loop {
@@ -1274,6 +1305,9 @@ mod tests {
                             let result = match m["method"].as_str().unwrap() {
                                 "Browser.getWindowBounds" => {
                                     json!({"bounds": {"windowState": window_state}})
+                                }
+                                "Browser.getVersion" => {
+                                    json!({"product": *product.lock().unwrap()})
                                 }
                                 "Target.createTarget" => json!({"targetId": "T1"}),
                                 "Target.attachToTarget" => json!({"sessionId": "S1"}),
@@ -1958,6 +1992,69 @@ mod tests {
             reason(&shared).as_deref(),
             Some("Taji's Robinhood Legend layout is not in front"),
             "Reopen cleared the ring"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_launch_logs_and_keeps_the_chrome_version_and_legend_build() {
+        let script = |chrome: &Chrome, rid: &str, url: &str| {
+            let sent = json!({"requestId": rid, "request": {"method": "GET", "url": url}, "type": "Script"});
+            event(chrome, "Network.requestWillBeSent", sent);
+        };
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        *chrome.product.lock().unwrap() = "Chrome/131.0.6778.86".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        let seen = dir.path().join("robinhood-window/seen");
+        sleep(Duration::from_secs(1)).await;
+        script(&chrome, "J1", "https://cdn.robinhood.com/legend/main.js");
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(chrome.of("Browser.getVersion"), [(json!({}), Value::Null)]);
+        let mut tap = Tap::default();
+        let main = json!({"requestId": "J1", "request": {"method": "GET",
+            "url": "https://cdn.robinhood.com/legend/main.js"}, "type": "Script"});
+        tap.event(
+            &Event {
+                method: "Network.requestWillBeSent".into(),
+                params: main,
+                session: None,
+            },
+            0,
+        );
+        let first = tap.legend_build().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            format!("Chrome/131.0.6778.86\n{first}\n")
+        );
+
+        *chrome.product.lock().unwrap() = "Chrome/132.0.6834.57".into();
+        shared.reopen();
+        sleep(Duration::from_secs(1)).await;
+        script(&chrome, "J2", "https://cdn.robinhood.com/legend/main.2.js");
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let kept = std::fs::read_to_string(&seen).unwrap();
+        assert!(kept.starts_with("Chrome/132.0.6834.57\n"), "{kept}");
+        assert_ne!(
+            kept,
+            format!("Chrome/132.0.6834.57\n{first}\n"),
+            "the build changed"
+        );
+
+        let dir = dir.path().join("robinhood-window");
+        let (chrome, build) = ("Chrome/132.0.6834.57", "00000000000000aa");
+        assert_eq!(
+            seen_line(&dir, chrome, build),
+            format!(
+                "the window's Chrome is {chrome}, Legend build {build} (was {})",
+                kept.trim().replace('\n', ", ")
+            )
+        );
+        assert_eq!(
+            seen_line(&dir, chrome, build),
+            format!("the window's Chrome is {chrome}, Legend build {build}")
         );
     }
 

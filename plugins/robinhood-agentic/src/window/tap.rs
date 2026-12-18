@@ -1,9 +1,9 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, when a frame was last heard on it, the groups poll's spacing (whether the page is visible), and
-//! the latest layouts read.
+//! their live rows, when a frame was last heard on it, the groups poll's spacing (whether the page is visible), the
+//! latest layouts read, and the robinhood.com scripts the page loaded (Legend's build).
 //! No I/O and no clock: the caller passes the time and fetches the body asked for.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
@@ -47,6 +47,8 @@ pub(crate) struct Tap {
     layouts: Option<String>,
     /// When the last md rows or keepalive were received.
     heard: Option<u64>,
+    /// `host/path` of each robinhood.com script requested.
+    scripts: BTreeSet<String>,
 }
 
 impl Tap {
@@ -73,6 +75,12 @@ impl Tap {
             }
             "Network.requestWillBeSent" if p["request"]["method"] == "GET" => {
                 match host_path(p["request"]["url"].as_str().unwrap_or_default()) {
+                    Some((host, path))
+                        if p["type"] == "Script"
+                            && (host == "robinhood.com" || host.ends_with(".robinhood.com")) =>
+                    {
+                        self.scripts.insert(format!("{host}{path}"));
+                    }
                     Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/groups") => {
                         if self.polls.len() == POLLS {
                             self.polls.pop_front();
@@ -111,6 +119,19 @@ impl Tap {
     /// When the last md frame was received.
     pub(crate) fn heard(&self) -> Option<u64> {
         self.heard
+    }
+
+    /// Legend's build: a hex FNV-1a of the sorted scripts; `None` before one.
+    pub(crate) fn legend_build(&self) -> Option<String> {
+        if self.scripts.is_empty() {
+            return None;
+        }
+        let hash = (self.scripts.iter())
+            .flat_map(|s| s.bytes().chain(*b"\n"))
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+        Some(format!("{hash:016x}"))
     }
 
     /// Whether the page is visible by the groups poll's median gap over the last 30 s; `None` with fewer than
@@ -656,6 +677,63 @@ mod tests {
         assert_eq!(tap.layouts(), None);
         tap.body("{\"id\":\"abc\"}".into());
         assert_eq!(tap.layouts(), Some("{\"id\":\"abc\"}"));
+    }
+
+    #[test]
+    fn the_legend_build_ignores_queries_and_other_hosts() {
+        let script = |tap: &mut Tap, rid: &str, url: &str, kind: &str| {
+            tap.event(
+                &ev(
+                    "Network.requestWillBeSent",
+                    json!({"requestId": rid, "request": {"method": "GET", "url": url}, "type": kind}),
+                ),
+                0,
+            )
+        };
+        let mut a = Tap::default();
+        assert_eq!(a.legend_build(), None);
+        script(
+            &mut a,
+            "1",
+            "https://cdn.robinhood.com/app/main.js",
+            "Script",
+        );
+        script(
+            &mut a,
+            "2",
+            "https://robinhood.com/legend/chunk.js",
+            "Script",
+        );
+        let mut b = Tap::default();
+        script(
+            &mut b,
+            "1",
+            "https://robinhood.com/legend/chunk.js",
+            "Script",
+        );
+        script(
+            &mut b,
+            "2",
+            "https://cdn.robinhood.com/app/main.js?v=2",
+            "Script",
+        );
+        script(&mut b, "3", "https://cdn.evil.com/app/x.js", "Script");
+        script(&mut b, "4", "https://notrobinhood.com/app/x.js", "Script");
+        script(
+            &mut b,
+            "5",
+            "https://cdn.robinhood.com/app/style.css",
+            "Stylesheet",
+        );
+        assert!(a.legend_build().is_some());
+        assert_eq!(a.legend_build(), b.legend_build());
+        script(
+            &mut b,
+            "6",
+            "https://cdn.robinhood.com/app/new.js",
+            "Script",
+        );
+        assert_ne!(a.legend_build(), b.legend_build());
     }
 
     #[test]
