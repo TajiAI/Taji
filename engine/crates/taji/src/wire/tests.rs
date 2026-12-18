@@ -18125,6 +18125,7 @@ fn the_data_node_names_its_reads() {
             "holdings",
             "ownership_stakes",
             "executive_comp",
+            "political_trades",
             "search",
             "statistics",
             "imbalance",
@@ -23042,7 +23043,7 @@ impl HistoryPlane for OneRow {
         use taji_brokerage::DataProduct as P;
         use taji_brokerage::reference::{
             constituents, executive_comp, filing_sections, filings, holdings, index_daily,
-            insider_trades, option_flow, ownership_stakes,
+            insider_trades, option_flow, ownership_stakes, political_trades,
         };
         let accession = || "0000100000-26-000001".to_string();
         let rows = match g.product {
@@ -23072,6 +23073,11 @@ impl HistoryPlane for OneRow {
             P::ExecutiveComp => executive_comp::to_batch(&[executive_comp::Row {
                 accession: accession(),
                 name: "Jane A. Doe".into(),
+                ..Default::default()
+            }]),
+            P::PoliticalTrades => political_trades::to_batch(&[political_trades::Row {
+                politician: "Jane Q. Member".into(),
+                knowable_utc: now,
                 ..Default::default()
             }]),
             P::IndexDaily => index_daily::to_batch(&[index_daily::Row {
@@ -23172,6 +23178,7 @@ fn each_products_columns_are_its_answers_schema() {
         ("holdings", "symbols=equity:AAPL".into()),
         ("ownership_stakes", "symbols=equity:AAPL".into()),
         ("executive_comp", "symbols=equity:AAPL".into()),
+        ("political_trades", "symbols=equity:AAPL".into()),
         ("index_daily", format!("symbols=index:VIX&{day}")),
         ("constituents", "symbols=index:$SPX".into()),
         ("option_flow", format!("symbols=equity:SPY&{hour}")),
@@ -23343,6 +23350,7 @@ fn every_core_product_is_placed_in_every_table() {
                 Holdings,
                 OwnershipStakes,
                 ExecutiveComp,
+                PoliticalTrades,
                 Search,
                 Statistics,
                 Imbalance,
@@ -23370,6 +23378,7 @@ fn every_core_product_is_placed_in_every_table() {
                 Holdings,
                 OwnershipStakes,
                 ExecutiveComp,
+                PoliticalTrades,
                 Search,
                 Instrument,
                 Details,
@@ -23391,6 +23400,7 @@ fn every_core_product_is_placed_in_every_table() {
                 Holdings,
                 OwnershipStakes,
                 ExecutiveComp,
+                PoliticalTrades,
                 Search,
                 Statistics,
                 Imbalance,
@@ -23432,6 +23442,7 @@ fn every_core_product_is_placed_in_every_table() {
                 Holdings,
                 OwnershipStakes,
                 ExecutiveComp,
+                PoliticalTrades,
                 Search,
                 Statistics,
                 Imbalance,

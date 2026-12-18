@@ -42,6 +42,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("GET /get/news", "List news"),
     ("GET /get/option_flow", "Get option flow"),
     ("GET /get/ownership_stakes", "List ownership stakes"),
+    ("GET /get/political_trades", "List politician trades"),
     ("GET /get/quotes", "Get quotes"),
     ("GET /get/screener", "Get screener results"),
     ("GET /get/search", "Search symbols"),

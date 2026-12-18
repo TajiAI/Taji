@@ -234,6 +234,11 @@ pub mod reference {
         pub use taji_brokerage::reference::ownership_stakes::Row;
     }
 
+    /// As `taji_brokerage::reference::political_trades`.
+    pub mod political_trades {
+        pub use taji_brokerage::reference::political_trades::Row;
+    }
+
     /// As `taji_brokerage::reference::screener`.
     pub mod screener {
         pub use taji_brokerage::reference::screener::{Row, to_batch};

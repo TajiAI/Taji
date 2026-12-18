@@ -395,6 +395,7 @@ rows! {
     Holdings(reference::holdings::Row),
     OwnershipStakes(reference::ownership_stakes::Row),
     ExecutiveComp(reference::executive_comp::Row),
+    PoliticalTrades(reference::political_trades::Row),
     Constituents(reference::constituents::Row),
 }
 

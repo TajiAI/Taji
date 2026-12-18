@@ -88,6 +88,11 @@ pub const EXCLUDED: &[(&str, Why)] = &[
     ),
     ("/get/index_daily", Why::Elsewhere("cboe-daily --test hub")),
     ("/get/constituents", Why::Elsewhere("ssga --test hub")),
+    // No provider reads it yet.
+    (
+        "/get/political_trades",
+        Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
+    ),
     (
         "/get/option_flow",
         Why::Elsewhere("taji-trading hub::tests option_flow"),

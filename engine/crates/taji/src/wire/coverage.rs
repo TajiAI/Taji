@@ -1519,6 +1519,7 @@ pub fn data_word(word: &str) -> Option<Value> {
         "kinds" => text("Transaction kinds kept, a comma list."),
         "roles" => text("Insider roles kept, a comma list."),
         "min_value" => text("The smallest transaction value kept, by magnitude."),
+        "politician" => text("One member of Congress, by name."),
         "filer" => text("One 13F filer, by CIK."),
         "quarter" => text("One calendar quarter of holdings."),
         "quarters" => count(1, None, "How many quarters of holdings."),

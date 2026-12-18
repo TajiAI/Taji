@@ -681,6 +681,7 @@ fn reuse_secs(provider: ProviderId, product: DataProduct) -> Option<i64> {
         | DataProduct::Filings
         | DataProduct::OwnershipStakes
         | DataProduct::InsiderTrades
+        | DataProduct::PoliticalTrades
         | DataProduct::CorporateActions => Some(300),
         _ => None,
     }
@@ -2145,7 +2146,7 @@ pub(super) fn page<'a, T>(rows: &'a [&'a (i64, T)], limit: usize) -> (&'a [&'a (
 /// read's instant, not what it asks about; a news span's `to` is its read's
 /// instant too, the wire's now, so a reopened page reads one key; a future's
 /// statistics span's too, its now-only answer the same whatever its `to`), and
-/// a news or stakes ask's `limit`, which sizes what the vendor was asked. The
+/// a news, stakes or political trades ask's `limit`, which sizes what the vendor was asked. The
 /// symbol is the key's own.
 pub(super) fn asked(ask: &Unit) -> String {
     let mut words: BTreeMap<&str, String> = ask
@@ -2163,7 +2164,7 @@ pub(super) fn asked(ask: &Unit) -> String {
     }
     if matches!(
         ask.product,
-        DataProduct::News | DataProduct::OwnershipStakes
+        DataProduct::News | DataProduct::OwnershipStakes | DataProduct::PoliticalTrades
     ) && let Some(limit) = ask.limit
     {
         words.insert("limit", limit.to_string());
@@ -6162,29 +6163,31 @@ mod tests {
         assert_eq!(*asked.borrow(), [2, 5]);
     }
 
-    /// A stored stakes answer is reused only under its own `limit`: a
-    /// default read after a `limit=10` one reads on.
+    /// A stored stakes or political trades answer is reused only under its
+    /// own `limit`: a default read after a `limit=10` one reads on.
     #[test]
     fn a_stakes_answer_is_filed_under_its_limit() {
-        let (_tmp, store) = store();
-        let asked = std::cell::RefCell::new(Vec::new());
-        let read = |limit: Option<usize>| {
-            let stakes = Unit {
-                limit,
-                ..ask(DataProduct::OwnershipStakes, None, Some(SATURDAY))
+        for product in [DataProduct::OwnershipStakes, DataProduct::PoliticalTrades] {
+            let (_tmp, store) = store();
+            let asked = std::cell::RefCell::new(Vec::new());
+            let read = |limit: Option<usize>| {
+                let disclosed = Unit {
+                    limit,
+                    ..ask(product, None, Some(SATURDAY))
+                };
+                let fetch = || {
+                    asked.borrow_mut().push(limit);
+                    Ok(json!({ "rows": [] }))
+                };
+                serve_now(&disclosed, taji_edgar::provider(), &store, SATURDAY, &fetch)
+                    .expect("the answer")["source"]
+                    .clone()
             };
-            let fetch = || {
-                asked.borrow_mut().push(limit);
-                Ok(json!({ "rows": [] }))
-            };
-            serve_now(&stakes, taji_edgar::provider(), &store, SATURDAY, &fetch)
-                .expect("the answer")["source"]
-                .clone()
-        };
-        assert_eq!(read(Some(10)), "edgar");
-        assert_eq!(read(None), "edgar");
-        assert_eq!(read(Some(10)), "cache");
-        assert_eq!(*asked.borrow(), [Some(10), None]);
+            assert_eq!(read(Some(10)), "edgar", "{product:?}");
+            assert_eq!(read(None), "edgar", "{product:?}");
+            assert_eq!(read(Some(10)), "cache", "{product:?}");
+            assert_eq!(*asked.borrow(), [Some(10), None], "{product:?}");
+        }
     }
 
     /// 2025-12-01 and 2025-12-12 00:00 UTC.

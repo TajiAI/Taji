@@ -332,6 +332,20 @@
     ]
   },
   {
+    "classes": [],
+    "product": "political_trades",
+    "requires": [],
+    "takes": [
+      "symbols",
+      "politician",
+      "kinds",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
     "classes": [
       "equity",
       "index",

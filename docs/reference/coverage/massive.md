@@ -26,6 +26,7 @@ Adapter: built
 | holdings | offered / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| political_trades | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | offered / — / — |
 | statistics | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — | — / — / — |
 | imbalance | — / sent / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |

@@ -1,7 +1,8 @@
 //! The typed reference and tick reads: `instrument`, `search`,
 //! `fundamentals`, `news`, `corporate_actions`, `earnings`, `filings`,
 //! `filing_sections`, `insider_trades`, `holdings`, `ownership_stakes`,
-//! `executive_comp`, `ipos`, `screener`, `statistics`, `imbalance`, `status` and `depth` off a source's body through that
+//! `executive_comp`, `political_trades`, `ipos`, `screener`, `statistics`,
+//! `imbalance`, `status` and `depth` off a source's body through that
 //! source's mapper into its Arrow rows (`details` is composed typed,
 //! [`super::details`]; a `trades` or `quotes` span is typed by
 //! [`super::Hub::fetch`]), and every row cut at the read's instant on
@@ -36,7 +37,7 @@ use taji_brokerage::reference::{Caev, FundamentalKind};
 use taji_brokerage::reference::{
     constituents, corporate_actions, depth, earnings, executive_comp, filing_sections, filings,
     fundamentals, holdings, imbalance, index_daily, insider_trades, instrument, ipos, news,
-    option_flow, ownership_stakes, screener, search, statistics, status,
+    option_flow, ownership_stakes, political_trades, screener, search, statistics, status,
 };
 use taji_brokerage::{
     Answer, DataProduct, Get, InstrumentClass, Policy, ProviderId, ReadError, Rows, Subject,
@@ -52,7 +53,7 @@ mod option_stats;
 pub use taji_plugin::vendor::read::{VENUES, exchange_name};
 
 /// The products answered as reference rows.
-pub const PRODUCTS: [DataProduct; 17] = [
+pub const PRODUCTS: [DataProduct; 18] = [
     DataProduct::Instrument,
     DataProduct::Search,
     DataProduct::Details,
@@ -66,6 +67,7 @@ pub const PRODUCTS: [DataProduct; 17] = [
     DataProduct::Holdings,
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
+    DataProduct::PoliticalTrades,
     DataProduct::Screener,
     DataProduct::Ipos,
     DataProduct::IndexDaily,
@@ -382,7 +384,7 @@ async fn answered<P: HistoryPlane + ?Sized>(
 }
 
 /// The products whose rows each carry their `symbol` as an `item`.
-const ITEMED: [DataProduct; 11] = [
+const ITEMED: [DataProduct; 12] = [
     DataProduct::Instrument,
     DataProduct::Details,
     DataProduct::Fundamentals,
@@ -392,6 +394,7 @@ const ITEMED: [DataProduct; 11] = [
     DataProduct::Holdings,
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
+    DataProduct::PoliticalTrades,
     DataProduct::Ipos,
     DataProduct::Screener,
 ];
@@ -935,6 +938,7 @@ pub fn schema(product: DataProduct) -> Option<arrow::datatypes::SchemaRef> {
         DataProduct::Holdings => holdings::schema(),
         DataProduct::OwnershipStakes => ownership_stakes::schema(),
         DataProduct::ExecutiveComp => executive_comp::schema(),
+        DataProduct::PoliticalTrades => political_trades::schema(),
         DataProduct::Economic => taji_brokerage::reference::economic::schema(),
         DataProduct::Ipos => ipos::schema(),
         DataProduct::Screener => screener::schema(),
@@ -1038,6 +1042,9 @@ pub(super) fn typed(
         }
         DataProduct::ExecutiveComp => {
             executive_comp::to_batch(&picked(provider, product, &inputs, seen)).map_err(refused)
+        }
+        DataProduct::PoliticalTrades => {
+            political_trades::to_batch(&picked(provider, product, &inputs, seen)).map_err(refused)
         }
         DataProduct::Screener => {
             screener::to_batch(&picked(provider, product, &inputs, seen)).map_err(refused)

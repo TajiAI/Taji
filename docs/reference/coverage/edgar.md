@@ -26,6 +26,7 @@ Adapter: built
 | holdings | sent / — / — | not measured | not measured | not measured | not measured | not measured | not measured |
 | ownership_stakes | sent / — / — | not measured | not measured | not measured | not measured | not measured | not measured |
 | executive_comp | sent / — / — | not measured | not measured | not measured | not measured | not measured | not measured |
+| political_trades | — / — / — | not measured | not measured | not measured | not measured | not measured | not measured |
 | search | — / — / — | not measured | not measured | not measured | not measured | not measured | not measured |
 | statistics | — / — / — | not measured | not measured | not measured | not measured | not measured | not measured |
 | imbalance | — / — / — | not measured | not measured | not measured | not measured | not measured | not measured |
