@@ -4,7 +4,7 @@ import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 import equity from "../../../engine/crates/taji/tests/fixtures/wire/data-coverage-equity.json";
-import { pageProps } from "./testPage";
+import { massiveLinked, massiveTiers, pageProps } from "./testPage";
 
 registerDom();
 globalThis.fetch = (async () => Response.json({})) as unknown as typeof fetch;
@@ -37,4 +37,21 @@ test("a linked provider's disclosure opens to what it gives and its Coverage, an
   await press(show);
   expect(find("prov.page.coverage")).toBeNull();
   expect(find("prov.page.classes")).toBeNull();
+});
+
+test("a data provider's per-class plan table opens inside the disclosure, one row per class", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
+  client.setQueryData(["read", "data/coverage/equity"], equity);
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  await mountIn(
+    <QueryClientProvider client={client}>
+      <ProviderPage {...pageProps("massive", massiveTiers, massiveLinked)} onBack={() => {}} />
+    </QueryClientProvider>,
+  );
+  await answered(client);
+  expect(find("prov.page.plan")).toBeNull();
+  await press(find("prov.page.more.show")!);
+  const plan = find("prov.page.more")!.querySelector<HTMLElement>('[data-eid="prov.page.plan"]')!;
+  expect([...plan.querySelectorAll("tbody tr")].map((row) => row.textContent)).toEqual(["equityrealtime", "optionrefused", "indexunknown"]);
 });

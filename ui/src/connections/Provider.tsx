@@ -1,6 +1,6 @@
 // A provider's page, top-down: what it is and how it stands (the summary line), then, linked, its Accounts, its Settings
 // (the data and option switches, routing, data) and its Connection (stages, sign-in, plan, Unlink); then, behind one closed
-// disclosure, what it covers and its Coverage. Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
+// disclosure, what it covers, its Coverage and a data provider's plan per class. Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
 // `data/coverage`; every act a verb the wire lists, or the link sheet for anything that takes a secret.
 import { createColumnHelper } from "@tanstack/react-table";
 import { Fragment, useRef, useState, type ReactNode } from "react";
@@ -295,7 +295,9 @@ export default function ProviderPage({
     else setUnlinking(false);
   };
 
-  // Linked, what it gives and its Coverage sit behind one closed disclosure, so the page ends at the Connection group.
+  // A data provider's plan per class.
+  const plans = rawTier !== null && typeof rawTier === "object" ? rawTier : null;
+  // Linked, what it gives, its Coverage and its plans sit behind one closed disclosure, so the page ends at the Connection group.
   const facts = (
     <>
       {covers.length > 0 && (
@@ -323,6 +325,11 @@ export default function ProviderPage({
       {classes.length > 0 && (
         <Section label="Coverage" eid="prov.page.classes">
           <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
+        </Section>
+      )}
+      {plans && (
+        <Section label="Plan" eid="prov.page.plan">
+          <PlanTable tiers={plans} />
         </Section>
       )}
     </>
@@ -518,12 +525,7 @@ export default function ProviderPage({
             </div>
           </Section>
         )}
-        {rawTier !== null && typeof rawTier === "object" && (
-          <Section label="Plan" eid="prov.page.plan">
-            <PlanTable tiers={rawTier} />
-          </Section>
-        )}
-        {linked && (covers.length > 0 || classes.length > 0) ? (
+        {linked && (covers.length > 0 || classes.length > 0 || plans) ? (
           <div className="ppage-more" data-eid="prov.page.more">
             <h3 className="psec-label">
               <button type="button" className="ppage-fold" data-eid="prov.page.more.show" aria-expanded={more} onClick={() => setMore((was) => !was)}>

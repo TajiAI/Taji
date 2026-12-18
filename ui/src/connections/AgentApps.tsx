@@ -113,12 +113,14 @@ export default function AgentApps() {
       </div>
       {rest.length > 0 && (
         <p className="cx-free" data-eid="agentapps.rest">
-          <span>
-            {rest
-              .slice(0, NAMED)
-              .map((row) => row.name)
-              .join(", ")}
-            {rest.length > NAMED && ` and ${rest.length - NAMED} more`}
+          <span className="cx-names">
+            <span>
+              {rest
+                .slice(0, NAMED)
+                .map((row) => row.name)
+                .join(", ")}
+            </span>
+            {rest.length > NAMED && <span>{` and ${rest.length - NAMED} more`}</span>}
           </span>
           <Menu.Root>
             <Menu.Trigger
