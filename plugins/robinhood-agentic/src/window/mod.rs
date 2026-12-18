@@ -8,7 +8,8 @@
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
 //! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
-//! as hidden is, until the first counted ages out.
+//! as hidden is, until the first counted ages out. A dialog still open a tick after one Escape shows the window once and
+//! waits for Reopen; a window moved off its parked place is parked again.
 
 pub(crate) mod cdp;
 pub(crate) mod dxlink;
@@ -79,6 +80,7 @@ enum Health {
     LayoutCap,
     Silent,
     SteeredBack,
+    NeedsYou,
     Drift(String),
     /// With the supervisor's words when it refused the start.
     Closed(Option<String>),
@@ -95,6 +97,7 @@ impl Health {
             Health::LayoutCap => "layout cap",
             Health::Silent => "silent",
             Health::SteeredBack => "steered back",
+            Health::NeedsYou => "needs you",
             Health::Drift(_) => "drift",
             Health::Closed(_) => "closed",
             Health::Ready => "ready",
@@ -113,6 +116,10 @@ impl Health {
                 "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again"
                     .into()
             }
+            Health::NeedsYou => {
+                "A dialog in Robinhood Legend did not close on Escape: close it in Taji's Chrome window, then reopen"
+                    .into()
+            }
             Health::Drift(why) => format!("Robinhood Legend changed: {why}"),
             Health::Closed(None) => "Robinhood's window closed".into(),
             Health::Closed(Some(words)) => format!("Robinhood's window closed: {words}"),
@@ -125,7 +132,7 @@ impl Health {
         let state = match self {
             Health::Starting => DownState::Starting,
             Health::SignedOut => DownState::SignIn,
-            Health::SteeredBack => DownState::Stopped,
+            Health::SteeredBack | Health::NeedsYou => DownState::Stopped,
             _ => DownState::Retrying,
         };
         Some(Downed {
@@ -442,12 +449,12 @@ fn taji_layout(dir: &Path, body: &str) -> Option<String> {
     stored_layout(dir).filter(|id| body.contains(id.as_str()))
 }
 
-/// Until Reopen, or the next of [`WAITS`]; steering stopped waits for Reopen alone, and a sign-out not at all, as
-/// the page's sign-in branch waits for it.
+/// Until Reopen, or the next of [`WAITS`]; steering stopped or a dialog left open waits for Reopen alone, and a
+/// sign-out not at all, as the page's sign-in branch waits for it.
 async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
     match health {
         Health::SignedOut => return,
-        Health::SteeredBack => return shared.reopen.notified().await,
+        Health::SteeredBack | Health::NeedsYou => return shared.reopen.notified().await,
         _ => {}
     }
     let wait = WAITS[(*tries).min(WAITS.len() - 1)];
@@ -530,6 +537,8 @@ struct Life {
     net: AtomicBool,
     /// The deep adds seen while a steer awaits its confirmation.
     steering: Mutex<Option<Vec<(String, String)>>>,
+    /// The left and top Chrome reported right after the last park; `None` while not parked.
+    parked_at: Mutex<Option<(i64, i64)>>,
 }
 
 impl Life {
@@ -548,6 +557,7 @@ impl Life {
             gone: watch::Sender::new(false),
             net: AtomicBool::new(false),
             steering: Mutex::default(),
+            parked_at: Mutex::default(),
         });
         let mut tasks = JoinSet::new();
         tasks.spawn(io(run, lines, feed, life.clone()));
@@ -656,13 +666,8 @@ impl Life {
         }))
     }
 
-    /// The window moved to the rectangle, restored first when minimized, maximized or fullscreen: Chrome refuses
-    /// a rectangle on those.
-    async fn bounds(
-        &self,
-        ids: &Ids,
-        (left, top, width, height): (i64, i64, i64, i64),
-    ) -> Result<(), Health> {
+    /// The window's bounds as Chrome reports them.
+    async fn read_bounds(&self, ids: &Ids) -> Result<Value, Health> {
         let now = self
             .call(
                 Method::BrowserGetWindowBounds,
@@ -670,7 +675,23 @@ impl Life {
                 None,
             )
             .await?;
-        if now["bounds"]["windowState"]
+        Ok(now["bounds"].clone())
+    }
+
+    /// Whether the window is where the last park left it, in its normal state: macOS clamps a park, so the place is
+    /// the one Chrome reported, not [`PARKED`].
+    async fn parked(&self, ids: &Ids) -> Result<bool, Health> {
+        let now = self.read_bounds(ids).await?;
+        let at = now["left"].as_i64().zip(now["top"].as_i64());
+        Ok(now["windowState"] == "normal" && at.is_some() && at == *locked(&self.parked_at))
+    }
+
+    /// The window moved to the rectangle, restored first when minimized, maximized or fullscreen: Chrome refuses
+    /// a rectangle on those. A park keeps where Chrome put it.
+    async fn bounds(&self, ids: &Ids, rect: (i64, i64, i64, i64)) -> Result<(), Health> {
+        let (left, top, width, height) = rect;
+        *locked(&self.parked_at) = None;
+        if self.read_bounds(ids).await?["windowState"]
             .as_str()
             .is_some_and(|state| state != "normal")
         {
@@ -688,6 +709,10 @@ impl Life {
             None,
         )
         .await?;
+        if rect == PARKED {
+            let now = self.read_bounds(ids).await?;
+            *locked(&self.parked_at) = now["left"].as_i64().zip(now["top"].as_i64());
+        }
         Ok(())
     }
 
@@ -1008,6 +1033,8 @@ async fn flow(
     let ready_ms = life.now_ms();
     // When the page was reloaded for silence.
     let mut reloaded: Option<u64> = None;
+    // Escape was sent for a dialog last tick.
+    let mut escaped = false;
     loop {
         let _ = timeout(READY_TICK, orders.recv()).await;
         while orders.try_recv().is_ok() {}
@@ -1036,13 +1063,29 @@ async fn flow(
                 return Err(Health::LayoutMissing);
             }
         }
+        if !life.parked(&ids).await? {
+            log::info!("robinhood: the window moved; parking it again");
+            life.bounds(&ids, PARKED).await?;
+        }
         let blocked = (life.blocked()).or_else(|| locked(&shared.budget).capped(Instant::now()));
         shared.refusals.block(blocked);
+        let nodes = p.nodes().await?;
+        if nodes.iter().any(legend::is_dialog) {
+            if escaped {
+                life.bounds(&ids, SHOWN).await?;
+                life.call(Method::PageBringToFront, json!({}), session)
+                    .await?;
+                return Err(Health::NeedsYou);
+            }
+            p.escape().await?;
+            escaped = true;
+            continue;
+        }
+        escaped = false;
         let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
             continue;
         };
         // Read off the page: a chart someone else switched is steered back like any other miss.
-        let nodes = p.nodes().await?;
         let button = &legend::symbol_button(&nodes)?.1.name;
         if legend::shows(button, &want) {
             confirmed = Some(want.clone());
@@ -1179,8 +1222,8 @@ mod tests {
 
     const LAYOUT_ID: &str = "0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
 
-    /// Legend's tree with one unlinked chart on `symbol`; no tree for an empty one.
-    fn ax(symbol: &str) -> Value {
+    /// Legend's tree with one unlinked chart on `symbol`, and a dialog when `dialog`; no tree for an empty one.
+    fn ax(symbol: &str, dialog: bool) -> Value {
         let node = |id: i64, name: &str| {
             json!({"nodeId": id.to_string(), "ignored": false, "backendDOMNodeId": id,
                 "role": {"type": "role", "value": "button"}, "name": {"type": "computedString", "value": name}})
@@ -1188,7 +1231,12 @@ mod tests {
         if symbol.is_empty() {
             return json!({"nodes": []});
         }
-        json!({"nodes": [node(10, "Secondary Foreground"), node(11, symbol)]})
+        let mut nodes = vec![node(10, "Secondary Foreground"), node(11, symbol)];
+        if dialog {
+            nodes.push(json!({"nodeId": "12", "ignored": false, "backendDOMNodeId": 12,
+                "role": {"type": "role", "value": "dialog"}, "name": {"type": "computedString", "value": ""}}));
+        }
+        json!({"nodes": nodes})
     }
 
     /// A message to the fake Chrome: an event line to write, or its end (exit 3, as the helper's on Chrome's).
@@ -1215,7 +1263,14 @@ mod tests {
         symbol: Arc<Mutex<String>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
+        /// A dialog on the page: whether it survives Escape.
+        dialog: Arc<Mutex<Option<bool>>>,
+        /// The window's left and top as Chrome reports them: a park's clamped, as macOS does.
+        at: Arc<Mutex<(i64, i64)>>,
     }
+
+    /// Where macOS leaves a window parked off every screen.
+    const CLAMPED: (i64, i64) = (3000, 2000);
 
     impl Launch for Chrome {
         fn start(
@@ -1241,6 +1296,8 @@ mod tests {
             let state = self.state.clone();
             let symbol = self.symbol.clone();
             let ended = self.ended.clone();
+            let dialog = self.dialog.clone();
+            let at = self.at.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(program_in).lines();
                 loop {
@@ -1270,10 +1327,24 @@ mod tests {
                             if let Some(to) = m["params"]["bounds"]["windowState"].as_str() {
                                 *state = to.to_string();
                             }
+                            if let (Some(left), Some(top)) = (
+                                m["params"]["bounds"]["left"].as_i64(),
+                                m["params"]["bounds"]["top"].as_i64(),
+                            ) {
+                                *at.lock().unwrap() = (left.min(CLAMPED.0), top.min(CLAMPED.1));
+                            }
+                            let mut dialog = dialog.lock().unwrap();
+                            if m["method"] == "Input.dispatchKeyEvent"
+                                && m["params"]["key"] == "Escape"
+                                && *dialog == Some(false)
+                            {
+                                *dialog = None;
+                            }
                             let window_state = if normal { "normal" } else { state.as_str() };
                             let result = match m["method"].as_str().unwrap() {
                                 "Browser.getWindowBounds" => {
-                                    json!({"bounds": {"windowState": window_state}})
+                                    let (left, top) = *at.lock().unwrap();
+                                    json!({"bounds": {"windowState": window_state, "left": left, "top": top}})
                                 }
                                 "Target.createTarget" => json!({"targetId": "T1"}),
                                 "Target.attachToTarget" => json!({"sessionId": "S1"}),
@@ -1294,7 +1365,9 @@ mod tests {
                                 "Network.getResponseBody" => {
                                     json!({"body": format!("[{{\"id\":\"{LAYOUT_ID}\"}}]"), "base64Encoded": false})
                                 }
-                                "Accessibility.getFullAXTree" => ax(&symbol.lock().unwrap()),
+                                "Accessibility.getFullAXTree" => {
+                                    ax(&symbol.lock().unwrap(), dialog.is_some())
+                                }
                                 "DOM.getBoxModel" => {
                                     json!({"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10]}})
                                 }
@@ -1476,6 +1549,7 @@ mod tests {
         assert_eq!(state(Health::Starting), Some(DownState::Starting));
         assert_eq!(state(Health::SignedOut), Some(DownState::SignIn));
         assert_eq!(state(Health::SteeredBack), Some(DownState::Stopped));
+        assert_eq!(state(Health::NeedsYou), Some(DownState::Stopped));
         for health in [
             Health::Hidden,
             Health::LayoutCap,
@@ -2379,5 +2453,76 @@ mod tests {
         shared.refusals.block(Some(Blocked::Hidden));
         shared.stop();
         assert_eq!(why(), None, "stopped");
+    }
+
+    fn escapes(chrome: &Chrome) -> usize {
+        (chrome.of("Input.dispatchKeyEvent").iter())
+            .filter(|(p, _)| p["key"] == "Escape" && p["type"] == "rawKeyDown")
+            .count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialog_that_survives_escape_needs_you_and_shows_the_window() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let fronted = || chrome.of("Page.bringToFront").len();
+
+        *chrome.dialog.lock().unwrap() = Some(false);
+        sleep(READY_TICK * 3).await;
+        assert_eq!(escapes(&chrome), 1);
+        assert!(shared.ready(), "gone after Escape: {:?}", shared.down());
+        assert_eq!(fronted(), 0);
+
+        *chrome.dialog.lock().unwrap() = Some(true);
+        sleep(READY_TICK * 3).await;
+        assert_eq!(escapes(&chrome), 2, "one Escape");
+        let down = shared.down().unwrap();
+        assert_eq!(down.state, DownState::Stopped, "{down:?}");
+        assert_eq!(fronted(), 1);
+        let set = chrome.of("Browser.setWindowBounds");
+        assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+        let navigated = chrome.of("Page.navigate").len();
+        sleep(Duration::from_secs(600)).await;
+        assert_eq!(fronted(), 1, "brought to the front once");
+        assert_eq!(
+            chrome.of("Page.navigate").len(),
+            navigated,
+            "no retry in 10 min"
+        );
+        assert_eq!(shared.down().map(|d| d.state), Some(DownState::Stopped));
+
+        *chrome.dialog.lock().unwrap() = None;
+        shared.reopen();
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "reopened: {:?}", shared.down());
+        let set = chrome.of("Browser.setWindowBounds");
+        assert_eq!(set.last().map(|s| &s.0), Some(&bounds(PARKED)), "parked");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_window_moved_between_ticks_is_parked_again_and_an_unmoved_one_is_left_alone() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let set = || chrome.of("Browser.setWindowBounds");
+        let parks = set().len();
+        sleep(READY_TICK * 3).await;
+        assert_eq!(set().len(), parks, "an unmoved window is left alone");
+
+        *chrome.at.lock().unwrap() = (80, 80);
+        sleep(READY_TICK + Duration::from_secs(1)).await;
+        assert_eq!(set().len(), parks + 1);
+        assert_eq!(set().last().map(|s| &s.0), Some(&bounds(PARKED)));
+        assert!(chrome.of("Page.bringToFront").is_empty(), "never activated");
+        assert!(shared.ready(), "{:?}", shared.down());
+        sleep(READY_TICK * 3).await;
+        assert_eq!(set().len(), parks + 1, "parked once");
     }
 }

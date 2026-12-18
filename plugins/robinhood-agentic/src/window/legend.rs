@@ -78,7 +78,7 @@ pub(crate) struct Page<'a> {
     pub session: &'a str,
 }
 
-fn is_dialog(n: &Node) -> bool {
+pub(crate) fn is_dialog(n: &Node) -> bool {
     matches!(n.role.as_str(), "dialog" | "alertdialog")
 }
 
