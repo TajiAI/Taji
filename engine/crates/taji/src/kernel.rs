@@ -12575,6 +12575,14 @@ mod link_venue_tests {
             .app
             .answer_wire(&app_fixture::ask("POST", "/verb/link/venue/link", &body));
         taji_types::testing::until("the device asks", || device.asks() == 1);
+        // The helper counts its ask a line before it writes its pid.
+        let pid_file = device.0.path().join("pid");
+        let mut pid = String::new();
+        taji_types::testing::until("the helper wrote its pid", || {
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            pid.ends_with('\n')
+        });
+        let pid: libc::pid_t = pid.trim().parse().expect("a pid");
         let cancelled = rig.app.answer_wire(&app_fixture::ask(
             "POST",
             "/verb/link/venue/cancel",
@@ -12606,11 +12614,6 @@ mod link_venue_tests {
         );
         assert!(!sealed(LIVE));
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-        let pid: libc::pid_t = std::fs::read_to_string(device.0.path().join("pid"))
-            .expect("the helper's pid")
-            .trim()
-            .parse()
-            .expect("a pid");
         // SAFETY: signal 0 sends nothing; it only asks whether `pid` lives.
         taji_types::testing::until("the helper is gone", || unsafe { libc::kill(pid, 0) != 0 });
     }
@@ -12951,7 +12954,6 @@ mod link_venue_tests {
             App::link_oauth(lapses, key, secret, None, None, Some(auth)).expect("begun");
         let state = query_of(&url.expect("a sign-in page"), "state").expect("a state");
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
             let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the loopback");
             tcp.write_all(
                 format!("GET /cb?code=C-1&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -20827,11 +20829,7 @@ mod vault_derive_tests {
                     .status()
                     .is_ok_and(|status| status.success())
             };
-            let until = Instant::now() + app_fixture::HANG;
-            while alive() {
-                assert!(Instant::now() < until, "{end}: the chrome it left runs");
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            taji_types::testing::until(&format!("{end}: the chrome it left runs"), || !alive());
         }
     }
 

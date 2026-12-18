@@ -12568,13 +12568,11 @@ steps = [
         changes.send(ModelEvent::Changed {
             path: "agent".into(),
         });
-        let framed = (0..200).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        taji_types::testing::until("an agent change frames the flows read off it", || {
             std::iter::from_fn(|| feed.try_recv().ok()).any(|ws::Stamped(_, event)| {
                 matches!(event, ModelEvent::Changed { path } if path == "flows")
             })
         });
-        assert!(framed, "an agent change frames the flows read off it");
     }
 
     #[test]

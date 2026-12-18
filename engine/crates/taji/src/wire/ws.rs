@@ -7841,14 +7841,7 @@ mod tests {
         assert_eq!(sinks.len(), 0, "the agent's stream watched a chart");
 
         let _page = socket(Scope::Page);
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while sinks.len() == 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the page's stream watched no chart"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until("the page's stream watched a chart", || sinks.len() > 0);
     }
 
     /// The agent's token is refused a written plugin's product on this
@@ -7973,9 +7966,7 @@ mod tests {
             &mut socket,
             &json!({ "type": "stream", "id": "i1", "product": "indicators", "chart": "desk/d/chart" }),
         );
-        while sinks.len() == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until("the stream watched a chart", || sinks.len() > 0);
         let pane = |_: &str| Some(Some(1));
         sinks.push(&mut store, pane);
         let whole = bindings(&mut socket, 2);
@@ -8632,17 +8623,8 @@ mod tests {
             &mut socket,
             &json!({ "type": "stream", "id": "f1", "product": "option_flow", "symbols": ["equity:SPY"] }),
         );
-        let opened = std::time::Instant::now();
-        let tx = loop {
-            if let Some(tx) = sender.lock().unwrap().clone() {
-                break tx;
-            }
-            assert!(
-                opened.elapsed() < Duration::from_secs(10),
-                "no upstream opened"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        until("an upstream opened", || sender.lock().unwrap().is_some());
+        let tx = sender.lock().unwrap().clone().unwrap();
         let d = |s: &str| s.parse::<rust_decimal::Decimal>().unwrap();
         tx.send(TickEvent::OptionPrint(read::OptionPrint {
             symbol: "SPY".into(),
@@ -8694,12 +8676,8 @@ mod tests {
             &mut socket,
             &json!({ "type": "stream", "id": "c1", "product": "chains", "symbols": ["equity:AAPL"], "expiry": "2026-12-18" }),
         );
-        let tx = loop {
-            if let Some(tx) = sender.lock().unwrap().clone() {
-                break tx;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        until("an upstream opened", || sender.lock().unwrap().is_some());
+        let tx = sender.lock().unwrap().clone().unwrap();
         let expiries: Vec<_> = asked.lock().unwrap().iter().map(|ask| ask.expiry).collect();
         assert_eq!(expiries, [Some(jiff::civil::date(2026, 12, 18))]);
         tx.send(TickEvent::Batch(arrow::array::RecordBatch::new_empty(
@@ -10390,10 +10368,9 @@ mod tests {
         // One tick, so one frame, every 20 ms.
         let second = (4 + header.to_string().len() + arrow.len()) * 50;
         hop.rate.store(second / 20, Ordering::Relaxed);
-        let began = std::time::Instant::now();
-        while !hop.gone.load(Ordering::Relaxed) && began.elapsed() < HANG {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        until("the kernel closed the slow link", || {
+            hop.gone.load(Ordering::Relaxed)
+        });
         stop.store(true, Ordering::Relaxed);
         pushing.join().unwrap();
         let peak = hop.peak.load(Ordering::Relaxed);

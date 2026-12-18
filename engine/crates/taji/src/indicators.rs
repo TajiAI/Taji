@@ -11978,15 +11978,10 @@ taji::export!(Boom);
         what: &str,
         done: impl Fn(&Store) -> bool,
     ) {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(60) {
+        taji_types::testing::until(what, || {
             pass_on(store, series, &[(1, engine)], now);
-            if done(store) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{what}");
+            done(store)
+        });
     }
 
     /// An alert's slot on dividends waits on the read, then says why it refused.

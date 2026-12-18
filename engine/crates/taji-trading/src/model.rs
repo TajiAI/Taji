@@ -19055,12 +19055,10 @@ mod tests {
         model.quotes = plane.clone();
         hold_the_option(&model).await;
         tokio::spawn(model.clone().run(model.root.subscribe()));
-        for _ in 0..100 {
-            if !plane.0.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        until_async("the contract's stream opened", || {
+            !plane.0.lock().unwrap().is_empty()
+        })
+        .await;
         let ticks = plane.clone();
         let tick = move |bid: Option<i64>, ask: Option<i64>| {
             for tx in ticks.0.lock().unwrap().iter() {
@@ -19080,14 +19078,10 @@ mod tests {
         assert_eq!(model.book()[0].mark, Some(d(100, 2)), "the venue's mark");
 
         tick(Some(150), Some(170));
-        let moved = async {
-            while model.book()[0].mark != Some(d(160, 2)) {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(HANG, moved)
-            .await
-            .expect("the tick marked the option at its mid");
+        until_async("the tick marked the option at its mid", || {
+            model.book()[0].mark == Some(d(160, 2))
+        })
+        .await;
         let row = model.book().remove(0);
         assert_eq!(row.unrealized(), Some(d(-4000, 2)), "(1.60 - 2.00) x 100");
         assert!(row.as_of.is_some(), "the tick's instant");
@@ -19101,14 +19095,10 @@ mod tests {
         let marked = |want: i64| {
             let model = model.clone();
             async move {
-                let moved = async {
-                    while model.book()[0].mark != Some(d(want, 2)) {
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
-                };
-                tokio::time::timeout(HANG, moved)
-                    .await
-                    .unwrap_or_else(|_| panic!("marked at {want}"));
+                until_async(&format!("marked at {want}"), || {
+                    model.book()[0].mark == Some(d(want, 2))
+                })
+                .await;
             }
         };
         assert_eq!(
@@ -19159,18 +19149,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (model, plane, tick) = holding_an_option(dir.path()).await;
         tick(Some(150), Some(170));
-        while model.book()[0].mark != Some(d(160, 2)) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        until_async("the tick marked the option", || {
+            model.book()[0].mark == Some(d(160, 2))
+        })
+        .await;
         plane.0.lock().unwrap().clear();
-        let back = async {
-            while model.book()[0].mark != Some(d(100, 2)) {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(HANG, back)
-            .await
-            .expect("the lapse dropped the streamed mark");
+        until_async("the lapse dropped the streamed mark", || {
+            model.book()[0].mark == Some(d(100, 2))
+        })
+        .await;
     }
 
     /// A model booted the real way streams through its hub: the plane the
@@ -19187,30 +19174,22 @@ mod tests {
         let model = TradingModel::boot(&root, ACCOUNT);
         hold_the_option(&model).await;
         tokio::spawn(model.clone().run(model.root.subscribe()));
-        let opened = async {
-            loop {
-                if let Some(tx) = slot.lock().unwrap().clone() {
-                    return tx;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        };
-        let tx = tokio::time::timeout(HANG, opened)
-            .await
-            .expect("the hub opened the contract's quote stream");
-        tx.send(crate::hub::TickEvent::Quote(option_quote(
-            Some(150),
-            Some(170),
-        )))
-        .unwrap();
-        let moved = async {
-            while model.book()[0].mark != Some(d(160, 2)) {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(HANG, moved)
-            .await
-            .expect("the tick reached the book");
+        let mut tx = None;
+        until_async("the hub opened the contract's quote stream", || {
+            tx = slot.lock().unwrap().clone();
+            tx.is_some()
+        })
+        .await;
+        (tx.expect("opened"))
+            .send(crate::hub::TickEvent::Quote(option_quote(
+                Some(150),
+                Some(170),
+            )))
+            .unwrap();
+        until_async("the tick reached the book", || {
+            model.book()[0].mark == Some(d(160, 2))
+        })
+        .await;
     }
 
     /// A stream that delivers nothing backs off to the cap; a tick resets it.
@@ -21202,14 +21181,13 @@ mod tests {
             side: None,
         });
         let answered = async {
-            loop {
-                let tx = slot.lock().unwrap().clone();
-                if let Some(tx) = tx {
-                    let _ = tx.send(print);
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            let mut tx = None;
+            until_async("the probe's upstream opened", || {
+                tx = slot.lock().unwrap().clone();
+                tx.is_some()
+            })
+            .await;
+            let _ = tx.expect("opened").send(print);
         };
         let (entry, ()) = tokio::join!(arm_entry(&model, 10, &pairs), answered);
         let plan = model.plan("AMD").expect("the plan");
@@ -22296,9 +22274,10 @@ mod tests {
     ) -> Result<RepriceAnswer, TradingError> {
         let (first, rest) = asks.split_first().expect("one ask at least");
         let later = async {
-            while gate.patches.lock().unwrap().is_empty() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+            until_async("the PATCH reached the venue", || {
+                !gate.patches.lock().unwrap().is_empty()
+            })
+            .await;
             for px in rest {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 let _ = model.reprice(id, None, *px, false, Actor::Human).await;
@@ -22561,9 +22540,10 @@ mod tests {
 
     /// Until the fallback's cancel of `id` has landed.
     async fn fallback_cancelled(model: &TradingModel, id: Uuid) {
-        while model.order_view(id).is_none_or(|v| v.terminal.is_none()) {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the fallback's cancel landed", || {
+            model.order_view(id).is_some_and(|v| v.terminal.is_some())
+        })
+        .await;
     }
 
     /// Cancel-all while a fallback's place is out: the snapshot is taken once
@@ -22631,17 +22611,13 @@ mod tests {
         tokio::time::pause();
         let asked = || !gate.patches.lock().unwrap().is_empty();
         let cancel = async {
-            while !asked() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+            until_async("the PATCH reached the venue", asked).await;
             model.cancel(id).await
         };
         // The PATCH answers at 8 s and the fallback's POST 8 s after its
         // cancel lands: each inside stadium's 10 s, together past 12 s.
         let venue = async {
-            while !asked() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+            until_async("the PATCH reached the venue", asked).await;
             tokio::time::sleep(std::time::Duration::from_secs(8)).await;
             gate.open.add_permits(1);
             fallback_cancelled(&model, id).await;
@@ -27533,13 +27509,12 @@ mod tests {
             // The first PATCH held at the venue; the second's leg seated, its
             // PATCH queued behind the first in the account's actor.
             let first_ask = send(first.0, first.1);
-            while gate.patches.lock().unwrap().is_empty() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+            until_async("the PATCH reached the venue", || {
+                !gate.patches.lock().unwrap().is_empty()
+            })
+            .await;
             let second_ask = send(second.0, second.1);
-            while model.pending_legs().len() < 2 {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+            until_async("both legs pending", || model.pending_legs().len() >= 2).await;
             gate.open.add_permits(1);
             let _ = first_ask.await.expect("the first ask joins");
             assert_eq!(
@@ -27800,13 +27775,15 @@ mod tests {
         };
 
         let one = send(first, d(19900, 2));
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let two = send(second, d(19400, 2));
-        while model.pending_reprices().len() < 2 {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("both reprices pending", || {
+            model.pending_reprices().len() >= 2
+        })
+        .await;
 
         gate.open.add_permits(1);
         one.await.unwrap().expect("the first reprices");
@@ -27960,9 +27937,10 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let held = model
             .reprice(id, None, d(20400, 2), false, Actor::Human)
             .await;
@@ -28030,9 +28008,10 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let held = model
             .reprice(stop, None, d(19800, 2), false, Actor::Human)
             .await;
@@ -28240,14 +28219,13 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         gate.open.add_permits(1);
         // The PATCH refused and the group cancelled: the fallback's POST is out.
-        while gate.sent.lock().unwrap().len() < 2 {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("both sent", || gate.sent.lock().unwrap().len() >= 2).await;
         model.settle().await;
         gate.open.add_permits(16);
         let answer = moved.await.unwrap();
@@ -28317,9 +28295,10 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let held = model
             .reprice(id, None, d(19800, 2), false, Actor::Human)
             .await;
@@ -28364,9 +28343,10 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let held = model
             .reprice(id, None, d(19800, 2), false, Actor::Human)
             .await;
@@ -28392,9 +28372,10 @@ mod tests {
 
     /// Until a cancel has closed a lane.
     async fn until_closed(model: &TradingModel) {
-        while !model.read_state().lanes.values().any(|lane| lane.closed) {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("a cancel closed a lane", || {
+            model.read_state().lanes.values().any(|lane| lane.closed)
+        })
+        .await;
     }
 
     /// The last held ask `failed` framed on a path ending `node`.
@@ -28427,9 +28408,10 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let held = model
             .reprice(id, None, d(19800, 2), false, Actor::Human)
             .await;
@@ -28473,9 +28455,10 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let held = model
             .reprice(id, None, d(19800, 2), false, Actor::Human)
             .await;
@@ -28492,12 +28475,13 @@ mod tests {
         });
         held.recv().unwrap();
         gate.open.add_permits(16);
-        loop {
-            if let Some(placed) = model.successor(id).filter(|p| model.is_working(*p)) {
-                return (first, hold, placed);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        let mut placed = None;
+        until_async("the fallback's order working", || {
+            placed = model.successor(id).filter(|p| model.is_working(*p));
+            placed.is_some()
+        })
+        .await;
+        (first, hold, placed.expect("working"))
     }
 
     /// An ask on the order a fallback placed, before that
@@ -28546,9 +28530,10 @@ mod tests {
             let model = model.clone();
             async move { model.cancel(placed).await }
         });
-        while !cancel.is_finished() && !model.read_state().held().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the cancel ended or the hold cleared", || {
+            cancel.is_finished() || model.read_state().held().is_empty()
+        })
+        .await;
         let waited = !cancel.is_finished() && model.is_working(placed);
         drop(hold);
         let _ = first.await.unwrap();
@@ -28605,9 +28590,10 @@ mod tests {
             (first, after)
         };
         let cancel = async {
-            while gate.patches.lock().unwrap().is_empty() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+            until_async("the PATCH reached the venue", || {
+                !gate.patches.lock().unwrap().is_empty()
+            })
+            .await;
             let open = async {
                 until_closed(&model).await;
                 gate.open.add_permits(16);
@@ -28813,21 +28799,23 @@ mod tests {
                     .await
             }
         });
-        while gate.patches.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_async("the PATCH reached the venue", || {
+            !gate.patches.lock().unwrap().is_empty()
+        })
+        .await;
         let held = model
             .reprice(id, None, d(19800, 2), false, Actor::Human)
             .await;
         assert_eq!(held.ok(), Some(RepriceAnswer::Queued));
         gate.open.add_permits(1);
-        loop {
-            let placed = model.read_state().pending.get(&id).map(|p| p.fallback_id);
-            if let Some(placed) = placed.filter(|p| model.order_view(*p).is_some()) {
-                return (first, placed);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        let mut placed = None;
+        until_async("the fallback's order folded", || {
+            placed = (model.read_state().pending.get(&id).map(|p| p.fallback_id))
+                .filter(|p| model.order_view(*p).is_some());
+            placed.is_some()
+        })
+        .await;
+        (first, placed.expect("folded"))
     }
 
     /// Each `failed` frame on `id`'s node.
@@ -29232,13 +29220,10 @@ mod tests {
         model.cancel(id).await.expect("an unknown cancel");
         // The pass the unknown cancel runs reads nothing.
         let venue = model.root.read_model().venue_held();
-        tokio::time::timeout(HANG, async {
-            while venue.refresh_failed(ACCOUNT).is_none() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+        until_async("a pass fails its read", || {
+            venue.refresh_failed(ACCOUNT).is_some()
         })
-        .await
-        .expect("a pass fails its read");
+        .await;
         let mut heard = model.subscribe();
         let moved = model
             .reprice(id, None, d(19900, 2), false, Actor::Human)
@@ -29362,18 +29347,19 @@ mod tests {
         let (first, refused) = fallback_out(&model, &gate, id).await;
         // The fallback's place is refused; the restore's then waits at the gate.
         gate.open.add_permits(1);
-        let restore = loop {
+        let mut restore = None;
+        until_async("the restore folded", || {
             let orders = model
                 .root
                 .read_model()
                 .account(ACCOUNT)
                 .expect("the account")
                 .orders;
-            if let Some(restore) = orders.into_keys().find(|o| ![id, refused].contains(o)) {
-                break restore;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        };
+            restore = orders.into_keys().find(|o| ![id, refused].contains(o));
+            restore.is_some()
+        })
+        .await;
+        let restore = restore.expect("folded");
         let mut heard = model.subscribe();
         let cancel = tokio::spawn({
             let model = model.clone();
@@ -31141,13 +31127,7 @@ mod tests {
         assert_eq!(model.held("F"), d(10, 0), "the journal holds ten");
 
         let rm = model.root.read_model();
-        let flat = tokio::time::timeout(HANG, async {
-            while !rm.positions(ACCOUNT).is_empty() {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-        })
-        .await;
-        assert!(flat.is_ok(), "still held: {:?}", rm.positions(ACCOUNT));
+        until_async("the positions cleared", || rm.positions(ACCOUNT).is_empty()).await;
         let adjusted: Vec<String> = rm
             .events(ACCOUNT)
             .await

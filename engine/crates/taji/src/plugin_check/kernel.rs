@@ -140,8 +140,6 @@ mod tests {
     mod real {
         use std::collections::BTreeSet;
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
-
         use taji_trading::hub::HistoryPlane;
         use taji_trading::hub::fake::{store, stored_hub, stored_minutes_on};
 
@@ -150,7 +148,6 @@ mod tests {
 
         /// The wall instant the kernel answers at, past every bar below.
         const NOW: i64 = 1_800_000_000;
-        const HANG: Duration = Duration::from_secs(60);
 
         /// Each column of the first row of a plugin's `get` of `bars` with `rows:
         /// true`, asked of a kernel that answers it from Alpaca's stored minutes:
@@ -225,14 +222,12 @@ mod tests {
                 &mut taji_plugin::Build::new(taji_plugin::Post::new(|_| {})),
             );
             runtime.block_on(hosted.process().start()).unwrap();
-            let since = Instant::now();
-            let said = loop {
-                if let Ok(text) = std::fs::read_to_string(&answered) {
-                    break serde_json::from_str::<Value>(&text).unwrap();
-                }
-                assert!(since.elapsed() < HANG, "the plugin's get was not answered");
-                std::thread::sleep(Duration::from_millis(50));
-            };
+            let mut text = None;
+            taji_types::testing::until("the plugin's get was not answered", || {
+                text = std::fs::read_to_string(&answered).ok();
+                text.is_some()
+            });
+            let said = serde_json::from_str::<Value>(&text.unwrap()).unwrap();
             runtime.block_on(hosted.process().stop());
             let row = &said["ok"]["rows"][0];
             assert_eq!(row["provider"], "alpaca", "{said}");

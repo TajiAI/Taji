@@ -5891,19 +5891,6 @@ done
         std::fs::read_to_string(file).map_or(0, |text| text.lines().count())
     }
 
-    /// Polls `done` until it holds, or fails naming `what` after a minute.
-    #[cfg(unix)]
-    fn polled(what: &str, done: impl Fn() -> bool) {
-        let start = std::time::Instant::now();
-        while !done() {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(60),
-                "{what}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
     #[test]
     #[cfg(unix)]
     fn heavy_a_boot_plugin_runs_with_no_call() {
@@ -5930,7 +5917,7 @@ done
             ["early"],
             "only a start = \"boot\" plugin is held"
         );
-        polled("early started with no call", || early.up());
+        taji_types::testing::until("early started with no call", || early.up());
         assert_eq!(starts(state.path(), "early"), 1);
         assert!(
             !late.up(),
@@ -5988,7 +5975,7 @@ done
             ..Origin::default()
         };
         (registry.seat(Arc::new(plugin), Some(process), Some(&dir), row)).expect("seated");
-        polled("started at its seat, then again after its exit", || {
+        taji_types::testing::until("started at its seat, then again after its exit", || {
             starts(state.path(), "again") >= 2
         });
         let gone = registry.unseat("again").expect("its process");
