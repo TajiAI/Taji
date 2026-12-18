@@ -217,7 +217,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
-| chains | option | answers off yahoo | tradestation (history/live), robinhood-agentic (history), massive (history), unusual-whales (history), schwab (history), ibkr (history/live), alpaca (history), databento (history), yahoo (history) | tradestation · massive · schwab · ibkr · alpaca |
+| chains | option | answers off yahoo | tradestation (history/live), robinhood-agentic (history/live), massive (history), unusual-whales (history), schwab (history), ibkr (history/live), alpaca (history), databento (history), yahoo (history) | tradestation · massive · schwab · ibkr · alpaca |
 | statistics | equity | `edgar: reads no equity statistics; cboe-daily: reads no equity statistics; ssga: reads no equity statistics; coinbase: reads no equity statistics; kraken: reads no equity statistics; bitstamp: reads no equity statistics; yahoo: reads no equity statistics` | databento (history), alpaca (history), ibkr (history), massive (history), unusual-whales (history), tradestation (history) · rows: union | databento · alpaca · ibkr · massive · tradestation |
 | statistics | index | answers off cboe-daily | cboe-daily (history), tradestation (history) · rows: union | tradestation |
 
@@ -258,7 +258,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 | quotes | option | `edgar: streams no option quotes; cboe-daily: streams no option quotes; ssga: streams no option quotes; coinbase: streams no option quotes; kraken: streams no option quotes; bitstamp: streams no option quotes; yahoo: streams no option quotes` | massive (history/live/realtime), tradestation (live/realtime), robinhood-agentic (live/realtime), ibkr (history/live/realtime), schwab (live/realtime), alpaca (live/realtime) | massive · tradestation · ibkr · schwab · alpaca |
 | quotes | future_option | `edgar: streams no future_option quotes; cboe-daily: streams no future_option quotes; ssga: streams no future_option quotes; coinbase: streams no future_option quotes; kraken: streams no future_option quotes; bitstamp: streams no future_option quotes; yahoo: streams no future_option quotes` | tradestation (live/realtime), ibkr (history/live/realtime), schwab (live/realtime) | ibkr · schwab |
 | quotes | crypto | answers off yahoo | massive (live/realtime), tradestation (live/realtime), robinhood-agentic (live/realtime), ibkr (history/live/realtime), alpaca (history/live/realtime), yahoo (live/realtime) | massive · ibkr · alpaca |
-| chains | option | answers off yahoo | tradestation (history/live), robinhood-agentic (history), massive (history), unusual-whales (history), schwab (history), ibkr (history/live), alpaca (history), databento (history), yahoo (history) | tradestation · massive · schwab · ibkr · alpaca |
+| chains | option | answers off yahoo | tradestation (history/live), robinhood-agentic (history/live), massive (history), unusual-whales (history), schwab (history), ibkr (history/live), alpaca (history), databento (history), yahoo (history) | tradestation · massive · schwab · ibkr · alpaca |
 
 ## Agent (`agent`)
 

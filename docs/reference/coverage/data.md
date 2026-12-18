@@ -491,7 +491,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | trades | sent / sent / — | — / — / — | sent / offered / — | — / — / — | sent / sent / — | sent / — / — | — / — / — | — / — / — |
 | quotes | — / sent / sent | — / sent / sent | sent / offered / — | — / sent / sent | sent / sent / sent | sent / sent / sent | — / sent / sent | — / — / sent |
 | depth | — / — / — | — / sent / — | — / — / — | — / — / — | — / — / — | — / — / — | — / sent / — | — / — / — |
-| chains | sent / — / — | sent / sent / — | sent / — / — | sent / — / — | sent / — / — | sent / sent / — | sent / — / — | sent / — / — |
+| chains | sent / — / — | sent / sent / — | sent / — / — | sent / sent / — | sent / — / — | sent / sent / — | sent / — / — | sent / — / — |
 | search | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | statistics | — / — / — | — / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — |
 | status | — / — / — | — / — / — | offered / offered / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |

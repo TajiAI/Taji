@@ -112,7 +112,7 @@ Adapter: built · paper credential record: no · live: yes
 | trades | — / sent / — | — / sent / — | — / — / — | — / — / — | — / sent / — | — / — / — | — / — / — |
 | quotes | — / sent / sent | — / sent / sent | — / — / — | — / sent / sent | — / sent / sent | — / — / — | — / — / — |
 | depth | — / sent / sent | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
-| chains | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — |
+| chains | — / — / — | — / — / — | — / — / — | sent / sent / — | — / — / — | — / — / — | — / — / — |
 | corporate_actions | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | news | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | screener | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |

@@ -38,6 +38,7 @@ use taji_plugin::vendor::{
 
 mod chain;
 mod live;
+mod live_chain;
 
 /// Every product `read` answers, each off the tool's `inputSchema` and decoded
 /// against its frame.
@@ -45,7 +46,8 @@ mod live;
 /// (`RhAgenticBars`). Live equity and option 1m bars, equity, crypto, option
 /// and index quotes, and the equity book are polled
 /// (`crate::mcp::poll`), an equity's quotes off the Legend window's rows while it serves them; an index's live 1m bar
-/// is folded off its polled quotes. A point quote or book here is the
+/// is folded off its polled quotes; a live option chain is one expiry's contracts in the option quote poll
+/// (`live_chain`). A point quote or book here is the
 /// `get/<product>` ask, never the hub's quote (`Hub::quote_on`).
 const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Bars, Span::History),
@@ -89,6 +91,7 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Option, DataProduct::Bars, Span::History),
     (InstrumentClass::Option, DataProduct::Bars, Span::Live),
     (InstrumentClass::Option, DataProduct::Chains, Span::History),
+    (InstrumentClass::Option, DataProduct::Chains, Span::Live),
     (InstrumentClass::Equity, DataProduct::Quotes, Span::Now),
     (InstrumentClass::Index, DataProduct::Quotes, Span::Now),
     (InstrumentClass::Option, DataProduct::Quotes, Span::Now),
@@ -281,6 +284,10 @@ const KINDS: &[FundamentalKind] = &[
 const WORDS: &[(DataProduct, Span, &str)] = &[
     (DataProduct::Fundamentals, Span::History, "kind"),
     (DataProduct::Screener, Span::History, "scan"),
+    (DataProduct::Chains, Span::Live, "expiry"),
+    (DataProduct::Chains, Span::Live, "right"),
+    (DataProduct::Chains, Span::Live, "strike_min"),
+    (DataProduct::Chains, Span::Live, "strike_max"),
 ];
 
 /// How stale an ask's `to` may be for the book, which the venue answers now
@@ -492,7 +499,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
             venues: None,
         },
     )],
-    refuses: crate::window::refusals::refuses,
+    refuses,
     ..plugin::Facts::NONE
 };
 
@@ -1420,7 +1427,8 @@ fn open_trades(
 /// `PlanRefused`, any other refusal or the poll's end the one `Lapsed`. An
 /// equity's, an index's or a pair's quotes are the Legend window's rows while
 /// it serves the symbol ([`WindowStream::serve`]) and the poll's otherwise,
-/// one hold across each switch. Trades are the window's ([`open_trades`]).
+/// one hold across each switch. Trades are the window's ([`open_trades`]); a live chain is
+/// [`live_chain::chain_live`]'s.
 fn open_ticks(
     rh: &RobinhoodAgentic,
     cx: &Cx,
@@ -1432,6 +1440,13 @@ fn open_ticks(
             InstrumentClass::Equity | InstrumentClass::Index | InstrumentClass::Crypto,
             DataProduct::Trades,
         ) => return open_trades(rh, cx, ask, tx),
+        (InstrumentClass::Option, DataProduct::Chains) => {
+            let (session, poller) = (rh.session(cx)?, rh.poll()?);
+            let (ask, cx) = (ask.clone(), cx.clone());
+            return Ok(cx.clone().spawn(async move {
+                let _ = tx.send(live_chain::chain_live(&session, &poller, &cx, &ask, &tx).await);
+            }));
+        }
         (
             InstrumentClass::Equity
             | InstrumentClass::Crypto
@@ -1538,6 +1553,15 @@ fn open_ticks(
         };
         let _ = tx.send(TickEvent::Lapsed(why));
     }))
+}
+
+/// Why a live ask does not stream here: a live chain is one expiry, and the window refuses what its
+/// [`crate::window::refusals::REFUSALS`] holds a cause for.
+fn refuses(product: DataProduct, ask: &taji_plugin::vendor::brokerage::Get) -> Option<String> {
+    if product == DataProduct::Chains && !ask.words.contains_key("expiry") {
+        return Some(live_chain::NO_EXPIRY.into());
+    }
+    crate::window::refusals::refuses(product, ask)
 }
 
 /// The span a `get/earnings` ask without `symbols` reads, `now` standing for an
