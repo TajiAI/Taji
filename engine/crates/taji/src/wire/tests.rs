@@ -12009,9 +12009,6 @@ impl TestApp {
                         record: "hello".into(),
                         provider: "hello".into(),
                     }),
-                    LinkVerb::WebStart { provider } => super::to_wire(link::WebStarted {
-                        started: provider.wire().into(),
-                    }),
                     LinkVerb::VenueCancel => super::to_wire(link::LinkCancelled {
                         cancelled: "tradestation".into(),
                     }),
@@ -17024,14 +17021,6 @@ fn the_venue_sign_ins_name_their_venue() {
         r#"{"venue":"robinhood-agentic"}"#,
     );
     assert_eq!(status, 200, "{answered}");
-    let captured = crate::wire::fixture::captured();
-    let (status, answered) = post(
-        addr,
-        "/verb/link/venue/start",
-        &json!({ "venue": captured.wire() }).to_string(),
-    );
-    assert_eq!(status, 200, "{answered}");
-    assert_eq!(json(&answered)["started"], captured.wire());
     assert_eq!(
         app.lock().expect("the app").linked,
         vec![
@@ -17055,7 +17044,6 @@ fn the_venue_sign_ins_name_their_venue() {
             LinkVerb::VenueStart {
                 venue: taji_robinhood::venue(),
             },
-            LinkVerb::WebStart { provider: captured },
         ],
     );
 }
@@ -17064,7 +17052,6 @@ fn the_venue_sign_ins_name_their_venue() {
 /// that takes no key is refused before anything reaches the app.
 #[test]
 fn the_data_link_seals_a_provider_key() {
-    crate::wire::fixture::captured();
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
@@ -17086,12 +17073,6 @@ fn the_data_link_seals_a_provider_key() {
         ),
         (r#"{"provider":"databento"}"#, 400, "key"),
         (r#"{"provider":"massive"}"#, 400, "key"),
-        (r#"{"provider":"captured-web","key":"r"}"#, 400, "secret"),
-        (
-            r#"{"provider":"captured-web","key":"r","secret":""}"#,
-            400,
-            "secret",
-        ),
         (
             r#"{"provider":"databento","key":"db-FAKE-0000","secret":"s"}"#,
             400,

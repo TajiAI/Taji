@@ -3895,15 +3895,13 @@ export interface components {
         };
         /** A data provider's key into the vault. */
         DataKey: {
-            /** The provider's API key; a captured sign-in's refresh token. Blank is 400. */
+            /** The provider's API key. Blank is 400. */
             key: string;
             /**
-             * The provider's wire word: a metered, keyed or series source, a captured
-             * sign-in, or a plugin whose `[sign_in]` is a key.
+             * The provider's wire word: a metered, keyed or series source, or a
+             * plugin whose `[sign_in]` is a key.
              */
             provider: string;
-            /** A captured sign-in's device token, beside its refresh token; refused for any other provider. */
-            secret?: (string | null);
         };
         /** What `link/data/link` answers: the node, and for a keyed source its plan per class. */
         DataLinked: {
@@ -7396,11 +7394,6 @@ export interface components {
             form: string;
             /** The heading its title sits under (`Brokerages`). */
             group: string;
-            /**
-             * Its post only hands the sign-in to `taji-link`: the 200 is no verdict
-             * (`link.last` is), and no kernel link waits to be cancelled.
-             */
-            handoff: boolean;
             /** A key of `refusals` to the seconds a link that failed so stays held. */
             holds: { [key: string]: number };
             /**
@@ -12430,10 +12423,7 @@ export interface components {
         };
         /** The sign-in a browser hands over unasked. */
         SignInStart: {
-            /**
-             * A venue that signs in as a public client, or a provider whose sign-in
-             * is captured off the user's browser.
-             */
+            /** A venue that signs in as a public client. */
             venue: string;
         };
         /** A kept card's count since Keep (Evidence7). */
@@ -14621,8 +14611,6 @@ export interface components {
             /** A venue this build signs in by OAuth, as `link.venues` keys it. */
             venue: string;
         };
-        /** What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running. */
-        VenueStart: (components["schemas"]["VenueLinked"] | components["schemas"]["WebStarted"]);
         /** A venue's credential to take out of the vault. */
         VenueUnlink: {
             /** That env's record alone; absent, every env's. */
@@ -15452,11 +15440,6 @@ export interface components {
             /** The other lists, in the order made. */
             shelved?: components["schemas"]["ShelvedListAsk"][];
             show: components["schemas"]["SymbolDisplay"];
-        };
-        /** A captured provider's `taji-link`, running. */
-        WebStarted: {
-            /** The provider's word. */
-            started: string;
         };
         /** Monday first, as the schedule's chips are. */
         Weekday: ("mo" | "tu" | "we" | "th" | "fr" | "sa" | "su");

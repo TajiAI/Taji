@@ -242,9 +242,6 @@ pub enum UserEvent {
     },
     /// The sign-in URL of the link in flight, once the ceremony knows it.
     LinkUrl(String),
-    /// A web sign-in's `taji-link` ended, why in words: its exit status and
-    /// its last stderr line (`kernel::reap`).
-    WebLinkEnded(String),
     /// A vault verb's derive finished on its blocking thread (`App::vault_derive`).
     /// The handler lands it only while `token` still holds `App.vaulting`;
     /// what it opened is dropped when a lock took the session meanwhile.
@@ -340,7 +337,6 @@ impl UserEvent {
             | Self::FrozenWindowLoaded(_)
             | Self::LinkCeremonyResult { .. }
             | Self::LinkUrl(_)
-            | Self::WebLinkEnded(_)
             | Self::DataSwitched
             | Self::Signaled
             | Self::TradingWake(_) => Lane::Background,
@@ -5640,7 +5636,6 @@ mod lane_tests {
                 token: 1,
             },
             UserEvent::LinkUrl("https://example.invalid".into()),
-            UserEvent::WebLinkEnded("taji link ended (exit status: 1)".into()),
             UserEvent::DataSwitched,
             UserEvent::TradingWake(crate::trading::Wake::Rebind(1)),
             UserEvent::HeldAnswered,

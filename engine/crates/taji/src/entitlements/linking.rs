@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
-use taji_brokerage::ProviderId;
 
 use crate::wire::{Reply, to_wire};
 
@@ -60,13 +59,6 @@ struct Last {
 pub struct Linking {
     in_flight: Option<InFlight>,
     last: Option<Last>,
-    /// The captured sign-in `venue/start` last spawned `taji-link` for.
-    web: Option<ProviderId>,
-    /// That `taji-link` child runs: set at its spawn, cleared once the loop
-    /// hears it ended.
-    web_child: bool,
-    /// A pair landed since that child's spawn.
-    web_posted: bool,
 }
 
 fn busy(record: &str, verb: &str) -> Reply {
@@ -147,44 +139,12 @@ impl Linking {
         self.in_flight.as_ref()
     }
 
-    /// `taji link <provider>` spawned.
-    pub fn web_spawned(&mut self, provider: ProviderId) {
-        self.web = Some(provider);
-        self.web_child = true;
-        self.web_posted = false;
-    }
-
-    /// Its child ended: one that posted no pair since its spawn is `last`,
-    /// refused with `why`; the provider it was spawned for, if it was.
-    pub fn web_ended(&mut self, why: &str) -> Option<ProviderId> {
-        self.web_child = false;
-        let provider = self.web.filter(|_| !self.web_posted)?;
-        self.landed("venue/start", provider.wire(), Some(why), None);
-        Some(provider)
-    }
-
-    /// `last` for a captured sign-in's pair, which the `taji-link` that
-    /// `venue/start` spawned posts, not the window.
-    pub fn pair_landed(&mut self, provider: ProviderId, err: Option<&str>) {
-        self.web_posted = true;
-        self.landed("data/link", provider.wire(), err, None);
-    }
-
     /// 409 `linking` naming the link in flight, `None` when idle.
     #[must_use]
     pub fn refusal(&self) -> Option<Reply> {
         self.in_flight
             .as_ref()
             .map(|held| busy(&held.record, &held.verb))
-    }
-
-    /// 409 `linking` while a captured sign-in's `taji-link` runs, which a
-    /// second one's link would end the stream of; `None` otherwise.
-    #[must_use]
-    pub fn web_refusal(&self) -> Option<Reply> {
-        self.web
-            .filter(|_| self.web_child)
-            .map(|provider| busy(provider.wire(), "venue/start"))
     }
 
     pub fn set_url(&mut self, url: String) {
@@ -242,7 +202,7 @@ impl Linking {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    /// `last` for a link that held no lock: a web sign-in's or a data key's.
+    /// `last` for a link that held no lock: a data key's.
     pub fn landed(&mut self, verb: &str, record: &str, err: Option<&str>, reason: Option<&str>) {
         self.last = Some(Last {
             verb: verb.to_string(),
@@ -642,52 +602,20 @@ mod tests {
     #[test]
     fn a_link_that_held_no_lock_lands_as_last_alone() {
         let mut linking = Linking::default();
-        linking.landed("data/link", "robinhood-agentic", Some("rejected"), None);
+        linking.landed("data/link", "databento", Some("rejected"), None);
         let (held, last) = linking.node();
         assert_eq!(held["record"], Value::Null);
         assert_eq!(
             (&last["verb"], &last["record"], &last["ok"], &last["err"]),
             (
                 &json!("data/link"),
-                &json!("robinhood-agentic"),
+                &json!("databento"),
                 &json!(false),
                 &json!("rejected")
             )
         );
         assert!(last["at_utc"].is_string());
         assert!(linking.refusal().is_none(), "no lock is taken");
-    }
-
-    #[test]
-    fn a_web_child_ended_with_no_pair_since_its_spawn_is_refused() {
-        let mut linking = Linking::default();
-        let web = taji_robinhood::provider();
-        linking.web_spawned(web);
-        assert!(linking.web_refusal().is_some());
-        assert!(linking.web_ended("ended").is_some(), "nothing landed");
-        assert!(linking.web_refusal().is_none());
-        let last = linking.node().1;
-        assert_eq!(
-            (&last["verb"], &last["record"], &last["err"]),
-            (
-                &json!("venue/start"),
-                &json!("robinhood-agentic"),
-                &json!("ended")
-            )
-        );
-        assert!(
-            linking.web_ended("again").is_some(),
-            "a refusal is not a pair posted"
-        );
-        linking.web_spawned(web);
-        linking.pair_landed(web, None);
-        assert!(linking.web_ended("ended").is_none(), "its pair landed");
-        assert_eq!(linking.node().1["ok"], true);
-        linking.web_spawned(web);
-        assert!(
-            linking.web_ended("ended").is_some(),
-            "a spawn forgets the pair before it"
-        );
     }
 
     #[test]

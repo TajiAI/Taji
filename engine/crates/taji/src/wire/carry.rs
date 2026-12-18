@@ -442,7 +442,6 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
             }),
             again: None,
             record: None,
-            handoff: false,
             opens: Vec::new(),
             hosts: Vec::new(),
         }

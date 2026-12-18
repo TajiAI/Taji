@@ -63,14 +63,6 @@ pub use venue::{
     LinkMethod, LinkRefusal, LinkVerdict, Listed, VenueArm, VenueFacts,
 };
 
-/// The fields a captured sign-in ([`Source::captured`]) is admitted under.
-pub mod captured {
-    /// The device the sign-in was issued to: the login's label, never rotated.
-    pub const DEVICE_TOKEN: &str = "device_token";
-    /// The refresh token, rotated at each grant and kept by the host.
-    pub const REFRESH_TOKEN: &str = "refresh_token";
-}
-
 /// The field names of an OAuth sign-in's record, the words the host and a plugin both spell.
 pub mod oauth {
     /// The app's client id.
@@ -79,7 +71,8 @@ pub mod oauth {
     pub const CLIENT_SECRET: &str = "client_secret";
     /// The access token, which lapses.
     pub const ACCESS_TOKEN: &str = "access_token";
-    pub use super::captured::REFRESH_TOKEN;
+    /// The refresh token, rotated at each grant and kept by the host.
+    pub const REFRESH_TOKEN: &str = "refresh_token";
 }
 
 /// What a provider's order book covers for an instrument class: levels per side
@@ -217,8 +210,6 @@ pub struct Facts {
     pub streams_spreads: bool,
     /// What it is seated on.
     pub seat: Seat,
-    /// Whether its data is off until its setting `data.<id>` is `true`.
-    pub opt_in: bool,
     /// What its vendor's docs and specs offer, for `data/coverage`; `None`
     /// declares none.
     pub offer: Option<&'static offer::Offer>,
@@ -251,9 +242,6 @@ pub enum Seat {
         /// Whether its reads ask the vault for the key again.
         anew: bool,
     },
-    /// A sign-in captured off the user's browser, sealed under its id and rotated by the host;
-    /// carries as `Key { anew: true }`.
-    Captured,
     /// The login a row of the venue under its id seals.
     Venue,
     /// The session the arm of the venue under its id holds ([`Source::in_session`]); boot and an
@@ -268,16 +256,16 @@ impl Seat {
         matches!(self, Self::Keyless | Self::Asked)
     }
 
-    /// Seated on a record sealed under its own id: a key or a captured sign-in.
+    /// Seated on a record sealed under its own id: a key.
     #[must_use]
     pub const fn record(self) -> bool {
-        matches!(self, Self::Key { .. } | Self::Captured)
+        matches!(self, Self::Key { .. })
     }
 
     /// Whether its reads ask the vault for the record again.
     #[must_use]
     pub const fn anew(self) -> bool {
-        matches!(self, Self::Key { anew: true } | Self::Captured)
+        matches!(self, Self::Key { anew: true })
     }
 }
 
@@ -339,7 +327,6 @@ impl Facts {
         live_lag_s: None,
         streams_spreads: false,
         seat: Seat::Keyless,
-        opt_in: false,
         offer: None,
         releases: None,
         process: false,
@@ -601,19 +588,12 @@ pub trait Source: Any + Send + Sync {
         &[]
     }
 
-    /// Whether its record is a sign-in captured off the user's own browser
-    /// session, a `{key: refresh token, secret: device token}` pair the host
-    /// admits and keeps rotated, rather than a data key.
-    fn captured(&self) -> bool {
-        self.facts().seat == Seat::Captured
-    }
-
     /// A [`Seat::Session`] source: whether its venue's arm holds a session now.
     fn in_session(&self, _cx: &Cx) -> bool {
         false
     }
 
-    /// The vendor's verdict on `login`'s key or captured sign-in before it is
+    /// The vendor's verdict on `login`'s key before it is
     /// sealed and the plan it grants, no plan where the probe after the seat
     /// learns it; `None` where this source checks no key so. What it probed
     /// through is kept for the next [`Source::seat`] on that login.
