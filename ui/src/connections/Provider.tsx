@@ -136,6 +136,21 @@ function OptionRow({ provider, option, off }: { provider: string; option: Linked
           Reopen
         </Button>
       )}
+      {option.signed_in && (
+        <Button
+          variant="glass"
+          size="small"
+          data-eid={`prov.page.opt.${option.key}.sign_out`}
+          aria-label={`Sign out of ${option.label}`}
+          onClick={async () => {
+            say(null);
+            const answer = await verb("link/data/sign_out", { provider, option: option.key });
+            if (answer.status !== 200) say(refusal(answer.status, answer.body));
+          }}
+        >
+          Sign out of {option.label}
+        </Button>
+      )}
       <Said words={said} eid={`prov.page.opt.${option.key}.reopen.said`} />
     </div>
   );

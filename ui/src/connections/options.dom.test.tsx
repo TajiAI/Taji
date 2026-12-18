@@ -65,3 +65,17 @@ test("a note state shows as is, with no Reopen", async () => {
   expect(find("prov.page.opt.legend.state")!.textContent).toBe("Chrome is open");
   expect(find("prov.page.opt.legend.reopen")).toBeNull();
 });
+
+test("a signed-in option shows Sign out and posts link/data/sign_out", async () => {
+  await mount({ signed_in: true });
+  const button = find("prov.page.opt.legend.sign_out")!;
+  expect(button.textContent).toBe("Sign out of Robinhood Legend");
+  await press(button);
+  await until(() => posts.length > 0);
+  expect(posts.filter(([url]) => url.endsWith("/link/data/sign_out")).map(([, body]) => body)).toEqual([{ provider: "edgar", option: "legend" }]);
+});
+
+test("an option not signed in shows no Sign out", async () => {
+  await mount({ signed_in: false });
+  expect(find("prov.page.opt.legend.sign_out")).toBeNull();
+});
