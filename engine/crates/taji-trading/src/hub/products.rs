@@ -2210,15 +2210,15 @@ pub(crate) fn next_open(class: InstrumentClass, now: i64) -> i64 {
         .unwrap_or(day_on)
 }
 
-/// `fetch`'s answer stamped with `provider` and the instant it landed: a
-/// vendor slower than a reuse bound would otherwise file an answer already
-/// stale.
+/// `fetch`'s answer stamped with `provider` and the instant it landed, timed on
+/// tokio's clock (a paused one in a test): a vendor slower than a reuse bound
+/// would otherwise file an answer already stale.
 async fn landed<F: Future<Output = Result<Value, TradingError>>>(
     provider: ProviderId,
     now: i64,
     fetch: impl FnOnce() -> F,
 ) -> Result<(i64, Value), TradingError> {
-    let asked = std::time::Instant::now();
+    let asked = tokio::time::Instant::now();
     let mut body = fetch().await?;
     // A raw answer states when its pull landed: its replay stamps the same.
     let at = body["fetched_at_utc"].as_i64().unwrap_or_else(|| {
@@ -5205,24 +5205,27 @@ mod tests {
     /// A now answer's bound runs from its answer, not its ask: a vendor slower
     /// than a second (IB's chain frame after hours) is stamped when it
     /// lands, so it is reused a bound past that.
-    #[test]
-    fn a_slow_now_answer_is_stamped_when_it_arrives() {
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_now_answer_is_stamped_when_it_arrives() {
         let (_tmp, store) = store();
-        let fetch = || {
-            std::thread::sleep(std::time::Duration::from_millis(1100));
+        let fetch = || async {
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
             Ok(json!({ "symbol": "AAPL", "contracts": [] }))
         };
         let chains = ask(DataProduct::Chains, None, None);
-        let first =
-            serve_now(&chains, taji_alpaca::provider(), &store, SATURDAY, &fetch).expect("first");
-        assert!(first["fetched_at_utc"].as_i64() >= Some(SATURDAY + 1));
-        let held = serve_now(
+        let first = super::serve_now(&chains, taji_alpaca::provider(), &store, SATURDAY, fetch)
+            .await
+            .expect("first");
+        assert_eq!(first["fetched_at_utc"], SATURDAY + 1);
+        store.settled().expect("landed");
+        let held = super::serve_now(
             &chains,
             taji_alpaca::provider(),
             &store,
             SATURDAY + 5,
-            &|| unreachable!("reused 5 s from its landing"),
+            || async { unreachable!("reused 5 s from its landing") },
         )
+        .await
         .expect("held");
         assert_eq!(held["source"], "cache");
     }
