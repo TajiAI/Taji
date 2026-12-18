@@ -33,7 +33,7 @@
   /* 4.5:1 on what they rest on (tokens.test.ts) */
   --ink:   #e5e6e8;
   --ink-2: #b4b4b8;  /* body and secondary text, column heads: ~9:1 on --ground, 4.5:1 on the hover and pressed fills too */
-  --ink-3: #818286;  /* hints, disabled: 4.5:1 on the grounds, cards and glass; never the only carrier of a fact */
+  --ink-3: #8f9094;  /* hints, disabled: 4.5:1 on the grounds, cards, glass, menus and the hover and active fills; never the only carrier of a fact */
   --ink-on:    #f2f2f2;  /* a menu's current row, inverted, its words --ground */
   --ink-on-2:  #5c5c5c;  /* that row's secondary words: ~6:1 on --ink-on */
   --ink-day:   #000000;  /* a picked calendar day's number on --ink-on */
@@ -311,7 +311,7 @@
 /* More contrast: the hint ink at 4.5:1 on every fill it rests on, the hairlines and the well's rim a step up, the thumb
    with them, a focused field's rim 2px in --ink-2 (tokens.test.ts) */
 @media (prefers-contrast: more){
-  :root{ --ink-3: #8c8c8c; --scrollbar-thumb: #8c8c8c; --line: var(--line-strong); --field-focus: var(--ink-2); --rim-focus: inset 0 0 0 2px var(--field-focus); --rim-well: inset 0 0 0 1px rgb(255 255 255 / 16%), inset 0 -1px 0 rgb(255 255 255 / 28%); }
+  :root{ --ink-3: #9d9ea1; --scrollbar-thumb: #8c8c8c; --line: var(--line-strong); --field-focus: var(--ink-2); --rim-focus: inset 0 0 0 2px var(--field-focus); --rim-well: inset 0 0 0 1px rgb(255 255 255 / 16%), inset 0 -1px 0 rgb(255 255 255 / 28%); }
 }
 /* A registered property reaches every element of its document, so it is registered here, where every realm that loads
    the tokens (the window, a framed plugin's kit.css) has it: a sideways scroll's end fade, run off the scroll itself
