@@ -60410,6 +60410,7 @@
             "index",
             "future",
             "option",
+            "crypto",
             "future_option"
           ],
           "columns": [

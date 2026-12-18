@@ -107,6 +107,11 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     ),
     (InstrumentClass::Equity, DataProduct::Details, Span::History),
     (InstrumentClass::Crypto, DataProduct::Details, Span::History),
+    (
+        InstrumentClass::Crypto,
+        DataProduct::Statistics,
+        Span::History,
+    ),
 ];
 
 /// The optional columns its decoders fill, per class and product; the tests
@@ -131,12 +136,15 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Quotes,
         &["bid", "ask", "last", "volume"],
     ),
-    // `mark_price` and `open_price` are dropped; a side of zero is no side.
+    // A side of zero is no side; `open_price` is the pair's `statistics`, and `mark_price` is dropped: the mid is
+    // the kernel's, off the bid and ask.
     (
         InstrumentClass::Crypto,
         DataProduct::Quotes,
         &["bid", "ask"],
     ),
+    // `get_crypto_quotes` states no high, low or volume.
+    (InstrumentClass::Crypto, DataProduct::Statistics, &["open"]),
     (
         InstrumentClass::Option,
         DataProduct::Quotes,
@@ -431,7 +439,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
             &[DataProduct::Bars, DataProduct::Trades],
         ),
     ],
-    inputs: reference_rows::frames,
+    inputs,
     formats: &FORMATS,
     // Its reads go to the one host its orders do.
     permits: 20,
@@ -462,6 +470,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         DataProduct::Screener,
         DataProduct::Ipos,
         DataProduct::Depth,
+        DataProduct::Statistics,
     ],
     // Its book, off a poll.
     polled: &[DataProduct::Depth],
@@ -487,6 +496,31 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     ..plugin::Facts::NONE
 };
 
+/// What [`typed_rows`] reads of a `product` body: a `statistics` body's own rows, named as Taji names the pair
+/// (the venue answers `BTCUSD`), else the tool frames it carries.
+fn inputs(product: DataProduct, body: &Value) -> Vec<Value> {
+    match product {
+        DataProduct::Statistics => vec![body.clone()],
+        _ => reference_rows::frames(product, body),
+    }
+}
+
+/// A `statistics` body's rows ([`read`]'s), each `{symbol, stat, price, ts_utc}`.
+fn statistics_rows(raw: &Value, seen: i64) -> Vec<reference::statistics::Row> {
+    (raw["rows"].as_array().into_iter().flatten())
+        .filter_map(|row| {
+            Some(reference::statistics::Row {
+                symbol: row["symbol"].as_str()?.to_string(),
+                ts_event: row["ts_utc"].as_i64()?.saturating_mul(1_000_000_000),
+                ts_init: seen.saturating_mul(1_000_000_000),
+                stat: Some(reference::Stat::of_word(row["stat"].as_str()?)?),
+                price: px::from_json(&row["price"]),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// `raw`'s typed rows of `product`.
 fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
     use reference_rows::{
@@ -503,6 +537,7 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         DataProduct::Earnings => plugin::Rows::Earnings(earnings_rows(raw, seen)),
         DataProduct::Screener => plugin::Rows::Screener(screener_rows(raw, seen)),
         DataProduct::Depth => plugin::Rows::Depth(depth_rows(raw, seen)),
+        DataProduct::Statistics => plugin::Rows::Statistics(statistics_rows(raw, seen)),
         _ => plugin::Rows::None,
     }
 }
@@ -878,12 +913,13 @@ fn poller(session: Arc<McpSession>) -> Arc<RhPoller> {
 }
 
 /// One product off the linked grant, as `{rows}`, that [`raw_read`] keeps no
-/// answer of: the book (read through) and a symbol's earnings over a span, whose
-/// `reach_utc` a replay does not carry. What it has no tool for —
+/// answer of: the book (read through), a symbol's earnings over a span, whose
+/// `reach_utc` a replay does not carry, and a pair's statistics as they stand
+/// ([`crypto_statistics`]). What it has no tool for —
 /// historical quotes (`quotes` with a `from`) among them — passes to the next
 /// provider.
 pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
-    use DataProduct::{Depth, Earnings, Quotes};
+    use DataProduct::{Depth, Earnings, Quotes, Statistics};
     use InstrumentClass::{Crypto, Equity, Index, Option as Opt};
 
     let now = taji_plugin::clock::now().as_second();
@@ -891,7 +927,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     match (ask.product, ask.class) {
         (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
         (Quotes, Equity | Opt | Index | Crypto) if ask.from.is_none() => {}
-        (Depth | Earnings, Equity) => {}
+        (Depth | Earnings, Equity) | (Statistics, Crypto) => {}
         _ => return Err(VendorError::NoSource(ask.product.wire().to_string())),
     }
     if ask.product == Depth && ask.to.is_some_and(|to| to < now - BOOK_LAG_SECS) {
@@ -910,6 +946,16 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
                 let call = DataCall::EarningsResults(One::earnings_results(symbol));
                 framed(session, Ok(call), |f| {
                     earnings::decode_earnings(f).map(|answer| earnings_json(&answer))
+                })
+                .await
+            }
+            (Statistics, Crypto) => {
+                let key = ask.asked.as_ref().map(Subject::key).unwrap_or_default();
+                let call = mcp::calls::CryptoQuotes::new(std::slice::from_ref(symbol))
+                    .map(DataCall::CryptoQuotes);
+                framed(session, call, |f| {
+                    market::decode_crypto_quotes(f, symbol)
+                        .map(|rows| crypto_statistics(&rows, &key))
                 })
                 .await
             }
@@ -935,6 +981,18 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     }
     body["vendor"] = frames.into();
     Ok(body)
+}
+
+/// A pair's `statistics` rows off its decoded `get_crypto_quotes` rows, named `key`: its `open`, where stated. The
+/// tool states no high, low or volume.
+fn crypto_statistics(quotes: &[Value], key: &str) -> Vec<Value> {
+    (quotes.iter())
+        .filter(|quote| !quote["open"].is_null())
+        .map(|quote| {
+            json!({"symbol": key, "stat": reference::Stat::Open.word(), "price": quote["open"],
+                "ts_utc": quote["ts_utc"]})
+        })
+        .collect()
 }
 
 /// The `instrument` row of the continuous future the window's chart holds: it trades as the dated contract the chart's
@@ -1652,6 +1710,40 @@ pub(crate) mod tests {
         assert_eq!(book.ts_event, Some(1_789_480_801_000_000_000));
     }
 
+    /// A pair's `statistics` is its `open_price`, named as Taji names the pair, stamped `updated_at`; a pair the tool
+    /// states no open for has no row.
+    #[test]
+    fn a_pairs_statistics_is_its_open_off_get_crypto_quotes() {
+        let frame = json!({"result": {"structuredContent": {"data": {"results": [{
+            "symbol": "BTCUSD", "id": "x", "bid_price": "100000", "bid_time": "2026-09-15T14:00:01Z",
+            "ask_price": "100100", "ask_time": "2026-09-15T14:00:00Z", "mark_price": "100050",
+            "open_price": "84000", "updated_at": "2026-09-15T14:00:01Z"}]}}}});
+        let quotes = market::decode_crypto_quotes(&frame, "BTC-USD").expect("a row");
+        let body = json!({"rows": crypto_statistics(&quotes, "BTC/USD"), "vendor": [frame]});
+        let raws = inputs(DataProduct::Statistics, &body);
+        let plugin::Rows::Statistics(rows) = typed_rows(DataProduct::Statistics, &raws[0], SEEN)
+        else {
+            panic!("statistics rows");
+        };
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.symbol.as_str(), r.stat, r.price, r.ts_event))
+                .collect::<Vec<_>>(),
+            [(
+                "BTC/USD",
+                Some(reference::Stat::Open),
+                Some(84000.into()),
+                1_789_480_801_000_000_000
+            )]
+        );
+        assert_eq!(rows[0].ts_init, SEEN * 1_000_000_000);
+        holds(InstrumentClass::Crypto, DataProduct::Statistics, &rows);
+
+        let mut unopened = quotes;
+        unopened[0]["open"] = Value::Null;
+        assert!(crypto_statistics(&unopened, "BTC/USD").is_empty());
+    }
+
     /// A SPY row shaped as the vendor's at 2026-10-29 22:17Z, its figures made up: the
     /// regular last 100.00 at the 19:59:59Z close, `extended` the (price, time)
     /// of its extended last, if any.
@@ -1847,7 +1939,8 @@ pub(crate) mod tests {
     }
 
     /// An equity quote off the window's rows, beside the poll's, fills what [`FACTS`] declares; a print fills no
-    /// optional trades column.
+    /// optional trades column. Neither states sizes, though the page's row does, so a symbol moving between them
+    /// never flips one to null.
     #[test]
     fn the_windows_quotes_and_prints_fill_what_facts_declares() {
         let window = WindowStream::window(crate::window::stream::tests::end());
@@ -1856,7 +1949,7 @@ pub(crate) mod tests {
         let mut tape = window.hold_ticks(&aapl, DataProduct::Trades).unwrap();
         window.serve(["AAPL".to_string()].into());
         window.deliver_ticks(vec![
-            json!({"askPrice": 190.2, "askTime": 1_800_000_000_000_i64, "bidPrice": 190.1, "bidTime": 1_800_000_000_000_i64, "eventSymbol": "AAPL", "eventType": "Quote"}),
+            json!({"askPrice": 190.2, "askSize": 300.0, "askTime": 1_800_000_000_000_i64, "bidPrice": 190.1, "bidSize": 200.0, "bidTime": 1_800_000_000_000_i64, "eventSymbol": "AAPL", "eventType": "Quote"}),
             json!({"dayVolume": 1000.0, "price": 190.15, "time": 1_800_000_000_100_i64, "eventSymbol": "AAPL", "eventType": "Trade"}),
         ]);
         let mut pair: plugin::Pair = (None, None);
@@ -1879,6 +1972,10 @@ pub(crate) mod tests {
             &polled,
             7,
         );
+        for (book, _) in [&polled, &pair] {
+            let book = book.as_ref().expect("a book");
+            assert_eq!((book.bid_size, book.ask_size), (None, None));
+        }
         holds(
             InstrumentClass::Equity,
             DataProduct::Quotes,

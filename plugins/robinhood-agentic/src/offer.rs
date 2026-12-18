@@ -1,5 +1,5 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, Chains, Depth, Earnings, Fundamentals, Instrument, Quotes, Screener, Search,
+    Bars, Chains, Depth, Earnings, Fundamentals, Instrument, Quotes, Screener, Search, Statistics,
 };
 use taji_plugin::vendor::brokerage::{
     InstrumentClass, OrderCoverage, OrderWord, SessionSet, TifWord, Tri,
@@ -46,8 +46,12 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
         // `search` takes `asset_type: market_index | currency_pair`, each read
         // 2026-09-28.
         InstrumentClass::Index => (vec![Bars, Search], vec![Quotes], Some(DOC)),
-        // The BTC-USD pair's `instrument`, read 2026-09-28.
-        InstrumentClass::Crypto => (vec![Search, Instrument], vec![Quotes], Some(DOC)),
+        // The BTC-USD pair's `instrument`, read 2026-09-28; its `statistics` open off `get_crypto_quotes`.
+        InstrumentClass::Crypto => (
+            vec![Search, Instrument, Statistics],
+            vec![Quotes],
+            Some(DOC),
+        ),
         // No tool in `tools/list` names a future; its live bars, and the front contract a continuous trades as, are
         // the Legend window's.
         InstrumentClass::Future => (vec![Instrument], Vec::new(), None),

@@ -10,8 +10,8 @@
 //! venue quotes overnight) or `get_crypto_quotes` (around the clock), so a full
 //! class costs 2 calls a second and each symbol is asked every 1.5 s, and ten
 //! symbols cost one call in three ticks (0.67 a second). A subscribe asks the
-//! venue nothing; a symbol the venue silently drops lapses its hold at the poll,
-//! the sender dropped.
+//! venue nothing; a symbol the venue silently drops from an answer naming
+//! others lapses its hold at the poll, the sender dropped.
 //!
 //! While a depth consumer holds one, `get_equity_price_book` for every held
 //! book symbol (at most the tool's 4) in one call every other tick over the
@@ -399,7 +399,8 @@ fn quote_step(
     out
 }
 
-/// The held symbols of one answer's chunk it has no row for: the venue dropped them.
+/// The held symbols of one answer's chunk it has no row for while it names
+/// others: the venue dropped them. An answer naming none drops none.
 fn absent(asked: &[String], answer: &[Value], shape: &QuoteShape) -> Vec<String> {
     let named: BTreeSet<String> = answer
         .iter()
@@ -408,6 +409,9 @@ fn absent(asked: &[String], answer: &[Value], shape: &QuoteShape) -> Vec<String>
             row[shape.named_by].as_str().map(shape.key)
         })
         .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
     asked
         .iter()
         .filter(|symbol| !named.contains(&(shape.key)(symbol)))
@@ -2136,6 +2140,10 @@ pub(crate) mod tests {
             .subscribe_crypto_quotes("ZZZ-USD")
             .await
             .expect("held");
+        let mut btc = poller
+            .subscribe_crypto_quotes("BTC-USD")
+            .await
+            .expect("held");
         fake.dropped.lock().expect("dropped").push("ZZZZ".into());
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(matches!(
@@ -2147,9 +2155,20 @@ pub(crate) mod tests {
             Err(broadcast::error::TryRecvError::Closed)
         ));
         assert_eq!(aapl.try_recv().expect("AAPL's row")["symbol"], "AAPL");
+        assert_eq!(btc.try_recv().expect("BTC's row")["symbol"], "BTCUSD");
         assert!(poller.held().quotes.contains_key("AAPL"));
         assert_eq!(status.try_recv().ok(), Some(StreamStatus::Connected));
         assert!(status.try_recv().is_err(), "no disconnect");
+    }
+
+    /// An answer naming no symbol is no drop: only one naming others drops the rest.
+    #[test]
+    fn an_empty_quote_answer_lapses_no_symbol_of_its_chunk() {
+        let asked = ["AAPL".to_string(), "ZZZZ".to_string()];
+        assert!(absent(&asked, &[], &EQUITY_QUOTE).is_empty());
+        assert!(absent(&asked[..1], &[], &CRYPTO_QUOTE).is_empty());
+        let named = [quote_of("AAPL", "2026-09-15T14:00:00Z")];
+        assert_eq!(absent(&asked, &named, &EQUITY_QUOTE), ["ZZZZ"]);
     }
 
     #[tokio::test(start_paused = true)]

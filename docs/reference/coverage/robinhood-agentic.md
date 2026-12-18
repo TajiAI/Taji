@@ -125,7 +125,7 @@ Adapter: built · paper credential record: no · live: yes
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
-| statistics | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| statistics | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | status | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | sent / — / — | — / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
@@ -190,3 +190,4 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - crypto instrument: class, currency, tick_size, quantity_step, min_quantity, tradable, halted
 - crypto quotes: bid, ask
 - crypto search: provider, name, class
+- crypto statistics: open
