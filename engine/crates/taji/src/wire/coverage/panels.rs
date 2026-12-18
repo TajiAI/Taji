@@ -1147,6 +1147,7 @@ pub(super) fn order(
         unseated: Vec::new(),
         off: Vec::new(),
         down: Vec::new(),
+        option_down: Vec::new(),
         ties: ties::build(),
     };
     source::order(g, span, class, &Policy::default(), &held)
