@@ -1399,7 +1399,7 @@ pub(crate) mod tests {
         quoting(answer, |_| Vec::new(), open)
     }
 
-    fn quoting(
+    pub(crate) fn quoting(
         answer: impl FnMut(usize) -> Result<Vec<RawSeries>, BrokerageError> + Send + 'static,
         quote_answer: impl FnMut(usize) -> Vec<Value> + Send + 'static,
         open: bool,
@@ -1624,7 +1624,7 @@ pub(crate) mod tests {
         fake.calls.lock().expect("calls").clone()
     }
 
-    fn quote_calls(fake: &Fake) -> Vec<Vec<String>> {
+    pub(crate) fn quote_calls(fake: &Fake) -> Vec<Vec<String>> {
         fake.quote_calls.lock().expect("calls").clone()
     }
 
@@ -1633,7 +1633,7 @@ pub(crate) mod tests {
         quote_of("AAPL", bid_at)
     }
 
-    fn quote_of(symbol: &str, bid_at: &str) -> Value {
+    pub(crate) fn quote_of(symbol: &str, bid_at: &str) -> Value {
         serde_json::json!({
             "symbol": symbol,
             "last_trade_price": "100",

@@ -1,5 +1,5 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible), the
+//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible), the
 //! latest layouts read, and the robinhood.com scripts the page loaded (Legend's build).
 //! No I/O and no clock: the caller passes the time and fetches the body asked for.
 
@@ -22,6 +22,8 @@ const VISIBLE_UNDER_MS: u64 = 5_600;
 pub(crate) enum Out {
     /// One frame's live `=m` rows.
     Bars(Vec<Value>),
+    /// One frame's `Quote`, `Trade` and `TradeETH` rows.
+    Ticks(Vec<Value>),
     /// A deep `Candle` add: the bare symbol and its period.
     Added { symbol: String, period: String },
     /// A finished `/hippo/bw/layouts` read whose body the caller should fetch.
@@ -282,7 +284,7 @@ impl Tap {
             Frame::Other => return Vec::new(),
         };
         self.heard = Some(now_ms);
-        let mut live = Vec::new();
+        let (mut live, mut ticks) = (Vec::new(), Vec::new());
         for mut row in rows {
             let Some((kind, symbol)) = dxlink::keyed(&row) else {
                 continue;
@@ -290,6 +292,10 @@ impl Tap {
             let key = (kind, symbol.to_string());
             if self.held(&key) {
                 self.last_row.insert(key, now_ms);
+            }
+            if matches!(kind, Kind::Quote | Kind::Trade | Kind::TradeEth) {
+                ticks.push(row);
+                continue;
             }
             if kind != Kind::Candle {
                 continue;
@@ -324,11 +330,14 @@ impl Tap {
                 live.push(row);
             }
         }
-        if live.is_empty() {
-            Vec::new()
-        } else {
-            vec![Out::Bars(live)]
+        let mut out = Vec::new();
+        if !live.is_empty() {
+            out.push(Out::Bars(live));
         }
+        if !ticks.is_empty() {
+            out.push(Out::Ticks(ticks));
+        }
+        out
     }
 }
 
@@ -499,6 +508,29 @@ mod tests {
                 _ => Vec::new(),
             })
             .collect()
+    }
+
+    /// A frame's `Quote`, `Trade` and `TradeETH` rows go out together, apart from its live bars; other kinds stay.
+    #[test]
+    fn quote_and_trade_rows_go_out_as_ticks_beside_the_bars() {
+        let mut tap = live(AAPL_M);
+        let quote =
+            json!({"askPrice": 1.1, "bidPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Quote"});
+        let trade = json!({"price": 1.05, "dayVolume": 10.0, "time": 1, "eventSymbol": "AAPL", "eventType": "Trade"});
+        let eth = json!({"price": 1.06, "dayVolume": 11.0, "time": 2, "eventSymbol": "AAPL", "eventType": "TradeETH"});
+        let summary = json!({"dayOpenPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Summary"});
+        let out = received(
+            &mut tap,
+            vec![
+                quote.clone(),
+                candle(AAPL_M, 60_000, 0),
+                trade.clone(),
+                summary,
+                eth.clone(),
+            ],
+        );
+        assert_eq!(bars(&out), [60_000]);
+        assert_eq!(out.last(), Some(&Out::Ticks(vec![quote, trade, eth])));
     }
 
     #[test]

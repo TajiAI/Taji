@@ -9,7 +9,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | Data | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo |
 |---|---|---|---|---|---|---|---|---|
 | bars | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / — / — |
-| trades | sent / sent / — | — / sent / — | sent / offered / — | — / — / — | sent / sent / — | sent / sent / — | — / — / — | — / sent / — |
+| trades | sent / sent / — | — / sent / — | sent / offered / — | — / sent / — | sent / sent / — | sent / sent / — | — / — / — | — / sent / — |
 | quotes | sent / sent / sent | — / sent / sent | sent / offered / — | — / sent / sent | sent / sent / sent | sent / sent / sent | — / sent / sent | — / sent / sent |
 | depth | — / — / — | — / sent / — | sent / offered / — | — / sent / sent | — / — / — | — / sent / — | — / sent / — | — / — / — |
 | corporate_actions | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
@@ -61,6 +61,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | halted | — | filled | — | — | — | filled | filled | — |
 | last | filled | filled | — | filled | — | filled | filled | filled |
 | last_conditions | filled | — | — | — | — | — | — | — |
+| volume | — | — | — | filled | — | — | — | — |
 
 ## equity depth fields
 
@@ -259,7 +260,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | Data | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo |
 |---|---|---|---|---|---|---|---|---|
 | bars | — / — / — | sent / sent / — | sent / offered / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / — / — | sent / — / — |
-| trades | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / sent / — |
+| trades | — / — / — | — / — / — | offered / — / — | — / sent / — | — / — / — | — / — / — | — / — / — | — / sent / — |
 | quotes | — / — / — | — / sent / sent | offered / offered / — | — / sent / sent | — / sent / sent | — / sent / sent | — / sent / sent | — / sent / sent |
 | screener | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | search | — / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
@@ -637,7 +638,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | Data | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo |
 |---|---|---|---|---|---|---|---|---|
 | bars | sent / sent / — | sent / sent / — | — / — / — | — / sent / — | sent / sent / — | sent / sent / — | — / — / — | sent / — / — |
-| trades | sent / sent / — | — / — / — | — / — / — | — / — / — | sent / sent / — | sent / sent / — | — / — / — | — / sent / — |
+| trades | sent / sent / — | — / — / — | — / — / — | — / sent / — | sent / sent / — | sent / sent / — | — / — / — | — / sent / — |
 | quotes | sent / sent / sent | — / sent / sent | — / — / — | — / sent / sent | — / sent / sent | sent / sent / sent | — / — / — | — / sent / sent |
 | depth | — / sent / sent | — / — / — | — / — / — | — / — / — | — / offered / — | — / sent / — | — / — / — | — / — / — |
 | screener | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — |

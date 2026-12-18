@@ -38,6 +38,15 @@ fn the_readme_says_the_window_is_unofficial() {
     );
 }
 
+/// A window's end whose wakes no one reads.
+pub(crate) fn end() -> WindowEnd {
+    WindowEnd {
+        orders: mpsc::unbounded_channel().0,
+        down: Arc::default(),
+        refusals: Box::leak(Box::default()),
+    }
+}
+
 /// A window stream and the window's side of it: its wakes and its `down`.
 fn window() -> (
     WindowStream,
@@ -253,4 +262,168 @@ impl taji_plugin::launch::Launch for Unanswered {
 pub(crate) fn shared(launch: &Arc<Unanswered>, dir: &std::path::Path) -> Arc<Shared> {
     let sidecar = taji_plugin::launch::Sidecar::new("window", launch.clone());
     Arc::new(Shared::new(sidecar, dir.join("robinhood-window")))
+}
+
+fn trade(kind: &str, symbol: &str, time_ms: i64, price: f64, day_volume: f64) -> Value {
+    json!({"dayVolume": day_volume, "price": price, "time": time_ms, "eventSymbol": symbol, "eventType": kind})
+}
+
+fn book(symbol: &str, bid: f64, ask: f64, time_ms: i64) -> Value {
+    json!({"askPrice": ask, "askSize": 100.0, "askTime": time_ms, "bidPrice": bid, "bidSize": 100.0, "bidTime": time_ms, "eventSymbol": symbol, "eventType": "Quote"})
+}
+
+/// Every event `rx` holds now.
+fn drained(rx: &mut broadcast::Receiver<TickEvent>) -> Vec<TickEvent> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+fn printed(events: &[TickEvent]) -> Vec<(Option<i64>, Decimal)> {
+    (events.iter())
+        .filter_map(|event| match event {
+            TickEvent::Trade(t) => Some((t.ts_event, t.price)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tape: `Trade` and `TradeETH` rows go out as size-less prints in order, each once; a reconnect's snapshot,
+/// which resends the last print, and an older row are dropped, and the prints after it follow.
+#[tokio::test]
+async fn a_tape_of_trade_rows_prints_each_once_in_order_across_a_reconnect() {
+    let (stream, mut orders, _) = window();
+    let mut tape = (stream.hold_ticks(&subject("equity:AAPL"), DataProduct::Trades)).unwrap();
+    woken(&mut orders);
+    let ms = 1_800_000_000_000_i64;
+    stream.deliver_ticks(vec![
+        trade("Trade", "AAPL", ms, 190.0, 1_000.0),
+        trade("Trade", "AAPL", ms + 250, 190.1, 1_100.0),
+        trade("Trade", "MSFT", ms + 260, 400.0, 9.0),
+        trade("Trade", "AAPL", ms + 500, 190.2, 1_300.0),
+    ]);
+    // The md socket reconnects: its snapshot resends the last print, and the extended last is older.
+    stream.deliver_ticks(vec![
+        trade("TradeETH", "AAPL", ms - 60_000, 189.0, 50.0),
+        trade("Trade", "AAPL", ms + 500, 190.2, 1_300.0),
+    ]);
+    stream.deliver_ticks(vec![
+        trade("Trade", "AAPL", ms + 750, 190.3, 1_350.0),
+        trade("TradeETH", "AAPL", ms + 1_000, 190.4, 1_400.0),
+    ]);
+    let events = drained(&mut tape);
+    let ns = |at: i64| Some((ms + at) * 1_000_000);
+    let d = |s: &str| s.parse::<Decimal>().unwrap();
+    assert_eq!(
+        printed(&events),
+        [
+            (ns(0), d("190")),
+            (ns(250), d("190.1")),
+            (ns(500), d("190.2")),
+            (ns(750), d("190.3")),
+            (ns(1_000), d("190.4")),
+        ]
+    );
+    for event in &events {
+        let TickEvent::Trade(t) = event else {
+            panic!("a trades hold takes prints alone: {event:?}");
+        };
+        assert_eq!((t.symbol.as_str(), t.size), ("AAPL", None));
+        assert_eq!(t.class, InstrumentClass::Equity);
+    }
+}
+
+/// A quote hold takes the book and the last only while the window serves the symbol; each quote carries the newest
+/// print's day volume, re-sent when a print moves it.
+#[tokio::test]
+async fn quotes_go_out_only_while_served_with_the_day_volume() {
+    let (stream, _orders, _) = window();
+    let aapl = subject("equity:AAPL");
+    let mut quotes = (stream.hold_ticks(&aapl, DataProduct::Quotes)).unwrap();
+    let ms = 1_800_000_000_000_i64;
+    stream.deliver_ticks(vec![
+        book("AAPL", 190.0, 190.1, ms),
+        trade("Trade", "AAPL", ms, 190.05, 1_000.0),
+    ]);
+    assert!(drained(&mut quotes).is_empty(), "not served");
+    assert!(!stream.serves(&aapl));
+
+    stream.serve(["AAPL".to_string()].into());
+    assert!(stream.serves(&aapl));
+    stream.deliver_ticks(vec![
+        book("AAPL", 190.1, 190.2, ms + 100),
+        trade("Trade", "AAPL", ms + 200, 190.15, 1_200.0),
+    ]);
+    let events = drained(&mut quotes);
+    let d = |s: &str| s.parse::<Decimal>().unwrap();
+    let books: Vec<_> = (events.iter())
+        .filter_map(|event| match event {
+            TickEvent::Quote(q) => Some((q.bid_price, q.ask_price, q.volume, q.ts_event)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        books,
+        [
+            (
+                Some(d("190.1")),
+                Some(d("190.2")),
+                Some(d("1000")),
+                Some((ms + 100) * 1_000_000)
+            ),
+            (
+                Some(d("190.1")),
+                Some(d("190.2")),
+                Some(d("1200")),
+                Some((ms + 100) * 1_000_000)
+            ),
+        ]
+    );
+    assert_eq!(
+        printed(&events),
+        [(Some((ms + 200) * 1_000_000), d("190.15"))]
+    );
+
+    stream.serve(BTreeSet::new());
+    stream.deliver_ticks(vec![book("AAPL", 190.2, 190.3, ms + 300)]);
+    assert!(drained(&mut quotes).is_empty(), "served no more");
+}
+
+/// What the ready tick places: each symbol held per product, its class and spelling.
+#[tokio::test]
+async fn held_names_each_symbol_by_product_class_and_row_spelling() {
+    let (stream, _orders, _) = window();
+    let _a = (stream.hold_ticks(&subject("equity:AAPL"), DataProduct::Quotes)).unwrap();
+    let _s = (stream.hold_ticks(&subject("index:$SPX"), DataProduct::Trades)).unwrap();
+    let _b = (stream.hold_ticks(&subject("crypto:BTC/USD"), DataProduct::Trades)).unwrap();
+    assert_eq!(
+        stream.held(DataProduct::Quotes),
+        [(InstrumentClass::Equity, "AAPL".to_string())].into()
+    );
+    assert_eq!(
+        stream.held(DataProduct::Trades),
+        [
+            (InstrumentClass::Index, "SPX".to_string()),
+            (InstrumentClass::Crypto, "BTC/USD:CXBITS".to_string()),
+        ]
+        .into()
+    );
+    let refused = stream.hold_ticks(&subject("continuous:@MES"), DataProduct::Trades);
+    assert!(matches!(refused, Err(BrokerageError::Unsupported(_))));
+}
+
+/// A lapse ends each trades hold and serves no quote, but keeps the quote holds: they are the poll's again.
+#[tokio::test]
+async fn a_lapse_ends_the_trades_holds_and_serves_no_quote() {
+    let (stream, _orders, _) = window();
+    let aapl = subject("equity:AAPL");
+    let mut tape = (stream.hold_ticks(&aapl, DataProduct::Trades)).unwrap();
+    let mut quotes = (stream.hold_ticks(&aapl, DataProduct::Quotes)).unwrap();
+    stream.serve(["AAPL".to_string()].into());
+    stream.lapse();
+    assert!(!stream.serves(&aapl));
+    assert_eq!(tape.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+    assert_eq!(
+        quotes.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    );
+    assert_eq!(stream.held(DataProduct::Quotes).len(), 1);
 }

@@ -93,3 +93,71 @@ fn a_trades_day_volume_is_the_vendors_tally_and_nan_or_another_kind_is_none() {
         None
     );
 }
+
+#[test]
+fn a_quote_row_is_its_bid_and_ask_at_the_later_side_time() {
+    let row = json!({"askPrice": 190.12, "askSize": 300.0, "askTime": 1_800_000_001_000_i64, "bidPrice": 190.1, "bidSize": 200.0, "bidTime": 1_800_000_000_500_i64, "eventSymbol": "AAPL", "eventType": "Quote"});
+    assert_eq!(
+        quote(&row),
+        Some((
+            "AAPL",
+            Book {
+                bid: Some(d("190.1")),
+                ask: Some(d("190.12")),
+                at_ms: Some(1_800_000_001_000),
+            }
+        ))
+    );
+    let one_sided = json!({"askPrice": "NaN", "askTime": 0, "bidPrice": 5.5, "bidTime": 0, "eventSymbol": "BE", "eventType": "Quote"});
+    assert_eq!(
+        quote(&one_sided),
+        Some((
+            "BE",
+            Book {
+                bid: Some(d("5.5")),
+                ask: None,
+                at_ms: None
+            }
+        ))
+    );
+    let empty =
+        json!({"askPrice": 0, "bidPrice": "NaN", "eventSymbol": "BE", "eventType": "Quote"});
+    assert_eq!(quote(&empty), None, "no side");
+    let trade = json!({"price": 1.0, "eventSymbol": "BE", "eventType": "Trade"});
+    assert_eq!(quote(&trade), None);
+}
+
+#[test]
+fn trade_and_trade_eth_rows_are_size_less_prints_with_the_day_volume() {
+    for kind in ["Trade", "TradeETH"] {
+        let row = json!({"dayVolume": 51_234_567.0, "price": 190.11, "time": 1_800_000_002_000_i64, "eventSymbol": "AAPL", "eventType": kind});
+        assert_eq!(
+            print(&row),
+            Some((
+                "AAPL",
+                Print {
+                    price: d("190.11"),
+                    at_ms: Some(1_800_000_002_000),
+                    day_volume: Some(d("51234567")),
+                }
+            )),
+            "{kind}"
+        );
+    }
+    let no_price = json!({"dayVolume": 1.0, "price": "NaN", "time": 1, "eventSymbol": "SPX", "eventType": "Trade"});
+    assert_eq!(print(&no_price), None);
+    let index = json!({"dayVolume": "NaN", "price": 6800.5, "time": 0, "eventSymbol": "SPX", "eventType": "Trade"});
+    assert_eq!(
+        print(&index),
+        Some((
+            "SPX",
+            Print {
+                price: d("6800.5"),
+                at_ms: None,
+                day_volume: None
+            }
+        ))
+    );
+    let quote_row = json!({"bidPrice": 1.0, "eventSymbol": "SPX", "eventType": "Quote"});
+    assert_eq!(print(&quote_row), None);
+}

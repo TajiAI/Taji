@@ -358,7 +358,7 @@ impl Shared {
         log::info!("robinhood: window off");
     }
 
-    fn stream(&self) -> Option<Arc<WindowStream>> {
+    pub(crate) fn stream(&self) -> Option<Arc<WindowStream>> {
         locked(&self.stream).upgrade()
     }
 
@@ -934,6 +934,11 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         stream.deliver(rows);
                     }
                 }
+                Out::Ticks(rows) if shared.ready() => {
+                    if let Some(stream) = shared.stream() {
+                        stream.deliver_ticks(rows);
+                    }
+                }
                 Out::Added { symbol, period } => {
                     if let Some(seen) = locked(&life.steering).as_mut() {
                         seen.push((symbol, period));
@@ -959,7 +964,7 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         }
                     });
                 }
-                Out::Bars(_) => {}
+                Out::Bars(_) | Out::Ticks(_) => {}
             }
         }
     }
