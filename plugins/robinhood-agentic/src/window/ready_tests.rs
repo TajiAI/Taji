@@ -77,6 +77,8 @@ fn rows(kept: &str, rows: usize) -> (Rows, tempfile::TempDir) {
     std::fs::write(dir.path().join("lists"), kept).unwrap();
     let mut r = Rows::drawing(dir.path(), rows);
     r.loaded([true, false], Instant::now());
+    // An unmade slot stays unmade here; `an_unmade_list_is_made_again_at_most_once_a_minute` turns this on.
+    r.make_after = [u64::MAX; 2];
     (r, dir)
 }
 
@@ -336,7 +338,10 @@ async fn a_gone_list_is_recreated_once_and_a_second_loss_that_day_is_noted() {
     let note = r.tick(&at, &quoted(&[]), true, [false; 2]).await;
     assert_eq!(
         note.as_deref(),
-        Some("Robinhood Legend's watchlist Taji was deleted twice in a day, so its symbols poll")
+        Some(
+            "Robinhood Legend's watchlist Taji was deleted twice in a day, so its symbols poll; \
+             Robinhood has not made Taji's watchlist Taji 2 yet, so its symbols poll until it is"
+        )
     );
     age(&mut r, 10);
     r.tick(&at, &quoted(&[]), true, [false; 2]).await;
@@ -381,7 +386,8 @@ async fn a_trades_hold_the_page_does_not_draw_is_lapsed_and_its_re_ask_routed_el
     r.tick(&at, &quoted(&["ZQXA"]), true, [true, false]).await;
     assert_eq!(tape_y.try_recv(), Err(TryRecvError::Closed), "lapsed");
     assert_eq!(tape_x.try_recv(), Err(TryRecvError::Empty), "held on");
-    let unrendered = Some("Robinhood Legend is not drawing this symbol's row".to_string());
+    let unrendered =
+        Some("Robinhood Legend's watchlist is not drawing this symbol's row".to_string());
     assert_eq!(refuses(&y), unrendered, "the re-ask passes Robinhood over");
     assert_eq!(refuses(&x), None);
 
@@ -410,12 +416,48 @@ async fn a_widget_drawing_none_of_its_rows_is_noted() {
     };
     let (mut r, _d) = rows("list-1\n-\n", 2);
 
-    assert_eq!(r.tick(&at, &quoted(&[]), true, [true, false]).await, None);
+    let unmade =
+        "Robinhood has not made Taji's watchlist Taji 2 yet, so its symbols poll until it is";
+    assert_eq!(
+        r.tick(&at, &quoted(&[]), true, [true, false])
+            .await
+            .as_deref(),
+        Some(unmade)
+    );
     age(&mut r, 30);
     assert_eq!(
         r.tick(&at, &quoted(&[]), true, [true, false])
             .await
             .as_deref(),
-        Some("Robinhood Legend's watchlist Taji shows none of its rows, so its symbols poll")
+        Some(
+            format!(
+                "Robinhood Legend's watchlist Taji shows none of its rows, so its symbols poll; {unmade}"
+            )
+            .as_str()
+        )
     );
+}
+
+#[tokio::test]
+async fn an_unmade_list_is_made_again_at_most_once_a_minute() {
+    let server = MockServer::start().await;
+    let s = session(&server);
+    let stream = stream();
+    let at = Facing {
+        session: Some(&s),
+        stream: &stream,
+        refusals: own(),
+    };
+    let (mut r, _d) = rows("list-1\n-\n", 2);
+    r.make_after = [0; 2];
+    let tries = || async { sent(&server, "get_watchlists").await.len() };
+
+    r.tick(&at, &quoted(&[]), true, [true, false]).await;
+    assert_eq!(tries().await, 1, "tried on the first tick");
+    age(&mut r, 10);
+    r.tick(&at, &quoted(&[]), true, [true, false]).await;
+    assert_eq!(tries().await, 1, "not again within the minute");
+    age(&mut r, 60);
+    r.tick(&at, &quoted(&[]), true, [true, false]).await;
+    assert_eq!(tries().await, 2, "again after it");
 }

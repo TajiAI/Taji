@@ -1353,9 +1353,16 @@ fn layout_watchlists(body: &str, id: &str) -> usize {
         .count()
 }
 
+/// The slots whose list a widget shows by name: a slot a widget of another list stands in for (both opened on the
+/// account's newest) is not, and `repick` puts its list back.
+fn mounted(rows: &Rows, bound: [bool; 2]) -> [bool; 2] {
+    [0, 1].map(|slot| rows.lists.kept()[slot].id.is_some() && bound[slot])
+}
+
 /// Taji's two watchlist widgets after the chart, in E19's order, while its layout holds fewer than 2; a miss, a list
 /// not made or no session yet leaves them to the next run, the chart streaming meanwhile. Which slots' lists a widget
-/// shows: one named for it, or any slot with a list once the layout holds 2 (a renamed list is followed, E23).
+/// shows: those a widget is named for, never a slot whose list another widget's name stands for; a widget fallen to
+/// another list is picked back by `repick`.
 async fn watchlists(
     shared: &Shared,
     life: &Life,
@@ -1368,15 +1375,12 @@ async fn watchlists(
     let nodes = p.nodes().await?;
     let named = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
     let two = in_body.max(named.iter().filter(|b| **b).count()) >= 2;
-    let listed = |rows: &Rows, bound: [bool; 2]| {
-        [0, 1].map(|slot| rows.lists.kept()[slot].id.is_some() && (bound[slot] || two))
-    };
     if two {
-        return Ok(listed(rows, named));
+        return Ok(mounted(rows, named));
     }
     let Some(session) = locked(&shared.mcp).upgrade() else {
         log::info!("robinhood: no session yet; Taji's watchlists wait for the next run");
-        return Ok(listed(rows, named));
+        return Ok(mounted(rows, named));
     };
     life.visible().await?;
     let mut made = Made {
@@ -1391,7 +1395,7 @@ async fn watchlists(
             named
         }
     };
-    Ok(listed(rows, bound))
+    Ok(mounted(rows, bound))
 }
 
 /// Where a slot's list is made before its widget is added.
@@ -1600,6 +1604,8 @@ struct Rows {
     read_after: [u64; 2],
     /// No re-pick of a slot's list in a widget before this, after one.
     repick_after: [u64; 2],
+    /// No making of a slot's list before this, after one try.
+    make_after: [u64; 2],
     /// The rows each widget draws.
     drawn: usize,
 }
@@ -1623,6 +1629,7 @@ impl Rows {
             reloaded: None,
             read_after: [0; 2],
             repick_after: [0; 2],
+            make_after: [0; 2],
             drawn: rows,
         }
     }
@@ -1721,11 +1728,18 @@ impl Rows {
             }
         }
 
+        if tick.write.is_none()
+            && let Some(s) = at.session
+        {
+            self.make_missing(s, now).await;
+        }
+
         // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
         at.refusals
             .rows(tick.refused.iter().filter_map(|(item, cause)| {
                 let cause = match cause {
                     live_set::Cause::NoRoom => refusals::Cause::NoRoom,
+                    live_set::Cause::Refused => refusals::Cause::Refused,
                     live_set::Cause::Unrendered => refusals::Cause::Unrendered,
                 };
                 Some((self.spelled.get(item)?.clone(), cause))
@@ -1742,6 +1756,27 @@ impl Rows {
             }
         }
         self.note(paused, now)
+    }
+
+    /// The first slot whose list was not made (a refused login, a busy lane), made again at most once a minute.
+    async fn make_missing(&mut self, s: &McpSession, now: u64) {
+        let Some(slot) = (0..2).find(|&slot| {
+            self.lists.kept()[slot].id.is_none()
+                && *self.live.widget(slot) == Widget::Missing
+                && !self.live.create_pending(slot)
+                && now >= self.make_after[slot]
+        }) else {
+            return;
+        };
+        self.make_after[slot] = now + READ_RETRY_MS;
+        match self.lists.write(s, &Write::Create { slot }).await {
+            Ok(Applied::Created(id)) => {
+                let members = &self.lists.kept()[slot].members;
+                self.live.created(slot, id, members, now);
+            }
+            Ok(Applied::Changed) => {}
+            Err(e) => log::info!("robinhood: {} was not made: {e:?}", lists::NAMES[slot]),
+        }
     }
 
     /// Each held `(class, spelling)` as a list item; a pair by its id, none until the session reads it.
@@ -1818,10 +1853,15 @@ impl Rows {
                     "Robinhood Legend shows no watchlist on {}, so its symbols poll",
                     lists::NAMES[slot]
                 )),
-                Widget::Showing if self.live.cap(slot) < self.drawn => Some(format!(
-                    "Robinhood Legend draws {} rows of {}, so symbols past them poll",
-                    self.live.cap(slot),
+                Widget::Missing => Some(format!(
+                    "Robinhood has not made Taji's watchlist {} yet, so its symbols poll until it is",
                     lists::NAMES[slot]
+                )),
+                Widget::Showing if self.live.cap(slot) < self.drawn => Some(format!(
+                    "Robinhood Legend's watchlist {} draws only {} of its {} rows, so symbols past them poll",
+                    lists::NAMES[slot],
+                    self.live.cap(slot),
+                    self.drawn
                 )),
                 _ => None,
             })
@@ -3679,6 +3719,18 @@ pub(crate) mod tests {
             [true, true]
         );
         assert_eq!(server.received_requests().await.unwrap().len(), asked);
+    }
+
+    #[test]
+    fn a_slot_is_mounted_by_its_lists_name_not_by_the_layouts_widget_count() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let rows = Rows::drawing(dir.path(), 2);
+        assert_eq!(mounted(&rows, [false, true]), [false, true]);
+        assert_eq!(mounted(&rows, [true, true]), [true, true]);
+        std::fs::write(dir.path().join("lists"), "-\nlist-9\n").unwrap();
+        let rows = Rows::drawing(dir.path(), 2);
+        assert_eq!(mounted(&rows, [true, true]), [false, true], "no list");
     }
 
     #[test]
