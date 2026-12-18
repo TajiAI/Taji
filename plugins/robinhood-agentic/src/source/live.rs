@@ -228,6 +228,103 @@ mod tests {
         panic!("the poll never asked AAPL's minutes");
     }
 
+    /// A Robinhood whose window runs over `chrome` and whose ticks take `poll`, in a hub with its live stream, seated
+    /// and the window on and ready; the window's directory lives as long as the test.
+    async fn ready(
+        chrome: &std::sync::Arc<crate::window::tests::Chrome>,
+        poll: std::sync::Arc<crate::mcp::poll::RhPoller>,
+    ) -> (
+        std::sync::Arc<RobinhoodAgentic>,
+        std::sync::Arc<taji_trading::hub::Hub>,
+        tempfile::TempDir,
+    ) {
+        use crate::window::tests::{keep_layout, to_ready, window};
+
+        // As registration admits it, so the refusal reads the venue's name.
+        let _ = taji_trading::venues::standin::venue(FACTS.id, &crate::venue::FACTS);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = window(chrome);
+        keep_layout(&dir);
+        let source = std::sync::Arc::new(RobinhoodAgentic {
+            window: Some(shared.clone()),
+            polled: Some(poll.clone()),
+            ..RobinhoodAgentic::default()
+        });
+        let live = std::sync::Arc::new(Live {
+            poll,
+            window: std::sync::Arc::new(WindowStream::window(shared.end())),
+        });
+        let hub = hub_of(source.clone(), live);
+        let cx = taji_trading::hub::fake::cx(&hub, crate::provider());
+        let _ = source.seat(&cx);
+        source.option(&cx, "window", true);
+        to_ready(chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        (source, hub, dir)
+    }
+
+    fn skipped(
+        hub: &std::sync::Arc<taji_trading::hub::Hub>,
+        ask: &taji_plugin::vendor::brokerage::StreamAsk,
+    ) -> Vec<String> {
+        use taji_plugin::vendor::brokerage::ReadError;
+        match hub.stream(ask, &taji_plugin::vendor::brokerage::Policy::default()) {
+            Err(ReadError::NotServed { skipped, .. }) => {
+                skipped.into_iter().map(|s| s.reason).collect()
+            }
+            other => panic!("{:?}", other.map(|feed| feed.provider())),
+        }
+    }
+
+    /// Ready, then down: `/MES`'s 1m bars are passed over with the window's down reason, never to switch on what is
+    /// on, while an AAPL quote stream on the MCP poll keeps flowing.
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_window_that_goes_down_passes_mes_over_and_aapl_quotes_keep() {
+        use crate::mcp::poll::tests::{quote_of, quoting};
+        use crate::window::tests::{Chrome, LAYOUT, Say};
+        use taji_plugin::vendor::brokerage::Update;
+
+        let chrome = Chrome::at(LAYOUT);
+        let (poll, _fake) = quoting(
+            |_| Ok(Vec::new()),
+            |n| {
+                let at = format!("2026-09-15T14:{:02}:{:02}Z", n / 60 % 60, n % 60);
+                vec![quote_of("AAPL", &at)]
+            },
+            true,
+        );
+        let (source, hub, _dir) = ready(&chrome, poll).await;
+        let quotes = taji_plugin::vendor::brokerage::StreamAsk {
+            product: DataProduct::Quotes,
+            timeframe: None,
+            ..bars_1m("equity:AAPL")
+        };
+        let mut feed = hub
+            .stream(&quotes, &taji_plugin::vendor::brokerage::Policy::default())
+            .expect("served");
+        assert_eq!(feed.provider(), crate::provider());
+        let quoted = |feed: &mut taji_trading::hub::Feed| {
+            feed.drain()
+                .iter()
+                .filter(|u| matches!(u, Update::Quote(_)))
+                .count()
+        };
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(quoted(&mut feed) > 0, "AAPL quotes while ready");
+
+        chrome.say(Say::Quit);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Some(OptionState::Down(down)) = source.option_state("window") else {
+            panic!("down");
+        };
+        assert_eq!(skipped(&hub, &bars_1m("continuous:@MES")), [down.reason]);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            quoted(&mut feed) > 0,
+            "AAPL quotes while the window is down"
+        );
+    }
+
     /// With `/MES` on the chart, a `BTC/USD` bars ask is refused naming it; once `/MES` is let go, it is not.
     #[tokio::test]
     async fn a_second_chart_symbol_is_passed_over_with_the_held_one_named() {
