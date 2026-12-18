@@ -1268,6 +1268,7 @@ mod tests {
 
     fn quote_tick(bid: i64, ask: i64) -> taji_brokerage::QuoteTick {
         taji_brokerage::QuoteTick {
+            volume: None,
             symbol: "$SPX".into(),
             class: taji_brokerage::InstrumentClass::Index,
             provider: taji_alpaca::provider(),

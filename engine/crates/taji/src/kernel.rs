@@ -13048,6 +13048,7 @@ mod watch_feed_tests {
             windows: HashMap::new(),
         };
         tx.send(TickEvent::Quote(QuoteTick {
+            volume: None,
             symbol: "AAPL".into(),
             class: taji_brokerage::InstrumentClass::Equity,
             provider: taji_alpaca::provider(),

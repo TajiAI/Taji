@@ -3059,6 +3059,7 @@ mod tests {
         let rows: Vec<(i64, String)> = (AT..AT + 5)
             .map(|s| {
                 let tick = QuoteTick {
+                    volume: None,
                     symbol: "SPY".into(),
                     class: InstrumentClass::Equity,
                     provider: alpaca,

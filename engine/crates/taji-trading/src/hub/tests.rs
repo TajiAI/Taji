@@ -1587,6 +1587,7 @@ async fn a_basic_alpaca_alone_rests_a_sim_limit_on_its_late_quotes() {
     let mut quote = async |secs: i64, bid: i64, ask: i64| {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+            volume: None,
             symbol: SYMBOL.into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -9466,6 +9467,7 @@ fn robinhood_quotes_an_index_and_a_stock() {
 #[test]
 fn a_quote_tick_is_a_sim_quote() {
     let tick = |bid, ask, ts_event: Option<i64>| taji_brokerage::QuoteTick {
+        volume: None,
         symbol: "AMD".into(),
         class: InstrumentClass::Equity,
         provider: taji_alpaca::provider(),
@@ -9693,6 +9695,7 @@ async fn a_sim_equity_limit_fills_off_a_live_quote() {
     let mut quote = async |secs: i64, bid: i64, ask: i64| {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+            volume: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -9833,6 +9836,7 @@ fn sided_at(secs: i64) -> i64 {
 /// SPY's live quote `bid` x `ask` in cents at `secs`, landed as the item's live quote.
 async fn sided_quote(hub: &Hub, senders: &ProductSenders, secs: i64, [bid, ask]: [i64; 2]) {
     let quote = taji_brokerage::QuoteTick {
+        volume: None,
         symbol: "SPY".into(),
         class: InstrumentClass::Equity,
         provider: taji_tradestation::provider(),

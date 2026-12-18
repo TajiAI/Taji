@@ -4252,6 +4252,7 @@ pub(crate) mod tests {
                 at: jiff::Timestamp,
             ) -> bool {
                 let quote = QuoteTick {
+                    volume: None,
                     symbol: LEGS[leg].into(),
                     class: InstrumentClass::Option,
                     provider: taji_alpaca::provider(),

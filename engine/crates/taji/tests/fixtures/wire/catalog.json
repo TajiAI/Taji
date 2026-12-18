@@ -52991,6 +52991,12 @@
           "watch": false
         },
         {
+          "name": "volume",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": true
+        },
+        {
           "name": "prev_close",
           "nullable": true,
           "type": "Decimal128(38, 10)",

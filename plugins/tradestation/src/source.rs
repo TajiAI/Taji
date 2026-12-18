@@ -2467,6 +2467,7 @@ pub fn quote_ticks(symbol: &str, class: InstrumentClass, q: &Value, ts_init: i64
     let side = |key: &str| num(key).filter(|px| *px > rust_decimal::Decimal::ZERO);
     let (provider, delayed) = (crate::provider(), q["MarketFlags"]["IsDelayed"] == true);
     let quote = QuoteTick {
+        volume: None,
         symbol: symbol.to_string(),
         class,
         provider,

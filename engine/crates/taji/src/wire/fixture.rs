@@ -1863,6 +1863,7 @@ fn read_examples() -> Vec<(&'static str, &'static str, Value)> {
         side: None,
     };
     let quote = |symbol: &str, provider, last: i64, ts_init: i64| QuoteTick {
+        volume: None,
         symbol: symbol.into(),
         class: Equity,
         provider,
