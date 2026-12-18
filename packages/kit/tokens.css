@@ -53,7 +53,7 @@
 
   /* the accent: focus, selection, the picked label, links, Buy. Never status, bar --st-post, which takes it on purpose. One of four the user picks (look.ts stamps
      data-accent; the rules after :root repoint --accent), none in a hue --up, --down, --money or
-     --delayed holds; gold is the default, and --money is its family at full heat, the Live stage only */
+     --delayed holds; gold is the default */
   --accent-gold: #d8b46a;  --accent-sky: #8ec5e8;  --accent-iris: #8f8cff;  --accent-graphite: #b9bccb;
   --accent:      var(--accent-gold);
   --on-accent: #141414;  /* a label on an accent fill (liquikit's prominent button): ~7.8:1 on the gold, white is ~2.4:1 */
@@ -67,8 +67,9 @@
   --focus:       var(--accent);
   --gold:        #C9A961;  /* the brand's gold, the mark's and the wordmark's: not the app accent */
 
-  /* money: real money at stake (the Live stage, its edge, the ticket's notice); an order's send is its side's colour */
-  --money:      #f2a20d;
+  /* money: real money at stake (the Live stage, its edge, the ticket's notice); an order's send is its side's colour.
+     A yellow-green, ~38° of OKLCH hue off --up's teal so Live never reads as rising */
+  --money:      #8bd44a;
 
   /* chart marks (hex: render.ts consumes them) */
   --up:   #1fc7a0;
