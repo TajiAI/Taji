@@ -15,6 +15,7 @@
 //! health note says why.
 
 pub(crate) mod cdp;
+pub(crate) mod chart;
 pub(crate) mod dxlink;
 pub(crate) mod legend;
 pub(crate) mod lists;
