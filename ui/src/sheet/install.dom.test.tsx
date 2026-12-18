@@ -1,5 +1,6 @@
 // The sheet's plugins in a DOM: a plugin shipped with Taji that runs from boot, turned on through the consent its 409
-// answers and turned off by its switch, and a plugin's own data budget set, each post as the kernel takes it.
+// answers and turned off by its switch, a compiled-in one's and a bundled one's switch, and a plugin's own data budget
+// set, each post as the kernel takes it.
 import { answered, press, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, test } from "bun:test";
 
@@ -89,7 +90,7 @@ test("a bundled consent posts enable with the digest", async () => {
 
 test("a consented bundled plugin has a switch that disables it", async () => {
   const root = await shown([scan(true), { id: "alpaca", version: "1.0.0", source: "build", enabled: true, reason: null, consent: null, sidecars: [] }]);
-  // A plugin compiled into this build has no switch here: `plugins/disable` refuses it.
+  // A compiled-in provider the Plugins dialog draws no card for is not listed.
   expect(find("plugins.row.alpaca")).toBeNull();
   const row = find("plugins.row.scan")!;
   expect(row.textContent).toContain("0.1.0 · On");
@@ -113,6 +114,51 @@ test("a consented bundled plugin that is off still has the switch that disables 
   await press(find("plugins.row.scan.turn")!);
   await answered(queryClient);
   expect(posts).toEqual([{ url: "/verb/plugins/disable", body: { id: "scan" } }]);
+  await act(async () => root.unmount());
+});
+
+/** Tailscale's row: compiled in, with a helper; `relaunch` what the next launch makes of its switch. */
+const tailscale = (enabled: boolean, relaunch: boolean | null) => ({
+  id: "tailscale",
+  name: "Tailscale",
+  version: "0.1.0",
+  source: "build",
+  enabled,
+  reason: enabled ? null : "disabled",
+  consent: null,
+  relaunch,
+  sidecars: [{ name: "tailscale", confined: false }],
+});
+
+test("a compiled-in plugin's switch posts plugins/disable, and its row says the next launch reads it", async () => {
+  const root = await shown([tailscale(true, null)]);
+  expect(find("plugins.row.tailscale")!.textContent).toContain("0.1.0 · On");
+  expect(find("plugins.row.tailscale.relaunch")).toBeNull();
+  expect(find("plugins.row.tailscale.uninstall")).toBeNull();
+  expect(find("plugins.row.tailscale.turn")!.textContent).toBe("Turn off");
+  answers["/verb/plugins/disable"] = [{ status: 200, body: tailscale(true, false) }];
+  reads.plugins = [tailscale(true, false)];
+  await press(find("plugins.row.tailscale.turn")!);
+  await answered(queryClient);
+  expect(posts).toEqual([{ url: "/verb/plugins/disable", body: { id: "tailscale" } }]);
+  await until(() => find("plugins.row.tailscale.relaunch") !== null);
+  expect(find("plugins.row.tailscale.relaunch")!.textContent).toBe("Off after relaunch");
+  expect(find("plugins.row.tailscale")!.textContent).toContain("0.1.0 · On");
+  expect(find("plugins.row.tailscale.turn")!.textContent).toBe("Turn on");
+  await act(async () => root.unmount());
+});
+
+test("a plugin shipped with Taji you turned off is listed Off, and Turn on posts plugins/enable", async () => {
+  const off = { id: "taji-gex", name: "GEX", version: "0.1.0", source: "build", enabled: false, reason: "disabled", consent: null, relaunch: null, sidecars: [] };
+  const root = await shown([off, tailscale(false, true)]);
+  expect(find("plugins.row.taji-gex")!.textContent).toContain("0.1.0 · Off");
+  expect(find("plugins.row.taji-gex.turn")!.textContent).toBe("Turn on");
+  expect(find("plugins.row.tailscale.relaunch")!.textContent).toBe("On after relaunch");
+  expect(find("plugins.row.tailscale.turn")!.textContent).toBe("Turn off");
+  answers["/verb/plugins/enable"] = [{ status: 200, body: { ...off, enabled: true, reason: null } }];
+  await press(find("plugins.row.taji-gex.turn")!);
+  await answered(queryClient);
+  expect(posts).toEqual([{ url: "/verb/plugins/enable", body: { id: "taji-gex" } }]);
   await act(async () => root.unmount());
 });
 

@@ -118,6 +118,8 @@ pub struct Plugin {
     pub written: Option<PluginWrittenRow>,
     /// What you consent to, on a plugin shipped with this build that runs from boot and waits for your consent (`reason` `consent`); once seated on your consent, the consent you gave; `null` on any other.
     pub consent: Option<PluginConsent>,
+    /// What the next launch makes of a plugin compiled into this build whose switch moved since this launch (`plugins/disable`, `plugins/enable`): `false` leaves it out, `true` seats it; `null` on any other.
+    pub relaunch: Option<bool>,
     /// Whether it is opted in to trade live (`plugins/live`): `false` on any plugin not installed from Taji's registry, `null` while Taji's vault is locked.
     pub live: Option<bool>,
     /// Whether it declares `[orders]`, so it may propose strategies and opt in to trade live.
@@ -199,6 +201,8 @@ pub struct PluginSummary<'a> {
     pub written: Option<&'a PluginWrittenRow>,
     /// What you consent to, on a plugin shipped with this build that waits for your consent; once seated on it, the consent you gave; `null` on any other.
     pub consent: Option<&'a PluginConsent>,
+    /// Its plugin row's `relaunch`.
+    pub relaunch: Option<bool>,
     /// Its plugin row's `live`, read off that row alone.
     pub live: Option<bool>,
     /// Its plugin row's `orders`.
@@ -300,6 +304,7 @@ impl<'a> From<&'a Plugin> for PluginSummary<'a> {
             reason: p.reason.as_deref(),
             written: p.written.as_ref(),
             consent: p.consent.as_ref(),
+            relaunch: p.relaunch,
             live: p.live,
             orders: p.orders,
             sidecars: &p.sidecars,
