@@ -1,12 +1,16 @@
 //! What Robinhood agentic sends, over a loopback `Upstream` with synthetic
 //! credentials: the goldens its `Egress` client keeps byte-identical, and
 //! the redirects none of its clients follows. Every case ends with
-//! [`no_writes`]: no recorded body names an order or agent tool.
+//! [`no_writes`]: no recorded body names an order or agent tool; `lists` ends
+//! with [`only_list_writes`].
 
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::egress::harness::{Sent, Upstream, fixed, golden};
 
-use super::calls::{DataCall, McpError, QuoteRequest};
+use super::calls::{
+    AgentCall, DataCall, McpError, One, QuoteRequest, WatchlistChange, WatchlistCreate,
+    WatchlistItems,
+};
 use super::session::McpSession;
 use super::{AGENT_TOOLS, CLIENT_ID, ORDER_TOOLS, REFRESH_TOKEN, authorize};
 
@@ -81,6 +85,26 @@ fn no_writes(sent: &[Sent]) {
     }
 }
 
+/// No order tool is sent, and the only agent tools are a list's create and its
+/// adds and removes on an id in `stored`.
+fn only_list_writes(sent: &[Sent], stored: &[&str]) {
+    for item in sent {
+        if let Sent::Http { body, .. } = item {
+            let body: Value = serde_json::from_slice(body).unwrap_or_default();
+            let name = body["params"]["name"].as_str().unwrap_or_default();
+            let list = body["params"]["arguments"]["list_id"].as_str();
+            assert!(!ORDER_TOOLS.contains(&name), "{name} was sent");
+            assert!(
+                !AGENT_TOOLS.contains(&name)
+                    || name == "create_watchlist"
+                    || (matches!(name, "add_to_watchlist" | "remove_from_watchlist")
+                        && list.is_some_and(|id| stored.contains(&id))),
+                "{name} on {list:?} was sent"
+            );
+        }
+    }
+}
+
 /// One refresh grant.
 #[tokio::test]
 async fn grant() {
@@ -123,6 +147,44 @@ async fn read() {
     let sent = up.sent().await;
     golden(&golden_at("read"), &sent);
     no_writes(&sent);
+}
+
+/// Taji's list created, an add and a remove on its stored id, each through
+/// the lane, then its read-backs on the data budget.
+#[tokio::test]
+async fn lists() {
+    let up = Upstream::start().await;
+    up.answer(200, &granted(ACCESS_ONE, Some(REFRESH_TWO), 502_819))
+        .await;
+    handshake(&up).await;
+    for _ in 0..5 {
+        up.answer(200, &rpc(&json!({"structuredContent": {"data": {}}})))
+            .await;
+    }
+    let session = session(&up);
+    let aapl = || WatchlistItems::Symbols(vec!["AAPL".to_string()]);
+    let change = || WatchlistChange::new("list-1", aapl()).expect("one item");
+    for call in [
+        AgentCall::WatchlistCreate(WatchlistCreate::new("Taji").expect("named")),
+        AgentCall::WatchlistAdd(change()),
+        AgentCall::WatchlistRemove(change()),
+    ] {
+        session.background(call).await.expect("admitted");
+    }
+    session
+        .read(DataCall::WatchlistItems(One::list("list-1")))
+        .await
+        .expect("read back");
+    session.read(DataCall::Watchlists).await.expect("listed");
+    assert_eq!(session.lists.spend().used, 3);
+    assert_eq!(
+        session.data.spend().used,
+        2,
+        "read-backs ride the data budget"
+    );
+    let sent = up.sent().await;
+    golden(&golden_at("lists"), &sent);
+    only_list_writes(&sent, &["list-1"]);
 }
 
 /// A crypto pair's point quote is `get_crypto_quotes`, its row the pair's.

@@ -15,8 +15,10 @@
 //! | Dropped symbols | `data.not_found` on a mixed batch; a bad symbol ALONE errors `API error 404 {"missing_instruments":[..]}` or `API error 400 {"inactive_instruments":[..]}` |
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::atomic::{self, AtomicU64};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+
+use tokio::time::Instant;
 
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::egress::{Login, LoginId, SendError};
@@ -43,6 +45,13 @@ pub const WARM_EVERY: std::time::Duration = std::time::Duration::from_secs(120);
 // is assumed (`plugins/robinhood-agentic/README.md` § MCP rate limit).
 pub(crate) const DATA_CALLS_PER_SECOND: u32 = 16;
 const ACCOUNT_CALLS_PER_SECOND: u32 = 5;
+/// A person's pace for a list write, as a background lane write is admitted.
+const LIST_WRITES_PER_MINUTE: u32 = 6;
+
+/// How long after an order, a cancel or an order read-back ends the lane stays shut.
+const LANE_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a throttle shuts the lane.
+const LANE_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How many pages a cursor-following read will walk before it refuses. The venue
 /// states no page count, so this is a loop guard rather than a limit: a server that
@@ -108,6 +117,10 @@ pub struct McpSession {
     /// [`RATE_LIMIT_HOLD`]. One session per login, so one pair per login.
     pub(super) data: Arc<Budget>,
     pub(super) account: Arc<Budget>,
+    /// `rh-agentic-lists`: a [`Self::background`] write spends it with `account`.
+    pub(super) lists: Arc<Budget>,
+    /// The background lane's state: orders in flight, the last one's end, a throttle's pause.
+    lane: Mutex<LaneState>,
     /// The one account this grant may trade, listed once: a grant binds one
     /// row, and a relink builds a new session.
     pub(super) agentic: tokio::sync::OnceCell<AccountRef>,
@@ -124,6 +137,35 @@ impl std::fmt::Debug for McpSession {
     /// label alone, and the session prints neither.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpSession").finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct LaneState {
+    orders: u32,
+    last_order_end: Option<Instant>,
+    paused_until: Option<Instant>,
+}
+
+/// Why [`McpSession::background`] sent nothing, or the venue's refusal of what it sent.
+#[derive(Debug, PartialEq)]
+pub enum Lane {
+    /// An order is in flight or just ended, or a budget is short: retry later.
+    Busy,
+    /// A throttle shut the lane until then.
+    Paused(Instant),
+    Mcp(McpError),
+}
+
+/// An order, cancel or order read-back in flight, from [`McpSession::ordering`]:
+/// the lane admits nothing while one lives, nor for [`LANE_QUIET`] after the last drops.
+pub(crate) struct Ordering<'a>(&'a McpSession);
+
+impl Drop for Ordering<'_> {
+    fn drop(&mut self) {
+        let mut lane = self.0.lane();
+        lane.orders -= 1;
+        lane.last_order_end = Some(Instant::now());
     }
 }
 
@@ -201,6 +243,12 @@ impl McpSession {
                 ACCOUNT_CALLS_PER_SECOND,
                 std::time::Duration::from_secs(1),
             ),
+            lists: Budget::new(
+                "rh-agentic-lists",
+                LIST_WRITES_PER_MINUTE,
+                std::time::Duration::from_secs(60),
+            ),
+            lane: Mutex::default(),
             agentic: tokio::sync::OnceCell::new(),
             #[cfg(any(test, feature = "test-endpoint"))]
             test_base: None,
@@ -271,7 +319,7 @@ impl McpSession {
     /// How many refresh grants this session has performed, which is the number of
     /// times it spent the single-use refresh token.
     pub fn grants_spent(&self) -> u64 {
-        self.grants.load(Ordering::Relaxed)
+        self.grants.load(atomic::Ordering::Relaxed)
     }
 
     /// Every account this credential LISTS. Exactly one of them may be traded —
@@ -376,13 +424,41 @@ impl McpSession {
             .await
     }
 
-    /// Both budgets' state and what each serves.
+    /// Every budget's state and what each serves.
     #[must_use]
     pub fn spend(&self) -> Vec<Spend> {
         vec![
             (self.data.spend()).as_scope("data", &["bars", "quotes", "depth", "chains"]),
             (self.account.spend()).as_scope("account", &["orders", "account"]),
+            (self.lists.spend()).as_scope("lists", &["watchlists"]),
         ]
+    }
+
+    /// Held from an order's entry to its end, read-back included: see [`Ordering`].
+    pub(crate) fn ordering(&self) -> Ordering<'_> {
+        self.lane().orders += 1;
+        Ordering(self)
+    }
+
+    fn lane(&self) -> MutexGuard<'_, LaneState> {
+        self.lane.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the lane may admit a write now, budgets aside.
+    fn lane_open(&self) -> Result<(), Lane> {
+        let lane = self.lane();
+        let now = Instant::now();
+        if let Some(until) = lane.paused_until.filter(|until| *until > now) {
+            return Err(Lane::Paused(until));
+        }
+        if lane.orders > 0
+            || lane
+                .last_order_end
+                .is_some_and(|end| now < end + LANE_QUIET)
+        {
+            return Err(Lane::Busy);
+        }
+        Ok(())
     }
 
     /// When the later of the two budgets' throttle holds frees, if one is held.
@@ -467,6 +543,7 @@ impl McpSession {
     ///
     /// [`McpError`], as [`Self::order`].
     pub async fn order_raw(&self, call: OrderCall) -> Result<Value, McpError> {
+        let _ordering = self.ordering();
         let tool = call.tool_name();
         match (self.dispatch_order(&call).await, call.ref_id()) {
             // A 403 is a refused login, not a proven rejection of this place.
@@ -595,8 +672,29 @@ impl McpSession {
     ///
     /// [`McpError`], refusals classified as for [`Self::historicals`].
     pub async fn agent(&self, call: AgentCall) -> Result<Value, McpError> {
-        let value = self.dispatch_agent(&call).await?;
+        let value = self.dispatch_agent(&call, &[&self.account], true).await?;
         tool_error(&value, &[]).map_or(Ok(value), Err)
+    }
+
+    /// [`Self::agent`] yielding to orders: admitted only when no order, cancel or
+    /// order read-back is in flight, none ended under [`LANE_QUIET`] ago, no
+    /// throttle paused the lane in the last [`LANE_PAUSE`], and `rh-agentic-lists`
+    /// and `rh-agentic-account` both admit it now. Never waits: [`Lane::Busy`],
+    /// and the caller retries.
+    ///
+    /// # Errors
+    ///
+    /// [`Lane`].
+    pub async fn background(&self, call: AgentCall) -> Result<Value, Lane> {
+        self.lane_open()?;
+        match self
+            .dispatch_agent(&call, &[&self.lists, &self.account], false)
+            .await
+        {
+            Err(McpError::Budget(_)) => Err(Lane::Busy),
+            Err(e) => Err(Lane::Mcp(e)),
+            Ok(value) => tool_error(&value, &[]).map_or(Ok(value), |e| Err(Lane::Mcp(e))),
+        }
     }
 
     /// Open or hold the connection to the MCP host: one JSON-RPC `ping`, which
@@ -613,7 +711,7 @@ impl McpSession {
         };
         let ping = json!({
             "jsonrpc": "2.0",
-            "id": self.next_id.fetch_add(1, Ordering::Relaxed),
+            "id": self.next_id.fetch_add(1, atomic::Ordering::Relaxed),
             "method": "ping",
         });
         if let Err(e) = self.post(Some(&session), &ping).await {
@@ -636,7 +734,11 @@ impl McpSession {
             "REFUSING to dispatch {tool:?} on the READ path: it may only ever call \
              {ALLOWED_TOOLS:?}. An order-shaped request leaves through `order` alone."
         );
-        self.send(tool, kind, bucket_of(call), call.arguments(), true)
+        let (budget, wait) = match bucket_of(call) {
+            Bucket::Data => (&self.data, false),
+            Bucket::Account => (&self.account, true),
+        };
+        self.send(tool, kind, &[budget], wait, call.arguments(), true)
             .await
     }
 
@@ -656,46 +758,50 @@ impl McpSession {
         } else {
             Kind::Write
         };
-        self.send(tool, kind, Bucket::Account, call.arguments(), false)
+        self.send(tool, kind, &[&self.account], true, call.arguments(), false)
             .await
     }
 
     /// THE agent dispatch. Private, with its own release-mode assert against its
     /// own list, so neither of the other two can name a watchlist, alert or scan
     /// write and this one can name nothing else.
-    async fn dispatch_agent(&self, call: &AgentCall) -> Result<Value, McpError> {
+    async fn dispatch_agent(
+        &self,
+        call: &AgentCall,
+        budgets: &[&Arc<Budget>],
+        wait: bool,
+    ) -> Result<Value, McpError> {
         let tool = call.tool_name();
         assert!(
             AGENT_TOOLS.contains(&tool),
             "REFUSING to dispatch {tool:?} on the AGENT path: it may only ever call \
              {AGENT_TOOLS:?}."
         );
-        self.send(tool, Kind::Read, Bucket::Account, call.arguments(), false)
+        self.send(tool, Kind::Read, budgets, wait, call.arguments(), false)
             .await
     }
 
     /// The `tools/call` body, built in ONE place so the three dispatches cannot
-    /// frame a request differently, admitted on `bucket`'s budget, and sent. An
-    /// account read refused there waits until it frees and asks once more, so a
-    /// reconcile pass completes; a market-data call never waits (the poller's
-    /// tick is its clock). A `RATE_LIMITED` answer or an HTTP 429 holds both
-    /// budgets [`RATE_LIMIT_HOLD`] and is the error.
+    /// frame a request differently, admitted on all of `budgets` at once, and
+    /// sent. A read refused there under `wait` waits until it frees and asks once
+    /// more, so a reconcile pass completes; a market-data call and a lane write
+    /// never wait (the poller's tick is its clock; the lane retries). A
+    /// `RATE_LIMITED` answer or an HTTP 429 holds the data and account budgets
+    /// [`RATE_LIMIT_HOLD`], pauses the lane [`LANE_PAUSE`], and is the error.
     async fn send(
         &self,
         tool: &str,
         kind: Kind,
-        bucket: Bucket,
+        budgets: &[&Arc<Budget>],
+        wait: bool,
         arguments: Value,
         retry_on_401: bool,
     ) -> Result<Value, McpError> {
-        let budget = match bucket {
-            Bucket::Data => &self.data,
-            Bucket::Account => &self.account,
-        };
-        match queue::admit(kind, vec![Charge::one(budget)]) {
-            Err(held) if bucket == Bucket::Account && kind == Kind::Read => {
+        let charges = || budgets.iter().map(|b| Charge::one(b)).collect();
+        match queue::admit(kind, charges()) {
+            Err(held) if wait && kind == Kind::Read => {
                 tokio::time::sleep_until(held.until).await;
-                queue::admit(kind, vec![Charge::one(budget)]).map_err(McpError::Budget)?;
+                queue::admit(kind, charges()).map_err(McpError::Budget)?;
             }
             admitted => {
                 admitted.map_err(McpError::Budget)?;
@@ -709,9 +815,10 @@ impl McpSession {
                 _ => Ok(value),
             });
         if matches!(answer, Err(McpError::RateLimited(_))) {
-            let until = tokio::time::Instant::now() + RATE_LIMIT_HOLD;
-            self.data.hold(until);
-            self.account.hold(until);
+            let now = Instant::now();
+            self.data.hold(now + RATE_LIMIT_HOLD);
+            self.account.hold(now + RATE_LIMIT_HOLD);
+            self.lane().paused_until = Some(now + LANE_PAUSE);
         }
         answer
     }
@@ -722,7 +829,7 @@ impl McpSession {
         arguments: &Value,
         retry_on_401: bool,
     ) -> Result<Value, McpError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.next_id.fetch_add(1, atomic::Ordering::Relaxed);
         let body = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -731,7 +838,7 @@ impl McpSession {
         });
 
         self.access_token().await?;
-        let grants_seen = self.grants.load(Ordering::Acquire);
+        let grants_seen = self.grants.load(atomic::Ordering::Acquire);
         match self.post_with_session(&body).await {
             // An early-revoked access token on a read gets one refresh under the
             // token mutex and one resend; order and agent writes never retry 401.
@@ -767,7 +874,7 @@ impl McpSession {
             return Ok(());
         }
         let expires_in = self.refresh_grant().await?;
-        self.grants.fetch_add(1, Ordering::AcqRel);
+        self.grants.fetch_add(1, atomic::Ordering::AcqRel);
         // The cast cannot wrap: `expires_in` is a POSITIVE `i64` or the floor.
         *expires = Some(taji_plugin::clock::now().as_second() + expires_in as i64);
         Ok(())
@@ -780,14 +887,14 @@ impl McpSession {
     async fn refresh_after_401(&self, seen_grants: u64) -> Result<(), McpError> {
         let mut expires = self.token.lock().await;
         let now = taji_plugin::clock::now().as_second();
-        if self.grants.load(Ordering::Acquire) != seen_grants
+        if self.grants.load(atomic::Ordering::Acquire) != seen_grants
             && expires.is_some_and(|at| fresh_beyond_margin(at, now))
         {
             return Ok(());
         }
         *expires = None;
         let expires_in = self.refresh_grant().await?;
-        self.grants.fetch_add(1, Ordering::AcqRel);
+        self.grants.fetch_add(1, atomic::Ordering::AcqRel);
         *expires = Some(taji_plugin::clock::now().as_second() + expires_in as i64);
         Ok(())
     }
@@ -906,7 +1013,7 @@ impl McpSession {
     async fn handshake(&self) -> Result<String, McpError> {
         let body = json!({
             "jsonrpc": "2.0",
-            "id": self.next_id.fetch_add(1, Ordering::Relaxed),
+            "id": self.next_id.fetch_add(1, atomic::Ordering::Relaxed),
             "method": "initialize",
             "params": {
                 "protocolVersion": PROTOCOL_VERSION,
@@ -2060,7 +2167,8 @@ pub(crate) mod tests {
             names,
             [
                 ("data", Some(DATA_CALLS_PER_SECOND)),
-                ("account", Some(ACCOUNT_CALLS_PER_SECOND))
+                ("account", Some(ACCOUNT_CALLS_PER_SECOND)),
+                ("lists", Some(LIST_WRITES_PER_MINUTE)),
             ]
         );
         assert!(all.iter().all(|s| !s.draws.is_empty()));
@@ -2083,6 +2191,140 @@ pub(crate) mod tests {
             Err(McpError::Budget(_))
         ));
         assert_eq!(calls_seen(&server).await.len(), 1);
+    }
+
+    /// `add_to_watchlist` of AAPL on `list-1`.
+    fn a_list_add() -> AgentCall {
+        use crate::mcp::calls::{WatchlistChange, WatchlistItems};
+        AgentCall::WatchlistAdd(
+            WatchlistChange::new("list-1", WatchlistItems::Symbols(vec!["AAPL".to_string()]))
+                .expect("one item"),
+        )
+    }
+
+    fn ok_frame() -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(200).set_body_json(
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"data": {}}}}),
+        )
+    }
+
+    /// While an order is in flight, and for 2 s after the last one ends, the lane
+    /// is busy; nested orders end with the outer one.
+    #[tokio::test(start_paused = true)]
+    async fn the_lane_is_busy_during_an_order_and_for_two_seconds_after() {
+        let session = McpSession::new(login());
+        assert_eq!(session.lane_open(), Ok(()));
+        let outer = session.ordering();
+        let inner = session.ordering();
+        assert_eq!(session.lane_open(), Err(Lane::Busy));
+        drop(inner);
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        assert_eq!(session.lane_open(), Err(Lane::Busy), "the outer order runs");
+        drop(outer);
+        tokio::time::advance(std::time::Duration::from_millis(1_999)).await;
+        assert_eq!(session.lane_open(), Err(Lane::Busy));
+        tokio::time::advance(std::time::Duration::from_millis(1)).await;
+        assert_eq!(session.lane_open(), Ok(()));
+    }
+
+    /// A busy lane answers at once and sends nothing, where `agent` would wait
+    /// for the account budget to free.
+    #[tokio::test]
+    async fn a_busy_lane_never_sleeps() {
+        let server = wiremock::MockServer::start().await;
+        mount_grant(&server, "refresh-2").await;
+        mount_handshake(&server).await;
+        mount_calls(&server, ok_frame()).await;
+        let session = session_at(&server);
+        for _ in 0..ACCOUNT_CALLS_PER_SECOND {
+            queue::admit(Kind::Read, vec![Charge::one(&session.account)]).expect("free");
+        }
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            session.background(a_list_add()).await,
+            Err(Lane::Busy)
+        ));
+        let _order = session.ordering();
+        assert!(matches!(
+            session.background(a_list_add()).await,
+            Err(Lane::Busy)
+        ));
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(200),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(calls_seen(&server).await.is_empty());
+    }
+
+    /// A list write spends `rh-agentic-lists` and `rh-agentic-account` together:
+    /// the account's 5 a second turns the sixth away, and the lists' 6 a minute
+    /// the seventh.
+    #[tokio::test]
+    async fn a_list_write_spends_lists_and_account_six_a_minute() {
+        let server = wiremock::MockServer::start().await;
+        mount_grant(&server, "refresh-2").await;
+        mount_handshake(&server).await;
+        mount_calls(&server, ok_frame()).await;
+        let session = session_at(&server);
+        for _ in 0..5 {
+            session.background(a_list_add()).await.expect("admitted");
+        }
+        assert_eq!(session.lists.spend().used, 5);
+        assert_eq!(session.account.spend().used, 5);
+        assert!(matches!(
+            session.background(a_list_add()).await,
+            Err(Lane::Busy)
+        ));
+        assert_eq!(session.lists.spend().used, 5, "a refusal charges neither");
+        tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
+        session.background(a_list_add()).await.expect("the sixth");
+        assert!(matches!(
+            session.background(a_list_add()).await,
+            Err(Lane::Busy)
+        ));
+        assert_eq!(session.account.spend().used, 1, "the account had room");
+        assert_eq!(calls_seen(&server).await.len(), 6);
+    }
+
+    /// A throttle on a list write, or on any other call, pauses the lane 60 s:
+    /// the next write is refused unsent, naming when it reopens.
+    #[tokio::test]
+    async fn a_throttle_pauses_the_lane_sixty_seconds() {
+        for status in [429, 200] {
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            let answer = wiremock::ResponseTemplate::new(status);
+            let answer = if status == 200 {
+                answer.set_body_json(throttled())
+            } else {
+                answer
+            };
+            mount_calls(&server, answer).await;
+            let session = session_at(&server);
+            if status == 429 {
+                assert!(matches!(
+                    session.background(a_list_add()).await,
+                    Err(Lane::Mcp(McpError::RateLimited(_)))
+                ));
+            } else {
+                assert!(matches!(
+                    session.read(earnings()).await,
+                    Err(McpError::RateLimited(_))
+                ));
+            }
+            let Err(Lane::Paused(until)) = session.background(a_list_add()).await else {
+                panic!("the lane is open after a throttle");
+            };
+            let left = until - tokio::time::Instant::now();
+            assert!(
+                (59_000..=60_000).contains(&left.as_millis()),
+                "{}",
+                left.as_millis()
+            );
+            assert_eq!(calls_seen(&server).await.len(), 1);
+        }
     }
 
     /// A place the venue TOOK answers the ack and is sent once.

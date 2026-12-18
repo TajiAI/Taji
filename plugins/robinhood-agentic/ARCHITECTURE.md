@@ -207,6 +207,7 @@ The window is the source's option `window` (`FACTS.options`), which `Source::opt
 - **Rate budgets.** Every call is admitted on one of two per-login budgets in `McpSession`:
   - `rh-agentic-data`, 16 a second: bars, quotes, books and every other market read. A call over this budget is refused unsent.
   - `rh-agentic-account`, 5 a second: accounts, portfolio, positions, orders and every write. A read over this budget waits once for the second to free; a write goes into debt.
+  - `rh-agentic-lists`, 6 a minute: a background list write (`McpSession::background`), charged with `rh-agentic-account` and refused, never waited for. The lane admits none while an order, cancel or order read-back runs, for 2 s after, or for 60 s after a throttle.
 
   A `RATE_LIMITED` answer or an HTTP 429 holds both budgets for `RATE_LIMIT_HOLD` (5 s), and nothing is re-sent. The 16/s figure is the highest rate measured clean, and 5/s is assumed. Both numbers are in [MCP rate limit](README.md#mcp-rate-limit).
 - **The poller's spend.** At one tick every 500 ms, bars and quotes run 2 calls a second each and the book 1 a second: 5 a second in all. Options add at most 2 a second in the regular session. After a throttle the poller skips 10 ticks (5 s). After 30 consecutive failed polls the stream ends (`src/mcp/poll.rs`).
