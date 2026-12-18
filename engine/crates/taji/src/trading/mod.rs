@@ -2893,8 +2893,9 @@ mod tests {
         );
         taji_trading::hub::fake::reseat(&hub, p);
         // An option that is off has no state.
+        let dir = tempfile::tempdir().expect("a temp state dir");
         std::fs::write(
-            hub.state_dir().join("settings.json"),
+            dir.path().join("settings.json"),
             serde_json::json!({"data.option-moves.window": true}).to_string(),
         )
         .unwrap();
@@ -2906,7 +2907,7 @@ mod tests {
         plane.frame(changes.clone(), small.clone());
         let mut heard = changes.subscribe();
         let state = || {
-            crate::entitlements::link::options_at(hub.state_dir(), p, Some(&hub))[0]
+            crate::entitlements::link::options_at(dir.path(), p, Some(&hub))[0]
                 .state
                 .clone()
         };
