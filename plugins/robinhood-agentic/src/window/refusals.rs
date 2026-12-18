@@ -1,8 +1,9 @@
 //! Why the window refuses an ask its plan grants, so routing passes Robinhood over for that ask alone: a
-//! process-wide set, since [`crate::source::FACTS`]' `refuses` is a `fn` with no source in hand. The seated window
-//! stream writes it as its holds change; an entry leaves when its cause clears. The window task writes what blocks a
-//! steer, so a ready window streams the symbol it holds and refuses only asks for another. The ready tick writes the
-//! trades symbols Taji's watchlists have no room for or do not draw ([`Refusals::rows`]), each refused itself.
+//! process-wide set, since [`crate::source::FACTS`]' `refuses` is a `fn` with no source in hand. The chart chooser
+//! writes what the chart holds per product ([`Refusals::chart`]); an entry leaves when its cause clears. The window
+//! task writes what blocks a steer, so a ready window streams the symbol it holds and refuses only asks for another.
+//! The ready tick writes the trades symbols Taji's watchlists have no room for or do not draw ([`Refusals::rows`]), each
+//! refused itself.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, PoisonError, RwLock};
@@ -97,10 +98,28 @@ fn wait(d: Duration) -> String {
     }
 }
 
+/// Whether `symbol`'s `product` is steered onto the Legend chart: future/crypto bars, future quotes/trades/depth,
+/// and crypto depth. Equity/index/crypto trades go to watchlists, crypto/equity/index quotes poll or use watchlists,
+/// and equity depth falls back to the MCP book.
+fn chart_steered(product: DataProduct, symbol: &str) -> bool {
+    match product {
+        DataProduct::Bars => true,
+        DataProduct::Quotes | DataProduct::Trades => symbol.starts_with('/'),
+        DataProduct::Depth => symbol.starts_with('/') || symbol.contains('/'),
+        _ => false,
+    }
+}
+
+/// Whether an equity-depth main `held` yields at once to a future-depth `symbol`.
+fn yields(product: DataProduct, held: &str, symbol: &str) -> bool {
+    product == DataProduct::Depth && !held.contains('/') && symbol.starts_with('/')
+}
+
 /// Each entry, keyed by its product and the symbol as the window's tap spells it, and what blocks a steer.
 #[derive(Default)]
 pub(crate) struct Refusals {
-    set: RwLock<HashMap<(DataProduct, String), Cause>>,
+    chart: RwLock<Vec<(DataProduct, String, Cause)>>,
+    rows: RwLock<HashMap<String, Cause>>,
     blocked: RwLock<Option<Blocked>>,
 }
 
@@ -108,27 +127,16 @@ pub(crate) struct Refusals {
 pub(crate) static REFUSALS: LazyLock<Refusals> = LazyLock::new(Refusals::default);
 
 impl Refusals {
-    /// The chart holds `symbol`'s bars.
-    pub(crate) fn hold(&self, symbol: &str) {
-        let mut set = self.set.write().unwrap_or_else(PoisonError::into_inner);
-        set.insert((DataProduct::Bars, symbol.to_owned()), Cause::Held);
-    }
-
-    /// The chart holds `symbol`'s bars no more.
-    pub(crate) fn release(&self, symbol: &str) {
-        let mut set = self.set.write().unwrap_or_else(PoisonError::into_inner);
-        set.remove(&(DataProduct::Bars, symbol.to_owned()));
+    /// What the chart holds per product, replacing any earlier chart entries.
+    pub(crate) fn chart(&self, held: Vec<(DataProduct, String, Cause)>) {
+        *self.chart.write().unwrap_or_else(PoisonError::into_inner) = held;
     }
 
     /// The trades symbols Taji's watchlists cannot carry now, each with its cause; every other leaves.
     pub(crate) fn rows(&self, refused: impl IntoIterator<Item = (String, Cause)>) {
-        let mut set = self.set.write().unwrap_or_else(PoisonError::into_inner);
-        set.retain(|(p, _), _| *p != DataProduct::Trades);
-        set.extend(
-            refused
-                .into_iter()
-                .map(|(s, c)| ((DataProduct::Trades, s), c)),
-        );
+        let mut rows = self.rows.write().unwrap_or_else(PoisonError::into_inner);
+        rows.clear();
+        rows.extend(refused);
     }
 
     /// What blocks a steer now, `None` once nothing does.
@@ -136,20 +144,32 @@ impl Refusals {
         *self.blocked.write().unwrap_or_else(PoisonError::into_inner) = blocked;
     }
 
-    /// Why `symbol`'s `product` is refused: its own cause, else a blocked steer to any bars symbol not held, else
-    /// another symbol held.
+    /// Why `symbol`'s `product` is refused: its own cause, else a blocked steer to any steered symbol not held, else
+    /// another symbol held for that product.
     pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
-        let set = self.set.read().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cause) = set.get(&(product, symbol.to_owned())) {
+        if product == DataProduct::Trades
+            && !chart_steered(product, symbol)
+            && let Some(cause) = self
+                .rows
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(symbol)
+        {
+            return cause.sentence().map(str::to_string);
+        }
+        if !chart_steered(product, symbol) {
+            return None;
+        }
+        let chart = self.chart.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, _, cause)) = chart.iter().find(|(p, s, _)| *p == product && s == symbol) {
             return cause.sentence().map(str::to_string);
         }
         let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
-        // Only bars are steered.
-        if let Some(blocked) = blocked.filter(|_| product == DataProduct::Bars) {
+        if let Some(blocked) = blocked {
             return Some(blocked.sentence(Instant::now()));
         }
-        set.iter().find_map(|((p, held), cause)| {
-            (*cause == Cause::Held && *p == product).then(|| {
+        chart.iter().find_map(|(p, held, cause)| {
+            (*cause == Cause::Held && *p == product && !yields(*p, held, symbol)).then(|| {
                 // A pair as the person spells it, not the tap's `BTC/USD:CXBITS`.
                 let shown = held.split(':').next().unwrap_or(held);
                 format!("Robinhood Legend's chart is showing {shown} for another pane")
@@ -175,7 +195,7 @@ mod tests {
 
     fn refusals() -> Refusals {
         let r = Refusals::default();
-        r.hold("/MES");
+        r.chart(vec![(DataProduct::Bars, "/MES".into(), Cause::Held)]);
         r
     }
 
@@ -194,22 +214,109 @@ mod tests {
         let r = Refusals::default();
         r.block(Some(Blocked::Hidden));
         let hidden = Some("Robinhood Legend is hidden and cannot switch symbols");
-        assert_eq!(
-            r.why(DataProduct::Bars, "/MES").as_deref(),
-            hidden,
-            "none held"
-        );
-        assert_eq!(r.why(DataProduct::Quotes, "/MES"), None, "not steered");
-        r.hold("/MES");
-        assert_eq!(r.why(DataProduct::Bars, "/MES"), None, "held");
+        for (product, symbol) in [
+            (DataProduct::Bars, "/MES"),
+            (DataProduct::Bars, "BTC/USD:CXBITS"),
+            (DataProduct::Quotes, "/MES"),
+            (DataProduct::Trades, "/MES"),
+            (DataProduct::Depth, "/MES"),
+            (DataProduct::Depth, "BTC/USD:CXBITS"),
+        ] {
+            assert_eq!(
+                r.why(product, symbol).as_deref(),
+                hidden,
+                "steered {product:?} {symbol}"
+            );
+        }
+        for (product, symbol) in [
+            (DataProduct::Quotes, "BTC/USD:CXBITS"),
+            (DataProduct::Trades, "AAPL"),
+            (DataProduct::Depth, "AAPL"),
+        ] {
+            assert_eq!(
+                r.why(product, symbol),
+                None,
+                "not steered {product:?} {symbol}"
+            );
+        }
+        r.chart(vec![
+            (DataProduct::Bars, "/MES".into(), Cause::Held),
+            (DataProduct::Quotes, "/MES".into(), Cause::Held),
+            (DataProduct::Trades, "/MES".into(), Cause::Held),
+            (DataProduct::Depth, "/MES".into(), Cause::Held),
+        ]);
+        for product in [
+            DataProduct::Bars,
+            DataProduct::Quotes,
+            DataProduct::Trades,
+            DataProduct::Depth,
+        ] {
+            assert_eq!(r.why(product, "/MES"), None, "held {product:?}");
+            assert_eq!(
+                r.why(product, "/MNQ").as_deref(),
+                hidden,
+                "over another held {product:?}"
+            );
+        }
         assert_eq!(
             r.why(DataProduct::Bars, "BTC/USD:CXBITS").as_deref(),
             hidden,
-            "over another held"
+            "over another held crypto bars"
         );
-        r.release("/MES");
+        r.chart(Vec::new());
         r.block(None);
         assert_eq!(r.why(DataProduct::Bars, "/MES"), None, "visible");
+    }
+
+    #[test]
+    fn chart_refusals_are_per_product_and_keep_watchlist_rows_separate() {
+        let r = Refusals::default();
+        r.rows([("AAPL".to_string(), Cause::NoRoom)]);
+        r.chart(vec![
+            (DataProduct::Quotes, "/MES".into(), Cause::Held),
+            (DataProduct::Quotes, "/MESH27".into(), Cause::Held),
+            (DataProduct::Trades, "/MES".into(), Cause::Held),
+            (DataProduct::Depth, "/MES".into(), Cause::Held),
+        ]);
+        assert_eq!(
+            r.why(DataProduct::Trades, "AAPL").as_deref(),
+            Some("Taji's Robinhood watchlists are full")
+        );
+        assert_eq!(r.why(DataProduct::Trades, "MSFT"), None);
+        assert_eq!(
+            r.why(DataProduct::Trades, "/MNQ").as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        assert_eq!(r.why(DataProduct::Quotes, "/MES"), None);
+        assert_eq!(r.why(DataProduct::Quotes, "/MESH27"), None);
+        assert_eq!(
+            r.why(DataProduct::Quotes, "/MESM27").as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        assert_eq!(r.why(DataProduct::Quotes, "BTC/USD:CXBITS"), None);
+        assert_eq!(r.why(DataProduct::Depth, "AAPL"), None);
+        assert_eq!(r.why(DataProduct::Bars, "/MNQ"), None, "bars not held");
+
+        // Updating rows preserves chart's Trades entry; updating chart preserves rows' Trades entry.
+        r.rows([("TSLA".to_string(), Cause::Refused)]);
+        assert_eq!(
+            r.why(DataProduct::Trades, "/MNQ").as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        r.chart(vec![(DataProduct::Depth, "AAPL".into(), Cause::Held)]);
+        assert_eq!(
+            r.why(DataProduct::Trades, "TSLA").as_deref(),
+            Some("Robinhood refused to add this symbol to Taji's watchlists")
+        );
+        assert_eq!(
+            r.why(DataProduct::Depth, "BTC/USD:CXBITS").as_deref(),
+            Some("Robinhood Legend's chart is showing AAPL for another pane")
+        );
+        assert_eq!(
+            r.why(DataProduct::Depth, "/MES"),
+            None,
+            "equity depth yields to future depth"
+        );
     }
 
     #[test]

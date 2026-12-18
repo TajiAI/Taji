@@ -27,7 +27,7 @@ use taji_plugin::vendor::{TickEvent, ticks};
 use tokio::sync::{broadcast, mpsc};
 
 use super::dxlink::{self, Book, Print};
-use super::refusals::Refusals;
+use super::refusals::{Cause, Refusals};
 use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
@@ -421,13 +421,11 @@ impl WindowStream {
         if *charted == now {
             return;
         }
-        let refusals = self.0.end.refusals;
-        if let Some(was) = charted.take() {
-            refusals.release(&was);
-        }
-        if let Some(symbol) = &now {
-            refusals.hold(symbol);
-        }
+        self.0.end.refusals.chart(
+            now.iter()
+                .map(|symbol| (DataProduct::Bars, symbol.clone(), Cause::Held))
+                .collect(),
+        );
         *charted = now;
     }
 
