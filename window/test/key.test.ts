@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { handOffEnv, handsOff, keyOf, parse, uiArgs } from "../src/key";
+import { handOffEnv, handsOff, keyOf, parse, stampsShortcut, uiArgs } from "../src/key";
 
 test("the key is one line of 64 lowercase hex, else none", () => {
   const key = "0123456789abcdef".repeat(4);
@@ -39,4 +39,10 @@ test("--background is carried to `taji ui` and back, at most once and never besi
   expect(uiArgs({ background: true })).toEqual(["--background"]);
   expect(uiArgs({ background: "yes" })).toEqual([]);
   for (const bad of [["--background", "--background"], ["--background", "--form", "vault"], ["--login"]]) expect(parse(bad)).toBeUndefined();
+});
+
+test("a packaged window stamps the Start Menu shortcut unless its kernel runs on throwaway folders", () => {
+  expect(stampsShortcut(true, { TAJI_STATE_DIR: "/s" })).toBe(true);
+  expect(stampsShortcut(true, { TAJI_STATE_DIR: "/s", TAJI_THROWAWAY: "1" })).toBe(false);
+  expect(stampsShortcut(false, {})).toBe(false);
 });

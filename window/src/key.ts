@@ -15,6 +15,14 @@ export function handsOff(packaged: boolean, keyed: boolean, env: Record<string, 
   return packaged && !keyed && !spawned;
 }
 
+/**
+ * Whether this window stamps the person's Start Menu shortcut: a packaged one past the hand-off, so one its kernel
+ * started, unless that kernel runs on throwaway folders and marked it `TAJI_THROWAWAY` (`home::throwaway`).
+ */
+export function stampsShortcut(packaged: boolean, env: Record<string, string | undefined>): boolean {
+  return packaged && env.TAJI_THROWAWAY === undefined;
+}
+
 const NAME = /^[a-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

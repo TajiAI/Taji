@@ -131,8 +131,8 @@ pub struct Agents {
     register: Option<Register>,
     /// This kernel's executable, registered as each platform's MCP command.
     exe: PathBuf,
-    /// Whether this kernel is packaged: a checkout kernel (debug or release) never rewrites a person's agent configs.
-    packaged: bool,
+    /// Whether this kernel may rewrite the person's agent configs unasked ([`rewrites`]).
+    rewrites: bool,
     /// [`HANDED`] as this kernel was launched with them.
     env: Vec<(&'static str, OsString)>,
     /// `<taji home>/skills/taji`, what `connect` copies; why there is none
@@ -172,7 +172,7 @@ impl Agents {
             state: state.to_path_buf(),
             register: register_factory(),
             exe: taji_bun::exe(),
-            packaged: taji_bun::packaged(),
+            rewrites: rewrites(taji_bun::packaged(), |name| std::env::var_os(name)),
             env: handed(),
             skill: crate::home::taji_home().map(|home| home.join("skills").join("taji")),
             platforms: Mutex::new(None),
@@ -398,11 +398,10 @@ impl Agents {
     /// The boot's, after [`Agents::detect`]: each row registered with any
     /// other command (an older install, a dev checkout, another copy) is
     /// registered with this kernel and its skill copied again; rows never
-    /// registered are left. A checkout kernel (debug or release) never rewrites
-    /// a person's agent configs, nor does a binary `connect` would refuse as
-    /// `move_first`.
+    /// registered are left. Nothing is written where [`rewrites`] says no, nor
+    /// by a binary `connect` would refuse as `move_first`.
     pub fn repair(&self, changes: &Stamper) {
-        if !self.packaged || must_move(&self.exe) {
+        if !self.rewrites || must_move(&self.exe) {
             return;
         }
         let (Some(register), Ok(skill)) = (&self.register, &self.skill) else {
@@ -602,13 +601,12 @@ pub fn intercept(request: &Request, at: &Agents, changes: &Stamper) -> Option<Re
 /// whose entry runs this kernel: what a boot that laid new resources or a
 /// plugin's skill files calls, and a seat or unseat that moved those files,
 /// so the agents Taji is connected to read the skill it now lays. One copy
-/// runs at a time, since each replaces the copies whole. A checkout
-/// kernel (debug or release) never rewrites a person's agent configs; no
-/// `taji-register` program, or no platform current, does nothing; a failure is
-/// a log line and the boot goes on.
+/// runs at a time, since each replaces the copies whole. Nothing is copied
+/// where [`rewrites`] says no; no `taji-register` program, or no platform
+/// current, does nothing; a failure is a log line and the boot goes on.
 pub fn skill_resync(taji_home: &Path) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    if !taji_bun::packaged() {
+    if !rewrites(taji_bun::packaged(), |name| std::env::var_os(name)) {
         return;
     }
     let _one = ONE
@@ -689,6 +687,14 @@ fn first_at(state: &Path) -> Option<String> {
     let mark = std::fs::read(state.join("agent.json")).ok()?;
     let mark = serde_json::from_slice::<Value>(&mark).ok()?;
     mark["first_at"].as_str().map(str::to_string)
+}
+
+/// Whether a kernel may rewrite the person's agent configs unasked, at boot or
+/// when its skill moves: a packaged one on the person's own folders. A
+/// checkout kernel (debug or release), or one on throwaway folders
+/// ([`crate::home::throwaway`]), leaves them to a `connect` the person asks for.
+fn rewrites(packaged: bool, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    packaged && !crate::home::throwaway_from(var)
 }
 
 /// Whether this binary runs where it cannot stay: the copy Gatekeeper
