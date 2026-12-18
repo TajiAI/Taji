@@ -4491,6 +4491,23 @@ const SCHWAB_DUE: Tree = {
   }),
 };
 
+/** Robinhood linked by sign-in beside Alpaca, its one live margin account patched by `over`. */
+const robinhood = (over: Partial<AccountRow> = {}): Tree => ({
+  ...CONNECTIONS,
+  "data/coverage": coverageLinked(["robinhood-agentic"]),
+  link: linked({
+    venues: {
+      alpaca: ALPACA,
+      "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null },
+    },
+    accounts: [
+      clone(ROWS[0]!),
+      PAPER_ROW,
+      { ...PAPER_ROW, id: "robinhood_live_00002", brokerage: "robinhood-agentic", alias: "Robinhood ····00002", arm: "live", live: true, tail: "00002", record: "robinhood-agentic", kind: "margin", ...over },
+    ],
+  }),
+});
+
 /** A bracket staged on Alpaca paper: a 185.00 buy limit, a 188.00 target and a 183.50 stop. */
 
 const TICKET: Tree = {
@@ -5133,21 +5150,20 @@ export const SCENES: Scene[] = [
     id: "connections-robinhood",
     title: "Robinhood's page: one live account, the sign-in, no stages, no plan",
     url: "?view=connections&provider=robinhood-agentic",
-    get tree() { return {
-      ...CONNECTIONS,
-      "data/coverage": coverageLinked(["robinhood-agentic"]),
-      link: linked({
-        venues: {
-          alpaca: ALPACA,
-          "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null },
-        },
-        accounts: [
-          clone(ROWS[0]!),
-          PAPER_ROW,
-          { ...PAPER_ROW, id: "robinhood_live_00002", brokerage: "robinhood-agentic", alias: "Robinhood ····00002", arm: "live", live: true, tail: "00002", record: "robinhood-agentic", kind: "margin" },
-        ],
-      }),
-    }; },
+    get tree() { return robinhood(); },
+  },
+  {
+    id: "connections-robinhood-by-class",
+    title: "Robinhood's page, Order routing opened by class: a pick per class it trades, then the caption",
+    url: "?view=connections&provider=robinhood-agentic",
+    get tree() { return robinhood(); },
+    click: { at: '[data-eid="prov.page.routing.show"]' },
+  },
+  {
+    id: "connections-robinhood-failed",
+    title: "Robinhood's page, its one account failed to bind: the summary says Failed, the account's cell why and when it retries",
+    url: "?view=connections&provider=robinhood-agentic",
+    get tree() { return robinhood({ state: "failed", bound: false, kind: "", approvals: true, reason: "bind: the venue listed no accounts; retries after 2026-09-30T17:05:25Z" }); },
   },
   ...(["yahoo", "edgar", "fred"] as const).map((key) => {
     const also = { yahoo: ["massive", "yahoo"], edgar: ["edgar"], fred: ["fred"] }[key];
