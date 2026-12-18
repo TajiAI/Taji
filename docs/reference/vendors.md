@@ -66,4 +66,4 @@ Every vendor plugin, a manifest with `about` and `[[sources]]` or `[[link]]`, ag
 
 | Vendor | Key | Mark | Architecture | Offered, not read | Coverage | Live leg | Licensing | README strip | Welcome hero | No-key hosts |
 |---|---|---|---|---|---|---|---|---|---|---|
-| [Tailscale](../../plugins/tailscale/README.md) | sign-in | drawn | [ARCHITECTURE.md](../../plugins/tailscale/ARCHITECTURE.md) | — | — | — | own line | — | — | — |
+| [Tailscale](../../plugins/tailscale/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/tailscale/ARCHITECTURE.md) | — | — | — | brand list | — | — | — |

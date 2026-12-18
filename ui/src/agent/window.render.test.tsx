@@ -7,7 +7,6 @@ import type { ChatAsk } from "./chats";
 import type { AgentWindow } from "./popout";
 
 registerDom("http://localhost/app/");
-window.matchMedia = ((media: string) => ({ media, matches: media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 const host = await import("@taji/plugin/host");
 mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: () => {} }));

@@ -3988,7 +3988,7 @@ pub(crate) mod tests {
         tokio::time::sleep(COALESCE * 3).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_hundred_and_one_symbols_open_two_connections() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4041,7 +4041,7 @@ pub(crate) mod tests {
         assert_eq!(opens.last().map(Vec::len), Some(6));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn joins_inside_one_window_open_once() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4055,7 +4055,7 @@ pub(crate) mod tests {
 
     /// A leave opens nothing, and the last one closes the connection; a join
     /// and leave inside one window open nothing at all.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_leave_opens_nothing_and_the_last_closes() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4078,7 +4078,7 @@ pub(crate) mod tests {
         assert_eq!(opened(&conns).len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn each_symbols_frames_reach_its_own_members_alone() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4100,7 +4100,7 @@ pub(crate) mod tests {
 
     /// The vendor's invalid-symbol frame (SIM, 2026-10-19) lapses that symbol
     /// alone; the group reopens without it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_invalid_symbol_lapses_it_alone_and_reopens_without_it() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4125,7 +4125,7 @@ pub(crate) mod tests {
 
     /// A join and leave of a new symbol inside one window, on an open group,
     /// leave its URL as it was: no reopen.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_join_and_leave_inside_one_window_leave_an_open_group_be() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4140,7 +4140,7 @@ pub(crate) mod tests {
 
     /// A connection that panics lapses its members rather than leaving them
     /// waiting on a channel nothing feeds.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_panicking_connection_lapses_its_members() {
         let open: Opener = Arc::new(|_| Box::pin(async { panic!("the opener broke") }));
         let groups = spawn_groups(&here);
@@ -4154,7 +4154,7 @@ pub(crate) mod tests {
 
     /// A manager that panics takes its connections down with it: a member's
     /// stream ends rather than flowing on with no manager to leave it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_panicking_manager_ends_its_members_streams() {
         struct Boom;
         impl Drop for Boom {
@@ -4183,7 +4183,7 @@ pub(crate) mod tests {
     }
 
     /// Two members on one symbol each get its trade.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn two_members_on_one_symbol_both_get_its_trade() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4211,7 +4211,7 @@ pub(crate) mod tests {
     /// the member that already heard it gets the quote alone. The frames are
     /// a `stream/quotes` option's (`plugins/tradestation/README.md`: decimal
     /// text, `TradeTime` the last print), the delta moving the bid alone.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_member_joining_an_open_option_quote_gets_its_last_print() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4263,7 +4263,7 @@ pub(crate) mod tests {
     }
 
     /// A failure from a connection the group already replaced lapses nobody.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stale_connections_failure_lapses_nobody() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4363,7 +4363,7 @@ pub(crate) mod tests {
 
     /// One symbol's `not entitled` lapses that symbol; the group reopens with
     /// the rest.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_symbol_not_entitled_lapses_that_symbol_only() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
@@ -4446,7 +4446,7 @@ pub(crate) mod tests {
 
     /// An envelope error with no symbol reconnects the group, every fold anew:
     /// the ask the first book held is gone from the second.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_groups_error_reconnects_it_and_resets_every_fold() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);

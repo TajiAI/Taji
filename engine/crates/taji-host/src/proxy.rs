@@ -908,12 +908,13 @@ pub(crate) mod tests {
         assert_eq!(block_on(ctx.decide("10.0.0.5", 4001)), to("10.0.0.5:4001"));
     }
 
-    static STARTED: AtomicU64 = AtomicU64::new(0);
+    static STARTED: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
     static OPEN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
     /// A name whose server never answers, until [`OPEN`].
     fn stuck(_: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
-        STARTED.fetch_add(1, Ordering::SeqCst);
+        *lock(&STARTED.0) += 1;
+        STARTED.1.notify_all();
         let (open, wake) = &OPEN;
         let mut open = lock(open);
         while !*open {
@@ -926,6 +927,7 @@ pub(crate) mod tests {
     fn a_resolve_its_caller_gave_up_on_still_holds_its_slot() {
         let home = tempfile::tempdir().unwrap();
         let ctx = ctx(home.path(), &["slow.example.com"], stuck);
+        const HANG: Duration = Duration::from_secs(60);
         let cap = u64::try_from(RESOLVES).unwrap();
         block_on(async {
             for _ in 0..RESOLVES {
@@ -935,15 +937,18 @@ pub(crate) mod tests {
                 );
                 assert!(decided.await.is_err(), "the resolver is stuck");
             }
-            while STARTED.load(Ordering::SeqCst) < cap {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            // The resolves run on blocking threads, so this one may wait.
+            let (all, _) = STARTED
+                .1
+                .wait_timeout_while(lock(&STARTED.0), HANG, |n| *n < cap)
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(all);
             let ninth = tokio::time::timeout(
                 Duration::from_millis(300),
                 ctx.decide("slow.example.com", 443),
             )
             .await;
-            let started = STARTED.load(Ordering::SeqCst);
+            let started = *lock(&STARTED.0);
             // Freed before any assertion, so a failure ends rather than waits on stuck threads.
             *lock(&OPEN.0) = true;
             OPEN.1.notify_all();

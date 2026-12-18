@@ -3,7 +3,7 @@
 // each with Sign out, then Turn on (`remote/link`) or Turn off (`remote/stop`), Pair a phone and Sign out of Tailscale.
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
-import { CircleAlert, Ellipsis, Smartphone } from "lucide-react";
+import { CircleAlert, Ellipsis } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 import { invalidate, useDisplayTz, useNode, verb } from "@taji/plugin";
 import { onPhone } from "@taji/plugin/host";
@@ -14,7 +14,7 @@ import { refusal, type FormsNode, type LinkForm } from "../link/forms";
 import type { FlowsNode } from "../link/flows";
 import { openLink } from "../link/Sheet";
 import { stamp } from "./Channels";
-import Row from "./Row";
+import Row, { ProviderLogo } from "./Row";
 import RowConfirm from "./Confirm";
 import { HandRow } from "./RowState";
 
@@ -107,7 +107,7 @@ export default function Remote() {
     <div className="cx-rows" data-eid="remote.list">
       <Row
         eid="remote"
-        logo={<Smartphone size={20} strokeWidth={1.75} aria-hidden />}
+        logo={<ProviderLogo provider={form.plugin} />}
         name="Remote Control"
         sub={
           <span data-eid="remote.state">

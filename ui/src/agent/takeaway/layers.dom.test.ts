@@ -4,7 +4,8 @@ import { registerDom } from "@taji/kit/test/dom";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-registerDom();
+// The rise is under `prefers-reduced-motion: no-preference`.
+registerDom(undefined, { device: { prefersReducedMotion: "no-preference" } });
 for (const file of ["./takeaway.css", "./note.css", "./pointing.css", "../agent.css"]) {
   const style = document.head.appendChild(document.createElement("style"));
   style.textContent = readFileSync(new URL(file, import.meta.url), "utf8");

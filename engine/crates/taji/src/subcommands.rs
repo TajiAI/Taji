@@ -1191,39 +1191,57 @@ mod tests {
         );
     }
 
+    /// A fake kernel's listener held open; dropped, it lets go, waking the
+    /// fake's blocking accept with a connection of its own.
+    struct Hold {
+        port: u16,
+        let_go: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Hold {
+        fn new(port: u16) -> Self {
+            Self {
+                port,
+                let_go: std::sync::Arc::default(),
+            }
+        }
+
+        /// Whether the connection just taken is the one [`Drop`] made.
+        fn gone(flag: &std::sync::atomic::AtomicBool) -> bool {
+            flag.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            self.let_go.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Refused when the fake already returned: nothing left to wake.
+            let _ = TcpStream::connect(("127.0.0.1", self.port));
+        }
+    }
+
     /// A kernel that reads one request, answers `status` with `{"quit":true}`,
     /// and keeps listening until `hold` is dropped; the request it read, or
-    /// nothing when no request came within [`HANG`], so a `stop` that never asks
-    /// fails its test rather than hanging it. `polled` hears the first
+    /// nothing when `hold` went before a request came. `polled` hears the first
     /// connection taken once it has answered.
     fn kernel(
         status: &'static str,
     ) -> (
         u16,
-        std::sync::mpsc::Sender<()>,
+        Hold,
         std::sync::mpsc::Receiver<()>,
         std::thread::JoinHandle<String>,
     ) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let hold = Hold::new(port);
+        let let_go = hold.let_go.clone();
         let (poll, polled) = std::sync::mpsc::channel::<()>();
         let served = std::thread::spawn(move || {
-            listener.set_nonblocking(true).unwrap();
-            let deadline = Instant::now() + HANG;
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => return String::new(),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            if Hold::gone(&let_go) {
+                return String::new();
+            }
             // The whole request, headers and the body Content-Length names:
             // a close with bytes still unread resets the peer instead of
             // ending its read of the answer.
@@ -1256,11 +1274,12 @@ mod tests {
             .unwrap();
             drop(stream);
             // The listener stays open until the test lets it go.
-            while let Err(std::sync::mpsc::TryRecvError::Empty) = held.try_recv() {
-                if listener.accept().is_ok() {
+            for taken in listener.incoming() {
+                if Hold::gone(&let_go) {
+                    break;
+                }
+                if taken.is_ok() {
                     let _ = poll.send(());
-                } else {
-                    std::thread::sleep(Duration::from_millis(10));
                 }
             }
             String::from_utf8_lossy(&head).into_owned()
@@ -1316,23 +1335,18 @@ mod tests {
     /// status and a body, until `hold` is dropped; the request lines it read.
     fn scripted(
         answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
-    ) -> (
-        u16,
-        std::sync::mpsc::Sender<()>,
-        std::thread::JoinHandle<Vec<String>>,
-    ) {
+    ) -> (u16, Hold, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        listener.set_nonblocking(true).unwrap();
-        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let hold = Hold::new(port);
+        let let_go = hold.let_go.clone();
         let served = std::thread::spawn(move || {
             let mut asked = Vec::new();
-            while let Err(std::sync::mpsc::TryRecvError::Empty) = held.try_recv() {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                };
-                stream.set_nonblocking(false).unwrap();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                if Hold::gone(&let_go) {
+                    break;
+                }
                 let mut read = Vec::new();
                 let mut chunk = [0u8; 1024];
                 let request = loop {

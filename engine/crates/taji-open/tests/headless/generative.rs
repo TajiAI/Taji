@@ -25,8 +25,6 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -85,17 +83,13 @@ fn study_of(answer: &Value) -> String {
 /// `answer`'s last study, followed until it ends: its card.
 fn ended(kernel: &Kernel, desk: &str, answer: &Value) -> Value {
     let id = study_of(answer);
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
+    let study = kernel.settled(&format!("study {id} ended"), || {
         let (code, study) = kernel.json("GET", &format!("/read/desk/{desk}/studies/{id}"), "");
         assert_eq!(code, 200, "{study}");
-        if study["state"] != "running" {
-            assert_eq!(study["state"], "done", "{study}");
-            return study["card"].clone();
-        }
-        assert!(Instant::now() < deadline, "{study}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        (study["state"] != "running").then_some(study)
+    });
+    assert_eq!(study["state"], "done", "{study}");
+    study["card"].clone()
 }
 
 /// The shipped playbook `id` run with `params`: its card.
@@ -490,19 +484,15 @@ fn played(kernel: &Kernel, desk: &str, id: &str, params: Value) -> Value {
         "/read/desk/{desk}/playbooks/runs/{}",
         ran["id"].as_str().unwrap()
     );
-    let deadline = Instant::now() + Duration::from_secs(600);
-    loop {
+    let ran = kernel.settled(&path, || {
         let (code, ran) = kernel.json("GET", &path, "");
         assert_eq!(code, 200, "{ran}");
-        if ran["text"].is_string() {
-            for study in ran["studies"].as_array().unwrap() {
-                assert_eq!(study["state"], "done", "{study}");
-            }
-            return ran;
-        }
-        assert!(Instant::now() < deadline, "{ran}");
-        std::thread::sleep(Duration::from_millis(200));
+        ran["text"].is_string().then_some(ran)
+    });
+    for study in ran["studies"].as_array().unwrap() {
+        assert_eq!(study["state"], "done", "{study}");
     }
+    ran
 }
 
 /// `table`'s rows: each symbol and its cells' values, null where unsourced.
@@ -961,16 +951,10 @@ fn table_cancel() {
         "/read/desk/{desk}/playbooks/runs/{}",
         ran["id"].as_str().unwrap()
     );
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let table = loop {
+    let table = kernel.settled("the table ended", || {
         let (_, ran) = kernel.json("GET", &path, "");
-        let table = ran["tables"][0].clone();
-        if table["state"] != "running" {
-            break table;
-        }
-        assert!(Instant::now() < deadline, "{table}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+        Some(ran["tables"][0].clone()).filter(|table| table["state"] != "running")
+    });
     assert_eq!(table["state"], "cancelled", "{table}");
     let (code, stored) = kernel.json("GET", &format!("/read/desk/{desk}/tables/{id}"), "");
     assert_eq!(code, 200, "{stored}");
@@ -1008,16 +992,11 @@ fn kept_pre_open() {
         "/read/desk/{desk}/playbooks/runs/{}",
         ran["id"].as_str().unwrap()
     );
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let ran = loop {
+    let ran = kernel.settled(&path, || {
         let (code, ran) = kernel.json("GET", &path, "");
         assert_eq!(code, 200, "{ran}");
-        if ran["text"].is_string() {
-            break ran;
-        }
-        assert!(Instant::now() < deadline, "{ran}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+        ran["text"].is_string().then_some(ran)
+    });
     let id = ran["table"]["id"].as_str().unwrap();
     let (code, kept) = kernel.json(
         "POST",
@@ -1041,16 +1020,10 @@ fn kept_pre_open() {
         "not due before 09:00"
     );
 
-    let now = start(&kernel, nine.as_second() - 10);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let again = loop {
-        let again = table(&kernel);
-        if again["computed_utc"] != computed {
-            break again;
-        }
-        assert!(Instant::now() < deadline, "not run again by {}", now());
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let _ = start(&kernel, nine.as_second() - 10);
+    let again = kernel.settled("run again past 09:00", || {
+        Some(table(&kernel)).filter(|again| again["computed_utc"] != computed)
+    });
     assert!(
         again["computed_utc"].as_i64().unwrap() >= nine.as_second(),
         "{again}"
@@ -1921,11 +1894,10 @@ fn origin() {
             ran["id"].as_str().unwrap()
         );
         // The wasm compile can outlast the run's answer wait.
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while ran["table"].is_null() {
-            assert!(Instant::now() < deadline, "{ran}");
-            std::thread::sleep(Duration::from_millis(100));
-            ran = kernel.json("GET", &path, "").1;
+        if ran["table"].is_null() {
+            ran = kernel.settled("the run's table", || {
+                Some(kernel.json("GET", &path, "").1).filter(|ran| !ran["table"].is_null())
+            });
         }
         kernel.token = full.clone();
         let origin = &ran["table"]["columns"][0]["origin"]["name"];
@@ -2001,16 +1973,11 @@ fn tool(layout: &Value, kind: &str, pointer: &str) -> String {
 
 /// The stored table `id` once its first compute lands.
 fn computed(kernel: &Kernel, desk: &str, id: &str) -> Value {
-    let deadline = Instant::now() + kernel::HANG;
-    loop {
+    kernel.settled(&format!("table {id}'s first compute"), || {
         let (code, stored) = kernel.json("GET", &format!("/read/desk/{desk}/tables/{id}"), "");
         assert_eq!(code, 200, "{stored}");
-        if stored["computed_utc"].as_i64() > Some(0) {
-            return stored;
-        }
-        assert!(Instant::now() < deadline, "{stored}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        (stored["computed_utc"].as_i64() > Some(0)).then_some(stored)
+    })
 }
 
 /// `recipe` as the kernel's canonical type, so a figure compares by value.
@@ -2326,16 +2293,10 @@ fn tool_alert() {
     assert_eq!(code, 200, "{closed}");
 
     // A poll's first judgement of a watch sets its `spot`.
-    let deadline = Instant::now() + kernel::HANG;
     for (desk, id) in [(&desk, &rises), (&desk, &holds), (&built_desk, &seeded)] {
-        while !watch(&kernel, desk, id)["spot"].is_number() {
-            assert!(
-                Instant::now() < deadline,
-                "not judged: {}",
-                watch(&kernel, desk, id)
-            );
-            std::thread::sleep(Duration::from_millis(250));
-        }
+        kernel.settled(&format!("{id} judged"), || {
+            watch(&kernel, desk, id)["spot"].is_number().then_some(())
+        });
     }
     let now = start(&kernel, at);
 
@@ -2399,17 +2360,12 @@ fn watch_columns() {
         ]}),
     );
 
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let rows = loop {
+    let rows = kernel.settled("the watchlist's added columns", || {
         let (code, list) = kernel.json("GET", &format!("/read/desk/{desk}/watchlist"), "");
         assert_eq!(code, 200, "{list}");
         let rows = list["rows"].as_array().unwrap().clone();
-        if rows[0]["added"][0].is_object() {
-            break rows;
-        }
-        assert!(Instant::now() < deadline, "{list}");
-        std::thread::sleep(Duration::from_millis(200));
-    };
+        rows[0]["added"][0].is_object().then_some(rows)
+    });
     let symbols: Vec<&str> = rows.iter().map(|r| r["symbol"].as_str().unwrap()).collect();
     assert_eq!(symbols, listed);
     let newest = [
@@ -2496,17 +2452,12 @@ fn badge() {
     let study = format!("/desk/{desk}/studies/{}", slow["id"].as_str().unwrap());
     let (code, said) = kernel.json("POST", &format!("/verb{study}/cancel"), "");
     assert_eq!(code, 200, "{said}");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    let ran = kernel.settled("the slow study ended", || {
         let (code, ran) = kernel.json("GET", &format!("/read{study}"), "");
         assert_eq!(code, 200, "{ran}");
-        if ran["state"] != "running" {
-            assert_eq!(ran["state"], "cancelled", "{ran}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "{ran}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        (ran["state"] != "running").then_some(ran)
+    });
+    assert_eq!(ran["state"], "cancelled", "{ran}");
     assert_eq!(badge(), untested);
 
     let done = run(std::slice::from_ref(&planted));
@@ -2860,11 +2811,7 @@ fn desk_budget() {
             );
             assert_eq!(code, 200, "{ran}");
         });
-        let deadline = Instant::now() + kernel::HANG;
-        while running() == 0 {
-            assert!(Instant::now() < deadline, "is-this-real never ran");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        kernel.settled("is-this-real running", || (running() > 0).then_some(()));
         let (mut built, mut wrote) = (Vec::new(), Vec::new());
         for k in 0..5 {
             let (spent, said) = post(json!({"name": format!("Budget {k}"), "recipe": recipe,
@@ -5250,18 +5197,18 @@ fn ts_source() {
     proxied(&kernel, &files, &vendor, &astray, false);
 }
 
-/// Lines of [`chunked_vendor`]'s answer, one each 100 ms.
-const CHUNKED_LINES: i64 = 50;
+/// Lines of [`chunked_vendor`]'s answer before it waits to end it.
+const CHUNKED_LINES: i64 = 3;
 
 /// A stand-in vendor on `127.0.0.1` answering one request chunked, a JSON
-/// `level` row a line: its address, the request's head, and whether the answer
-/// has ended.
-fn chunked_vendor() -> (String, mpsc::Receiver<String>, Arc<AtomicBool>) {
+/// `level` row a line: its address, the request's head, and the gate that
+/// ends the answer once sent to or dropped, so rows read before then arrived
+/// before its end.
+fn chunked_vendor() -> (String, mpsc::Receiver<String>, mpsc::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = listener.local_addr().unwrap().to_string();
     let (heard, head) = mpsc::channel();
-    let ended = Arc::new(AtomicBool::new(false));
-    let ending = ended.clone();
+    let (end, ending) = mpsc::channel();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -5279,12 +5226,11 @@ fn chunked_vendor() -> (String, mpsc::Receiver<String>, Arc<AtomicBool>) {
             if write!(stream, "{:x}\r\n{line}\r\n", line.len()).is_err() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(100));
         }
-        ending.store(true, Ordering::SeqCst);
+        let _ = ending.recv();
         let _ = stream.write_all(b"0\r\n\r\n");
     });
-    (at, head, ended)
+    (at, head, end)
 }
 
 /// A TypeScript source whose sub reads `VENDOR_AT`'s keyed `GET /stream`
@@ -5325,7 +5271,7 @@ p.run();
 #[ignore = "lays from a registry: needs the network"]
 fn a_written_source_streams_a_keyed_http_answer() {
     let mut kernel = writing();
-    let (vendor, head, ended) = chunked_vendor();
+    let (vendor, head, end) = chunked_vendor();
     let manifest =
         on_bun(&keylevels(&vendor)).replace("span = \"history\"", "span = \"live\", delay_s = 0");
     let files = on_bun_files(&manifest, &STREAMLEVELS_TS.replace("VENDOR_AT", &vendor));
@@ -5341,7 +5287,8 @@ fn a_written_source_streams_a_keyed_http_answer() {
         json!({"type": "stream", "id": "levels", "product": "keylevels.level", "symbols": ["equity:FAKE"]}),
     );
     let mut at = BTreeSet::new();
-    while at.len() < 3 {
+    // The vendor's answer has not ended: rows that arrive arrived before its end.
+    while at.len() < CHUNKED_LINES as usize {
         let (_, batch) = super::stream::until(&mut market, "a pushed row", |(header, batch)| {
             header["type"] == "rows" && batch.as_ref().is_some_and(|b| b.num_rows() > 0)
         });
@@ -5349,11 +5296,7 @@ fn a_written_source_streams_a_keyed_http_answer() {
         let ts = batch.column_by_name("ts_utc").unwrap();
         at.extend(ts.as_primitive::<Int64Type>().values().iter().copied());
     }
-    assert!(
-        !ended.load(Ordering::SeqCst),
-        "{} rows only once the vendor's answer ended",
-        at.len()
-    );
+    drop(end);
 
     let head = head.recv_timeout(Duration::ZERO).unwrap();
     assert!(head.contains(&format!("x-api-key: {KEY}\r\n")), "{head}");
@@ -5611,15 +5554,11 @@ fn stated_times() {
     let kernel = boot_with(root, |command| {
         command.env("TAJI_CLOCK", WRITTEN_AT);
     });
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let card = loop {
+    let card = kernel.settled("run again", || {
         let run = read(&kernel);
-        if run["state"] == "done" && !run["card"]["since_kept"].is_null() {
-            break run["card"].clone();
-        }
-        assert!(Instant::now() < deadline, "not run again: {run}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+        (run["state"] == "done" && !run["card"]["since_kept"].is_null())
+            .then(|| run["card"].clone())
+    });
     assert_eq!(card["stated"], label, "{card}");
     assert_eq!(card["rows"][0]["events"], 5, "{card}");
     assert_eq!(card["since_kept"]["n"], 1, "{card}");
@@ -5998,20 +5937,12 @@ fn pane_fault() {
     let (code, said) =
         (kernel.ask("POST", "/verb/ui/pane_fault", &body.to_string())).expect("the kernel answers");
     assert_eq!(code, 204, "{}", String::from_utf8_lossy(&said));
-    let fault = loop {
+    let fault = kernel.settled("the window's fault", || {
         let read = health(&kernel, "gatepane");
-        let window = (read["processes"].as_array().unwrap().iter())
+        (read["processes"].as_array().unwrap().iter())
             .find(|row| row["name"] == "window")
-            .and_then(|row| row["faults"].as_array().unwrap().first().cloned());
-        if let Some(fault) = window {
-            break fault;
-        }
-        assert!(
-            posted.elapsed() < Duration::from_secs(2),
-            "no fault: {read}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    };
+            .and_then(|row| row["faults"].as_array().unwrap().first().cloned())
+    });
     let took = posted.elapsed();
     println!(
         "pane_fault: read in health {:.3} s after the post",

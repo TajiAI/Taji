@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -84,18 +84,18 @@ fn fake(mode: &str, background: bool) -> String {
     format!("#!/bin/sh\nexport FAKE_CHROME={mode} FAKE_CHROME_ARGS=\"$*\"\n{run}\n")
 }
 
+/// `child`'s exit status, waited on a thread; past `limit` it is killed.
 fn wait(child: &mut std::process::Child, limit: Duration) -> std::process::ExitStatus {
-    let deadline = Instant::now() + limit;
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            panic!("the helper did not exit in {limit:?}");
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    let pid = child.id().to_string();
+    let (sent, heard) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || sent.send(child.wait().unwrap()));
+        heard.recv_timeout(limit).unwrap_or_else(|_| {
+            // Its waiter returns once it dies, so the scope can end.
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+            panic!("the helper did not exit in {limit:?}")
+        })
+    })
 }
 
 #[test]

@@ -204,7 +204,7 @@ reads = [
   for (const sent of [out[2], out[3]]) expect((sent as { refusal: object }).refusal).not.toHaveProperty("at");
 });
 
-/** `now()` twice, 50 ms apart, in a process whose environment holds `pin`, if any. */
+/** `now()` twice, 50 ms apart, in a process whose environment holds `pin`, if any. The gap is the case: a frozen clock stays put across it. */
 async function now(pin?: string): Promise<{ code: number; reads: number[]; log: string }> {
   const code = `import { now } from ${JSON.stringify(INDEX)}; const a = now(); await Bun.sleep(50); console.log(a, now());`;
   const child = Bun.spawn([process.execPath, "-e", code], { env: pin === undefined ? {} : { TAJI_CLOCK: pin }, stdout: "pipe", stderr: "pipe" });
@@ -519,7 +519,7 @@ test("desk moves are told in order and move the list, the hello's desks and reco
 const p = plugin();
 p.verb("acme/go", () => ({ records: p.records }));
 p.onDesk(async (kind, desk) => {
-  await Bun.sleep(kind === "made" ? 20 : 0);
+  if (kind === "made") for (let turn = 0; turn < 20; turn++) await Bun.sleep(0);
   console.error("told", kind, desk, p.desks.join(","));
 });
 p.run();
@@ -529,7 +529,7 @@ p.run();
   expect(out).toContainEqual({ id: 1, ok: null });
   expect(out).toContainEqual({ id: 2, ok: null });
   expect(out).toContainEqual({ id: 3, refusal: { status: 400, error: "bad_ask", reason: "a `desk` call is {made | restored | deleted: <desk id>}" } });
-  // The first move's hook sleeps 20 ms: the second is told after it all the same.
+  // The first move's hook yields twenty turns: the second is told after it all the same.
   expect(log.indexOf("told made D3 D1,D2,D3")).toBeGreaterThanOrEqual(0);
   expect(log.indexOf("told made D3 D1,D2,D3")).toBeLessThan(log.indexOf("told deleted D1 D2,D3"));
   expect(out).toContainEqual({ id: 4, ok: { records: true } });

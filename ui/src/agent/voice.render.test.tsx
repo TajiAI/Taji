@@ -55,6 +55,9 @@ afterEach(async () => {
   acted.length = 0;
   chimed.length = 0;
   hold("voice.openai.voice", null);
+  hold("voice.gemini.voice", null);
+  hold("voice.provider", null);
+  hold("voice.speed", null);
 });
 
 /** `bar`: a composer's call bar is mounted, as every composer mounts one; `drawn`, its composer is on screen. */
@@ -303,6 +306,36 @@ test("with a kept voice the toggle opens a session at once, given the linked pro
   expect(script.calls).toEqual([["open", "d1", "openai"]]);
 });
 
+test("the session opens on Provider's pick over the first linked; an unlinked pick falls back to the first linked", async () => {
+  hold("voice.openai.voice", "cedar");
+  hold("voice.gemini.voice", "cedar");
+  const script = scripted();
+  const gemini = { ...OPENAI, id: "gemini", name: "Gemini", voices: VOICES };
+  hold("voice.provider", "gemini");
+  await mount({ rows: [{ ...OPENAI, voices: VOICES }, gemini] });
+  await click("agent.voice");
+  expect(script.calls).toEqual([["open", "d1", "gemini"]]);
+  await click("agent.voice");
+  await run(() => hold("voice.provider", "claude"));
+  await click("agent.voice");
+  expect(script.calls.filter(([call]) => call === "open")).toEqual([["open", "d1", "gemini"], ["open", "d1", "openai"]]);
+});
+
+test("with Provider Off the toggle opens nothing and says voice is off, its act Open Settings", async () => {
+  hold("voice.openai.voice", "cedar");
+  hold("voice.provider", "off");
+  const script = scripted();
+  await mount({ rows: [{ ...OPENAI, voices: VOICES }] });
+  await click("agent.voice");
+  expect(script.calls).toEqual([]);
+  expect($("voice.picker")).toBeNull();
+  expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  expect($("agent.voice.said")!.textContent).toContain("Voice is off: its provider is set to Off in Settings.");
+  expect($("agent.voice.act")!.textContent).toBe("Open Settings");
+  await run(() => toggleVoice());
+  expect(script.calls).toEqual([]);
+});
+
 test("during a call ⌥M from the composer's field toggles the mic mute and ⌥⇧M the voice mute; with no call it dispatches nothing", async () => {
   const script = scripted();
   await mount();
@@ -337,7 +370,6 @@ test("a voice end's act reads Choose a voice and opens the picker; Use keeps the
   expect($("agent.voice.act")!.textContent).toBe("Choose a voice");
   await click("agent.voice.act");
   expect($("voice.picker")).not.toBeNull();
-  expect($("voice.picker.sub")).toBeNull();
   await click("voice.picker.use");
   expect(script.calls.filter(([call]) => call === "open")).toEqual([["open", "d1", "openai"], ["open", "d1", "openai"]]);
   expect(toggle().dataset.at).toBe("opening");
@@ -667,14 +699,14 @@ test("the reply area follows the live word until a wheel or a touch, and again o
   }
 });
 
-test("the speed pill opens Voice speed: six stops, a pick read out and dispatched at once", async () => {
+test("the speed pill opens Voice speed: three stops, a pick read out and kept as voice.speed", async () => {
   const script = scripted();
   await mount();
   await on(script);
   await run(() => document.querySelector<HTMLElement>('[data-eid="agent.voice.speed"]')!.click());
   const range = document.querySelector<HTMLInputElement>('[data-eid="agent.voice.speed.range"]')!;
   expect(document.querySelector('[data-eid="agent.voice.speed.pop"]')!.textContent).toContain("Voice speed");
-  expect([range.min, range.max, range.step, range.value]).toEqual(["0", "5", "1", "1"]);
+  expect([range.min, range.max, range.step, range.value]).toEqual(["0", "2", "1", "1"]);
   expect(range.getAttribute("aria-valuetext")).toBe("1x");
   await run(() => {
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
@@ -684,6 +716,7 @@ test("the speed pill opens Voice speed: six stops, a pick read out and dispatche
   expect(range.getAttribute("aria-valuetext")).toBe("1.25x");
   expect($("agent.voice.speed.readout")!.textContent).toBe("1.25x");
   expect(document.querySelector<HTMLElement>('[data-eid="agent.voice.speed"]')!.textContent).toContain("1.25x");
+  expect(setting("voice.speed", 1)).toBe(1.25);
 });
 
 test("with a call on and no composer drawn, the dock stands in: Back to the conversation, Mute mic, End", async () => {

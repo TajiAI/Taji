@@ -14,7 +14,6 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -404,16 +403,15 @@ fn packed(root: &Path) -> String {
     public
 }
 
-/// Polls `read` every 100 ms until it answers `Some`, panicking with its
-/// last `None`'s words past [`kernel::HANG`].
-fn poll<T>(what: &str, mut read: impl FnMut() -> Result<T, String>) -> T {
-    let deadline = Instant::now() + kernel::HANG;
+/// What `read` answers once it is `Ok`, read again on each of `kernel`'s
+/// changes; past [`kernel::HANG`] the panic names its last `Err`.
+fn poll<T>(kernel: &Kernel, what: &str, mut read: impl FnMut() -> Result<T, String>) -> T {
+    let mut changes = kernel.changes();
     loop {
         match read() {
             Ok(done) => return done,
-            Err(last) => assert!(Instant::now() < deadline, "{what}: {last}"),
+            Err(last) => changes.next(&format!("{what}: {last}")),
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -465,7 +463,7 @@ impl Rig {
 
     /// Until the plugin's process runs.
     fn live(&self) {
-        poll("the plugin live", || {
+        poll(&self.kernel, "the plugin live", || {
             let (code, health) = self.kernel.json("GET", "/read/plugins/strategy/health", "");
             (code == 200 && health["state"] == "live")
                 .then_some(())
@@ -542,7 +540,7 @@ impl Rig {
     fn running(&self) -> u32 {
         self.proposed();
         self.armed("scheduled_buy");
-        poll("the armed child started", || {
+        poll(&self.kernel, "the armed child started", || {
             (self.child_pid())
                 .filter(|pid| self.starts() == 1 && alive(*pid))
                 .ok_or(format!("{} starts", self.starts()))
@@ -551,7 +549,7 @@ impl Rig {
 
     /// `scheduled_buy`'s row once `done` holds of it.
     fn row_until(&self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-        poll(what, || {
+        poll(&self.kernel, what, || {
             let row = self.row("scheduled_buy");
             row.clone()
                 .filter(|row| done(row))
@@ -625,7 +623,7 @@ impl Rig {
             .as_str()
             .unwrap()
             .to_string();
-        let fill = poll("the armed child's fill", || {
+        let fill = poll(&self.kernel, "the armed child's fill", || {
             let fills = self.fills();
             fills
                 .first()
@@ -696,7 +694,7 @@ fn trade() {
     let starts = rig.starts();
     let pid = rig.child_pid().expect("the child's pid");
     kill(pid);
-    poll("the child started again", || {
+    poll(&rig.kernel, "the child started again", || {
         (rig.starts() > starts && rig.child_pid().is_some_and(|p| p != pid))
             .then_some(())
             .ok_or(format!("{} starts", rig.starts()))

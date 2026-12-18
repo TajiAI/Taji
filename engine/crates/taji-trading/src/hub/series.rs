@@ -1845,9 +1845,10 @@ mod tests {
 
     /// A vendor's minutes and daily bars, a minute at or past `out_before`
     /// not out yet; every read refused while `refuse` holds, and one over
-    /// `refused_at`, and one starting at or past `slow_from` answered 200 ms
-    /// late. Keeps the start of each read in the order answered, with its
-    /// span and bars, and the most reads in flight at once.
+    /// `refused_at`, and one starting at or past `slow_from` answered once
+    /// `slow_after` reads have begun (a fast read answers as it begins). Keeps
+    /// the start of each read in the order answered, with its span and bars,
+    /// and the most reads in flight at once.
     struct Tape {
         bars: BTreeMap<i64, OHLCV>,
         days: BTreeMap<i64, OHLCV>,
@@ -1855,6 +1856,8 @@ mod tests {
         refuse: AtomicBool,
         refused_at: AtomicI64,
         slow_from: AtomicI64,
+        slow_after: AtomicUsize,
+        begun: tokio::sync::Notify,
         answered: std::sync::Mutex<Vec<i64>>,
         spans: std::sync::Mutex<Vec<(i64, i64, usize)>>,
         flying: AtomicUsize,
@@ -1877,6 +1880,8 @@ mod tests {
                 refuse: AtomicBool::new(false),
                 refused_at: AtomicI64::new(i64::MIN),
                 slow_from: AtomicI64::new(i64::MAX),
+                slow_after: AtomicUsize::new(0),
+                begun: tokio::sync::Notify::new(),
                 answered: std::sync::Mutex::new(Vec::new()),
                 spans: std::sync::Mutex::new(Vec::new()),
                 flying: AtomicUsize::new(0),
@@ -1913,8 +1918,17 @@ mod tests {
             Box::pin(async move {
                 let flying = self.flying.fetch_add(1, Ordering::Relaxed) + 1;
                 self.most.fetch_max(flying, Ordering::Relaxed);
+                self.begun.notify_waiters();
                 if slow {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let after = self.slow_after.load(Ordering::Relaxed);
+                    loop {
+                        let begun = self.begun.notified();
+                        let answered = super::super::lock(&self.answered).len();
+                        if self.flying.load(Ordering::Relaxed) + answered >= after {
+                            break;
+                        }
+                        begun.await;
+                    }
                 }
                 self.flying.fetch_sub(1, Ordering::Relaxed);
                 super::super::lock(&self.answered).push(start);
@@ -1972,11 +1986,11 @@ mod tests {
 
     /// A stream opened a second past a pinned minute's start spans from the
     /// next minute, so a stall on a loaded machine must not move the pin.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_pinned_clock_holds_through_a_stall() {
         let hub = Hub::quiet(tokio::runtime::Handle::current());
         at(&hub, T0);
-        std::thread::sleep(Duration::from_millis(1_100));
+        tokio::time::advance(Duration::from_millis(1_100)).await;
         assert_eq!(hub.wall(), T0);
     }
 
@@ -2556,13 +2570,14 @@ mod tests {
         }
         hub.data_off(Vec::new());
         while series.feed().is_none() {
-            let asked = series.recv_or(tokio::time::sleep(Duration::from_millis(50)));
+            let asked = series.recv_or(std::future::ready(()));
             assert!(
                 tokio::time::timeout(crate::hub::fake::HANG, asked)
                     .await
                     .is_ok(),
                 "the re-open held the caller"
             );
+            tokio::task::yield_now().await;
         }
         // The relay subscribes on its own task, after the feed is held.
         crate::hub::fake::settle("the vendor re-asked", || vendor.asked().len() == 2).await;
@@ -2640,7 +2655,8 @@ mod tests {
         let starts = [now - 2 * 3_600, now - 3 * 3_600, now - 4 * 3_600];
         opened(&hub, starts[1]).await;
         let mut series = opened(&hub, now).await;
-        tape.slow_from.store(starts[1], Ordering::Relaxed);
+        tape.slow_from.store(starts[0], Ordering::Relaxed);
+        tape.slow_after.store(2, Ordering::Relaxed);
         super::super::lock(&tape.answered).clear();
         let mut landed = Vec::new();
         let (oldest, _) = series
@@ -2792,10 +2808,12 @@ mod tests {
             from,
         };
         let mut series = hub.series(&ask, &Policy::default());
+        let chunks = series.chunk_starts(from, T0, Some(provider));
+        tape.slow_after.store(chunks.len(), Ordering::Relaxed);
         let SeriesEvent::History { bars, .. } = next(&mut series).await else {
             panic!("no history first");
         };
-        let chunks = series.chunk_starts(from, T0, Some(provider));
+        assert_eq!(series.chunk_starts(from, T0, Some(provider)), chunks);
         assert!((2..=CHART_READS).contains(&chunks.len()), "{chunks:?}");
         let answered = super::super::lock(&tape.answered).clone();
         assert_eq!(answered.len(), chunks.len(), "{answered:?}");
@@ -2871,6 +2889,8 @@ mod tests {
         let starts = series.chunk_starts(from, series.minutes.from, series.minutes.provider);
         let newest = starts[0];
         tape.slow_from.store(newest, Ordering::Relaxed);
+        tape.slow_after
+            .store(taji_brokerage::REACH_SHARE, Ordering::Relaxed);
         tape.most.store(0, Ordering::Relaxed);
         super::super::lock(&tape.answered).clear();
         let mut landed = Vec::new();
@@ -2998,6 +3018,8 @@ mod tests {
         let starts = series.chunk_starts(from, series.minutes.from, series.minutes.provider);
         let newest = starts[0];
         tape.slow_from.store(newest, Ordering::Relaxed);
+        tape.slow_after
+            .store(taji_brokerage::REACH_SHARE, Ordering::Relaxed);
         super::super::lock(&tape.answered).clear();
         let mut landed = Vec::new();
         let (oldest, _) = series

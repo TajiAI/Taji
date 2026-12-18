@@ -286,12 +286,11 @@ mod tests {
     use taji_brokerage::EquitySession;
     use taji_brokerage::FillSource;
     use taji_brokerage::intent::{Exec, Instrument, OrderIntent, OrderKind, Side, Tif};
-    use taji_types::testing::until_async;
 
     use super::*;
     use crate::config::{AccountConfig, Arm, Carry, TradingConfig};
     use crate::hub::Hub;
-    use crate::root::tests::{ACCOUNT, breakout, rows_root, sim_config};
+    use crate::root::tests::{ACCOUNT, breakout, first_pass, rows_root, sim_config};
 
     /// [`breakout`]'s seat.
     const SEAT: &str = "desk/breakout";
@@ -452,15 +451,17 @@ mod tests {
         facts.iter().map(|f| shown(f).2).collect()
     }
 
-    /// The root [`rows_root`] boots, over `carry`.
+    /// The root [`rows_root`] boots, over `carry`, past its first pass.
     async fn carried(dir: &std::path::Path, carry: Carry) -> Arc<TradingRoot> {
-        TradingRoot::boot(&TradingConfig {
+        let root = TradingRoot::boot(&TradingConfig {
             carry: Some(carry),
             seat_gates: vec![breakout()],
             ..sim_config(dir, ACCOUNT)
         })
         .await
-        .expect("the sim arm boots")
+        .expect("the sim arm boots");
+        first_pass(&root).await;
+        root
     }
 
     /// Each fill is delivered once, in journal order, its mark the row's own
@@ -723,12 +724,6 @@ mod tests {
     async fn a_lagged_feed_misses_no_row() {
         let dir = tempfile::tempdir().unwrap();
         let root = rows_root(dir.path(), vec![breakout()]).await;
-        // The boot pass ended before any fill: one landing among them journals
-        // the sim's missing position between two, and the marks skip it.
-        until_async("the boot pass seated", || {
-            root.read_model().venue_held().as_of(ACCOUNT).is_some()
-        })
-        .await;
         let mut feed = feed(&root, Mark::START).await;
         next(&mut feed).await;
         let (id, rows) = placed(&ours(), "AMD", Side::Buy, 300);
@@ -865,7 +860,8 @@ mod tests {
     const BEFORE: &str = "a_paper_xxxx";
     const AFTER: &str = "z_paper_xxxx";
 
-    /// A sim root on [`ACCOUNT`] and `other` over the files in `dir`.
+    /// A sim root on [`ACCOUNT`] and `other` over the files in `dir`, past
+    /// [`ACCOUNT`]'s first pass.
     async fn beside(dir: &std::path::Path, other: &str) -> Arc<TradingRoot> {
         let mut config = TradingConfig {
             carry: Some(Carry::hub(Hub::quiet(tokio::runtime::Handle::current()))),
@@ -878,7 +874,9 @@ mod tests {
             hash: String::new(),
             tail: String::new(),
         });
-        TradingRoot::boot(&config).await.expect("the sim arms boot")
+        let root = TradingRoot::boot(&config).await.expect("the sim arms boot");
+        first_pass(&root).await;
+        root
     }
 
     /// `event` journaled on `account`, an intent it carries placed there.

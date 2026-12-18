@@ -813,19 +813,8 @@ mod create_lock_tests {
         drop(first);
         // A sibling test's `Command::spawn` can hold a duplicate of `first`'s
         // descriptor (same open file description, so the lock) until the child
-        // execs and CLOEXEC closes it; release is only prompt, not instant.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let reacquired = loop {
-            let got = CreateLock::try_acquire(&vault_path).expect("try_acquire after release");
-            if got.is_some() || std::time::Instant::now() >= deadline {
-                break got.is_some();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
-        assert!(
-            reacquired,
-            "the creation lock must be re-acquirable once released"
-        );
+        // execs and CLOEXEC closes it: block until then.
+        CreateLock::acquire(&vault_path).expect("the creation lock is re-acquirable once released");
     }
 }
 

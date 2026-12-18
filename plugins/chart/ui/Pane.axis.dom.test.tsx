@@ -1,6 +1,6 @@
 // The price axis is as wide as the widest label or tag it draws, a layer's prefixed tag (`AS 5,000.50`) included, and marks the takeaway's levels on its pane.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { registerDom, until } from "@taji/kit/test/dom";
+import { quiet, registerDom, until } from "@taji/kit/test/dom";
 import { turn } from "@taji/kit/test/until";
 import { mockModule } from "@taji/kit/test/mockModule";
 
@@ -25,6 +25,7 @@ const { levelsOf } = await import("./AgentPoint");
 type TakeawayNode = import("./AgentPoint").TakeawayNode;
 
 let takeaway: TakeawayNode = { desk: null, facts: [] };
+let takeawayReads = 0;
 
 const real = globalThis.fetch;
 beforeAll(() => {
@@ -32,7 +33,7 @@ beforeAll(() => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url === "/read/desk/d/chart/1/view") return Response.json({ symbol: "ESZ26", timeframe: "1m" });
-    if (url === "/read/desk/d/takeaway") return Response.json(takeaway);
+    if (url === "/read/desk/d/takeaway") return takeawayReads++, Response.json(takeaway);
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
 });
@@ -68,10 +69,12 @@ async function axisPx(text: string | null): Promise<number> {
 /** The `pane.anchor` marks drawn for `served`, by price, and the drawn ticks' tops by price. */
 async function anchors(served: TakeawayNode): Promise<{ marks: Map<string, string>; ticks: Map<number, string> }> {
   takeaway = served;
+  const reads = takeawayReads;
   const unmount = await mount(null);
   await until(() => document.querySelector(".axis-p .tk") !== null);
-  // The takeaway is read after the bars land; give its read a turn to answer.
-  await act(async () => new Promise((done) => setTimeout(done, 20)));
+  // The takeaway is read after the bars land, and its marks drawn once that read has answered.
+  await until(() => takeawayReads > reads);
+  await quiet(() => document.querySelector(".chart")!.innerHTML);
   const marks = new Map([...document.querySelectorAll<HTMLElement>('[data-eid="pane.anchor"]')].map((el) => [el.dataset.price!, el.style.top]));
   const ticks = new Map([...document.querySelectorAll<HTMLElement>(".axis-p .tk")].map((el) => [Number(el.textContent!.replace(/,/g, "")), el.style.top]));
   await unmount();

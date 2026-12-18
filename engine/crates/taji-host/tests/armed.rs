@@ -502,19 +502,14 @@ fn a_snapshot_swapped_after_arming_is_not_started() {
 
 fn a_restart_hashes_the_snapshot_again() {
     let row = Row::armed(&json!({ "mode": "crash" }));
-    row.run(async |run| {
+    row.run_clocked(async |run| {
         let process = run.process();
         assert_eq!(process.start().await, Ok(()));
         until_async("its counted exit", || process.phase() == Phase::Exited).await;
         swap(&row.program());
-        let why = loop {
-            let started = process.start().await;
-            let why = started.expect_err("a restart of a swapped snapshot starts nothing");
-            if !why.contains("it restarts on a call after") {
-                break why;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        };
+        advance(std::time::Duration::from_secs(1)).await;
+        let started = process.start().await;
+        let why = started.expect_err("a restart of a swapped snapshot starts nothing");
         assert!(
             why.starts_with("not started: its program changed after you armed it"),
             "{why}"
@@ -797,7 +792,7 @@ fn an_armed_child_on_windows_is_refused_until_its_sandbox_is_probed() {
 fn the_sdks_armed_child_resumes_its_decision_and_feed_after_a_kill() {
     let row = Row::armed(&json!({ "mode": "sdk" }));
     std::fs::write(row.own().join("sdk"), "").unwrap();
-    row.run(async |run| {
+    row.run_clocked(async |run| {
         let process = run.process();
         // As `taji`'s lane says it: classes as words, limits by underlying.
         let seated = json!({
@@ -889,12 +884,10 @@ fn the_sdks_armed_child_resumes_its_decision_and_feed_after_a_kill() {
             .status()
             .unwrap();
         assert!(killed.success());
-        until_async("its exit", || process.phase() != Phase::Live).await;
+        until_async("its exit", || process.phase() == Phase::Exited).await;
         std::fs::remove_file(row.own().join("facts.json")).unwrap();
-        while let Err(why) = process.start().await {
-            assert!(why.contains("it restarts on a call after"), "{why}");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        advance(std::time::Duration::from_secs(1)).await;
+        assert_eq!(process.start().await, Ok(()));
 
         let again = asks(5).await;
         assert_eq!(

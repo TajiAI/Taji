@@ -39,6 +39,7 @@
 //! child's slot tells its health its log's lines, a spawn that failed, each
 //! exit counted or past its ceiling and its turn off ([`Slot::telling`]).
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -219,7 +220,7 @@ pub struct Running {
     pub pid: u32,
     pub(crate) exit: oneshot::Receiver<Exit>,
     pub(crate) end: End,
-    /// Its stderr's last line, as [`pump_log`] sends it at the stderr's end.
+    /// Its stderr's last lines, as [`pump_log`] sends them at the stderr's end.
     pub(crate) last_said: oneshot::Receiver<String>,
     slot: Arc<Shared>,
     /// Its end once read: a receiver read twice panics.
@@ -713,25 +714,32 @@ impl Proc for Group {
     }
 }
 
-/// `from` written to `log` until its end, which then sends the last line it
-/// held more than whitespace in, its first [`TAIL_LINE`] bytes.
+/// How many of a program's last lines [`pump_log`] sends: an error's chain
+/// (ty's `ty failed`, then each `Cause:`) names what failed above its last line.
+const SAID_LINES: usize = 8;
+
+/// `from` written to `log` until its end, which then sends the last
+/// [`SAID_LINES`] lines it held more than whitespace in, each its first
+/// [`TAIL_LINE`] bytes, joined by newlines.
 pub(crate) fn pump_log(mut from: Box<dyn Read + Send>, log: Arc<Log>) -> oneshot::Receiver<String> {
     let (tell, last) = oneshot::channel();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
-        let (mut lines, mut kept) = (Lines::default(), Vec::new());
+        let (mut lines, mut kept) = (Lines::default(), VecDeque::with_capacity(SAID_LINES));
+        let mut keep = |line: Vec<u8>| {
+            if !line.trim_ascii().is_empty() {
+                if kept.len() == SAID_LINES {
+                    kept.pop_front();
+                }
+                kept.push_back(String::from_utf8_lossy(&line).into_owned());
+            }
+        };
         while let Ok(n @ 1..) = from.read(&mut buf) {
             log.write(&buf[..n]);
-            for ended in lines.cut(&buf[..n]) {
-                if !ended.trim_ascii().is_empty() {
-                    kept = ended;
-                }
-            }
+            lines.cut(&buf[..n]).into_iter().for_each(&mut keep);
         }
-        if !lines.0.trim_ascii().is_empty() {
-            kept = lines.0;
-        }
-        let _ = tell.send(String::from_utf8_lossy(&kept).into_owned());
+        keep(lines.0);
+        let _ = tell.send(Vec::from(kept).join("\n"));
     });
     last
 }
@@ -1076,6 +1084,34 @@ pub(crate) fn started_at(_pid: u32) -> Option<u64> {
 }
 
 #[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Log, SAID_LINES, pump_log};
+
+    /// ty's error is its last line, a bare `Cause: Access is denied`; what failed is in the lines above.
+    #[test]
+    fn a_program_said_ends_on_its_last_lines_blank_ones_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = "noise\nty failed\n\n  Cause: Failed to canonicalize `C:\\h`\n  Cause: Access is denied. (os error 5)\n\n";
+        let said = pump_log(
+            Box::new(std::io::Cursor::new(err)),
+            Arc::new(Log::new(dir.path().join("log"))),
+        );
+        assert_eq!(
+            said.blocking_recv().unwrap(),
+            "noise\nty failed\n  Cause: Failed to canonicalize `C:\\h`\n  Cause: Access is denied. (os error 5)"
+        );
+        let long: String = (0..=SAID_LINES).map(|n| format!("{n}\n")).collect();
+        let said = pump_log(
+            Box::new(std::io::Cursor::new(long)),
+            Arc::new(Log::new(dir.path().join("log"))),
+        );
+        assert!(said.blocking_recv().unwrap().starts_with("1\n"));
+    }
+}
+
+#[cfg(test)]
 mod heavy_tests {
     use std::time::Duration;
 
@@ -1340,10 +1376,8 @@ mod heavy_tests {
         let dir = tempfile::tempdir().unwrap();
         let slot = slot(dir.path());
         let mut running = slot.start(crash(dir.path())).unwrap();
-        // Past its watcher's poll: the exit is seen, and its owner has not read it.
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(slot.held(), None, "an exit its owner has not booked");
         let asked = exit(&mut running).await;
+        assert_eq!(slot.held(), None, "an exit its owner has not booked");
         assert!(!asked.asked, "it ended itself");
         assert_eq!(slot.book(&asked, true), None, "its owner asked since");
         assert_eq!(slot.held(), None);

@@ -5,8 +5,9 @@ import type { components } from "@taji/wire";
 
 type Schemas = components["schemas"];
 
-/** How a session ended: the kernel's `ended` reasons, and the page's own `microphone` (refused or unplugged) and `closed` (the socket lost). */
-export type Ended = { reason: Schemas["VoiceEnded"]["reason"] | "microphone" | "closed"; say: string };
+/** How a session ended: the kernel's `ended` reasons, and the page's own `microphone` (refused or unplugged), `closed` (the
+ *  socket lost) and `off` (Settings' Provider is Off, so none opened). */
+export type Ended = { reason: Schemas["VoiceEnded"]["reason"] | "microphone" | "closed" | "off"; say: string };
 export type Ready = { provider: string; name: string; voice: string; desk: string; session: string };
 export type Role = Schemas["VoiceCaption"]["role"];
 export type Hears = {
@@ -27,8 +28,8 @@ export type Hears = {
 export type Session = { rebind(desk: string): void; mute(on: boolean): void; muteVoice(on: boolean): void; speed(speed: number): void; close(): void };
 export type Open = (desk: string, hears: Hears, provider?: string) => Session;
 
-/** The playback speeds the call bar offers; a kept value off them reads as 1. */
-export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+/** The playback speeds `voice.speed` keeps, set from the call bar or Settings; a kept value off them reads as 1. */
+export const SPEEDS = [0.75, 1, 1.25] as const;
 export type Speed = (typeof SPEEDS)[number];
 export const speedOf = (kept: number): Speed => SPEEDS.find((stop) => stop === kept) ?? 1;
 
@@ -49,7 +50,6 @@ export type On = {
   speaking: boolean;
   micMuted: boolean;
   voiceMuted: boolean;
-  speed: Speed;
   minimized: boolean;
   heard: Heard | null;
   /** The voice's lines since the user's last. */
@@ -64,8 +64,8 @@ export type VoiceEvent =
   | { type: "asking"; on: boolean }
   | { type: "off" }
   | { type: "dismiss" }
-  /** `speed` the kept one and `working` the chat's, as the layer holds them at ready. */
-  | { type: "ready"; ready: Ready; at: number; speed: number; working: boolean }
+  /** `working` the chat's, as the layer holds it at ready. */
+  | { type: "ready"; ready: Ready; at: number; working: boolean }
   | { type: "speaking"; on: boolean }
   | { type: "caption"; role: Role; id: string; text: string; final: boolean; at: number }
   | { type: "audio"; id: string; ms: number }
@@ -73,7 +73,6 @@ export type VoiceEvent =
   | { type: "cut" }
   | { type: "status"; state: Status["state"]; cut: boolean; at: number }
   | { type: "mute"; what: "mic" | "voice"; on: boolean }
-  | { type: "speed"; speed: number }
   | { type: "minimize"; on: boolean }
   | { type: "working"; on: boolean }
   | { type: "ended"; ended: Ended };
@@ -115,7 +114,6 @@ export function step(state: VoiceState, event: VoiceEvent): VoiceState {
         speaking: false,
         micMuted: false,
         voiceMuted: false,
-        speed: speedOf(event.speed),
         minimized: false,
         heard: null,
         replies: [],
@@ -149,8 +147,6 @@ export function step(state: VoiceState, event: VoiceEvent): VoiceState {
       return { ...state, status: event.state === "listening" ? LISTENING : { state: "reconnecting", since: event.at, cut: event.cut } };
     case "mute":
       return event.what === "mic" ? { ...state, micMuted: event.on } : { ...state, voiceMuted: event.on };
-    case "speed":
-      return { ...state, speed: speedOf(event.speed) };
     case "minimize":
       return { ...state, minimized: event.on };
     case "working":

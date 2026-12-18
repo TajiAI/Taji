@@ -7,7 +7,6 @@ import type { Dir, LayoutNode, Node as Split } from "@taji/kit/shell/layout";
 import { mockModule } from "@taji/kit/test/mockModule";
 
 registerDom("http://localhost/app/");
-window.matchMedia = ((media: string) => ({ media, matches: media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 type Frames = (event: string, data: unknown) => void;
 const subscriptions: { session: string; onFrame: Frames }[] = [];

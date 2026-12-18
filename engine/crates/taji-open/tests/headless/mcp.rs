@@ -208,7 +208,7 @@ fn fill(text: &str, kept: &[(String, String)]) -> String {
 /// stops the kernel.
 #[test]
 fn catalog() {
-    let kernel = boot();
+    let mut kernel = boot();
     // No window binary: `ui_open` must never put one on the screen.
     let mut bridge = Bridge::spawn(
         kernel.root.path(),
@@ -305,7 +305,7 @@ fn catalog() {
             }
         }
     }
-    assert!(stops(kernel.port), "the kernel still answers after ui/quit");
+    assert!(kernel.exited().success(), "the kernel failed its ui/quit");
 }
 
 /// With nothing listening, the bridge's first request boots `TAJI_BIN`

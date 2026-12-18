@@ -317,11 +317,9 @@ mod tests {
 
     /// Returns once a job waits on lane `k`: its workers are all parked.
     fn queued(pool: &Pool, k: usize) {
-        let until = Instant::now() + GUARD;
-        while pool.queues.lock().unwrap().lanes[k].is_empty() {
-            assert!(Instant::now() < until, "no job queued on lane {k}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        taji_types::testing::until(&format!("a job queued on lane {k}"), || {
+            !pool.queues.lock().unwrap().lanes[k].is_empty()
+        });
     }
 
     /// `f` run serving a read on `lane`.

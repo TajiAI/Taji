@@ -110,7 +110,7 @@ pub struct Runs {
 }
 
 /// What a run left: its exit, whether its owner asked for its end, its
-/// ceiling's sentence where a breach ended it, its stdout and its stderr's last line.
+/// ceiling's sentence where a breach ended it, its stdout and its stderr's last lines.
 pub(crate) struct Ran {
     pub status: Status,
     pub asked: bool,
@@ -453,13 +453,19 @@ async fn confined(
     if ran.cut() {
         return Err(Fail::Tool(format!("no exit in {} s", wait.as_secs())));
     }
-    let last = if ran.last.trim().is_empty() {
+    let last = ran.last.lines().last().unwrap_or_default();
+    let last = if last.trim().is_empty() {
         &ran.status.said
     } else {
-        &ran.last
+        last
     };
     Err(Fail::Tool(clip(last.trim())))
 }
+
+#[cfg(all(test, unix))]
+#[allow(dead_code)]
+#[path = "../tests/common/alive.rs"]
+mod alive;
 
 #[cfg(test)]
 mod tests {
@@ -690,7 +696,7 @@ mod tests {
     /// Reached only by re-exec from [`heavy_a_registry_run_left_by_a_dead_kernel_is_reaped`];
     /// bare, it does nothing. A kernel holding a run, unconfined under
     /// `Backend::Unsandboxed`, whose program writes its own pid and its
-    /// child's to `<state>/pids`, then waits on that child.
+    /// child's to the pipe `<state>/pids`, then waits on that child.
     #[cfg(unix)]
     #[test]
     #[ignore = "spawned by heavy_a_registry_run_left_by_a_dead_kernel_is_reaped"]
@@ -702,8 +708,7 @@ mod tests {
         let cwd = state.join("work");
         std::fs::create_dir(&cwd).unwrap();
         let pids = state.join("pids").to_string_lossy().into_owned();
-        let script =
-            format!("/bin/sleep 600 & echo $$ $! > {pids}.tmp && /bin/mv {pids}.tmp {pids}; wait");
+        let script = format!("/bin/sleep 600 & echo $$ $! > {pids}; wait");
         let command = Command {
             argv: vec!["/bin/sh".into(), "-c".into(), script],
             cwd: cwd.clone(),
@@ -737,6 +742,13 @@ mod tests {
         };
         let state = tempfile::tempdir().unwrap();
         let state = real(state.path()).unwrap();
+        let pipe = state.join("pids");
+        let fifo = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(pipe.as_os_str()))
+            .unwrap();
+        // SAFETY: mkfifo(2) on a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (read, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || read.send(std::fs::read_to_string(pipe).unwrap()));
         let mut kernel = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "registry::tests::a_kernel_holding_a_registry_run",
@@ -747,21 +759,24 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let started = Instant::now();
-        let pids: Vec<u32> = loop {
-            if let Ok(text) = std::fs::read_to_string(state.join("pids")) {
-                break text
-                    .split_whitespace()
-                    .map(|p| p.parse().unwrap())
-                    .collect();
-            }
-            if started.elapsed() > HANG {
-                let _ = kernel.kill();
-                panic!("no pids within the hang guard");
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        let Ok(text) = said.recv_timeout(HANG) else {
+            let _ = kernel.kill();
+            panic!("no pids within the hang guard");
         };
+        let pids: Vec<u32> = text
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
         assert_eq!(pids.len(), 2, "{pids:?}");
+        // The shell may say its pids before its kernel writes the run's pid file.
+        let run = state.join("plugins/p/run");
+        taji_types::testing::until("the run's pid file", || {
+            (std::fs::read_dir(&run).into_iter().flatten().flatten()).any(|entry| {
+                entry.path().extension().is_some_and(|e| e == "pid")
+                    && std::fs::read_to_string(entry.path())
+                        .is_ok_and(|line| line.split_whitespace().count() >= 2)
+            })
+        });
         kernel.kill().unwrap();
         kernel.wait().unwrap();
         assert!(
@@ -769,11 +784,9 @@ mod tests {
             "an unconfined run outlives its kernel: {pids:?}"
         );
         crate::supervise::reap(&state);
-        let at = Instant::now();
-        while pids.iter().any(|&pid| alive(pid)) && at.elapsed() < HANG {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let left: Vec<u32> = pids.iter().copied().filter(|&pid| alive(pid)).collect();
+        let left: Vec<u32> = (pids.iter().copied())
+            .filter(|&pid| !alive::exits_within(pid, HANG))
+            .collect();
         for &pid in &left {
             // SAFETY: kill(2) on a pid this test's run started, so none is left behind.
             unsafe {

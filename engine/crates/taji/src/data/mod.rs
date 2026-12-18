@@ -3112,9 +3112,7 @@ pub(crate) mod static_pipeline_tests {
             _policy: &Policy,
         ) -> Result<Vec<ProviderId>, ReadError> {
             self.entered.store(true, Ordering::SeqCst);
-            while !self.release.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            until("released", || self.release.load(Ordering::SeqCst));
             Err(hub::source::not_served(
                 ask.product,
                 Some(class),
@@ -4392,7 +4390,7 @@ pub(crate) mod static_pipeline_tests {
         std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
 
     /// A vendor's minutes, each from the hour before [`T0`] to ten after it;
-    /// `slow`'s answered 3 s late. Keeps each read's symbol and start.
+    /// `slow`'s never answered. Keeps each read's symbol and start.
     #[derive(Default)]
     struct Tape {
         slow: Option<&'static str>,
@@ -4460,7 +4458,7 @@ pub(crate) mod static_pipeline_tests {
             };
             Box::pin(async move {
                 if slow {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    std::future::pending::<()>().await;
                 }
                 Ok(bars)
             })
@@ -4953,6 +4951,7 @@ pub(crate) mod static_pipeline_tests {
             )
         });
         assert_eq!(rig.tape.loads("AAPL"), loads, "loads");
+        rig.streams(1);
         assert_eq!(rig.vendor.asked().len(), 1, "streams");
     }
 
@@ -5092,6 +5091,7 @@ pub(crate) mod static_pipeline_tests {
         let mut again = rig.socket("equity:AAPL");
         again.until("load", loaded);
         assert_eq!(rig.tape.loads("AAPL"), loads, "loads");
+        rig.streams(1);
         assert_eq!(rig.vendor.asked().len(), 1, "streams");
     }
 

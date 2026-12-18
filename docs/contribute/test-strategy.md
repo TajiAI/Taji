@@ -37,6 +37,7 @@ Everything else that leans on time is a defect, with one fix each:
 - **"Nothing happens within N ms".** On a slow machine it passes for the wrong reason. Prove the absence by order: send a later marker that must arrive after the absent thing would have, and assert the marker comes first.
 - **An asserted duration.** It measures the machine. Delete the bound and keep the behaviour; speed is not a unit test.
 - **A product timer under real time** (a backoff, a ping deadline, a venue's bound, a debounce). The constant becomes a field whose default is the production value; the test sets it small and asserts the event it causes (the timeout error, the restart), not how long it took. Where nothing real is in flight, a paused clock (`start_paused`, fake timers inside `act`) is the same fix; over a real socket or child process a paused clock jumps ahead of the I/O, so use the field.
+- **An animation's timer.** It lands after the test's last `act` on a slow runner. `registerDom` prefers reduced motion; a test that asserts the motion calls `reduceMotion(false)` and drives it with fake timers.
 - **The wall clock or calendar.** Pass the instant in, or pin it: a debug kernel honours [`TAJI_CLOCK`](../reference/configuration.md#taji_clock), and under it ids count up from the pin.
 - **Shared state between tests.** Each test takes its own temp dirs, port 0, its own environment.
 

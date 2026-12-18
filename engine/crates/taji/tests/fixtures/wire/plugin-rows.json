@@ -8,6 +8,10 @@
     },
     "id": "alpaca",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/alpaca/mark"
+    },
     "name": "Alpaca",
     "products": [],
     "version": "0.1.0"
@@ -16,6 +20,10 @@
     "card": null,
     "id": "bitstamp",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/bitstamp/mark"
+    },
     "name": "Bitstamp",
     "products": [],
     "version": "0.1.0"
@@ -24,6 +32,10 @@
     "card": null,
     "id": "cboe-daily",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/cboe-daily/mark"
+    },
     "name": "Cboe",
     "products": [],
     "version": "0.1.0"
@@ -32,6 +44,10 @@
     "card": null,
     "id": "coinbase",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/coinbase/mark"
+    },
     "name": "Coinbase",
     "products": [],
     "version": "0.1.0"
@@ -45,6 +61,10 @@
     },
     "id": "databento",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/databento/mark"
+    },
     "name": "Databento",
     "products": [],
     "version": "0.1.0"
@@ -53,6 +73,10 @@
     "card": null,
     "id": "discord",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/discord/mark"
+    },
     "name": "Discord",
     "products": [],
     "version": "0.1.0"
@@ -61,6 +85,7 @@
     "card": null,
     "id": "echo",
     "layers": [],
+    "mark": null,
     "name": "Echo",
     "products": [],
     "version": "0.1.0"
@@ -69,6 +94,10 @@
     "card": null,
     "id": "edgar",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/edgar/mark"
+    },
     "name": "SEC EDGAR",
     "products": [],
     "version": "0.1.0"
@@ -82,6 +111,10 @@
     },
     "id": "fred",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/fred/mark"
+    },
     "name": "FRED",
     "products": [],
     "version": "0.1.0"
@@ -90,6 +123,10 @@
     "card": null,
     "id": "gemini",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/gemini/mark"
+    },
     "name": "Gemini",
     "products": [],
     "version": "0.1.0"
@@ -98,6 +135,7 @@
     "card": null,
     "id": "gexfeed",
     "layers": [],
+    "mark": null,
     "name": "Gexfeed",
     "products": [],
     "version": "0.1.0"
@@ -106,6 +144,7 @@
     "card": null,
     "id": "hello",
     "layers": [],
+    "mark": null,
     "name": "Hello",
     "products": [],
     "version": "0.1.0"
@@ -119,6 +158,10 @@
     },
     "id": "ibkr",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/ibkr/mark"
+    },
     "name": "Interactive Brokers",
     "products": [],
     "version": "0.1.0"
@@ -127,6 +170,10 @@
     "card": null,
     "id": "imessage",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/imessage/mark"
+    },
     "name": "iMessage",
     "products": [],
     "version": "0.1.0"
@@ -135,6 +182,7 @@
     "card": null,
     "id": "indicators",
     "layers": [],
+    "mark": null,
     "name": "Indicators",
     "products": [],
     "version": "0.1.0"
@@ -143,6 +191,7 @@
     "card": null,
     "id": "keyed",
     "layers": [],
+    "mark": null,
     "name": "Keyed",
     "products": [
       {
@@ -174,6 +223,10 @@
     "card": null,
     "id": "kraken",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/kraken/mark"
+    },
     "name": "Kraken",
     "products": [],
     "version": "0.1.0"
@@ -187,6 +240,10 @@
     },
     "id": "massive",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/massive/mark"
+    },
     "name": "Massive",
     "products": [],
     "version": "0.1.0"
@@ -195,6 +252,10 @@
     "card": null,
     "id": "openai",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/openai/mark"
+    },
     "name": "OpenAI",
     "products": [],
     "version": "0.1.0"
@@ -203,6 +264,7 @@
     "card": null,
     "id": "outsider",
     "layers": [],
+    "mark": null,
     "name": "Outsider",
     "products": [
       {
@@ -240,6 +302,7 @@
     "card": null,
     "id": "probe",
     "layers": [],
+    "mark": null,
     "name": "Probe",
     "products": [],
     "version": "0.1.0"
@@ -248,6 +311,7 @@
     "card": null,
     "id": "pyecho",
     "layers": [],
+    "mark": null,
     "name": "Python echo",
     "products": [],
     "version": "0.1.0"
@@ -256,6 +320,7 @@
     "card": null,
     "id": "pyfeed",
     "layers": [],
+    "mark": null,
     "name": "Pyfeed",
     "products": [],
     "version": "0.1.0"
@@ -264,6 +329,7 @@
     "card": null,
     "id": "pyvendor",
     "layers": [],
+    "mark": null,
     "name": "Pyvendor",
     "products": [
       {
@@ -300,6 +366,10 @@
     },
     "id": "robinhood-agentic",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/robinhood-agentic/mark"
+    },
     "name": "Robinhood",
     "products": [],
     "version": "0.1.0"
@@ -308,6 +378,7 @@
     "card": null,
     "id": "samplefeed",
     "layers": [],
+    "mark": null,
     "name": "Samplefeed",
     "products": [],
     "version": "0.1.0"
@@ -321,6 +392,10 @@
     },
     "id": "schwab",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/schwab/mark"
+    },
     "name": "Schwab",
     "products": [],
     "version": "0.1.0"
@@ -329,6 +404,10 @@
     "card": null,
     "id": "slack",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/slack/mark"
+    },
     "name": "Slack",
     "products": [],
     "version": "0.1.0"
@@ -337,6 +416,10 @@
     "card": null,
     "id": "ssga",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/ssga/mark"
+    },
     "name": "SSGA",
     "products": [],
     "version": "0.1.0"
@@ -345,6 +428,10 @@
     "card": null,
     "id": "tailscale",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/tailscale/mark"
+    },
     "name": "Tailscale",
     "products": [],
     "version": "0.1.0"
@@ -403,6 +490,10 @@
         ]
       }
     ],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/taji-darkpool/mark"
+    },
     "name": "Dark pool",
     "products": [
       {
@@ -625,6 +716,10 @@
         ]
       }
     ],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/taji-gex/mark"
+    },
     "name": "GEX",
     "products": [
       {
@@ -1770,6 +1865,10 @@
         "streams": true
       }
     ],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/taji-orderflow/mark"
+    },
     "name": "Order flow",
     "products": [
       {
@@ -3202,6 +3301,10 @@
     },
     "id": "taji-sectors",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/taji-sectors/mark"
+    },
     "name": "Sector heatmap",
     "products": [],
     "version": "0.1.0"
@@ -3215,6 +3318,10 @@
     },
     "id": "tradestation",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/tradestation/mark"
+    },
     "name": "TradeStation",
     "products": [],
     "version": "0.1.0"
@@ -3228,6 +3335,10 @@
     },
     "id": "tradovate",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/tradovate/mark"
+    },
     "name": "Tradovate",
     "products": [],
     "version": "0.1.0"
@@ -3241,6 +3352,10 @@
     },
     "id": "unusual-whales",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/unusual-whales/mark"
+    },
     "name": "Unusual Whales",
     "products": [],
     "version": "0.1.0"
@@ -3249,6 +3364,10 @@
     "card": null,
     "id": "webhook",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/webhook/mark"
+    },
     "name": "Webhook",
     "products": [],
     "version": "0.1.0"
@@ -3257,6 +3376,10 @@
     "card": null,
     "id": "yahoo",
     "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/yahoo/mark"
+    },
     "name": "Yahoo Finance",
     "products": [],
     "version": "0.1.0"

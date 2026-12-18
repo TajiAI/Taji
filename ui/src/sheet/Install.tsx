@@ -29,6 +29,8 @@ export type Offer = {
   name: string;
   version: string;
   publisher: string;
+  /** Its manifest's `about`; `null` without one. */
+  description?: string | null;
   /** Its manifest's `[[ui.panes]]` labels. */
   panes: string[];
   lines: string[];

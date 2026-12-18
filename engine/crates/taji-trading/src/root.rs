@@ -4162,16 +4162,10 @@ pub(crate) mod tests {
             .await;
         assert!(appended.is_err(), "a drained journal refuses: {appended:?}");
         assert_eq!(std::fs::read(&path).unwrap(), written, "nothing written");
-        for _ in 0..200 {
-            if root.tasks.iter().all(AbortHandle::is_finished) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(
-            root.tasks.iter().all(AbortHandle::is_finished),
-            "every loop of the quiet root ended"
-        );
+        until_async("every loop of the quiet root ended", || {
+            root.tasks.iter().all(AbortHandle::is_finished)
+        })
+        .await;
     }
 
     /// A root over `ACCOUNT` as a stand-in's paper row with no vault, a venue
@@ -4523,10 +4517,12 @@ pub(crate) mod tests {
         use stadium::event::{EventKind, NewEvent};
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(NotifyingJournal::in_memory());
+        // Each pass is stamped a second past the last: the clock moves only by hand.
+        let clock = Arc::new(stadium::clock::VirtualClock::new(taji_types::clock::now()));
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             dir.path().to_path_buf(),
-            Clock::Wall,
+            Clock::Virtual(clock.clone()),
         ));
         let read_model = Arc::new(ReadModel::new(
             crate::journal::reads(&journal),
@@ -4537,7 +4533,7 @@ pub(crate) mod tests {
         let (_, sim) = crate::arms::sim_arm(None, None).unwrap();
         let intent = resting_limit();
         let placed = sim.place_order(SESSION_TOKEN, &intent).await.unwrap();
-        let at = taji_types::clock::now();
+        let at = clock.now();
         journal
             .append_money(&[
                 NewEvent::new(
@@ -4560,7 +4556,7 @@ pub(crate) mod tests {
             ])
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        clock.advance(1);
         let listings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let refresh = Arc::new(Notify::new());
         let _driver = spawn_reconcile_driver(
@@ -4570,7 +4566,7 @@ pub(crate) mod tests {
                 stadium::reconcile_ops::ReconcileView::new(sim),
                 listings.clone(),
             )),
-            Clock::Wall,
+            Clock::Virtual(clock.clone()),
             halt,
             Sources::default(),
             std::time::Duration::from_secs(3600),
@@ -4588,6 +4584,7 @@ pub(crate) mod tests {
         .await;
         // A second pass starts only once the first has ended: its listing, and no more, was the first's.
         let first = read_model.venue_held().as_of(ACCOUNT);
+        clock.advance(1);
         refresh.notify_one();
         until_async("a second pass", || {
             read_model.venue_held().as_of(ACCOUNT) != first
@@ -4729,21 +4726,26 @@ pub(crate) mod tests {
         };
         let journal = Arc::new(NotifyingJournal::in_memory());
         journal.append_money(&holds_ten(&entry)).await.unwrap();
+        // Each launch's pass a second past the last; the clock moves only by hand.
+        let clock = Arc::new(stadium::clock::VirtualClock::new(
+            taji_types::clock::now() + jiff::SignedDuration::from_secs(1),
+        ));
         let boot = || async {
             let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
-            let root = TradingRoot::boot_with(
+            let root = TradingRoot::boot_clocked(
                 &config,
                 BTreeMap::from([(ACCOUNT.to_string(), ops)]),
                 BTreeMap::new(),
                 BTreeMap::new(),
                 journal.clone(),
+                Clock::Virtual(clock.clone()),
             )
             .await
             .unwrap();
             (root, sim)
         };
         drop(boot().await);
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        clock.advance(1);
         let (root, sim) = boot().await;
         let [row] = root.read_model().breaks(ACCOUNT).try_into().unwrap();
         root.sighted(ACCOUNT).await.expect("a pass");
@@ -5860,21 +5862,26 @@ pub(crate) mod tests {
         };
         let journal = Arc::new(NotifyingJournal::in_memory());
         journal.append_money(&holds_ten(&entry)).await.unwrap();
+        // Each launch's pass a second past the last; the clock moves only by hand.
+        let clock = Arc::new(stadium::clock::VirtualClock::new(
+            taji_types::clock::now() + jiff::SignedDuration::from_secs(1),
+        ));
         let boot = || async {
             let (_, sim) = crate::arms::sim_arm(None, None).unwrap();
-            TradingRoot::boot_with(
+            TradingRoot::boot_clocked(
                 &config,
                 BTreeMap::from([(ACCOUNT.to_string(), sim)]),
                 BTreeMap::new(),
                 BTreeMap::new(),
                 journal.clone(),
+                Clock::Virtual(clock.clone()),
             )
             .await
             .unwrap()
         };
         // The first launch's boot pass opens the break; the relaunch's confirms it.
         drop(boot().await);
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        clock.advance(1);
         let root = boot().await;
 
         let seat = HaltScope::Source(source_key(&entry.source));
@@ -5902,18 +5909,31 @@ pub(crate) mod tests {
         );
     }
 
-    /// A sim root on [`ACCOUNT`] over a quiet hub, booted with `rows`.
+    /// A sim root on [`ACCOUNT`] over a quiet hub, booted with `rows`, past
+    /// its first pass.
     pub(crate) async fn rows_root(
         dir: &std::path::Path,
         rows: Vec<crate::config::SeatGate>,
     ) -> Arc<TradingRoot> {
-        TradingRoot::boot(&TradingConfig {
+        let root = TradingRoot::boot(&TradingConfig {
             carry: Some(Carry::hub(Hub::quiet(tokio::runtime::Handle::current()))),
             seat_gates: rows,
             ..sim_config(dir, ACCOUNT)
         })
         .await
-        .expect("the sim arm boots")
+        .expect("the sim arm boots");
+        first_pass(&root).await;
+        root
+    }
+
+    /// Waits out the reconcile driver's first pass on [`ACCOUNT`]: it runs on
+    /// its own task after boot, and one landing among a test's seeded rows
+    /// journals the sim's missing position between them.
+    pub(crate) async fn first_pass(root: &TradingRoot) {
+        until_async("the first pass seated", || {
+            root.read_model().venue_held().as_of(ACCOUNT).is_some()
+        })
+        .await;
     }
 
     /// `desk/breakout`'s resting buy of one AMD at 100 on [`ACCOUNT`], stamped now.
@@ -6643,16 +6663,29 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// Asks again until [`ACCOUNT`]'s actor admits `desk/breakout`'s order.
-    async fn until_breakout_admitted(root: &TradingRoot) {
+    /// Polls the async `done` until it holds, yielding between polls; panics
+    /// naming `what` past [`taji_types::testing::HANG`].
+    async fn until_holds<F: std::future::Future<Output = bool>>(
+        what: &str,
+        mut done: impl FnMut() -> F,
+    ) {
         let end = std::time::Instant::now() + taji_types::testing::HANG;
-        while !matches!(
-            breakout_buys(root).await,
-            stadium::actor::SubmitOutcome::Accepted { .. }
-        ) {
-            assert!(std::time::Instant::now() < end, "never admitted");
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        while !done().await {
+            assert!(std::time::Instant::now() < end, "{what}: never");
+            tokio::task::yield_now().await;
         }
+    }
+
+    /// Asks again until [`ACCOUNT`]'s actor admits `desk/breakout`'s order:
+    /// nothing tells of its new rows but the answer.
+    async fn until_breakout_admitted(root: &TradingRoot) {
+        until_holds("admitted", || async {
+            matches!(
+                breakout_buys(root).await,
+                stadium::actor::SubmitOutcome::Accepted { .. }
+            )
+        })
+        .await;
     }
 
     /// A row change waiting on [`SECOND`]'s actor after [`ACCOUNT`]'s swapped:
@@ -6703,11 +6736,12 @@ pub(crate) mod tests {
         assert!(setting.await.is_err_and(|e| e.is_cancelled()));
         drop(paused);
         let policy = stadium::discrepancy::HUMAN_POLICY;
-        let end = std::time::Instant::now() + taji_types::testing::HANG;
-        while let Err(e) = root.declare_policy("desk/breakout", ACCOUNT, policy).await {
-            assert!(std::time::Instant::now() < end, "never in force: {e}");
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        until_holds("in force", || async {
+            root.declare_policy("desk/breakout", ACCOUNT, policy)
+                .await
+                .is_ok()
+        })
+        .await;
     }
 
     /// The id `desk/breakout`'s `order` on [`ACCOUNT`] rests under.
@@ -7628,12 +7662,19 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// Waits until [`ACCOUNT`]'s journal holds `id` cancelled.
+    /// Waits until [`ACCOUNT`]'s journal holds `id` cancelled, reading it again
+    /// after each append.
     async fn until_canceled(root: &TradingRoot, id: uuid::Uuid) {
-        let end = std::time::Instant::now() + taji_types::testing::HANG;
+        let mut appends = root.subscribe();
         while terminal_of(root, id).await != Some(stadium::event::TerminalState::Canceled) {
-            assert!(std::time::Instant::now() < end, "never cancelled");
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            let appended = tokio::time::timeout(taji_types::testing::HANG, appends.recv()).await;
+            assert!(
+                !matches!(
+                    appended,
+                    Err(_) | Ok(Err(broadcast::error::RecvError::Closed))
+                ),
+                "never cancelled"
+            );
         }
     }
 
@@ -8306,6 +8347,12 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        let held = root.read_model().venue_held();
+        settle("the boot's pass seated", || {
+            held.as_of("taji_sim").is_some()
+        })
+        .await;
+        let begun = held.begun("taji_sim");
         let intent = future_limit();
         let id = intent.intent_id;
         let outcome = root
@@ -8320,7 +8367,10 @@ pub(crate) mod tests {
         );
         settle("the future subscribed", || !vendor.asked().is_empty()).await;
         // Past the write's own refresh pass, so only the bar can answer.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        settle("the write's pass seated", || {
+            held.seated_after("taji_sim", begun)
+        })
+        .await;
 
         // The next minute: the one it was placed in opened before it.
         let minute = clock.now().as_second() / 60 * 60 + 60;

@@ -16,7 +16,6 @@ HTMLElement.prototype.togglePopover = function (this: HTMLElement) {
   this.dataset.shown = "";
   return true;
 };
-window.matchMedia = ((media: string) => ({ media, matches: media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 mock.module("../agent/chimes", () => ({ chime: () => {} }));
 const at = (spec: string) => Bun.resolveSync(spec, import.meta.dir);

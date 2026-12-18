@@ -2,12 +2,13 @@
 // `agent/connect` press; beside them, a sample of what an agent does on the desk. First lists the step only where
 // `platforms` is not null (`stepsFor`).
 import { useEffect, useState } from "react";
-import { AppWindow, ChevronDown, LayoutGrid } from "lucide-react";
+import { ChevronDown, LayoutGrid } from "lucide-react";
 import { invalidate, type LinkNode, useNode, verb } from "@taji/plugin";
 import { Button } from "@taji/kit/liquikit/button";
 import { devicePlace } from "../link/device";
 import { refusal } from "../link/forms";
-import { appLogo, rankApps, type Platform } from "../connections/apps";
+import { rankApps, type Platform } from "../connections/apps";
+import AppMark from "../connections/AppMark";
 import Preview from "./Preview";
 import "./agents.css";
 
@@ -66,7 +67,9 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
               const on = row.current || row.registered;
               return (
                 <li key={row.id} className="fa-row" data-eid={`first.agent.${row.id}`}>
-                  <AppMark id={row.id} />
+                  <span className="fa-mark" aria-hidden="true">
+                    <AppMark app={row} />
+                  </span>
                   <span className="fa-words">
                     <span className="fa-name">{row.name}</span>
                     {!press.done ? (
@@ -96,7 +99,9 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
             {shown.map((row) => (
               <li key={row.id}>
                 <label className="fa-row" data-eid={`first.agent.${row.id}`}>
-                  <AppMark id={row.id} />
+                  <span className="fa-mark" aria-hidden="true">
+                    <AppMark app={row} />
+                  </span>
                   <span className="fa-words">
                     <span className="fa-name">{row.name}</span>
                     <span className="fa-cap">{row.current ? "Connected" : `Found on ${place}`}</span>
@@ -139,10 +144,4 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
       <Preview name={lead?.name ?? null} />
     </div>
   );
-}
-
-/** An app's mark in its tile, Taji's generic app where it has none. */
-function AppMark({ id }: { id: string }) {
-  const logo = appLogo(id);
-  return <span className="fa-mark" aria-hidden="true">{logo ? <img src={logo} alt="" /> : <AppWindow />}</span>;
 }

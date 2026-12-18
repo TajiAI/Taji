@@ -618,30 +618,15 @@ fn cross_process_creation_race_converges() {
     for round in 0..5u32 {
         let shared = tempfile::tempdir().expect("tempdir");
         let state_dir = shared.path().join("state");
-        let ready_dir = shared.path().join("ready");
-        let go_file = shared.path().join("go");
-        std::fs::create_dir_all(&ready_dir).unwrap();
 
-        let n = 10usize;
-        let mut racers: Vec<std::process::Child> = (0..n)
-            .map(|i| {
-                spawn_race_child(
-                    &exe,
-                    "racer",
-                    &state_dir,
-                    &go_file,
-                    &ready_dir.join(format!("r{i}")),
-                )
-            })
+        let mut racers: Vec<std::process::Child> = (0..10)
+            .map(|_| spawn_race_child(&exe, "racer", &state_dir))
             .collect();
 
         // Wait until every racer is parked at the gate, then open it so they all
         // hit `create_absent` near-simultaneously.
-        let racer_markers = (0..n)
-            .map(|i| ready_dir.join(format!("r{i}")))
-            .collect::<Vec<_>>();
-        wait_for_ready(&mut racers, &racer_markers, round);
-        std::fs::write(&go_file, b"1").unwrap();
+        wait_for_ready(&mut racers, round);
+        release(&mut racers);
 
         for (i, mut child) in racers.into_iter().enumerate() {
             let status = child.wait().expect("wait racer");
@@ -653,16 +638,9 @@ fn cross_process_creation_race_converges() {
 
         // A fresh process proves the vault the race produced is durably usable:
         // its password still unwraps the on-disk DEK.
-        let verify_ready = ready_dir.join("verifier");
-        let verify_go = shared.path().join("go-verify");
-        let mut verifier =
-            spawn_race_child(&exe, "verifier", &state_dir, &verify_go, &verify_ready);
-        wait_for_ready(
-            std::slice::from_mut(&mut verifier),
-            std::slice::from_ref(&verify_ready),
-            round,
-        );
-        std::fs::write(&verify_go, b"1").unwrap();
+        let mut verifier = spawn_race_child(&exe, "verifier", &state_dir);
+        wait_for_ready(std::slice::from_mut(&mut verifier), round);
+        release(std::slice::from_mut(&mut verifier));
         let status = verifier.wait().expect("wait verifier");
         assert!(
             status.success(),
@@ -672,14 +650,12 @@ fn cross_process_creation_race_converges() {
 }
 
 /// Spawn this test binary re-exec'd into the `race_child` entry point, wired for
-/// one role. stdout/stderr are silenced so the child's libtest banner does not
-/// pollute the parent run.
+/// one role. stdout is silenced so the child's libtest banner does not pollute
+/// the parent run; stderr carries its ready line and stdin is its gate.
 fn spawn_race_child(
     exe: &std::path::Path,
     role: &str,
     state_dir: &std::path::Path,
-    go_file: &std::path::Path,
-    ready_marker: &std::path::Path,
 ) -> std::process::Child {
     std::process::Command::new(exe)
         .args([
@@ -690,38 +666,40 @@ fn spawn_race_child(
         ])
         .env("TAJI_RACE_ROLE", role)
         .env("TAJI_RACE_STATE_DIR", state_dir)
-        .env("TAJI_RACE_GO_FILE", go_file)
-        .env("TAJI_RACE_READY", ready_marker)
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn race child")
 }
 
-/// Block until every `marker` path exists (a child has parked at the gate), with
-/// a generous deadline so a stuck child fails loudly instead of hanging forever.
-/// On the (rare) timeout path, reap `children` before panicking — `Child::drop`
-/// does NOT terminate the process, so without this a stuck child spinning on its
-/// gate file would leak as an orphan on a loaded CI runner.
-fn wait_for_ready(
-    children: &mut [std::process::Child],
-    markers: &[std::path::PathBuf],
-    round: u32,
-) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        if markers.iter().all(|m| m.exists()) {
-            return;
-        }
-        if std::time::Instant::now() >= deadline {
+/// Block until every child has written its ready line (it has parked at the
+/// gate). A child that exits first closes its stderr: kill the rest before
+/// panicking, since `Child::drop` does NOT terminate a process.
+fn wait_for_ready(children: &mut [std::process::Child], round: u32) {
+    use std::io::BufRead;
+    for i in 0..children.len() {
+        let stderr = children[i].stderr.take().expect("piped stderr");
+        let ready = std::io::BufReader::new(stderr)
+            .lines()
+            .any(|line| line.is_ok_and(|l| l == RACE_READY));
+        if !ready {
             for child in children.iter_mut() {
                 let _ = child.kill();
             }
-            panic!("round {round}: race children never became ready");
+            panic!("round {round}: race child {i} exited before it was ready");
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
+
+/// Open the gate: a parked child returns from its stdin read at EOF.
+fn release(children: &mut [std::process::Child]) {
+    for child in children.iter_mut() {
+        drop(child.stdin.take());
+    }
+}
+
+const RACE_READY: &str = "race-child-ready";
 
 /// Child entry point for [`cross_process_creation_race_converges`], reached only
 /// by re-exec (env-driven). `#[ignore]` keeps it out of the normal suite; run
@@ -733,14 +711,12 @@ fn race_child() {
         return; // not a spawned child — do nothing
     };
     let state_dir = std::env::var("TAJI_RACE_STATE_DIR").expect("state dir env");
-    let go_file = std::env::var("TAJI_RACE_GO_FILE").expect("go file env");
-    let ready_marker = std::env::var("TAJI_RACE_READY").expect("ready marker env");
 
     // Park at the gate so all racers release together (tightening the window).
-    std::fs::write(&ready_marker, b"1").expect("write ready marker");
-    while !std::path::Path::new(&go_file).exists() {
-        std::thread::sleep(std::time::Duration::from_micros(200));
-    }
+    // Written to the stream itself, past libtest's output capture.
+    use std::io::{Read, Write};
+    writeln!(std::io::stderr(), "{RACE_READY}").expect("write ready line");
+    let _ = std::io::stdin().read(&mut [0u8; 1]);
 
     let outcome: Result<(), VaultError> = (|| {
         let vault = VaultHandle::open(&state_dir)?.unlock(&pass(RACE_PASS))?;

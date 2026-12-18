@@ -12,7 +12,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use taji_host::Ceiling;
 use taji_host::sandbox::{self, Backend, Policy};
@@ -276,15 +276,6 @@ fn holding(token: &str) -> Vec<u32> {
         .collect()
 }
 
-/// Polls until none of `pids` runs, within the hang guard.
-fn until_dead(pids: &[u32]) {
-    let at = Instant::now();
-    while pids.iter().any(|&pid| alive::alive(pid)) {
-        assert!(at.elapsed() < HANG, "alive past the hang guard: {pids:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// The backends a test's start runs under: unconfined in its own group on
 /// Unix (on Windows an unconfined program leads no group, and its stop and
 /// the reap kill it alone, § Deferred), and the host's sandbox where it has one.
@@ -329,7 +320,7 @@ fn a_stopped_program_leaves_no_descendant() {
                 .unwrap();
             assert_eq!(end.held, None, "{backend:?}: an asked end");
         });
-        until_dead(&tree);
+        alive::until_gone(&tree);
     }
 }
 
@@ -425,7 +416,7 @@ fn dead_kernel(token: &str, program: &str) -> (tempfile::TempDir, Vec<u32>) {
 fn dead_leaders(token: &str) -> (tempfile::TempDir, Vec<u32>) {
     let (state, pids) = dead_kernel(token, "leader");
     let (leaders, children): (Vec<_>, Vec<_>) = pids.chunks(2).map(|p| (p[0], p[1])).unzip();
-    until_dead(&leaders);
+    alive::until_gone(&leaders);
     assert!(
         children.iter().all(|&pid| alive::alive(pid)),
         "a leader's child outlives it: {children:?}"
@@ -444,7 +435,7 @@ fn reap_kills_a_dead_kernels_grandchild() {
         "an unconfined program outlives its kernel: {pids:?}"
     );
     taji_host::reap(state.path());
-    until_dead(&pids);
+    alive::until_gone(&pids);
     for file in pid_files(state.path()) {
         assert!(!file.exists(), "{}", file.display());
     }
@@ -457,7 +448,7 @@ fn reap_kills_a_dead_kernels_grandchild() {
 fn reap_kills_the_group_a_leader_ended_at_stdin_eof_left() {
     let (state, children) = dead_leaders(&token("reap-eof"));
     taji_host::reap(state.path());
-    until_dead(&children);
+    alive::until_gone(&children);
     for file in pid_files(state.path()) {
         assert!(!file.exists(), "{}", file.display());
     }
@@ -621,7 +612,7 @@ fn a_low_start_runs_at_nice_ten() {
                     .await
                     .unwrap();
             });
-            until_dead(&tree);
+            alive::until_gone(&tree);
         }
     }
 }
@@ -706,7 +697,7 @@ fn a_sidecar_past_its_ceiling_is_ended_with_the_sentence() {
                 "{backend:?}: a breach counts: {end:?}"
             );
         });
-        until_dead(&tree);
+        alive::until_gone(&tree);
     }
 }
 
@@ -751,6 +742,6 @@ fn a_ceiling_counts_a_descendant_whose_parent_exited() {
                 "{backend:?}: {end:?}"
             );
         });
-        until_dead(&tree);
+        alive::until_gone(&tree);
     }
 }

@@ -3225,13 +3225,12 @@ fn cell(needed: bool, has: impl FnOnce() -> Result<String, String>) -> Cell {
     has().map_or_else(Cell::Missing, Cell::Has)
 }
 
-/// `plugins/<id>/ui/mark.*`, the file the welcome draws (`ui/src/marks.ts`).
-fn has_mark_file(id: &str) -> bool {
-    std::fs::read_dir(root().join(format!("plugins/{id}/ui"))).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().starts_with("mark."))
-    })
+/// Whether the file the manifest's `mark` declares is there: what the welcome draws (`ui/src/art/providers.ts`).
+fn has_declared_mark(id: &str, m: &toml::Table) -> bool {
+    m.get("mark")
+        .and_then(|mark| mark.get("file"))
+        .and_then(toml::Value::as_str)
+        .is_some_and(|file| root().join(format!("plugins/{id}/{file}")).is_file())
 }
 
 /// The architecture page's faults against `docs/contribute/docs.md`.
@@ -3301,13 +3300,15 @@ fn vendors() -> Vec<Vendor> {
         ("docs/guide/first-session.md", "2. Open the chart"),
     ]
     .map(|(page, heading)| (page, heading, h2_section(page, heading)));
-    // `ui/src/art/providers.ts`: by id, a `[[sources]]` manifest with a name and a mark file, the first of its vendor (the id to its first `-`).
+    // `ui/src/art/providers.ts`: by id, a `[[sources]]` manifest with a name and a declared mark, the first of its vendor (the id to its first `-`).
     let mut hero: BTreeMap<String, (String, String)> = BTreeMap::new();
     for id in plugin_dirs() {
         let Some(m) = manifest(&id) else { continue };
         let name = m.get("name").and_then(toml::Value::as_str);
         let vendor = id.split('-').next().unwrap().to_string();
-        if let (Some(name), true, true) = (name, m.contains_key("sources"), has_mark_file(&id)) {
+        if let (Some(name), true, true) =
+            (name, m.contains_key("sources"), has_declared_mark(&id, &m))
+        {
             hero.entry(vendor)
                 .or_insert_with(|| (id.clone(), name.to_string()));
         }
@@ -3413,7 +3414,7 @@ fn vendors() -> Vec<Vendor> {
                 match hero.get(vendor) {
                     Some((shown, _)) if *shown == id => Ok("yes".into()),
                     Some((_, shown)) => Ok(format!("as {shown}")),
-                    None => Err("not drawn: a `[[sources]]` manifest needs a mark file".into()),
+                    None => Err("not drawn: a `[[sources]]` manifest needs a declared mark".into()),
                 }
             }),
             cell(keyless, || {

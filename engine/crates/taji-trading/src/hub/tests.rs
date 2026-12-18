@@ -238,7 +238,7 @@ async fn two_consumers_on_one_wire_open_one_upstream() {
 
 /// The last holder to drop unsubscribes the vendor, once; one still holding
 /// keeps it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_last_holder_dropping_unsubscribes_the_vendor() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
@@ -247,6 +247,7 @@ async fn the_last_holder_dropping_unsubscribes_the_vendor() {
     settle("the relay subscribed", || !vendor.asked().is_empty()).await;
 
     drop(second);
+    // The clock is paused: the sleep ends once every task here is idle.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(vendor.left().is_empty(), "{:?}", vendor.left());
 
@@ -260,7 +261,7 @@ async fn the_last_holder_dropping_unsubscribes_the_vendor() {
 }
 
 /// A wire of another session on the same vendor subscription keeps it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn another_sessions_wire_keeps_the_vendor_subscribed() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
@@ -284,7 +285,7 @@ async fn another_sessions_wire_keeps_the_vendor_subscribed() {
 
 /// A holder that arrives after the last one dropped subscribes afresh, and only
 /// once the unsubscribe in flight has completed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hold_after_the_last_drop_subscribes_after_the_unsubscribe() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
@@ -1650,17 +1651,11 @@ fn equity_limit(symbol: &str, at: jiff::Timestamp) -> taji_brokerage::intent::Or
 
 /// The sender of the tick upstream `slot` serves, once one opened.
 async fn opened(slot: &TickSender) -> TickTx {
-    let held = async {
-        loop {
-            if let Some(tx) = slot.lock().unwrap().clone() {
-                return tx;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(fake::HANG, held)
-        .await
-        .expect("placing opened the quote upstream")
+    settle("placing opened the quote upstream", || {
+        slot.lock().unwrap().is_some()
+    })
+    .await;
+    slot.lock().unwrap().clone().expect("opened")
 }
 
 /// Alpaca's crypto bars are their own feed, real time on Basic: a pair
@@ -7078,21 +7073,28 @@ fn daily_wires(symbols: &[String]) -> StreamAsk {
 /// The symbols `feed` closed [`TODAY`]'s bar on, once `want` have. A paused
 /// clock is moved by hand: a read on the blocking pool holds it still.
 async fn closed_on(feed: &mut Feed, want: usize, paused: bool) -> BTreeSet<String> {
+    let today = |update: Update| match update {
+        Update::Closed { symbol, bar, .. } if bar.t == TODAY => Some(symbol.key()),
+        _ => None,
+    };
     let mut closed = BTreeSet::new();
+    if !paused {
+        while closed.len() < want {
+            let update = tokio::time::timeout(fake::HANG, feed.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{} of {want} wires closed", closed.len()))
+                .expect("the feed ended");
+            closed.extend(today(update));
+        }
+        return closed;
+    }
     for _ in 0..2_000 {
-        closed.extend(feed.drain().into_iter().filter_map(|update| match update {
-            Update::Closed { symbol, bar, .. } if bar.t == TODAY => Some(symbol.key()),
-            _ => None,
-        }));
+        closed.extend(feed.drain().into_iter().filter_map(today));
         if closed.len() >= want {
             return closed;
         }
-        if paused {
-            tokio::time::advance(Duration::from_millis(500)).await;
-            std::thread::sleep(Duration::from_millis(1));
-        } else {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::time::advance(Duration::from_millis(500)).await;
+        std::thread::sleep(Duration::from_millis(1));
     }
     panic!("{} of {want} wires closed", closed.len());
 }
@@ -9697,15 +9699,12 @@ async fn a_sim_future_limit_fills_off_the_live_feed() {
     );
 
     vendor.publish(future_bar(minute + 60, 6799.0, true));
-    let mut snap = status().await;
-    for _ in 0..fake::HANG.as_millis() / 10 {
-        if snap.state == "filled" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        snap = status().await;
-    }
-    assert_eq!(snap.state, "filled");
+    let at = jiff::Timestamp::from_second(minute + 60).expect("a stamp");
+    settle("the second bar folded", || {
+        !marks.since("ESZ26", at).is_empty()
+    })
+    .await;
+    assert_eq!(status().await.state, "filled");
 }
 
 /// An equity's resting limit on the sim fills off the hub's live quote with
@@ -9754,17 +9753,7 @@ async fn a_sim_equity_limit_fills_off_a_live_quote() {
         },
     };
     let placed = sim.place_order("tok", &limit).await.expect("placed");
-    let opened = async {
-        loop {
-            if let Some(tx) = slot.lock().unwrap().clone() {
-                return tx;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let tx = tokio::time::timeout(Duration::from_secs(5), opened)
-        .await
-        .expect("placing opened SPY's quote upstream");
+    let tx = opened(&slot).await;
     let mut quote = async |secs: i64, bid: i64, ask: i64| {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
@@ -10302,14 +10291,12 @@ async fn the_robinhood_poll_relays_quotes_and_books_and_nothing_else() {
         let mut ticks = hub
             .stream(&quote_ask(class, symbol), &policy)
             .expect("the poll streams quotes");
-        let mut drained = ticks.drain();
-        for _ in 0..fake::HANG.as_millis() / 50 {
-            if !drained.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut drained = Vec::new();
+        settle("the poll streamed a quote", || {
             drained = ticks.drain();
-        }
+            !drained.is_empty()
+        })
+        .await;
         assert!(
             matches!(&drained[..], [.., Update::Quote(tick)] if tick.symbol == symbol && tick.bid_price.is_some()),
             "{drained:?}"
@@ -10332,14 +10319,12 @@ async fn the_robinhood_poll_relays_quotes_and_books_and_nothing_else() {
         let mut ticks = hub
             .stream(&quote_ask(class, symbol), &policy)
             .expect("the poll streams quotes");
-        let mut drained = ticks.drain();
-        for _ in 0..fake::HANG.as_millis() / 50 {
-            if !drained.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut drained = Vec::new();
+        settle("the poll streamed a quote", || {
             drained = ticks.drain();
-        }
+            !drained.is_empty()
+        })
+        .await;
         match (class, &drained[..]) {
             (Opt, [Update::Quote(tick)]) => {
                 assert_eq!(tick.symbol, symbol);
@@ -15352,7 +15337,7 @@ fn realtime_gateway() -> Arc<taji_ibkr::fake::FakeTws> {
 /// IBKR's source is a venue's: a Gateway record with no row linking IBKR
 /// seats and probes nothing; with the row it is seated and probed once, and
 /// a later unlock leaves it be.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_venue_source_is_seated_only_while_a_row_links_it() {
     let dir = tempfile::tempdir().expect("a state dir");
     let fake = realtime_gateway();
@@ -15374,6 +15359,7 @@ async fn a_venue_source_is_seated_only_while_a_row_links_it() {
     taji_ibkr::probe(one.as_ref()).await;
     let probe = one.snapshot_asked.lock().unwrap().len();
     hub.unlocked(Some(&pass));
+    // The clock is paused: the sleep ends once every task here is idle.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         fake.snapshot_asked.lock().unwrap().len(),
@@ -15408,7 +15394,7 @@ async fn a_reseat_keeps_the_history_client_it_dialled() {
 /// A relink on the Gateway IBKR was seated on keeps its stream client and the
 /// warm timer built around it. The hub registers no timer under test, so one
 /// stands in for the first seat's.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_relink_on_the_same_gateway_keeps_its_warm_timer() {
     let dir = tempfile::tempdir().expect("a state dir");
     let (hub, pass, _store) = faked_gateway_hub(dir.path(), realtime_gateway());
@@ -15421,6 +15407,7 @@ async fn a_relink_on_the_same_gateway_keeps_its_warm_timer() {
     hub.relink_venue(taji_ibkr::venue(), Some(&pass));
     let relinked = hub.seated_stream(p).expect("still seated");
     assert!(Arc::ptr_eq(&seated, &relinked), "the same client");
+    // The clock is paused: the sleep ends once every task here is idle.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(lock(&hub.warms).iter().any(|(q, _)| *q == p), "still filed");
     assert!(!timer.is_finished(), "still warming");
@@ -27293,11 +27280,15 @@ fn a_read_outlived_by_its_runtime_waits_rather_than_panics() {
     let hub = Hub::quiet(runtime.handle().clone());
     let waiting = tokio::runtime::Runtime::new().expect("a runtime");
     waiting.block_on(async move {
+        let (entered, detached) = tokio::sync::oneshot::channel();
         let read = tokio::spawn(async move {
-            hub.detached(Lane::Interactive, |_| std::future::pending::<()>())
-                .await;
+            hub.detached(Lane::Interactive, |_| async move {
+                let _ = entered.send(());
+                std::future::pending::<()>().await;
+            })
+            .await;
         });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        detached.await.expect("the read entered its runtime");
         runtime.shutdown_background();
         let waited = tokio::time::timeout(std::time::Duration::from_millis(200), read).await;
         assert!(waited.is_err(), "the read ended: {waited:?}");

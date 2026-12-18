@@ -200,9 +200,16 @@ fn bars() {
             .find(|s| s["provider"] == "fake" && s["timeframe"] == "1m")
             .cloned()
     };
-    let held = kernel.until("/held?product=bars&symbols=equity:FAKE", |held| {
-        fake_1m(held).is_some()
-    });
+    // No frame says the store took it, so `/held` is polled.
+    let deadline = Instant::now() + kernel::HANG;
+    let held = loop {
+        let held = kernel.read("/held?product=bars&symbols=equity:FAKE");
+        if fake_1m(&held).is_some() {
+            break held;
+        }
+        assert!(Instant::now() < deadline, "the store never held it: {held}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let series = fake_1m(&held).unwrap();
     assert!(!series["spans"].as_array().unwrap().is_empty(), "{series}");
 }

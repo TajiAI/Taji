@@ -1060,7 +1060,7 @@ fn covers(entry: &str, host: &str) -> bool {
 
 /// `GET /read/plugins` row's `mark` key: where the window loads it and its
 /// declared `optical` scale; `null` without a `mark`.
-fn mark_row(m: &Manifest) -> Option<PluginMark> {
+pub(crate) fn mark_row(m: &Manifest) -> Option<PluginMark> {
     m.mark.as_ref().map(|mark| {
         // The scale as written: an `f32` widened to JSON would read 1.100000023841858.
         let optical = mark
@@ -2301,7 +2301,7 @@ impl Registry {
         by: Scope,
         spawn: &Spawn<'_>,
     ) -> Option<Reply> {
-        let (plugin, handler, cx, id, bindings, status, held) = {
+        let (plugin, manifest, handler, cx, id, bindings, status, held) = {
             let t = read(&self.tables);
             let (verb, bindings) =
                 (t.verbs.iter()).find_map(|v| bind(&v.decl.route, target).map(|b| (v, b)))?;
@@ -2315,6 +2315,7 @@ impl Registry {
             };
             (
                 added.plugin.clone(),
+                added.manifest.clone(),
                 verb.handler.clone(),
                 added.cx.clone(),
                 added.manifest.id.clone(),
@@ -2323,7 +2324,7 @@ impl Registry {
                 verb.decl.held,
             )
         };
-        if let Err(reason) = plugin.enabled() {
+        if let Err(reason) = self.enabled(&*plugin, &manifest) {
             return Some(Reply::refusal_with(
                 Code::PluginDisabled,
                 reason,
@@ -2638,14 +2639,15 @@ impl Registry {
     /// the recorder to hold, its [`RECORD`] file read at its first ask.
     #[must_use]
     pub fn recorded(&self) -> Vec<taji_brokerage::Subject> {
-        let seated: Vec<(String, Arc<dyn Plugin>)> = (read(&self.tables).added())
-            .map(|(_, p)| (p.manifest.id.clone(), p.plugin.clone()))
+        let seated: Vec<(Manifest, Arc<dyn Plugin>)> = (read(&self.tables).added())
+            .map(|(_, p)| (p.manifest.clone(), p.plugin.clone()))
             .collect();
         let mut out = Vec::new();
-        for (id, plugin) in seated {
-            if plugin.enabled().is_err() {
+        for (manifest, plugin) in seated {
+            if self.enabled(&*plugin, &manifest).is_err() {
                 continue;
             }
+            let id = manifest.id;
             let held = read(&self.tables).records.get(&id).cloned();
             let chains = held.unwrap_or_else(|| {
                 let kept: Vec<taji_brokerage::Subject> = (self.state_dir.as_ref())
@@ -2813,6 +2815,16 @@ impl Registry {
             .collect()
     }
 
+    /// `plugin`'s `enabled()`, then its sources' Python workers' status: an
+    /// in-kernel source on a worker the sandbox refuses serves no read.
+    fn enabled(&self, plugin: &dyn Plugin, manifest: &Manifest) -> Result<(), String> {
+        plugin.enabled()?;
+        let Some(workers) = &self.python else {
+            return Ok(());
+        };
+        (manifest.sources.iter()).try_for_each(|source| workers.status(&source.id))
+    }
+
     /// Every plugin's manifest whose `enabled()` is `Ok` now, in slot order.
     #[must_use]
     pub fn enabled_manifests(&self) -> Vec<Manifest> {
@@ -2820,7 +2832,7 @@ impl Registry {
             .map(|(_, p)| (p.plugin.clone(), p.manifest.clone()))
             .collect();
         (added.into_iter())
-            .filter(|(plugin, _)| plugin.enabled().is_ok())
+            .filter(|(plugin, m)| self.enabled(&**plugin, m).is_ok())
             .map(|(_, m)| m)
             .collect()
     }
@@ -2835,7 +2847,7 @@ impl Registry {
             let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
             (p.plugin.clone(), p.code.clone()?, p.manifest.clone())
         };
-        plugin.enabled().ok()?;
+        self.enabled(&*plugin, &manifest).ok()?;
         Some((code, manifest))
     }
 
@@ -2856,7 +2868,7 @@ impl Registry {
         let Some((id, _)) = kind.split_once('.') else {
             return false;
         };
-        let plugin = {
+        let (plugin, manifest) = {
             let t = read(&self.tables);
             let Some((_, p)) = t.added().find(|(_, p)| p.manifest.id == id) else {
                 return false;
@@ -2865,9 +2877,9 @@ impl Registry {
             if !declared {
                 return false;
             }
-            p.plugin.clone()
+            (p.plugin.clone(), p.manifest.clone())
         };
-        plugin.enabled().is_ok()
+        self.enabled(&*plugin, &manifest).is_ok()
     }
 
     /// `GET /read/plugins`: one row per plugin, `enabled` read now, its
@@ -2877,7 +2889,7 @@ impl Registry {
     #[must_use]
     pub fn rows(&self, world: &readiness::World) -> Vec<Listed> {
         let t = read(&self.tables);
-        let added: Vec<(Arc<dyn Plugin>, Listed)> = (t.added())
+        let added: Vec<(Arc<dyn Plugin>, Manifest, Listed)> = (t.added())
             .map(|(i, p)| {
                 let m = &p.manifest;
                 let row = Listed {
@@ -2941,7 +2953,7 @@ impl Registry {
                         ..ui
                     }),
                 };
-                (p.plugin.clone(), row)
+                (p.plugin.clone(), p.manifest.clone(), row)
             })
             .collect();
         let seated: BTreeSet<&str> = t.added().map(|(_, p)| p.manifest.id.as_str()).collect();
@@ -2999,8 +3011,8 @@ impl Registry {
             })
             .collect();
         drop(t);
-        let added = added.into_iter().map(|(plugin, mut row)| {
-            match plugin.enabled() {
+        let added = added.into_iter().map(|(plugin, manifest, mut row)| {
+            match self.enabled(&*plugin, &manifest) {
                 Ok(()) => row.enabled = true,
                 Err(reason) => row.reason = Some(reason),
             }
@@ -3014,13 +3026,17 @@ impl Registry {
     pub fn line(&self) -> String {
         let (plugins, refused, verbs) = {
             let t = read(&self.tables);
-            let plugins: Vec<Arc<dyn Plugin>> = t.added().map(|(_, p)| p.plugin.clone()).collect();
+            let plugins: Vec<(Arc<dyn Plugin>, Manifest)> = (t.added())
+                .map(|(_, p)| (p.plugin.clone(), p.manifest.clone()))
+                .collect();
             let waiting = (t.consents.keys())
                 .filter(|id| !t.added().any(|(_, p)| p.manifest.id == **id))
                 .count();
             (plugins, t.refused.len() + waiting, t.verbs.len())
         };
-        let on = plugins.iter().filter(|p| p.enabled().is_ok()).count();
+        let on = (plugins.iter())
+            .filter(|(p, m)| self.enabled(&**p, m).is_ok())
+            .count();
         format!(
             "{} plugins, {on} enabled, {verbs} verbs",
             plugins.len() + refused
@@ -5891,19 +5907,6 @@ done
         std::fs::read_to_string(file).map_or(0, |text| text.lines().count())
     }
 
-    /// Polls `done` until it holds, or fails naming `what` after a minute.
-    #[cfg(unix)]
-    fn polled(what: &str, done: impl Fn() -> bool) {
-        let start = std::time::Instant::now();
-        while !done() {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(60),
-                "{what}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
     #[test]
     #[cfg(unix)]
     fn heavy_a_boot_plugin_runs_with_no_call() {
@@ -5930,7 +5933,7 @@ done
             ["early"],
             "only a start = \"boot\" plugin is held"
         );
-        polled("early started with no call", || early.up());
+        taji_types::testing::until("early started with no call", || early.up());
         assert_eq!(starts(state.path(), "early"), 1);
         assert!(
             !late.up(),
@@ -5988,7 +5991,7 @@ done
             ..Origin::default()
         };
         (registry.seat(Arc::new(plugin), Some(process), Some(&dir), row)).expect("seated");
-        polled("started at its seat, then again after its exit", || {
+        taji_types::testing::until("started at its seat, then again after its exit", || {
             starts(state.path(), "again") >= 2
         });
         let gone = registry.unseat("again").expect("its process");

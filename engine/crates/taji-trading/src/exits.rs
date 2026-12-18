@@ -5151,10 +5151,6 @@ mod tests {
         taji_types::px::from_f64(v).unwrap()
     }
 
-    /// How long a wait on an event runs before it is a hang: far past any real
-    /// wait, so only a hang ever reaches it.
-    const HANG: Duration = Duration::from_secs(60);
-
     /// 09:31 ET Tuesday 2026-09-15.
     const MINUTE: i64 = 1_789_479_060;
 
@@ -5269,16 +5265,14 @@ mod tests {
 
     /// The one exit the account's journal holds, once the read model has it.
     async fn the_exit(root: &TradingRoot, account: &str) -> OrderIntent {
-        let deadline = tokio::time::Instant::now() + HANG;
-        while tokio::time::Instant::now() < deadline {
-            let sent = exits_sent(root, account);
-            if !sent.is_empty() {
-                assert_eq!(sent.len(), 1, "one exit: {sent:?}");
-                return sent[0].clone();
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("no exit reached {account}");
+        let mut sent = Vec::new();
+        settle("an exit reached the account", || {
+            sent = exits_sent(root, account);
+            !sent.is_empty()
+        })
+        .await;
+        assert_eq!(sent.len(), 1, "one exit: {sent:?}");
+        sent.remove(0)
     }
 
     /// The journal folded into `account`'s read model now, not when the
@@ -7914,7 +7908,16 @@ mod tests {
 
     /// A root on SIM over the double refusing `refuses`.
     async fn double_root(dir: &Path, refuses: crate::arms::Refuses) -> Arc<TradingRoot> {
-        let (_, ops) = crate::arms::Refusing::arm(refuses);
+        double_root_over(dir, crate::arms::Refusing::arm(refuses).1).await
+    }
+
+    /// A root on SIM over a double whose every POST's answer waits at the gate.
+    async fn slow_root(dir: &Path) -> (Arc<crate::arms::Gate>, Arc<TradingRoot>) {
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::SlowPlace);
+        (gate, double_root_over(dir, ops).await)
+    }
+
+    async fn double_root_over(dir: &Path, ops: Arc<dyn ExecutionOps>) -> Arc<TradingRoot> {
         TradingRoot::boot_with(
             &config(dir, &["SIM"], hub_over(FakeStream::new())),
             BTreeMap::from([("SIM".to_string(), ops)]),
@@ -7931,8 +7934,7 @@ mod tests {
     #[tokio::test]
     async fn a_spreads_exits_read_supervised_while_its_submit_is_out() {
         let dir = tempfile::tempdir().unwrap();
-        let slow = crate::arms::Refuses::SlowPlace(Duration::from_secs(30));
-        let root = double_root(dir.path(), slow).await;
+        let (_gate, root) = slow_root(dir.path()).await;
         let order = vertical(vec![tranche(None, 240)]).compose();
         let id = order.intent_id();
         let placing = tokio::spawn({
@@ -9635,8 +9637,9 @@ mod tests {
     #[tokio::test]
     async fn a_stop_never_sells_what_an_in_flight_take_covers() {
         let dir = tempfile::tempdir().unwrap();
-        let slow = crate::arms::Refuses::SlowPlace(Duration::from_millis(600));
-        let root = double_root(dir.path(), slow).await;
+        let (gate, root) = slow_root(dir.path()).await;
+        // The buy's answer alone goes through.
+        gate.open.add_permits(1);
         hold_shares(&root, "SIM", 1).await;
         let exits = root.exits().clone();
         let take = SupervisedLevel {
@@ -9665,6 +9668,7 @@ mod tests {
         })
         .await;
         print(&exits, 94.0, MINUTE + 60).await;
+        gate.open.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
         taking.await.unwrap();
         drained(&root, "SIM").await;
 
@@ -10143,13 +10147,11 @@ mod tests {
         equities_on(root.hub(), taji_brokerage::data_request::Access::Realtime);
         // The next reopen waits out its doubled backoff.
         let mut live = None;
-        for _ in 0..800 {
+        settle("reopened onto the live source", || {
             live = slot.lock().unwrap().clone();
-            if live.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            live.is_some()
+        })
+        .await;
         let live = live.expect("reopened onto the live source");
         live.send(amd_tick(
             taji_alpaca::provider(),
@@ -12291,13 +12293,13 @@ mod tests {
 
     /// The tick upstream opened since `slot` was last emptied.
     async fn upstream(slot: &crate::hub::tests::TickSender) -> crate::hub::TickTx {
-        for _ in 0..200 {
-            if let Some(tx) = slot.lock().unwrap().clone() {
-                return tx;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("no tick upstream opened");
+        let mut tx = None;
+        settle("a tick upstream opened", || {
+            tx = slot.lock().unwrap().clone();
+            tx.is_some()
+        })
+        .await;
+        tx.expect("opened")
     }
 
     /// `levels` held on `account`'s AMD as a human's, judged from
@@ -13088,13 +13090,11 @@ mod tests {
 
         equities_on(&hub, taji_brokerage::data_request::Access::Realtime);
         let mut live = None;
-        for _ in 0..800 {
+        settle("reopened onto the live source", || {
             live = slot.lock().unwrap().clone();
-            if live.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            live.is_some()
+        })
+        .await;
         let live = live.expect("reopened onto the live source");
         settle("the read back landed", || !exits.reading_back("SIM")).await;
         live.send(amd_tick(

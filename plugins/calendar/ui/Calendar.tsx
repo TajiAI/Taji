@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { setSymbol, Unserved, useDisplayTz, useNode, useRows } from "@taji/plugin";
 import { compact } from "@taji/kit/desk/figures";
 import { rowAct } from "@taji/kit/shell/keys";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { useMarks } from "@taji/kit/book/AccountFace";
 import { openLink, send } from "@taji/plugin/window";
 import { Button } from "@taji/kit/liquikit/button";
 import { classOf, symbolsWord } from "@taji/kit/state/item";
@@ -72,7 +72,7 @@ function Surprise({ pct }: { pct: number | null }) {
   return <span className={pct > 0 ? "up" : pct < 0 ? "down" : undefined}>{`${pct > 0 ? "+" : ""}${pct.toFixed(2)}%`}</span>;
 }
 
-const FredLogo = () => <img className="cal-fred-logo" src={markOf("fred")?.src} alt="" />;
+const FredLogo = () => <img className="cal-fred-logo" src={useMarks()("fred")?.src} alt="" />;
 const COUNTRIES = [
   { value: "us", label: "US" },
   { value: "all", label: "All countries" },

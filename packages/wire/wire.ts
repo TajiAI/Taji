@@ -8336,6 +8336,11 @@ export interface components {
         Offer: {
             /** The lines the installed one does not hold: every line with none, or from another publisher. */
             added: string[];
+            /**
+             * Its manifest's `about`, the one line a card shows under its name, control
+             * characters dropped and 200 characters at most; `null` without one.
+             */
+            description: (string | null);
             /** `hex(sha256(<lines as a JSON array> + "\n" + <the artifact's sha256>))`, the consent `plugins/install` takes. */
             digest: string;
             /** The plugin's id, which `plugins/install` takes. */

@@ -1,7 +1,7 @@
 // The Plugins sheet, opened by the left bar's Plugins (`side.apps`): a directory of what Taji can add, equal cards under
-// section heads, a section with nothing in it not drawn. A card is its plugin's mark (`markOf`, else a muted glyph of how
+// section heads, a section with nothing in it not drawn. A card is its plugin's declared mark (`useMarks`, else a muted glyph of how
 // it came: agent-written, development, installed or offered), its name over a by-line, its state where it has a switch,
-// its one-line description (`card.value`, else its manifest's `about` off `data/panels`), why it is off when not by your
+// its one-line description (`card.value`, else its manifest's `about` off `data/panels`; an offer's `description`), why it is off when not by your
 // switch, one line of what it adds, its helpers, trades grant and data budget, and its acts at its foot.
 // The build's own row (one whose window half is compiled in: `panes` on the wire) is no card: its chart layers join the
 // Taji card's. The page's token cannot post `plugins/*` (the link sheet's alone), so every act closes this and opens it:
@@ -15,7 +15,7 @@ import { Blocks, FlaskConical, Sparkles, type LucideIcon } from "lucide-react";
 import { Refused, useNode } from "@taji/plugin";
 import { openView } from "@taji/plugin/window";
 import { Button } from "@taji/kit/liquikit/button";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { useMarks } from "@taji/kit/book/AccountFace";
 import { money } from "@taji/kit/book/rows";
 import Mark from "@taji/kit/shell/Mark";
 import Float from "@taji/kit/ui/Float";
@@ -64,6 +64,8 @@ type Offer = {
   name: string;
   version: string;
   publisher: string;
+  /** Its manifest's `about`; `null` without one. */
+  description?: string | null;
   panes: string[];
   layers?: { label: string }[];
   refused: { error: string; reason: string } | null;
@@ -121,11 +123,11 @@ const stateOf = (row: Row, switched: boolean) => ({
   why: row.enabled || row.reason === "disabled" ? null : row.reason === "consent" ? "Waits for your consent" : row.reason,
 });
 
-/** A card's tile: the mark file the window holds of a plugin (`plugins/<id>/ui/mark.*`), else `glyph`, muted. */
-const tileOf = (id: string, Glyph: LucideIcon) => {
-  const src = markOf(id)?.src;
+/** A card's tile: the mark its plugin row declares, else `glyph`, muted. */
+function Tile({ id, glyph: Glyph }: { id: string; glyph: LucideIcon }) {
+  const src = useMarks()(id)?.src;
   return src ? <img src={src} alt="" /> : <Glyph size={16} strokeWidth={1.75} />;
-};
+}
 
 function Card({
   eid,
@@ -242,7 +244,7 @@ function Held({ row, say }: { row: Row; say: string | null }) {
     <Card
       eid={`apps.${row.id}`}
       name={row.name}
-      tile={tileOf(row.id, dev ? FlaskConical : Blocks)}
+      tile={<Tile id={row.id} glyph={dev ? FlaskConical : Blocks} />}
       by={dev ? row.version : [row.publisher, row.version].filter(Boolean).join(" · ")}
       {...stateOf(row, !dev)}
       say={say}
@@ -273,7 +275,7 @@ function Yours({ row, say }: { row: Row; say: string | null }) {
     <Card
       eid={`apps.${row.id}`}
       name={row.name}
-      tile={tileOf(row.id, Sparkles)}
+      tile={<Tile id={row.id} glyph={Sparkles} />}
       by={`${row.id}@${n ?? ""}`}
       {...stateOf(row, true)}
       say={say}
@@ -294,7 +296,7 @@ function Feature({ row, say }: { row: Row; say: string | null }) {
     <Card
       eid={`apps.${row.id}`}
       name={row.name}
-      tile={tileOf(row.id, Blocks)}
+      tile={<Tile id={row.id} glyph={Blocks} />}
       {...stateOf(row, row.consent != null)}
       say={say}
       adds={{ panes: labels(row.ui?.panes), layers: labels(row.layers) }}
@@ -425,8 +427,9 @@ export default function Apps() {
                           key={`${offer.id} ${offer.version}`}
                           eid={`apps.offer.${offer.id}`}
                           name={offer.name}
-                          tile={tileOf(offer.id, Blocks)}
+                          tile={<Tile id={offer.id} glyph={Blocks} />}
                           by={`${offer.publisher} · ${offer.version}`}
+                          say={offer.description}
                           adds={{ panes: offer.panes, layers: labels(offer.layers) }}
                         >
                           <Button

@@ -61,11 +61,8 @@ p.read("probe", async ({ words }) => {
       case "call":
         return [{ called: (await import(words.name)).default(words.arg) }];
       case "allocate": {
-        const held = [];
-        for (;;) {
-          held.push(new Uint8Array(4 << 20).fill(1));
-          await new Promise((later) => setTimeout(later, 20));
-        }
+        const held = Array.from({ length: 80 }, () => new Uint8Array(4 << 20).fill(1));
+        return await new Promise(() => setInterval(() => held, 1 << 30));
       }
       case "spin":
         for (;;) {}
@@ -656,11 +653,9 @@ fn a_process_breaching_before_its_hello_is_not_started_for_its_ceiling() {
         r#"
 import { plugin } from "@taji/process";
 
-const held = [];
-for (;;) {
-  held.push(new Uint8Array(4 << 20).fill(1));
-  await new Promise((later) => setTimeout(later, 20));
-}
+const held = Array.from({ length: 80 }, () => new Uint8Array(4 << 20).fill(1));
+// Held past 256 MiB, never to say hello: the interval only keeps it running.
+await new Promise(() => setInterval(() => held, 1 << 30));
 plugin().run();
 "#,
     )
@@ -870,11 +865,13 @@ fn a_start_that_must_lay_on_a_host_without_the_network_sandbox_reads_its_sentenc
 /// Whether [`held`] still holds its asker, and how many it was asked.
 static HELD: Mutex<(bool, usize)> = Mutex::new((true, 0));
 static LET_GO: std::sync::Condvar = std::sync::Condvar::new();
+static REACHED: std::sync::Condvar = std::sync::Condvar::new();
 
 /// A resolver that answers nothing until the test lets go, then no network.
 fn held(_: &str, _: u16) -> std::io::Result<Vec<SocketAddr>> {
     let mut held = HELD.lock().unwrap();
     held.1 += 1;
+    REACHED.notify_all();
     while held.0 {
         held = LET_GO.wait(held).unwrap();
     }
@@ -911,14 +908,14 @@ fn a_stop_during_a_starts_lay_returns_at_once_and_nothing_starts_after() {
             let p = p.clone();
             async move { p.start().await }
         });
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while HELD.lock().unwrap().1 == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the lay never reached the registry"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // A worker of its own, so the lay runs on beside this wait.
+        let asked =
+            (REACHED
+                .wait_timeout_while(HELD.lock().unwrap(), Duration::from_secs(60), |h| h.1 == 0))
+            .unwrap()
+            .0
+            .1;
+        assert!(asked > 0, "the lay never reached the registry");
         let stopped = tokio::time::timeout(Duration::from_secs(60), p.stop()).await;
         let said = std::fs::read_to_string(&log).unwrap_or_default();
         HELD.lock().unwrap().0 = false;

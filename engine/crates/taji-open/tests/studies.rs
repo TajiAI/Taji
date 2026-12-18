@@ -3,8 +3,6 @@
 //! run with a Desk's script recovers the drift, names a symbol with no bars a
 //! gap with the providers tried, and refuses a cancel once done.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{Value, json};
 
 const KERNEL: &str = env!("CARGO_BIN_EXE_taji");
@@ -71,12 +69,11 @@ fn run(kernel: &Kernel, desk: &str) -> Value {
     run
 }
 
-/// `id`'s progress read every 100 ms until it ends: each `done` seen, and
+/// `id`'s progress read on each change until it ends: each `done` seen, and
 /// the run as it ended.
 fn follow(kernel: &Kernel, desk: &str, id: &str) -> (Vec<u64>, Value) {
-    let deadline = Instant::now() + kernel::HANG;
     let mut seen = Vec::new();
-    loop {
+    let study = kernel.settled(&format!("study {id} ended"), || {
         let study = send(
             kernel,
             "GET",
@@ -84,12 +81,9 @@ fn follow(kernel: &Kernel, desk: &str, id: &str) -> (Vec<u64>, Value) {
             "",
         );
         seen.push(study["done"].as_u64().unwrap_or_else(|| panic!("{study}")));
-        if study["state"] != "running" {
-            return (seen, study);
-        }
-        assert!(Instant::now() < deadline, "{study}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        (study["state"] != "running").then_some(study)
+    });
+    (seen, study)
 }
 
 #[test]

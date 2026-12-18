@@ -775,7 +775,8 @@ mod tests {
         assert!(mark > stranger, "a dropped row still moves the watermark");
     }
 
-    /// Until `holds`, for at most 10 s: a run opens the database off its task and polls on a 1 s tick.
+    /// Until `holds`, for at most 10 s: a run opens the database off its task
+    /// and polls on a 1 s tick, which the tests' paused clock runs at once.
     async fn until(what: &str, holds: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !holds() {
@@ -789,7 +790,7 @@ mod tests {
         arm.watermark.lock().unwrap().is_some()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn run_hears_only_what_arrives_after_it_starts() {
         let mut f = Fixture::new("run");
         f.insert(Msg::owner("before"));
@@ -810,7 +811,7 @@ mod tests {
         assert_eq!(*heard.lock().unwrap(), ["after"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_rerun_hears_what_arrived_between_runs_and_a_link_starts_afresh() {
         let mut f = Fixture::new("rerun");
         let heard = Arc::new(Mutex::new(Vec::new()));
