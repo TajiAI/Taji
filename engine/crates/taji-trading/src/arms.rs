@@ -1702,8 +1702,9 @@ pub(crate) enum Refuses {
     /// refused: a venue that took a pair once and will not again. Needs
     /// [`Refusing::gated`], whose record counts the POSTs.
     MarketSellReseat,
-    /// Nothing refused; every POST's answer comes this long after the sim's.
-    SlowPlace(std::time::Duration),
+    /// Nothing refused; every POST the sim takes at once, its answer held at
+    /// the gate until the test opens it.
+    SlowPlace,
     /// The PATCH refused as `Replace`, and every cancel fills the order before
     /// it answers: the venue's cancel-vs-fill race, so the outcome is `FilledInstead`.
     FillOnCancel,
@@ -2092,11 +2093,17 @@ impl ExecutionOps for Refusing {
         }
         let market = intent.kind.tranches().is_empty()
             && intent.kind.entry() == Some(&taji_brokerage::intent::Exec::Market);
-        if let Refuses::SlowPlace(wait) = self.1 {
+        if self.1 == Refuses::SlowPlace
+            && let Some(gate) = self.2.clone()
+        {
             let placed = self.0.place_order(token, intent);
             return Box::pin(async move {
                 let acked = placed.await;
-                tokio::time::sleep(wait).await;
+                gate.open
+                    .acquire()
+                    .await
+                    .expect("the gate stays open")
+                    .forget();
                 acked
             });
         }

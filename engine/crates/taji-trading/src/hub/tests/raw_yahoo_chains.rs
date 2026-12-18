@@ -17,10 +17,9 @@ use crate::hub::store::{self, Store};
 use crate::hub::tests::store as a_store;
 
 const FORMAT: &str = taji_yahoo::CHAINS_FORMAT;
-const SLOW: std::time::Duration = std::time::Duration::from_millis(1_200);
 
-/// Two expiries of a call and a put, a spot, and for `SLOW` a call that takes
-/// [`SLOW`]; `EMPTY` lists nothing and `ZZZZ` is no symbol.
+/// Two expiries of a call and a put, and a spot; `EMPTY` lists nothing and
+/// `ZZZZ` is no symbol.
 fn answer(name: &str, args: &[Value]) -> Value {
     let soon = |days: i64| {
         taji_types::clock::now()
@@ -46,9 +45,6 @@ fn answer(name: &str, args: &[Value]) -> Value {
         "expiries" => json!(expiries(args[0].as_str().expect("a symbol"))),
         "chain" => {
             let symbol = args[0].as_str().expect("a symbol");
-            if symbol == "SLOW" {
-                std::thread::sleep(SLOW);
-            }
             if ["EMPTY", "ZZZZ"].contains(&symbol) {
                 return json!({"expiries": [], "spot": null, "rows": []});
             }
@@ -194,14 +190,37 @@ async fn a_chain_pull_keeps_every_call_and_no_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_is_not_knowable_before_it_answered() {
     let (_tmp, store) = a_store();
-    let hub = seated(&store).await;
-    let asked = taji_types::clock::now().as_microsecond();
+    // SLOW's chain answers once released, `answered` the instant it was; a
+    // later call finds the release gone and answers at once.
+    let (entered, entry) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, released) = (
+        std::sync::Mutex::new(entered),
+        std::sync::Mutex::new(released),
+    );
+    let client = crate::hub::tests::yahoo_answering(move |name, args| {
+        if name == "chain" && args[0] == "SLOW" {
+            let _ = entered.lock().unwrap().send(());
+            let _ = (released.lock().unwrap()).recv_timeout(crate::hub::fake::HANG);
+        }
+        answer(name, args)
+    });
+    let hub =
+        crate::hub::tests::yahoo_hub(client, tokio::runtime::Handle::current(), store.clone());
+    let opener = std::thread::spawn(move || {
+        entry
+            .recv_timeout(crate::hub::fake::HANG)
+            .expect("the chain asked");
+        let at = taji_types::clock::now().as_microsecond();
+        release.send(()).expect("the chain waits");
+        at
+    });
     let live = hub
         .fetch_cut(&products::chain_ask(&item("SLOW"), ""), &yahoo())
         .await
         .expect("a read");
     store.settled().expect("landed");
-    let answered = asked + i64::try_from(SLOW.as_micros()).unwrap();
+    let answered = opener.join().expect("the opener");
     let pull = pulls(&store).pop().expect("the pull");
     let told: Value = serde_json::Deserializer::from_slice(pull.body.as_deref().unwrap())
         .into_iter::<Value>()

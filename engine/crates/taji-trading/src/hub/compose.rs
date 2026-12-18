@@ -4514,9 +4514,9 @@ mod tests {
         }
     }
 
-    /// Massive's every non-bars answer two seconds late.
     /// Set once the read has painted; nothing but [`slow_massive`] waits on it.
-    static PAINTED: AtomicBool = AtomicBool::new(false);
+    static PAINTED: (std::sync::Mutex<bool>, std::sync::Condvar) =
+        (std::sync::Mutex::new(false), std::sync::Condvar::new());
     /// Set as [`slow_massive`] answers past its wait.
     static ANSWERED: AtomicBool = AtomicBool::new(false);
 
@@ -4524,12 +4524,12 @@ mod tests {
     /// read that waited on them, for its test to name.
     fn slow_massive(line: &str) -> (u16, &'static str) {
         if !line.contains("/v2/aggs") {
-            for _ in 0..super::super::fake::HANG.as_millis() / 10 {
-                if PAINTED.load(Ordering::SeqCst) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            let (painted, told) = &PAINTED;
+            let _ = told.wait_timeout_while(
+                painted.lock().unwrap(),
+                super::super::fake::HANG,
+                |painted| !*painted,
+            );
             ANSWERED.store(true, Ordering::SeqCst);
         }
         super::super::tests::massive_products(line)
@@ -4554,7 +4554,8 @@ mod tests {
             !ANSWERED.load(Ordering::SeqCst),
             "the read waited on Massive's actions"
         );
-        PAINTED.store(true, Ordering::SeqCst);
+        *PAINTED.0.lock().unwrap() = true;
+        PAINTED.1.notify_all();
         assert_eq!(part.provider, Some(taji_alpaca::provider()));
         assert_eq!(times(&part), minutes(0..3));
         let mut landed = hub.landed();

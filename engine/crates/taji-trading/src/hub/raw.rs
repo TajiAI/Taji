@@ -446,16 +446,31 @@ mod tests {
     async fn a_tail_dump_waits_out_its_ranges_fetch_so_live_and_rebuild_drop_it() {
         let now = taji_types::clock::now().as_second();
         let server = MockServer::start().await;
+        // Once `held`, a request says it arrived and is answered once released.
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let body = json!({
+            "news": [story(1, JAN_2 + 3_600), story(3, now - 60)],
+            "next_page_token": null,
+        });
         Mock::given(method("GET"))
             .and(path("/v1beta1/news"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({
-                        "news": [story(1, JAN_2 + 3_600), story(3, now - 60)],
-                        "next_page_token": null,
-                    }))
-                    .set_delay(std::time::Duration::from_millis(500)),
-            )
+            .respond_with({
+                let held = held.clone();
+                move |_: &wiremock::Request| {
+                    if held.load(std::sync::atomic::Ordering::SeqCst) {
+                        arrived.send(()).expect("the test listens");
+                        (released
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(super::super::fake::HANG))
+                        .expect("released");
+                    }
+                    ResponseTemplate::new(200).set_body_json(body.clone())
+                }
+            })
             .mount(&server)
             .await;
         let (_tmp, store) = a_store();
@@ -481,19 +496,18 @@ mod tests {
         };
         let dataset = store::layout::dataset_id(&store::product_id(&tail));
         assert!(store.newest(&tail, i64::MAX).is_some(), "its tail is held");
-        let asked = || async { server.received_requests().await.map_or(0, |r| r.len()) };
-        let before = asked().await;
         let again = Unit {
             refresh: true,
             ..ask.clone()
         };
+        held.store(true, std::sync::atomic::Ordering::SeqCst);
         let (read, said) = tokio::join!(
             hub.serve_product(taji_alpaca::provider(), &again, &store),
             async {
-                while asked().await == before {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                store.dump(dataset)
+                arrival.recv().await.expect("the refresh asked");
+                let said = store.dump(dataset);
+                release.send(()).expect("the request waits");
+                said
             }
         );
         read.expect("answered");
