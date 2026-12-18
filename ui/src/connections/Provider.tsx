@@ -103,6 +103,7 @@ function switchOption(key: string, option: string, on: boolean) {
 /** One option's switch with its caption and, while on, how it fares: a down reason with Reopen, else the note. */
 function OptionRow({ provider, option, off }: { provider: string; option: LinkedOption; off: boolean }) {
   const [said, say] = useSaid();
+  const [signing, setSigning] = useState(false);
   const { state } = option;
   const down = state !== null && typeof state === "object" ? state : null;
   return (
@@ -142,13 +143,20 @@ function OptionRow({ provider, option, off }: { provider: string; option: Linked
           size="small"
           data-eid={`prov.page.opt.${option.key}.sign_out`}
           aria-label={`Sign out of ${option.label}`}
+          disabled={signing}
+          aria-busy={signing}
           onClick={async () => {
             say(null);
-            const answer = await verb("link/data/sign_out", { provider, option: option.key });
-            if (answer.status !== 200) say(refusal(answer.status, answer.body));
+            setSigning(true);
+            try {
+              const answer = await verb("link/data/sign_out", { provider, option: option.key });
+              if (answer.status !== 200) say(refusal(answer.status, answer.body));
+            } finally {
+              setSigning(false);
+            }
           }}
         >
-          Sign out of {option.label}
+          {signing ? "Signing out…" : `Sign out of ${option.label}`}
         </Button>
       )}
       <Said words={said} eid={`prov.page.opt.${option.key}.reopen.said`} />

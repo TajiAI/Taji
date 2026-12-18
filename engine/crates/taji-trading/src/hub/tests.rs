@@ -1855,6 +1855,82 @@ async fn an_off_provider_is_routed_past_and_a_pin_says_turn_it_on() {
     assert_eq!(first(&pinned), Ok(taji_tradestation::provider()));
 }
 
+/// Facts of a source streaming equity and future bars whose option `window` alone serves future bars.
+static WINDOW_FED: plugin::Facts = plugin::Facts {
+    reads: &[
+        (
+            InstrumentClass::Equity,
+            DataProduct::Bars,
+            products::Span::Live,
+        ),
+        (
+            InstrumentClass::Equity,
+            DataProduct::Quotes,
+            products::Span::Live,
+        ),
+        (
+            InstrumentClass::Future,
+            DataProduct::Bars,
+            products::Span::Live,
+        ),
+    ],
+    options: &[plugin::SourceOption {
+        key: "window",
+        label: "Window",
+        caption: "",
+        products: &[(InstrumentClass::Future, DataProduct::Bars)],
+    }],
+    ..streamed("toy-window-fed")
+};
+
+/// An option switched off ends an upstream it fed saying so, not that the provider ran out of reconnects.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_switched_off_ends_the_upstream_it_fed_saying_so() {
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, _make, p) = swapped_in(dir.path(), &WINDOW_FED);
+    let policy = Policy {
+        provider: Some(p),
+        ..Policy::default()
+    };
+    hub.options_on(vec![(p, "window")]);
+    let mut fed = attach(&hub, "ESZ26", policy).expect("streamed");
+    hub.options_on(Vec::new());
+    settle("the lapse was announced", || !fed.is_empty()).await;
+    assert!(
+        matches!(&fed.drain()[..], [Update::Lapsed { reason, .. }]
+            if reason == "toy-window-fed window is switched off: turn it on in Connections"),
+        "the upstream it fed did not end saying so"
+    );
+}
+
+/// An option switched off leaves an upstream the plan still grants open, bars and quotes alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_switched_off_leaves_what_the_plan_still_grants_open() {
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, _make, p) = swapped_in(dir.path(), &WINDOW_FED);
+    let _ticks = hub.serve_ticks();
+    let policy = Policy {
+        provider: Some(p),
+        ..Policy::default()
+    };
+    hub.options_on(vec![(p, "window")]);
+    let mut bars = attach(&hub, SYMBOL, policy).expect("streamed");
+    let _quotes =
+        (hub.stream(&quote_ask(InstrumentClass::Equity, SYMBOL), &policy)).expect("streamed");
+    hub.options_on(Vec::new());
+    assert!(bars.drain().is_empty(), "the equity wire went on");
+    assert!(
+        lock(&hub.open)
+            .iter()
+            .all(|(_, upstream)| !upstream.lapsed.load(Ordering::Relaxed)),
+        "no wire lapsed"
+    );
+    let ticking = hub
+        .ticks
+        .streaming(InstrumentClass::Equity, DataProduct::Quotes);
+    assert!(ticking.iter().any(|(q, _)| *q == p), "the quotes went on");
+}
+
 /// A dated contract's wire classes as a future and opens on TradeStation, the
 /// one provider that streams futures bars, never Databento's `EQUS.MINI`.
 #[tokio::test]

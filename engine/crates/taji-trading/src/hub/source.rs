@@ -627,6 +627,15 @@ pub fn off_words(provider: ProviderId) -> String {
     format!("{} data is off: turn it on in Connections", provider.wire())
 }
 
+/// What a stream lapsed for an option switched off says.
+#[must_use]
+pub fn option_off_words(provider: ProviderId, key: &str) -> String {
+    format!(
+        "{} {key} is switched off: turn it on in Connections",
+        provider.wire()
+    )
+}
+
 /// `NotServed` for `class`, its `reason` `"<p>: <why>; …"`, or that no linked
 /// provider serves it where none was skipped; a blank `why` reads as what
 /// the provider does not serve.

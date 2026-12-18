@@ -13,6 +13,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Blocks, FlaskConical, Sparkles, type LucideIcon } from "lucide-react";
 import { Refused, useNode } from "@taji/plugin";
+import { openView } from "@taji/plugin/window";
 import { Button } from "@taji/kit/liquikit/button";
 import { markOf } from "@taji/kit/book/AccountFace";
 import { money } from "@taji/kit/book/rows";
@@ -38,6 +39,8 @@ type Row = {
   /** Opted in to trade live; `null` while the vault is locked. */
   live?: boolean | null;
   enabled: boolean;
+  /** A provider's: a brokerage that trades, or a data provider; it has a card in Connections. */
+  kind?: "venue" | "data";
   reason: string | null;
   card?: { value?: string } | null;
   ui?: { panes: { label: string }[]; trades?: boolean } | null;
@@ -88,6 +91,13 @@ const hand = (form: "plugins" | "install", target?: string) => () => {
   closeApps();
   handed = true;
   openLink(form, target);
+};
+
+/** A provider card's act: its card in Connections, which holds its sign-in, options and routing. */
+const connections = (id: string) => () => {
+  closeApps();
+  void import("../connections/Page").then((page) => page.pick({ kind: "provider", key: id }));
+  openView("connections");
 };
 
 /** Whether a plugin may buy data: a process plugin, which does only inside one of its verb calls still open. */
@@ -297,6 +307,11 @@ function Feature({ row, say }: { row: Row; say: string | null }) {
           {row.reason === "consent" ? "Turn on" : "Turn off"}
         </Button>
       ) : null}
+      {row.kind && (
+        <Button size="small" data-eid={`apps.${row.id}.connections`} onClick={connections(row.id)}>
+          Open in Connections
+        </Button>
+      )}
     </Card>
   );
 }
