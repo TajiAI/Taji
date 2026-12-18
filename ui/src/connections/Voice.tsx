@@ -11,7 +11,8 @@ import Act from "@taji/kit/ui/Act";
 import Segmented from "@taji/kit/ui/Segmented";
 import { Dropdown } from "@taji/kit/ui/Select";
 import "@taji/kit/chart/sheet.css";
-import { PROVIDER_KEY, providerOf, useCalling } from "../agent/VoiceLayer";
+import { keepSpeed, PROVIDER_KEY, providerOf, useCalling, useSpeed } from "../agent/VoiceLayer";
+import { type Speed as SpeedStop, SPEEDS, speedOf } from "../agent/voiceState";
 import VoicePicker from "../agent/VoicePicker";
 import type { FormsNode } from "../link/forms";
 import { openLink, unlockAgain } from "../link/Sheet";
@@ -22,12 +23,9 @@ type VoiceRow = components["schemas"]["VoiceProvider"];
 /** A microphone as kept: matched by `id`, then by `label`, as a device id belongs to the page's origin, which moves with the port. */
 type Mic = { id: string; label: string };
 
-/** Speed's stops, as `voice.speed` keeps them: the call bar's slowest step below 1 and its first above (`voiceState.ts` `SPEEDS`). */
-const SPEEDS = [
-  { value: "0.75", label: "Slower" },
-  { value: "1", label: "Normal" },
-  { value: "1.25", label: "Faster" },
-];
+/** Speed's words for the call bar's stops (`voiceState.ts` `SPEEDS`). */
+const WORDS: Record<SpeedStop, string> = { 0.75: "Slower", 1: "Normal", 1.25: "Faster" };
+const SPEED_OPTIONS = SPEEDS.map((stop) => ({ value: String(stop), label: WORDS[stop] }));
 
 /** Voice mode's rows; nothing while the build has no voice provider or the link forms have not answered. */
 export default function Voice() {
@@ -172,14 +170,13 @@ function VoicePick({ provider }: { provider: VoiceRow }) {
   );
 }
 
-/** Slower, Normal and Faster, kept as `voice.speed`, which a call takes at its start; the playback stretches it, so every provider has it. */
+/** Slower, Normal and Faster: the call bar's speed, applied to a call at once; the playback stretches it, so every provider has it. */
 function Speed() {
-  const kept = useSyncExternalStore(onSettings, () => setting<number>("voice.speed", 1));
   return (
     <Segmented
-      options={SPEEDS}
-      value={SPEEDS.find((one) => Number(one.value) === kept)?.value ?? null}
-      onValueChange={(value) => keep("voice.speed", Number(value))}
+      options={SPEED_OPTIONS}
+      value={String(useSpeed())}
+      onValueChange={(value) => keepSpeed(speedOf(Number(value)))}
       aria-label="Voice speed"
       eid="voice.set.speed.pick"
     />

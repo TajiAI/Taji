@@ -15,7 +15,6 @@ const on: On = {
   speaking: false,
   micMuted: false,
   voiceMuted: false,
-  speed: 1,
   minimized: false,
   heard: null,
   replies: [],
@@ -30,7 +29,7 @@ const EVENTS: VoiceEvent[] = [
   { type: "asking", on: true },
   { type: "off" },
   { type: "dismiss" },
-  { type: "ready", ready: READY, at: 1, speed: 1, working: false },
+  { type: "ready", ready: READY, at: 1, working: false },
   { type: "speaking", on: true },
   { type: "caption", role: "voice", id: "v1", text: "Hi.", final: false, at: 1 },
   { type: "audio", id: "v1", ms: 40 },
@@ -38,7 +37,6 @@ const EVENTS: VoiceEvent[] = [
   { type: "cut" },
   { type: "status", state: "reconnecting", cut: false, at: 1 },
   { type: "mute", what: "mic", on: true },
-  { type: "speed", speed: 1.5 },
   { type: "minimize", on: true },
   { type: "working", on: true },
   { type: "ended", ended },
@@ -48,26 +46,22 @@ test("open, ready, off, dismiss and ended move between the three phases", () => 
   expect(step(OFF, { type: "open", at: 100 })).toEqual(opening);
   expect(step(said, { type: "open", at: 100 })).toEqual(opening);
   expect(step(opening, { type: "asking", on: true })).toEqual({ ...opening, asking: true });
-  expect(step(opening, { type: "ready", ready: READY, at: 900, speed: 1, working: false })).toEqual(on);
+  expect(step(opening, { type: "ready", ready: READY, at: 900, working: false })).toEqual(on);
   for (const from of [OFF, said, opening, on, speaking]) expect(step(from, { type: "ended", ended })).toEqual(said);
   expect(step(opening, { type: "off" })).toBe(OFF);
   expect(step(speaking, { type: "off" })).toBe(OFF);
   expect(step(said, { type: "dismiss" })).toBe(OFF);
 });
 
-test("ready carries the layer's kept speed, any value off the six stops reading as 1, and whether the chat works", () => {
-  expect(SPEEDS).toEqual([0.75, 1, 1.25, 1.5, 1.75, 2]);
-  const ready = (speed: number, working = false) => step(opening, { type: "ready", ready: READY, at: 900, speed, working }) as On;
-  expect(ready(1.25).speed).toBe(1.25);
-  expect(ready(1.3).speed).toBe(1);
-  expect(ready(0).speed).toBe(1);
-  expect(ready(1, true).working).toBe(true);
-  expect([0.75, 2, 3, Number.NaN].map(speedOf)).toEqual([0.75, 2, 1, 1]);
+test("ready carries whether the chat works; a kept speed off the three stops reads as 1", () => {
+  expect((step(opening, { type: "ready", ready: READY, at: 900, working: true }) as On).working).toBe(true);
+  expect(SPEEDS).toEqual([0.75, 1, 1.25]);
+  expect([0.75, 1.25, 1.3, 2, Number.NaN].map(speedOf)).toEqual([0.75, 1.25, 1, 1, 1]);
 });
 
-test("a re-bind's ready changes the provider, voice and desk and keeps the timer, mutes, speed and lines", () => {
-  const busy: On = { ...speaking, micMuted: true, speed: 1.5, replies: [line("v1", { text: "Hi." })] };
-  const next = step(busy, { type: "ready", ready: { ...READY, name: "OpenAI Realtime", voice: "cedar", desk: "d2" }, at: 5000, speed: 1, working: true });
+test("a re-bind's ready changes the provider, voice and desk and keeps the timer, mutes and lines", () => {
+  const busy: On = { ...speaking, micMuted: true, replies: [line("v1", { text: "Hi." })] };
+  const next = step(busy, { type: "ready", ready: { ...READY, name: "OpenAI Realtime", voice: "cedar", desk: "d2" }, at: 5000, working: true });
   expect(next).toEqual({ ...busy, name: "OpenAI Realtime", voice: "cedar", desk: "d2" });
 });
 
@@ -110,11 +104,9 @@ test("reconnecting holds its start and whether a reply was cut; listening or aud
   expect((step(dropped, { type: "audio", id: "v4", ms: 40 }) as On).status).toEqual({ state: "listening" });
 });
 
-test("the user's acts: mutes, speed, minimize; and the chat's working", () => {
+test("the user's acts: mutes, minimize; and the chat's working", () => {
   expect(step(on, { type: "mute", what: "mic", on: true })).toEqual({ ...on, micMuted: true });
   expect(step(on, { type: "mute", what: "voice", on: true })).toEqual({ ...on, voiceMuted: true });
-  expect(step(on, { type: "speed", speed: 1.75 })).toEqual({ ...on, speed: 1.75 });
-  expect(step(on, { type: "speed", speed: 3 })).toEqual({ ...on, speed: 1 });
   expect(step(on, { type: "minimize", on: true })).toEqual({ ...on, minimized: true });
   expect(step(on, { type: "working", on: true })).toEqual({ ...on, working: true });
   expect(step(on, { type: "speaking", on: true })).toEqual(speaking);
@@ -124,7 +116,7 @@ test("every pair the table does not list returns the state itself", () => {
   const listed: Record<VoiceState["at"], VoiceEvent["type"][]> = {
     off: ["open", "dismiss", "ended"],
     opening: ["asking", "ready", "off", "ended"],
-    on: ["ready", "speaking", "caption", "audio", "played", "cut", "status", "mute", "speed", "minimize", "working", "off", "ended"],
+    on: ["ready", "speaking", "caption", "audio", "played", "cut", "status", "mute", "minimize", "working", "off", "ended"],
   };
   for (const from of [OFF, said, opening, on])
     for (const event of EVENTS) if (!listed[from.at].includes(event.type)) expect(step(from, event), `${from.at} ${event.type}`).toBe(from);
