@@ -9697,6 +9697,19 @@ SCENES.push(
     press: ["Plugins"],
   },
   {
+    id: "apps-switched",
+    title: "The Plugins dialog after two switches: GEX, a bundled package, Off at once with Turn on; Robinhood, compiled in, still On with Off after relaunch",
+    url: "?view=desk",
+    get tree() {
+      const plugins = APPS_ROWS.map((row) =>
+        row.id === "taji-gex" ? { ...row, enabled: false, reason: "disabled" } : row.id === "robinhood-agentic" ? { ...row, relaunch: false } : row,
+      );
+      return { ...barScene(), plugins, "plugins/index": APPS_OFFERS };
+    },
+    book: PAPER,
+    press: ["Plugins"],
+  },
+  {
     id: "apps-budget",
     title: "The Plugins dialog with GEX able to buy data while its backfill runs: under Built in its data budget, $25.00, $3.20 spent, and Set budget at its card's foot",
     url: "?view=desk",
