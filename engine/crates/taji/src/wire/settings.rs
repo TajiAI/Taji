@@ -81,7 +81,7 @@ impl Settings {
     }
 
     /// Every provider whose data these settings switch off: its `data.<p>` is
-    /// `false`, or its facts are `opt_in` and its `data.<p>` is not `true`.
+    /// `false`.
     /// Read under the lock without copying the map.
     #[must_use]
     pub fn data_off(&self) -> Vec<ProviderId> {
@@ -95,11 +95,24 @@ impl Settings {
                 providers.push(source);
             }
         }
-        providers.retain(|p| match map.get(&format!("data.{}", p.wire())) {
-            Some(Value::Bool(on)) => !on,
-            _ => taji_trading::hub::opt_in(*p),
+        providers.retain(|p| {
+            matches!(
+                map.get(&format!("data.{}", p.wire())),
+                Some(Value::Bool(false))
+            )
         });
         providers
+    }
+
+    /// Every option a provider declares ([`taji_trading::hub::declared_options`])
+    /// whose `data.<p>.<key>` is `true`, as `(p, key)`.
+    #[must_use]
+    pub fn options_on(&self) -> Vec<(ProviderId, &'static str)> {
+        let map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        (taji_trading::hub::declared_options().into_iter())
+            .filter(|(p, option)| map.get(&option_key(*p, option.key)) == Some(&Value::Bool(true)))
+            .map(|(p, option)| (p, option.key))
+            .collect()
     }
 
     /// Whether the recorder is off: `recorder_off` is `true`; any other
@@ -326,8 +339,7 @@ impl Settings {
 }
 
 /// Whether Taji reads `provider`'s data: its `data.<provider>` setting is
-/// anything but `false`, or absent; `true` for a provider whose facts are
-/// `opt_in`. Off leaves its accounts linked and tradable.
+/// anything but `false`, or absent. Off leaves its accounts linked and tradable.
 #[must_use]
 pub fn data_on(state: &Path, provider: ProviderId) -> bool {
     !data_off(state).contains(&provider)
@@ -340,6 +352,15 @@ pub fn data_off(state: &Path) -> Vec<ProviderId> {
     match Settings::current().filter(|s| s.path == state.join(FILE)) {
         Some(installed) => installed.data_off(),
         None => Settings::load(state).data_off(),
+    }
+}
+
+/// The options the settings in `state` switch on, read as [`data_off`] reads them.
+#[must_use]
+pub fn options_on(state: &Path) -> Vec<(ProviderId, &'static str)> {
+    match Settings::current().filter(|s| s.path == state.join(FILE)) {
+        Some(installed) => installed.options_on(),
+        None => Settings::load(state).options_on(),
     }
 }
 
@@ -388,13 +409,24 @@ const NOT_THE_AGENTS: [&str; 7] = [
     crate::report::SETTING,
 ];
 
-/// Whether `body`, a `ui/settings/set`'s, sets a key in [`NOT_THE_AGENTS`],
-/// read as `Settings::set` reads it.
+/// Whether `body`, a `ui/settings/set`'s, sets a key in [`NOT_THE_AGENTS`] or
+/// a provider's option (`data.<provider>.<key>`), declared yet or not, read as
+/// `Settings::set` reads it.
 #[must_use]
 pub fn not_the_agents(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|body| {
-        (body.get("key").and_then(Value::as_str)).is_some_and(|key| NOT_THE_AGENTS.contains(&key))
+        (body.get("key").and_then(Value::as_str)).is_some_and(|key| {
+            NOT_THE_AGENTS.contains(&key)
+                || key
+                    .strip_prefix("data.")
+                    .is_some_and(|rest| rest.split('.').count() == 2)
+        })
     })
+}
+
+/// The setting that switches `p`'s option `key`.
+fn option_key(p: ProviderId, key: &str) -> String {
+    format!("data.{}.{key}", p.wire())
 }
 
 /// Whether `reply`, a `ui/settings/set`'s, set a `data.<provider>` key.
@@ -497,6 +529,16 @@ mod tests {
         assert!(!set("taji.dock.edge"));
     }
 
+    /// An option key parks before any source declaring it is admitted; the provider's own switch does not.
+    #[test]
+    fn an_agents_set_of_any_provider_option_parks() {
+        let set = |key: &str| {
+            super::not_the_agents(json!({"key": key, "value": true}).to_string().as_bytes())
+        };
+        assert!(set("data.x.window"));
+        assert!(!set("data.x"));
+    }
+
     use super::*;
     use crate::wire::ws::Stamped;
 
@@ -542,14 +584,6 @@ mod tests {
 
     fn body(reply: &Reply) -> Value {
         serde_json::from_slice(&reply.body).unwrap()
-    }
-
-    /// [`data_off`] but the `opt_in` providers, which another test here may
-    /// register while this one runs.
-    fn switched_off(state: &Path) -> Vec<ProviderId> {
-        let mut off = data_off(state);
-        off.retain(|p| !taji_trading::hub::opt_in(*p));
-        off
     }
 
     #[test]
@@ -698,7 +732,7 @@ mod tests {
                 assert_eq!(small.lock().unwrap().generation, switches);
                 assert_eq!(data_on(dir.path(), provider), on, "{key} {value}");
                 assert_eq!(
-                    switched_off(dir.path()),
+                    data_off(dir.path()),
                     if on { vec![] } else { vec![provider] }
                 );
                 let paths: Vec<String> = std::iter::from_fn(|| heard.try_recv().ok())
@@ -869,7 +903,7 @@ mod tests {
             json!({"data.alpaca": false}).to_string(),
         )
         .unwrap();
-        assert_eq!(switched_off(installed.path()), vec![taji_yahoo::provider()]);
+        assert_eq!(data_off(installed.path()), vec![taji_yahoo::provider()]);
         assert!(!data_on(installed.path(), taji_yahoo::provider()));
         assert!(data_on(installed.path(), taji_alpaca::provider()));
         std::fs::write(
@@ -877,7 +911,7 @@ mod tests {
             json!({"data.alpaca": false}).to_string(),
         )
         .unwrap();
-        assert_eq!(switched_off(other.path()), vec![taji_alpaca::provider()]);
+        assert_eq!(data_off(other.path()), vec![taji_alpaca::provider()]);
     }
 
     /// A registered source that declares nothing: no bars row, no read.
@@ -930,15 +964,17 @@ mod tests {
             json!({"data.switch-toy": false, "data.yahoo": false}).to_string(),
         )
         .unwrap();
-        assert_eq!(switched_off(dir.path()), vec![taji_yahoo::provider(), toy]);
+        assert_eq!(data_off(dir.path()), vec![taji_yahoo::provider(), toy]);
         assert!(!data_on(dir.path(), toy));
     }
 
-    /// A keyless source whose data is off until switched on, recording each
-    /// [`taji_plugin::vendor::Source::switch`] it is told.
-    struct OptIn(&'static taji_plugin::vendor::Facts, Mutex<Vec<bool>>);
+    /// A source that records each option call it is told.
+    struct Told(
+        &'static taji_plugin::vendor::Facts,
+        Mutex<Vec<(String, bool)>>,
+    );
 
-    impl OptIn {
+    impl Told {
         /// `facts`' source, registered on vendors of its own.
         fn registered(
             facts: &'static taji_plugin::vendor::Facts,
@@ -957,13 +993,13 @@ mod tests {
             (source, vendors)
         }
 
-        fn told(&self) -> Vec<bool> {
+        fn options(&self) -> Vec<(String, bool)> {
             self.1.lock().unwrap().clone()
         }
     }
 
     #[async_trait::async_trait]
-    impl taji_plugin::vendor::Source for OptIn {
+    impl taji_plugin::vendor::Source for Told {
         fn facts(&self) -> &'static taji_plugin::vendor::Facts {
             self.0
         }
@@ -985,57 +1021,29 @@ mod tests {
             _: &taji_plugin::Cx,
             _: &taji_plugin::vendor::Unit,
         ) -> Result<Value, taji_plugin::vendor::VendorError> {
-            Err(taji_plugin::vendor::VendorError::NoSource("opt-in".into()))
+            Err(taji_plugin::vendor::VendorError::NoSource("told".into()))
         }
 
-        fn switch(&self, _: &taji_plugin::Cx, on: bool) {
-            self.1.lock().unwrap().push(on);
-        }
-    }
-
-    /// An `opt_in` source is off with no setting and with `false`, on only
-    /// with `true`; one that is not stays on with no setting.
-    #[test]
-    fn an_opt_in_source_is_off_until_set_true() {
-        static OPT_IN: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
-            id: "opt-in-toy",
-            opt_in: true,
-            ..taji_plugin::vendor::Facts::NONE
-        };
-        let _registered = OptIn::registered(&OPT_IN);
-        let toy = ProviderId::from_wire(OPT_IN.id).expect("registered");
-        let yahoo = taji_yahoo::provider();
-        for (value, toy_on, yahoo_on) in [
-            (None, false, true),
-            (Some(false), false, false),
-            (Some(true), true, true),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            if let Some(value) = value {
-                std::fs::write(
-                    dir.path().join(FILE),
-                    json!({"data.opt-in-toy": value, "data.yahoo": value}).to_string(),
-                )
-                .unwrap();
-            }
-            let off = data_off(dir.path());
-            assert_eq!(!off.contains(&toy), toy_on, "{value:?}: {off:?}");
-            assert_eq!(!off.contains(&yahoo), yahoo_on, "{value:?}: {off:?}");
-            assert_eq!(data_on(dir.path(), toy), toy_on, "{value:?}");
+        fn option(&self, _: &taji_plugin::Cx, key: &str, on: bool) {
+            self.1.lock().unwrap().push((key.into(), on));
         }
     }
 
-    /// The kernel's boot ([`crate::trading::bridge::prepare`]) never tells an
-    /// `opt_in` source it is read; a `ui/settings/set` of `true`, then the
-    /// switch the kernel makes after it, does.
+    /// A declared option is told off at seat with its key unset, on once it is
+    /// set, off while its provider's data is off and on again with it.
     #[test]
-    fn a_booted_opt_in_source_is_read_only_once_set_true() {
-        static BOOTED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
-            id: "opt-in-booted",
-            opt_in: true,
+    fn an_options_switch_follows_its_key_and_the_data_switch() {
+        static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+            id: "option-toy",
+            options: &[taji_plugin::vendor::SourceOption {
+                key: "window",
+                label: "Window",
+                caption: "A window.",
+                products: &[],
+            }],
             ..taji_plugin::vendor::Facts::NONE
         };
-        let (source, vendors) = OptIn::registered(&BOOTED);
+        let (source, vendors) = Told::registered(&FACTS);
         let dir = tempfile::tempdir().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let prepared = crate::trading::bridge::prepare(
@@ -1048,18 +1056,31 @@ mod tests {
             &vendors,
         );
         let hub = prepared.config.carry.expect("a hub").hub;
-        assert!(!source.told().is_empty(), "boot tells it");
+        crate::trading::switch_data(&hub);
+        let seated = source.options();
+        assert!(!seated.is_empty(), "the seat tells it");
         assert!(
-            source.told().iter().all(|on| !on),
-            "booted: {:?}",
-            source.told()
+            seated.iter().all(|told| *told == ("window".into(), false)),
+            "{seated:?}"
         );
         let settings = Settings::load(dir.path());
-        let set = post(json!({"key": "data.opt-in-booted", "value": true}));
-        let reply = intercept(&set, &settings, &Stamper::booted(), &Default::default()).unwrap();
-        assert_eq!(reply.status, 200);
-        hub.data_off(data_off(hub.state_dir()));
-        assert_eq!(source.told().last(), Some(&true), "{:?}", source.told());
+        for (key, value, on) in [
+            ("data.option-toy.window", true, true),
+            ("data.option-toy", false, false),
+            ("data.option-toy", true, true),
+        ] {
+            let set = post(json!({"key": key, "value": value}));
+            let reply =
+                intercept(&set, &settings, &Stamper::booted(), &Default::default()).unwrap();
+            assert_eq!(reply.status, 200);
+            crate::trading::switch_data(&hub);
+            assert_eq!(
+                source.options().last(),
+                Some(&("window".into(), on)),
+                "{key} {value}: {:?}",
+                source.options()
+            );
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license = "Apache-2.0"
 publish = false
-description = "robinhood-web's sidecar: starts Chrome on a fixed DevTools port and relays its messages as lines on stdin and stdout."
+description = "the Robinhood plugin's window sidecar: starts Chrome on a fixed DevTools port and relays its messages as lines on stdin and stdout."
 
 [dependencies]
 futures-util.workspace = true

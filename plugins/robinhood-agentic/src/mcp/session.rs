@@ -831,7 +831,7 @@ impl McpSession {
             return Err(McpError::Auth(
                 "token refresh refused: HTTP 401 Unauthorized. The stored refresh token is spent \
                  -- the server rotates on every grant -- and only a new browser authorization can \
-                 replace it. Link Robinhood Agentic again from Taji's window."
+                 replace it. Link Robinhood again from Taji's window."
                     .to_string(),
             ));
         }
@@ -856,7 +856,7 @@ impl McpSession {
                 return Err(McpError::Auth(
                     "token refresh refused: HTTP 400 invalid_grant. The stored refresh token is \
                      invalid or spent -- only a new browser authorization can replace it. Link \
-                     Robinhood Agentic again from Taji's window."
+                     Robinhood again from Taji's window."
                         .to_string(),
                 ));
             }

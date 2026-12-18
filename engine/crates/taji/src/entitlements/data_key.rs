@@ -22,9 +22,6 @@ use super::ceremony::state_dir;
 use crate::wire::Reply;
 
 /// Seal `key` under `provider` only if `check` says the vendor accepted it.
-/// A `Seat::Key` source is keyed here; a `Seat::Captured` source's pair is
-/// proved and sealed by the hub (`hub::captured_link`), and only read for
-/// presence and deleted here.
 ///
 /// A run that holds no open vault stores nothing, and it refuses
 /// before the check runs: no call is made for a key that could not be sealed.
@@ -175,6 +172,9 @@ pub(crate) fn remove_unseated(
     })
 }
 
+/// Provider ids no longer in the hub whose sealed sign-in is deleted at unlock.
+const RETIRED: &[&str] = &["robinhood-web"];
+
 fn remove_unseated_over(
     state_dir: &Path,
     vault: &UnlockedVault,
@@ -184,6 +184,20 @@ fn remove_unseated_over(
     let Ok(handle) = VaultHandle::open(state_dir) else {
         return Vec::new();
     };
+    for id in RETIRED {
+        let Ok(record) = taji_secrets::ProviderId::new(id) else {
+            continue;
+        };
+        if !handle.present(&record) {
+            continue;
+        }
+        match vault.delete(&record) {
+            Ok(()) => log::info!(
+                "link: removed {id}'s stored sign-in; Robinhood now reads through its MCP"
+            ),
+            Err(err) => log::warn!("link: {id}'s stored sign-in not removed: {err}"),
+        }
+    }
     let mut removed = Vec::new();
     for &(p, seat) in seats {
         if !seat.keyless() || signs_in(p) {
@@ -296,6 +310,22 @@ mod tests {
         assert!(!present(keyless), "the keyless source's record went");
         assert!(present(keyed), "a keyed source's key stays");
         assert!(remove_unseated(dir.path(), &vault, &seats).is_empty());
+    }
+
+    #[test]
+    fn a_retired_robinhood_web_sign_in_is_deleted_at_unlock() {
+        let _vendors = crate::wire::fixture::composed();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = open(dir.path());
+        let record = taji_secrets::ProviderId::new("robinhood-web").unwrap();
+        vault
+            .store(&record, &SecretBytes::from_slice(KEY.as_bytes()))
+            .expect("seal");
+        let present = || VaultHandle::open(dir.path()).unwrap().present(&record);
+        assert!(present());
+
+        remove_unseated(dir.path(), &vault, &[]);
+        assert!(!present(), "the retired provider's record went");
     }
 
     #[test]

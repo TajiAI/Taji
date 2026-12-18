@@ -55,7 +55,7 @@ test("Link provider form uses type=url, name, required, autoCapitalize=none, aut
 
   // Trigger a paste posting state to verify Pasted's <label htmlFor> and absence of mismatched aria-label.
   const pasteForms = {
-    forms: served.forms.map((f) => (f.form === "schwab" ? { ...f, paste: true, handoff: true } : f)),
+    forms: served.forms.map((f) => (f.form === "schwab" ? { ...f, paste: true } : f)),
   };
   queryClient.setQueryData(["read", "link/forms"], pasteForms);
   // Schwab is live: its press waits for the fields and the tick.

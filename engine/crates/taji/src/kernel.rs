@@ -14,7 +14,6 @@ use taji_brokerage::Subject;
 use taji_chart::{ChartEngine, ChartEngineGuard, ChartPane, Pane, PaneId};
 use taji_indicators::manifest::Manifest;
 use taji_pane_layout::{Desks, PaneLayout};
-use taji_plugin::vendor::Seat;
 use taji_script::Report;
 
 use crate::customs::Scratch;
@@ -1280,7 +1279,10 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // the desks directory holds.
     let desks = Desks::empty();
 
-    trading.plane().frame(changes.clone());
+    // The nodes `/ws/live` frames carry whole, filled by the loop only while
+    // the wire listens.
+    let carried = crate::wire::ws::Carried::default();
+    trading.plane().frame(changes.clone(), carried.clone());
 
     // A joined read's candidate landing behind it frames `get/<product>`, so
     // the window refetches it. The seated hub is taken again each second: a
@@ -1326,8 +1328,6 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // boot. Unset means no listener.
     // The sockets' indicator streams; with no wire, nothing joins them.
     let mut indicator_sinks = std::sync::Arc::new(crate::indicators::Sinks::default());
-    // The nodes `/ws/live` frames carry whole, filled by the loop only while
-    // the wire listens.
     let mut small = None;
     let mut installed_settings = kept;
     let recorded = crate::recorder::Listing::default();
@@ -1345,7 +1345,6 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         // every re-seat of the root.
         let plane = trading.plane();
         let wire_changes = changes.clone();
-        let carried = crate::wire::ws::Carried::default();
         small = Some(carried.clone());
         let wire_small = carried.clone();
         let state = taji_persist::state_dir();
@@ -2466,9 +2465,11 @@ impl App {
             Ok(()) => None,
         };
         if let Some(code) = refused {
+            log::info!("link {record}: the device refused ({})", code.as_str());
             held.answer(link_refusal(code));
             return;
         }
+        log::info!("link {record}: the device proved");
         let verb = held.verb;
         // No link begins while the proof holds the vault slot.
         self.linking
@@ -2636,23 +2637,6 @@ impl App {
             | LinkVerb::VenueRedetect
             | LinkVerb::VenueCancel
             | LinkVerb::DataLink { .. }) => unreachable!("AppVerb::Link answers {other:?}"),
-            // The child has no terminal to unlock on, so the vault is open
-            // first; the pair comes back as a `DataLink`, answered by itself.
-            LinkVerb::WebStart { provider } => {
-                if vault::state() != VaultState::Unlocked {
-                    return Err(Code::Vault);
-                }
-                web_link(provider.wire(), self.wake.clone()).map_err(|e| {
-                    log::warn!("link: taji link {} did not start ({e})", provider.wire());
-                    Code::Spawn
-                })?;
-                self.linking.web_spawned(provider);
-                Ok(crate::wire::to_wire(
-                    crate::entitlements::link::WebStarted {
-                        started: provider.wire().to_string(),
-                    },
-                ))
-            }
             LinkVerb::DataUnlink { provider } => {
                 data_key::delete(provider).map_err(|_| Code::Vault)?;
                 if let Some(hub) = self.trading.plane().held() {
@@ -2800,6 +2784,12 @@ impl App {
             |p, grants| {
                 let hub = self.trading.plane().held();
                 taji_trading::hub::link_tier(self.plugins.vendors(), hub.as_deref(), p, grants)
+            },
+            |p| {
+                let hub = self.trading.plane().held();
+                crate::entitlements::link::options_at(&taji_persist::state_dir(), p, |option| {
+                    hub.as_ref().and_then(|hub| hub.option_fares(p, option))
+                })
             },
         )
     }
@@ -6005,7 +5995,6 @@ impl App {
                 }
             }
             UserEvent::LinkUrl(url) => self.linking.set_url(url),
-            UserEvent::WebLinkEnded(why) => self.web_ended(&why),
             UserEvent::Signaled => self.quit_requested = true,
             UserEvent::VaultChanged => {
                 self.dirty_link();
@@ -9721,9 +9710,6 @@ impl App {
             AppVerb::Link(ref verb) if verb.locked() && self.linking.in_flight().is_some() => {
                 Err(self.linking.refusal().expect("the lock is held"))
             }
-            AppVerb::Link(LinkVerb::WebStart { .. }) if self.linking.web_refusal().is_some() => {
-                Err(self.linking.web_refusal().expect("its child runs"))
-            }
             // Nor for a vault derive in flight, but the lock: it wins over an
             // unlock and waits for a mint or a rekey.
             AppVerb::Link(ref verb)
@@ -9753,38 +9739,6 @@ impl App {
                 | LinkVerb::VenueRedetect),
             ) => Err(self.link_ceremony(verb)),
             AppVerb::Link(LinkVerb::VenueCancel) => self.cancel_link(),
-            // The pair proved and sealed by the hub, which seats its stream:
-            // no rebuild.
-            AppVerb::Link(LinkVerb::DataLink {
-                provider,
-                key,
-                secret,
-            }) if taji_trading::hub::seat(provider) == Some(Seat::Captured) => {
-                let Some(vault) = vault::session() else {
-                    self.web_landed(provider, Some("vault"));
-                    return Err(Reply::refusal(Code::Vault, "the vault would not open"));
-                };
-                let hub = self.trading.plane().held();
-                let verdict = taji_trading::hub::captured_link(
-                    &self.tokio_handle,
-                    self.plugins.vendors(),
-                    hub.as_deref(),
-                    &vault::egress(),
-                    &vault,
-                    provider,
-                    (&key, secret.as_deref().unwrap_or_default()),
-                );
-                if let Some((word, reply)) = crate::entitlements::data_key::refusal(&verdict) {
-                    self.web_landed(provider, Some(word));
-                    return Err(reply);
-                }
-                self.web_landed(provider, None);
-                self.resubscribe_chart_panes();
-                Ok(crate::wire::to_wire(link::DataLinked {
-                    changed: crate::wire::Changed::at("link"),
-                    tier: None,
-                }))
-            }
             // Synchronous, and it blocks: the vendor is asked about the key
             // before it is sealed, and only its yes seals it. No ceremony and
             // no arm — the frame dirties `link`'s memo, so it and the hub's
@@ -10692,22 +10646,6 @@ impl App {
             .finish(crate::entitlements::linking::Outcome::Refused(err));
     }
 
-    /// A captured sign-in's pair landed, `err` its refusal: `taji-link` posted
-    /// it, not the window, which settles on `link.last` and the frame instead.
-    fn web_landed(&mut self, provider: taji_brokerage::ProviderId, err: Option<&str>) {
-        self.linking.pair_landed(provider, err);
-        self.link_frame(provider.wire(), err);
-    }
-
-    /// A captured sign-in's `taji-link` ended: one that posted no pair is
-    /// refused with `why`, which the window's sheet settles on as it does a
-    /// pair's.
-    fn web_ended(&mut self, why: &str) {
-        if let Some(provider) = self.linking.web_ended(why) {
-            self.link_frame(provider.wire(), Some(why));
-        }
-    }
-
     /// `TAJI_SNAPSHOT_OUT=<dir>` — write the active Desk's tree there on the
     /// way out, after the quit flush: the recording every RTH drill leaves
     /// behind, and what `TAJI_SNAPSHOT` boots from.
@@ -11193,7 +11131,6 @@ fn event_kind(event: &UserEvent) -> &'static str {
         UserEvent::FrozenWindowLoaded(_) => "FrozenWindowLoaded",
         UserEvent::LinkCeremonyResult { .. } => "LinkCeremonyResult",
         UserEvent::LinkUrl(_) => "LinkUrl",
-        UserEvent::WebLinkEnded(_) => "WebLinkEnded",
         UserEvent::VaultChanged => "VaultChanged",
         UserEvent::VaultDerived { .. } => "VaultDerived",
         UserEvent::IndicatorChecked { .. } => "IndicatorChecked",
@@ -11241,70 +11178,6 @@ fn live_loaded_on<'a>(
                 .then(|| cp.engine_ref())
         })
         .collect()
-}
-
-/// `taji link <id>` started via `taji-bun` and left to post its own link. It
-/// inherits `TAJI_WIRE` and `TAJI_STATE_DIR`, so it posts here; [`reap`] waits
-/// on it.
-fn web_link(id: &str, wake: data::Wake) -> std::io::Result<()> {
-    let mut command =
-        taji_bun::program("taji-link", "agent/src/mcp/link.ts").map_err(std::io::Error::other)?;
-    command.arg(id);
-    reap(command, wake)
-}
-
-/// `command` spawned in a process group of its own and told, by
-/// `TAJI_LINK_PROFILE`, the path Chrome's temporary profile takes. However it
-/// ends, SIGKILL included, a thread kills what its group left (Chrome),
-/// removes that path and posts [`UserEvent::WebLinkEnded`]: its exit status
-/// and its last stderr line.
-fn reap(mut command: std::process::Command, wake: data::Wake) -> std::io::Result<()> {
-    // A name that must differ between runs, so ids::mint under a pin would collide.
-    #[allow(clippy::disallowed_methods)]
-    let unique = uuid::Uuid::new_v4().simple();
-    let profile = std::env::temp_dir().join(format!("taji-link-{unique}"));
-    command
-        .env("TAJI_LINK_PROFILE", &profile)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn()?;
-    let stderr = child.stderr.take();
-    // Read apart from the wait: a member of the group holding the pipe open
-    // would otherwise hold the wait, and Chrome, until it ends on its own.
-    let last = std::thread::spawn(move || {
-        stderr.map_or_else(String::new, |stderr| {
-            std::io::BufRead::lines(std::io::BufReader::new(stderr))
-                .map_while(Result::ok)
-                .filter(|line| !line.trim().is_empty())
-                .last()
-                .unwrap_or_default()
-        })
-    });
-    std::thread::spawn(move || {
-        let ended = child.wait();
-        // No group on Windows, where `taskkill /T` finds no tree under a root that has exited.
-        #[cfg(unix)]
-        crate::agent::kill(child.id());
-        if let Err(e) = std::fs::remove_dir_all(&profile)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("link: {} not removed ({e})", profile.display());
-        }
-        let mut why = match ended {
-            Ok(status) => format!("taji link ended ({status})"),
-            Err(e) => format!("taji link ended ({e})"),
-        };
-        let last = last.join().unwrap_or_default();
-        if !last.is_empty() {
-            why = format!("{why}: {}", last.trim());
-        }
-        log::info!("link: {why}");
-        let _ = wake.send_event(UserEvent::WebLinkEnded(why));
-    });
-    Ok(())
 }
 
 /// The most sessions any indicator bound on `pane` declares it needs
@@ -12198,7 +12071,6 @@ mod link_venue_tests {
 
         /// Sealed with a device slot too: credential `id`, salt `[7; 32]`,
         /// secret `[9; 32]`.
-        #[cfg(target_os = "macos")]
         fn with_device() -> Self {
             Self::sealed(Some(vault::DeviceSlot {
                 credential_id: b"id".to_vec(),
@@ -12424,14 +12296,51 @@ mod link_venue_tests {
         assert!(vault.read(&id).expect("read").is_none(), "nothing sealed");
     }
 
+    /// The device faked in-process, its prompt answering `proved`, each
+    /// prompt counted, and its key always [`Open::with_device`]'s secret; the
+    /// OS's again when dropped. Made under [`Open`]'s session lock.
+    struct Device(Arc<crate::entitlements::device::Fake>);
+
+    impl Device {
+        fn proving(proved: Result<(), crate::entitlements::device::DeviceError>) -> Self {
+            use crate::entitlements::device;
+            let fake = Arc::new(device::Fake {
+                proved,
+                derived: Ok([9; 32]),
+                proves: 0.into(),
+            });
+            device::set_fake(Some(fake.clone()));
+            Self(fake)
+        }
+
+        fn touched() -> Self {
+            Self::proving(Ok(()))
+        }
+
+        fn cancelled() -> Self {
+            Self::proving(Err(crate::entitlements::device::DeviceError::Cancelled))
+        }
+
+        /// Prompts shown.
+        fn asks(&self) -> usize {
+            self.0.proves.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Device {
+        fn drop(&mut self) {
+            crate::entitlements::device::set_fake(None);
+        }
+    }
+
     /// The device as a stub `taji-unlock` running `answer` on every ask, each
     /// ask counted; the binary's own helper again when dropped. Made under
     /// [`Open`]'s session lock.
     #[cfg(target_os = "macos")]
-    struct Device(tempfile::TempDir);
+    struct Helper(tempfile::TempDir);
 
     #[cfg(target_os = "macos")]
-    impl Device {
+    impl Helper {
         /// [`Open::with_device`]'s secret.
         const TOUCH: &str =
             "printf '%s\\n' 0909090909090909090909090909090909090909090909090909090909090909";
@@ -12452,7 +12361,7 @@ mod link_venue_tests {
     }
 
     #[cfg(target_os = "macos")]
-    impl Drop for Device {
+    impl Drop for Helper {
         fn drop(&mut self) {
             use crate::entitlements::device;
             device::set_test_helper(None, device::ASK);
@@ -12460,7 +12369,6 @@ mod link_venue_tests {
     }
 
     /// `link/venue/<verb>` of `body`, settled while the loop passes.
-    #[cfg(target_os = "macos")]
     fn linked(rig: &mut app_fixture::Rig, verb: &str, body: &Value) -> (u16, Value) {
         let ask = app_fixture::ask("POST", &format!("/verb/link/venue/{verb}"), body);
         let reply = rig.app.answer_wire(&ask);
@@ -12473,23 +12381,20 @@ mod link_venue_tests {
     }
 
     /// Whether `record` holds a sealed credential.
-    #[cfg(target_os = "macos")]
     fn sealed(record: &str) -> bool {
         let id = taji_secrets::ProviderId::new(record).expect("an id");
         let vault = vault::session().expect("open");
         vault.read(&id).expect("read").is_some()
     }
 
-    #[cfg(target_os = "macos")]
     const LIVE: &str = "toy-key-live";
 
     /// A live link on a vault with a device slot asks the device once, then
     /// links and seals the live record.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_live_venue_link_asks_the_device_once_then_links() {
         let _vault = Open::with_device();
-        let device = Device::answering(Device::TOUCH);
+        let device = Device::touched();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12501,12 +12406,12 @@ mod link_venue_tests {
     }
 
     /// A dismissed ask answers 409 `cancelled`: no ceremony ran, so nothing
-    /// was dialed, and nothing is sealed.
-    #[cfg(target_os = "macos")]
+    /// was dialed, and nothing is sealed. The slot's key still answers, as
+    /// Windows Hello's signed with no prompt shown (I-223): the prompt proves.
     #[test]
     fn a_live_venue_link_the_device_cancels_dials_and_seals_nothing() {
         let _vault = Open::with_device();
-        let device = Device::answering("exit 2");
+        let device = Device::cancelled();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12526,11 +12431,10 @@ mod link_venue_tests {
     }
 
     /// A paper link never asks the device.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_paper_venue_link_never_asks_the_device() {
         let _vault = Open::with_device();
-        let device = Device::answering(Device::TOUCH);
+        let device = Device::touched();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12539,11 +12443,10 @@ mod link_venue_tests {
     }
 
     /// With no device slot a live link asks nothing and links.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_live_venue_link_with_no_device_slot_asks_nothing() {
         let _vault = Open::new();
-        let device = Device::answering(Device::TOUCH);
+        let device = Device::touched();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12560,9 +12463,9 @@ mod link_venue_tests {
     fn a_cancel_while_the_device_asks_ends_the_live_link() {
         use crate::entitlements::device;
         let _vault = Open::with_device();
-        let device = Device::answering(&format!(
+        let device = Helper::answering(&format!(
             "echo $$ > \"${{0%/*}}/pid\"\nwhile [ ! -e \"${{0%/*}}/touched\" ]; do /bin/sleep 0.05; done\n{}",
-            Device::TOUCH
+            Helper::TOUCH
         ));
         // Past the hang guard, so only the cancel can end the helper in time.
         device::set_test_helper(
@@ -12574,7 +12477,12 @@ mod link_venue_tests {
         let reply = rig
             .app
             .answer_wire(&app_fixture::ask("POST", "/verb/link/venue/link", &body));
-        taji_types::testing::until("the device asks", || device.asks() == 1);
+        // The pid's whole line, not the ask's: a cancel between the two kills
+        // the helper before it names itself.
+        let pid = device.0.path().join("pid");
+        taji_types::testing::until("the device asks", || {
+            std::fs::read_to_string(&pid).is_ok_and(|pid| pid.ends_with('\n'))
+        });
         let cancelled = rig.app.answer_wire(&app_fixture::ask(
             "POST",
             "/verb/link/venue/cancel",
@@ -12606,7 +12514,8 @@ mod link_venue_tests {
         );
         assert!(!sealed(LIVE));
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-        let pid: libc::pid_t = std::fs::read_to_string(device.0.path().join("pid"))
+        assert_eq!(device.asks(), 1);
+        let pid: libc::pid_t = std::fs::read_to_string(pid)
             .expect("the helper's pid")
             .trim()
             .parse()
@@ -12617,10 +12526,9 @@ mod link_venue_tests {
 
     /// `link/venue/oauth` on `id`'s stand-in, the device dismissing its ask:
     /// 409 `cancelled`, one ask, nothing exchanged or sealed, the slot free.
-    #[cfg(target_os = "macos")]
     fn an_oauth_sign_in_the_device_cancels(id: &'static str, facts: &'static VenueFacts) {
         let _vault = Open::with_device();
-        let device = Device::answering("exit 2");
+        let device = Device::cancelled();
         let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let mut rig = app_fixture::app(desks);
         let mut registry = crate::plugin::Registry::default();
@@ -12640,7 +12548,6 @@ mod link_venue_tests {
     }
 
     /// A live OAuth sign-in asks the device as a live pair does.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_live_oauth_sign_in_asks_the_device_first() {
         an_oauth_sign_in_the_device_cancels("toy-given", &TOY_GIVEN);
@@ -12648,7 +12555,6 @@ mod link_venue_tests {
 
     /// A sign-in whose one record also holds paper asks the device too: it
     /// can mint live rows.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_sign_in_whose_record_holds_live_asks_the_device_first() {
         an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
@@ -12737,12 +12643,10 @@ mod link_venue_tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     static GIVEN: LinkFacts = LinkFacts {
         refresh_given: true,
         ..LinkFacts::of(LinkMethod::Oauth)
     };
-    #[cfg(target_os = "macos")]
     static TOY_GIVEN: VenueFacts = VenueFacts {
         name: "Toy given",
         handle: "toygiven",
@@ -12752,7 +12656,6 @@ mod link_venue_tests {
     };
 
     /// One sign-in that lists paper and live accounts alike, so one record.
-    #[cfg(target_os = "macos")]
     static TOY_BOTH: VenueFacts = VenueFacts {
         name: "Toy both",
         handle: "toyboth",
@@ -12763,10 +12666,8 @@ mod link_venue_tests {
 
     /// The plugin a build registers an OAuth venue through, which takes a
     /// refresh token given and so opens no sign-in page.
-    #[cfg(target_os = "macos")]
     struct Given(&'static str, &'static VenueFacts);
 
-    #[cfg(target_os = "macos")]
     impl taji_plugin::Plugin for Given {
         fn manifest(&self) -> taji_plugin::Manifest {
             taji_plugin::Manifest::parse("id = \"given\"\nname = \"Given\"\nversion = \"0.1.0\"\n")
@@ -20543,63 +20444,6 @@ mod vault_derive_tests {
         assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Unlocked);
     }
 
-    /// Two clicks start one `taji-link`: while its child runs, a second
-    /// `venue/start` is refused `linking` and opens no second Chrome, whose
-    /// link would end the first one's stream.
-    #[test]
-    fn a_web_start_while_its_child_runs_is_refused_linking() {
-        let _sealed = Sealed::new();
-        let mut rig = rig();
-        let captured = crate::wire::fixture::captured();
-        rig.app.linking.web_spawned(captured);
-        let start = json!({ "venue": captured.wire() });
-        let reply = rig
-            .app
-            .answer_wire(&ask("POST", "/verb/link/venue/start", &start.to_string()))
-            .settled();
-        let body: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
-        assert_eq!(
-            (reply.status, body),
-            (
-                409,
-                json!({ "error": "linking", "reason": "a link is in flight",
-                    "record": "captured-web", "verb": "venue/start" })
-            )
-        );
-    }
-
-    /// `taji-link`, not the window, posts the web sign-in's pair, so the
-    /// window settles on `link.last` and a frame naming its provider; a
-    /// refusal carries its word in both.
-    #[test]
-    fn a_refused_web_pair_is_last_and_framed_under_its_record() {
-        let _sealed = Sealed::new();
-        let mut rig = rig();
-        let mut heard = rig.app.changes.subscribe();
-        let captured = crate::wire::fixture::captured();
-        let pair = json!({ "provider": captured.wire(), "key": "k", "secret": "s" });
-        let reply = rig
-            .app
-            .answer_wire(&ask("POST", "/verb/link/data/link", &pair.to_string()))
-            .settled();
-        assert_eq!(reply.status, 409);
-        let last = rig.app.linking.node().1;
-        assert_eq!(
-            (&last["record"], &last["ok"], &last["err"]),
-            (&json!("captured-web"), &json!(false), &json!("vault"))
-        );
-        let framed: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
-            .map(|crate::wire::ws::Stamped(_, event)| event)
-            .collect();
-        assert_eq!(
-            framed,
-            [taji_trading::ModelEvent::Link {
-                record: "captured-web".into(),
-                err: Some("vault".into()),
-            }]
-        );
-    }
-
     struct DataKeySource(&'static taji_plugin::vendor::Facts, bool);
 
     #[async_trait::async_trait]
@@ -20756,83 +20600,6 @@ mod vault_derive_tests {
                 &json!([]),
             )
         );
-    }
-
-    /// A window-started `taji-link` that ends before posting a pair, its own
-    /// exit or a SIGKILL, is refused under `robinhood-web` naming why, and
-    /// leaves neither Chrome's profile nor a Chrome: a shell stands in for
-    /// it and a `sleep` in its group for the Chrome it spawned.
-    #[cfg(unix)]
-    #[test]
-    fn a_web_child_ended_without_a_pair_is_refused_and_leaves_nothing() {
-        for (end, why) in [
-            (
-                "echo 'Chrome closed. Nothing was linked.' >&2; exit 3",
-                "taji link ended (exit status: 3): Chrome closed. Nothing was linked.",
-            ),
-            ("kill -9 $$", "taji link ended (signal: 9 (SIGKILL))"),
-        ] {
-            let mut rig = rig();
-            let mut heard = rig.app.changes.subscribe();
-            let seen = tempfile::tempdir().expect("a dir");
-            let (pid, profile) = (seen.path().join("pid"), seen.path().join("profile"));
-            let mut child = std::process::Command::new("sh");
-            child.arg("-c").arg(format!(
-                "mkdir \"$TAJI_LINK_PROFILE\" && touch \"$TAJI_LINK_PROFILE/Cookies\"; \
-                 echo \"$TAJI_LINK_PROFILE\" > '{}'; \
-                 sleep 60 </dev/null >/dev/null 2>&1 & echo $! > '{}'; {end}",
-                profile.display(),
-                pid.display(),
-            ));
-            reap(child, rig.app.wake.clone()).expect("spawned");
-            rig.app.linking.web_spawned(taji_robinhood_web::provider());
-            taji_types::testing::until("the refusal cleared", || {
-                rig.app.linking.web_refusal().is_none() || rig.app.pass(&rig.events).is_some()
-            });
-            assert!(
-                rig.app.linking.web_refusal().is_none(),
-                "a pass ended the app"
-            );
-            let last = rig.app.linking.node().1;
-            assert_eq!(
-                (&last["verb"], &last["record"], &last["ok"], &last["err"]),
-                (
-                    &json!("venue/start"),
-                    &json!("robinhood-web"),
-                    &json!(false),
-                    &json!(why)
-                ),
-                "{end}"
-            );
-            let framed: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
-                .map(|crate::wire::ws::Stamped(_, event)| event)
-                .collect();
-            assert!(
-                framed.contains(&taji_trading::ModelEvent::Link {
-                    record: "robinhood-web".into(),
-                    err: Some(why.into()),
-                }),
-                "{framed:?}"
-            );
-            let profile = std::fs::read_to_string(&profile).expect("the profile's path");
-            assert!(
-                !std::path::Path::new(profile.trim()).exists(),
-                "{end}: the profile stays"
-            );
-            let pid = std::fs::read_to_string(&pid).expect("the chrome's pid");
-            let alive = || {
-                std::process::Command::new("kill")
-                    .args(["-0", pid.trim()])
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
-            };
-            let until = Instant::now() + app_fixture::HANG;
-            while alive() {
-                assert!(Instant::now() < until, "{end}: the chrome it left runs");
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
     }
 
     /// The wrong password is still the unlock's word, after its derive.

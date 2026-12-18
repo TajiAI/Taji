@@ -16,8 +16,8 @@ const ready = (said: string, short: string, ...classes: string[]): Readiness => 
 const depth = (providers: string[]) => [{ product: "depth", providers, span: "live" }];
 /** The order book layers' with no linked provider serving equities' or futures' book live; crypto's Alpaca serves. */
 const DEPTH: Readiness = [
-  row("equity", depth(["ibkr", "robinhood-agentic", "robinhood-web", "schwab", "tradestation"]), "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Robinhood Web, Schwab or TradeStation", "Needs a source · Interactive Brokers, Robinhood Agentic +3"),
-  row("future", depth(["ibkr", "robinhood-web", "tradestation"]), "Needs order book on futures: link Interactive Brokers, Robinhood Web or TradeStation", "Needs a source · Interactive Brokers, Robinhood Web +1"),
+  row("equity", depth(["ibkr", "robinhood-agentic", "schwab", "tradestation"]), "Needs order book on equities: link Interactive Brokers, Robinhood, Schwab or TradeStation", "Needs a source · Interactive Brokers, Robinhood +2"),
+  row("future", depth(["ibkr", "tradestation"]), "Needs order book on futures: link Interactive Brokers or TradeStation", "Needs a source · Interactive Brokers, TradeStation"),
   row("crypto", [], "Ready: order book from Alpaca", "Ready · Alpaca"),
 ];
 const TRADES: Readiness = [row("equity", [], "Ready: trades from Alpaca or Yahoo Finance", "Ready · Alpaca, Yahoo Finance"), row("future", [{ product: "trades", providers: ["ibkr", "massive", "tradestation"], span: "live" }], "Needs trades on futures: link Interactive Brokers, Massive or TradeStation", "Needs a source · Interactive Brokers, Massive +1"), row("crypto", [], "Ready: trades from Alpaca", "Ready · Alpaca")];
@@ -58,7 +58,7 @@ const FEATURES: Feature[] = [
 ];
 
 /** With nothing linked but the keyless sources: crypto's book needs a link too. */
-const DEPTH_UNLINKED: Readiness = [...DEPTH.slice(0, 2), row("crypto", depth(["alpaca", "ibkr", "robinhood-web"]), "Needs order book on crypto: link Alpaca, Interactive Brokers or Robinhood Web", "Needs a source · Alpaca, Interactive Brokers +1")];
+const DEPTH_UNLINKED: Readiness = [...DEPTH.slice(0, 2), row("crypto", depth(["alpaca", "ibkr"]), "Needs order book on crypto: link Alpaca or Interactive Brokers", "Needs a source · Alpaca, Interactive Brokers")];
 export const NOTHING_LINKED_READINESS: Record<string, Readiness> = {
   "taji-orderflow.liquidity": DEPTH_UNLINKED,
   "taji-orderflow.bbo": DEPTH_UNLINKED,

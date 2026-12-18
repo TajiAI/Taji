@@ -50479,8 +50479,8 @@
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Schwab or TradeStation",
-          "short": "Needs a source · Interactive Brokers, Robinhood Agentic +2"
+          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Robinhood +2"
         },
         {
           "class": "index",
@@ -53358,8 +53358,8 @@
               "span": "now"
             }
           ],
-          "sentence": "Needs order book on equities: link Robinhood Agentic",
-          "short": "Needs a source · Robinhood Agentic"
+          "sentence": "Needs order book on equities: link Robinhood",
+          "short": "Needs a source · Robinhood"
         },
         {
           "class": "crypto",
@@ -59933,18 +59933,6 @@
       "version": "0.1.0"
     },
     {
-      "about": "Robinhood Legend in a Chrome window Taji opens, off until you turn on its switch in Connections: you sign in to Robinhood there once, Taji parks the window and reads the market data Legend's page receives, and no orders. Live 1-minute bars only, for now; history, quotes and options come from your other providers. It is not officially supported by Robinhood and can stop without notice.",
-      "id": "robinhood-web",
-      "kind": "plugin",
-      "needs": [],
-      "origin": "taji",
-      "plugin": "robinhood-web",
-      "readiness": [],
-      "title": "Robinhood Web",
-      "uses": [],
-      "version": "0.1.0"
-    },
-    {
       "about": "Your Schwab brokerage account, reached through your own Trader API app: orders and market data.",
       "id": "schwab",
       "kind": "plugin",
@@ -59964,7 +59952,7 @@
       "origin": "taji",
       "plugin": "robinhood-agentic",
       "readiness": [],
-      "title": "Robinhood Agentic",
+      "title": "Robinhood",
       "uses": [],
       "version": "0.1.0"
     },
