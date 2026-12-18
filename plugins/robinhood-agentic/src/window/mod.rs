@@ -46,8 +46,10 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::mcp::McpSession;
+use crate::mcp::calls::McpError;
 use crate::mcp::session::Lane;
 use cdp::{Cdp, CdpError, Event, Method};
+use dxlink::Kind;
 use legend::{Miss, Page};
 use lists::{Applied, Lists};
 use live_set::{Item, LiveSet, Widget, Write};
@@ -84,6 +86,8 @@ const STEADY: Duration = Duration::from_secs(600);
 const ROWS: usize = 33;
 /// A failed read-back waits this long before the next.
 const READ_RETRY_MS: u64 = 60_000;
+/// A served quote's row arrives at least this often, or its symbol goes back to the poll.
+const FRESH_MS: u64 = 30_000;
 /// The DevTools port is picked once per install from here: below macOS's (49152) and Linux's (32768) ephemeral ports.
 const PORTS: std::ops::Range<u16> = 10_000..32_768;
 
@@ -1193,7 +1197,7 @@ async fn flow(
         p.unlinked().await?;
     }
     let mounted = watchlists(shared, life, &p, &body, &taji, rows).await?;
-    rows.loaded(mounted);
+    rows.loaded(mounted, life.t0);
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
@@ -1517,12 +1521,14 @@ struct Facing<'a> {
 }
 
 /// Taji's two lists over the task's lives (`ROBINHOOD-UNIFIED.md` § The live-set algorithm): each ready tick places
-/// the held trades and quote symbols on them through the lane, serves the equity rows the page subscribes, refuses and
-/// lapses the trades symbols they cannot carry, and reads each list back when due.
+/// the held trades symbols and equity quote symbols on them through the lane, serves the equity quotes whose rows the
+/// page keeps sending, refuses and lapses the trades symbols they cannot carry, and reads each list back when due.
 struct Rows {
     lists: Lists,
     live: LiveSet,
     t0: Instant,
+    /// The page's clock, which its subscriptions' times are read on.
+    page: Instant,
     /// Each item as the page spells it, as last held: a lapsed hold's refusal is still named.
     spelled: BTreeMap<Item, String>,
     /// When the page last loaded or reloaded.
@@ -1547,6 +1553,7 @@ impl Rows {
             live: LiveSet::kept(kept, rows, 0),
             lists,
             t0: Instant::now(),
+            page: Instant::now(),
             spelled: BTreeMap::new(),
             reloaded: None,
             read_after: [0; 2],
@@ -1558,8 +1565,9 @@ impl Rows {
         u64::try_from(self.t0.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// The page loaded now, a widget showing each `mounted` slot's list.
-    fn loaded(&mut self, mounted: [bool; 2]) {
+    /// The page loaded now on a clock started at `page`, a widget showing each `mounted` slot's list.
+    fn loaded(&mut self, mounted: [bool; 2], page: Instant) {
+        self.page = page;
         self.reloaded();
         let now = self.now_ms();
         for slot in (0..2).filter(|slot| mounted[*slot]) {
@@ -1591,16 +1599,23 @@ impl Rows {
         let trades = self
             .items(at.session, at.stream.held(DataProduct::Trades))
             .await;
-        let quotes = self
-            .items(at.session, at.stream.held(DataProduct::Quotes))
-            .await;
+        // A pair's and an index's quotes are not served from their rows (below), so no row is spent on them alone.
+        let mut quotes = at.stream.held(DataProduct::Quotes);
+        quotes.retain(|(class, _)| *class == InstrumentClass::Equity);
+        let quotes = self.items(at.session, quotes).await;
 
         let served = (self.live).observe(&self.lists.serving(subs), self.reloaded, visible, now);
-        // A pair's and an index's bid and ask are not on their rows: their quotes stay the poll's.
+        // Served while its `Quote` row keeps arriving: a quiet one goes back to the poll. A pair's and an index's
+        // bid and ask are the poll's.
+        let page = self.page.elapsed().as_millis();
+        let fresh = |symbol: &String| {
+            (subs.last_row.get(&(Kind::Quote, symbol.clone())))
+                .is_some_and(|t| page < u128::from(*t) + u128::from(FRESH_MS))
+        };
         at.stream.serve(
             (served.iter())
                 .filter_map(|item| match item {
-                    Item::Equity(symbol) => Some(symbol.clone()),
+                    Item::Equity(symbol) if fresh(symbol) => Some(symbol.clone()),
                     _ => None,
                 })
                 .collect(),
@@ -1631,7 +1646,12 @@ impl Rows {
                 }
                 _ => {}
             }
-            self.live.acked(w, done.is_ok(), now);
+            // The venue's refusal, unlike a failure to reach it, is not retried.
+            if let Err(Lane::Mcp(McpError::Vendor(_) | McpError::NotFoundAlone { .. })) = &done {
+                self.live.rejected(w);
+            } else {
+                self.live.acked(w, done.is_ok(), now);
+            }
         }
 
         // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
