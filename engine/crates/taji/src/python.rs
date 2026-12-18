@@ -101,6 +101,19 @@ impl Workers {
         Ok(Worker::over(Arc::new(process)))
     }
 
+    /// `id`'s worker's status, as a process plugin's row reads its own:
+    /// `Err` the sandbox's refusal (or why it stopped); `Ok` with none made.
+    pub fn status(&self, id: &str) -> Result<(), String> {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let process = held
+            .iter()
+            .find(|(held, _)| held == id)
+            .map(|(_, p)| p.clone());
+        // Unlocked first: a status may run the sandbox's canary.
+        drop(held);
+        process.map_or(Ok(()), |process| process.status())
+    }
+
     /// The first-party lock as a file, which names its carried environment.
     fn lock_file(&self) -> Result<PathBuf, String> {
         let lock = python::LOCK.as_bytes();

@@ -17,10 +17,10 @@
 #              sim alone: no account at a vendor is linked here). `agent_walk.py`'s order helpers place and wait.
 # Where this host's sandbox admits no process (Windows without its process security environment), `agent` runs as
 # above, `taji-orderflow` is off with the sandbox gate's reason, and a Yahoo read answers 502 `vendor` carrying it
-# (Yahoo's Python worker is refused; its plugin row still reads enabled). The other rows SKIP: Yahoo serves
-# `indicator`'s, `yahoo`'s and `sim`'s quotes and bars, and `orderflow` is `taji-orderflow`'s. A CI job names the leg
-# its runner must take, as `rust_gate.sh`'s: `PACKAGE_GATE_SANDBOX=required` fails the refusal leg, `refused` the
-# walking one; unset, either passes. The kernel is stopped by its PID.
+# (Yahoo's Python worker is refused, and its plugin row reads off with that reason). The other rows SKIP: Yahoo
+# serves `indicator`'s, `yahoo`'s and `sim`'s quotes and bars, and `orderflow` is `taji-orderflow`'s. A CI job names
+# the leg its runner must take, as `rust_gate.sh`'s: `PACKAGE_GATE_SANDBOX=required` fails the refusal leg, `refused`
+# the walking one; unset, either passes. The kernel is stopped by its PID.
 #   bash engine/crates/taji/scripts/package_gate.sh <staged dir or Taji.app>
 # Exit code = FAIL count.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
