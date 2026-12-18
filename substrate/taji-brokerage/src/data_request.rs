@@ -784,7 +784,8 @@ pub struct ProviderCap {
         &'static [Interval],
     )],
     /// Seconds short of now a bars read of a class ends, where the vendor
-    /// refuses one closer; a class not here runs to now.
+    /// refuses one closer or its bars are out that late; a class not here
+    /// runs to now.
     pub clip_s: &'static [(InstrumentClass, i64)],
     /// Its bars state no corporate-action basis, so a series of it holds none
     /// rather than the one asked.
