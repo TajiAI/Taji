@@ -3914,4 +3914,62 @@ mod tests {
         crate::hub::tests::settle("the provider aborted", || gone.load(Ordering::SeqCst)).await;
         assert!(hub.ticks.open.lock().expect("the map").is_empty());
     }
+
+    /// A live chain keys on its underlying under the option class, option
+    /// prints on the contract under it, statistics on the underlying's own
+    /// class; a class cap counts each apart.
+    #[tokio::test]
+    async fn rh5_holds_key_by_class() {
+        use crate::hub::plugin::Facts;
+        use crate::hub::products::Span;
+        use InstrumentClass::{Equity, Option as Opt};
+        static FACTS: Facts = Facts {
+            id: "rh5-holds",
+            reads: &[
+                (Opt, DataProduct::Chains, Span::Live),
+                (Opt, DataProduct::Trades, Span::Live),
+                (Equity, DataProduct::Statistics, Span::Live),
+            ],
+            words: &[(DataProduct::Chains, Span::Live, "expiry")],
+            class_capacity: &[
+                (Opt, DataProduct::Trades, 70),
+                (Equity, DataProduct::Statistics, 1),
+            ],
+            ..Facts::NONE
+        };
+        crate::hub::plugin::admit(&[&FACTS]).expect("admitted");
+        let id = ProviderId::register(FACTS.id).expect("an id");
+        let (hub, _, _, _) = faked(&[id]);
+        let ask = |product, item: &str, words: &[(&str, &str)]| StreamAsk {
+            symbols: vec![item.parse().unwrap()],
+            ..worded(product, words)
+        };
+        let _holds = [
+            ask(
+                DataProduct::Chains,
+                "equity:SPY",
+                &[("expiry", "2026-12-24")],
+            ),
+            ask(DataProduct::Trades, "option:SPY261224C00500000", &[]),
+            ask(DataProduct::Statistics, "equity:SPY", &[]),
+        ]
+        .map(|a| open(&hub, &a, Some(id)).expect("served"));
+        let held = |class, product| hub.ticks.streaming(class, product);
+        assert_eq!(held(Opt, DataProduct::Chains), [(id, "SPY".to_string())]);
+        assert_eq!(
+            held(Opt, DataProduct::Trades),
+            [(id, "SPY261224C00500000".to_string())]
+        );
+        assert_eq!(
+            held(Equity, DataProduct::Statistics),
+            [(id, "SPY".to_string())]
+        );
+        assert!(held(Equity, DataProduct::Chains).is_empty());
+        assert!(held(Equity, DataProduct::Trades).is_empty());
+        assert!(held(Opt, DataProduct::Statistics).is_empty());
+        assert!(
+            hub.slots(id)
+                .contains(&(DataProduct::Trades, Some(Opt), 1, 70))
+        );
+    }
 }
