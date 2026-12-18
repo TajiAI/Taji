@@ -1,7 +1,7 @@
 // A pane mounting on bars and a kernel-held range already in the window's cache, as a pane added to a layout beside a chart
 // of the same symbol does, frames that range at its measured width.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { registerDom, until } from "@taji/kit/test/dom";
+import { quiet, registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
 Object.assign(globalThis, { ResizeObserverEntry: class {}, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
@@ -51,7 +51,7 @@ test("a pane mounting on cached bars and a held range frames that range, not the
   const second = await mount(2);
   const shown = () => second.box.querySelector<HTMLElement>("[data-i0]")?.dataset;
   await until(() => shown() !== undefined);
-  await act(async () => new Promise((turn) => setTimeout(turn, 100)));
+  await quiet(() => JSON.stringify(shown()));
   // Within a bar of the range either way.
   expect(Number(shown()!.i0)).toBeGreaterThanOrEqual(39);
   expect(Number(shown()!.i1)).toBeLessThanOrEqual(61);

@@ -162,9 +162,9 @@ const fake = Bun.serve({
     asked.push(url.pathname + url.search);
     if (request.method === "POST") {
       posted.push({ path: url.pathname, body: await request.json() });
-      setTimeout(() => {
+      setImmediate(() => {
         for (const one of FRAMES[url.pathname] ?? []) typeof one === "string" ? frame(one) : frame(one.failed, one.err);
-      }, 20);
+      });
       const { status, body } = ANSWERS[url.pathname] ?? { status: 200, body: { posted: url.pathname } };
       return Response.json(body, { status });
     }

@@ -398,7 +398,7 @@ let fake!: ReturnType<typeof Bun.serve>;
 let client!: Client;
 
 /**
- * The Taji a cold bridge boots (`TAJI_BIN`): after a beat it forwards every
+ * The Taji a cold bridge boots (`TAJI_BIN`): it forwards every
  * request on the port it was given to the fake wire, writes the token the fake
  * takes, and records the env words the boot owes it, one line per spawn.
  */
@@ -411,7 +411,6 @@ const env = process.env;
 appendFileSync(\`\${env.TAJI_STATE_DIR}/spawned\`, JSON.stringify({
   pid: process.pid, TAJI_HEADLESS: env.TAJI_HEADLESS,
 }) + "\\n");
-await Bun.sleep(300);
 const ws = new WebSocket(\`ws://127.0.0.1:\${env.FAKE_WIRE}/ws/fake-taji?pid=\${process.pid}\`);
 await new Promise<void>((resolve) => { ws.onopen = () => resolve(); });
 const server = Bun.serve({
@@ -1927,11 +1926,10 @@ describe("a write whose answer was lost is never sent again", () => {
       const dead = deadPort();
       let live = true;
       let boots = 0;
+      let dialed = 0;
       const { agent, cut } = await booting({
-        port: () => (live ? Number(fake.port) : dead),
-        // A real boot takes a while: the socket's reopen onto the dead port has failed by then.
+        port: () => (live ? Number(fake.port) : (dialed++, dead)),
         boot: async () => {
-          await Bun.sleep(50);
           boots++;
           live = true;
         },
@@ -1940,6 +1938,8 @@ describe("a write whose answer was lost is never sent again", () => {
         // Taji went away: the socket ends and its reopen is refused.
         live = false;
         cut();
+        // The socket's reopen has dialed the dead port before the write is sent.
+        await guarded(new Promise<void>((seen) => { const poll = () => (dialed > 0 ? seen() : void setTimeout(poll, 0)); poll(); }), "the reopen");
         const before = sentTo(route).length;
         const answer = await agent.callTool({ name: tool, arguments: { route, ...(body ? { body } : {}) } });
         expect(boots).toBe(1);
@@ -2671,10 +2671,11 @@ async function inTerminal(link: unknown, steps: [prompt: string, reply: string][
   NODES.link = link;
   linked = [];
   let text = "";
+  let heard = () => {};
   // Windows' ConPTY writes a prompt's trailing space as a cursor move (`ESC[1C`): read back as the spaces it stands for.
   const spaced = (data: Uint8Array) => new TextDecoder().decode(data).replace(/\x1b\[(\d*)C/g, (_, n) => " ".repeat(Number(n || 1)));
   const child = Bun.spawn(["bun", "run", `${import.meta.dir}/link.ts`], {
-    terminal: { cols: 120, rows: 40, data: (_, data) => void (text += spaced(data)) },
+    terminal: { cols: 120, rows: 40, data: (_, data) => ((text += spaced(data)), heard()) },
     env: { ...process.env, TAJI_WIRE: String(fake.port), TAJI_STATE_DIR: STATE },
   });
   try {
@@ -2682,7 +2683,7 @@ async function inTerminal(link: unknown, steps: [prompt: string, reply: string][
     for (const [prompt, reply] of steps) {
       while (text.indexOf(prompt, from) < 0) {
         if (child.exitCode !== null) throw new Error(`exit ${child.exitCode} before ${JSON.stringify(prompt)}: ${JSON.stringify(text.slice(from))}`);
-        await Bun.sleep(20);
+        await Promise.race([new Promise<void>((more) => (heard = more)), child.exited]);
       }
       from = text.indexOf(prompt, from) + prompt.length;
       child.terminal?.write(reply);
@@ -2716,7 +2717,7 @@ test("a form the menu runs that is refused, or an account number mistyped, leave
 
 /**
  * A listener that is not Taji, on `TAJI_WIRE`: every request 200, `read/link` an unlocked vault, each request it
- * heard a line of `SQUAT_LOG`, its pid in `SQUAT_READY` once it listens. `SQUAT_BIN`, as `TAJI_BIN`, is a Taji
+ * heard a line of `SQUAT_LOG`, its pid in `SQUAT_READY` and the line `ready` on stdout once it listens. `SQUAT_BIN`, as `TAJI_BIN`, is a Taji
  * that finds the port taken by it: it starts it, then exits 1 as `cannot listen` does.
  */
 const SQUAT = stub(
@@ -2734,15 +2735,16 @@ Bun.serve({
   },
 });
 writeFileSync(String(env.SQUAT_READY), String(process.pid));
+console.log("ready");
 `,
 );
 const SQUAT_BIN = stub(
   STATE,
   "squat-bin",
   `import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-spawn(${JSON.stringify(SQUAT)}, [], { detached: true, stdio: "ignore" }).unref();
-while (!existsSync(String(process.env.SQUAT_READY))) await Bun.sleep(20);
+const squat = spawn(${JSON.stringify(SQUAT)}, [], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+squat.unref();
+await new Promise((ready) => squat.stdout.once("data", ready));
 process.exit(1);
 `,
 );
@@ -2767,8 +2769,8 @@ async function squatted(squat: (env: Record<string, string>) => Promise<void>, e
 
 test("taji link against a listener that is not Taji sends it no token and no key, and exits 1", async () => {
   const { err, code, heard } = await squatted(async (env) => {
-    Bun.spawn([SQUAT], { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "ignore"] });
-    while (!existsSync(env.SQUAT_READY)) await Bun.sleep(20);
+    const squat = Bun.spawn([SQUAT], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "ignore"] });
+    await squat.stdout.getReader().read();
   });
   expect(code).toBe(1);
   expect(err).toContain("is not this Taji");
