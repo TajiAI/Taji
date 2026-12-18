@@ -572,6 +572,10 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("POST /verb/link/data/budget", "Set the data budget"),
     ("POST /verb/link/data/link", "Link a data source"),
     ("POST /verb/link/data/reopen", "Reopen a data source"),
+    (
+        "POST /verb/link/data/sign_out",
+        "Sign out of a data source's option",
+    ),
     ("POST /verb/link/data/unlink", "Unlink a data source"),
     ("POST /verb/link/plugin/oauth", "Sign in to a plugin"),
     ("POST /verb/link/prefer", "Set data source preference"),

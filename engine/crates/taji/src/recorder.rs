@@ -1356,6 +1356,7 @@ mod tests {
 
     fn quote(second: i64, provider: ProviderId) -> taji_plugin::vendor::TickEvent {
         taji_plugin::vendor::TickEvent::Quote(taji_brokerage::read::QuoteTick {
+            volume: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider,

@@ -218,6 +218,27 @@ impl Hub {
         source.reopens()
     }
 
+    /// Whether `p`'s source keeps a sign-in for its option `key`, read or not.
+    #[must_use]
+    pub fn option_signed_in(&self, p: ProviderId, key: &str) -> bool {
+        self.plugin(p)
+            .is_ok_and(|source| source.option_signed_in(key))
+    }
+
+    /// `p`'s source forgets the sign-in its option `key` keeps.
+    ///
+    /// # Errors
+    /// The source's own refusal, or `NoSource` where no source is `p`'s.
+    pub async fn option_sign_out(
+        &self,
+        p: ProviderId,
+        key: &str,
+    ) -> Result<(), taji_plugin::vendor::VendorError> {
+        let source = (self.plugin(p))
+            .map_err(|e| taji_plugin::vendor::VendorError::NoSource(e.to_string()))?;
+        source.option_sign_out(key).await
+    }
+
     /// A sim symbol is never asked of a vendor: the store alone answers it.
     fn sim(&self, g: &Get, class: InstrumentClass) -> Result<(), ReadError> {
         if g.symbols.is_empty() || !g.symbols.iter().all(|s| self.store.synthetic(&s.key())) {
@@ -604,6 +625,15 @@ pub fn off(provider: ProviderId) -> ReadError {
 #[must_use]
 pub fn off_words(provider: ProviderId) -> String {
     format!("{} data is off: turn it on in Connections", provider.wire())
+}
+
+/// What a stream lapsed for an option switched off says.
+#[must_use]
+pub fn option_off_words(provider: ProviderId, key: &str) -> String {
+    format!(
+        "{} {key} is switched off: turn it on in Connections",
+        provider.wire()
+    )
 }
 
 /// `NotServed` for `class`, its `reason` `"<p>: <why>; …"`, or that no linked
@@ -3076,7 +3106,7 @@ mod tests {
     /// Robinhood has left passes it over; joining held ones is free.
     #[test]
     fn a_capped_stream_counts_each_new_symbol_of_an_ask() {
-        let cap = taji_robinhood::mcp::MAX_SYMBOLS_PER_QUOTE;
+        let cap = taji_robinhood::mcp::MAX_QUOTE_HOLDS;
         let held_symbols: BTreeSet<String> = (0..cap - 1).map(|i| format!("H{i}")).collect();
         let held = Held {
             streaming: HashMap::from([(taji_robinhood::provider(), held_symbols)]),

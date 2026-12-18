@@ -10351,6 +10351,7 @@ mod tests {
                 while !stop.load(Ordering::Relaxed) {
                     n += 1;
                     let book = taji_brokerage::QuoteTick {
+                        volume: None,
                         symbol: "AAPL".into(),
                         class: InstrumentClass::Equity,
                         provider: taji_tradestation::provider(),
@@ -10559,6 +10560,7 @@ mod tests {
             "{opened}"
         );
         aapl.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+            volume: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
             provider: taji_tradestation::provider(),
@@ -10585,6 +10587,7 @@ mod tests {
         const CALL: &str = "AAPL261218C00200000";
         let d = rust_decimal::Decimal::new;
         let book = |symbol: &str, class| taji_brokerage::QuoteTick {
+            volume: None,
             symbol: symbol.into(),
             class,
             provider: taji_tradestation::provider(),

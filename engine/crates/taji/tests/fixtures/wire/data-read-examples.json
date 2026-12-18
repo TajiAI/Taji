@@ -119,7 +119,8 @@
       "session": null,
       "symbol": "AAPL",
       "ts_event": "1791469797500000000",
-      "ts_init": "1791469798000000000"
+      "ts_init": "1791469798000000000",
+      "volume": null
     }
   },
   {

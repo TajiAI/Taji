@@ -3182,6 +3182,7 @@ fn quote_tick(
     (delayed, ts_init): (bool, i64),
 ) -> Option<QuoteTick> {
     ticks::whole_quote(QuoteTick {
+        volume: None,
         symbol: symbol.to_string(),
         class,
         provider,
@@ -3498,6 +3499,7 @@ pub(crate) mod tests {
     /// `ts_event`.
     fn quote(env: &Value, class: InstrumentClass, book: [&str; 4], ts_event: i64) -> TickEvent {
         TickEvent::Quote(QuoteTick {
+            volume: None,
             symbol: env["S"].as_str().expect("a symbol").to_string(),
             class,
             provider: crate::provider(),

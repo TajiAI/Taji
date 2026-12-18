@@ -1438,7 +1438,7 @@ async fn a_first_provider_that_cannot_stream_falls_to_the_rank() {
 /// is refused with why.
 #[tokio::test]
 async fn a_full_capped_stream_overflows_per_symbol() {
-    use taji_robinhood::mcp::{MAX_SYMBOLS_PER_CALL, MAX_SYMBOLS_PER_QUOTE};
+    use taji_robinhood::mcp::{MAX_QUOTE_HOLDS, MAX_SYMBOLS_PER_CALL};
     type Open = fn(&Arc<Hub>, &str) -> Result<Feed, ReadError>;
     let bars: Open = |hub, symbol| attach(hub, symbol, Policy::default());
     let quotes: Open = |hub, symbol| {
@@ -1449,10 +1449,7 @@ async fn a_full_capped_stream_overflows_per_symbol() {
     };
     let letter = |n: usize| char::from(b'A' + u8::try_from(n % 26).expect("a letter"));
     let symbol = |i: usize| format!("X{}{}", letter(i / 26), letter(i));
-    for (cap, open) in [
-        (MAX_SYMBOLS_PER_CALL, bars),
-        (MAX_SYMBOLS_PER_QUOTE, quotes),
-    ] {
+    for (cap, open) in [(MAX_SYMBOLS_PER_CALL, bars), (MAX_QUOTE_HOLDS, quotes)] {
         let dir = tempfile::tempdir().expect("a state dir");
         let hub = tiered(
             dir.path(),
@@ -1589,6 +1586,7 @@ async fn a_basic_alpaca_alone_rests_a_sim_limit_on_its_late_quotes() {
     let mut quote = async |secs: i64, bid: i64, ask: i64| {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+            volume: None,
             symbol: SYMBOL.into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -1848,6 +1846,82 @@ async fn an_off_provider_is_routed_past_and_a_pin_says_turn_it_on() {
         taji_tradestation::provider()
     );
     assert_eq!(first(&pinned), Ok(taji_tradestation::provider()));
+}
+
+/// Facts of a source streaming equity and future bars whose option `window` alone serves future bars.
+static WINDOW_FED: plugin::Facts = plugin::Facts {
+    reads: &[
+        (
+            InstrumentClass::Equity,
+            DataProduct::Bars,
+            products::Span::Live,
+        ),
+        (
+            InstrumentClass::Equity,
+            DataProduct::Quotes,
+            products::Span::Live,
+        ),
+        (
+            InstrumentClass::Future,
+            DataProduct::Bars,
+            products::Span::Live,
+        ),
+    ],
+    options: &[plugin::SourceOption {
+        key: "window",
+        label: "Window",
+        caption: "",
+        products: &[(InstrumentClass::Future, DataProduct::Bars)],
+    }],
+    ..streamed("toy-window-fed")
+};
+
+/// An option switched off ends an upstream it fed saying so, not that the provider ran out of reconnects.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_switched_off_ends_the_upstream_it_fed_saying_so() {
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, _make, p) = swapped_in(dir.path(), &WINDOW_FED);
+    let policy = Policy {
+        provider: Some(p),
+        ..Policy::default()
+    };
+    hub.options_on(vec![(p, "window")]);
+    let mut fed = attach(&hub, "ESZ26", policy).expect("streamed");
+    hub.options_on(Vec::new());
+    settle("the lapse was announced", || !fed.is_empty()).await;
+    assert!(
+        matches!(&fed.drain()[..], [Update::Lapsed { reason, .. }]
+            if reason == "toy-window-fed window is switched off: turn it on in Connections"),
+        "the upstream it fed did not end saying so"
+    );
+}
+
+/// An option switched off leaves an upstream the plan still grants open, bars and quotes alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_switched_off_leaves_what_the_plan_still_grants_open() {
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, _make, p) = swapped_in(dir.path(), &WINDOW_FED);
+    let _ticks = hub.serve_ticks();
+    let policy = Policy {
+        provider: Some(p),
+        ..Policy::default()
+    };
+    hub.options_on(vec![(p, "window")]);
+    let mut bars = attach(&hub, SYMBOL, policy).expect("streamed");
+    let _quotes =
+        (hub.stream(&quote_ask(InstrumentClass::Equity, SYMBOL), &policy)).expect("streamed");
+    hub.options_on(Vec::new());
+    assert!(bars.drain().is_empty(), "the equity wire went on");
+    assert!(
+        lock(&hub.open)
+            .iter()
+            .all(|(_, upstream)| !upstream.lapsed.load(Ordering::Relaxed)),
+        "no wire lapsed"
+    );
+    let ticking = hub
+        .ticks
+        .streaming(InstrumentClass::Equity, DataProduct::Quotes);
+    assert!(ticking.iter().any(|(q, _)| *q == p), "the quotes went on");
 }
 
 /// A dated contract's wire classes as a future and opens on TradeStation, the
@@ -9474,6 +9548,7 @@ fn robinhood_quotes_an_index_and_a_stock() {
 #[test]
 fn a_quote_tick_is_a_sim_quote() {
     let tick = |bid, ask, ts_event: Option<i64>| taji_brokerage::QuoteTick {
+        volume: None,
         symbol: "AMD".into(),
         class: InstrumentClass::Equity,
         provider: taji_alpaca::provider(),
@@ -9688,6 +9763,7 @@ async fn a_sim_equity_limit_fills_off_a_live_quote() {
     let mut quote = async |secs: i64, bid: i64, ask: i64| {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+            volume: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -9828,6 +9904,7 @@ fn sided_at(secs: i64) -> i64 {
 /// SPY's live quote `bid` x `ask` in cents at `secs`, landed as the item's live quote.
 async fn sided_quote(hub: &Hub, senders: &ProductSenders, secs: i64, [bid, ask]: [i64; 2]) {
     let quote = taji_brokerage::QuoteTick {
+        volume: None,
         symbol: "SPY".into(),
         class: InstrumentClass::Equity,
         provider: taji_tradestation::provider(),

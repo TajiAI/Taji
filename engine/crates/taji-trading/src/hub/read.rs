@@ -3382,6 +3382,7 @@ mod tests {
                 .map(|s| {
                     let (_, trade) = row(s, class, provider, NOW);
                     let quote = taji_brokerage::QuoteTick {
+                        volume: None,
                         symbol: s.clone(),
                         class,
                         provider,
@@ -4280,6 +4281,7 @@ mod tests {
             let rows: Vec<Value> = (TO - 3..=TO + 1)
                 .map(|second| {
                     let tick = QuoteTick {
+                        volume: None,
                         symbol: "AAPL".into(),
                         class: Equity,
                         provider,
@@ -4398,6 +4400,7 @@ mod tests {
             .map(|second| {
                 let at = received(second);
                 let tick = QuoteTick {
+                    volume: None,
                     symbol: "AAPL".into(),
                     class: Equity,
                     provider,

@@ -226,6 +226,7 @@ impl RhAgenticBroker {
         intent: &OrderIntent,
         now_et: jiff::ZonedDateTime,
     ) -> Result<OrderSnapshot, BrokerageError> {
+        let _ordering = self.session.ordering();
         self.within_call("place_order", self.place_routed(intent, now_et))
             .await
     }
@@ -774,6 +775,7 @@ impl RhAgenticBroker {
     }
 
     async fn cancel_impl(&self, order_id: &str) -> Result<(), BrokerageError> {
+        let _ordering = self.session.ordering();
         let book = match self.book_hint(order_id) {
             Some(book) => book,
             None => {
@@ -2464,6 +2466,92 @@ mod tests {
             .expect("adopted off the read-back");
         assert_eq!(placed.order_id, "ours");
         assert_eq!(broker.book_hint("ours"), Some(Book::Equity));
+    }
+
+    /// Twenty list writes queued on the lane: none is admitted from the moment a
+    /// place starts, through its read-back pause and its read-back, until 2 s
+    /// after it ends; then all twenty go.
+    #[tokio::test]
+    async fn the_lane_admits_no_write_during_a_place_or_two_seconds_after() {
+        use crate::mcp::calls::{AgentCall, WatchlistChange, WatchlistItems};
+        use crate::mcp::session::Lane;
+        use taji_plugin::vendor::brokerage::queue::Budget;
+        let now = taji_plugin::clock::now().to_string();
+        let server = venue(&[
+            ("place_equity_order", serde_json::json!({})),
+            (
+                "get_equity_orders",
+                serde_json::json!({"orders": [{
+                    "id": "ours", "state": "confirmed", "symbol": "AAPL", "side": "buy",
+                    "quantity": "1", "price": "11.11", "created_at": now,
+                }]}),
+            ),
+            ("add_to_watchlist", serde_json::json!({})),
+        ])
+        .await;
+        let mut session = crate::mcp::session::tests::session_at(&server);
+        session.lists = Budget::unlimited("rh-agentic-lists");
+        session.account = Budget::unlimited("rh-agentic-account");
+        let session = Arc::new(session);
+        let mut broker = RhAgenticBroker::new(
+            Arc::clone(&session),
+            AccountRef::new("RH1EXAMPLE01").expect("a fake number"),
+            None,
+            "robinhood_live_999000008",
+        );
+        broker.readback_pause = std::time::Duration::from_millis(300);
+        let admitted = Arc::new(Mutex::new(Vec::new()));
+        let writer = tokio::spawn({
+            let admitted = Arc::clone(&admitted);
+            async move {
+                while admitted.lock().expect("unpoisoned").len() < 20 {
+                    let at = tokio::time::Instant::now();
+                    let add = AgentCall::WatchlistAdd(
+                        WatchlistChange::new(
+                            "list-1",
+                            WatchlistItems::Symbols(vec!["AAPL".to_string()]),
+                        )
+                        .expect("one item"),
+                    );
+                    match session.background(add).await {
+                        Ok(_) => admitted.lock().expect("unpoisoned").push(at),
+                        Err(Lane::Busy) => {}
+                        Err(e) => panic!("{e:?}"),
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        });
+        while admitted.lock().expect("unpoisoned").len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let started = tokio::time::Instant::now();
+        let placed = broker
+            .place_impl(&aapl_limit(), thursday("10:00"))
+            .await
+            .expect("adopted off the read-back");
+        let quiet_until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        assert_eq!(placed.order_id, "ours");
+        tokio::time::timeout(std::time::Duration::from_secs(10), writer)
+            .await
+            .expect("all twenty go")
+            .expect("the writer ran");
+        let admitted = admitted.lock().expect("unpoisoned").clone();
+        let shut: Vec<_> = admitted
+            .iter()
+            .filter(|at| (started..quiet_until).contains(at))
+            .collect();
+        assert!(shut.is_empty(), "{} admitted while shut", shut.len());
+        assert!(admitted.iter().any(|at| *at >= quiet_until), "none waited");
+        let tools: Vec<String> = calls(&server).await.into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            tools.iter().filter(|t| *t == "add_to_watchlist").count(),
+            20
+        );
+        assert!(
+            tools.contains(&"get_equity_orders".to_string()),
+            "read back"
+        );
     }
 
     /// A place whose order the venue never answers ends at the call's budget, whatever each

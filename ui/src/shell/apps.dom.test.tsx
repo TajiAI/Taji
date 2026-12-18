@@ -32,11 +32,15 @@ mock.module("../link/Sheet", () => ({
   useLinkOpen: () => useSyncExternalStore((wake) => (wakes.add(wake), () => void wakes.delete(wake)), () => linking),
 }));
 
+const picked: unknown[] = [];
+mock.module("../connections/Page", () => ({ pick: (next: unknown) => void picked.push(next) }));
+
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
 const { default: Apps, openApps, closeApps } = await import("./Apps");
 const { KINDS } = await import("./layout");
+const { bindShell } = await import("@taji/plugin/host");
 const { setProviders } = await import("@taji/kit/link/forms");
 
 const row = (id: string, source: string, enabled = true, more: object = {}) => ({
@@ -432,4 +436,18 @@ test("a live-opted installed card wears the LIVE mark; a not-opted one none", as
   await show();
   expect(find("apps.trend.live")!.textContent).toBe("LIVE");
   expect(find("apps.brief.live")).toBeNull();
+});
+
+test("a provider's built-in card opens its Connections card and closes the dialog", async () => {
+  reads = { plugins: [row("robin", "build", true, { kind: "data", sidecars: [{ name: "window", confined: false }] }), row("pair", "build", true, { sidecars: [{ name: "fetch", confined: true }] })], "plugins/index": [] };
+  const views: string[] = [];
+  const unbind = bindShell({ openView: (next: string) => void views.push(next) } as never);
+  await show();
+  expect(find("apps.pair.connections")).toBeNull();
+  await press(find("apps.robin.connections")!);
+  await act(async () => {});
+  expect(views).toEqual(["connections"]);
+  expect(picked).toEqual([{ kind: "provider", key: "robin" }]);
+  expect(find("apps")).toBeNull();
+  unbind();
 });
