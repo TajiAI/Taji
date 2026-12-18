@@ -261,6 +261,9 @@ pub struct Offer {
     /// Its manifest's `about`, the one line a card shows under its name, control
     /// characters dropped and 200 characters at most; `null` without one.
     pub description: Option<String>,
+    /// Its manifest's `[details]` text, plain text, paragraphs split on blank
+    /// lines; `null` without one. Its screenshots are served once installed.
+    pub details_text: Option<String>,
     /// The version its index entry offers.
     pub version: String,
     /// The publisher its index entry names.
@@ -478,6 +481,7 @@ pub fn lines(m: &Manifest, publisher: &str, texts: &BTreeMap<String, String>) ->
         terms: _,
         mark: _,
         card: _,
+        details: _,
         claims: _,
         skill,
         desk_records,
@@ -2121,6 +2125,7 @@ impl Installed {
                 Ok(Offer {
                     id: e.id.clone(),
                     description: m.about.as_deref().map(said),
+                    details_text: m.details.as_ref().map(|d| d.text.clone()),
                     name: m.name,
                     version: e.version.clone(),
                     publisher: e.publisher.clone(),
@@ -2557,6 +2562,7 @@ impl Installed {
                     kind: PluginKind::Data,
                     mark: None,
                     card: None,
+                    details: None,
                     source: origin.source,
                     publisher: origin.publisher,
                     sandbox: None,

@@ -59,9 +59,9 @@ pub(crate) mod records;
 mod said;
 pub mod shader;
 pub use listing::{
-    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginField, PluginKind, PluginLayer,
-    PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginSidecar, PluginSource, PluginUi,
-    PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
+    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginDetails, PluginField, PluginKind,
+    PluginLayer, PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginShot, PluginSidecar,
+    PluginSource, PluginUi, PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
 };
 
 /// The `reason` of a plugin you turned off.
@@ -166,8 +166,8 @@ struct Added {
     ui: Option<PluginUi>,
     /// Put by [`Registry::seat`], so `seat` may replace it and `unseat` remove it.
     seated: bool,
-    /// Its package directory, kept for a manifest with `[ui]`: what
-    /// `GET /plugin/<id>/…` serves ([`Registry::ui`]).
+    /// Its package directory, kept for a manifest with `[ui]` or `[details]`:
+    /// what `GET /plugin/<id>/…` serves ([`Registry::ui`], [`Registry::shot`]).
     code: Option<PathBuf>,
     /// The bytes of its manifest's `mark` file: `GET /plugin/<id>/mark`.
     mark: Option<Cow<'static, [u8]>>,
@@ -1095,6 +1095,22 @@ pub(crate) fn mark_row(m: &Manifest) -> Option<PluginMark> {
     })
 }
 
+/// `GET /read/plugins` row's `details` key: its `[details]` text and, where
+/// `served` (a seated plugin with a package directory), each shot's
+/// `GET /plugin/<id>/shot/<n>` path; `null` without the table.
+pub(crate) fn details_row(m: &Manifest, served: bool) -> Option<PluginDetails> {
+    m.details.as_ref().map(|details| PluginDetails {
+        text: details.text.clone(),
+        shots: (details.shots.iter().enumerate())
+            .filter(|_| served)
+            .map(|(n, shot)| PluginShot {
+                src: format!("/plugin/{}/shot/{n}", m.id),
+                caption: shot.caption.clone(),
+            })
+            .collect(),
+    })
+}
+
 /// A `[ui]` manifest held to its package directory `code` (`None`, a
 /// compiled-in plugin, whose window half the window compiles in and whose
 /// `[ui]` holds pane kinds alone), and the `GET /read/plugins` row's `ui` key
@@ -1223,7 +1239,10 @@ fn register(
     entry: Entry<'_>,
 ) -> Result<Option<taji_host::Process>, String> {
     let ui = framed(&manifest, code)?;
-    let code = manifest.ui.as_ref().and(code).map(Path::to_path_buf);
+    let code = (manifest.ui.is_some() || manifest.details.is_some())
+        .then_some(code)
+        .flatten()
+        .map(Path::to_path_buf);
     let (native, boot_vendors, seat_vendors, process, state_dir) = match entry {
         Entry::Boot(native, vendors, state_dir) => (native, Some(vendors), None, None, state_dir),
         Entry::Seat(process, vendors) => (None, None, Some(vendors), process, None),
@@ -2943,7 +2962,8 @@ impl Registry {
     pub fn ui(&self, id: &str) -> Option<(PathBuf, Manifest)> {
         let (plugin, code, manifest) = {
             let t = read(&self.tables);
-            let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+            let (_, p) =
+                (t.added()).find(|(_, p)| p.manifest.id == id && p.manifest.ui.is_some())?;
             (p.plugin.clone(), p.code.clone()?, p.manifest.clone())
         };
         self.enabled(&*plugin, &manifest).ok()?;
@@ -2957,6 +2977,19 @@ impl Registry {
         let t = read(&self.tables);
         let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
         Some((p.mark.clone()?, p.manifest.mark.clone()?))
+    }
+
+    /// The file of `id`'s `n`th declared shot, at most
+    /// [`taji_plugin::SHOT_BYTES`]: read off its package at each ask, never
+    /// held. Any seated plugin's, enabled or not.
+    #[must_use]
+    pub fn shot(&self, id: &str, n: usize) -> Option<PathBuf> {
+        let t = read(&self.tables);
+        let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+        let path = (p.code.as_ref()?).join(&p.manifest.details.as_ref()?.shots.get(n)?.file);
+        let small = std::fs::metadata(&path)
+            .is_ok_and(|file| file.is_file() && file.len() <= taji_plugin::SHOT_BYTES);
+        small.then_some(path)
     }
 
     /// Whether `kind`, `<plugin id>.<word>`, is a `[[ui.panes]]` row of the
@@ -3001,6 +3034,7 @@ impl Registry {
                     kind: p.kind,
                     mark: p.mark_row.clone(),
                     card: m.card.as_ref().map(PluginCard::from),
+                    details: details_row(m, p.code.is_some()),
                     source: p.row.source,
                     publisher: p.row.publisher.clone(),
                     sandbox: p.row.sandbox.clone(),
@@ -3091,6 +3125,7 @@ impl Registry {
                 kind: PluginKind::Data,
                 mark: None,
                 card: m.card.as_ref().map(PluginCard::from),
+                details: details_row(m, false),
                 source,
                 publisher: None,
                 sandbox: None,

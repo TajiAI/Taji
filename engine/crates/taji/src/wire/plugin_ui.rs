@@ -3,7 +3,8 @@
 //! document loads: a packed bundle, or a transformed pane's modules
 //! (`.pane/`) under `ui/<nonce>/<N>/`, which import Taji's frame runtime,
 //! and its one sheet there;
-//! `GET /plugin/<id>/mark`, the logo it declares, and its
+//! `GET /plugin/<id>/mark`, the logo it declares,
+//! `GET /plugin/<id>/shot/<n>`, a screenshot it declares, and its
 //! chart layers' halves: `GET /plugin/<id>/layer/<name>`, the document a
 //! custom builder runs in, and `GET /plugin/<id>/shader/<word>`, a layer's
 //! shader module. No token: no answer holds a secret, and the policy each
@@ -135,6 +136,9 @@ pub fn page(rest: &str, origin: &str, own: &str, plugins: &Registry) -> (Reply, 
     if asked == "mark" {
         return mark(id, plugins);
     }
+    if let Some(n) = asked.strip_prefix("shot/") {
+        return shot(id, n, plugins);
+    }
     let Some((code, manifest)) = plugins.ui(id) else {
         return (super::no_route(), no_store);
     };
@@ -255,6 +259,35 @@ fn mark(id: &str, plugins: &Registry) -> (Reply, String) {
     let policy =
         "Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'\r\n";
     (reply, no_store + policy)
+}
+
+/// `<id>`'s `n`th declared shot, enabled or not, under the mark's policy:
+/// `n` indexes its manifest's `shots`, so no path is the request's.
+fn shot(id: &str, n: &str, plugins: &Registry) -> (Reply, String) {
+    let no_store = "Cache-Control: no-store\r\n".to_string();
+    // Digits alone: `parse` would take `+0`.
+    let body = (n
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| n.parse().ok()))
+    .flatten()
+    .and_then(|n| plugins.shot(id, n))
+    .and_then(|path| std::fs::read(path).ok());
+    let Some(body) = body else {
+        return (super::no_route(), no_store);
+    };
+    let reply = Reply {
+        status: 200,
+        content_type: "image/png",
+        body,
+        pending: None,
+        served: Vec::new(),
+        data_origin: Vec::new(),
+    };
+    (
+        reply,
+        no_store + "Content-Security-Policy: sandbox; default-src 'none'\r\n",
+    )
 }
 
 /// Whether `rest`, the path past `/plugin/`, names a seated written plugin:
@@ -851,6 +884,86 @@ mod tests {
         // Enabled or not, a seated plugin's mark is its own.
         registry.unseat("solo");
         assert_eq!(page("solo/mark", O, O, &registry).0.status, 404);
+    }
+
+    #[test]
+    fn a_declared_shot_is_served_by_its_index_enabled_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = windowed(
+            "solo",
+            "[details]\ntext = \"One.\\n\\nTwo.\"\nshots = [{ file = \"ui/shot-a.png\", caption = \"A\" }]\n",
+        );
+        let files = ["ui/index.js", "ui/levels.svg", "ui/shot-a.png"];
+        let code = package(dir.path(), "solo", &manifest, &files);
+        // No `[ui]`: its package directory is kept for its `[details]` alone.
+        let plain = "id = \"plain\"\nname = \"Plain\"\nversion = \"0.1.0\"\n\n[details]\ntext = \"T\"\nshots = [{ file = \"ui/big.png\", caption = \"B\" }, { file = \"ui/gone.png\", caption = \"G\" }]\n";
+        let plain_code = package(dir.path(), "plain", plain, &[]);
+        let over = vec![0; usize::try_from(taji_plugin::SHOT_BYTES).unwrap() + 1];
+        std::fs::write(plain_code.join("ui/big.png"), over).unwrap();
+        let (wake, _) = crate::data::wake_lanes();
+        let registry = Registry::new(&wake, None);
+        let plugin = of(&manifest);
+        (registry.seat(plugin.clone(), None, Some(&code), Default::default())).expect("seated");
+        (registry.seat(of(plain), None, Some(&plain_code), Default::default())).expect("seated");
+        // Compiled in: no package directory, so its declared shot is not served.
+        let inside = "id = \"inside\"\nname = \"Inside\"\nversion = \"0.1.0\"\n\n[details]\ntext = \"T\"\nshots = [{ file = \"ui/shot-a.png\", caption = \"A\" }]\n";
+        (registry.seat(of(inside), None, None, Default::default())).expect("seated");
+        let bare = "id = \"bare\"\nname = \"Bare\"\nversion = \"0.1.0\"\n";
+        (registry.seat(of(bare), None, None, Default::default())).expect("seated");
+        plugin.off(true);
+        assert_eq!(page("solo/frame", O, O, &registry).0.status, 404);
+        let (reply, head) = page("solo/shot/0", O, O, &registry);
+        assert_eq!(
+            (reply.status, reply.content_type, reply.body.as_slice()),
+            (200, "image/png", &b"ui/shot-a.png"[..])
+        );
+        assert_eq!(
+            head,
+            "Cache-Control: no-store\r\nContent-Security-Policy: sandbox; default-src 'none'\r\n"
+        );
+        let rows = crate::plugin::tests::rows_of(&registry);
+        crate::wire::answers::conforms(
+            "GET",
+            "/read/plugins",
+            "",
+            200,
+            "application/json",
+            &rows.to_string(),
+        )
+        .unwrap_or_else(|fault| panic!("{fault}"));
+        let details = |id: &str| {
+            let row = (rows.as_array().unwrap().iter()).find(|row| row["id"] == id);
+            row.unwrap()["details"].clone()
+        };
+        assert_eq!(
+            details("solo"),
+            serde_json::json!({"text": "One.\n\nTwo.", "shots": [{"src": "/plugin/solo/shot/0", "caption": "A"}]})
+        );
+        assert_eq!(
+            details("inside"),
+            serde_json::json!({"text": "T", "shots": []})
+        );
+        assert_eq!(details("bare"), serde_json::Value::Null);
+        for path in [
+            "solo/shot/1",
+            "solo/shot/x",
+            "solo/shot/",
+            "solo/shot/+0",
+            "solo/shot/0/",
+            "solo/shot/../taji-plugin.toml",
+            "solo/ui/shot-a.png",
+            "bare/shot/0",
+            "inside/shot/0",
+            "nobody/shot/0",
+            // Over 1 MiB, and a declared file its package lacks.
+            "plain/shot/0",
+            "plain/shot/1",
+            "plain/frame",
+        ] {
+            assert_eq!(page(path, O, O, &registry).0.status, 404, "{path}");
+        }
+        registry.unseat("solo");
+        assert_eq!(page("solo/shot/0", O, O, &registry).0.status, 404);
     }
 
     #[test]

@@ -101,6 +101,8 @@ pub struct Plugin {
     pub mark: Option<PluginMark>,
     /// Its manifest's `[card]`; `null` without one.
     pub card: Option<PluginCard>,
+    /// Its manifest's `[details]`; `null` without one.
+    pub details: Option<PluginDetails>,
     pub source: PluginSource,
     /// Who published it, on an installed one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -406,6 +408,25 @@ pub struct PluginMark {
     pub src: String,
     /// A scale that sits it level with the others; `null` for none.
     pub optical: Option<serde_json::Number>,
+}
+
+/// What a plugin's detail view says and shows of it, as its manifest's
+/// `[details]` says.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PluginDetails {
+    /// Its description in plain text, never markup, paragraphs split on blank lines.
+    pub text: String,
+    /// Its screenshots; none on a plugin that is not seated or has no package directory.
+    pub shots: Vec<PluginShot>,
+}
+
+/// One screenshot of a plugin.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PluginShot {
+    /// Its `GET /plugin/<id>/shot/<n>` path, a PNG: no token.
+    pub src: String,
+    /// What it shows.
+    pub caption: String,
 }
 
 /// What a plugin gives and needs, in a few words each, as its manifest's
