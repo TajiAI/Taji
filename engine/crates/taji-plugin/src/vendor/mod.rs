@@ -109,6 +109,8 @@ pub struct Facts {
     pub kinds: &'static [FundamentalKind],
     /// The hotlists it scans.
     pub hotlists: &'static [Hotlist],
+    /// The slugs of its own named lists, asked `screener?list=<id>:<slug>`.
+    pub named_lists: &'static [&'static str],
     /// The reads its details rows map.
     pub details_from: &'static [DataProduct],
     /// Whether its details rows are its own call's ([`Source::details`]),
@@ -280,6 +282,7 @@ impl Facts {
         market_wide: &[],
         kinds: &[],
         hotlists: &[],
+        named_lists: &[],
         details_from: &[],
         own_details: false,
         sessions: &[],

@@ -708,9 +708,10 @@ pub(crate) fn word_value(word: &taji_plugin::Word, raw: &str) -> Result<Value, S
 }
 
 /// A `screener` ask's hotlist words: `list` one of the standard
-/// hotlists ([`products::HOTLISTS`]), on equities, alone of the scan words a provider
-/// names its own scan by; `market` only beside it. Which provider ranks it on
-/// that market is the hub's (`products::why_not`).
+/// hotlists ([`products::HOTLISTS`]) or a provider-named list
+/// ([`products::named_list`]), on equities, alone of the scan words a provider
+/// names its own scan by; `market` only beside a standard one. Which provider
+/// ranks it on that market, or names it, is the hub's (`products::why_not`).
 fn hotlist_words(class: InstrumentClass, rest: &BTreeMap<String, String>) -> Result<(), Reply> {
     let Some(list) = rest.get("list") else {
         return match rest.contains_key("market") {
@@ -718,10 +719,16 @@ fn hotlist_words(class: InstrumentClass, rest: &BTreeMap<String, String>) -> Res
             false => Ok(()),
         };
     };
-    if !products::HOTLISTS.contains(&list.as_str()) {
+    let named = products::named_list(list).is_some();
+    if !named && !products::HOTLISTS.contains(&list.as_str()) {
         return Err(bad_ask(format!(
-            "list {list}: one of {}",
+            "list {list}: one of {}, or <provider>:<slug>",
             products::HOTLISTS.join(" ")
+        )));
+    }
+    if named && rest.contains_key("market") {
+        return Err(bad_ask(format!(
+            "list {list} is its provider's; not market"
         )));
     }
     if class != InstrumentClass::Equity {
@@ -6289,9 +6296,10 @@ pub(super) mod tests {
         assert_eq!(texts(&g.symbols), ["index:$SPX"]);
     }
 
-    /// A hotlist is asked by a standard list id, on equities, its scan the
-    /// provider's: an unknown list, another class, a vendor's scan word beside
-    /// it, or a market without it is a 400 naming why.
+    /// A hotlist is asked by a standard list id or a provider-named one, on
+    /// equities, its scan the provider's: an unknown list, another class, a
+    /// vendor's scan word beside it, a market without it or beside a named
+    /// list is a 400 naming why.
     #[test]
     fn a_hotlist_is_asked_by_its_list() {
         let (ask, policy) = parse_product(
@@ -6304,7 +6312,20 @@ pub(super) mod tests {
         assert_eq!(policy.provider, None);
         assert_eq!(ask.words["list"], "volume_gainers");
         assert_eq!(ask.words["market"], "NASDAQ");
+        let (ask, _) = parse_product(
+            DataProduct::Screener,
+            "class=equity&list=acme:top-100",
+            NOW,
+            no_state(),
+        )
+        .expect("a provider-named list");
+        assert_eq!(ask.words["list"], "acme:top-100");
         for (query, said) in [
+            (
+                "class=equity&list=acme:top-100&market=NASDAQ",
+                "is its provider's; not market",
+            ),
+            ("class=equity&list=acme:", "or <provider>:<slug>"),
             (
                 "class=equity&list=top_movers",
                 "list top_movers: one of volume_gainers",

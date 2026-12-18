@@ -223,6 +223,26 @@ pub const HOTLISTS: [&str; 11] = [
     "trade_count_leaders",
 ];
 
+/// A provider-named list's provider and slug: `list=<provider>:<slug>`, a
+/// list that provider alone names and serves; `None` for a standard hotlist.
+#[must_use]
+pub fn named_list(list: &str) -> Option<(&str, &str)> {
+    list.split_once(':')
+        .filter(|(provider, slug)| !provider.is_empty() && !slug.is_empty())
+}
+
+/// Why `provider`, declaring `slugs`, does not serve the named `list`
+/// ([`named_list`]): another provider's, or a slug it does not declare.
+fn named_why(provider: &str, slugs: &[&str], (named, slug): (&str, &str)) -> Option<String> {
+    if named != provider {
+        return Some(format!("the list is {named}'s"));
+    }
+    (!slugs.contains(&slug)).then(|| match slugs {
+        [] => format!("names no lists; not {slug}"),
+        _ => format!("names no list {slug}: one of {}", slugs.join(" ")),
+    })
+}
+
 /// The hotlists `provider` ranks: its source file's `HOTLISTS`.
 fn hotlists(provider: ProviderId) -> &'static [Hotlist] {
     super::plugin::facts(provider).map_or(&[], |facts| facts.hotlists)
@@ -265,7 +285,7 @@ pub(crate) fn hotlist_rank(
 }
 
 /// `ask` as `provider` is asked it: a hotlist's `list` and `market` its own
-/// scan words; any other ask as it is.
+/// scan words; any other ask, a provider-named list's among them, as it is.
 fn scan_of(provider: ProviderId, ask: &Unit) -> Unit {
     let mut ask = ask.clone();
     if ask.product != DataProduct::Screener {
@@ -274,6 +294,10 @@ fn scan_of(provider: ProviderId, ask: &Unit) -> Unit {
     let Some(list) = ask.words.remove("list") else {
         return ask;
     };
+    if named_list(&list).is_some() {
+        ask.words.insert("list".to_string(), list);
+        return ask;
+    }
     let market = ask.words.remove("market");
     let words = hotlist(provider, &list, market.as_deref().unwrap_or(EVERY_US))
         .map_or(&[][..], |h| h.words);
@@ -381,9 +405,19 @@ pub(crate) fn why_not(
     if product == DataProduct::Screener
         && let Some(list) = word("list")
     {
-        let market = word("market").unwrap_or(EVERY_US);
-        if hotlist(provider, list, market).is_none() {
-            return Some(format!("ranks no {list} on {market}"));
+        let why = match named_list(list) {
+            Some(named) => {
+                let slugs = facts.map_or(&[][..], |facts| facts.named_lists);
+                named_why(provider.wire(), slugs, named)
+            }
+            None => {
+                let market = word("market").unwrap_or(EVERY_US);
+                (hotlist(provider, list, market).is_none())
+                    .then(|| format!("ranks no {list} on {market}"))
+            }
+        };
+        if why.is_some() {
+            return why;
         }
     }
     if product == DataProduct::Search
@@ -3403,6 +3437,61 @@ mod tests {
                 "{word}"
             );
         }
+    }
+
+    /// A provider-named list is passed over by every provider but the named
+    /// one, which serves only a slug it declares, its own words unchanged.
+    #[test]
+    fn a_named_list_is_its_providers_alone() {
+        assert_eq!(named_list("acme:top-100"), Some(("acme", "top-100")));
+        for standard in ["volume_gainers", ":top-100", "acme:"] {
+            assert_eq!(named_list(standard), None, "{standard}");
+        }
+        let slugs = ["top-100", "new-on-the-street"];
+        assert_eq!(named_why("acme", &slugs, ("acme", "top-100")), None);
+        assert_eq!(
+            named_why("other", &slugs, ("acme", "top-100")).as_deref(),
+            Some("the list is acme's")
+        );
+        assert_eq!(
+            named_why("acme", &slugs, ("acme", "nope")).as_deref(),
+            Some("names no list nope: one of top-100 new-on-the-street")
+        );
+        assert_eq!(
+            named_why("acme", &[], ("acme", "nope")).as_deref(),
+            Some("names no lists; not nope")
+        );
+
+        let mut ask = now_ask(DataProduct::Screener, Equity);
+        ask.words = BTreeMap::from([("list".to_string(), "acme:top-100".to_string())]);
+        assert_eq!(scan_of(taji_alpaca::provider(), &ask).words, ask.words);
+        let alpaca = taji_alpaca::provider();
+        assert_eq!(
+            why_not(
+                alpaca,
+                Equity,
+                DataProduct::Screener,
+                None,
+                EquitySession::Regular,
+                Span::History,
+                &[("list", "acme:top-100")],
+            )
+            .as_deref(),
+            Some("the list is acme's")
+        );
+        assert_eq!(
+            why_not(
+                alpaca,
+                Equity,
+                DataProduct::Screener,
+                None,
+                EquitySession::Regular,
+                Span::History,
+                &[("list", "alpaca:top-100")],
+            )
+            .as_deref(),
+            Some("names no lists; not top-100")
+        );
     }
 
     /// A hotlist names a standard list, never a vendor's scan: each linked
