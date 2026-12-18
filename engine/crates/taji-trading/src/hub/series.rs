@@ -2,9 +2,11 @@
 //! series with its gaps ([`coverage`]). Its base is the minute (a seconds
 //! series' the second, [`super::feed::base`]), named minutes below. A gap is found on an event (a read
 //! landing, a stream span breaking, a span's first close) and asked once per
-//! span, and again the second its provider holds through its end
-//! ([`super::held_from`]), a deadline on the hub's clock that needs no live
-//! close; never polled. What stays unfilled is reported.
+//! span, and again the second its providers hold through its end
+//! ([`super::held_from`]); one still a gap then is asked again on a backoff
+//! ([`ASKS`]), never before a vendor's `rest_after`. Each ask is a deadline
+//! on the hub's clock that needs no live close. What stays unfilled is
+//! reported.
 //!
 //! The stream vouches spans for this series alone, in memory. A span opens at
 //! the base after each break, a delayed feed's delay before it: the hold
@@ -61,6 +63,12 @@ const DAY_EVERY_S: i64 = 60;
 
 /// How long a forming-day read may take before it counts as refused.
 const DAY_READ: Duration = Duration::from_secs(5);
+
+/// The asks of one gap, once its end is complete, per span: the first
+/// [`BACKOFF_S`] after the one before, doubling to [`BACKOFF_CAP_S`].
+const ASKS: u32 = 6;
+const BACKOFF_S: i64 = 60;
+const BACKOFF_CAP_S: i64 = 900;
 
 pub use taji_plugin::vendor::Day;
 
@@ -139,16 +147,18 @@ pub struct Series {
     /// scroll-back that would is refused with it, and the gaps state the span
     /// it cut off.
     seam: Option<Seam>,
-    /// Each gap a fill asked for since the last span's first close, and
-    /// whether its end was complete then ([`Self::complete`]).
-    tried: BTreeMap<(i64, i64), bool>,
+    /// Each gap a fill asked for since the last span's first close; a gap
+    /// inside one asked is that ask's ([`Self::tried`]).
+    tried: BTreeMap<(i64, i64), Tried>,
     /// The upper level's and the minute level's gaps a fill was refused for,
     /// until a read of them answers: a refused read may still have stored
     /// its bars, so the store would vouch them.
     refused: Refusals,
-    /// The wall second the next gap still to ask turns complete
-    /// ([`Self::due`]), as of the last [`Self::recompute`].
+    /// The wall second the next gap is asked ([`Self::due`]), as of the last
+    /// [`Self::recompute`].
     due: Option<i64>,
+    /// No fill asks before this wall second: a vendor's latest `rest_after`.
+    rest: i64,
     sent: Vec<(i64, i64)>,
     /// The wall second of the last forming-day read.
     day_at: Option<i64>,
@@ -228,6 +238,7 @@ impl Hub {
             tried: BTreeMap::new(),
             refused: (Vec::new(), Vec::new()),
             due: None,
+            rest: i64::MIN,
             sent: Vec::new(),
             day_at: None,
             held: None,
@@ -820,6 +831,7 @@ impl Series {
         }
         // To `now`, not through its second: the bar opening in it is the stream's, forming.
         let mut got = self.paged(tf, from, now, ranked).await;
+        self.rested(&got);
         self.floored(from, &got);
         while let Err(ReadError::Seam { at, .. }) = &got {
             if *at <= from {
@@ -901,6 +913,7 @@ impl Series {
         if let Some(day) = self.day().await {
             self.out.push_back(SeriesEvent::Day(day.unwrap_or(None)));
         }
+        self.recompute();
     }
 
     /// The last session a daily series' bar ended in by now, where `bars`
@@ -1017,7 +1030,8 @@ impl Series {
     }
 
     /// The 1m bars from `from`, else from today's session open, on the
-    /// stream's provider, set as the minute level; none on a day with no session.
+    /// stream's provider where it serves them, else unpinned, set as the
+    /// minute level; none on a day with no session.
     async fn seed(&mut self, from: Option<i64>) -> Vec<OHLCV> {
         let now = self.hub.wall();
         let open = from
@@ -1027,7 +1041,9 @@ impl Series {
                     .map(|session| session.open)
             })
             .filter(|open| *open < now);
-        let provider = (self.stream).or(self.upper.as_ref().and_then(|upper| upper.provider));
+        let provider = (self.stream)
+            .or(self.upper.as_ref().and_then(|upper| upper.provider))
+            .filter(|provider| self.serves_base(*provider, now));
         let Some(open) = open else {
             self.minutes = Level::new(provider, self.base(), i64::MAX);
             return Vec::new();
@@ -1039,7 +1055,9 @@ impl Series {
             ..self.policy
         };
         // To `now`, not through its second, as [`Self::first`].
-        let mut minutes = match self.read(self.base(), open, now, &policy).await {
+        let got = self.read(self.base(), open, now, &policy).await;
+        self.rested(&got);
+        let mut minutes = match got {
             Ok(read) => {
                 if let Some(line) = self.seeding.note(None) {
                     log::info!("series {}: {line}", self.ask.symbol);
@@ -1063,6 +1081,24 @@ impl Series {
         self.minutes = level;
         minutes.retain(|bar| self.kept(bar));
         minutes
+    }
+
+    /// Whether `provider` serves the history of the series' base tier.
+    fn serves_base(&self, provider: ProviderId, now: i64) -> bool {
+        let Some(class) = self.ask.symbol.class() else {
+            return false;
+        };
+        let g = Get {
+            timeframe: Some(self.base()),
+            session: Some(self.read_session(self.base(), now)),
+            ..Get::new(DataProduct::Bars, vec![self.ask.symbol.clone()], now)
+        };
+        let pinned = Policy {
+            provider: Some(provider),
+            ..self.policy
+        };
+        (self.hub.source(&g, products::Span::History, class, &pinned))
+            .is_ok_and(|ranked| ranked.contains(&provider))
     }
 
     /// Whether this is an equity's `24h` series, whose provider may change at
@@ -1208,72 +1244,134 @@ impl Series {
     }
 
     /// Whether `gap` at `tf` is asked: not since the last span's first close,
-    /// or asked before its end was complete and complete now.
+    /// or its next ask has come ([`Self::next_ask`]).
     fn asks(&self, gap: (i64, i64), tf: Timeframe) -> bool {
-        match self.tried.get(&gap) {
-            None => true,
-            Some(&was) => !was && self.complete(gap.1, tf),
-        }
+        self.tried(gap).is_none()
+            || (self.next_ask(gap, tf)).is_some_and(|at| at <= self.hub.wall())
     }
 
-    /// Records `gap` at `tf` asked now.
+    /// The narrowest ask `gap` lies inside: a gap a fill shrank keeps its ask.
+    fn tried(&self, gap: (i64, i64)) -> Option<&Tried> {
+        (self.tried.iter())
+            .filter(|((from, to), _)| *from <= gap.0 && gap.1 <= *to)
+            .min_by_key(|((from, to), _)| to - from)
+            .map(|(_, tried)| tried)
+    }
+
+    /// Records `gap` at `tf` asked now: once complete, the next ask a
+    /// backoff after it.
     fn ask(&mut self, gap: (i64, i64), tf: Timeframe) {
-        let complete = self.complete(gap.1, tf);
-        self.tried.insert(gap, complete);
+        let complete = self.complete(gap, tf);
+        let asks = self.tried(gap).map_or(0, |tried| tried.asks) + u32::from(complete);
+        let wait = BACKOFF_S << asks.saturating_sub(1).min(4);
+        let at = self.hub.wall() + wait.min(BACKOFF_CAP_S);
+        self.tried.insert(gap, Tried { complete, asks, at });
     }
 
-    /// Whether the provider `tf`'s level reads off holds all before `end`
-    /// now ([`super::held_through`]); off no provider, the store's, it does.
-    fn complete(&self, end: i64, tf: Timeframe) -> bool {
-        let level = if base_tier(&self.ask.symbol, tf) {
+    /// No fill asks before the vendor's `rest_after` of `got`.
+    fn rested(&mut self, got: &Result<Read, ReadError>) {
+        let rest = match got {
+            Ok(read) => read.rest_after,
+            Err(e) => rest_after(e),
+        };
+        self.rest = self.rest.max(rest.unwrap_or(i64::MIN));
+    }
+
+    /// The level `tf`'s gaps are of.
+    fn level_of(&self, tf: Timeframe) -> &Level {
+        if base_tier(&self.ask.symbol, tf) {
             &self.minutes
         } else {
             self.upper.as_ref().unwrap_or(&self.minutes)
-        };
-        let (Some(provider), Some(class)) = (level.provider, self.ask.symbol.class()) else {
-            return true;
-        };
-        let symbol = self.ask.symbol.key();
-        super::held_through(
-            provider,
-            (&symbol, class, self.ask.session),
-            Interval::of_item(tf, &self.ask.symbol),
-            self.hub.wall(),
-        ) >= end
+        }
     }
 
-    /// Whether a gap's end turned complete since it was asked, or since it
-    /// appeared: a fill asked again on this close.
+    /// Whether `provider` holds the series at `tf` through `end` now
+    /// ([`super::held_through`]), and the wall second it first does: its
+    /// lateness past the tier's bar boundary at or after `end`
+    /// ([`super::held_from`]). The series reads a provider's lateness here
+    /// alone.
+    fn holds(
+        &self,
+        provider: ProviderId,
+        class: InstrumentClass,
+        tf: Timeframe,
+        end: i64,
+    ) -> (bool, i64) {
+        let symbol = self.ask.symbol.key();
+        let on = (symbol.as_str(), class, self.ask.session);
+        let interval = Interval::of_item(tf, &self.ask.symbol);
+        let through = super::held_through(provider, on, interval, self.hub.wall());
+        let boundary = super::tier_ceil(super::tape(on, interval), interval, end);
+        (through >= end, super::held_from(provider, class, boundary))
+    }
+
+    /// Whether every provider `gap` of `tf`'s level waits on
+    /// ([`Level::providers`]) holds all before its end now; off no provider,
+    /// the store's, it does.
+    fn complete(&self, gap: (i64, i64), tf: Timeframe) -> bool {
+        let Some(class) = self.ask.symbol.class() else {
+            return true;
+        };
+        (self.level_of(tf).providers(gap).into_iter())
+            .all(|provider| self.holds(provider, class, tf, gap.1).0)
+    }
+
+    /// Whether a provider `gap` of `tf`'s level waits on is metered: never
+    /// asked on a deadline.
+    fn metered(&self, gap: (i64, i64), tf: Timeframe) -> bool {
+        (self.level_of(tf).providers(gap).into_iter()).any(products::metered)
+    }
+
+    /// The wall second `gap` at `tf` is asked next, `None` until a span's
+    /// first close. Not asked since that close, or asked before its end was
+    /// complete: once complete, a bar past its end, as a close would see it;
+    /// intraday, else, the second its latest provider holds through it.
+    /// Asked complete and still a gap: its backoff, while [`ASKS`] remain and
+    /// no provider is metered. Never before a vendor's `rest_after`.
+    fn next_ask(&self, gap: (i64, i64), tf: Timeframe) -> Option<i64> {
+        let class = self.ask.symbol.class()?;
+        let at = match self.tried(gap) {
+            Some(tried) if tried.complete => {
+                (tried.asks < ASKS && !self.metered(gap, tf)).then_some(tried.at)?
+            }
+            _ if self.complete(gap, tf) => gap.1 + self.base().seconds(),
+            _ => {
+                let providers = self.level_of(tf).providers(gap).into_iter();
+                let at = providers.map(|provider| self.holds(provider, class, tf, gap.1).1);
+                at.max()
+                    .filter(|at| tf.is_intraday() && *at > self.hub.wall())?
+            }
+        };
+        Some(at.max(self.rest))
+    }
+
+    /// Whether a gap's next ask has come: a fill asked on this close.
     fn ripe(&self) -> bool {
         let (upper, minutes) = self.levels();
-        let ripe = |gap: &(i64, i64), tf| self.asks(*gap, tf) && self.complete(gap.1, tf);
+        let now = self.hub.wall();
+        let ripe = |gap: &(i64, i64), tf| self.next_ask(*gap, tf).is_some_and(|at| at <= now);
         minutes.iter().any(|gap| ripe(gap, self.base()))
             || upper.iter().any(|gap| ripe(gap, self.ask.timeframe))
     }
 
-    /// The wall second the first intraday gap not asked since its provider
-    /// held through its end turns complete ([`super::held_from`]).
+    /// The wall second of the first gap's next ask ([`Self::next_ask`]) off
+    /// no metered provider.
     fn due(&self) -> Option<i64> {
-        let class = self.ask.symbol.class()?;
         let (upper, minutes) = self.levels();
-        let now = self.hub.wall();
-        let at = |gap: &(i64, i64), tf: Timeframe, level: &Level| {
-            let asked = self.tried.get(gap) == Some(&true);
-            let waits = tf.is_intraday() && !asked && !self.complete(gap.1, tf);
-            let at = super::held_from(level.provider.filter(|_| waits)?, class, gap.1);
-            // Past already and incomplete, the gap ends off its tier's grid: left to the next close.
-            (at > now).then_some(at)
+        let at = |gap: &(i64, i64), tf| {
+            (!self.metered(*gap, tf))
+                .then(|| self.next_ask(*gap, tf))
+                .flatten()
         };
         let tf = self.ask.timeframe;
-        let upper = (upper.iter()).filter_map(|gap| at(gap, tf, self.upper.as_ref()?));
-        (minutes
-            .iter()
-            .filter_map(|gap| at(gap, self.base(), &self.minutes)))
-        .chain(upper)
-        .min()
+        let upper = upper.iter().filter_map(|gap| at(gap, tf));
+        (minutes.iter().filter_map(|gap| at(gap, self.base())))
+            .chain(upper)
+            .min()
     }
 
-    /// [`Self::due`] has come: what turned complete is filled.
+    /// [`Self::due`] has come: what is ripe is filled.
     async fn ripened(&mut self) {
         if self.ripe() {
             self.fill().await;
@@ -1284,24 +1382,33 @@ impl Series {
     /// Each gap [`Self::asks`], once, read checking the joins at both its
     /// edges and between them: a minute one's bars sent as closes, an upper
     /// one's as the history sent again. A refused one, a seam's too, sends no
-    /// bar, moves no floor, and stays a gap until a read of it answers. The
-    /// minute level's tip, once filled, is vouched as the store holds it.
+    /// bar, moves no floor, and stays a gap until a read of it answers. None
+    /// is asked before a vendor's `rest_after`. The minute level's tip, once
+    /// a stream close follows it and every gap past it is filled, is vouched
+    /// as the store holds it.
     pub(super) async fn fill(&mut self) {
+        if self.hub.wall() < self.rest {
+            return;
+        }
         let (upper, minutes) = self.levels();
-        let refresh = self.minutes.tip.is_some();
-        let mut refused = false;
+        let tip = self.minutes.tip;
+        // The stretch past the tip is confirmed by a stream close and an answer for each gap in it.
+        let mut confirmed = self.spans.all().iter().any(|(start, end)| start < end);
         for gap in minutes {
             if !self.asks(gap, self.base()) {
+                confirmed &= tip.is_none_or(|tip| gap.1 <= tip);
                 continue;
             }
             self.ask(gap, self.base());
             let policy = Policy {
                 provider: self.minutes.pin().or(self.policy.provider),
-                refresh,
+                refresh: tip.is_some(),
                 joins: Some(gap),
                 ..self.policy
             };
-            match self.read(self.base(), gap.0, gap.1, &policy).await {
+            let got = self.read(self.base(), gap.0, gap.1, &policy).await;
+            self.rested(&got);
+            match got {
                 Ok(read) => {
                     forget(&mut self.refused.1, gap);
                     self.minutes.dataset = self.minutes.dataset.take().or(read.dataset);
@@ -1312,13 +1419,13 @@ impl Series {
                     }
                 }
                 Err(e) => {
-                    refused = true;
+                    confirmed = false;
                     self.refused.1 = store::union(&self.refused.1, gap);
                     log::info!("series {}: {gap:?} unfilled: {e:?}", self.ask.symbol);
                 }
             }
         }
-        if !refused {
+        if confirmed {
             self.minutes.tip = None;
         }
         (self.minutes)
@@ -1336,7 +1443,9 @@ impl Series {
                 joins: Some(gap),
                 ..self.policy
             };
-            match self.read(self.ask.timeframe, gap.0, gap.1, &policy).await {
+            let got = self.read(self.ask.timeframe, gap.0, gap.1, &policy).await;
+            self.rested(&got);
+            match got {
                 Ok(_) => {
                     forget(&mut self.refused.0, gap);
                     landed = true;
@@ -1583,13 +1692,15 @@ impl Seam {
     }
 }
 
-/// One answer's bars, provider, store series, basis and segments.
+/// One answer's bars, provider, store series, basis and segments, and when
+/// a vendor that rate limited part of it may be asked again.
 struct Read {
     bars: Vec<OHLCV>,
     provider: Option<ProviderId>,
     dataset: Option<String>,
     basis: Option<Adjustment>,
     segments: Vec<Segment>,
+    rest_after: Option<i64>,
 }
 
 impl Read {
@@ -1602,8 +1713,28 @@ impl Read {
             basis: word(meta::ADJUSTMENT).and_then(taji_brokerage::adjustment_of_word),
             provider: part.provider,
             segments: part.segments,
+            rest_after: part.error.as_ref().and_then(rest_after),
         }
     }
+}
+
+/// A rate limit's `rest_after`.
+fn rest_after(e: &ReadError) -> Option<i64> {
+    match e {
+        ReadError::RateLimited { rest_after, .. } => *rest_after,
+        _ => None,
+    }
+}
+
+/// A gap's asks since the last span's first close.
+#[derive(Debug, Clone, Copy)]
+struct Tried {
+    /// Whether its end was complete at the last ask ([`Series::complete`]).
+    complete: bool,
+    /// The asks made of it while complete.
+    asks: u32,
+    /// Asked complete, no ask before this wall second: the backoff after it.
+    at: i64,
 }
 
 /// What one store series, or a composed read's members' together, vouches
@@ -1640,6 +1771,20 @@ impl Level {
     /// crosses the seams.
     fn pin(&self) -> Option<ProviderId> {
         self.provider.filter(|_| self.segments.is_empty())
+    }
+
+    /// The providers whose lateness `gap` waits on: a composed level's
+    /// members answering inside it, else its own.
+    fn providers(&self, gap: (i64, i64)) -> Vec<ProviderId> {
+        let inside: Vec<ProviderId> = (self.segments.iter())
+            .filter(|s| s.from_utc < gap.1 && gap.0 < s.to_utc)
+            .map(|s| s.provider)
+            .collect();
+        if inside.is_empty() {
+            self.provider.into_iter().collect()
+        } else {
+            inside
+        }
     }
 
     fn vouched(&self) -> Vec<(i64, i64)> {
@@ -1897,9 +2042,10 @@ mod tests {
     /// A vendor's minutes and daily bars, a minute at or past `out_before`
     /// not out yet; every read refused while `refuse` holds, and one over
     /// `refused_at`, and one starting at or past `slow_from` answered once
-    /// `slow_after` reads have begun (a fast read answers as it begins). Keeps
-    /// the start of each read in the order answered, with its span and bars,
-    /// and the most reads in flight at once.
+    /// `slow_after` reads have begun (a fast read answers as it begins), each
+    /// `pause_s` on tokio's clock; the next read over `limited`'s instant
+    /// rate limited from it. Keeps the start of each read in the order
+    /// answered, with its span and bars, and the most reads in flight at once.
     struct Tape {
         bars: BTreeMap<i64, OHLCV>,
         days: BTreeMap<i64, OHLCV>,
@@ -1911,6 +2057,10 @@ mod tests {
         /// clock; a tier's bars are then the minutes on its grid.
         late: std::sync::OnceLock<(std::sync::Weak<Hub>, i64)>,
         slow_after: AtomicUsize,
+        pause_s: std::sync::atomic::AtomicU64,
+        /// An instant, and the wait a read over it is told: the bars from it
+        /// land, the rest are refused.
+        limited: std::sync::Mutex<Option<(i64, u64)>>,
         begun: tokio::sync::Notify,
         answered: std::sync::Mutex<Vec<i64>>,
         spans: std::sync::Mutex<Vec<(i64, i64, usize)>>,
@@ -1936,6 +2086,8 @@ mod tests {
                 slow_from: AtomicI64::new(i64::MAX),
                 late: std::sync::OnceLock::new(),
                 slow_after: AtomicUsize::new(0),
+                pause_s: std::sync::atomic::AtomicU64::new(0),
+                limited: std::sync::Mutex::new(None),
                 begun: tokio::sync::Notify::new(),
                 answered: std::sync::Mutex::new(Vec::new()),
                 spans: std::sync::Mutex::new(Vec::new()),
@@ -1975,7 +2127,11 @@ mod tests {
                 .collect();
             let span = (start, end, bars.len());
             let slow = start >= self.slow_from.load(Ordering::Relaxed);
+            let pause = Duration::from_secs(self.pause_s.load(Ordering::Relaxed));
+            let limited =
+                super::super::lock(&self.limited).take_if(|(at, _)| (start..end).contains(at));
             Box::pin(async move {
+                tokio::time::sleep(pause).await;
                 let flying = self.flying.fetch_add(1, Ordering::Relaxed) + 1;
                 self.most.fetch_max(flying, Ordering::Relaxed);
                 self.begun.notify_waiters();
@@ -1993,7 +2149,14 @@ mod tests {
                 self.flying.fetch_sub(1, Ordering::Relaxed);
                 super::super::lock(&self.answered).push(start);
                 super::super::lock(&self.spans).push(span);
-                Ok(bars)
+                match limited {
+                    Some((from, retry_after_ms)) => Err(BrokerageError::RateLimitedPart {
+                        retry_after_ms,
+                        bars: bars.into_iter().filter(|bar| bar.time >= from).collect(),
+                        from,
+                    }),
+                    None => Ok(bars),
+                }
             })
         }
 
@@ -3475,15 +3638,72 @@ mod tests {
     }
 
     /// The owner's chart of 2026-12-18: a future's `timeframe` series from an
-    /// hour before `T0`, its history off Yahoo, whose CME bars are out 600 s
-    /// after they close, its stream the Robinhood window's off `live`, which
-    /// serves no history of a future. The hub's clock runs with tokio's from
-    /// `T0`. With the history's last bar, and the events of the window's
-    /// first close, `T0`'s, a minute later.
+    /// hour before `T0`, its history off Yahoo, whose CME bars are out `late`
+    /// seconds after they close (600 then), its stream the Robinhood window's
+    /// off `live`, which serves no history of a future. The hub's clock runs
+    /// with tokio's from `T0`. With the tape, the history's last bar, and the
+    /// events of the window's first close, `T0`'s, a minute later.
     async fn late_history_live_stream(
         live: &Arc<FakeStream>,
         timeframe: Timeframe,
-    ) -> (Arc<Hub>, tempfile::TempDir, Series, i64, Vec<SeriesEvent>) {
+        late: i64,
+    ) -> (
+        Arc<Hub>,
+        tempfile::TempDir,
+        Series,
+        Arc<Tape>,
+        i64,
+        Vec<SeriesEvent>,
+    ) {
+        late_series(live, &mes(timeframe, T0 - 3_660), late).await
+    }
+
+    /// [`late_history_live_stream`] of `ask`.
+    async fn late_series(
+        live: &Arc<FakeStream>,
+        ask: &SeriesAsk,
+        late: i64,
+    ) -> (
+        Arc<Hub>,
+        tempfile::TempDir,
+        Series,
+        Arc<Tape>,
+        i64,
+        Vec<SeriesEvent>,
+    ) {
+        let (hub, tmp, tape) = late_history(live, late);
+        let mut series = hub.series(ask, &Policy::default());
+        let SeriesEvent::History { bars, gaps, .. } = next(&mut series).await else {
+            panic!("no history first");
+        };
+        assert_eq!(gaps, [], "{gaps:?}");
+        assert_eq!(series.provider(), Some(taji_yahoo::provider()));
+        assert_eq!(
+            series.feed().map(Feed::provider),
+            Some(taji_robinhood::provider())
+        );
+        subscribed(live).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        live.publish(mes_closed(T0));
+        let seam = until(&mut series, closed_at(T0)).await;
+        let last = bars.last().expect("a history").time;
+        (hub, tmp, series, tape, last, seam)
+    }
+
+    /// The future's series at `timeframe` from `from`.
+    fn mes(timeframe: Timeframe, from: i64) -> SeriesAsk {
+        SeriesAsk {
+            symbol: format!("future:{MES}").parse().expect("an item"),
+            timeframe,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from,
+        }
+    }
+
+    /// [`late_history_live_stream`]'s hub, opening no series; its tape holds
+    /// the daily bars of the three sessions before `T0`'s.
+    fn late_history(live: &Arc<FakeStream>, late: i64) -> (Arc<Hub>, tempfile::TempDir, Arc<Tape>) {
         let (window, yahoo) = (taji_robinhood::provider(), taji_yahoo::provider());
         let (tmp, store) = store();
         let hub = Hub::stored(
@@ -3496,32 +3716,17 @@ mod tests {
             ..Default::default()
         };
         hub.seat_grants(window, [(InstrumentClass::Future, Some(bars))].into());
-        let tape = Tape::of((T0 - 3_660..T0 + 1_800).step_by(60));
-        let _ = tape.late.set((Arc::downgrade(&hub), 600));
-        hub.seat(yahoo, tape);
+        let monday = 1_789_344_000;
+        let tape = Tape::with_days(
+            (T0 - 3_660..T0 + 1_800).step_by(60),
+            [monday - 4 * DAY, monday - 3 * DAY, monday],
+        );
+        let _ = tape.late.set((Arc::downgrade(&hub), late));
+        hub.seat(yahoo, tape.clone());
         super::super::lock(&hub.wanted).push(yahoo);
         hub.clock_at(T0);
         hub.fetch_on_clock();
-        let ask = SeriesAsk {
-            symbol: format!("future:{MES}").parse().expect("an item"),
-            timeframe,
-            adjustment: None,
-            session: EquitySession::Regular,
-            from: T0 - 3_660,
-        };
-        let mut series = hub.series(&ask, &Policy::default());
-        let SeriesEvent::History { bars, gaps, .. } = next(&mut series).await else {
-            panic!("no history first");
-        };
-        assert_eq!(gaps, [], "{gaps:?}");
-        assert_eq!(series.provider(), Some(yahoo));
-        assert_eq!(series.feed().map(Feed::provider), Some(window));
-        subscribed(live).await;
-        tokio::time::advance(Duration::from_secs(61)).await;
-        live.publish(mes_closed(T0));
-        let seam = until(&mut series, closed_at(T0)).await;
-        let last = bars.last().expect("a history").time;
-        (hub, tmp, series, last, seam)
+        (hub, tmp, tape)
     }
 
     /// Every event through the half second after the hub's clock reads `at`.
@@ -3545,8 +3750,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_late_historys_seam_is_filled_once_it_holds_it_though_the_stream_lapsed() {
         let live = FakeStream::new();
-        let (hub, _tmp, mut series, last, seam) =
-            late_history_live_stream(&live, Timeframe::OneMinute).await;
+        let (hub, _tmp, mut series, _, last, seam) =
+            late_history_live_stream(&live, Timeframe::OneMinute, 600).await;
         assert_eq!(last, T0 - LATE - 60);
         // The minute at Yahoo's ceiling is answered, and held a minute on.
         assert_eq!(closes(&seam), [T0 - LATE, T0 - LATE + 60, T0], "{seam:?}");
@@ -3566,8 +3771,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_reopened_hold_asks_a_late_historys_gaps_again_and_keeps_their_deadlines() {
         let live = FakeStream::new();
-        let (hub, _tmp, mut series, _, _) =
-            late_history_live_stream(&live, Timeframe::OneMinute).await;
+        let (hub, _tmp, mut series, _, _, _) =
+            late_history_live_stream(&live, Timeframe::OneMinute, 600).await;
         let window = taji_robinhood::provider();
         hub.data_off(vec![window]);
         events_to(&hub, &mut series, T0 + 120).await;
@@ -3608,8 +3813,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_late_historys_unfilled_seam_is_reported_until_it_fills() {
         let live = FakeStream::new();
-        let (hub, _tmp, mut series, last, seam) =
-            late_history_live_stream(&live, Timeframe::FiveMinute).await;
+        let (hub, _tmp, mut series, _, last, seam) =
+            late_history_live_stream(&live, Timeframe::FiveMinute, 600).await;
         // 10:15, the last 5m bar closed 600 s before 10:31; its minutes are asked again.
         assert_eq!(last, T0 - 960);
         assert_eq!(
@@ -3623,6 +3828,152 @@ mod tests {
         let healed = events_to(&hub, &mut series, T0 + LATE).await;
         assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// A scroll read outlasting a late history's seam deadline, the stream
+    /// lapsed: the seam is asked once the scroll lands, with no close. The
+    /// chart opened at 10:01 ET scrolls back to the open, the vendor holding
+    /// each minute: one read, none wider.
+    #[tokio::test(start_paused = true)]
+    async fn a_scroll_outlasting_the_deadline_with_the_stream_lapsed_still_fills() {
+        let live = FakeStream::new();
+        let ask = mes(Timeframe::OneMinute, T0 - 1_800);
+        let (hub, _tmp, mut series, tape, _, _) = late_series(&live, &ask, 600).await;
+        hub.data_off(vec![taji_robinhood::provider()]);
+        tape.pause_s.store(LATE.unsigned_abs(), Ordering::Relaxed);
+        let scrolled = series.scroll(T0 - 3_660, |_, _, _| {}).await;
+        tape.pause_s.store(0, Ordering::Relaxed);
+        assert!(scrolled.is_ok(), "{scrolled:?}");
+        assert_eq!(super::super::lock(&tape.spans).len(), 3, "one scroll read");
+        assert!(hub.wall() > T0 + LATE, "the scroll ended at {}", hub.wall());
+        let healed = events_to(&hub, &mut series, hub.wall() + 1).await;
+        assert!(series.feed().is_none(), "{healed:?}");
+        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// A history out 900 s after its bars close against a clip of 660: what
+    /// it does not hold at the deadline is asked again on a backoff, six asks
+    /// at most, until every minute is in.
+    #[tokio::test(start_paused = true)]
+    async fn a_history_later_than_its_clip_is_asked_on_a_backoff_until_it_fills() {
+        let live = FakeStream::new();
+        let (hub, _tmp, mut series, tape, last, seam) =
+            late_history_live_stream(&live, Timeframe::OneMinute, 900).await;
+        let asks = || {
+            (super::super::lock(&tape.spans).iter())
+                .filter(|(from, to, _)| *from < T0 && *to > last + 60)
+                .count()
+        };
+        let first = asks();
+        let healed = events_to(&hub, &mut series, T0 + 1_800).await;
+        let mut got = [closes(&seam), closes(&healed)].concat();
+        got.sort_unstable();
+        got.dedup();
+        assert_eq!(got, minutes(last + 60, T0 + 60), "{seam:?} {healed:?}");
+        assert_eq!(gaps_of(&healed).last(), Some(&vec![]), "{healed:?}");
+        assert!(asks() - first <= 6, "{} asks", asks() - first);
+    }
+
+    /// A seam's ask at its deadline rate limited part way: the rest is asked
+    /// once the vendor's `rest_after` has passed, not on the backoff before.
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limited_ask_at_the_deadline_is_asked_again_after_its_rest() {
+        let live = FakeStream::new();
+        let (hub, _tmp, mut series, tape, _, _) =
+            late_history_live_stream(&live, Timeframe::OneMinute, 600).await;
+        *super::super::lock(&tape.limited) = Some((T0 - 300, 300_000));
+        let limited = events_to(&hub, &mut series, T0 + LATE).await;
+        assert_eq!(closes(&limited), minutes(T0 - 300, T0), "{limited:?}");
+        let rest = (T0 - LATE + 60, T0 - 300);
+        assert_eq!(gaps_of(&limited), [vec![rest]], "{limited:?}");
+        let asked = super::super::lock(&tape.spans).len();
+        let resting = events_to(&hub, &mut series, T0 + LATE + 299).await;
+        let spans = super::super::lock(&tape.spans).len();
+        assert_eq!(spans, asked, "asked while resting: {resting:?}");
+        let healed = events_to(&hub, &mut series, T0 + LATE + 300).await;
+        assert_eq!(closes(&healed), minutes(rest.0, rest.1), "{healed:?}");
+        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// A history whose vendor rate limited a hole in it at load, its stream
+    /// lapsing before a first close: the hole is reported and asked on the
+    /// hub's clock once the vendor's rest is over.
+    #[tokio::test(start_paused = true)]
+    async fn a_lapse_before_the_first_close_still_reports_and_fills() {
+        let live = FakeStream::new();
+        let (hub, _tmp, tape) = late_history(&live, 600);
+        let ask = mes(Timeframe::OneMinute, T0 - 3_660);
+        let stored = hub.series(&ask, &Policy::default());
+        let hole = (T0 - 2_400, T0 - 1_800);
+        let policy = Policy::default();
+        for (from, to) in [(ask.from, hole.0), (hole.1, T0 - LATE)] {
+            let read = stored.read(Timeframe::OneMinute, from, to, &policy).await;
+            assert!(read.is_ok(), "{from}");
+        }
+        hub.store.settled().expect("landed");
+        *super::super::lock(&tape.limited) = Some((hole.1 - 60, 120_000));
+        let mut series = hub.series(&ask, &Policy::default());
+        let first = next(&mut series).await;
+        let SeriesEvent::History { gaps, .. } = first else {
+            panic!("no history first: {first:?}");
+        };
+        let hole = (hole.0, hole.1 - 60);
+        assert_eq!(gaps, [hole]);
+        hub.data_off(vec![taji_robinhood::provider()]);
+        let asked = super::super::lock(&tape.spans).len();
+        let resting = events_to(&hub, &mut series, T0 + 119).await;
+        assert_eq!(super::super::lock(&tape.spans).len(), asked, "{resting:?}");
+        let healed = events_to(&hub, &mut series, T0 + 120).await;
+        assert!(series.feed().is_none(), "{healed:?}");
+        assert_eq!(closes(&healed), minutes(hole.0, hole.1), "{healed:?}");
+        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// A composed level's gap waits on the latest member answering inside
+    /// it: on a future, Yahoo's 660 s where it meets TradeStation's stretch,
+    /// none past it.
+    #[tokio::test]
+    async fn a_composed_gap_waits_on_its_latest_member() {
+        let hub = Hub::quiet(tokio::runtime::Handle::current());
+        at(&hub, T0);
+        let (yahoo, ts) = (taji_yahoo::provider(), taji_tradestation::provider());
+        let segment = |provider, from_utc, to_utc| Segment {
+            provider,
+            from_utc,
+            to_utc,
+        };
+        let mut series = hub.series(&mes(Timeframe::OneMinute, T0 - 3_660), &Policy::default());
+        series.minutes = Level {
+            held: vec![(T0 - 3_660, T0 - 360), (T0 - 240, T0 - 180), (T0 - 120, T0)],
+            segments: vec![
+                segment(yahoo, T0 - 3_660, T0 - 300),
+                segment(ts, T0 - 300, T0),
+            ],
+            ..Level::new(Some(ts), Timeframe::OneMinute, T0 - 3_660)
+        };
+        let (met, past) = ((T0 - 360, T0 - 240), (T0 - 180, T0 - 120));
+        assert_eq!(series.levels().1, [met, past]);
+        let tf = Timeframe::OneMinute;
+        assert_eq!(series.next_ask(met, tf), Some(met.1 + LATE));
+        assert_eq!(series.next_ask(past, tf), Some(past.1 + 60));
+        assert_eq!(series.due(), Some(past.1 + 60));
+    }
+
+    /// A daily future's series streaming off the window, which serves no
+    /// history of a future: its seed minutes are read off Yahoo, which does.
+    #[tokio::test(start_paused = true)]
+    async fn a_daily_futures_series_seeds_off_its_history_provider_not_its_stream() {
+        let live = FakeStream::new();
+        let (hub, _tmp, _tape) = late_history(&live, 0);
+        let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
+        let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
+            panic!("no history first");
+        };
+        let window = taji_robinhood::provider();
+        assert_eq!(series.feed().map(Feed::provider), Some(window));
+        assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
+        assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
     }
 
     /// Two re-dials within the delay: the spans meet, no minute vouched twice.
