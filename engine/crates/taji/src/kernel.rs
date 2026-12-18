@@ -12852,7 +12852,6 @@ mod link_venue_tests {
             App::link_oauth(lapses, key, secret, None, None, Some(auth)).expect("begun");
         let state = query_of(&url.expect("a sign-in page"), "state").expect("a state");
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
             let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the loopback");
             tcp.write_all(
                 format!("GET /cb?code=C-1&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n")

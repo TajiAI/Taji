@@ -1403,6 +1403,7 @@ mod tests {
     use serde_json::{Value, json};
     use taji_indicators::defs;
     use taji_trading::hub::fake::HANG;
+    use taji_types::testing::until;
     use taji_types::{OHLCV, px};
 
     use super::*;
@@ -1447,15 +1448,14 @@ mod tests {
 
     /// `id`'s run once it has ended.
     fn ended(runs: &Runs, desk: DeskId, id: &str) -> StudyRun {
-        let start = Instant::now();
-        loop {
-            let run = runs.one(desk, None, id).expect("held");
-            if run.state != RunState::Running {
-                return run;
-            }
-            assert!(start.elapsed() < Duration::from_secs(30), "the run ends");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let mut run = None;
+        until("the run ends", || {
+            let now = runs.one(desk, None, id).expect("held");
+            let ended = now.state != RunState::Running;
+            run = Some(now);
+            ended
+        });
+        run.unwrap()
     }
 
     #[test]
@@ -1539,16 +1539,16 @@ mod tests {
             (RunState::Running, 0, 5)
         );
         let wait_done = |target: usize, id: &str| {
-            let deadline = Instant::now() + Duration::from_secs(60);
-            loop {
-                let run = runs.one(desk, None, id).expect("held");
-                if run.done >= target {
-                    assert_eq!(run.done, target);
-                    return run;
-                }
-                assert!(Instant::now() < deadline, "done reached {target}: {run:?}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let mut run = None;
+            until(&format!("done reached {target}"), || {
+                let now = runs.one(desk, None, id).expect("held");
+                let reached = now.done >= target;
+                run = Some(now);
+                reached
+            });
+            let run = run.unwrap();
+            assert_eq!(run.done, target);
+            run
         };
         for step in 1..=5 {
             open.send(()).expect("the read waits");
@@ -1807,11 +1807,9 @@ mod tests {
 
     /// Once `runs`' runs of `views` have ended.
     fn settled(runs: &Runs, views: &[Kept]) {
-        let start = Instant::now();
-        while views.iter().any(|view| runs.kept()[view.id()].again) {
-            assert!(start.elapsed() < HANG, "the runs end");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until("the runs end", || {
+            !views.iter().any(|view| runs.kept()[view.id()].again)
+        });
     }
 
     /// Evidence7, amendment 10: a kept card's study runs again under its id
@@ -2567,14 +2565,10 @@ mod tests {
         );
         setup.hub = Arc::new(Gated(Mutex::new(gate)));
         runs.first(setup, views.to_vec());
-        let start = Instant::now();
-        while runs
-            .table_run(desk, &t)
-            .is_none_or(|run| run.state != RunState::Running)
-        {
-            assert!(start.elapsed() < HANG, "the table runs");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until("the table runs", || {
+            runs.table_run(desk, &t)
+                .is_some_and(|run| run.state == RunState::Running)
+        });
         for view in &views {
             assert!(!runs.due(dir.path(), view, now), "{view:?} held running");
         }
