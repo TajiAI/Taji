@@ -1,8 +1,8 @@
 //! `taji-robinhood-window <profile dir> <port>`: starts the user's Chrome on a fixed DevTools port (a pipe would set
 //! `navigator.webdriver` on the page), checks the port's listener is that Chrome, and relays one WebSocket to it:
 //! each stdin line is one CDP message to Chrome, each message from Chrome one stdout line, but for `Taji.handOver
-//! {targetId}`, which the helper answers `{"opened": bool}` itself: it opens that page's URL in the person's Chrome and
-//! closes the page. Stdin's end closes Chrome and exits 0; Chrome ending by itself, or its DevTools socket closing,
+//! {targetId}`, which the helper answers `{"opened": bool}` itself: it opens that page's http(s) URL in the person's
+//! Chrome, and closes the page, whatever its URL. Stdin's end closes Chrome and exits 0; Chrome ending by itself, or its DevTools socket closing,
 //! exits 3 (Chrome closed with it); a port that is taken or not Chrome's exits 4.
 
 use std::ffi::OsString;
@@ -365,18 +365,20 @@ async fn relay(mut child: Child, ws: Ws, url: String, home: Option<PathBuf>) -> 
 
 /// `open -n` starts a new process of Chrome's bundle under launchd, outside this one's tree, on the person's default
 /// data dir; it hands the URL to their running Chrome through its process singleton, or becomes their Chrome. Without
-/// `-n` LaunchServices may hand it to the Chrome this helper started. Only an http(s) URL is passed.
-fn hand_over(home: &Path, url: &str) -> (PathBuf, Vec<OsString>) {
+/// `-n` LaunchServices may hand it to the Chrome this helper started. `None` for a URL not http(s) (`blob:`, `data:`,
+/// blank), which would open an empty window.
+fn hand_over(home: &Path, url: &str) -> Option<(PathBuf, Vec<OsString>)> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
     let mut data_dir = OsString::from("--user-data-dir=");
     data_dir.push(home.join("Library/Application Support/Google/Chrome"));
     let mut args: Vec<OsString> = ["-n", "-b", "com.google.Chrome", "--args"]
         .map(OsString::from)
         .into();
     args.push(data_dir);
-    if url.starts_with("https://") || url.starts_with("http://") {
-        args.push(url.into());
-    }
-    (PathBuf::from("/usr/bin/open"), args)
+    args.push(url.into());
+    Some((PathBuf::from("/usr/bin/open"), args))
 }
 
 fn say(line: &str) {
@@ -396,8 +398,8 @@ fn handing_over(line: &str) -> Option<(Value, Option<String>)> {
     })
 }
 
-/// The answer to a hand-over: the page's URL read on a socket of its own, opened in the person's Chrome, then the page
-/// closed whether that worked or not, so it does not stay in this signed-in Chrome.
+/// The answer to a hand-over: the page's URL read on a socket of its own, opened in the person's Chrome where it is
+/// http(s), then the page closed whether it was opened or not, so it does not stay in this signed-in Chrome.
 async fn hand_over_page(
     url: &str,
     home: Option<PathBuf>,
@@ -428,20 +430,22 @@ async fn hand_over_page(
         }
         tokio::time::sleep(POLL).await;
     }
-    let (program, args) = hand_over(&home, &named);
-    let opened = match Command::new(program)
-        .args(args)
-        .env("HOME", &home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-    {
-        Ok(mut open) => {
-            matches!(tokio::time::timeout(OPEN, open.wait()).await, Ok(Ok(s)) if s.success())
-        }
-        Err(_) => false,
+    let opened = match hand_over(&home, &named) {
+        None => false,
+        Some((program, args)) => match Command::new(program)
+            .args(args)
+            .env("HOME", &home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(mut open) => {
+                matches!(tokio::time::timeout(OPEN, open.wait()).await, Ok(Ok(s)) if s.success())
+            }
+            Err(_) => false,
+        },
     };
     ask(&mut ws, 0, "Target.closeTarget", &page).await;
     json!({"id": id, "result": {"opened": opened}}).to_string()
@@ -561,33 +565,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hand_over_passes_https_urls_and_not_chrome_urls() {
+    fn hand_over_opens_http_urls_and_nothing_for_any_other() {
         let home = Path::new("/Users/person");
         let dir = OsString::from(
             "--user-data-dir=/Users/person/Library/Application Support/Google/Chrome",
         );
-        let line = |url: Option<&str>| {
+        let line = |url: &str| {
             let mut args: Vec<OsString> = ["-n", "-b", "com.google.Chrome", "--args"]
                 .map(OsString::from)
                 .into();
             args.push(dir.clone());
-            args.extend(url.map(OsString::from));
-            (PathBuf::from("/usr/bin/open"), args)
+            args.push(url.into());
+            Some((PathBuf::from("/usr/bin/open"), args))
         };
         let https = "https://robinhood.com/us/en/support/?a=1";
-        assert_eq!(hand_over(home, https), line(Some(https)));
-        assert_eq!(
-            hand_over(home, "http://x.test/"),
-            line(Some("http://x.test/"))
-        );
+        assert_eq!(hand_over(home, https), line(https));
+        assert_eq!(hand_over(home, "http://x.test/"), line("http://x.test/"));
         for url in [
             "chrome://newtab/",
             "about:blank",
             "",
             "file:///etc/passwd",
             "-x",
+            "blob:https://robinhood.com/0b6e-4f",
+            "data:text/csv,a,b",
         ] {
-            assert_eq!(hand_over(home, url), line(None), "{url}");
+            assert_eq!(hand_over(home, url), None, "{url}");
         }
     }
 }
