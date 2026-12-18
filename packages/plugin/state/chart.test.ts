@@ -3,7 +3,7 @@ import { Bool, Decimal, makeData, makeVector, Table, TimestampMicrosecond, Utf8,
 import { turn } from "@taji/kit/test/until";
 
 import { install, live, sent } from "./market.fake";
-const { joinPair, settled, watchView } = await import("./chart");
+const { joinPair, joinSpan, settled, watchView } = await import("./chart");
 
 const leaves: (() => void)[] = [];
 beforeEach(install);
@@ -156,4 +156,30 @@ test("a live tick wakes no reader; a new bar or a bar's close wakes every one; a
 
   live().frame({ type: "rows", id, history: true }, batch([b! + 600]));
   expect(pair.node()!.epoch).toBe(3);
+});
+
+/** A live row landing between held rows rebuilds the node with new rows: a reader comparing their identity (Ladder, BottomBar) hears it. */
+test("a live close inserted between held rows gives the node new rows", async () => {
+  const pair = joinPair("SPY", "5m", undefined, "extended", undefined, () => {});
+  leaves.push(pair.leave);
+  await turn();
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  const [a, b, c] = fives(1_791_878_400, 3);
+  live().frame({ type: "rows", id, history: true, load: true }, batch([a!, c!]));
+  const before = pair.node()!.rows;
+  live().frame({ type: "rows", id, history: false }, batchOf(b!, true));
+  expect(pair.node()!.rows!.map((row) => row.t)).toEqual([a, b, c]);
+  expect(pair.node()!.rows).not.toBe(before);
+});
+
+/** A frozen pane's store read over a hole is refused `fetch_first` with the spans the store lacks: the node carries them as gaps, as a stream's status does. */
+test("a frozen pane over a hole carries the refusal's gaps", async () => {
+  const span = joinSpan("SPY", "5m", { from: 1_791_878_400, to: 1_791_900_000 }, () => {});
+  leaves.push(span.leave);
+  await turn();
+  const id = sent.find((ask) => ask.type === "get")!.id;
+  const gap = { product: "bars", provider: "alpaca", symbol: "equity:SPY", timeframe: "5m", from: 1_791_880_000, to: 1_791_890_000, session: "extended" };
+  live().frame({ type: "error", id, status: 409, error: { error: "fetch_first", provider: "alpaca", from: gap.from, to: gap.to, gaps: [gap], reason: "the store does not hold 1 span(s) of this read" } });
+  expect(span.node()!.gaps).toEqual([[gap.from, gap.to]]);
+  expect(span.node()!.code).toBe("fetch_first");
 });

@@ -151,7 +151,7 @@ export function mergeHistory(held: Row[], rows: Row[]): Row[] {
 /**
  * Holds the pair's rows while any reader is on it: a load's first history frame replaces them, so a reload never
  * mixes two vendors' bars; its next frames and a reach's merge by bucket ([`mergeHistory`]); a live row replaces its
- * `t` or goes in order, in the same array, so the rows' identity changes on a history frame alone.
+ * `t` or goes in order, and the rows take a new identity whenever the node is rebuilt, so a reader comparing them hears every change but a tick's.
  * A live frame wakes `wake` only when the bars' shape changes (a new bar, a bar closing): a tick rewriting the last row
  * wakes no one, and the surface that draws that row hears it off `subscribeBars`. Nothing until the first history or status frame. The last `leave` unsubscribes.
  */
@@ -180,7 +180,9 @@ export function joinPair(item: string, timeframe: string, adjustment: string | u
           } else rows.splice(at + 1, 0, row(frame));
         }
         // A cold load's live rows come before its history: published alone they would frame a forming bar as the series.
-        if (held.node !== undefined && (reshaped || rows.length !== was)) publish(held);
+        if (held.node === undefined || (!reshaped && rows.length === was)) return;
+        held.rows = rows.slice();
+        publish(held);
       },
       status: (status) => {
         held.status = status;
@@ -198,9 +200,9 @@ export function joinSpan(item: string, timeframe: string, span: Span, wake: () =
     return getBars(item, timeframe, query.toString(), (frames, error, got) => {
       held.rows = frames?.map(row) ?? [];
       held.epoch++;
-      // A past window off the store: no tape, and the page names no session.
-      const adjusted = got?.adjustment ? got.adjustment !== "raw" : null;
-      held.status = { provider: got?.provider ?? null, liveness: got ? "historical" : null, delay_s: null, last_tick_utc: null, session: null, adjusted, error };
+      // A past window off the store: no tape, and the page names no session; a hole in it is the refusal's gaps.
+      const adjusted = got.adjustment ? got.adjustment !== "raw" : null;
+      held.status = { provider: got.provider, liveness: frames ? "historical" : null, delay_s: null, last_tick_utc: null, session: null, adjusted, error, code: got.code, gaps: got.gaps };
       publish(held);
     });
   });
@@ -247,7 +249,7 @@ export function useChartBars(chart: string | null): { data: BarsNode | undefined
 
 /**
  * What `select` reads off the bars of the pane at `chart`, and its `instrument`, rendering the caller only when that changes
- * (`Object.is`): a primitive, or a value the store keeps whole, such as `rows` (new only on a history frame).
+ * (`Object.is`): a primitive, or a value the store keeps whole, such as `rows` (new on every change but a tick's).
  */
 export function useBarsPick<S>(chart: string | null, select: (node: BarsNode | undefined, instrument: WireSpec | null | undefined) => S): S {
   const { view, instrument } = useBarsView(chart);
