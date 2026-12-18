@@ -38,7 +38,7 @@ test("Connect posts agent/connect for the picked platform and says Connected, it
   answer = { status: 200, body: { ...root.agent, platforms: root.agent.platforms.map((one) => (one.id === "codex" ? { ...one, registered: true, current: true } : one)) } };
   await shown(root.agent);
   expect(find("agentapp.claude-code.connect")).toBeNull();
-  expect(find("agentapp.codex.state")!.textContent).toBe("Not connected");
+  expect(find("agentapp.codex.state")).toBeNull();
   await press(find("agentapp.codex.connect")!);
   expect(connects()).toEqual([{ url: expect.stringMatching(/\/verb\/agent\/connect$/), body: { platforms: ["codex"] } }]);
   expect(find("agentapp.codex.state")!.textContent).toBe("Connected: start a new session in Codex");
@@ -64,10 +64,50 @@ test("no taji-register in this build: no row", async () => {
   expect(find("agentapps.list")).toBeNull();
 });
 
-test("a connected app's row says Connected once, as its state; a row whose words the state does not say keeps them", async () => {
+test("a row says only what its act does not: Connected once, as its state; Set up for another copy of Taji; nothing for Connect", async () => {
   await shown(root.agent);
-  const current = root.agent.platforms.find((one) => one.current)!;
-  expect(find(`agentapp.${current.id}`)!.textContent!.match(/Connected/g)).toHaveLength(1);
-  expect(find(`agentapp.${current.id}.state`)).toBeNull();
-  for (const one of root.agent.platforms.filter((row) => !row.current)) expect(find(`agentapp.${one.id}.state`)).not.toBeNull();
+  expect(find("agentapp.claude-code")!.textContent!.match(/Connected/g)).toHaveLength(1);
+  expect(find("agentapp.claude-code.state")).toBeNull();
+  expect(find("agentapp.cursor.state")!.textContent).toBe("Set up for another copy of Taji");
+  expect(find("agentapp.codex.state")).toBeNull();
+  expect(document.body.textContent).not.toContain("Not connected");
+});
+
+const TWELVE = ["claude-code", "codex", "cursor", "claude-desktop", "antigravity", "gemini-cli", "grok-build", "junie", "opencode", "muse", "windsurf", "zed"];
+const NAMES: Record<string, string> = { "claude-desktop": "Claude Desktop", antigravity: "Antigravity", "gemini-cli": "Gemini CLI" };
+const many = { ...root.agent, platforms: TWELVE.map((id) => ({ command: null, config: `~/.${id}/mcp.json`, current: false, id, name: NAMES[id] ?? id, registered: false })) };
+const rows = () => [...document.querySelectorAll('[data-eid="agentapps.list"] .cx-row')].map((one) => one.getAttribute("data-eid"));
+
+test("twelve apps, none set up: the likeliest three are rows, the rest named on the More apps line", async () => {
+  await shown(many);
+  expect(rows()).toEqual(["agentapp.claude-code", "agentapp.codex", "agentapp.cursor"]);
+  expect(find("agentapps.rest")!.firstElementChild!.textContent).toBe("Claude Desktop, Antigravity, Gemini CLI and 6 more");
+  expect(find("agentapps.more")!.textContent).toBe("More apps");
+});
+
+test("a More apps pick connects that app once, and its row joins the rows with Connected", async () => {
+  answer = { status: 200, body: { ...many, platforms: many.platforms.map((one) => (one.id === "junie" ? { ...one, registered: true, current: true } : one)) } };
+  await shown(many);
+  await press(find("agentapps.more")!);
+  await press(find("agentapp.junie.connect")!);
+  expect(connects().map((one) => one.body)).toEqual([{ platforms: ["junie"] }]);
+  expect(rows()).toContain("agentapp.junie");
+  expect(find("agentapp.junie.state")!.textContent).toBe("Connected: start a new session in junie");
+  expect(find("agentapp.junie")!.querySelector(".linked")!.textContent).toBe("Connected");
+});
+
+test("a More apps pick refused: its row joins the rows with the sentence and a Connect", async () => {
+  answer = { status: 409, body: { error: "move_first", reason: "drag Taji to Applications, then open it from there" } };
+  await shown(many);
+  await press(find("agentapps.more")!);
+  await press(find("agentapp.zed.connect")!);
+  expect(rows()).toContain("agentapp.zed");
+  expect(find("agentapp.zed.state")!.textContent).toBe("Drag Taji to Applications, then open it from there");
+  expect(find("agentapp.zed")!.querySelector('[data-eid="agentapp.zed.connect"]')).not.toBeNull();
+});
+
+test("three apps: no More apps line", async () => {
+  await shown(root.agent);
+  expect(rows()).toHaveLength(3);
+  expect(find("agentapps.rest")).toBeNull();
 });

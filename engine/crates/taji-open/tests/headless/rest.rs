@@ -6,7 +6,6 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -345,17 +344,7 @@ fn ui_state() {
     assert_eq!(post("snapshot", json!({ "dir": "relative" })).0, 400);
 
     assert_eq!(post("quit", json!({})).1, json!({ "quit": true }));
-    let deadline = Instant::now() + kernel::HANG;
-    let status = loop {
-        if let Some(status) = kernel.child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the kernel did not exit after quit"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let status = kernel.exited();
     assert!(status.success(), "{status}");
 }
 

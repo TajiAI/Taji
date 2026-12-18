@@ -7,8 +7,9 @@
 // Taji card's. The page's token cannot post `plugins/*` (the link sheet's alone), so every act closes this and opens it:
 // Turn off, Turn on and Remove at its own list, Install at the offer's consent page, Set budget at the plugin's own budget
 // page (`ui/src/sheet/Install.tsx`). A plugin the agent wrote is Yours: its seated `<id>@N`, the hosts that version
-// reaches and its switch; it has no Remove (`plugins/uninstall` refuses it). A plugin shipped with Taji that runs from
-// boot has its switch, which the sheet turns on through your consent. An index refused `no_registry` is a foot line.
+// reaches and its switch; it has no Remove (`plugins/uninstall` refuses it). A plugin shipped with Taji has its switch
+// (`featured`): one that runs from boot the sheet turns on through your consent; a compiled-in one's switch is read by
+// the next launch, its card saying so ("Off after relaunch") until then. An index refused `no_registry` is a foot line.
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Blocks, FlaskConical, Sparkles, type LucideIcon } from "lucide-react";
@@ -23,7 +24,7 @@ import { aboutOf, type PanelsNode } from "../connections/model";
 import { refusal } from "../link/forms";
 import { openLink, useLinkOpen } from "../link/Sheet";
 import { KINDS } from "./layout";
-import { helpersOf, type Sidecar } from "./plugins";
+import { buys, featured, helpersOf, relaunchOf, switchedOn, type Sidecar } from "./plugins";
 import LiveMark from "@taji/kit/ui/LiveMark";
 import "./apps.css";
 
@@ -47,6 +48,8 @@ type Row = {
   written?: { head: number | null; seated: number | null; hosts: string[] } | null;
   /** Set on a plugin shipped with Taji that runs from boot, waiting for your consent or seated on it. */
   consent?: { digest: string } | null;
+  /** A compiled-in plugin's switch the next launch reads, where it moved since this one. */
+  relaunch?: boolean | null;
   sidecars?: Sidecar[];
   /** The sandbox its process runs in: a process plugin's alone. */
   sandbox?: string | null;
@@ -92,9 +95,6 @@ const hand = (form: "plugins" | "install", target?: string) => () => {
   openLink(form, target);
 };
 
-/** Whether a plugin may buy data: a process plugin, which does only inside one of its verb calls still open. */
-const buys = (row: Row) => row.sandbox != null && (row.verbs?.length ?? 0) > 0;
-
 /** What a plugin granted trades may do, said on its card. */
 const TRADES = "Trades: reads every account, stages orders in your ticket and asks to send them; each send waits for your approval.";
 
@@ -126,6 +126,7 @@ function Card({
   by,
   state = null,
   why = null,
+  relaunch = null,
   say,
   adds,
   hosts = [],
@@ -141,6 +142,8 @@ function Card({
   by?: string;
   state?: "On" | "Off" | null;
   why?: string | null;
+  /** What the next launch makes of its switch, where it moved since this one. */
+  relaunch?: string | null;
   say?: string | null;
   adds: Adds;
   hosts?: string[];
@@ -183,6 +186,11 @@ function Card({
       {why && (
         <div className="pl-line" data-eid={`${eid}.why`}>
           {why}
+        </div>
+      )}
+      {relaunch && (
+        <div className="pl-line" data-eid={`${eid}.relaunch`}>
+          {relaunch}
         </div>
       )}
       {counts && (
@@ -280,25 +288,24 @@ function Yours({ row, say }: { row: Row; say: string | null }) {
   );
 }
 
-/** A plugin shipped with Taji: its switch where it runs from boot on your consent, its budget where it may buy data. */
+/** A plugin shipped with Taji: its switch, what the next launch makes of it where that waits, its budget where it may buy data. */
 function Feature({ row, say }: { row: Row; say: string | null }) {
   return (
     <Card
       eid={`apps.${row.id}`}
       name={row.name}
       tile={<Tile id={row.id} glyph={Blocks} />}
-      {...stateOf(row, row.consent != null)}
+      {...stateOf(row, true)}
+      relaunch={relaunchOf(row)}
       say={say}
       adds={{ panes: labels(row.ui?.panes), layers: labels(row.layers) }}
       helpers={helpersOf(row.sidecars)}
       trades={row.ui?.trades}
       spend={row}
     >
-      {row.consent ? (
-        <Button size="small" data-eid={`apps.${row.id}.turn`} onClick={hand("plugins")}>
-          {row.reason === "consent" ? "Turn on" : "Turn off"}
-        </Button>
-      ) : null}
+      <Button size="small" data-eid={`apps.${row.id}.turn`} onClick={hand("plugins")}>
+        {switchedOn(row) ? "Turn off" : "Turn on"}
+      </Button>
     </Card>
   );
 }
@@ -334,9 +341,7 @@ export default function Apps() {
   const yours = held("written");
   const build = held("build");
   const own = build.filter((row) => (row.panes?.length ?? 0) > 0);
-  // A plugin shipped with Taji that adds a pane or a chart layer, runs a helper, runs from boot or may buy data; the
-  // compiled-in providers do none of these.
-  const features = build.filter((row) => !own.includes(row) && ((row.ui?.panes.length ?? 0) + (row.layers?.length ?? 0) + (row.sidecars?.length ?? 0) > 0 || row.consent || buys(row)));
+  const features = build.filter(featured);
   const available = (index.data ?? []).filter((offer) => offer.installed === null);
   const unset = index.error instanceof Refused && (index.error.body as { error?: unknown } | null)?.error === "no_registry";
   return (

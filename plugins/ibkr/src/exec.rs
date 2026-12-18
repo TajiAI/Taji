@@ -6065,7 +6065,7 @@ mod tests {
     /// What IB spoke to a GTX limit on a SMART stock (paper, 2026-09-30):
     /// 10052 and nothing after, the order in neither list. The place answers
     /// IB's words.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_error_before_any_ack_refuses_the_place_in_ibs_words() {
         let (fake, mut broker) = broker().await;
         broker.answer_wait = ANSWER_WAIT;
@@ -6289,7 +6289,7 @@ mod tests {
     /// A refused member takes every other working member of its group with
     /// it. The place is refused while none was acked; once one was, the group
     /// is the refresh pass's to follow through the cancels.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_refused_member_cancels_its_whole_group() {
         let refused = "Order rejected - reason:Order was discarded.";
         // An OCO's stop refused: its take-profit goes too.
@@ -6327,7 +6327,7 @@ mod tests {
 
     /// A bracket's refused entry, its children cancelled with it: no member
     /// was acked, so the place is refused.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_refused_entry_refuses_its_bracket() {
         let refused = "Order rejected - reason:Order was discarded.";
         let (fake, mut entry) = broker().await;

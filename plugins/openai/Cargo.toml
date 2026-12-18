@@ -20,7 +20,7 @@ base64.workspace = true
 wiremock.workspace = true
 taji-live = { path = "../../substrate/taji-live" }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "time", "test-util"] }
 
 [lints]
 workspace = true

@@ -9716,6 +9716,8 @@ export interface components {
             publisher?: string;
             /** Why it is not enabled; `null` while it is. */
             reason: (string | null);
+            /** What the next launch makes of a plugin compiled into this build whose switch moved since this launch (`plugins/disable`, `plugins/enable`): `false` leaves it out, `true` seats it; `null` on any other. */
+            relaunch: (boolean | null);
             /** The sandbox its process runs in, on a process plugin. */
             sandbox?: string;
             /** Its `[[sidecars]]` rows, the helpers it runs beside its own process; none on a refused plugin, which runs nothing. */
@@ -10233,6 +10235,8 @@ export interface components {
             publisher?: string;
             /** Why it is not enabled; `null` while it is. */
             reason: (string | null);
+            /** Its plugin row's `relaunch`. */
+            relaunch: (boolean | null);
             /** The sandbox its process runs in, on a process plugin. */
             sandbox?: string;
             /** Its `[[sidecars]]` rows. */

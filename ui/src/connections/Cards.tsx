@@ -144,9 +144,11 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
   const env = link?.venues?.[row.key]?.source === "env";
 
   const about = row.unseated ?? (card?.value ?? (panels ? aboutOf(panels, row.key) : ""));
-  const sub = env ? [about, "Set in the environment"].filter(Boolean).join(" · ") : about;
   const sealed = stages.filter((stage) => stage.sealed).map((stage) => (stage.env === "paper" ? "Paper" : "Live"));
-  const words = row.linked ? sealed : [card?.cost, card?.needs, card?.feed].filter((one): one is string => !!one);
+  // One line a row: an unlinked row's cost is its chip; what linking needs and the feed join the sub line.
+  const words = row.linked ? sealed : [card?.cost].filter((one): one is string => !!one);
+  const moved = row.linked ? [] : [card?.needs, card?.feed].filter((one): one is string => !!one);
+  const sub = [about, env && "Set in the environment", ...moved].filter(Boolean).join(" · ");
   const chips =
     words.length || delay ? (
       <>
@@ -235,6 +237,7 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
       chips={chips}
       trailing={trailing}
       onOpen={() => data.onOpen(row.key)}
+      tip={!row.down && moved.length ? [...words, sub].join(" · ") : undefined}
     />
   );
 }

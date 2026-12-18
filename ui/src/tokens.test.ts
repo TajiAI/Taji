@@ -31,14 +31,6 @@ const root = decls(rule(tokens, ":root"));
 const moreOwn = decls(rule(rule(tokens, "@media (prefers-contrast: more)"), ":root"));
 const more = new Map([...root, ...moreOwn]);
 
-// The four accents: gold is `:root`'s pointers, each other repoints them in its own `data-accent` rule.
-const ACCENTS = ["gold", "sky", "iris", "graphite"] as const;
-type Accent = (typeof ACCENTS)[number];
-const accentOwn = Object.fromEntries(
-  ACCENTS.map((accent) => [accent, accent === "gold" ? new Map<string, string>() : decls(rule(tokens, `:root:where([data-accent="${accent}"])`))]),
-) as Record<Accent, Map<string, string>>;
-const looks = (accent: Accent) => new Map([...root, ...accentOwn[accent]]);
-
 /** A token's value, a bare `var()` followed one level. */
 function value(name: string, tokens = root): string {
   const raw = tokens.get(name);
@@ -112,33 +104,28 @@ for (const [ink, fill] of pairs) {
   });
 }
 
-test("each accent points --accent at its own", () => {
+test("the accent is gold", () => {
   expect(root.get("--accent")).toBe("var(--accent-gold)");
-  for (const accent of ACCENTS.filter((a) => a !== "gold")) expect([...accentOwn[accent]]).toEqual([["--accent", `var(--accent-${accent})`]]);
 });
 
-// Per accent: its label on its fill, its line as the focus ring on every ground and as a link's words.
-for (const accent of ACCENTS) {
-  const tokens = looks(accent);
-  const floors: [string, string, number][] = [
-    ["--on-accent", "--accent", 4.5],
-    ["--accent", "--surface-1", 4.5],
-  ];
-  for (const [ink, fill, floor] of floors) {
-    test(`${accent}: ${ink} on ${fill} reads at ${floor}:1`, () => {
-      const value = ratio(hexOf(ink, tokens), hexOf(fill, tokens));
-      console.log(`${accent}: ${ink} on ${fill}: ${value.toFixed(2)}`);
-      expect(value).toBeGreaterThanOrEqual(floor);
-    });
-  }
-  // The ring as drawn: `--focus-ring` is the accent, at the alpha its color-mix gives it, over each ground.
-  const ringAlpha = Number(tokens.get("--focus-ring")!.match(/(\d+)%,\s*transparent/)?.[1] ?? 100) / 100;
-  for (const fill of ["--ground", "--surface-1", "--surface-2", "--surface-3", "--gutter", "--menu-bg", "--glass-tint", "--composer"]) {
-    test(`${accent}: --focus-ring on ${fill} reads at 3:1`, () => {
-      const under = hexOf(fill, tokens);
-      expect(ratio(over(hexOf("--accent", tokens), under, ringAlpha), under)).toBeGreaterThanOrEqual(3);
-    });
-  }
+// The accent's label on its fill, its line as the focus ring on every ground and as a link's words.
+for (const [ink, fill, floor] of [
+  ["--on-accent", "--accent", 4.5],
+  ["--accent", "--surface-1", 4.5],
+] as const) {
+  test(`${ink} on ${fill} reads at ${floor}:1`, () => {
+    const value = contrast(ink, fill);
+    console.log(`${ink} on ${fill}: ${value.toFixed(2)}`);
+    expect(value).toBeGreaterThanOrEqual(floor);
+  });
+}
+// The ring as drawn: `--focus-ring` is the accent, at the alpha its color-mix gives it, over each ground.
+const ringAlpha = Number(root.get("--focus-ring")!.match(/(\d+)%,\s*transparent/)?.[1] ?? 100) / 100;
+for (const fill of ["--ground", "--surface-1", "--surface-2", "--surface-3", "--gutter", "--menu-bg", "--glass-tint", "--composer"]) {
+  test(`--focus-ring on ${fill} reads at 3:1`, () => {
+    const under = hexOf(fill);
+    expect(ratio(over(hexOf("--accent"), under, ringAlpha), under)).toBeGreaterThanOrEqual(3);
+  });
 }
 
 test("no chart tag wears the accent", () => {
@@ -193,7 +180,7 @@ const PILL = 0.08;
 const body = alphaOf("--float-body");
 const floatMarks: [string, string][] = [
   ...["--up", "--down", "--ink-white"].map((name): [string, string] => [name, hexOf(name)]),
-  ...ACCENTS.map((accent): [string, string] => [`--accent (${accent})`, hexOf("--accent", looks(accent))]),
+  ["--accent", hexOf("--accent")],
 ];
 const floatUnder: [string, string][] = [
   ...floatMarks.map(([mark, color]): [string, string] => [`${mark} at ${COVER} over the plot`, over(color, hexOf("--ground"), COVER)]),
@@ -237,8 +224,7 @@ for (const ink of ["--ink", "--ink-2"]) {
 // tint under the wash, both over a solid --up, --down, --accent.
 const dim = Number(tokens.match(/--panel-dim:\s*color-mix\(in srgb, var\(--glass-tint\) (\d+)%, transparent\)/)![1]) / 100;
 const paneMarks: [string, string][] = [
-  ...["--up", "--down"].map((name): [string, string] => [name, hexOf(name)]),
-  ...ACCENTS.map((accent): [string, string] => [`--accent (${accent})`, hexOf("--accent", looks(accent))]),
+  ...["--up", "--down", "--accent"].map((name): [string, string] => [name, hexOf(name)]),
 ];
 for (const ink of ["--ink", "--ink-2"]) {
   for (const [mark, color] of paneMarks) {
@@ -285,7 +271,7 @@ for (const [where, fill] of [["a lit menu row on Taji glass", "--glass-tint"], [
 const grip = Number(tokens.match(/--accent-grip:\s*color-mix\(in srgb, var\(--accent\) (\d+)%, transparent\)/)![1]) / 100;
 const grounds: [string, string][] = [
   ["the floating conversation's footer", hexOf("--glass-tint")],
-  ...ACCENTS.map((accent): [string, string] => [`a pane under the ${accent} drop preview`, over(hexOf("--accent", looks(accent)), hexOf("--surface-1"), grip)]),
+  ["a pane under the drop preview", over(hexOf("--accent"), hexOf("--surface-1"), grip)],
 ];
 for (const ink of ["--ink", "--ink-2"]) {
   for (const [where, fill] of grounds) {
@@ -356,12 +342,12 @@ test("base.css holds no .glass-ui-segmented rules and tokens.css drops --seg-thu
   expect(tokens).not.toContain("--seg-thumb-live:");
 });
 
-// An order's axis tag: its words take the line's `--c-ink` on the line's `--c`, each hue's pair at 4.5:1 in every accent.
-test("an order's axis tag reads its hue's ink at 4.5:1 in every accent", () => {
+// An order's axis tag: its words take the line's `--c-ink` on the line's `--c`, each hue's pair at 4.5:1.
+test("an order's axis tag reads its hue's ink at 4.5:1", () => {
   expect(token(".orders .tag", "color")).toBe("--c-ink");
   const hues = [...chart.matchAll(/\.orders \.o-[^{}]*\{--c:var\((--[\w-]+)\);--c-ink:var\((--[\w-]+)\)\}/g)].map((m) => [m[2]!, m[1]!] as const);
   expect(new Set(hues.map(([, fill]) => fill))).toEqual(new Set(["--accent", "--up", "--down"]));
-  for (const accent of ACCENTS) for (const [ink, fill] of hues) expect(`${accent} ${ink} on ${fill} ${ratio(hexOf(ink, looks(accent)), hexOf(fill, looks(accent))) >= 4.5}`).toBe(`${accent} ${ink} on ${fill} true`);
+  for (const [ink, fill] of hues) expect(`${ink} on ${fill} ${contrast(ink, fill) >= 4.5}`).toBe(`${ink} on ${fill} true`);
 });
 
 // --up and --down are bright: words on a solid fill of either are --ink-on-mark, in every sheet.
@@ -408,7 +394,7 @@ test("a table row's detail line reads at 4.5:1", () => {
     for (const fill of ["--ground", "--surface-1", "--surface-2", "--surface-card"]) expect(`${selector} on ${fill} ${contrast(token(selector, "color", table), fill) >= 4.5}`).toBe(`${selector} on ${fill} true`);
 });
 
-// A menu row's keyboard focus is the ring, drawn inside the row (3:1 on --menu-bg and Taji glass, held per accent above), not a 1.3:1 wash.
+// A menu row's keyboard focus is the ring, drawn inside the row (3:1 on --menu-bg and Taji glass, held above), not a 1.3:1 wash.
 test("a menu row shows keyboard focus as an inset ring", () => {
   expect(rule(base, ".tb-item")).not.toMatch(/outline:\s*none/);
   expect(rule(base, ".tb-item:focus-visible")).toMatch(/outline:[^;]*var\(--focus-ring\)/);

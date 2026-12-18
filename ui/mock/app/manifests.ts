@@ -32,6 +32,7 @@ export function pluginRow(id: string, pick: { layers?: string[]; products?: stri
     enabled: true,
     reason: null,
     consent: null,
+    relaunch: null,
     live: false,
     orders: false,
     written: null,

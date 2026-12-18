@@ -184,11 +184,9 @@ test("docked, the switch keeps taji.bar closed: the bar takes no width and is in
   expect(setting("taji.bar", "open")).toBe("closed");
   expect(find("side")!.getAttribute("data-open")).toBe("false");
   expect(find("side")!.hasAttribute("inert")).toBe(true);
-  expect(find("prov.logos")).toBeNull();
   await press(find("toolbar.side")!);
   expect(setting("taji.bar", "closed")).toBe("open");
   expect(find("side")!.hasAttribute("inert")).toBe(false);
-  expect(find("side")!.querySelector('[data-eid="prov.logos"]')).not.toBeNull();
 });
 
 const chat = (n: number, over: object = {}) => ({ session: `s${n}`, agent: "claude", title: `Chat ${n}`, at: null, pinned: false, ...over });
@@ -422,22 +420,6 @@ test("on the phone, the account menu leaves out Quit Taji", async () => {
   } finally {
     (window as unknown as { happyDOM?: { setURL(url: string): void } }).happyDOM?.setURL(held);
   }
-});
-
-test("the account menu's Accent row lists Gold, Sky, Iris and Graphite each with its swatch, the kept one checked, and a pick keeps taji.accent", async () => {
-  await mount(DESKS);
-  await press(find("side.account")!);
-  await press(find("side.account.accent")!);
-  const choices = ["gold", "sky", "iris", "graphite"];
-  const item = (one: string) => find(`side.account.accent.${one}`)!;
-  const checked = () => choices.filter((one) => item(one).getAttribute("aria-checked") === "true");
-  expect(choices.map((one) => item(one).textContent)).toEqual(["Gold", "Sky", "Iris", "Graphite"]);
-  expect(choices.map((one) => item(one).querySelector<HTMLElement>(".sd-swatch")!.style.background)).toEqual(choices.map((one) => `var(--accent-${one})`));
-  expect(checked()).toEqual(["gold"]);
-  await press(find("side.account.accent.sky")!);
-  expect(setting("taji.accent", "gold")).toBe("sky");
-  expect(checked()).toEqual(["sky"]);
-  await act(async () => keep("taji.accent", null));
 });
 
 const THREE: DeskRow[] = [...DESKS, { id: "d3", name: "Wheel", active: false, notes: 0 } as DeskRow];

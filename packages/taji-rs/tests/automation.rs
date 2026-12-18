@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use taji_sdk::automation::{Decision, Error, Program};
@@ -22,9 +22,13 @@ fn buy() -> Value {
     } })
 }
 
+/// The stderr line a program writes after each `report.json`.
+const REPORTED: &str = "taji-sdk-test: report.json written";
+
 fn report(value: &Value) {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     std::fs::write(home.join("report.json"), value.to_string()).unwrap();
+    eprintln!("{REPORTED}");
 }
 
 /// Waits for the kernel to close stdin, which exits the process.
@@ -149,6 +153,8 @@ struct Kernel {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<Value>,
+    /// One per `report.json` the program wrote.
+    reported: Receiver<()>,
     home: PathBuf,
 }
 
@@ -168,9 +174,21 @@ impl Kernel {
             .env("HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (wrote, reported) = channel();
+        std::thread::spawn(move || {
+            for text in BufReader::new(stderr).lines() {
+                let Ok(text) = text else { return };
+                if text == REPORTED {
+                    let _ = wrote.send(());
+                } else {
+                    eprintln!("{text}");
+                }
+            }
+        });
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = channel();
         std::thread::spawn(move || {
@@ -187,6 +205,7 @@ impl Kernel {
             stdin: child.stdin.take(),
             child,
             lines,
+            reported,
             home: home.to_owned(),
         };
         assert_eq!(k.next(), json!({ "hello": "taji-automation/1" }));
@@ -234,30 +253,37 @@ impl Kernel {
         self.send(&json!({ "ask": n, "ok": ok }));
     }
 
-    /// `report.json`, once the program has written it.
-    fn report(&self) -> Value {
-        let path = self.home.join("report.json");
-        let until = Instant::now() + WAIT;
-        while Instant::now() < until {
-            if let Some(report) = std::fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-            {
-                return report;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("no report in {}", path.display());
+    /// `report.json` as it stands, if written.
+    fn written(&self) -> Option<Value> {
+        let report = std::fs::read(self.home.join("report.json")).ok()?;
+        serde_json::from_slice(&report).ok()
     }
 
-    fn report_as(&self, key: &str, wanted: &Value) {
-        let until = Instant::now() + WAIT;
-        let mut report = self.report();
-        while &report[key] != wanted && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-            report = self.report();
+    /// Blocks until the program writes `report.json` again.
+    fn rewritten(&self, report: Option<&Value>) {
+        let wrote = self.reported.recv_timeout(WAIT);
+        assert!(wrote.is_ok(), "no report in {WAIT:?}: {report:?}");
+    }
+
+    /// `report.json`, once the program has written it.
+    fn report(&self) -> Value {
+        loop {
+            if let Some(report) = self.written() {
+                return report;
+            }
+            self.rewritten(None);
         }
-        assert_eq!(&report[key], wanted, "{report}");
+    }
+
+    /// Until `report.json`'s `key` is `wanted`, read again at each write.
+    fn report_as(&self, key: &str, wanted: &Value) {
+        loop {
+            let report = self.report();
+            if &report[key] == wanted {
+                return;
+            }
+            self.rewritten(Some(&report));
+        }
     }
 
     /// Closes stdin: the program exits 0.

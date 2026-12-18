@@ -3,9 +3,11 @@
 // digest of the lines drawn, so what was read is what the kernel installs. A line holding a text (a skill, a script)
 // draws it in a box of its own, and Install arms once every box is scrolled to its end. A plugin's readiness (`readiness`)
 // says what it needs on each class it reads: one line on an installed row, a block on its consent page, each with Link
-// to the first provider named that has a form, which the sheet then draws. A plugin shipped with Taji that runs from
-// boot is listed with its switch: Turn on answers 409 `consent`, whose lines the same consent page draws, posting
-// `plugins/enable {id, digest}`; once consented, on or off, Turn off posts `plugins/disable`, which forgets the consent.
+// to the first provider named that has a form, which the sheet then draws. A plugin shipped with Taji is listed with its
+// switch where the Plugins dialog draws it a card (`featured`). One that runs from boot: Turn on answers 409 `consent`,
+// whose lines the same consent page draws, posting `plugins/enable {id, digest}`; once consented, on or off, Turn off
+// posts `plugins/disable`, which forgets the consent. Any other's switch posts `plugins/disable` or `plugins/enable`; a
+// compiled-in one's is read by the next launch, its row saying so ("Off after relaunch") until then.
 // `form=plugins&target=<id>`, which Plugins' Set budget opens, is a plugin's own data budget, posted to `plugins/budget`
 // by hand: the sheet's token in Taji's window is the one the kernel takes it from.
 import { Dialog } from "@base-ui/react/dialog";
@@ -18,7 +20,7 @@ import { Close } from "@taji/kit/ui/IconAct";
 import LiveMark from "@taji/kit/ui/LiveMark";
 import { classTitle, merged, pluginLine, turnedOff, type Feature, type Need } from "@taji/kit/connections/readiness";
 import { refusal, type FormsNode } from "../link/forms";
-import { helpersOf, stateOf, type Sidecar } from "../shell/plugins";
+import { featured, helpersOf, relaunchOf, stateOf, switchedOn, type Sidecar } from "../shell/plugins";
 import Live from "./Live";
 import Link, { BudgetForm, Pane, done, stood } from "./Link";
 import "./install.css";
@@ -63,6 +65,13 @@ export type PluginRow = {
   written?: { head: number | null; seated: number | null } | null;
   /** On a plugin shipped with Taji that runs from boot: what it waits for your consent to, or the consent you gave. */
   consent?: Asked | null;
+  /** The panes its window half draws where that half is compiled into the window: Taji's own row's. */
+  panes?: unknown[];
+  /** The sandbox its process runs in, and its verbs: a process plugin's. */
+  sandbox?: string | null;
+  verbs?: unknown[];
+  /** A compiled-in plugin's switch the next launch reads, where it moved since this one. */
+  relaunch?: boolean | null;
   sidecars?: Sidecar[];
   /** Its own data budget and what every pull naming it cost, decimal strings. */
   data_budget?: string;
@@ -183,7 +192,7 @@ export default function Plugins({ asked }: { asked: { form: string; target: stri
   } else {
     page = (
       <List
-        rows={(rows.data ?? []).filter((one) => one.source === "installed" || one.source === "written" || (one.source === "build" && one.consent))}
+        rows={(rows.data ?? []).filter((one) => one.source === "installed" || one.source === "written" || featured(one))}
         offers={offers}
         refused={index.error && !index.data ? answerOf(index.error) : null}
         onOffer={(offer) => setView({ kind: "offer", id: offer.id, version: offer.version })}
@@ -222,7 +231,7 @@ function Note({ title, said, onBack }: { title: string; said: Answer; onBack: ()
 }
 
 /**
- * The installed plugins, those the agent wrote, those shipped with Taji that run from boot, then what the registry offers
+ * The installed plugins, those the agent wrote, those shipped with Taji with a switch, then what the registry offers
  * besides; `refused` is the index's read refused.
  */
 export function List({
@@ -341,7 +350,8 @@ export function List({
 
 /**
  * An installed row: its state, its helpers, its update, and its acts; a written one's, its `<id>@N` and its switch alone,
- * since `plugins/uninstall` refuses it, as a shipped one's, whose Turn on opens the consent a 409 `consent` answers.
+ * since `plugins/uninstall` refuses it, as a shipped one's, whose Turn on opens the consent a 409 `consent` answers where
+ * it runs from boot, and whose row says what the next launch makes of a compiled-in one's switch.
  */
 function Installed({
   row,
@@ -378,8 +388,8 @@ function Installed({
     setAnswer(got.status === 200 ? null : got);
     if (got.status === 200) await invalidate("plugins");
   };
-  // A shipped one seated on your consent, off or on, is turned off: `plugins/enable` answers a seated one's row unchanged.
-  const on = shipped ? row.reason !== "consent" : row.enabled;
+  const on = shipped ? switchedOn(row) : row.enabled;
+  const relaunch = shipped ? relaunchOf(row) : null;
   const state = stateOf(row);
   const helpers = helpersOf(row.sidecars);
   return (
@@ -392,6 +402,11 @@ function Installed({
         <div className="in-cap">
           {written ? `${row.id}@${written.seated ?? written.head ?? ""} · ${state}` : shipped ? `${row.version} · ${state}` : `${row.version} · ${row.publisher} · ${state}`}
         </div>
+        {relaunch && (
+          <div className="in-cap" data-eid={`plugins.row.${row.id}.relaunch`}>
+            {relaunch}
+          </div>
+        )}
         {helpers && (
           <div className="in-cap" data-eid={`plugins.row.${row.id}.helpers`}>
             {helpers}

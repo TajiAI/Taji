@@ -349,6 +349,9 @@ async fn a_hang_up_waits_for_the_servers_close() {
         setup(),
     );
     seen_rx.await.unwrap();
+    // Virtual time from here: the clock moves only once both ends idle, so a
+    // session that let go would have finished by the sleep's end.
+    tokio::time::pause();
     drop(hears);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(

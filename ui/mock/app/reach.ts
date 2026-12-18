@@ -75,8 +75,6 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 /** `<scene> <rule>` held on purpose, each with its reason. */
 const ACCEPTED: Record<string, string> = {
-  "look-mac target-size": "the open Accent submenu lies over the ladder's symbol button, leaving an 11px strip of it: a popup over a pane, gone with it, not a small target",
-  "look-accent target-size": "the open Accent submenu lies over the ladder's symbol button, leaving an 11px strip of it: a popup over a pane, gone with it, not a small target",
   "chart-style-menu-footprint target-size": "the open bar style menu, dropped from its toolbar button, lies 5px right of the legend's interval: a popup beside a pane's legend, gone with it, not a small target",
 };
 

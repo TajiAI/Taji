@@ -7,7 +7,7 @@ import { readOpening } from "./shell/asked";
 import Shell from "./shell/Shell";
 import builtin from "./shell/builtin";
 import plugins from "virtual:taji-plugins";
-import { askPasskey, boot, connect, Contained, followLook, holdToken, loadSettings, Realm, register, watchInput, wireToken } from "@taji/plugin/host";
+import { askPasskey, boot, connect, Contained, holdToken, loadSettings, Realm, register, watchInput, wireToken } from "@taji/plugin/host";
 import { setSoundToken } from "@taji/kit/trade/sounds";
 import { followPlugins } from "./link/providers";
 import HomeHint from "./remote/HomeHint";
@@ -47,7 +47,6 @@ export async function open(gate: string | null): Promise<void> {
   setSoundToken(wireToken);
   // The window's own contributions first, then every plugin the build found, before anything renders.
   register([builtin, ...plugins]);
-  followLook();
   watchInput();
   registerWorker();
   const root = createRoot(document.getElementById("root") as HTMLElement);
