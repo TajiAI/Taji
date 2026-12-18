@@ -6017,11 +6017,7 @@ impl App {
                 );
                 let _ = answer.send(reply);
             }
-            UserEvent::DataSwitched => {
-                self.dirty_link();
-                self.resubscribe_chart_panes();
-                self.frame_readiness();
-            }
+            UserEvent::DataSwitched => self.data_switched(),
             UserEvent::StrategyAnswered { answered, answer } => {
                 let tokio = self.tokio_handle.clone();
                 let (reply, applied) = self.trading.strategies_answered(*answered, &tokio);
@@ -9823,10 +9819,9 @@ impl App {
                 if !settings.keep(&key, serde_json::Value::Bool(false), &self.changes) {
                     return Err(Reply::refusal(Code::Io, format!("{key} was not kept")));
                 }
-                hub.options_on(settings.options_on());
+                self.trading.plane().switch_data();
+                self.data_switched();
                 self.changed("link");
-                self.resubscribe_chart_panes();
-                self.frame_readiness();
                 let (answer, pending) = mpsc::sync_channel(1);
                 let changes = self.changes.clone();
                 let small = self.small.clone();
@@ -10365,6 +10360,14 @@ impl App {
         self.changes.send(taji_trading::ModelEvent::Changed {
             path: "busy".to_string(),
         });
+    }
+
+    /// What a `data.<provider>` switch moves once the hub routes as it says:
+    /// `link`'s memo, the charts' feeds, the readiness frames.
+    fn data_switched(&mut self) {
+        self.dirty_link();
+        self.resubscribe_chart_panes();
+        self.frame_readiness();
     }
 
     /// Frames on `plugins`, `catalog` and the active Desk's layout and

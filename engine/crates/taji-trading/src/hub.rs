@@ -3633,12 +3633,18 @@ impl Hub {
     /// Every open wire and tick upstream on `provider` lapsed with `why`, its
     /// relay aborted: a later open of the same wire is a new upstream.
     fn lapse(&self, provider: ProviderId, why: &str) {
+        self.lapse_wires(provider, why, |_| true);
+        self.ticks.end(provider, why);
+    }
+
+    /// `provider`'s open wires `which` picks, lapsed saying `why`, their relays ended.
+    fn lapse_wires(&self, provider: ProviderId, why: &str, which: impl Fn(&Wire) -> bool) {
         let open = lock(&self.open);
         let mut moved = false;
         for upstream in open
             .iter()
             .filter(|(wire, upstream)| {
-                wire.provider == provider && !upstream.lapsed.load(Ordering::Relaxed)
+                wire.provider == provider && !upstream.lapsed.load(Ordering::Relaxed) && which(wire)
             })
             .map(|(_, upstream)| upstream)
         {
@@ -3649,11 +3655,10 @@ impl Hub {
             let _ = upstream.tx.send(FeedEvent::Lapsed(why.to_string()));
             moved = true;
         }
+        drop(open);
         if moved {
             self.moved();
         }
-        drop(open);
-        self.ticks.end(provider, why);
     }
 
     /// The providers whose credential is sealed in a vault this hub holds no
@@ -3861,6 +3866,7 @@ impl Hub {
             held.clone_from(&on);
             moved
         };
+        let off_now: Vec<_> = moved.iter().filter(|o| !on.contains(o)).copied().collect();
         let (seats, off) = (lock(&self.seats).clone(), self.off());
         for (p, key) in moved {
             if let Ok(source) = self.plugin(p) {
@@ -3869,6 +3875,26 @@ impl Hub {
             }
         }
         drop(seating);
+        for (p, key) in off_now {
+            self.lapse_option(p, key);
+        }
+    }
+
+    /// `provider`'s open bar wires of what `key` alone serves lapsed, saying it is switched off; the
+    /// rest, and the tick holds the plan refusal moves, go on.
+    fn lapse_option(&self, provider: ProviderId, key: &str) {
+        let Ok(source) = self.plugin(provider) else {
+            return;
+        };
+        let Some(option) = source.facts().options.iter().find(|o| o.key == key) else {
+            return;
+        };
+        let why = source::option_off_words(provider, key);
+        self.lapse_wires(provider, &why, |wire| {
+            wire.item
+                .class()
+                .is_some_and(|class| option.products.contains(&(class, DataProduct::Bars)))
+        });
     }
 
     /// [`Hub::data_off`]'s providers.
