@@ -25,7 +25,7 @@ use crate::mcp::calls::{
 use crate::mcp::session::{Lane, McpSession};
 
 /// Each slot's list name.
-const NAMES: [&str; 2] = ["Taji", "Taji 2"];
+pub(crate) const NAMES: [&str; 2] = ["Taji", "Taji 2"];
 /// `get_currency_pairs` pages read before the catalog is taken as whole.
 const PAIR_PAGES: usize = 10;
 

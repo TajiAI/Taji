@@ -1,8 +1,9 @@
 //! Steering Legend through the client: controls found by role and accessible name, each click checked against a
 //! closed list and hit-tested first, keys from a closed set, fixed delays. It reads no URL and no file; the caller
-//! checks the layout and the page's visibility (off the tap) and confirms a steer through the tap.
+//! checks the layout and the page's visibility (off the tap) and confirms a steer through the tap. A chart is told
+//! from Taji's other widgets by the tree: its link button shares a widget's subtree with `Select an Interval`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
@@ -23,15 +24,26 @@ const NEVER: &[&str] = &[
     "auto-send",
     "delete",
 ];
-const BUTTONS: &[&str] = &[OPEN_PRESETS, START_FROM_SCRATCH, ADD_CHART, SELECT_INTERVAL];
+const BUTTONS: &[&str] = &[
+    OPEN_PRESETS,
+    START_FROM_SCRATCH,
+    ADD_CHART,
+    SELECT_INTERVAL,
+    ADD_WIDGETS,
+    ADD_WATCHLIST,
+];
 pub(crate) const OPEN_PRESETS: &str = "Open preset layouts popover";
 const START_FROM_SCRATCH: &str = "Start from scratch";
 const ADD_CHART: &str = "Add chart";
 const SELECT_INTERVAL: &str = "Select an Interval";
+const ADD_WIDGETS: &str = "Add Widgets";
+/// The Add Widgets menu's watchlist entry (E9); a new watchlist widget opens on the account's newest list (E13).
+const ADD_WATCHLIST: &str = "Add watchlist table";
 const ONE_MINUTE: &str = "1 minute";
 const SEARCH: &str = "Search symbols";
 pub(crate) const ROW: &str = "the symbol's row";
 pub(crate) const VISIBLE: &str = "a visible page";
+pub(crate) const BOUND: &str = "a watchlist widget on its list";
 const UNLINKED: &str = "Secondary Foreground";
 /// The link menu's no-link entry (R14 n15).
 const UNLINK: &str = "Secondary Foreground Unlinked";
@@ -42,12 +54,16 @@ const LINKS: &[&str] = &[
 const HIT_TRIES: usize = 20;
 const HIT_GAP: Duration = Duration::from_millis(150);
 const REREAD: Duration = Duration::from_millis(300);
+/// The deepest a control's ancestors are walked.
+const DEPTH: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct Node {
     pub role: String,
     pub name: String,
     pub backend: i64,
+    /// The tree's node ids from the root down to this node's parent.
+    pub path: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,13 +110,37 @@ fn ticker(name: &str) -> bool {
 }
 
 /// Each chart's (link, symbol) button pair, in tree order: a symbol button directly follows, among buttons, one
-/// named for a link colour.
+/// named for a link colour, and only in a chart's widget, so a watchlist's rows never count.
 pub(crate) fn symbol_buttons(nodes: &[Node]) -> Vec<(&Node, &Node)> {
     let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
+    let links: Vec<&Node> = (b.iter().copied())
+        .filter(|n| LINKS.contains(&n.name.as_str()))
+        .collect();
+    let intervals: Vec<&Node> = (b.iter().copied())
+        .filter(|n| n.name == SELECT_INTERVAL)
+        .collect();
     b.windows(2)
         .filter(|w| LINKS.contains(&w[0].name.as_str()) && ticker(&w[1].name))
+        .filter(|w| charted(w[0], &links, &intervals))
         .map(|w| (w[0], w[1]))
         .collect()
+}
+
+/// Whether `link` heads a chart: the smallest subtree holding it and a `Select an Interval` button holds no other
+/// link button, so both are one widget's.
+fn charted(link: &Node, links: &[&Node], intervals: &[&Node]) -> bool {
+    intervals.iter().any(|i| {
+        let shared = (link.path.iter().zip(&i.path))
+            .take_while(|(a, b)| a == b)
+            .count();
+        let scope = &link.path[..shared];
+        (links.iter()).filter(|l| l.path.starts_with(scope)).count() == 1
+    })
+}
+
+/// Whether a watchlist widget on the page shows the list named `list`: its chooser button reads the name.
+pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
+    nodes.iter().any(|n| n.role == "button" && n.name == list)
 }
 
 /// Whether `n` may be clicked: on the closed list and off the never list.
@@ -118,7 +158,7 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                 || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
         }
-        "menuitem" => n.name == ONE_MINUTE || n.name == UNLINK,
+        "menuitem" => n.name == ONE_MINUTE || n.name == UNLINK || n.name == ADD_WATCHLIST,
         _ => false,
     }
 }
@@ -187,15 +227,27 @@ impl Page<'_> {
         Ok(self.cdp.call(m, params, Some(self.session)).await?)
     }
 
-    /// The tree's controls: nodes with a DOM node and one of the roles steering reads.
+    /// The tree's controls: nodes with a DOM node and one of the roles steering reads, each with its ancestors.
     pub(crate) async fn nodes(&self) -> Result<Vec<Node>, Miss> {
         let t = self
             .call(Method::AccessibilityGetFullAxTree, json!({}))
             .await?;
-        Ok(t["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let all = t["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let parent: HashMap<&str, &str> = (all.iter())
+            .filter_map(|n| Some((n["nodeId"].as_str()?, n["parentId"].as_str()?)))
+            .collect();
+        let path = |n: &Value| {
+            let mut up = Vec::new();
+            let mut at = n["nodeId"].as_str().and_then(|id| parent.get(id));
+            while let Some(&p) = at.filter(|_| up.len() < DEPTH) {
+                up.push(p.to_string());
+                at = parent.get(p);
+            }
+            up.reverse();
+            up
+        };
+        Ok(all
+            .iter()
             .filter(|n| n["ignored"] != true)
             .filter_map(|n| {
                 let role = n["role"]["value"].as_str().filter(|r| ROLES.contains(r))?;
@@ -203,6 +255,7 @@ impl Page<'_> {
                     role: role.to_string(),
                     name: n["name"]["value"].as_str().unwrap_or_default().to_string(),
                     backend: n["backendDOMNodeId"].as_i64()?,
+                    path: path(n),
                 })
             })
             .collect())
@@ -536,6 +589,33 @@ impl Page<'_> {
         .await
     }
 
+    /// Adds a watchlist widget through Add Widgets, done once a button names `list` more often than before: the new
+    /// widget opens on the newest list (E13), so the caller makes `list` just before. Escape and a miss otherwise.
+    pub(crate) async fn add_watchlist(&self, list: &str) -> Result<(), Miss> {
+        let shown = |ns: &[Node]| {
+            (ns.iter())
+                .filter(|n| n.role == "button" && n.name == list)
+                .count()
+        };
+        let (add, ns) = self
+            .wait_for(
+                ADD_WIDGETS,
+                named("button", ADD_WIDGETS),
+                Duration::from_secs(10),
+            )
+            .await?;
+        let before = shown(&ns);
+        let entry =
+            |n: &Node| n.name == ADD_WATCHLIST && matches!(n.role.as_str(), "button" | "menuitem");
+        let (entry, ns) = self
+            .press_to(&add, &ns, ADD_WATCHLIST, entry, Duration::from_secs(8))
+            .await?;
+        self.press(&entry, &ns).await?;
+        self.or_escape(self.until(BOUND, |ns| shown(ns) > before, Duration::from_secs(10)))
+            .await
+            .map(drop)
+    }
+
     /// Switches the one unlinked chart to `sym`, up to Enter: pressed only once Legend lists the symbol's row and
     /// `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
     pub(crate) async fn steer(&self, sym: &str, visible: impl Fn() -> bool) -> Result<(), Miss> {
@@ -572,7 +652,7 @@ impl Page<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use tokio::sync::mpsc;
@@ -581,18 +661,31 @@ mod tests {
 
     const LINK: i64 = 10;
     const SYMBOL: i64 = 11;
+    const INTERVAL: i64 = 12;
     /// A node inside every control's subtree: the hit test's answer when the control is on top.
-    const INNER: i64 = 1000;
+    pub(crate) const INNER: i64 = 1000;
     /// A hover tooltip, and the node inside it a hit test answers when it covers a control.
     const TIP: i64 = 20;
     const TIP_INNER: i64 = 2000;
 
-    fn node(role: &str, name: &str, backend: i64) -> Node {
+    pub(crate) fn node(role: &str, name: &str, backend: i64) -> Node {
         Node {
             role: role.into(),
             name: name.into(),
             backend,
+            path: Vec::new(),
         }
+    }
+
+    /// `nodes` under the containers `path`, root first.
+    pub(crate) fn within(path: &[&str], nodes: Vec<Node>) -> Vec<Node> {
+        let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
+        (nodes.into_iter())
+            .map(|n| Node {
+                path: path.clone(),
+                ..n
+            })
+            .collect()
     }
 
     /// A future's button reads its front contract (`/MESH27`: the root, a month code, two year digits), which shows
@@ -616,15 +709,33 @@ mod tests {
         assert!(!shows("BTC", "BTCX/USD:CXBITS"));
     }
 
-    fn chart(link: &str, sym: &str) -> Vec<Node> {
-        vec![node("button", link, LINK), node("button", sym, SYMBOL)]
+    /// A chart's header: its link and symbol buttons and its interval.
+    pub(crate) fn chart(link: &str, sym: &str) -> Vec<Node> {
+        vec![
+            node("button", link, LINK),
+            node("button", sym, SYMBOL),
+            node("button", SELECT_INTERVAL, INTERVAL),
+        ]
     }
 
+    /// The tree of `nodes`, each path's containers once, as generic nodes with no DOM node.
     fn tree(nodes: &[Node]) -> Value {
-        json!({"nodes": nodes.iter().map(|n| json!({
-            "nodeId": n.backend.to_string(), "ignored": false, "backendDOMNodeId": n.backend,
-            "role": {"type": "role", "value": n.role}, "name": {"type": "computedString", "value": n.name},
-        })).collect::<Vec<_>>()})
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for n in nodes {
+            for (i, id) in n.path.iter().enumerate() {
+                if seen.insert(id.clone()) {
+                    out.push(json!({"nodeId": id, "ignored": false, "role": {"type": "role", "value": "generic"},
+                        "parentId": i.checked_sub(1).map(|j| &n.path[j])}));
+                }
+            }
+            out.push(json!({
+                "nodeId": n.backend.to_string(), "ignored": false, "backendDOMNodeId": n.backend,
+                "parentId": n.path.last(),
+                "role": {"type": "role", "value": n.role}, "name": {"type": "computedString", "value": n.name},
+            }));
+        }
+        json!({"nodes": out})
     }
 
     /// The tree the page shows, given every message sent so far.
@@ -634,14 +745,14 @@ mod tests {
     type Hit = dyn Fn(&[Value]) -> i64 + Send;
 
     /// What the page answers, given every message sent so far: the tree, and the node under the pointer.
-    struct Look {
+    pub(crate) struct Look {
         tree: Box<Tree>,
         hit: Box<Hit>,
         viewport: Value,
     }
 
     impl Look {
-        fn of(tree: impl Fn(&[Value]) -> Vec<Node> + Send + 'static) -> Self {
+        pub(crate) fn of(tree: impl Fn(&[Value]) -> Vec<Node> + Send + 'static) -> Self {
             Look {
                 tree: Box::new(tree),
                 hit: Box::new(|_| INNER),
@@ -650,10 +761,10 @@ mod tests {
         }
     }
 
-    type Log = Arc<Mutex<Vec<(Instant, Value)>>>;
+    pub(crate) type Log = Arc<Mutex<Vec<(Instant, Value)>>>;
 
     /// A client with session `S1`, on a peer answering by method; the log holds what was sent after the session.
-    async fn rig(look: Look) -> (Cdp, Log) {
+    pub(crate) async fn rig(look: Look) -> (Cdp, Log) {
         let (out, mut rx) = mpsc::channel::<String>(16);
         let (tx, inp) = mpsc::channel(16);
         let (cdp, _ev) = Cdp::new(out, inp);
@@ -725,7 +836,7 @@ mod tests {
             .collect()
     }
 
-    fn of(log: &Log, method: &str) -> Vec<Value> {
+    pub(crate) fn of(log: &Log, method: &str) -> Vec<Value> {
         log.lock()
             .unwrap()
             .iter()
@@ -735,7 +846,7 @@ mod tests {
     }
 
     /// The `(type, key)` of each key event sent.
-    fn keys(log: &Log) -> Vec<(String, String)> {
+    pub(crate) fn keys(log: &Log) -> Vec<(String, String)> {
         of(log, "Input.dispatchKeyEvent")
             .iter()
             .map(|p| {
@@ -747,7 +858,7 @@ mod tests {
             .collect()
     }
 
-    fn page(cdp: &Cdp) -> Page<'_> {
+    pub(crate) fn page(cdp: &Cdp) -> Page<'_> {
         Page { cdp, session: "S1" }
     }
 
@@ -1126,5 +1237,90 @@ mod tests {
                 ("keyUp".to_string(), "Escape".to_string())
             ]
         );
+    }
+
+    /// Taji's layout as Legend draws it: a watchlist first in tree order, its first row a ticker right after its
+    /// link button, then the chart, then a second watchlist linked Blue.
+    fn layout() -> Vec<Node> {
+        let mut ns = within(
+            &["root", "watchlist"],
+            vec![
+                node("button", UNLINKED, 30),
+                node("button", "AAPL", 31),
+                node("button", "Taji", 32),
+                node("button", "MSFT", 33),
+            ],
+        );
+        ns.extend(within(&["root", "chart"], chart(UNLINKED, "SPY")));
+        ns.extend(within(
+            &["root", "watchlist 2"],
+            vec![node("button", "Blue", 40), node("button", "QQQ", 41)],
+        ));
+        ns
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watchlist_row_named_like_a_symbol_never_matches_the_charts_symbol_button() {
+        let (cdp, _) = rig(Look::of(|_| layout())).await;
+        let ns = page(&cdp).nodes().await.unwrap();
+        let pairs: Vec<(i64, i64)> = (symbol_buttons(&ns).iter())
+            .map(|(l, s)| (l.backend, s.backend))
+            .collect();
+        assert_eq!(pairs, [(LINK, SYMBOL)]);
+        assert_eq!(symbol_button(&ns).unwrap().1.name, "SPY");
+        assert_eq!(check(&ns), Ok(()));
+        for row in [31, 33, 41] {
+            let row = ns.iter().find(|n| n.backend == row).unwrap();
+            assert!(!clickable(row, &ns), "{}", row.name);
+        }
+        assert!(shows_list(&ns, "Taji") && !shows_list(&ns, "Taji 2"));
+
+        // With no tree to scope by, no button is taken for the chart's.
+        let flat: Vec<Node> = (ns.into_iter())
+            .map(|n| Node {
+                path: Vec::new(),
+                ..n
+            })
+            .collect();
+        assert!(symbol_button(&flat).is_err());
+    }
+
+    /// Add Widgets; its watchlist entry once pressed; after the entry, a watchlist widget on `list`.
+    fn widgets(list: &'static str) -> Look {
+        Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+            ns.push(node("button", ADD_WIDGETS, 5));
+            match presses {
+                0 => {}
+                1 => ns.push(node("button", ADD_WATCHLIST, 6)),
+                _ => ns.extend(within(
+                    &["root", "watchlist"],
+                    vec![node("button", UNLINKED, 30), node("button", list, 32)],
+                )),
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watchlist_is_added_through_add_widgets_and_counted_once_it_shows_its_list() {
+        let (cdp, log) = rig(widgets("Taji")).await;
+        page(&cdp).add_watchlist("Taji").await.unwrap();
+        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(pressed, [json!(5), json!(6)]);
+        assert!(keys(&log).is_empty());
+
+        // A widget that opens on another list is not counted.
+        let (cdp, log) = rig(widgets("My First List")).await;
+        assert_eq!(
+            page(&cdp).add_watchlist("Taji").await,
+            Err(Miss::NotThere(BOUND))
+        );
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 }
