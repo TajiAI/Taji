@@ -592,7 +592,7 @@ async function linkForm(taji: Wire, credential: Credential, state: string): Prom
 export async function dataLink(
   taji: Wire,
   credential: Credential & { provider: string },
-  typed: { key: string; secret?: string },
+  typed: { key: string },
   open = openWindow,
   budgetSet = async () => typeof (await readLink(taji)).data_budget === "string",
   sleep = () => Bun.sleep(SIGNIN_POLL_MS),

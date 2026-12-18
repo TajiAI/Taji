@@ -186,12 +186,6 @@ pub fn seat(p: ProviderId) -> Option<Seat> {
     facts(p).map(|f| f.seat)
 }
 
-/// Whether `p`'s data is off until its setting is `true` ([`Facts::opt_in`]); `false` for a provider no source declares.
-#[must_use]
-pub fn opt_in(p: ProviderId) -> bool {
-    facts(p).is_some_and(|f| f.opt_in)
-}
-
 /// Every option an admitted source declares ([`Facts::options`]), with its provider.
 #[must_use]
 pub fn declared_options() -> Vec<(ProviderId, &'static SourceOption)> {

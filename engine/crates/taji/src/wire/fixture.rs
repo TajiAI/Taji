@@ -307,18 +307,6 @@ fn capability() -> Value {
     capability
 }
 
-/// A provider seated on a captured sign-in, its facts admitted: the seat's
-/// test source, which no first-party plugin is.
-pub(crate) fn captured() -> ProviderId {
-    static CAPTURED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
-        id: "captured-web",
-        seat: taji_plugin::vendor::Seat::Captured,
-        ..taji_plugin::vendor::Facts::NONE
-    };
-    taji_trading::hub::fake::admit(&CAPTURED);
-    ProviderId::register(CAPTURED.id).expect("a provider id")
-}
-
 /// The plugins the kernel adds (`taji_open::kernel`), registered as its
 /// boot registers them: the root's `plugins` rows, and each moved vendor's
 /// facts admitted before a shape reads them.

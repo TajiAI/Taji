@@ -22,9 +22,6 @@ use super::ceremony::state_dir;
 use crate::wire::Reply;
 
 /// Seal `key` under `provider` only if `check` says the vendor accepted it.
-/// A `Seat::Key` source is keyed here; a `Seat::Captured` source's pair is
-/// proved and sealed by the hub (`hub::captured_link`), and only read for
-/// presence and deleted here.
 ///
 /// A run that holds no open vault stores nothing, and it refuses
 /// before the check runs: no call is made for a key that could not be sealed.

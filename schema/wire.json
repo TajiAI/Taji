@@ -12221,21 +12221,13 @@
         "description": "A data provider's key into the vault.",
         "properties": {
           "key": {
-            "description": "The provider's API key; a captured sign-in's refresh token. Blank is 400.",
+            "description": "The provider's API key. Blank is 400.",
             "type": "string",
             "writeOnly": true
           },
           "provider": {
-            "description": "The provider's wire word: a metered, keyed or series source, a captured\nsign-in, or a plugin whose `[sign_in]` is a key.",
+            "description": "The provider's wire word: a metered, keyed or series source, or a\nplugin whose `[sign_in]` is a key.",
             "type": "string"
-          },
-          "secret": {
-            "description": "A captured sign-in's device token, beside its refresh token; refused for any other provider.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "writeOnly": true
           }
         },
         "required": [
@@ -24540,10 +24532,6 @@
             "description": "The heading its title sits under (`Brokerages`).",
             "type": "string"
           },
-          "handoff": {
-            "description": "Its post only hands the sign-in to `taji-link`: the 200 is no verdict\n(`link.last` is), and no kernel link waits to be cancelled.",
-            "type": "boolean"
-          },
           "holds": {
             "additionalProperties": {
               "format": "uint64",
@@ -24701,7 +24689,6 @@
           "post",
           "again",
           "record",
-          "handoff",
           "opens",
           "hosts"
         ],
@@ -40063,7 +40050,7 @@
         "description": "The sign-in a browser hands over unasked.",
         "properties": {
           "venue": {
-            "description": "A venue that signs in as a public client, or a provider whose sign-in\nis captured off the user's browser.",
+            "description": "A venue that signs in as a public client.",
             "type": "string"
           }
         },
@@ -47190,17 +47177,6 @@
         ],
         "type": "object"
       },
-      "VenueStart": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/VenueLinked"
-          },
-          {
-            "$ref": "#/components/schemas/WebStarted"
-          }
-        ],
-        "description": "What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running."
-      },
       "VenueUnlink": {
         "additionalProperties": false,
         "description": "A venue's credential to take out of the vault.",
@@ -49961,19 +49937,6 @@
             "default": "symbol"
           }
         },
-        "type": "object"
-      },
-      "WebStarted": {
-        "description": "A captured provider's `taji-link`, running.",
-        "properties": {
-          "started": {
-            "description": "The provider's word.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "started"
-        ],
         "type": "object"
       },
       "Weekday": {
@@ -72883,7 +72846,7 @@
     },
     "/verb/agent/start": {
       "post": {
-        "description": "`ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its \"always\" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its \"always\" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and \"the chat was deleted\" when it was deleted while it opened, the chat closed; 404 `desk` \"the desk was deleted\" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first",
+        "description": "`ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its \"always\" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its \"always\" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and \"the chat was deleted\" when it was deleted while it opened, the chat closed; 404 `desk` \"the desk was deleted\" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first",
         "operationId": "verb.agent.start",
         "parameters": [],
         "requestBody": {
@@ -72945,6 +72908,16 @@
               }
             },
             "description": "`starting`, `node`, `stopped`"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`spawn`"
           },
           "502": {
             "content": {
@@ -81461,7 +81434,7 @@
     },
     "/verb/link/data/link": {
       "post": {
-        "description": "`DataKey`; 400 `bad_ask` (`provider is not one that links a key or signs in`) for a provider word this build does not have or a provider that takes no key (the metered, keyed and series sources, a captured sign-in and a plugin whose `[sign_in]` is a key do), a missing `key`, a missing `secret` for a captured sign-in or a `secret` (`secret is for a captured sign-in`) for any other, 409 `{\"error\": \"budget_unset\", \"needs\": \"link/data/budget\"}` for a metered provider (`link.metered`) while the device's data budget is unset, before any vendor call, 409 `vault` while the vault is not open, 409 `linking` while a venue link is in flight; 200 `DataLinked` and `changed link`. It BLOCKS on the vendor first, on the provider's own check (each vendor GET five seconds at most; the metered source prices one daily bar and buys none; the keyed source one stocks minute-bars GET and, on its 200, each class's sockets, which set the plan; a series source one `series` GET; a plugin whose `[sign_in]` is a key its process's `check`, within its `call_timeout_s`; a captured sign-in the token grant, whose rotated token is sealed into the checked sign-in before it is used, then a streaming-token GET; a yes seals the pair, then the rotation), and only the vendor's yes seals the key: any other answer is 409 `rejected`, `reason` the vendor's own words, and a vendor that cannot be reached is 502 `unreachable`; both seal nothing and frame `failed link`. The key never comes back out. A data link touches neither the venue nor the arm. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
+        "description": "`DataKey`; 400 `bad_ask` (`provider is not one that links a key or signs in`) for a provider word this build does not have or a provider that takes no key (the metered, keyed and series sources and a plugin whose `[sign_in]` is a key do), a missing `key`, 409 `{\"error\": \"budget_unset\", \"needs\": \"link/data/budget\"}` for a metered provider (`link.metered`) while the device's data budget is unset, before any vendor call, 409 `vault` while the vault is not open, 409 `linking` while a venue link is in flight; 200 `DataLinked` and `changed link`. It BLOCKS on the vendor first, on the provider's own check (each vendor GET five seconds at most; the metered source prices one daily bar and buys none; the keyed source one stocks minute-bars GET and, on its 200, each class's sockets, which set the plan; a series source one `series` GET; a plugin whose `[sign_in]` is a key its process's `check`, within its `call_timeout_s`), and only the vendor's yes seals the key: any other answer is 409 `rejected`, `reason` the vendor's own words, and a vendor that cannot be reached is 502 `unreachable`; both seal nothing and frame `failed link`. The key never comes back out. A data link touches neither the venue nor the arm. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
         "operationId": "verb.link.data.link",
         "parameters": [],
         "requestBody": {
@@ -82746,7 +82719,7 @@
     },
     "/verb/link/venue/start": {
       "post": {
-        "description": "`SignInStart`, 200 `VenueStart`; 400 `bad_ask` for a word neither the agentic venue nor a captured provider's. A captured provider starts `taji link <provider>` beside the kernel and answers 200 `WebStarted` at once (409 `linking` while an earlier one's `taji-link` still runs, 409 `vault` while the vault is not open, 500 `spawn` when it cannot start): it opens the user's own Chrome on the provider's login and posts the pair it captures to `link/data/link`, whose verdict is `link.last` (`verb` `data/link`) and a `changed link` or `failed link` frame naming the provider; one that ends without posting (no Chrome, Chrome closed, the sign-in left, a kill) is refused the same way, `verb` `venue/start` and `err` `taji link ended (<its exit status>)`, then `: ` and its last stderr line, and the kernel ends the Chrome it left and removes its temporary profile. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, five minutes at most, counted after the device's proof `venue/link` asks for a live record (409 `cancelled`, `device_unavailable` or `device_invalid` before the browser opens, nothing granted): `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
+        "description": "`SignInStart`, 200 `VenueLinked`; 400 `bad_ask` for a word that is not the agentic venue. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, five minutes at most, counted after the device's proof `venue/link` asks for a live record (409 `cancelled`, `device_unavailable` or `device_invalid` before the browser opens, nothing granted): `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`",
         "operationId": "verb.link.venue.start",
         "parameters": [],
         "requestBody": {
@@ -82763,11 +82736,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VenueStart"
+                  "$ref": "#/components/schemas/VenueLinked"
                 }
               }
             },
-            "description": "What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running."
+            "description": "What `link/venue/{link,oauth,start,redetect}` answer once the record is sealed and its rows minted, before the boot that binds them."
           },
           "202": {
             "content": {
@@ -82797,17 +82770,7 @@
                 }
               }
             },
-            "description": "`linking`, `vault`, `cancelled`, `device_unavailable`, `device_invalid`, `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key`"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Refusal"
-                }
-              }
-            },
-            "description": "`spawn`"
+            "description": "`cancelled`, `device_unavailable`, `device_invalid`, `vault`, `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key`"
           },
           "504": {
             "content": {
