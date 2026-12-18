@@ -450,6 +450,18 @@ test("a coverage row carrying unseated draws Not running with its reason as the 
   expect(row).not.toContain('data-eid="prov.databento.link"');
 });
 
+test("a provider whose plugin is turned off draws Off, no failure, the kernel's words its sub and no Link", () => {
+  const unseated = "databento is not running: disabled";
+  const data = coverage.data.map((row) => (row.provider === "databento" ? { ...row, linked: false, unseated } : row));
+  const plugins = (root.plugins as { id: string }[]).map((row) => (row.id === "databento" ? { ...row, enabled: false, reason: "disabled" } : row));
+  const row = rowOf(shown({ plugins: { data: plugins }, "data/coverage": { data: { ...coverage, data } }, "data/coverage/equity": { data: equity } }, true, false), "databento");
+  expect(row).toContain("Off");
+  expect(row).not.toContain("Not running");
+  expect(row).not.toContain("mark failed");
+  expect(row).toContain(unseated);
+  expect(row).not.toContain('data-eid="prov.databento.link"');
+});
+
 const DOWN = { state: "live", last_tick_utc: null, upstreams: [], down: [{ provider: "edgar", reason: "Sign in to EDGAR in its window", reopen: true }] };
 test("a keyless row on and down says the kernel's reason as a status, with Reopen where it reopens; Yahoo's row is unchanged", () => {
   const reads = { "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } };
