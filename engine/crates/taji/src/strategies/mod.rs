@@ -15,7 +15,8 @@
 //! by-hand rule as an arm is; your agent's lifts its own hold alone, and
 //! parks for your approval where the row is by hand or you hold it. [`answered`] answers each
 //! of the four verbs and their form as the wire asks them. A plugin
-//! disabled or not seated holds its rows `plugin_off`, and one whose own
+//! disabled or not seated holds its rows `plugin_off`, as a brokerage this
+//! launch left out (turned off) holds the rows on its accounts, and one whose own
 //! process turned off its `process` rows; an uninstall
 //! ([`registry::disarm_plugin`]) and a desk delete ([`Strategies::desk_deleted`])
 //! disarm theirs, each told as it leaves; the loop's sweep every [`SWEEP`]
@@ -115,6 +116,12 @@ pub struct Strategies {
     /// The plugins whose grant a clear under a locked vault dropped, which
     /// the next load under an open one drops from the index.
     ungranted: BTreeSet<String>,
+    /// The brokerages this launch left out, their plugins recorded turned
+    /// off when it opened ([`crate::install::off`]).
+    venues_off: BTreeSet<String>,
+    /// By account handle, those on a brokerage in `venues_off`: a row
+    /// there is held `plugin_off`.
+    accounts_off: BTreeSet<String>,
 }
 
 /// What reads the wall clock: [`taji_types::clock::now`] but in a test.
@@ -299,6 +306,8 @@ impl Strategies {
             clock: Arc::new(taji_types::clock::now),
             grants: None,
             ungranted: BTreeSet::new(),
+            venues_off: crate::install::off(state_dir),
+            accounts_off: BTreeSet::new(),
         };
         strategies.load(vault);
         strategies
@@ -340,6 +349,8 @@ impl Strategies {
             clock: Arc::new(taji_types::clock::now),
             grants: None,
             ungranted: BTreeSet::new(),
+            venues_off: BTreeSet::new(),
+            accounts_off: BTreeSet::new(),
         }
     }
 
@@ -404,13 +415,18 @@ impl Strategies {
 
     /// Each account's approvals read again, trusted under `vault` where it is
     /// open; else a sim row's alone, which reads as written, the rest kept as
-    /// last read under an open vault.
+    /// last read under an open vault. Those on a brokerage this launch left
+    /// out are read whatever the vault.
     fn read_approvals(&mut self, vault: Option<&UnlockedVault>) {
         let Some(state_dir) = &self.state_dir else {
             return;
         };
         let open = vault.filter(|vault| !vault.is_locked());
         let rows = taji_trading::accounts::read_all(state_dir);
+        self.accounts_off = (rows.iter())
+            .filter(|row| self.venues_off.contains(row.brokerage.wire()))
+            .map(|row| row.id.clone())
+            .collect();
         for row in taji_trading::accounts::trusted(state_dir, open, rows) {
             if open.is_some() || row.arm() == taji_trading::Arm::Sim {
                 let on = taji_trading::accounts::approvals_on(&row);
@@ -454,7 +470,8 @@ impl Strategies {
             let has = |why| matches!(&each.verified, Verified::Held(held) if held.contains(&why));
             let disarmed = matches!(each.verified, Verified::Disarmed(_));
             let off = |p: &Plugin| p.off || (p.down && row.runner == registry::Runner::Process);
-            if !disarmed && plugin.as_ref().is_some_and(off) && !has(KernelWhy::PluginOff) {
+            let off = plugin.as_ref().is_some_and(off) || self.accounts_off.contains(&row.account);
+            if !disarmed && off && !has(KernelWhy::PluginOff) {
                 (self.unsigned.entry(each.key.clone()).or_default()).insert(KernelWhy::PluginOff);
             }
             let fenced = self.approvals.get(&row.account) == Some(&true);
@@ -707,9 +724,10 @@ impl Strategies {
         } else {
             &[Holder::Person, Holder::Agent]
         };
-        let on = (self.current)(&row.plugin).is_some_and(|plugin| {
-            !(plugin.off || (plugin.down && row.runner == registry::Runner::Process))
-        });
+        let on = !self.accounts_off.contains(&row.account)
+            && (self.current)(&row.plugin).is_some_and(|plugin| {
+                !(plugin.off || (plugin.down && row.runner == registry::Runner::Process))
+            });
         let resumable =
             |why: &KernelWhy| *why == KernelWhy::Crashed || (on && *why == KernelWhy::PluginOff);
         let mut released: BTreeSet<Holder> = (holders.iter().copied())
@@ -1902,6 +1920,37 @@ mod tests {
         let lane = &strategies.lane_rows()[&key("buyer").seat()];
         assert!(lane.armed.is_none());
         assert_eq!(lane.held, Some(words(super::KernelWhy::VaultLocked)));
+    }
+
+    /// A brokerage this launch left out, its plugin recorded turned off,
+    /// holds the rows on its accounts `plugin_off`, as a disable holds a
+    /// plugin's own; the record alone, read by no launch, holds none.
+    #[test]
+    fn a_brokerage_left_out_holds_the_rows_on_its_accounts() {
+        let mut bench = Bench::new(as_is);
+        armed_process(&mut bench, "buyer");
+        let account = listed_row(&bench, "buyer", false)["account"].clone();
+        let path = (bench.desk.path().join("accounts"))
+            .join(format!("{}.json", account.as_str().expect("a handle")));
+        let mut row: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("its account")).expect("a row");
+        row["brokerage"] = json!("brokery");
+        std::fs::write(&path, row.to_string()).expect("written");
+        let conditions = |bench: &Bench| {
+            let current: super::Current =
+                Arc::new(|id| (id == "echo").then(crate::trading::automated::plugin));
+            let strategies =
+                super::Strategies::over(bench.desk.path(), Some(&bench.desk.vault), current);
+            let rows = strategies.listed(None, &|_| None);
+            let [row] = rows.as_slice() else {
+                panic!("one row: {rows:?}")
+            };
+            row.conditions.contains(&super::KernelWhy::PluginOff)
+        };
+        assert!(!conditions(&bench), "its brokerage is on");
+        let off = json!({"brokery": {"version": "", "publisher": "Taji", "sha256": "", "lines": [], "enabled": false, "written": null, "bundled": true}});
+        std::fs::write(bench.desk.path().join("plugins.json"), off.to_string()).expect("recorded");
+        assert!(conditions(&bench), "its brokerage left out");
     }
 
     /// A row past its expiry reads `expired` from the instant the wall clock

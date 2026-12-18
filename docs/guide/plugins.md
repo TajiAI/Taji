@@ -245,7 +245,12 @@ A bundled plugin that runs from boot is listed under **Shipped with Taji** on th
 - **Turn on** posts `plugins/enable`, which answers `409 consent` with every line the plugin may reach. The sheet draws them on a consent page like an install's, and its **Turn on** posts `plugins/enable {id, digest}` with the digest of the lines you read. The plugin starts at once and at every launch after, while its lines are the ones you consented to; one whose lines change waits for your consent again. The `local` token cannot turn it on: that answers `403 hand`.
 - **Turn off**, shown once you have consented, also while the plugin is off because its process stopped, posts `plugins/disable`, which forgets the consent and ends its process and helpers; it waits for your consent again.
 
-Any other bundled plugin has none of these: all three verbs answer `409 not_installed` for an id the build or `TAJI_PLUGINS` holds, so it stays on every launch. Close its panes and remove its layers from a chart to stop seeing it. To load none of the four, set `TAJI_BUNDLED` to an empty value when you start Taji from a terminal. A `TAJI_PLUGINS` plugin has no card controls either: take its directory out and restart.
+Every other plugin shipped with Taji that has a card under **Built in** has **Turn off** or **Turn on** too, listed under **Shipped with Taji**, with no **Uninstall…**; the **Taji** card has none. Either choice is written to `plugins.json`, so a launch leaves out a plugin you turned off until you turn it on:
+
+- **A bundled one** (Dark pool, GEX, Order flow, Sector heatmap) turns off and on at once, as an installed one does: off stops its process and takes its verbs, nodes, layers and panes out; on seats it again.
+- **A compiled-in one** (Robinhood, Tailscale) switches at the next launch. Until then it runs on, nothing of it touched (no order, strategy or paired phone), and its card says **Off after relaunch** or **On after relaunch**. From a launch that leaves out a brokerage, each strategy on its accounts is held `plugin_off` until you resume it once the brokerage is on again.
+
+`plugins/uninstall` answers `409 not_installed` for any of them. To load none of the four bundled ones, set `TAJI_BUNDLED` to an empty value when you start Taji from a terminal. A `TAJI_PLUGINS` plugin has no card controls: take its directory out and restart.
 
 ## Add one
 
