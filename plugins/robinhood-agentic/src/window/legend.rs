@@ -37,7 +37,6 @@ const BUTTONS: &[&str] = &[
     OPEN_PRESETS,
     START_FROM_SCRATCH,
     ADD_CHART,
-    SELECT_INTERVAL,
     ADD_WIDGETS,
     ADD_WATCHLIST,
 ];
@@ -48,7 +47,9 @@ const SELECT_INTERVAL: &str = "Select an Interval";
 const ADD_WIDGETS: &str = "Add Widgets";
 /// The Add Widgets menu's watchlist entry (E9); a new watchlist widget opens on the account's newest list (E13).
 const ADD_WATCHLIST: &str = "Add watchlist table";
-const ONE_MINUTE: &str = "1 minute";
+const LAYOUT_TAB: &str = "Taji's layout's tab";
+/// The field a layout tab turns into when double-clicked; Escape does not close it.
+const LAYOUT_NAME: &str = "Layout name input field";
 const SEARCH: &str = "Search symbols";
 pub(crate) const ROW: &str = "the symbol's row";
 pub(crate) const VISIBLE: &str = "a visible page";
@@ -162,7 +163,7 @@ pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
 
 /// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a button outside
 /// the one chart named for another list on the account (`lists`), never a ticker (a row), a link colour or a control
-/// Taji presses, and the only button so named, or, for Taji's other list, one of exactly two, the other its own
+/// Taji presses; the first of those so named, or, for Taji's other list, one of exactly two, the other its own
 /// widget's. `None` unless the tree holds exactly one chart and one such name.
 pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Option<&'n Node> {
     let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
@@ -178,7 +179,6 @@ pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Opt
         .filter(|n| !n.path.starts_with(chart))
         .collect();
     let named = |name: &str| outside.iter().filter(|n| n.name == name).count();
-    let alone = |name: &str| if NAMES.contains(&name) { 2 } else { 1 };
     let mut choosers = (outside.iter().copied()).filter(|n| {
         n.name != list
             && !never(n)
@@ -186,7 +186,7 @@ pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Opt
             && !LINKS.contains(&n.name.as_str())
             && !BUTTONS.contains(&n.name.as_str())
             && lists.contains(&n.name)
-            && named(&n.name) == alone(&n.name)
+            && (!NAMES.contains(&n.name.as_str()) || named(&n.name) == 2)
     });
     let first = choosers.next()?;
     choosers.all(|n| n.name == first.name).then_some(first)
@@ -211,7 +211,7 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                 || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
         }
-        "menuitem" => n.name == ONE_MINUTE || n.name == UNLINK || n.name == ADD_WATCHLIST,
+        "menuitem" => n.name == UNLINK || n.name == ADD_WATCHLIST,
         "menuitemradio" => NAMES.contains(&n.name.as_str()),
         _ => false,
     }
@@ -365,6 +365,29 @@ impl Page<'_> {
         if !allowed || never(n) {
             return Err(Miss::Refused);
         }
+        let at = self.aim(n).await?;
+        self.clicks(at, &[1]).await
+    }
+
+    /// Double-clicks the layout tab `n`, which Legend turns into its name field: only a button named exactly `listed`,
+    /// the name `get_legend_layouts` lists for Taji's layout, never one naming `Delete` (the tab's variant that holds
+    /// its Delete layout button) or any never word. Refused before any call otherwise.
+    async fn double_click_tab(&self, n: &Node, listed: &str) -> Result<(), Miss> {
+        if n.role != "button"
+            || listed.is_empty()
+            || n.name != listed
+            || n.name.contains("Delete")
+            || never(n)
+        {
+            return Err(Miss::Refused);
+        }
+        let at = self.aim(n).await?;
+        self.clicks(at, &[1, 2]).await
+    }
+
+    /// The centre of `n`'s border quad once a hit test there lands inside it; a zoomed or scaled page is refused. A
+    /// hover tooltip over it is moved off once, by the mouse to the viewport's bottom-right corner.
+    async fn aim(&self, n: &Node) -> Result<(f64, f64), Miss> {
         let mut at = None;
         let mut moved = false;
         for i in 0..HIT_TRIES {
@@ -420,24 +443,30 @@ impl Page<'_> {
                 .await?;
             }
         }
-        let (x, y) = at.ok_or(Miss::Covered)?;
+        at.ok_or(Miss::Covered)
+    }
+
+    /// The mouse moved to `(x, y)`, then pressed and released there once per `counts` entry, as its `clickCount`.
+    async fn clicks(&self, (x, y): (f64, f64), counts: &[i64]) -> Result<(), Miss> {
         self.call(
             Method::InputDispatchMouseEvent,
             json!({"type": "mouseMoved", "x": x, "y": y}),
         )
         .await?;
         sleep(Duration::from_millis(100)).await;
-        self.call(
-            Method::InputDispatchMouseEvent,
-            json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1}),
-        )
-        .await?;
-        sleep(Duration::from_millis(80)).await;
-        self.call(
-            Method::InputDispatchMouseEvent,
-            json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1}),
-        )
-        .await?;
+        for &count in counts {
+            self.call(
+                Method::InputDispatchMouseEvent,
+                json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": count}),
+            )
+            .await?;
+            sleep(Duration::from_millis(80)).await;
+            self.call(
+                Method::InputDispatchMouseEvent,
+                json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": count}),
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -486,6 +515,17 @@ impl Page<'_> {
             self.stroke(down, up).await?;
         }
         Ok(())
+    }
+
+    /// `text` put in the focused field as text, no key pressed; refuses, before any call, anything but letters,
+    /// digits and spaces.
+    pub(crate) async fn insert_text(&self, text: &str) -> Result<(), Miss> {
+        if !super::cdp::text_ok(text) {
+            return Err(Miss::Refused);
+        }
+        self.call(Method::InputInsertText, json!({"text": text}))
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn escape(&self) -> Result<(), Miss> {
@@ -610,7 +650,7 @@ impl Page<'_> {
         self.press(&scratch, &ns).await
     }
 
-    /// Adds a chart on 1 minute to the layout in front.
+    /// Adds a chart to the layout in front, done once it draws; the caller sets its interval through the MCP.
     pub(crate) async fn add_chart(&self) -> Result<(), Miss> {
         let (add, ns) = self
             .wait_for(
@@ -619,33 +659,45 @@ impl Page<'_> {
                 Duration::from_secs(10),
             )
             .await?;
-        let (interval, ns) = self
-            .press_to(
-                &add,
-                &ns,
-                SELECT_INTERVAL,
-                named("button", SELECT_INTERVAL),
-                Duration::from_secs(8),
-            )
-            .await?;
-        let (minute, ns) = self
-            .press_to(
-                &interval,
-                &ns,
-                ONE_MINUTE,
-                named("menuitem", ONE_MINUTE),
-                Duration::from_secs(8),
-            )
-            .await?;
-        self.press(&minute, &ns).await?;
-        self.or_escape(async {
-            sleep(Duration::from_millis(800)).await;
-            match self.nodes().await?.iter().any(is_dialog) {
-                true => Err(Miss::Dialog),
-                false => Ok(()),
-            }
-        })
+        self.press_to(
+            &add,
+            &ns,
+            SELECT_INTERVAL,
+            named("button", SELECT_INTERVAL),
+            Duration::from_secs(8),
+        )
         .await
+        .map(drop)
+    }
+
+    /// Renames the layout in front from `from`, the name `get_legend_layouts` lists for it, `to`: its tab double-clicked
+    /// ([`Page::double_click_tab`]) opens the name field, which takes all-selected, `to` put in as text (no key, so no
+    /// Shift) and Enter; done once a tab reads `to`. Escape does not close that field, so a miss sends none.
+    pub(crate) async fn rename_layout(&self, from: &str, to: &str) -> Result<(), Miss> {
+        let (tab, _) = self
+            .wait_for(LAYOUT_TAB, named("button", from), Duration::from_secs(3))
+            .await?;
+        self.double_click_tab(&tab, from).await?;
+        self.wait_for(
+            LAYOUT_NAME,
+            named("textbox", LAYOUT_NAME),
+            Duration::from_secs(3),
+        )
+        .await?;
+        self.key(Key::SelectAll).await?;
+        self.insert_text(to).await?;
+        self.key(Key::Enter).await?;
+        let glyph = format!("{to} Layout Glyph");
+        self.until(
+            "a tab named for the layout",
+            |ns| {
+                ns.iter()
+                    .any(|n| n.role == "button" && (n.name == to || n.name.starts_with(&glyph)))
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .map(drop)
     }
 
     /// Adds a watchlist widget through Add Widgets, done once a button names `list` more often than before: the new
@@ -973,8 +1025,9 @@ pub(crate) mod tests {
         let (cdp, log) = rig(Look::of(|_| Vec::new())).await;
         let p = page(&cdp);
         for n in [
-            node("button", "Rename layout", 5),
-            node("button", "1 minute", 5),
+            node("button", "Duplicate layout", 5),
+            node("button", SELECT_INTERVAL, 5),
+            node("menuitem", "1 minute", 5),
             node("menuitem", "5 minutes", 5),
             node("textbox", SEARCH, 5),
             node("button", "add chart", 5),
@@ -1404,12 +1457,14 @@ pub(crate) mod tests {
         for b in ["SPY", "Blue", ADD_WIDGETS] {
             assert_eq!(fell(&two_widgets("Taji", b, "MSFT"), &named), None, "{b}");
         }
-        // A list named like a row: two buttons read it, so neither is taken.
+        // A list named like a row, or with a never word: never taken.
         assert_eq!(fell(&two_widgets("Taji", "AAPL", "MSFT"), &all), None);
         assert_eq!(
             fell(&two_widgets("Taji", "Buy the dip", "MSFT"), &all),
             None
         );
+        // Two widgets on one of the person's lists: the first.
+        assert_eq!(fell(&two_widgets("foo", "foo", "MSFT"), &all), Some(32));
         // Two names it could be: neither.
         let mut two = two_widgets("Taji", "foo", "MSFT");
         two.push(node("button", "bar", 60));
@@ -1496,5 +1551,126 @@ pub(crate) mod tests {
             Err(Miss::NotThere(BOUND))
         );
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
+    }
+
+    /// Legend's layout tabs: the one in front named `Untitled layout 2` (and its variant holding its Delete layout
+    /// button), a textbox in its place once double-clicked, and the tab named for what is put in once Enter is sent
+    /// with its `\r`.
+    fn renaming() -> Look {
+        Look::of(move |sent| {
+            let doubled = (sent.iter())
+                .any(|m| m["params"]["type"] == "mousePressed" && m["params"]["clickCount"] == 2);
+            let text = (sent.iter())
+                .rev()
+                .filter(|m| m["method"] == "Input.insertText")
+                .find_map(|m| m["params"]["text"].as_str());
+            let entered = (sent.iter()).any(|m| {
+                m["params"]["key"] == "Enter"
+                    && m["params"]["type"] == "keyDown"
+                    && m["params"]["text"] == "\r"
+            });
+            let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+            let name = match text {
+                Some(text) if entered => text,
+                _ => "Untitled layout 2",
+            };
+            if doubled && !entered {
+                ns.push(node("textbox", LAYOUT_NAME, 6));
+            } else {
+                ns.push(node("button", name, 4));
+            }
+            ns.push(node(
+                "button",
+                &format!("{name} Layout Glyph Delete layout"),
+                5,
+            ));
+            ns.push(node("button", "spx", 7));
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_layout_is_renamed_by_double_clicking_its_tab_and_putting_the_name_in_as_text() {
+        let (cdp, log) = rig(renaming()).await;
+        page(&cdp)
+            .rename_layout("Untitled layout 2", "Taji")
+            .await
+            .unwrap();
+        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            pressed,
+            [json!(4)],
+            "the tab named as listed; never its Delete variant"
+        );
+        let counts: Vec<Value> = (of(&log, "Input.dispatchMouseEvent").iter())
+            .filter(|p| p["type"] != "mouseMoved")
+            .map(|p| json!([p["type"], p["clickCount"]]))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                json!(["mousePressed", 1]),
+                json!(["mouseReleased", 1]),
+                json!(["mousePressed", 2]),
+                json!(["mouseReleased", 2])
+            ]
+        );
+        assert_eq!(of(&log, "Input.insertText"), [json!({"text": "Taji"})]);
+        let downs: Vec<(String, String)> = (keys(&log).into_iter())
+            .filter(|(kind, _)| kind != "keyUp")
+            .collect();
+        assert_eq!(
+            downs,
+            [
+                ("rawKeyDown".into(), "a".into()),
+                ("keyDown".into(), "Enter".into())
+            ],
+            "select all, then Enter: no Shift"
+        );
+        let enter = of(&log, "Input.dispatchKeyEvent")
+            .into_iter()
+            .find(|p| p["type"] == "keyDown" && p["key"] == "Enter")
+            .unwrap();
+        assert_eq!(
+            enter["text"], "\r",
+            "Legend commits the name only on a keyDown carrying it"
+        );
+
+        // A name no tab shows: nothing is pressed, and no Escape (it would not close the field).
+        let (cdp, log) = rig(renaming()).await;
+        assert_eq!(
+            page(&cdp).rename_layout("Untitled layout 3", "Taji").await,
+            Err(Miss::NotThere(LAYOUT_TAB))
+        );
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
+        assert!(keys(&log).is_empty());
+        assert_eq!(page(&cdp).insert_text("Taji\n").await, Err(Miss::Refused));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_double_click_takes_only_the_tab_named_as_listed_and_never_one_naming_delete() {
+        let (cdp, log) = rig(renaming()).await;
+        let p = page(&cdp);
+        for (n, listed) in [
+            (
+                node("button", "Untitled layout 2 Layout Glyph Delete layout", 5),
+                "Untitled layout 2 Layout Glyph Delete layout",
+            ),
+            (node("button", "Delete", 5), "Delete"),
+            (node("button", "spx", 7), "Untitled layout 2"),
+            (node("button", "Untitled layout 2", 4), ""),
+            (node("textbox", "Untitled layout 2", 4), "Untitled layout 2"),
+            (node("button", "Buy", 4), "Buy"),
+        ] {
+            assert_eq!(
+                p.double_click_tab(&n, listed).await,
+                Err(Miss::Refused),
+                "{}",
+                n.name
+            );
+        }
+        assert!(methods(&log).is_empty());
     }
 }

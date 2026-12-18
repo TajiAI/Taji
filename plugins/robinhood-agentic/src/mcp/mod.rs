@@ -18,9 +18,10 @@
 //! # What may leave this module, and it is the TYPE that decides
 //!
 //! The endpoint advertises 104 tools (its own `tools/list`, held to
-//! `tests/fixtures/tools-list.json` by `tests/official_schema.rs`): 87 this crate
-//! spells, and the seventeen `*_legend_*` tools for the user's web charts, indicators
-//! and drawings, which Taji does not call and which sit in none of the three lists below. The grant
+//! `tests/fixtures/tools-list.json` by `tests/official_schema.rs`): 89 this crate
+//! spells, two of them Legend's (`get_legend_layouts` and `set_legend_chart_settings`, for
+//! the window's own layout), and the fifteen other `*_legend_*` tools for the user's web charts,
+//! indicators and drawings, which Taji does not call and which sit in none of the three lists below. The grant
 //! returns `scope: "internal"` — the only scope the server issues. There is
 //! nothing to narrow at the protocol layer, so the containment is OURS, and it is
 //! structural rather than a check:
@@ -28,7 +29,7 @@
 //! 1. No function at any visibility takes a tool name as data. The names come out
 //!    of an exhaustive `match` on [`calls::DataCall`] (every read),
 //!    [`calls::OrderCall`] (every order-shaped request) or [`calls::AgentCall`]
-//!    (the watchlist, alert and scan writes), and all three wire dispatches are
+//!    (the watchlist, alert, scan and Legend chart writes), and all three wire dispatches are
 //!    private.
 //! 2. THREE release-mode `assert!`s, one per list: `ALLOWED_TOOLS` guards the read
 //!    dispatch, [`ORDER_TOOLS`] the order dispatch and [`AGENT_TOOLS`] the agent
@@ -264,6 +265,7 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "get_banking_transactions",
     "get_credit_card_account",
     "get_credit_transactions",
+    "get_legend_layouts",
 ];
 
 /// Every ORDER-SHAPED request this process may dispatch, and the whole of
@@ -291,7 +293,8 @@ pub const ORDER_TOOLS: &[&str] = &[
 ];
 
 /// Every AGENT-HALF write this process may dispatch, and the whole of
-/// [`session::McpSession::agent`]'s vocabulary: watchlists, alerts and scans.
+/// [`session::McpSession::agent`]'s vocabulary: watchlists, alerts, scans and a Legend
+/// chart's settings.
 ///
 /// Its own list and its own dispatch for the same reason the other two are apart —
 /// none of these moves a book, and nothing in Taji reads their answers.
@@ -312,4 +315,5 @@ pub const AGENT_TOOLS: &[&str] = &[
     "update_scan_config",
     "update_scan_filters",
     "preview_scan",
+    "set_legend_chart_settings",
 ];

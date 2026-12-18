@@ -482,6 +482,7 @@ fn examples() -> Vec<(&'static str, Value)> {
         },
         DataCall::CreditCardAccount,
         DataCall::CreditTransactions(transactions()),
+        DataCall::LegendLayouts,
     ];
 
     let mut exercise =
@@ -655,6 +656,14 @@ fn examples() -> Vec<(&'static str, Value)> {
         agent::ScanPreview::new(vec![expression_filter(), enum_filter()]).expect("a filter");
     scan_preview.columns = Some(vec![expression_column()]);
 
+    let mut legend_chart = agent::LegendChartSettings::new("chart-1").expect("a chart");
+    legend_chart.interval = Some(agent::LegendInterval {
+        amount: 1,
+        unit: "minute".to_string(),
+    });
+    legend_chart.timeframe = Some("1D".to_string());
+    legend_chart.chart_type = Some("candles".to_string());
+
     let agents = vec![
         AgentCall::WatchlistAdd(watchlist_change()),
         AgentCall::WatchlistRemove(watchlist_change()),
@@ -724,6 +733,7 @@ fn examples() -> Vec<(&'static str, Value)> {
             agent::ScanFilters::new("scan-1", vec![enum_filter()]).expect("a typed filter"),
         ),
         AgentCall::ScanPreview(scan_preview),
+        AgentCall::LegendChartSettings(legend_chart),
     ];
 
     let mut out: Vec<(&'static str, Value)> = Vec::new();
@@ -772,7 +782,7 @@ fn names(tools: &[Value]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The user's Legend UI state: listed, not Taji's to call. No request type spells
+/// The user's Legend UI state but Taji's own layout's: listed, not Taji's to call. No request type spells
 /// them and no dispatch list holds them.
 const LEGEND_TOOLS: &[&str] = &[
     "add_legend_drawing",
@@ -785,10 +795,8 @@ const LEGEND_TOOLS: &[&str] = &[
     "get_legend_drawings",
     "get_legend_indicator_catalog",
     "get_legend_indicators",
-    "get_legend_layouts",
     "get_legend_script_reference",
     "remove_legend_indicator",
-    "set_legend_chart_settings",
     "update_legend_custom_indicator",
     "update_legend_drawing",
     "update_legend_indicator",

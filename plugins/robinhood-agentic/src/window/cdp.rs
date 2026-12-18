@@ -33,6 +33,8 @@ methods! {
     TargetCloseTarget => "Target.closeTarget",
     TargetGetTargetInfo => "Target.getTargetInfo",
     NetworkEnable => "Network.enable",
+    // On the closed list, refusal rules and all, though no flow reads a body.
+    #[allow(dead_code)]
     NetworkGetResponseBody => "Network.getResponseBody",
     PageNavigate => "Page.navigate",
     PageReload => "Page.reload",
@@ -40,6 +42,7 @@ methods! {
     PageGetLayoutMetrics => "Page.getLayoutMetrics",
     InputDispatchKeyEvent => "Input.dispatchKeyEvent",
     InputDispatchMouseEvent => "Input.dispatchMouseEvent",
+    InputInsertText => "Input.insertText",
     BrowserGetWindowForTarget => "Browser.getWindowForTarget",
     BrowserGetWindowBounds => "Browser.getWindowBounds",
     BrowserSetWindowBounds => "Browser.setWindowBounds",
@@ -98,7 +101,6 @@ const BODY_ALLOW: &[(&str, &str)] = &[
     ("api.robinhood.com", "/options/chains/"),
     ("api.robinhood.com", "/arsenal/v1/futures/"),
     ("api.robinhood.com", "/markets/"),
-    ("api.robinhood.com", "/hippo/bw/layouts"),
     ("api.robinhood.com", "/hippo/bw/groups"),
     ("api.robinhood.com", "/hippo/bw/widgets/charts/comparisons"),
     ("bonfire.robinhood.com", "/search/"),
@@ -154,6 +156,11 @@ fn key_ok(params: &Value) -> bool {
     let single = matches!((chars.next(), chars.next()),
         (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '.' | ' '));
     modifiers == 0 && (single || matches!(key, "Enter" | "Escape" | "Backspace"))
+}
+
+/// Text put in a field with no key event, so no hotkey: letters, digits and spaces, at most 32.
+pub(super) fn text_ok(text: &str) -> bool {
+    (1..=32).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ')
 }
 
 fn pick(v: &Value, keys: &[&str]) -> Value {
@@ -377,6 +384,9 @@ impl Cdp {
             }
             if m == Method::InputDispatchKeyEvent && !key_ok(&params) {
                 return refuse("key not on the allowed list");
+            }
+            if m == Method::InputInsertText && !params["text"].as_str().is_some_and(text_ok) {
+                return refuse("text not letters, digits and spaces");
             }
             if m == Method::NetworkGetResponseBody
                 && !params["requestId"]
@@ -950,7 +960,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn urls_and_keys_are_checked() {
+    async fn urls_keys_and_text_are_checked() {
         let (cdp, _ev, mut peer) = rig();
         let refused =
             |r: Result<Value, CdpError>| assert!(matches!(r, Err(CdpError::Refused(_))), "{r:?}");
@@ -1015,7 +1025,25 @@ mod tests {
             )
             .await,
         );
+        for text in [
+            json!("Taji\n"),
+            json!("a+b"),
+            json!(""),
+            json!("x".repeat(33)),
+            json!(1),
+        ] {
+            refused(
+                cdp.call(Method::InputInsertText, json!({"text": text}), None)
+                    .await,
+            );
+        }
         assert!(peer.rx.try_recv().is_err());
+        let call = cdp.call(Method::InputInsertText, json!({"text": "Taji 2"}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
         let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
         for p in [
             json!({"key": "a"}),
