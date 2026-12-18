@@ -84,7 +84,11 @@ fn a_trades_day_volume_is_the_vendors_tally_and_nan_or_another_kind_is_none() {
         day_volume(&trade("Trade", json!(1000.0))),
         Some(1000.into())
     );
-    assert_eq!(day_volume(&trade("TradeETH", json!(7.0))), Some(7.into()));
+    assert_eq!(
+        day_volume(&trade("TradeETH", json!(7.0))),
+        None,
+        "extended hours' alone"
+    );
     assert_eq!(day_volume(&trade("Trade", json!("NaN"))), None);
     assert_eq!(day_volume(&trade("Trade", json!(-1.0))), None);
     assert_eq!(day_volume(&trade("Summary", json!(5.0))), None);
@@ -128,8 +132,8 @@ fn a_quote_row_is_its_bid_and_ask_at_the_later_side_time() {
 }
 
 #[test]
-fn trade_and_trade_eth_rows_are_size_less_prints_with_the_day_volume() {
-    for kind in ["Trade", "TradeETH"] {
+fn trade_and_trade_eth_rows_are_size_less_prints_the_trade_rows_with_the_day_volume() {
+    for (kind, day_volume) in [("Trade", Some(d("51234567"))), ("TradeETH", None)] {
         let row = json!({"dayVolume": 51_234_567.0, "price": 190.11, "time": 1_800_000_002_000_i64, "eventSymbol": "AAPL", "eventType": kind});
         assert_eq!(
             print(&row),
@@ -138,7 +142,7 @@ fn trade_and_trade_eth_rows_are_size_less_prints_with_the_day_volume() {
                 Print {
                     price: d("190.11"),
                     at_ms: Some(1_800_000_002_000),
-                    day_volume: Some(d("51234567")),
+                    day_volume,
                 }
             )),
             "{kind}"

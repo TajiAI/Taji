@@ -1857,7 +1857,7 @@ pub(crate) mod tests {
         window.serve(["AAPL".to_string()].into());
         window.deliver_ticks(vec![
             json!({"askPrice": 190.2, "askTime": 1_800_000_000_000_i64, "bidPrice": 190.1, "bidTime": 1_800_000_000_000_i64, "eventSymbol": "AAPL", "eventType": "Quote"}),
-            json!({"dayVolume": 1000.0, "price": 190.15, "time": 1_800_000_000_100_i64, "eventSymbol": "AAPL", "eventType": "TradeETH"}),
+            json!({"dayVolume": 1000.0, "price": 190.15, "time": 1_800_000_000_100_i64, "eventSymbol": "AAPL", "eventType": "Trade"}),
         ]);
         let mut pair: plugin::Pair = (None, None);
         while let Ok(event) = quotes.try_recv() {

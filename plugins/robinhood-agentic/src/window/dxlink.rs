@@ -206,7 +206,7 @@ pub struct Print {
     pub price: Decimal,
     /// UTC ms; `None` where 0 or absent.
     pub at_ms: Option<i64>,
-    /// [`day_volume`].
+    /// [`day_volume`]: a `Trade` row's alone.
     pub day_volume: Option<Decimal>,
 }
 
@@ -224,11 +224,11 @@ pub fn print(row: &Value) -> Option<(&str, Print)> {
     Some((symbol, print))
 }
 
-/// The day's volume so far off a `Trade` or `TradeETH` row's `dayVolume`, the vendor's own tally;
-/// `None` where it is `NaN`, absent or negative.
+/// The day's volume so far off a `Trade` row's `dayVolume`, the vendor's own tally; `None` where it is `NaN`, absent
+/// or negative, and off a `TradeETH` row, whose `dayVolume` counts the extended hours alone.
 #[must_use]
 pub fn day_volume(row: &Value) -> Option<Decimal> {
-    let (Kind::Trade | Kind::TradeEth, _) = keyed(row)? else {
+    let (Kind::Trade, _) = keyed(row)? else {
         return None;
     };
     px::from_json(&row["dayVolume"]).filter(|volume| !volume.is_sign_negative())
