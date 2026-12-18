@@ -602,7 +602,7 @@ jobs:
           }
           Get-NetConnectionProfile | Format-List InterfaceAlias, Name, NetworkCategory
           Get-NetIPAddress -IPAddress 192.168.77.1 | Format-List InterfaceAlias, IPAddress, PrefixLength, AddressState
-      # Bun at .mise.toml's line, which tests/bun.rs's plugins run on.
+      # Bun at .mise.toml's line, which the pane build runs on.
       - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           cache: false
@@ -616,10 +616,9 @@ jobs:
       - name: helpers
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p taji-host --test heavy_supervise --test heavy_sidecar --test heavy_child --test heavy_armed
-      # `[process.bun]` plugins under the process container (T22), with the tests that lay from npm: a written plugin's
-      # own environment, its `node_modules` junction (npm::link) and the TypeScript checkers. Each step runs whatever
-      # an earlier one said.
-      - name: bun
+      # The process container runs no Bun plugin (`sandbox::NO_BUN`): a `[process.bun]` plugin is not started and npm
+      # resolves and lays nothing, each with the sentence. Each step runs whatever an earlier one said.
+      - name: bun refused
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p taji-host --test heavy_bun -- --include-ignored
       # Taji's Python, which the registry and Python steps run.
@@ -627,8 +626,9 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: bash engine/crates/taji/scripts/python.sh .python
-      # One confined registry run ended at its first unreached host, npm's lock and junction, and a pane's files bundled by Bun.
-      - name: registry
+      # One confined registry run ended at its first unreached host, npm's lock and junction, and a pane's files bundled
+      # by Bun, the one run of Bun under the process container.
+      - name: registry and pane build
         if: ${{ !cancelled() }}
         run: 'cargo test --locked --no-fail-fast -p taji-host --lib -- --include-ignored registry:: npm:: pane::heavy_transform::'
       # A written Python plugin's own environment and the Python checkers, laid from PyPI under the process container, with
