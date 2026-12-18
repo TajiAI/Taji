@@ -89,7 +89,7 @@
 :is(.connections,.settings) .connecting .dot{background:var(--ink-2)}
 :is(.connections,.settings) .mark.failed svg{color:var(--over)}
 /* The headline, centred, --sp-32 above and below. */
-.connections-head{padding:var(--sp-32) 0;text-align:center}
+.connections-head{padding:0 0 var(--sp-24);text-align:center}
 .connections .connections-head h1{font-size:var(--fs-heading);font-weight:500;letter-spacing:-0.01em}
 
 /* The bento: two columns of showcase cards, one below 840px (the last block). */
@@ -149,6 +149,12 @@
 :is(.connections,.first-accounts,.brokerage-pick) .cx-row+.cx-row{border-top:1px solid var(--line)}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-logo{display:grid;place-items:center;width:20px;height:20px}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-logo img{max-width:20px;max-height:20px;object-fit:contain}
+/* AppMark.tsx: an agent app Taji has no mark for, its initial; the first run draws it too */
+.app-mono{display:grid;place-items:center;width:100%;height:100%;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font:600 var(--fs-micro)/1 var(--sans)}
+@media (forced-colors:active){.app-mono{outline:1px solid CanvasText;outline-offset:-1px}}
+/* AgentApps.tsx' More apps menu: an item's mark */
+.app-item-mark{display:grid;place-items:center;width:16px;height:16px;flex:none}
+.app-item-mark img{max-width:16px;max-height:16px;object-fit:contain}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-what{display:flex;flex-direction:column;min-width:0}
 /* chips wrap under the name, never clip */
 :is(.connections,.first-accounts,.brokerage-pick) .cx-line{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-4) var(--sp-8)}

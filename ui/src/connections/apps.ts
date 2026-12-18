@@ -12,8 +12,8 @@ const rank = (row: Platform) => (row.current ? -2 : row.registered ? -1 : LIKELY
 /** `platforms` with the set-up apps first, then the likely ones, then the rest in the kernel's order. */
 export const rankApps = (platforms: Platform[]) => platforms.toSorted((a, b) => rank(a) - rank(b));
 
-/** An app's mark, its maker's (Claude Code and Claude Desktop share Claude's); undefined where Taji has none. */
-export const appLogo = (id: string): string | undefined => AGENT_LOGOS[id.replace(/-(code|desktop)$/, "")];
+/** An app's mark: its id's own, else its id's first `-`-separated word's (Claude Desktop gets Claude's, Grok Build Grok's); undefined where Taji has none. */
+export const appLogo = (id: string): string | undefined => AGENT_LOGOS[id] ?? AGENT_LOGOS[id.split("-")[0]];
 
 /** The first app connected to this Taji (`current`), in `rankApps`' order: null with none, undefined until read. */
 export function useConnectedApp(): Platform | null | undefined {
