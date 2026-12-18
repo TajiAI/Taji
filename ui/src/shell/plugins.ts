@@ -8,12 +8,12 @@ export type Sidecar = { name: string; confined: boolean };
 export const stateOf = (row: { enabled: boolean; reason: string | null }) =>
   row.enabled ? "On" : row.reason === "disabled" ? "Off" : row.reason === "consent" ? "Waits for your consent" : `Off: ${row.reason}`;
 
-/** The helper programs a plugin runs: those outside Taji's sandbox, which run with your access, in a sentence of their
- * own and first; null for none. */
+/** The helper programs a plugin runs: those outside Taji's sandbox, which run with your access, first; null for none. */
 export const helpersOf = (sidecars: Sidecar[] | undefined) => {
-  const said = (confined: boolean, how: string) => {
-    const names = (sidecars ?? []).filter((one) => one.confined === confined).map((one) => one.name);
-    return names.length === 0 ? null : `Runs ${names.length === 1 ? "a helper program" : "helper programs"}${how}: ${names.join(", ")}.`;
+  const said = (confined: boolean, one: string, many: string) => {
+    const names = (sidecars ?? []).filter((row) => row.confined === confined).map((row) => row.name);
+    return names.length === 0 ? null : `${names.length === 1 ? one : many}: ${names.join(", ")}`;
   };
-  return [said(false, " with your access, outside Taji's sandbox"), said(true, "")].filter(Boolean).join(" ") || null;
+  const outside = said(false, "Helper outside Taji's sandbox, with your access", "Helpers outside Taji's sandbox, with your access");
+  return [outside, said(true, "Sandboxed helper", "Sandboxed helpers")].filter(Boolean).join(" · ") || null;
 };

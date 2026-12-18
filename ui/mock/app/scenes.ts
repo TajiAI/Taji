@@ -4287,9 +4287,10 @@ const PIXEL: RemoteDevice = {
   synced: false,
   sessions: [{ id: "1122334455667788", signed_in_utc: Date.UTC(2026, 8, 24, 13, 5) / 1000, seen_utc: Date.UTC(2026, 8, 28, 22, 40) / 1000, ip: "198.51.100.7", via: "internet", app: false, agent: CHROME_UA, current: false }],
 };
-/** `GET /read/remote`, unset unless `patch` says otherwise, with the forms that seat it. */
+/** `GET /read/remote`, unset unless `patch` says otherwise, with the forms that seat it and the plugin row that serves them. */
 const remoteTree = (patch: Partial<RemoteNode> = {}): Tree => ({
   "link/forms": { forms: [...linkForms.forms, REMOTE_FORM] },
+  plugins: [...root.plugins, { ...pluginRow("tailscale"), source: "build" }],
   remote: { state: "unset", via: "Tailscale", error: null, host: null, owner: null, expires_utc: null, open: null, devices: [], ...patch } satisfies RemoteNode,
 });
 /** `GET /read/recorder`: three chains read at each close, one off Databento, and a product no linked provider streams; the store at 48.3 MB. */
@@ -9652,7 +9653,7 @@ SCENES.push(
   { id: "apps-opaque", title: "The Plugins dialog under reduced transparency: the same cards on solid glass", url: "?view=desk", get tree() { return { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }; }, book: PAPER, press: ["Plugins"] },
   {
     id: "apps-shipped",
-    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood's helper runs with your access, outside Taji's sandbox",
+    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood's helper outside Taji's sandbox, with your access",
     url: "?view=desk",
     get tree() { return { ...barScene(), plugins: [...APPS_ROWS, scanRow(false)], "plugins/index": APPS_OFFERS }; },
     book: PAPER,
