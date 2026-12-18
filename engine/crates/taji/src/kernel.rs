@@ -12492,6 +12492,13 @@ mod link_venue_tests {
             .app
             .answer_wire(&app_fixture::ask("POST", "/verb/link/venue/link", &body));
         taji_types::testing::until("the device asks", || device.asks() == 1);
+        // The helper logs its ask before it writes its pid, and a cancel may kill it between.
+        let pid_file = device.0.path().join("pid");
+        let read_pid = || -> Option<libc::pid_t> {
+            std::fs::read_to_string(&pid_file).ok()?.trim().parse().ok()
+        };
+        taji_types::testing::until("the helper writes its pid", || read_pid().is_some());
+        let pid = read_pid().expect("the helper's pid");
         let cancelled = rig.app.answer_wire(&app_fixture::ask(
             "POST",
             "/verb/link/venue/cancel",
@@ -12523,11 +12530,6 @@ mod link_venue_tests {
         );
         assert!(!sealed(LIVE));
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-        let pid: libc::pid_t = std::fs::read_to_string(device.0.path().join("pid"))
-            .expect("the helper's pid")
-            .trim()
-            .parse()
-            .expect("a pid");
         // SAFETY: signal 0 sends nothing; it only asks whether `pid` lives.
         taji_types::testing::until("the helper is gone", || unsafe { libc::kill(pid, 0) != 0 });
     }
