@@ -1,16 +1,25 @@
 //! `RhPoller` — live equity 1m bars and equity and crypto quotes on a grant
 //! that publishes no stream: one task polls `get_equity_historicals` (`minute`,
 //! `bounds: extended`, `24_5` overnight, [`live_bounds`]) twice a second for
-//! every subscribed symbol and forwards the vendor's own bars, and while a
-//! quote consumer holds one, `get_equity_quotes` (over the 24/5 day, which the
-//! venue quotes overnight) or `get_crypto_quotes` (around the clock) on the
-//! same tick, the calls side by side.
+//! every subscribed symbol and forwards the vendor's own bars.
+//!
+//! Quotes rotate. Each class, equities and crypto pairs, holds at most
+//! [`MAX_QUOTE_HOLDS`] (60) and a tick asks one chunk of
+//! [`MAX_SYMBOLS_PER_QUOTE`] (20) of the held symbols no window serves
+//! ([`RhPoller::serving`]): `get_equity_quotes` (over the 24/5 day, which the
+//! venue quotes overnight) or `get_crypto_quotes` (around the clock), so a full
+//! class costs 2 calls a second and each symbol is asked every 1.5 s, and ten
+//! symbols cost one call in three ticks (0.67 a second). A subscribe asks the
+//! venue nothing; a symbol the venue silently drops lapses its hold at the poll,
+//! the sender dropped.
 //!
 //! While a depth consumer holds one, `get_equity_price_book` for every held
 //! book symbol (at most the tool's 4) in one call every other tick over the
-//! 24/5 day: bars and quotes at 2/s each plus the book at 1/s is 5 calls/s,
-//! overnight too, under the 6/s measured clean and the 8/s that throttled
-//! (`plugins/robinhood-agentic/README.md`).
+//! 24/5 day: bars at 2/s, quotes at 2/s a class and the book at 1/s is at most
+//! 7 calls/s, equities and crypto both full, with 5 when they are not. The
+//! 6/s measured clean and the 8/s that throttled
+//! (`plugins/robinhood-agentic/README.md`) set the typical load, not the ceiling;
+//! a throttle skips 5 s of ticks.
 //!
 //! An index's 1m bar is Taji's fold of `get_index_quotes` values
 //! ([`index_step`]), asked in the regular session only (an index publishes no
@@ -29,7 +38,7 @@
 //! account-wide (`plugins/robinhood-agentic/README.md`). The whole bar decision is the
 //! pure [`poll_step`], [`index_step`] and [`option_step`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
@@ -46,7 +55,8 @@ use tokio::sync::{broadcast, watch};
 
 use crate::mcp::calls::{Bounds, RawSeries};
 use crate::mcp::{
-    MAX_IDS_PER_CALL, MAX_SYMBOLS_PER_BOOK, MAX_SYMBOLS_PER_CALL, MAX_SYMBOLS_PER_QUOTE,
+    MAX_IDS_PER_CALL, MAX_QUOTE_HOLDS, MAX_SYMBOLS_PER_BOOK, MAX_SYMBOLS_PER_CALL,
+    MAX_SYMBOLS_PER_QUOTE,
 };
 
 /// One fetch's answer, boxed so a fake stands in for the session.
@@ -58,11 +68,10 @@ pub type BarsFetch = Arc<
         + Sync,
 >;
 /// Quote rows for the symbols. The poller holds two: one that refuses a symbol
-/// the venue drops, which a subscribe asks once, and one that answers the rows
-/// the venue gave, which the poll asks once a tick for every held quote symbol,
-/// so one dropped symbol costs no other consumer its row. Crypto has one, the
-/// rows the venue gave, which a subscribe reads for its pair. Index and option
-/// quotes are asked by the venue's ids.
+/// the venue drops, which a bars subscribe asks once, and one that answers the
+/// rows the venue gave, a dropped symbol absent, which the poll asks a chunk a
+/// tick, so one dropped symbol costs no other consumer its row. Crypto has the
+/// second kind alone. Index and option quotes are asked by the venue's ids.
 pub type QuotesFetch = Arc<dyn Fn(Vec<String>) -> Fetched<Vec<Value>> + Send + Sync>;
 /// Book objects (`data.books[]`, each `{symbol, updated_at, bids, asks}`) for
 /// the symbols, a symbol the venue answers no book for simply absent.
@@ -85,6 +94,22 @@ const TICK: Duration = Duration::from_millis(500);
 const THROTTLE_SKIP: u32 = (Duration::from_secs(5).as_millis() / TICK.as_millis()) as u32;
 /// Consecutive failed polls that end the stream.
 const ERRORS_TO_DISCONNECT: u32 = 30;
+/// Ticks in one quote rotation: [`MAX_QUOTE_HOLDS`] in chunks of
+/// [`MAX_SYMBOLS_PER_QUOTE`], a chunk a tick, so each symbol is asked every
+/// 1.5 s and a class costs at most 2 calls a second.
+const ROTATION: u64 = (MAX_QUOTE_HOLDS / MAX_SYMBOLS_PER_QUOTE) as u64;
+const _: () = assert!(MAX_QUOTE_HOLDS.is_multiple_of(MAX_SYMBOLS_PER_QUOTE));
+
+/// This tick's chunk of the symbols no window serves: the `tick % ROTATION`th
+/// run of [`MAX_SYMBOLS_PER_QUOTE`], empty past the last.
+fn rotate(held: &[String], serving: &BTreeSet<String>, tick: u64) -> Vec<String> {
+    held.iter()
+        .filter(|symbol| !serving.contains(*symbol))
+        .skip((tick % ROTATION) as usize * MAX_SYMBOLS_PER_QUOTE)
+        .take(MAX_SYMBOLS_PER_QUOTE)
+        .cloned()
+        .collect()
+}
 
 /// What every subscribed symbol has closed and holds open.
 #[derive(Debug, Default)]
@@ -374,6 +399,22 @@ fn quote_step(
     out
 }
 
+/// The held symbols of one answer's chunk it has no row for: the venue dropped them.
+fn absent(asked: &[String], answer: &[Value], shape: &QuoteShape) -> Vec<String> {
+    let named: BTreeSet<String> = answer
+        .iter()
+        .filter_map(|raw| {
+            let row = (shape.decode)(raw).ok()?;
+            row[shape.named_by].as_str().map(shape.key)
+        })
+        .collect();
+    asked
+        .iter()
+        .filter(|symbol| !named.contains(&(shape.key)(symbol)))
+        .cloned()
+        .collect()
+}
+
 /// The book objects of one answer whose `updated_at` moved since the last
 /// sent, keyed by their symbol.
 fn book_step(sent: &mut BTreeMap<String, Value>, answer: &[Value]) -> Vec<(String, Value)> {
@@ -434,6 +475,8 @@ pub struct RhPoller {
     /// The windows as last judged: by every poll tick, and by [`Self::windows`].
     windows: watch::Sender<Windows>,
     held: Mutex<Held>,
+    /// The quote symbols the window serves, which the rotation leaves out.
+    serving: Mutex<BTreeSet<String>>,
     status: broadcast::Sender<StreamStatus>,
 }
 
@@ -522,8 +565,29 @@ impl RhPoller {
             in_regular,
             windows: watch::channel(Windows::default()).0,
             held: Mutex::default(),
+            serving: Mutex::default(),
             status: broadcast::channel(8).0,
         })
+    }
+
+    /// Replace the quote symbols (a held equity, a pair as held) the window
+    /// serves: the rotation asks the venue for none of them.
+    pub fn serving(&self, symbols: BTreeSet<String>) {
+        *self.serving.lock().unwrap_or_else(|why| why.into_inner()) = symbols;
+    }
+
+    /// Drop each of `gone`'s senders, which ends its receivers: the poll's one
+    /// `Lapsed` for a hold the venue dropped.
+    fn lapse(&self, gone: &[String], pairs: bool) {
+        let mut held = self.held();
+        let senders = if pairs {
+            &mut held.crypto
+        } else {
+            &mut held.quotes
+        };
+        for symbol in gone {
+            senders.remove(symbol);
+        }
     }
 
     /// The quote windows, judged now and then by every poll tick: a change
@@ -692,6 +756,13 @@ impl RhPoller {
             sent_index.retain(|id, _| indexes.contains_key(id));
             sent_options.retain(|id, _| contract_quotes.contains_key(id));
             sent_books.retain(|symbol, _| booked.contains(symbol));
+            let serving = poller
+                .serving
+                .lock()
+                .unwrap_or_else(|why| why.into_inner())
+                .clone();
+            let quote_chunk = rotate(&quoted, &serving, ticks);
+            let pair_chunk = rotate(&pairs, &serving, ticks);
             if skip > 0 {
                 skip -= 1;
                 continue;
@@ -704,7 +775,7 @@ impl RhPoller {
             } = poller.judge_windows();
             let even = ticks.is_multiple_of(2);
             let ask_bars = !symbols.is_empty() && (bounds.is_some() || state.holding());
-            let ask_quotes = !quoted.is_empty() && quoting;
+            let ask_quotes = !quote_chunk.is_empty() && quoting;
             let ask_index = !indexes.is_empty()
                 && (regular || index_state.holding())
                 && (symbols.is_empty() || even);
@@ -719,7 +790,7 @@ impl RhPoller {
                 && !ask_option_bars
                 && !ask_option_quotes
                 && !ask_books
-                && pairs.is_empty()
+                && pair_chunk.is_empty()
             {
                 continue;
             }
@@ -749,8 +820,9 @@ impl RhPoller {
                 )),
                 _ => None,
             };
-            let quotes = ask_quotes.then(|| (poller.quote_rows)(quoted));
-            let crypto = (!pairs.is_empty()).then(|| (poller.crypto_rows)(pairs));
+            let asked = (quote_chunk.clone(), pair_chunk.clone());
+            let quotes = ask_quotes.then(|| (poller.quote_rows)(quote_chunk));
+            let crypto = (!pair_chunk.is_empty()).then(|| (poller.crypto_rows)(pair_chunk));
             let index = ask_index.then(|| (poller.index_rows)(indexes.keys().cloned().collect()));
             let option_quote_rows = ask_option_quotes
                 .then(|| (poller.option_rows)(contract_quotes.keys().cloned().collect()));
@@ -779,6 +851,7 @@ impl RhPoller {
                     for (symbol, row) in quote_step(&mut sent, &answer, &EQUITY_QUOTE) {
                         poller.send_quote(&symbol, row);
                     }
+                    poller.lapse(&absent(&asked.0, &answer, &EQUITY_QUOTE), false);
                 }
                 Some(Err(why)) => failed.push(why),
                 None => {}
@@ -788,6 +861,7 @@ impl RhPoller {
                     for (pair, row) in quote_step(&mut sent_crypto, &answer, &CRYPTO_QUOTE) {
                         poller.send_crypto(&pair, row);
                     }
+                    poller.lapse(&absent(&asked.1, &answer, &CRYPTO_QUOTE), true);
                 }
                 Some(Err(why)) => failed.push(why),
                 None => {}
@@ -874,79 +948,50 @@ impl RhPoller {
 }
 
 impl RhPoller {
-    /// Hold `symbol`'s quote rows, polled on the bars' tick.
+    /// Hold `symbol`'s quote rows, asked in the rotation ([`ROTATION`]). It asks
+    /// the venue nothing: a symbol the venue drops lapses the hold at the poll.
     ///
     /// # Errors
-    /// The venue's refusal of a symbol it drops, or the 21st symbol.
+    /// The 61st symbol.
     pub async fn subscribe_quotes(
         &self,
         symbol: &str,
     ) -> Result<broadcast::Receiver<Value>, BrokerageError> {
-        let symbol = symbol.to_uppercase();
-        if let Some(tx) = self.held().quotes.get(&symbol) {
-            return Ok(tx.subscribe());
-        }
-        let full = || {
-            BrokerageError::Provider(format!(
-                "robinhood-agentic streams at most {MAX_SYMBOLS_PER_QUOTE} quote symbols"
-            ))
-        };
-        if self.held().quotes.len() >= MAX_SYMBOLS_PER_QUOTE {
-            return Err(full());
-        }
-        (self.quotes)(vec![symbol.clone()]).await?;
-        let mut held = self.held();
-        if let Some(tx) = held.quotes.get(&symbol) {
-            return Ok(tx.subscribe());
-        }
-        if held.quotes.len() >= MAX_SYMBOLS_PER_QUOTE {
-            return Err(full());
-        }
-        let (tx, rx) = broadcast::channel(64);
-        held.quotes.insert(symbol, tx);
-        self.start(&mut held);
-        Ok(rx)
+        self.hold_quote(symbol.to_uppercase(), "quote symbols", |held| {
+            &mut held.quotes
+        })
     }
 
-    /// Hold `pair`'s quote rows (`BTC-USD`, the spelling the tool takes),
-    /// polled on the bars' tick at any hour.
+    /// Hold `pair`'s quote rows (`BTC-USD`, the spelling the tool takes), asked
+    /// in the rotation at any hour, apart from the equities'.
     ///
     /// # Errors
-    /// A pair the venue answers no row for, its refusal, or the 21st pair.
+    /// The 61st pair.
     pub async fn subscribe_crypto_quotes(
         &self,
         pair: &str,
     ) -> Result<broadcast::Receiver<Value>, BrokerageError> {
-        let pair = pair.to_uppercase();
-        if let Some(tx) = self.held().crypto.get(&pair) {
+        self.hold_quote(pair.to_uppercase(), "crypto pairs", |held| &mut held.crypto)
+    }
+
+    fn hold_quote(
+        &self,
+        key: String,
+        what: &str,
+        of: impl FnOnce(&mut Held) -> &mut BTreeMap<String, broadcast::Sender<Value>>,
+    ) -> Result<broadcast::Receiver<Value>, BrokerageError> {
+        let mut held = self.held();
+        let senders = of(&mut held);
+        if let Some(tx) = senders.get(&key) {
             return Ok(tx.subscribe());
         }
-        let full = || {
-            BrokerageError::Provider(format!(
-                "robinhood-agentic streams at most {MAX_SYMBOLS_PER_QUOTE} crypto pairs"
-            ))
-        };
-        if self.held().crypto.len() >= MAX_SYMBOLS_PER_QUOTE {
-            return Err(full());
-        }
-        let rows = (self.crypto_rows)(vec![pair.clone()]).await?;
-        if !rows
-            .iter()
-            .any(|row| row["symbol"].as_str().map(bare) == Some(bare(&pair)))
-        {
-            return Err(BrokerageError::NotFound(format!(
-                "robinhood-agentic answered no quote for {pair}"
+        if senders.len() >= MAX_QUOTE_HOLDS {
+            return Err(BrokerageError::Provider(format!(
+                "robinhood-agentic streams at most {MAX_QUOTE_HOLDS} {what}"
             )));
         }
-        let mut held = self.held();
-        if let Some(tx) = held.crypto.get(&pair) {
-            return Ok(tx.subscribe());
-        }
-        if held.crypto.len() >= MAX_SYMBOLS_PER_QUOTE {
-            return Err(full());
-        }
         let (tx, rx) = broadcast::channel(64);
-        held.crypto.insert(pair, tx);
+        senders.insert(key, tx);
         self.start(&mut held);
         Ok(rx)
     }
@@ -1326,6 +1371,10 @@ pub(crate) mod tests {
         answer: Mutex<Answer>,
         quote_calls: Mutex<Vec<Vec<String>>>,
         quote_answer: Mutex<QuoteAnswer>,
+        /// When each quotes call was asked, beside `quote_calls`.
+        quote_at: Mutex<Vec<tokio::time::Instant>>,
+        /// Whether a quotes call with no scripted answer returns a row for each symbol asked.
+        echo: AtomicBool,
         /// Symbols the venue has started dropping.
         dropped: Mutex<Vec<String>>,
         crypto_calls: Mutex<Vec<Vec<String>>>,
@@ -1385,6 +1434,8 @@ pub(crate) mod tests {
             answer: Mutex::new(Box::new(answer)),
             quote_calls: Mutex::default(),
             quote_answer: Mutex::new(Box::new(quote_answer)),
+            quote_at: Mutex::default(),
+            echo: AtomicBool::new(false),
             dropped: Mutex::default(),
             crypto_calls: Mutex::default(),
             index_calls: Mutex::default(),
@@ -1410,9 +1461,20 @@ pub(crate) mod tests {
         let quote_rows: QuotesFetch = Arc::new(move |symbols| {
             let dropped = rows_fake.dropped.lock().expect("dropped").clone();
             let mut calls = rows_fake.quote_calls.lock().expect("calls");
-            calls.push(symbols);
+            rows_fake
+                .quote_at
+                .lock()
+                .expect("times")
+                .push(tokio::time::Instant::now());
+            calls.push(symbols.clone());
             let n = calls.len();
             let mut rows = (rows_fake.quote_answer.lock().expect("answer"))(n);
+            if rows.is_empty() && rows_fake.echo.load(Ordering::Relaxed) {
+                rows = symbols
+                    .iter()
+                    .map(|symbol| quote_of(symbol, "2026-09-15T14:00:01Z"))
+                    .collect();
+            }
             rows.retain(|row| !dropped.iter().any(|s| row["symbol"] == s.as_str()));
             Box::pin(async move { Ok(rows) })
         });
@@ -1829,21 +1891,19 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_bars_and_a_quotes_consumer_cost_one_call_each_a_tick() {
-        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
+    async fn a_bars_consumer_costs_a_call_a_tick_and_a_quotes_consumer_one_in_three() {
+        let (poller, fake) = echoing();
         let _bars = poller
             .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
             .await
             .expect("held");
         let _quotes = poller.subscribe_quotes("AAPL").await.expect("held");
-        let checks = quote_calls(&fake).len();
         tokio::time::sleep(Duration::from_millis(1_750)).await;
         assert_eq!(calls(&fake).len(), 4, "one historicals call per tick");
-        let polled = quote_calls(&fake).split_off(checks);
         assert_eq!(
-            polled,
-            vec![vec!["AAPL".to_string()]; 4],
-            "one quotes call per tick"
+            quote_calls(&fake),
+            vec![vec!["AAPL".to_string()]; 3],
+            "the bars subscribe's check, then a quotes call at 0 and 1.5 s"
         );
     }
 
@@ -1915,22 +1975,181 @@ pub(crate) mod tests {
         );
     }
 
+    fn echoing() -> (Arc<RhPoller>, Arc<Fake>) {
+        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
+        fake.echo.store(true, Ordering::Relaxed);
+        (poller, fake)
+    }
+
+    /// Each quotes call's symbols with when it was asked, in seconds.
+    fn timed(fake: &Fake) -> Vec<(f64, Vec<String>)> {
+        let first = fake.quote_at.lock().expect("times")[0];
+        let at = fake.quote_at.lock().expect("times").clone();
+        at.iter()
+            .zip(quote_calls(fake))
+            .map(|(at, symbols)| ((*at - first).as_secs_f64(), symbols))
+            .collect()
+    }
+
+    /// The longest wait between two calls that name `symbol`, over `span` seconds.
+    fn longest_gap(calls: &[(f64, Vec<String>)], symbol: &str, span: f64) -> f64 {
+        let mut seen: Vec<f64> = calls
+            .iter()
+            .filter(|(_, symbols)| symbols.iter().any(|s| s == symbol))
+            .map(|(at, _)| *at)
+            .collect();
+        seen.push(span);
+        seen.windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max)
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn the_twenty_first_quote_symbol_is_refused() {
-        let (poller, _fake) = poller(|_| Ok(Vec::new()), true);
-        assert!(matches!(
-            poller.subscribe_quotes("ZZZZ").await,
-            Err(BrokerageError::NotFound(_))
-        ));
+    async fn the_sixty_first_quote_symbol_is_refused() {
+        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
         let mut held = Vec::new();
-        for symbol in names(20) {
+        for symbol in names(MAX_QUOTE_HOLDS) {
             held.push(poller.subscribe_quotes(&symbol).await.expect("held"));
         }
-        let refused = poller.subscribe_quotes("S20").await;
+        let refused = poller.subscribe_quotes("S60").await;
         assert!(
-            matches!(&refused, Err(BrokerageError::Provider(why)) if why == "robinhood-agentic streams at most 20 quote symbols"),
+            matches!(&refused, Err(BrokerageError::Provider(why)) if why == "robinhood-agentic streams at most 60 quote symbols"),
             "{refused:?}"
         );
+        assert!(quote_calls(&fake).is_empty(), "a subscribe asks nothing");
+    }
+
+    /// 40 subscribes at once, equities and pairs, ask the venue nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscribe_makes_no_call() {
+        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
+        let mut held = Vec::new();
+        for symbol in names(40) {
+            held.push(poller.subscribe_quotes(&symbol).await.expect("held"));
+        }
+        held.push(
+            poller
+                .subscribe_crypto_quotes("ZZZ-USD")
+                .await
+                .expect("held, whatever the venue answers"),
+        );
+        assert!(quote_calls(&fake).is_empty());
+        assert!(fake.crypto_calls.lock().expect("calls").is_empty());
+    }
+
+    /// 60 held equities, none served: three chunks of 20, one chunk a tick, so
+    /// 2 calls a second and every symbol asked each 1.5 s.
+    #[tokio::test(start_paused = true)]
+    async fn sixty_held_equities_cost_two_calls_a_second_and_each_is_asked_within_1_5_s() {
+        let (poller, fake) = echoing();
+        let mut held = Vec::new();
+        for symbol in names(MAX_QUOTE_HOLDS) {
+            held.push(poller.subscribe_quotes(&symbol).await.expect("held"));
+        }
+        tokio::time::sleep(Duration::from_millis(29_750)).await;
+        let calls = timed(&fake);
+        assert!(calls.len() <= 60, "{} calls in 30 s", calls.len());
+        assert!(calls.iter().all(|(_, symbols)| symbols.len() <= 20));
+        for symbol in names(MAX_QUOTE_HOLDS) {
+            let gap = longest_gap(&calls, &symbol, 29.5);
+            assert!(gap <= 1.5 + 1e-9, "{symbol} waited {gap} s");
+        }
+        assert_eq!(held.len(), MAX_QUOTE_HOLDS, "none lapsed");
+    }
+
+    /// 10 unserved symbols beside 50 the window serves: one call per 1.5 s,
+    /// naming the 10 alone.
+    #[tokio::test(start_paused = true)]
+    async fn ten_unserved_equities_cost_two_thirds_of_a_call_a_second_and_the_served_none() {
+        let (poller, fake) = echoing();
+        let mut held = Vec::new();
+        for symbol in names(MAX_QUOTE_HOLDS) {
+            held.push(poller.subscribe_quotes(&symbol).await.expect("held"));
+        }
+        let unserved: Vec<String> = names(MAX_QUOTE_HOLDS)[50..].to_vec();
+        poller.serving(names(50).into_iter().collect());
+        tokio::time::sleep(Duration::from_millis(29_750)).await;
+        let calls = timed(&fake);
+        assert!(calls.len() <= 20, "{} calls in 30 s", calls.len());
+        let mut asked: Vec<String> = calls.iter().flat_map(|(_, s)| s.clone()).collect();
+        asked.sort();
+        asked.dedup();
+        let mut want = unserved.clone();
+        want.sort();
+        assert_eq!(asked, want);
+        for symbol in &unserved {
+            let gap = longest_gap(&calls, symbol, 29.5);
+            assert!(gap <= 1.5 + 1e-9, "{symbol} waited {gap} s");
+        }
+    }
+
+    /// Crypto rotates apart from equities: its own 2 a second.
+    #[tokio::test(start_paused = true)]
+    async fn sixty_held_pairs_cost_two_calls_a_second_apart_from_the_equities() {
+        let (poller, fake) = echoing();
+        let pairs: Vec<String> = (0..MAX_QUOTE_HOLDS).map(|i| format!("C{i}-USD")).collect();
+        let mut held = Vec::new();
+        for pair in &pairs {
+            held.push(poller.subscribe_crypto_quotes(pair).await.expect("held"));
+        }
+        let _equity = poller.subscribe_quotes("AAPL").await.expect("held");
+        tokio::time::sleep(Duration::from_millis(29_750)).await;
+        let crypto = fake.crypto_calls.lock().expect("calls").clone();
+        assert!(crypto.len() <= 60, "{} crypto calls in 30 s", crypto.len());
+        assert!(crypto.iter().all(|call| call.len() <= 20));
+        for pair in &pairs {
+            assert!(crypto.iter().any(|call| call.contains(pair)), "{pair}");
+        }
+        assert!(
+            quote_calls(&fake).len() <= 20,
+            "one symbol: one call per 1.5 s"
+        );
+    }
+
+    /// A symbol the window serves leaves the rotation, and returns when it stops.
+    #[tokio::test(start_paused = true)]
+    async fn a_served_symbol_leaves_the_rotation_and_returns() {
+        let (poller, fake) = echoing();
+        let _a = poller.subscribe_quotes("AAA").await.expect("held");
+        let _b = poller.subscribe_quotes("BBB").await.expect("held");
+        poller.serving(["AAA".to_string()].into());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(quote_calls(&fake).iter().all(|call| *call == ["BBB"]));
+        let asked = quote_calls(&fake).len();
+        poller.serving(Default::default());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(
+            quote_calls(&fake)[asked..]
+                .iter()
+                .all(|call| *call == ["AAA", "BBB"])
+        );
+    }
+
+    /// The venue's silent drop is the poll's end of that hold alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_symbol_the_venue_drops_lapses_its_hold_and_no_other() {
+        let (poller, fake) = echoing();
+        let mut status = poller.stream_status_rx(&it("equity:AAPL")).expect("a rail");
+        let mut aapl = poller.subscribe_quotes("AAPL").await.expect("held");
+        let mut zzzz = poller.subscribe_quotes("ZZZZ").await.expect("held");
+        let mut zzz = poller
+            .subscribe_crypto_quotes("ZZZ-USD")
+            .await
+            .expect("held");
+        fake.dropped.lock().expect("dropped").push("ZZZZ".into());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(matches!(
+            zzzz.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed)
+        ));
+        assert!(matches!(
+            zzz.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed)
+        ));
+        assert_eq!(aapl.try_recv().expect("AAPL's row")["symbol"], "AAPL");
+        assert!(poller.held().quotes.contains_key("AAPL"));
+        assert_eq!(status.try_recv().ok(), Some(StreamStatus::Connected));
+        assert!(status.try_recv().is_err(), "no disconnect");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1951,17 +2170,15 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_unchanged_quote_row_is_not_resent_and_a_missing_one_is_no_print() {
+    async fn an_unchanged_quote_row_is_not_resent() {
         let rows = [
             vec![quote("2026-09-15T14:00:01Z")],
             vec![quote("2026-09-15T14:00:01Z")],
-            Vec::new(),
             vec![quote("2026-09-15T14:00:02Z")],
         ];
-        // Call 1 is the subscribe's check.
         let (poller, _fake) = quoting(
             |_| Ok(Vec::new()),
-            move |n| rows.get(n.wrapping_sub(2)).cloned().unwrap_or_default(),
+            move |n| rows.get(n.wrapping_sub(1)).cloned().unwrap_or_default(),
             true,
         );
         let mut quotes = poller.subscribe_quotes("AAPL").await.expect("held");
@@ -1973,38 +2190,12 @@ pub(crate) mod tests {
         assert_eq!(bids, [1_789_480_801, 1_789_480_802]);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_symbol_the_venue_drops_later_costs_no_other_consumer_its_row() {
-        let (poller, fake) = quoting(
-            |_| Ok(Vec::new()),
-            |_| vec![quote_of("AAPL", "2026-09-15T14:00:01Z")],
-            true,
-        );
-        let mut status = poller.stream_status_rx(&it("equity:AAPL")).expect("a rail");
-        let mut aapl = poller.subscribe_quotes("AAPL").await.expect("held");
-        let _msft = poller.subscribe_quotes("MSFT").await.expect("held");
-        fake.dropped.lock().expect("dropped").push("MSFT".into());
-        tokio::time::sleep(Duration::from_secs(35)).await;
-        let row = aapl.try_recv().expect("AAPL's row");
-        assert_eq!(row["symbol"], "AAPL", "{row}");
-        assert!(matches!(
-            aapl.try_recv(),
-            Err(broadcast::error::TryRecvError::Empty)
-        ));
-        assert_eq!(status.try_recv().ok(), Some(StreamStatus::Connected));
-        assert!(status.try_recv().is_err(), "no disconnect");
-    }
-
     /// Crypto trades around the clock: its quotes are polled with the equity
     /// session shut, the venue's `BTCUSD` answering `BTC-USD`, and a row only
     /// when a vendor time moved.
     #[tokio::test(start_paused = true)]
     async fn crypto_quotes_are_polled_at_any_hour_and_sent_on_change() {
         let (poller, fake) = poller(|_| Ok(Vec::new()), false);
-        assert!(matches!(
-            poller.subscribe_crypto_quotes("ZZZ-USD").await,
-            Err(BrokerageError::NotFound(_))
-        ));
         let mut btc = poller
             .subscribe_crypto_quotes("btc-usd")
             .await
@@ -2012,9 +2203,9 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(1_750)).await;
         let crypto_calls = fake.crypto_calls.lock().expect("calls").clone();
         assert_eq!(
-            crypto_calls[2..],
-            vec![vec!["BTC-USD".to_string()]; 4],
-            "the two checks, then one call per tick"
+            crypto_calls,
+            vec![vec!["BTC-USD".to_string()]; 2],
+            "one call at 0 and 1.5 s"
         );
         assert!(calls(&fake).is_empty() && quote_calls(&fake).is_empty());
         let mut bids = Vec::new();
@@ -2022,11 +2213,7 @@ pub(crate) mod tests {
             assert_eq!(row["symbol"], "BTCUSD", "{row}");
             bids.push(row["bid_at_utc"].as_i64().expect("a bid time"));
         }
-        assert_eq!(
-            bids,
-            [1_789_480_801, 1_789_480_802, 1_789_480_803],
-            "4 polls, 3 moves"
-        );
+        assert_eq!(bids, [1_789_480_800, 1_789_480_801], "2 polls, 2 moves");
     }
 
     /// A held book is asked every other tick, all held symbols in one call,

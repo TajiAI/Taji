@@ -425,7 +425,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     permits: 20,
     capacity: &[
         (DataProduct::Bars, crate::mcp::MAX_SYMBOLS_PER_CALL),
-        (DataProduct::Quotes, crate::mcp::MAX_SYMBOLS_PER_QUOTE),
+        (DataProduct::Quotes, crate::mcp::MAX_QUOTE_HOLDS),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
     // The window's chart holds one future's or one pair's bars; the poller's own limits for the rest.

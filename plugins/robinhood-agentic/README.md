@@ -133,6 +133,8 @@ Stepped-rate probe (2026-11-06, AAPL `get_equity_quotes`, 15 s steps): 4 to 16/s
 
 2026-10-02, 1,500 reads (quotes, plus historicals mixed), all HTTP 200: 8 in flight back to back (150 calls in 3.1 s), quotes at 5/s, 6/s and 7/s, quotes 3/s plus historicals 3/s. Window, refill and recovery stay unmeasured.
 
+Polled quotes rotate (`mcp/poll.rs`): a class (equities, crypto pairs) holds at most 60, a tick asks one chunk of 20, so a full class is 2 calls a second and 10 symbols 0.67; bars 2/s and the book 1/s add to 7/s with both classes full, over the 6/s measured clean and under the 8/s that throttled.
+
 Idle close, 2026-10-31 (keyless GET of the MCP URL, `405`): `agent.robinhood.com` keeps a connection 180 s and drops it by 240 s.
 
 Robinhood publishes no limit, concurrency included (2026-10-31); an account-wide ceiling is a reading, not a measurement.
