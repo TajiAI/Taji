@@ -57,8 +57,13 @@ fn bracket() {
     });
     assert_eq!(fills[0]["qty"], "2", "{fills}");
     assert_eq!(fills[0]["price"], "101.15", "{fills}");
+    // The legs seat after the anchor moves: wait for TP1's seat too.
     let plans = kernel.until(PLANS, |plans| {
         plans[0]["anchor"] == json!({"kind": "position", "qty": "2"})
+            && plans[0]["legs"].as_array().is_some_and(|legs| {
+                legs.iter()
+                    .any(|leg| leg["label"] == "TP1" && leg["seat"].is_string())
+            })
     });
     assert_eq!(plans[0]["armed"], true, "{plans}");
     let legs = plans[0]["legs"].as_array().unwrap();
