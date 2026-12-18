@@ -153,6 +153,10 @@ jobs:
             ln -s "$sysroot/bin/rustc" "$bundle/bin/rustc"
             "$bundle/bin/rustc" -V
           fi
+      # The plugins taji-open's heavy tests build (catalog, flow), as test-linux builds them: cold inside a test, the
+      # build outran its timeout.
+      - &plugins
+        run: for dir in plugins/taji-gex plugins/taji-orderflow; do (cd "$dir" && cargo build --locked); done
       # Stage 1, then stage 2 only when it passed, as test-linux runs them.
       - run: cargo nextest run --profile unit --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
       - run: cargo nextest run --profile heavy --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
@@ -404,6 +408,7 @@ jobs:
       # Running no binary.
       - run: cargo nextest list --archive-file "$RUNNER_TEMP/nextest-windows.tar.zst" --extract-to D:/ --extract-overwrite --list-type binaries-only
       - *lay-rustc
+      - *plugins
       # taji-host's sandbox, python and bun suites, its pane transforms and plugin_check's runs of a Bun plugin confine for real and Windows
       # Server lacks the process security environment; the sandbox and bun suites run on arm64 (sandbox-windows). The
       # supervise, sidecar and child suites run here on the shut gate; on arm64 the supervise and sidecar suites run
