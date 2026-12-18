@@ -1,9 +1,10 @@
 // A provider's page, top-down: what it is and how it stands (the summary line), then, linked, its Accounts, its Settings
-// (the data and option switches, routing, data) and its Connection (stages, sign-in, plan, Unlink); then what it covers and
-// its Coverage. Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
+// (the data and option switches, routing, data) and its Connection (stages, sign-in, plan, Unlink); then, behind one closed
+// disclosure, what it covers and its Coverage. Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
 // `data/coverage`; every act a verb the wire lists, or the link sheet for anything that takes a secret.
 import { createColumnHelper } from "@tanstack/react-table";
 import { Fragment, useRef, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { isFree, refusal, type FormsNode } from "../link/forms";
 import type { FlowsNode } from "../link/flows";
 import { named } from "@taji/kit/link/forms";
@@ -149,10 +150,11 @@ function Said({ words, eid }: { words: SaidValue | null; eid: string }) {
   return <SaidLine className="vr-said" data-eid={eid} said={words} />;
 }
 
-function Section({ label, eid, children }: { label: string; eid: string; children: ReactNode }) {
+/** With no `label`, its heading is the disclosure's it sits in. */
+function Section({ label, eid, children }: { label?: string; eid: string; children: ReactNode }) {
   return (
     <section className="psec" data-eid={eid}>
-      <h3 className="psec-label">{label}</h3>
+      {label && <h3 className="psec-label">{label}</h3>}
       {children}
     </section>
   );
@@ -265,6 +267,7 @@ export default function ProviderPage({
   const [said, say] = useSaid();
   const [busy, setBusy] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
+  const [more, setMore] = useState(false);
   const saidOf = (row: string) => (saidRow === row ? said : null);
 
   const post = async (row: string, path: string, body: unknown): Promise<boolean> => {
@@ -291,6 +294,39 @@ export default function ProviderPage({
     if (ok) onBack();
     else setUnlinking(false);
   };
+
+  // Linked, what it gives and its Coverage sit behind one closed disclosure, so the page ends at the Connection group.
+  const facts = (
+    <>
+      {covers.length > 0 && (
+      <Section label={linked ? undefined : `What ${name} gives you`} eid="prov.page.coverage">
+        <div className="vrows">
+          {covers.map((one) => (
+            <div className="vr" key={one.panel} data-eid={`prov.page.covers.${one.panel}`}>
+              <span className="ls-label">{one.title}</span>
+              <span className="vr-val">
+                {one.products.map((product, k) => (
+                  <Fragment key={product.word}>
+                    {k > 0 && " · "}
+                    {product.word}
+                    {product.after && <span className="vr-after">{product.after}</span>}
+                  </Fragment>
+                ))}
+                {one.scope && ` · ${one.scope}`}
+                {one.after && <span className="vr-after">{one.after}</span>}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Section>
+      )}
+      {classes.length > 0 && (
+        <Section label="Coverage" eid="prov.page.classes">
+          <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
+        </Section>
+      )}
+    </>
+  );
 
   const routed = classes.filter((one) => one.trades && link?.prefer?.orders[one.cls] !== undefined);
   const served = classes.filter((one) => one.serves && link?.prefer?.data[one.cls] !== undefined);
@@ -487,32 +523,18 @@ export default function ProviderPage({
             <PlanTable tiers={rawTier} />
           </Section>
         )}
-        {covers.length > 0 && (
-        <Section label={`What ${name} gives you`} eid="prov.page.coverage">
-          <div className="vrows">
-            {covers.map((one) => (
-              <div className="vr" key={one.panel} data-eid={`prov.page.covers.${one.panel}`}>
-                <span className="ls-label">{one.title}</span>
-                <span className="vr-val">
-                  {one.products.map((product, k) => (
-                    <Fragment key={product.word}>
-                      {k > 0 && " · "}
-                      {product.word}
-                      {product.after && <span className="vr-after">{product.after}</span>}
-                    </Fragment>
-                  ))}
-                  {one.scope && ` · ${one.scope}`}
-                  {one.after && <span className="vr-after">{one.after}</span>}
-                </span>
-              </div>
-            ))}
+        {linked && (covers.length > 0 || classes.length > 0) ? (
+          <div className="ppage-more" data-eid="prov.page.more">
+            <h3 className="psec-label">
+              <button type="button" className="ppage-fold" data-eid="prov.page.more.show" aria-expanded={more} onClick={() => setMore((was) => !was)}>
+                <ChevronRight className="ppage-fold-chev" size={16} strokeWidth={1.75} aria-hidden />
+                {`What ${name} gives you`}
+              </button>
+            </h3>
+            {more && facts}
           </div>
-        </Section>
-        )}
-        {classes.length > 0 && (
-          <Section label="Coverage" eid="prov.page.classes">
-            <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
-          </Section>
+        ) : (
+          facts
         )}
       </fieldset>
       <p className="ppage-cap" data-eid="prov.page.licence">

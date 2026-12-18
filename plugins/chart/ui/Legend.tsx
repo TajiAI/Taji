@@ -42,7 +42,7 @@ import { inputKeys, looksOf, titleOf } from "./looks";
 import type { Bound } from "./templates";
 import { type Listing } from "./listing";
 import { intervalWord } from "@taji/kit/chart/interval";
-import { paletteAt, useLook } from "./palette";
+import { documentPalette } from "./palette";
 import { useChartSettings } from "./settings";
 import type { Candle, Strip } from "./draw";
 import SymbolMore from "./SymbolInfo";
@@ -241,9 +241,8 @@ export default function Legend({
   /** Each binding's display name (`definition.source`) and id (`definition.id`), where its outputs carry ids (`vwap`, `upper_1`). */
   const sources = useNode<Bound[]>(indicators.length > 0 ? `${chart}/indicators` : null).data;
   const desk = chart.split("/")[1] ?? null;
-  // No indicator reads no palette, so the legend renders without a document (legend.test.tsx): `usePalette` reads one always.
-  const shade = useLook();
-  const looks = useMemo(() => (indicators.length === 0 ? [] : looksOf(indicators, paletteAt(shade))), [indicators, shade]);
+  // No indicator reads no palette, so the legend renders without a document (legend.test.tsx).
+  const looks = useMemo(() => (indicators.length === 0 ? [] : looksOf(indicators, documentPalette())), [indicators]);
 
   // The legend shows `shown` until the flight samples it, then the new symbol.
   const box = useRef<HTMLDivElement>(null);

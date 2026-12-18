@@ -1122,7 +1122,7 @@ const builderScript = (build: string, spinMs = 0) =>
 /** A stand-in for `ui/walk/frame/outsider/`: `heavy`, eight faint rects over the view under `heavy.wgsl`, which runs over the GPU budget; `slow`, a band at its row's price built in 80 ms.
  *  The frame's document and script load over HTTP, which the in-page mock kernel does not answer: a shot routes them from `OUTSIDER_TREE`. */
 const OUTSIDER_PLUGIN = {
-  id: "outsider", version: "0.1.0", source: "dev", enabled: true, reason: null, consent: null, live: false, orders: false, written: null, name: "Outsider", free: false, kind: "data", mark: null, card: null, claims: ["outsider"], verbs: [], nodes: [], fields: [], skill: [], indicators: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui: null,
+  id: "outsider", version: "0.1.0", source: "dev", enabled: true, reason: null, consent: null, relaunch: null, live: false, orders: false, written: null, name: "Outsider", free: false, kind: "data", mark: null, card: null, claims: ["outsider"], verbs: [], nodes: [], fields: [], skill: [], indicators: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui: null,
   layers: [
     { id: "outsider.heavy", label: "Heavy", product: "outsider.levels", renderer: "ui/heavy.js", shader: "ui/heavy.wgsl", slot: "behind", streams: true, style: [] },
     { id: "outsider.slow", label: "Slow", product: "outsider.levels", renderer: "ui/slow.js", shader: null, slot: "above", streams: true, style: [] },
@@ -1631,6 +1631,7 @@ export function layerScene(input: CheckInput, layer: string): Tree {
       enabled: true,
       reason: null,
       consent: null,
+      relaunch: null,
       live: false,
       written: null,
       free: false,
@@ -8521,7 +8522,7 @@ export function pluginPaneScene(input: PaneInput, kind: string): Tree {
   const result: Tree = {
     ...tree,
     ...Object.fromEntries(Object.entries(input.rows).map(([product, rows]) => [`get/${product}`, { rows }])),
-    plugins: [{ id: plugin.id, version: plugin.version, source: "dev", enabled: true, reason: null, consent: null, live: false, orders: false, written: null, name: plugin.name, free: false, kind: "data", mark: null, card: null, claims: [plugin.id], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: plugin.products, layers: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui }],
+    plugins: [{ id: plugin.id, version: plugin.version, source: "dev", enabled: true, reason: null, consent: null, relaunch: null, live: false, orders: false, written: null, name: plugin.name, free: false, kind: "data", mark: null, card: null, claims: [plugin.id], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: plugin.products, layers: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui }],
   };
   itemizeTree(result);
   return result;
@@ -8573,7 +8574,7 @@ function installedScene(
     ...tree,
     [`desk/${DESK}/layout`]: { ...node, panes: node.panes.map((pane) => (pane.paneId === 2 ? { paneId: 2, kind: of.kind } : pane)) },
     plugins: panes
-      ? [{ id: of.id, version: "0.1.0", source: "dev", enabled: true, reason: null, consent: null, live: false, orders: false, written: null, name: of.name, free: false, kind: "data", mark: null, card: null, claims: [of.id], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: [], layers: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui }]
+      ? [{ id: of.id, version: "0.1.0", source: "dev", enabled: true, reason: null, consent: null, relaunch: null, live: false, orders: false, written: null, name: of.name, free: false, kind: "data", mark: null, card: null, claims: [of.id], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: [], layers: [], panes: [], sidecars: [], data_budget: "0", spent_usd: "0", desk_records: false, notices: false, ui }]
       : [],
   };
 }
@@ -9165,7 +9166,7 @@ const SCAN_LINES = [
 /** Overnight scan's `GET /read/plugins` row: waiting for your consent, or seated on it, the consent it carries the one you gave. */
 const scanRow = (on: boolean) => ({
   id: "scan", version: "0.1.0", source: "build", enabled: on, reason: on ? null : "consent", consent: { lines: SCAN_LINES, digest: "5ca17e0b9f1d2c3a4b5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4" },
-  live: false, orders: false, written: null, name: "Overnight scan", free: false, kind: "data", mark: null, card: null, claims: ["scan"], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: [], layers: [], panes: [],
+  relaunch: null, live: false, orders: false, written: null, name: "Overnight scan", free: false, kind: "data", mark: null, card: null, claims: ["scan"], verbs: [], nodes: [], fields: [], skill: [], indicators: [], products: [], layers: [], panes: [],
   sidecars: [{ name: "fetch", confined: true }], data_budget: "0", spent_usd: "0", desk_records: false, notices: false,
 });
 /** The build's own plugins, Tailscale's helper among them, which runs outside the sandbox. */
@@ -9692,6 +9693,19 @@ SCENES.push(
     title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood's helper outside Taji's sandbox, with your access",
     url: "?view=desk",
     get tree() { return { ...barScene(), plugins: [...APPS_ROWS, scanRow(false)], "plugins/index": APPS_OFFERS }; },
+    book: PAPER,
+    press: ["Plugins"],
+  },
+  {
+    id: "apps-switched",
+    title: "The Plugins dialog after two switches: GEX, a bundled package, Off at once with Turn on; Robinhood, compiled in, still On with Off after relaunch",
+    url: "?view=desk",
+    get tree() {
+      const plugins = APPS_ROWS.map((row) =>
+        row.id === "taji-gex" ? { ...row, enabled: false, reason: "disabled" } : row.id === "robinhood-agentic" ? { ...row, relaunch: false } : row,
+      );
+      return { ...barScene(), plugins, "plugins/index": APPS_OFFERS };
+    },
     book: PAPER,
     press: ["Plugins"],
   },
@@ -16704,8 +16718,7 @@ SCENES.push(
     settings: { "taji.bar": "closed" },
   },
   // Keys, not a press: a submenu a pointer opened closes when `play` rests the pointer at the viewport's foot, one a key opened stays.
-  { ...LOOK_FRAME, id: "look-accent", title: "The look over canvas-trading's desk in the sky accent: the Account menu's Accent submenu open on its four swatches with Sky checked, the focus ring, Buy and the selected rows sky", settings: { ...LOOK_FRAME.settings, "taji.accent": "sky" }, press: ["Account"], key: ["ArrowUp", "ArrowUp", "ArrowRight"] },
-  { ...LOOK_FRAME, id: "look-mac", title: "The Mac look's desk: the chart pane, the Account menu with its Accent submenu open, and the conversation floating over the chart", press: ["Account"], key: ["ArrowUp", "ArrowUp", "ArrowRight"] },
+  { ...LOOK_FRAME, id: "look-mac", title: "The Mac look's desk: the chart pane, the Account menu open, and the conversation floating over the chart", press: ["Account"] },
   { ...LOOK_FRAME, id: "look-narrow", title: "look-frame at 680px, the narrowest the top bar's items fit side by side (Toolbar.tsx `FOLD_FLOOR`): the left bar a drawer opened over the dimmed frame", width: 680, press: ["Sidebar"] },
 );
 
