@@ -14,8 +14,9 @@ mock.module("@taji/plugin/window", () => ({ ...shell, openView: (view: string) =
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { default: Chat } = await import("./Chat");
+const { default: Chat, useChat } = await import("./Chat");
 const { ComposerOver } = await import("./composer");
+const { flushDrafts } = await import("./drafts");
 const { agentAppsAsked } = await import("../shell/asked");
 
 const posted: { path: string; body: Record<string, unknown> }[] = [];
@@ -35,6 +36,9 @@ const claude = (installed: boolean) => [{ id: "claude", name: "Claude Code", ins
 const apps = (connected: boolean) => ({ platforms: [{ id: "claude-code", name: "Claude Code", config: "~/.claude.json", registered: connected, command: null, current: connected }] });
 const sim = { brokerage: "sim" };
 
+/** The chat's status line, which says "Sent" once a prompt's answer is handled. */
+const Said = () => <output data-eid="test.said">{useChat().said?.text}</output>;
+
 const mount = document.body.appendChild(document.createElement("div"));
 const root = createRoot(mount);
 
@@ -52,6 +56,7 @@ async function draw({ installed = true, connected = undefined as boolean | undef
             <ComposerOver />
             <textarea aria-label="Message input" />
           </div>
+          <Said />
         </Chat>
       </QueryClientProvider>,
     ),
@@ -71,7 +76,9 @@ test("an empty desk offers the three starters, and a press sends its title as th
   await draw();
   expect(titles()).toEqual(["Link my broker", "Paper-buy 1 SPY", "Build me a pane"]);
   await press("buy");
-  await until(() => posted.some((one) => one.path === "agent/prompt"));
+  await until(() => mount.querySelector('[data-eid="test.said"]')!.textContent === "Sent");
+  // The send emptied the composer, whose draft keeps on a 300 ms timer: kept now, its redraw lands inside the act.
+  await act(async () => flushDrafts());
   const agent = posted.filter((one) => one.path.startsWith("agent/"));
   expect(agent.map((one) => one.path)).toEqual(["agent/start", "agent/prompt"]);
   expect(agent[1]!.body).toMatchObject({ session: "s1", text: "Paper-buy 1 SPY" });

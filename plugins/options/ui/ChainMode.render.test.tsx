@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { registerDom, until } from "@taji/kit/test/dom";
+import { answered, registerDom, until } from "@taji/kit/test/dom";
 import { chainsArrow, install, live, sent } from "@taji/plugin/test";
 import { Refused, type ChainBody, type ChainRow } from "@taji/plugin";
 import ChainMode from "./ChainMode";
@@ -55,7 +55,8 @@ async function shown(held: ChainRow[] = [], fed: Pick<ChainBody, "feed" | "provi
 
 test("a listing no source serves is the pane's empty state: the kernel's reason and the providers to link", async () => {
   install();
-  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  // As the page's client: a read refused is answered, not retried.
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, retry: false } } });
   const refused = new Refused("get/chains", 501, { error: "not_served", product: "chains", reason: "yahoo is not running: no Python" });
   client.getQueryCache().build(client, { queryKey: ["data", `get/chains?symbols=${encodeURIComponent(ITEM)}&strikes=0`] }).setState({ status: "error", error: refused, fetchStatus: "idle" });
   client.setQueryData(["read", "data/coverage/option"], { rows: [{ product: "chains", extend: [{ link: "alpaca" }, { link: "schwab" }] }] });
@@ -69,6 +70,8 @@ test("a listing no source serves is the pane's empty state: the kernel's reason 
       </QueryClientProvider>,
     ),
   );
+  // The pane's reads have no wire here: their refusals land after the render, inside `answered`'s acts.
+  await answered(client);
   const said = host.querySelector('[data-eid="options.unserved"]')?.textContent;
   expect(said).toContain("The option chain is not served by your linked providers");
   expect(said).toContain("Yahoo is not running: no Python");
