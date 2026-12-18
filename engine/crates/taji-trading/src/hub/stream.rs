@@ -1599,6 +1599,30 @@ impl Hub {
     }
 
     /// Every tick upstream opened from here on is a task holding its sender
+    /// until aborted, each sender handed to the returned receiver as it opens.
+    /// Tests only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn serve_ticks_each(&self) -> tokio::sync::mpsc::UnboundedReceiver<TickTx> {
+        let (opened, opens) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = self.runtime.clone();
+        *self
+            .ticks
+            .fake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Arc::new(move |_, _, tx: TickTx| {
+                let _ = opened.send(tx.clone());
+                Ok(runtime
+                    .spawn(async move {
+                        let _held = tx;
+                        std::future::pending::<()>().await;
+                    })
+                    .abort_handle())
+            }));
+        opens
+    }
+
+    /// Every tick upstream opened from here on is a task holding its sender
     /// until aborted, each `(provider, sender)` recorded in open order. Tests only.
     #[cfg(any(test, feature = "test-support"))]
     pub fn serve_ticks_by_provider(&self) -> Arc<Mutex<Vec<(ProviderId, TickTx)>>> {

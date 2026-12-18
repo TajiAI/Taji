@@ -22279,7 +22279,6 @@ mod tests {
             })
             .await;
             for px in rest {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 let _ = model.reprice(id, None, *px, false, Actor::Human).await;
             }
             gate.open.add_permits(16);
@@ -22803,11 +22802,7 @@ mod tests {
     /// `held_plan` armed held at the sim's depth 1, a second pair added and
     /// re-seated. Answers the model and the qty-100 seat it replaced.
     async fn half_seated(dir: &std::path::Path) -> (TradingModel, Uuid) {
-        let model = fed_model(
-            dir,
-            crate::arms::Refuses::SlowPlace(std::time::Duration::ZERO),
-        )
-        .await;
+        let model = fed_model(dir, crate::arms::Refuses::Nothing).await;
         held_plan(&model).await;
         model
             .arm_plan("AMD", false, true)
@@ -27178,14 +27173,11 @@ mod tests {
                 crate::hub::tests::FakeStream::new(),
             ),
         ]);
-        // Its quotes carry prints: the arm's probe hears one.
-        let slot = hub.serve_ticks();
+        // Its quotes carry prints: each upstream, as it opens, hears one.
+        let mut opens = hub.serve_ticks_each();
         tokio::spawn(async move {
-            for _ in 0..500 {
-                if let Some(tx) = slot.lock().unwrap().clone() {
-                    let _ = tx.send(crate::hub::TickEvent::Trade(call_print()));
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            while let Some(tx) = opens.recv().await {
+                let _ = tx.send(crate::hub::TickEvent::Trade(call_print()));
             }
         });
         // The sim the root would arm, held here so the test can seed its book.
@@ -31398,17 +31390,12 @@ mod tests {
                 _ => None,
             })
             .expect("a changed frame");
-        let deadline = tokio::time::Instant::now() + HANG;
-        loop {
-            model.settle().await;
-            let node = model.read(&path).expect("the node");
-            if node["answer"] == "CONFIRMED" {
-                assert_ne!(node["state"], "PendingIntent", "{node}");
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "{node}");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        settle_until(&model, "adopted", || {
+            model.read(&path).expect("the node")["answer"] == "CONFIRMED"
+        })
+        .await;
+        let node = model.read(&path).expect("the node");
+        assert_ne!(node["state"], "PendingIntent", "{node}");
     }
 
     /// The fold moving reads through the stored answer: adopted is
@@ -33001,13 +32988,28 @@ mod tests {
         assert!(matches!(err, TradingError::Core(_)), "{err:?}");
     }
 
+    /// Settles `model` until `done` holds, again after each journal append;
+    /// panics naming `what` past [`HANG`].
+    async fn settle_until(model: &TradingModel, what: &str, mut done: impl FnMut() -> bool) {
+        let mut appends = model.root.subscribe();
+        loop {
+            model.settle().await;
+            if done() {
+                return;
+            }
+            match tokio::time::timeout(HANG, appends.recv()).await {
+                Ok(Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                Ok(Err(closed)) => panic!("{what}: {closed}"),
+                Err(_) => panic!("{what}: not within {HANG:?}"),
+            }
+        }
+    }
+
     /// A slow ack on the first slice does not stop the next.
     #[tokio::test]
     async fn a_slow_slice_does_not_stop_the_next() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::SlowPlace(
-            std::time::Duration::from_millis(400),
-        ));
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::SlowPlace);
         let config = config(dir.path());
         let root = TradingRoot::boot_with(
             &config,
@@ -33033,10 +33035,20 @@ mod tests {
             )
             .expect("a plan over the staged entry");
 
-        model
-            .arm_plan("AMD", false, false)
-            .await
-            .expect("the plan arms");
+        // The first slice's answer is held until its POST is seen at the venue.
+        let first_sent = async {
+            let end = std::time::Instant::now() + HANG;
+            while gate.sent.lock().unwrap().is_empty() {
+                assert!(
+                    std::time::Instant::now() < end,
+                    "the first slice never sent"
+                );
+                tokio::task::yield_now().await;
+            }
+            gate.open.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+        };
+        let (armed, ()) = tokio::join!(model.arm_plan("AMD", false, false), first_sent);
+        armed.expect("the plan arms");
 
         let entries = model.read_state().tranches("AMD").clone();
         assert_eq!(
@@ -39345,14 +39357,7 @@ mod tests {
             .await
             .expect("held, over a feed");
         print(model.root.exits(), 21600, 0).await;
-        for _ in 0..100 {
-            model.settle().await;
-            if model.plan("AMD").is_none() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert_eq!(model.plan("AMD").map(|p| p.armed), None, "the plan is gone");
+        settle_until(&model, "the plan is gone", || model.plan("AMD").is_none()).await;
         let rows = outcomes_of(&model);
         let fired = (rows.iter())
             .find(|row| row["kind"] == "exit_fired")
