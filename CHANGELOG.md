@@ -110,6 +110,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Cancel on a live link waiting on Touch ID ends the link and closes the macOS prompt: it answered that nothing was in flight, and the prompt stayed up until answered or 60 s passed. Windows Hello's prompt still runs to its own end.
 - A strategy that places an order and at once reprices or cancels it is no longer refused as not its own, nor your replace of an order just placed as not an order on the account.
 - ↑ in the agent's empty composer reaches the starter prompts, ↑/↓ step through them, and ↓ past the last or Escape returns to the box: no key reached them.
+- On Windows a pane your agent writes is bundled: the write's `pane` step failed with `EPERM` on every pane.
 - A quit in Taji's first seconds ends at once: the sandbox check a source's first worker runs at boot held it for 10 s.
 - A plugin product's read over a span answers the rows live pushed there where its `history` is refused `not_served`: Order flow's `prints`, `delta` and `footprint` read history from trades, so on a source with no trades history, `taji plugin dev`'s replay included, every such read answered `501 not_served`.
 - Order flow's Liquidity layer is ready on any live book: its history is the kernel's book tape, so it no longer asks a provider's depth history and told every futures link but Databento's to link Databento.
@@ -145,6 +146,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Known limits
 
+- On Windows a plugin your agent writes has a Python backend and a pane without npm packages: `[process.bun]`, a `runtime = "bun"` sidecar of a process plugin and `package.json` `dependencies` are refused with a sentence saying so, since Windows' sandbox refuses Bun's reads of a read-only directory ([oven-sh/bun#48581](https://github.com/oven-sh/bun/issues/48581)).
 - If you linked Robinhood Web before, it is now off: its token is gone from the vault, your charts read the next provider (Yahoo Finance keyless, or another you linked) and a `prefer` entry naming it is kept and skipped while it is off. Switch it on in Connections and sign in once in the Chrome window. Taji's removal of the token does not end that session at Robinhood: Robinhood's own device list does.
 - A `data.robinhood-web` of `true` saved from switching the old provider's data off and on turns the window on at the first start after upgrading: that value is your own on.
 - A fresh chart's order-flow history walks Coinbase's trades five minutes at a time, one piece after another at 4 to 12 s each: the newest minutes draw first, the last hour fills in about 3 minutes and a day in about 15. A span already recorded reads in seconds. A session study over it (Cumulative delta from the session start) shows no value until its whole span has landed.

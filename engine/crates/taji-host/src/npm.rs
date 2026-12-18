@@ -39,6 +39,7 @@ pub async fn resolve(
     backend: Backend,
     runs: &Runs,
 ) -> Result<Vec<u8>, Fail> {
+    backend.runs_bun().map_err(Fail::Gate)?;
     let names: Vec<&str> = dependencies.keys().map(String::as_str).collect();
     let what = format!("resolving {}", names.join(", "));
     let command = |work: &Path| {
@@ -78,7 +79,9 @@ pub async fn environment(
     let envs = state_dir.join("bun").join("envs");
     let what = format!("laying {name} off {}", lock_file.display());
     registry::laid(&envs, &name, |tmp| async move {
-        let backend = gate().map_err(Fail::Gate)?;
+        let backend = gate()
+            .and_then(|b| b.runs_bun().map(|()| b))
+            .map_err(Fail::Gate)?;
         let command = dependencies(&bytes)
             .and_then(|declared| bun(&tmp, &declared, Some(&bytes)))
             .map(|mut command| {
