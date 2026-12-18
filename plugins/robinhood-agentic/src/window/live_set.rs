@@ -10,8 +10,8 @@
 //! Choices the algorithm leaves open: a day is a rolling 24 h; coalescing is no write within 10 s of the last; a write
 //! counts toward the day cap once acked; quotes take room newest ask first and evict only members no hold wants; room
 //! is a free row or an evictable member on a written list; a cap is restored by the first observe after a read-back
-//! or reload with the whole list served; a gone list's members are placed again like any unlisted symbol.
-#![cfg_attr(not(test), allow(dead_code))] // until the ready tick (T5c) drives it
+//! or reload with the whole list served; a gone list's members are placed again like any unlisted symbol; a member
+//! kept from before a restart counts as added at the restart.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -138,6 +138,17 @@ impl LiveSet {
         }
     }
 
+    /// Both lists as kept before a restart, by stored id and Taji's members, each taken as added at `now_ms`, so they
+    /// are not counted as the person's rows.
+    pub fn kept(lists: [(Option<String>, BTreeSet<Item>); 2], rows: usize, now_ms: u64) -> Self {
+        let ids = [lists[0].0.clone(), lists[1].0.clone()];
+        let mut s = LiveSet::new(ids, rows);
+        for (l, (_, members)) in s.lists.iter_mut().zip(lists) {
+            l.members = members.into_iter().map(|m| (m, now_ms)).collect();
+        }
+        s
+    }
+
     /// The slot's list was created with this id.
     pub fn created(&mut self, slot: usize, id: String) {
         self.lists[slot].id = Some(id);
@@ -204,6 +215,8 @@ impl LiveSet {
                 if !unrendered.is_empty() {
                     l.stale.extend(unrendered);
                     l.cap = served.len();
+                    // A fall seen since the reload or read-back: that one restored nothing.
+                    l.recheck = false;
                 }
             }
             if served.len() < l.served && !l.removed && aged(0) {
@@ -799,6 +812,21 @@ mod tests {
             set(&["y"]),
             "30 s after the reload"
         );
+    }
+
+    #[test]
+    fn a_reload_before_a_member_goes_unrendered_does_not_restore_cap_once_it_is_removed() {
+        let mut s = ready(2, 1);
+        tick(&mut s, &["x", "y"], &[], 0);
+        s.observe(&set(&["x"]), Some(0), true, 30 * S);
+        assert_eq!(
+            tick(&mut s, &["x", "y"], &[], 30 * S).write,
+            remove("a", &["y"])
+        );
+        s.observe(&set(&["x"]), Some(0), true, 40 * S);
+        assert_eq!(s.cap(0), 1);
+        let t = tick(&mut s, &["x"], &[], 40 * S);
+        assert_eq!(t.refused, BTreeMap::from([(eq("y"), Cause::Unrendered)]));
     }
 
     #[test]

@@ -703,7 +703,8 @@ impl Source for RobinhoodAgentic {
 
     fn option_state(&self, key: &str) -> Option<plugin::OptionState> {
         let window = self.window.as_ref().filter(|_| key == "window")?;
-        window.down().map(plugin::OptionState::Down)
+        (window.down().map(plugin::OptionState::Down))
+            .or_else(|| window.note().map(plugin::OptionState::Note))
     }
 
     fn option_signed_in(&self, key: &str) -> bool {

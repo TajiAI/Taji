@@ -8,7 +8,6 @@
 //! The answers' shapes are assumed until X1 records them: `create_watchlist` answers `data.id`; `get_watchlists`
 //! answers `data.results[].id`; `get_watchlist_items` answers `data.results[]`, each row an `object_type` of
 //! `instrument` or `index` (read by `symbol`) or `currency_pair` (read by `object_id`), any other type skipped.
-#![cfg_attr(not(test), allow(dead_code))] // until the ready tick (T5c) drives it
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

@@ -242,10 +242,6 @@ impl WindowStream {
     }
 
     /// Each symbol a consumer holds `product` of, its class and as the page spells it: what Taji's watchlists carry.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the ready tick (T5c) places them")
-    )]
     pub(crate) fn held(&self, product: DataProduct) -> BTreeSet<(InstrumentClass, String)> {
         (locked(&self.0.ticks).values())
             .filter(|t| match product {
@@ -343,6 +339,14 @@ impl WindowStream {
     /// The one bars symbol held, which the window's chart should show.
     pub(crate) fn wanted_bars(&self) -> Option<String> {
         locked(&self.0.subs).keys().next().cloned()
+    }
+
+    /// The trades holds of `spelled`, as the page spells them, end: each consumer's one `Lapsed`, the others held on.
+    pub(crate) fn lapse_trades(&self, spelled: &BTreeSet<String>) {
+        for ticked in (locked(&self.0.ticks).values_mut()).filter(|t| spelled.contains(&t.spelled))
+        {
+            ticked.trades = broadcast::channel(DEPTH).0;
+        }
     }
 
     /// The window's live 1m `Candle` rows to their bars consumers: a row as its forming bar unless older than the

@@ -137,7 +137,6 @@ impl Tap {
     }
 
     /// Every row subscription held now, the earliest channel's time for one held on two.
-    #[cfg_attr(not(test), allow(dead_code))] // until the ready tick (T5c) reads it
     pub(crate) fn subscribed(&self) -> Subscribed {
         let mut since: HashMap<(Kind, String), u64> = HashMap::new();
         for (key, at) in self.subs.values().flatten() {

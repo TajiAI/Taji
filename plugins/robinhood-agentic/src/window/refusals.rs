@@ -1,7 +1,8 @@
 //! Why the window refuses an ask its plan grants, so routing passes Robinhood over for that ask alone: a
 //! process-wide set, since [`crate::source::FACTS`]' `refuses` is a `fn` with no source in hand. The seated window
 //! stream writes it as its holds change; an entry leaves when its cause clears. The window task writes what blocks a
-//! steer, so a ready window streams the symbol it holds and refuses only asks for another.
+//! steer, so a ready window streams the symbol it holds and refuses only asks for another. The ready tick writes the
+//! trades symbols Taji's watchlists have no room for or do not draw ([`Refusals::rows`]), each refused itself.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, PoisonError, RwLock};
@@ -10,13 +11,28 @@ use std::time::Duration;
 use taji_plugin::vendor::brokerage::{DataProduct, Get};
 use tokio::time::Instant;
 
-use super::stream::{spell, windowed};
+use super::stream::{spell, spell_row, windowed};
 
 /// Why one `(product, symbol)` entry refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cause {
     /// The chart shows this symbol for a pane, so it refuses every other one; the first held wins.
     Held,
+    /// Taji's watchlists have no row for this symbol.
+    NoRoom,
+    /// Taji's watchlists list this symbol but the page draws no row for it.
+    Unrendered,
+}
+
+impl Cause {
+    /// Its refusal of its own symbol; `None` for one it holds.
+    fn sentence(self) -> Option<&'static str> {
+        match self {
+            Cause::Held => None,
+            Cause::NoRoom => Some("Taji's Robinhood watchlists are full"),
+            Cause::Unrendered => Some("Robinhood Legend is not drawing this symbol's row"),
+        }
+    }
 }
 
 /// Why the ready window cannot steer its chart to a new symbol.
@@ -99,37 +115,52 @@ impl Refusals {
         set.remove(&(DataProduct::Bars, symbol.to_owned()));
     }
 
+    /// The trades symbols Taji's watchlists cannot carry now, each with its cause; every other leaves.
+    pub(crate) fn rows(&self, refused: impl IntoIterator<Item = (String, Cause)>) {
+        let mut set = self.set.write().unwrap_or_else(PoisonError::into_inner);
+        set.retain(|(p, _), _| *p != DataProduct::Trades);
+        set.extend(
+            refused
+                .into_iter()
+                .map(|(s, c)| ((DataProduct::Trades, s), c)),
+        );
+    }
+
     /// What blocks a steer now, `None` once nothing does.
     pub(crate) fn block(&self, blocked: Option<Blocked>) {
         *self.blocked.write().unwrap_or_else(PoisonError::into_inner) = blocked;
     }
 
-    /// Why `symbol`'s `product` is refused: a blocked steer to any bars symbol not held, else another symbol held.
+    /// Why `symbol`'s `product` is refused: its own cause, else a blocked steer to any bars symbol not held, else
+    /// another symbol held.
     pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
         let set = self.set.read().unwrap_or_else(PoisonError::into_inner);
-        if set.contains_key(&(product, symbol.to_owned())) {
-            return None;
+        if let Some(cause) = set.get(&(product, symbol.to_owned())) {
+            return cause.sentence().map(str::to_string);
         }
         let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
         // Only bars are steered.
         if let Some(blocked) = blocked.filter(|_| product == DataProduct::Bars) {
             return Some(blocked.sentence(Instant::now()));
         }
-        set.iter().find_map(|((p, held), cause)| match cause {
-            Cause::Held => (*p == product).then(|| {
+        set.iter().find_map(|((p, held), cause)| {
+            (*cause == Cause::Held && *p == product).then(|| {
                 // A pair as the person spells it, not the tap's `BTC/USD:CXBITS`.
                 let shown = held.split(':').next().unwrap_or(held);
                 format!("Robinhood Legend's chart is showing {shown} for another pane")
-            }),
+            })
         })
     }
 }
 
-/// Why the window refuses `ask` of `product`: the first of its window symbols [`REFUSALS`] holds a cause for.
+/// Why the window refuses `ask` of `product`: the first of its window symbols [`REFUSALS`] holds a cause for, a trades
+/// symbol as its watchlist row is spelled.
 pub(crate) fn refuses(product: DataProduct, ask: &Get) -> Option<String> {
     (ask.symbols.iter())
-        .filter(|item| windowed(item))
-        .filter_map(|item| spell(item).ok())
+        .filter_map(|item| match product {
+            DataProduct::Trades => spell_row(item).ok(),
+            _ => windowed(item).then(|| spell(item).ok()).flatten(),
+        })
         .find_map(|symbol| REFUSALS.why(product, &symbol))
 }
 
@@ -174,6 +205,32 @@ mod tests {
         r.release("/MES");
         r.block(None);
         assert_eq!(r.why(DataProduct::Bars, "/MES"), None, "visible");
+    }
+
+    #[test]
+    fn a_trades_symbol_with_no_room_or_no_row_is_refused_itself_until_it_leaves() {
+        let r = refusals();
+        r.rows([
+            ("AAPL".to_string(), Cause::NoRoom),
+            ("SPX".to_string(), Cause::Unrendered),
+        ]);
+        assert_eq!(
+            r.why(DataProduct::Trades, "AAPL").as_deref(),
+            Some("Taji's Robinhood watchlists are full")
+        );
+        assert_eq!(
+            r.why(DataProduct::Trades, "SPX").as_deref(),
+            Some("Robinhood Legend is not drawing this symbol's row")
+        );
+        assert_eq!(r.why(DataProduct::Trades, "MSFT"), None, "another symbol");
+        assert_eq!(r.why(DataProduct::Quotes, "AAPL"), None, "another product");
+        r.rows([("SPX".to_string(), Cause::Unrendered)]);
+        assert_eq!(r.why(DataProduct::Trades, "AAPL"), None, "room returned");
+        assert_eq!(
+            r.why(DataProduct::Bars, "/MES"),
+            None,
+            "the chart's hold stays"
+        );
     }
 
     #[tokio::test(start_paused = true)]

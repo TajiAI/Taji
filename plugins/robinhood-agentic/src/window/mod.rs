@@ -10,7 +10,9 @@
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
 //! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
 //! as hidden is, until the first counted ages out. A dialog still open a tick after one Escape shows the window once and
-//! waits for Reopen; a window moved off its parked place is parked again.
+//! waits for Reopen; a window moved off its parked place is parked again. Each ready tick also places the held trades
+//! and quote symbols on Taji's lists ([`Rows`]): what the page draws is served, what it cannot is refused, and the
+//! health note says why.
 
 pub(crate) mod cdp;
 pub(crate) mod dxlink;
@@ -24,7 +26,10 @@ pub(crate) mod tap;
 
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod ready_tests;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,19 +39,21 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use taji_plugin::BoxFuture;
 use taji_plugin::launch::{Refused, Run, Sidecar};
+use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::{DownState, Downed};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::mcp::McpSession;
+use crate::mcp::session::Lane;
 use cdp::{Cdp, CdpError, Event, Method};
 use legend::{Miss, Page};
-use lists::Lists;
-use live_set::Write;
-use refusals::Blocked;
+use lists::{Applied, Lists};
+use live_set::{Item, LiveSet, Widget, Write};
+use refusals::{Blocked, Refusals};
 use stream::{Control, WindowEnd, WindowStream, locked};
-use tap::{At, Out, Tap, at};
+use tap::{At, Out, Subscribed, Tap, at};
 
 const LEGEND: &str = "https://robinhood.com/legend";
 /// Off every screen, never minimized (handbook §2).
@@ -73,6 +80,10 @@ const WAITS: [Duration; 4] = [
 ];
 /// A life ready this long resets the waits.
 const STEADY: Duration = Duration::from_secs(600);
+/// The rows a full-height watchlist widget draws (E19).
+const ROWS: usize = 33;
+/// A failed read-back waits this long before the next.
+const READ_RETRY_MS: u64 = 60_000;
 /// The DevTools port is picked once per install from here: below macOS's (49152) and Linux's (32768) ephemeral ports.
 const PORTS: std::ops::Range<u16> = 10_000..32_768;
 
@@ -210,6 +221,8 @@ pub(crate) struct Shared {
     backs: Mutex<steer::Backs>,
     /// The seated login's session, which writes Taji's lists.
     mcp: Mutex<Weak<McpSession>>,
+    /// The ready window's health sentence: what keeps Taji's lists from carrying every held symbol.
+    note: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -233,6 +246,7 @@ impl Shared {
             budget: Mutex::default(),
             backs: Mutex::default(),
             mcp: Mutex::default(),
+            note: Mutex::default(),
         }
     }
 
@@ -286,6 +300,22 @@ impl Shared {
         gone(self.dir.join("profile"))
             .and_then(|()| gone(self.dir.join("layout")))
             .map_err(|e| format!("could not remove the Legend profile: {e}"))
+    }
+
+    /// The ready window's health sentence; `None` while down or with nothing to say.
+    pub(crate) fn note(&self) -> Option<String> {
+        if !self.ready() {
+            return None;
+        }
+        locked(&self.note).clone()
+    }
+
+    /// `note` as the health sentence, "moved" told when it changed.
+    fn noted(&self, note: Option<String>) {
+        let changed = std::mem::replace(&mut *locked(&self.note), note.clone()) != note;
+        if changed && let Some(moved) = locked(&self.moved).clone() {
+            moved();
+        }
     }
 
     pub(crate) fn running(&self) -> bool {
@@ -347,6 +377,7 @@ impl Shared {
         let was = locked(&self.down).take().is_none();
         *locked(&self.health) = None;
         *locked(&self.shown) = None;
+        *locked(&self.note) = None;
         self.refusals.block(None);
         drop(task);
         if was {
@@ -532,6 +563,7 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
 /// its `Run`, and the supervisor closes Chrome.
 pub(crate) async fn run(shared: Arc<Shared>) {
     let mut orders = shared.inbox.lock().await;
+    let mut rows = Rows::load(&shared.dir);
     let mut tries = 0;
     loop {
         shared.set(Health::Starting);
@@ -547,7 +579,7 @@ pub(crate) async fn run(shared: Arc<Shared>) {
         let (life, _tasks) = Life::begin(&shared, run);
         loop {
             let health = tokio::select! {
-                health = page(&shared, &life, &mut orders) => health,
+                health = page(&shared, &life, &mut orders, &mut rows) => health,
                 () = shared.reopen.notified() => {
                     if life.gone() {
                         break;
@@ -975,13 +1007,14 @@ async fn page(
     shared: &Shared,
     life: &Life,
     orders: &mut mpsc::UnboundedReceiver<Control>,
+    rows: &mut Rows,
 ) -> Health {
     if *life.detached.borrow() {
         *locked(&life.page) = None;
         life.detached.send_replace(false);
     }
     let flow = async {
-        match flow(shared, life, orders).await {
+        match flow(shared, life, orders, rows).await {
             Ok(never) => match never {},
             Err(health) => health,
         }
@@ -996,6 +1029,7 @@ async fn flow(
     shared: &Shared,
     life: &Life,
     orders: &mut mpsc::UnboundedReceiver<Control>,
+    rows: &mut Rows,
 ) -> Result<Infallible, Health> {
     *locked(&life.tap) = Tap::default();
     *locked(&life.steering) = None;
@@ -1098,7 +1132,8 @@ async fn flow(
         life.visible().await?;
         p.unlinked().await?;
     }
-    watchlists(shared, life, &p, &body, &taji).await?;
+    let mounted = watchlists(shared, life, &p, &body, &taji, rows).await?;
+    rows.loaded(mounted);
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
@@ -1125,6 +1160,7 @@ async fn flow(
                 log::info!("robinhood: the window's md socket is silent; reloading");
                 life.call(Method::PageReload, json!({}), session).await?;
                 reloaded = Some(now);
+                rows.reloaded();
             }
             Some(at) if since(at) >= SILENCE_AFTER_RELOAD => return Err(Health::Silent),
             Some(_) => {}
@@ -1157,6 +1193,18 @@ async fn flow(
             continue;
         }
         escaped = false;
+        if let Some(stream) = &stream {
+            let shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
+            let subs = locked(&life.tap).subscribed();
+            let session = locked(&shared.mcp).upgrade();
+            let at = Facing {
+                session: session.as_deref(),
+                stream,
+                refusals: shared.refusals,
+            };
+            let note = rows.tick(&at, &subs, life.visible_now(), shown).await;
+            shared.noted(note);
+        }
         let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
             continue;
         };
@@ -1236,39 +1284,44 @@ fn layout_watchlists(body: &str, id: &str) -> usize {
 }
 
 /// Taji's two watchlist widgets after the chart, in E19's order, while its layout holds fewer than 2; a miss, a list
-/// not made or no session yet leaves them to the next run, the chart streaming meanwhile.
+/// not made or no session yet leaves them to the next run, the chart streaming meanwhile. Which slots' lists a widget
+/// shows: one named for it, or any slot with a list once the layout holds 2 (a renamed list is followed, E23).
 async fn watchlists(
     shared: &Shared,
     life: &Life,
     p: &Page<'_>,
     body: &str,
     taji: &str,
-) -> Result<(), Health> {
+    rows: &mut Rows,
+) -> Result<[bool; 2], Health> {
     let in_body = layout_watchlists(body, taji);
     let nodes = p.nodes().await?;
-    let shown = (lists::NAMES.iter())
-        .filter(|list| legend::shows_list(&nodes, list))
-        .count();
-    if in_body.max(shown) >= 2 {
-        return Ok(());
+    let named = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
+    let two = in_body.max(named.iter().filter(|b| **b).count()) >= 2;
+    let listed = |rows: &Rows, bound: [bool; 2]| {
+        [0, 1].map(|slot| rows.lists.kept()[slot].id.is_some() && (bound[slot] || two))
+    };
+    if two {
+        return Ok(listed(rows, named));
     }
     let Some(session) = locked(&shared.mcp).upgrade() else {
         log::info!("robinhood: no session yet; Taji's watchlists wait for the next run");
-        return Ok(());
+        return Ok(listed(rows, named));
     };
     life.visible().await?;
     let mut made = Made {
-        lists: Lists::load(&shared.dir),
+        rows: &mut *rows,
         session: &session,
     };
-    match add_watchlists(p, in_body, &mut made).await {
-        Ok(_) => Ok(()),
-        Err(Miss::Cdp(e)) => Err(e.into()),
+    let bound = match add_watchlists(p, in_body, &mut made).await {
+        Ok(bound) => bound,
+        Err(Miss::Cdp(e)) => return Err(e.into()),
         Err(m) => {
             log::warn!("robinhood: Taji's watchlists were not added: {m:?}");
-            Ok(())
+            named
         }
-    }
+    };
+    Ok(listed(rows, bound))
 }
 
 /// Where a slot's list is made before its widget is added.
@@ -1279,21 +1332,25 @@ trait MakeList: Send {
 
 /// Taji's lists on the account: a slot's kept list, else one `Write::Create` makes.
 struct Made<'a> {
-    lists: Lists,
+    rows: &'a mut Rows,
     session: &'a McpSession,
 }
 
 impl MakeList for Made<'_> {
     fn make(&mut self, slot: usize) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            if self.lists.kept()[slot].id.is_some() {
+            if self.rows.lists.kept()[slot].id.is_some() {
                 return true;
             }
-            match (self.lists)
+            match (self.rows.lists)
                 .write(self.session, &Write::Create { slot })
                 .await
             {
-                Ok(_) => true,
+                Ok(Applied::Created(id)) => {
+                    self.rows.live.created(slot, id);
+                    true
+                }
+                Ok(Applied::Changed) => true,
                 Err(e) => {
                     log::warn!("robinhood: {} was not made: {e:?}", lists::NAMES[slot]);
                     false
@@ -1389,6 +1446,245 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
     let r = steered.await;
     *locked(&life.steering) = None;
     r
+}
+
+/// What a ready tick writes to and reads from: the seated login's session (none yet: nothing is written or read), the
+/// seated stream and the refusals.
+struct Facing<'a> {
+    session: Option<&'a McpSession>,
+    stream: &'a WindowStream,
+    refusals: &'a Refusals,
+}
+
+/// Taji's two lists over the task's lives (`ROBINHOOD-UNIFIED.md` § The live-set algorithm): each ready tick places
+/// the held trades and quote symbols on them through the lane, serves the equity rows the page subscribes, refuses and
+/// lapses the trades symbols they cannot carry, and reads each list back when due.
+struct Rows {
+    lists: Lists,
+    live: LiveSet,
+    t0: Instant,
+    /// Each item as the page spells it, as last held: a lapsed hold's refusal is still named.
+    spelled: BTreeMap<Item, String>,
+    /// When the page last loaded or reloaded.
+    reloaded: Option<u64>,
+    /// No read-back of a slot before this, after one failed.
+    read_after: [u64; 2],
+    /// The rows each widget draws.
+    drawn: usize,
+}
+
+impl Rows {
+    /// Both lists as kept in `dir`, Taji's members its own, not the person's.
+    fn load(dir: &Path) -> Self {
+        Self::drawing(dir, ROWS)
+    }
+
+    /// As [`Rows::load`], each widget drawing `rows`.
+    fn drawing(dir: &Path, rows: usize) -> Self {
+        let lists = Lists::load(dir);
+        let kept = lists.kept().clone().map(|k| (k.id, k.members));
+        Rows {
+            live: LiveSet::kept(kept, rows, 0),
+            lists,
+            t0: Instant::now(),
+            spelled: BTreeMap::new(),
+            reloaded: None,
+            read_after: [0; 2],
+            drawn: rows,
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.t0.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The page loaded now, a widget showing each `mounted` slot's list.
+    fn loaded(&mut self, mounted: [bool; 2]) {
+        self.reloaded();
+        let now = self.now_ms();
+        for slot in (0..2).filter(|slot| mounted[*slot]) {
+            self.live.mounted(slot, now);
+        }
+    }
+
+    /// The page reloaded now: its subscriptions start over.
+    fn reloaded(&mut self) {
+        self.reloaded = Some(self.now_ms());
+    }
+
+    /// One ready tick over the page's subscriptions `subs`, a widget named for each `shown` slot's list: the health
+    /// sentence, if any.
+    async fn tick(
+        &mut self,
+        at: &Facing<'_>,
+        subs: &Subscribed,
+        visible: bool,
+        shown: [bool; 2],
+    ) -> Option<String> {
+        let now = self.now_ms();
+        // A recreated list shown again by its name.
+        for slot in (0..2).filter(|slot| shown[*slot]) {
+            if *self.live.widget(slot) == Widget::Missing && self.lists.kept()[slot].id.is_some() {
+                self.live.mounted(slot, now);
+            }
+        }
+        let trades = self
+            .items(at.session, at.stream.held(DataProduct::Trades))
+            .await;
+        let quotes = self
+            .items(at.session, at.stream.held(DataProduct::Quotes))
+            .await;
+
+        let served = (self.live).observe(&self.lists.serving(subs), self.reloaded, visible, now);
+        // A pair's and an index's bid and ask are not on their rows: their quotes stay the poll's.
+        at.stream.serve(
+            (served.iter())
+                .filter_map(|item| match item {
+                    Item::Equity(symbol) => Some(symbol.clone()),
+                    _ => None,
+                })
+                .collect(),
+        );
+
+        let tick = self.live.want(&trades, &quotes, now);
+        let mut read = tick.read.clone();
+        let mut paused = false;
+        if let Some(w) = &tick.write {
+            let done = match at.session {
+                Some(s) => self.lists.write(s, w).await,
+                None => Err(Lane::Busy),
+            };
+            match (&done, w) {
+                (Ok(Applied::Created(id)), Write::Create { slot }) => {
+                    self.live.created(*slot, id.clone());
+                }
+                (Err(Lane::Paused(_)), _) => paused = true,
+                (Err(Lane::Mcp(e)), w) => {
+                    log::warn!("robinhood: a write to Taji's watchlists failed: {e:?}");
+                    // Its list may be gone: read it back now.
+                    if let Write::Add { list, .. } | Write::Remove { list, .. } = w
+                        && let Some(slot) = (0..2)
+                            .find(|s| self.lists.kept()[*s].id.as_deref() == Some(list.as_str()))
+                    {
+                        read.push(slot);
+                    }
+                }
+                _ => {}
+            }
+            self.live.acked(w, done.is_ok(), now);
+        }
+
+        // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
+        at.refusals
+            .rows(tick.refused.iter().filter_map(|(item, cause)| {
+                let cause = match cause {
+                    live_set::Cause::NoRoom => refusals::Cause::NoRoom,
+                    live_set::Cause::Unrendered => refusals::Cause::Unrendered,
+                };
+                Some((self.spelled.get(item)?.clone(), cause))
+            }));
+        let lapse = (tick.lapse.iter())
+            .filter_map(|item| self.spelled.get(item).cloned())
+            .collect();
+        at.stream.lapse_trades(&lapse);
+
+        if let Some(s) = at.session {
+            read.dedup();
+            for slot in read {
+                self.read_back(s, slot, now).await;
+            }
+        }
+        self.note(paused, now)
+    }
+
+    /// Each held `(class, spelling)` as a list item; a pair by its id, none until the session reads it.
+    async fn items(
+        &mut self,
+        session: Option<&McpSession>,
+        held: BTreeSet<(InstrumentClass, String)>,
+    ) -> BTreeSet<Item> {
+        let mut items = BTreeSet::new();
+        for (class, spelled) in held {
+            let item = match class {
+                InstrumentClass::Equity => Item::Equity(spelled.clone()),
+                InstrumentClass::Index => Item::Index(spelled.clone()),
+                InstrumentClass::Crypto => {
+                    let Some(s) = session else { continue };
+                    match self.lists.pair_id(s, &spelled).await {
+                        Ok(Some(pair_id)) => Item::Crypto { pair_id },
+                        Ok(None) => continue,
+                        Err(e) => {
+                            log::info!("robinhood: the pair ids were not read: {e:?}");
+                            continue;
+                        }
+                    }
+                }
+                _ => continue,
+            };
+            self.spelled.insert(item.clone(), spelled);
+            items.insert(item);
+        }
+        items
+    }
+
+    /// The slot's list read back; one the account no longer lists is gone.
+    async fn read_back(&mut self, s: &McpSession, slot: usize, now: u64) {
+        if now < self.read_after[slot] {
+            return;
+        }
+        let Some(id) = self.lists.kept()[slot].id.clone() else {
+            return;
+        };
+        let read = self.lists.read(s, slot).await;
+        let gone = match read {
+            Ok(items) => {
+                self.live.read_back(slot, Some(items), now);
+                return;
+            }
+            // A failed read alone could be a blip: the account's lists say whether the list is gone.
+            Err(e) => match Lists::listed(s).await {
+                Ok(ids) => !ids.contains(&id),
+                Err(_) => {
+                    log::info!("robinhood: {} was not read back: {e:?}", lists::NAMES[slot]);
+                    false
+                }
+            },
+        };
+        if gone {
+            log::info!("robinhood: {} is gone from the account", lists::NAMES[slot]);
+            self.lists.gone(slot);
+            self.live.read_back(slot, None, now);
+        } else {
+            self.read_after[slot] = now + READ_RETRY_MS;
+        }
+    }
+
+    /// What keeps the lists from carrying every held symbol: a widget drifted or drawing fewer rows, the lane paused,
+    /// the day's writes spent.
+    fn note(&self, paused: bool, now: u64) -> Option<String> {
+        let mut said: Vec<String> = (0..2)
+            .filter_map(|slot| match self.live.widget(slot) {
+                Widget::Drift(why) => Some(format!(
+                    "Robinhood Legend's watchlist {why}, so its symbols poll"
+                )),
+                Widget::Showing if self.live.cap(slot) < self.drawn => Some(format!(
+                    "Robinhood Legend draws {} rows of {}, so symbols past them poll",
+                    self.live.cap(slot),
+                    lists::NAMES[slot]
+                )),
+                _ => None,
+            })
+            .collect();
+        if paused {
+            said.push(
+                "Robinhood paused Taji's watchlist writes, so new symbols poll for now".into(),
+            );
+        }
+        if self.live.capped(now) {
+            said.push("Taji wrote its Robinhood watchlists 200 times in 24 hours, its cap, so new symbols poll for now".into());
+        }
+        (!said.is_empty()).then(|| said.join("; "))
+    }
 }
 
 #[cfg(test)]
