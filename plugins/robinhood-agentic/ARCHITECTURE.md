@@ -68,12 +68,13 @@ Paths below are under `plugins/robinhood-agentic/`.
 | `src/source.rs` | `RobinhoodAgentic` as a `Source`: its `FACTS`, the bars `CAP`, the seat and poll, and the `get/<product>` reads | `READS`, `FILLS`, `Source::seat`, `raw` |
 | `src/source/chain.rs` | `ChainCalls` for the shared chain read | `AgenticChain` |
 | `src/source/live.rs` | `Live`, the seat's one `LiveStream`: a future's or a crypto pair's bars from the window while it runs, everything else from the poll | `Live::subscribe_bars` |
-| `src/window/mod.rs` | `Shared`, one task per switch-on: the helper's launch, the page flow, the health (`Health`) and its words, the retries; the layout found by its stored id | `run`, `taji_layout` |
+| `src/window/mod.rs` | `Shared`, one task per switch-on: the helper's launch, the page flow, the health (`Health`) and its words, the retries, the silent-page reload, the Escape-once dialog stop, the parked place, the new-tab hand-over and the launch's `seen` line; the layout found by its stored id | `run`, `taji_layout` |
+| `src/window/steer.rs` | What bounds steering across Chrome lives: `Budget`, 20 steers a minute and 1000 a day, and the ring whose tenth steer-back in 30 minutes stops steering until Reopen | `Budget::spend` |
 | `src/window/cdp.rs` | The only way the plugin talks to Chrome: `Method`, a closed list of DevTools calls, and the checks each passes (`reduce`, `body_allowed`, `url_ok`, `key_ok`) | `Method` |
 | `src/window/legend.rs` | Steering Legend by role and accessible name, each click against a closed list (`NEVER`, `clickable`) and hit-tested first | `clickable`, `check` |
 | `src/window/tap.rs` | What the page's own traffic says: its live `=m` rows, whether the page is visible, the latest layouts | `Tap` |
 | `src/window/stream.rs` | `WindowStream`, the window's live 1m bars as a `LiveStream`: one symbol at a time | `attach`, `deliver` |
-| `src/window/refusals.rs` | `REFUSALS`, the process-wide set `FACTS.refuses` reads: why an ask the plan grants is passed over | `refuses` |
+| `src/window/refusals.rs` | `REFUSALS`, the process-wide set `FACTS.refuses` reads: why an ask the plan grants is passed over (hidden, or a steer cap) | `refuses` |
 | `src/window/dxlink.rs` | The dxLink frame and candle row decoders the tap reads | `frame`, `candle` |
 | `window-helper/` | `taji-robinhood-window <profile dir> <port>`: starts your Chrome on a fixed DevTools port, checks the listener is that Chrome and relays one WebSocket as lines on stdin and stdout | `main` |
 | `src/mcp/mod.rs` | The containment rule, `HOSTS`, the endpoint constants and the three tool lists `ALLOWED_TOOLS`, `ORDER_TOOLS` and `AGENT_TOOLS` | the module doc |

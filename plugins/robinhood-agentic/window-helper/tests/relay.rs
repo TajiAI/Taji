@@ -133,6 +133,27 @@ fn lines_cross_the_port_and_stdins_end_exits_0() {
 }
 
 #[test]
+fn a_new_tab_event_from_chrome_reaches_stdout_unchanged() {
+    let setup = Setup::new("newtab", |_| fake("version", false));
+    let mut helper = setup
+        .helper()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = helper.stdin.take().unwrap();
+    let mut stdout = BufReader::new(helper.stdout.take().unwrap());
+    let event = r#"{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T9","type":"page","url":"https://example.test/"}}}"#;
+    writeln!(stdin, "{event}").unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), event);
+
+    drop(stdin);
+    assert!(wait(&mut helper, Duration::from_secs(7)).success());
+}
+
+#[test]
 fn a_closed_devtools_socket_exits_3_while_chrome_runs() {
     let setup = Setup::new("dropped", |_| fake("drop", false));
     let mut helper = setup

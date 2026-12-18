@@ -119,7 +119,7 @@ A venue is a compiled-in plugin seated at boot. A process plugin cannot be one, 
 
 A pane marked `page` is held the same way: opening it from the left bar gives it nothing more.
 
-Robinhood's window is signed in to an account that can trade. The plugin sends it no key with Shift or Option, which every Legend trading hotkey needs, clicks only a named layout or chart control after a hit test and never one named buy, sell, order, trade, ladder, position, account, auto-send or delete, and at any dialog presses Escape and stops steering.
+Robinhood's window is signed in to an account that can trade. The plugin sends it no key with Shift or Option, which every Legend trading hotkey needs, clicks only a named layout or chart control after a hit test and never one named buy, sell, order, trade, ladder, position, account, auto-send or delete, and at a dialog presses Escape once and stops steering, showing the window as needing you if the dialog stays.
 
 - **Why.** A plugin's grants are read once, at install; an order needs your consent each time. A pane's order is a draft you can see and edit in Taji's ticket, or a card in Taji's approvals, never a face the pane draws.
 - **Enforced by.** `x-taji-pane` and `by_hand` in `engine/crates/taji/src/wire/mod.rs`, where a pane's `draft/place` waits whatever the account's setting, and the floor in `packages/plugin/frame/floor.ts`; `key_ok` in `plugins/robinhood-agentic/src/window/cdp.rs` and `clickable` in `plugins/robinhood-agentic/src/window/legend.rs`.
