@@ -74,7 +74,7 @@ test.each([
   ["desk", true],
   ["connections", false],
 ] as const)("the active desk's takeaway on the %s view: drawn %p", async (view, drawn) => {
-  queryClient.setQueryData(["read", "desk/d1/takeaway"], { desk: "d1", headline: "Held", tally: null, facts: [], aside: null, next: null, spotlight: [], at_utc: 1 });
+  queryClient.setQueryData(["read", "desk/d1/takeaway"], { desk: "d1", headline: "Held", tally: null, facts: [], aside: null, next: null, asks: [], chat: null, spotlight: [], at_utc: 1 });
   await mount(<Frame desks={[{ id: "d1", name: "Desk", active: true } as never]} link={undefined} linkRefused={null} view={view} onView={() => {}} undecided={false} refused={null} />);
   expect(document.querySelector('[data-eid="agent.takeaway"]') !== null).toBe(drawn);
 });

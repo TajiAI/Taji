@@ -1,14 +1,12 @@
 // The agent's takeaway card over a fake kernel: where it docks, which panes it lights, what it draws for the shown Desk
 // and nothing else, its facts revealed in turn (at once under reduced motion), Dismiss and Escape clearing it, and the
 // island's cards: the working card over the proposal, the proposal beside the takeaway, which folds where no dock clears it; a note fact pinned beside its found anchor, and bars.
-import { mountIn, press, registerDom, until } from "@taji/kit/test/dom";
+import { mountIn, press, reduceMotion, registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import type { AccountRow } from "@taji/plugin";
 import type { components } from "@taji/wire";
 
 registerDom("http://localhost/app/");
-let reduced = false;
-window.matchMedia = ((media: string) => ({ media, matches: reduced && media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 // happy-dom's Web Animations reject a cancelled one's `finished`, which nothing awaits: motion's own frame loop instead.
 delete (Element.prototype as { animate?: unknown }).animate;
 /** Each ResizeObserver's callback and what it observes, so a test can resize an element. */
@@ -101,7 +99,6 @@ beforeEach(() => {
   for (const key of Object.keys(reads)) delete reads[key];
   posted.length = shows = 0;
   prompted = 200;
-  reduced = false;
 });
 afterEach(() => jest.useRealTimers());
 
@@ -173,6 +170,7 @@ test("two desks hold different takeaways: the shown desk's own is drawn", async 
 });
 
 test("the headline accents its **words** and a value bolds only its **words**; facts come in at 0.6 and 1.6 s, a chip where it points and a label where not; the aside and next after them, at 2.6 s", async () => {
+  reduceMotion(false);
   jest.useFakeTimers();
   await mount(HELD);
   expect(card()!.getAttribute("aria-label")).toBe("Agent's takeaway");
@@ -201,7 +199,6 @@ test("the headline accents its **words** and a value bolds only its **words**; f
 });
 
 test("under reduced motion every fact, the aside and next show at once", async () => {
-  reduced = true;
   await mount(HELD);
   expect(rows()).toHaveLength(2);
   expect(card()!.querySelector(".ta-aside")).not.toBeNull();
@@ -209,8 +206,6 @@ test("under reduced motion every fact, the aside and next show at once", async (
 });
 
 test("Dismiss and Escape post the shown desk and the at_utc of the takeaway they saw", async () => {
-  // The reveal's timers would fire between the presses on a slow runner, outside act.
-  reduced = true;
   await mount(HELD);
   await press(document.querySelector('[data-eid="agent.takeaway.dismiss"]')!);
   await press(card()!, "Escape");
@@ -313,6 +308,7 @@ const asks = () => [...document.querySelectorAll<HTMLButtonElement>('[data-eid="
 const prompts = () => posted.filter((one) => one.path === "/verb/agent/prompt");
 
 test("the agent's asks draw after the tail as buttons in a list named Ask next", async () => {
+  reduceMotion(false);
   jest.useFakeTimers();
   await mount(ASKED);
   await later(2_599);
@@ -323,7 +319,6 @@ test("the agent's asks draw after the tail as buttons in a list named Ask next",
 });
 
 test("under reduced motion the asks show at once; a takeaway with none draws no list", async () => {
-  reduced = true;
   await mount(ASKED);
   expect(asks()).toHaveLength(2);
   queryClient.setQueryData(["read", "desk/d1/takeaway"], { ...HELD, at_utc: 2_000 });
@@ -332,7 +327,6 @@ test("under reduced motion the asks show at once; a takeaway with none draws no 
 });
 
 test("an ask posts its words to the chat that posted the card, to run next, and disables every ask", async () => {
-  reduced = true;
   await mount(ASKED);
   await act(async () => asks()[1]!.click());
   await until(() => prompts().length > 0);
@@ -344,7 +338,6 @@ test("an ask posts its words to the chat that posted the card, to run next, and 
 });
 
 test("a refused ask goes before the desk's draft, shows the conversation and enables the asks again", async () => {
-  reduced = true;
   prompted = 409;
   keepDraft("d1", { text: "mine" });
   await mount(ASKED);
@@ -356,7 +349,6 @@ test("a refused ask goes before the desk's draft, shows the conversation and ena
 });
 
 test("with no chat that posted it, an ask posts nothing: it goes onto the desk's draft and the conversation shows", async () => {
-  reduced = true;
   await mount({ ...ASKED, chat: null });
   await act(async () => asks()[0]!.click());
   await until(() => shows === 1);
@@ -408,7 +400,6 @@ test("a live working turn with a row hides the proposal; a live turn with no row
 });
 
 test("a staged draft and a held takeaway: both cards show", async () => {
-  reduced = true;
   await book(AGENT_FACE);
   await mount(HELD);
   expect(proposal()!.querySelector(".ta-headline")!.textContent).toBe("AAPL · Sell limit");
@@ -417,7 +408,6 @@ test("a staged draft and a held takeaway: both cards show", async () => {
 });
 
 test("the takeaway's head names its chat's agent, else Agent", async () => {
-  reduced = true;
   await mount({ ...HELD, chat: { agent: "antigravity", name: "Antigravity", session: "s1" } });
   expect(card()!.querySelector(".ta-head")!.firstElementChild!.textContent).toBe("Antigravity");
 });
@@ -453,7 +443,6 @@ const beside = (width: () => number) =>
 const narrow = () => beside(() => 700);
 
 test("with no dock clear of the proposal the takeaway folds to its head, headline and what follows; once the proposal goes it unfolds", async () => {
-  reduced = true;
   canvas();
   const restore = narrow();
   try {
@@ -474,7 +463,6 @@ test("with no dock clear of the proposal the takeaway folds to its head, headlin
 });
 
 test("a folded takeaway, tested at its unfolded size, stays folded at a resize that clears no dock, and unfolds and docks once the window widens to clear one", async () => {
-  reduced = true;
   canvas();
   let width = 700;
   const restore = beside(() => width);
@@ -495,7 +483,6 @@ test("a folded takeaway, tested at its unfolded size, stays folded at a resize t
 });
 
 test("the proposal widening (its Route table open) docks the takeaway again, clear of it", async () => {
-  reduced = true;
   canvas();
   let wide = 420;
   const restore = lay([
@@ -516,7 +503,6 @@ test("the proposal widening (its Route table open) docks the takeaway again, cle
 });
 
 test("while the agent's float shows the proposal yields; placed in a pane, or hidden, it does not", async () => {
-  reduced = true;
   const float = document.body.appendChild(document.createElement("div"));
   float.className = "agent float";
   try {
@@ -536,7 +522,6 @@ test("while the agent's float shows the proposal yields; placed in a pane, or hi
 });
 
 test("a row anchor's pane is an obstacle: the card docks off the table it points into", async () => {
-  reduced = true;
   canvas();
   desk!.querySelector(".pane")!.innerHTML = '<div data-row="NVDA"></div>';
   const restore = lay([
@@ -554,7 +539,6 @@ test("a row anchor's pane is an obstacle: the card docks off the table it points
 });
 
 test("a dock never covers a chart's price axis: beside the chart the card starts at the pane seam, narrowed", async () => {
-  reduced = true;
   canvas();
   desk!.querySelector(".pane")!.innerHTML = '<div data-eid="pane.axis"></div>';
   const restore = lay([
@@ -575,7 +559,6 @@ test("a dock never covers a chart's price axis: beside the chart the card starts
 });
 
 test("where no dock clears the agent's float the takeaway folds beside it, saying what follows its close; once the float hides it unfolds", async () => {
-  reduced = true;
   canvas();
   const float = document.body.appendChild(document.createElement("div"));
   float.className = "agent float";
@@ -618,7 +601,6 @@ const opener = () => card()!.querySelector<HTMLButtonElement>('[data-eid="agent.
 const ringsOn = () => document.querySelectorAll('[data-eid="agent.takeaway.ring"]').length;
 
 test("where a dock clears the proposal but none clears an anchor too, the takeaway folds in place, its rings and spotlight kept, its line neutral", async () => {
-  reduced = true;
   canvas();
   const restore = pointedAt();
   try {
@@ -638,7 +620,6 @@ test("where a dock clears the proposal but none clears an anchor too, the takeaw
 });
 
 test("opening a card folded in place docks it at the least covered dock, unseated on the pane it points at; folding it again keeps the takeaway", async () => {
-  reduced = true;
   canvas();
   // The pane down to the card's foot, narrower than it: unanchored, the right dock would be seated on it up to its top.
   // Folded, no dock clears it either: the card stands on the proposal.
@@ -668,7 +649,6 @@ test("opening a card folded in place docks it at the least covered dock, unseate
 });
 
 test("a card no dock clears of its anchor is not seated on a narrow pane at full width: wrapped tall there, it would meet an axis, dock left, shrink and seat again without end", async () => {
-  reduced = true;
   desk = document.body.appendChild(document.createElement("div"));
   // A chart top left, its axis 340–400 down to 500; the anchored pane 2 bottom right; a pane 100 px wide under the centre.
   desk.innerHTML = '<div class="fr-center"><div class="grid"><div class="pane" data-pane-id="1"><div data-eid="pane.axis"></div></div><div class="pane" data-pane-id="2"></div><div class="pane" data-pane-id="3"></div></div></div>';
@@ -702,6 +682,7 @@ test("a card no dock clears of its anchor is not seated on a narrow pane at full
 test("a fact grows in: its row from no height, so the card's height animates; under reduced motion it lands whole", async () => {
   // What each style was before it changed: happy-dom lays nothing out, so the growth itself is over in one frame.
   const styles = (into: string[]) => new MutationObserver((records) => records.forEach((one) => one.oldValue && into.push(one.oldValue)));
+  reduceMotion(false);
   jest.useFakeTimers();
   await mount(HELD);
   const grown: string[] = [];
@@ -710,7 +691,7 @@ test("a fact grows in: its row from no height, so the card's height animates; un
   expect(rows()).toHaveLength(1);
   expect(grown.some((style) => style.includes("height: 0px"))).toBe(true);
   jest.useRealTimers();
-  reduced = true;
+  reduceMotion(true);
   const still: string[] = [];
   styles(still).observe(document.body, { subtree: true, attributeFilter: ["style"], attributeOldValue: true });
   await mount({ ...HELD, desk: "d2" }, "d2");
@@ -735,9 +716,8 @@ function canvas() {
   desk = document.body.appendChild(document.createElement("div"));
   desk.innerHTML = '<div class="fr-center"><div class="grid"><div class="pane" data-pane-id="2"></div></div></div>';
 }
-/** `node` mounted over the canvas under reduced motion. */
+/** `node` mounted over the canvas. */
 async function noted(node: Node) {
-  reduced = true;
   canvas();
   await mount(node);
 }
@@ -747,6 +727,7 @@ afterEach(() => {
 });
 
 test("a note fact on a found pane draws no row: at its step, a note after the card and its ring, but no connector", async () => {
+  reduceMotion(false);
   jest.useFakeTimers();
   canvas();
   await mount(NOTED);

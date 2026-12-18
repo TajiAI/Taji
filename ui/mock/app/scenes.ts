@@ -12960,9 +12960,15 @@ SCENES.push(
       press: ["Chat Opening drive"],
       enter: { selector: '[aria-label="Search chats"]', text: "drive" },
     });
-    const rows = scene.tree[`agent/chats/${DESK}`] as { title: string }[];
-    scene.tree[`agent/chats/${DESK}`] = [{ ...rows[0]!, title: "Opening drive" }, rows[1]!];
-    return { ...scene, id: "agent-renamed-search" };
+    return {
+      ...scene,
+      id: "agent-renamed-search",
+      get tree() {
+        const tree = scene.tree;
+        const [renamed, ...rest] = tree[`agent/chats/${DESK}`] as { title: string }[];
+        return { ...tree, [`agent/chats/${DESK}`]: [{ ...renamed!, title: "Opening drive" }, ...rest] };
+      },
+    };
   })(),
   {
     ...twoDesks("Delete pressed on a history row: the ask, that it deletes the chat from Claude Code too, Delete and Cancel", { press: [SWITCH, "Delete chat"] }),
