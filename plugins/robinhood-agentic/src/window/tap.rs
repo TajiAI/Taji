@@ -1,7 +1,7 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible), the
-//! latest layouts read, and the robinhood.com scripts the page loaded (Legend's build).
-//! No I/O and no clock: the caller passes the time and fetches the body asked for.
+//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
+//! and the robinhood.com scripts the page loaded (Legend's build).
+//! No I/O and no clock: the caller passes the time.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -26,11 +26,6 @@ pub(crate) enum Out {
     Ticks(Vec<Value>),
     /// A deep `Candle` add: the bare symbol and its period.
     Added { symbol: String, period: String },
-    /// A finished `/hippo/bw/layouts` read whose body the caller should fetch.
-    WantBody {
-        request_id: String,
-        session: Option<String>,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -56,8 +51,6 @@ pub(crate) struct Tap {
     subs: HashMap<(String, u64), HashMap<(Kind, String), u64>>,
     last_row: HashMap<(Kind, String), u64>,
     polls: VecDeque<u64>,
-    layout_reads: HashSet<String>,
-    layouts: Option<String>,
     /// When the last md rows or keepalive were received.
     heard: Option<u64>,
     /// `host/path` of each robinhood.com script requested.
@@ -102,33 +95,12 @@ impl Tap {
                         }
                         self.polls.push_back(now_ms);
                     }
-                    Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/layouts") => {
-                        self.layout_reads.insert(rid.to_string());
-                    }
                     _ => {}
                 }
-            }
-            "Network.loadingFinished" if self.layout_reads.remove(rid) => {
-                return vec![Out::WantBody {
-                    request_id: rid.to_string(),
-                    session: ev.session.clone(),
-                }];
-            }
-            "Network.loadingFailed" => {
-                self.layout_reads.remove(rid);
             }
             _ => {}
         }
         Vec::new()
-    }
-
-    pub(crate) fn body(&mut self, body: String) {
-        self.layouts = Some(body);
-    }
-
-    /// The latest `/hippo/bw/layouts` body.
-    pub(crate) fn layouts(&self) -> Option<&str> {
-        self.layouts.as_deref()
     }
 
     /// When the last md frame was received.
@@ -835,28 +807,6 @@ mod tests {
         let (mut tap, now) = spaced(6_000, 3);
         poll(&mut tap, "PATCH", "/hippo/bw/groups/", "p", now + 5_100);
         assert_eq!(tap.visible(now + 5_100), None, "a PATCH is no poll");
-    }
-
-    #[test]
-    fn a_finished_layouts_read_asks_for_its_body() {
-        let mut tap = Tap::default();
-        poll(&mut tap, "GET", "/hippo/bw/layouts/", "L1", 0);
-        poll(&mut tap, "GET", "/hippo/bw/groups/", "G1", 0);
-        let finished = |tap: &mut Tap, rid: &str| {
-            tap.event(&ev("Network.loadingFinished", json!({"requestId": rid})), 0)
-        };
-        assert!(finished(&mut tap, "G1").is_empty());
-        assert_eq!(
-            finished(&mut tap, "L1"),
-            vec![Out::WantBody {
-                request_id: "L1".into(),
-                session: Some("S1".into())
-            }]
-        );
-        assert!(finished(&mut tap, "L1").is_empty(), "asked once");
-        assert_eq!(tap.layouts(), None);
-        tap.body("{\"id\":\"abc\"}".into());
-        assert_eq!(tap.layouts(), Some("{\"id\":\"abc\"}"));
     }
 
     #[test]

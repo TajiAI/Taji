@@ -1,15 +1,15 @@
 //! What Robinhood agentic sends, over a loopback `Upstream` with synthetic
 //! credentials: the goldens its `Egress` client keeps byte-identical, and
 //! the redirects none of its clients follows. Every case ends with
-//! [`no_writes`]: no recorded body names an order or agent tool; `lists` ends
-//! with [`only_list_writes`].
+//! [`no_writes`]: no recorded body names an order or agent tool; `lists` and
+//! `legend` end with [`only_window_writes`].
 
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::egress::harness::{Sent, Upstream, fixed, golden};
 
 use super::calls::{
-    AgentCall, DataCall, McpError, One, QuoteRequest, WatchlistChange, WatchlistCreate,
-    WatchlistItems,
+    AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError, One, QuoteRequest,
+    WatchlistChange, WatchlistCreate, WatchlistItems,
 };
 use super::session::McpSession;
 use super::{AGENT_TOOLS, CLIENT_ID, ORDER_TOOLS, REFRESH_TOKEN, authorize};
@@ -85,21 +85,25 @@ fn no_writes(sent: &[Sent]) {
     }
 }
 
-/// No order tool is sent, and the only agent tools are a list's create and its
-/// adds and removes on an id in `stored`.
-fn only_list_writes(sent: &[Sent], stored: &[&str]) {
+/// No order tool is sent, and the only agent tools are a list's create, its
+/// adds and removes on an id in `lists`, and a chart's settings on an id in
+/// `charts`.
+fn only_window_writes(sent: &[Sent], lists: &[&str], charts: &[&str]) {
     for item in sent {
         if let Sent::Http { body, .. } = item {
             let body: Value = serde_json::from_slice(body).unwrap_or_default();
             let name = body["params"]["name"].as_str().unwrap_or_default();
             let list = body["params"]["arguments"]["list_id"].as_str();
+            let chart = body["params"]["arguments"]["chart_id"].as_str();
             assert!(!ORDER_TOOLS.contains(&name), "{name} was sent");
             assert!(
                 !AGENT_TOOLS.contains(&name)
                     || name == "create_watchlist"
                     || (matches!(name, "add_to_watchlist" | "remove_from_watchlist")
-                        && list.is_some_and(|id| stored.contains(&id))),
-                "{name} on {list:?} was sent"
+                        && list.is_some_and(|id| lists.contains(&id)))
+                    || (name == "set_legend_chart_settings"
+                        && chart.is_some_and(|id| charts.contains(&id))),
+                "{name} on {list:?} {chart:?} was sent"
             );
         }
     }
@@ -184,7 +188,48 @@ async fn lists() {
     );
     let sent = up.sent().await;
     golden(&golden_at("lists"), &sent);
-    only_list_writes(&sent, &["list-1"]);
+    only_window_writes(&sent, &["list-1"], &[]);
+}
+
+/// The account's Legend layouts read on the data budget, then Taji's chart set
+/// to 1 minute through the lane.
+#[tokio::test]
+async fn legend() {
+    let up = Upstream::start().await;
+    up.answer(200, &granted(ACCESS_ONE, Some(REFRESH_TWO), 502_819))
+        .await;
+    handshake(&up).await;
+    for _ in 0..2 {
+        up.answer(200, &rpc(&json!({"structuredContent": {"data": {}}})))
+            .await;
+    }
+    let session = session(&up);
+    session
+        .read(DataCall::LegendLayouts)
+        .await
+        .expect("layouts read");
+    let mut minute = LegendChartSettings::new("chart-1").expect("a chart");
+    minute.interval = Some(LegendInterval {
+        amount: 1,
+        unit: "minute".to_string(),
+    });
+    session
+        .background(AgentCall::LegendChartSettings(minute))
+        .await
+        .expect("admitted");
+    assert_eq!(
+        session.data.spend().used,
+        1,
+        "the layouts ride the data budget"
+    );
+    assert_eq!(
+        session.lists.spend().used,
+        1,
+        "the chart write the lists budget"
+    );
+    let sent = up.sent().await;
+    golden(&golden_at("legend"), &sent);
+    only_window_writes(&sent, &[], &["chart-1"]);
 }
 
 /// A crypto pair's point quote is `get_crypto_quotes`, its row the pair's.
