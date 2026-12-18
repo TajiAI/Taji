@@ -575,7 +575,7 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// What one checker said: its name, its exit, its stdout and its stderr's last line.
+/// What one checker said: its name, its exit, its stdout and its stderr's last lines.
 struct Said {
     name: String,
     exit: String,
