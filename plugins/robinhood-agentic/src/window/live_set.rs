@@ -6,7 +6,8 @@
 //! unrendered: the list's cap falls to its served count and the member goes. A trades symbol with no room is refused
 //! and lapsed once; a list with none served is [`Widget::Drift`], never written again. Each refusal leaves when room
 //! returns. A member read back missing twice, or an item whose add the venue refused, is never added to that list
-//! again. A list read back gone is recreated once a day; the second loss is `Drift`.
+//! again, and one whose remove the venue refused is never removed again. A list read back gone is recreated once a
+//! day; the second loss is `Drift`.
 //!
 //! Choices the algorithm leaves open: a day is a rolling 24 h; coalescing is no write within 10 s of the last; a write
 //! counts toward the day cap once acked; quotes take room newest ask first and evict only members no hold wants; room
@@ -54,6 +55,8 @@ pub(crate) enum Widget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cause {
     NoRoom,
+    /// The venue refused to add it to a list.
+    Refused,
     Unrendered,
 }
 
@@ -79,6 +82,10 @@ pub(crate) struct ListState {
     stale: BTreeSet<Item>,
     /// How often each Taji member was read back missing; it is re-added once.
     lost: BTreeMap<Item, u32>,
+    /// Items whose add the venue refused.
+    denied_add: BTreeSet<Item>,
+    /// Items whose remove the venue refused; never sent again.
+    denied_remove: BTreeSet<Item>,
     rows: usize,
     cap: usize,
     widget: Widget,
@@ -118,6 +125,8 @@ impl LiveSet {
                 mine: BTreeSet::new(),
                 stale: BTreeSet::new(),
                 lost: BTreeMap::new(),
+                denied_add: BTreeSet::new(),
+                denied_remove: BTreeSet::new(),
                 rows,
                 cap: rows,
                 widget: Widget::Missing,
@@ -167,6 +176,11 @@ impl LiveSet {
 
     pub fn widget(&self, slot: usize) -> &Widget {
         &self.lists[slot].widget
+    }
+
+    /// Whether the slot's list is to be made by the next [`Write::Create`] of [`LiveSet::want`].
+    pub fn create_pending(&self, slot: usize) -> bool {
+        self.lists[slot].create
     }
 
     pub fn cap(&self, slot: usize) -> usize {
@@ -253,7 +267,10 @@ impl LiveSet {
                 continue;
             }
             let l = &self.lists[i];
-            removes[i] = l.stale.iter().cloned().collect();
+            removes[i] = (l.stale.iter())
+                .filter(|m| !l.denied_remove.contains(*m))
+                .cloned()
+                .collect();
             let used = l.members.len() + l.mine.len() - l.stale.len();
             free[i] = l.cap.saturating_sub(used);
             for _ in l.cap..used {
@@ -283,9 +300,10 @@ impl LiveSet {
                 if !self.refused.contains_key(t) {
                     lapse.insert(t.clone());
                 }
-                let unrendered = self.lists.iter().any(|l| l.stale.contains(t));
-                let cause = if unrendered {
+                let cause = if self.lists.iter().any(|l| l.stale.contains(t)) {
                     Cause::Unrendered
+                } else if self.lists.iter().any(|l| l.denied_add.contains(t)) {
+                    Cause::Refused
                 } else {
                     Cause::NoRoom
                 };
@@ -365,6 +383,7 @@ impl LiveSet {
                     for i in items {
                         l.members.remove(i);
                         l.stale.remove(i);
+                        l.denied_remove.remove(i);
                     }
                     l.removed = true;
                 }
@@ -372,13 +391,23 @@ impl LiveSet {
         }
     }
 
-    /// The venue refused `w`: an add's items are never added to its list again, as if read back missing twice.
+    /// The venue refused `w`: an add's items are never added to its list again, as if read back missing twice, and a
+    /// remove's are never removed again.
     pub fn rejected(&mut self, w: &Write) {
         self.inflight = false;
-        if let Write::Add { list, items } = w
-            && let Some(l) = self.by_id(list)
-        {
-            l.lost.extend(items.iter().map(|i| (i.clone(), 2)));
+        match w {
+            Write::Add { list, items } => {
+                if let Some(l) = self.by_id(list) {
+                    l.lost.extend(items.iter().map(|i| (i.clone(), 2)));
+                    l.denied_add.extend(items.iter().cloned());
+                }
+            }
+            Write::Remove { list, items } => {
+                if let Some(l) = self.by_id(list) {
+                    l.denied_remove.extend(items.iter().cloned());
+                }
+            }
+            Write::Create { .. } => {}
         }
     }
 
@@ -393,6 +422,8 @@ impl LiveSet {
             l.mine.clear();
             l.stale.clear();
             l.lost.clear();
+            l.denied_add.clear();
+            l.denied_remove.clear();
             if l.recreated_ms.is_some_and(|t| now_ms < t + DAY_MS) {
                 l.widget = Widget::Drift(format!("{} was deleted twice in a day", name(slot)));
             } else {
@@ -410,6 +441,7 @@ impl LiveSet {
         for m in gone {
             l.members.remove(&m);
             l.stale.remove(&m);
+            l.denied_remove.remove(&m);
             *l.lost.entry(m).or_default() += 1;
         }
         l.mine = (items.into_iter())
@@ -456,6 +488,7 @@ impl LiveSet {
         (self.lists[i].members.iter())
             .filter(|(m, since)| {
                 now_ms >= **since + RESIDENT_MS
+                    && !self.lists[i].denied_remove.contains(*m)
                     && !trades.contains(*m)
                     && (quote_only || !quotes.contains(*m))
                     && !removes[i].contains(*m)
@@ -795,7 +828,7 @@ mod tests {
         s.rejected(&w);
         let t = s.want(&trades, &set(&["q"]), 10 * S);
         assert_eq!(t.write, add("a", &["q"]), "the list's other adds go on");
-        assert_eq!(t.refused, BTreeMap::from([(x.clone(), Cause::NoRoom)]));
+        assert_eq!(t.refused, BTreeMap::from([(x.clone(), Cause::Refused)]));
         assert_eq!(t.lapse, BTreeSet::from([x.clone()]));
 
         s.acked(&t.write.unwrap(), true, 10 * S);
@@ -812,6 +845,18 @@ mod tests {
             }),
             "a recreated list is offered it again"
         );
+    }
+
+    #[test]
+    fn a_remove_the_venue_refuses_is_not_sent_again() {
+        let mut s = unrendered_y();
+        let w = s.want(&set(&["x"]), &BTreeSet::new(), 40 * S).write;
+        assert_eq!(w, remove("a", &["y"]));
+        s.rejected(&w.unwrap());
+        for at in [60, 80, 100] {
+            let t = s.want(&set(&["x"]), &BTreeSet::new(), at * S);
+            assert_eq!(t.write, None, "not sent again at {at} s");
+        }
     }
 
     /// Two trades on two rows, then a sort leaves one unrendered.

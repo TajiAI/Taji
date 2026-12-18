@@ -20,6 +20,8 @@ pub(crate) enum Cause {
     Held,
     /// Taji's watchlists have no row for this symbol.
     NoRoom,
+    /// Robinhood refused to add this symbol to Taji's watchlists.
+    Refused,
     /// Taji's watchlists list this symbol but the page draws no row for it.
     Unrendered,
 }
@@ -30,7 +32,10 @@ impl Cause {
         match self {
             Cause::Held => None,
             Cause::NoRoom => Some("Taji's Robinhood watchlists are full"),
-            Cause::Unrendered => Some("Robinhood Legend is not drawing this symbol's row"),
+            Cause::Refused => Some("Robinhood refused to add this symbol to Taji's watchlists"),
+            Cause::Unrendered => {
+                Some("Robinhood Legend's watchlist is not drawing this symbol's row")
+            }
         }
     }
 }
@@ -213,14 +218,19 @@ mod tests {
         r.rows([
             ("AAPL".to_string(), Cause::NoRoom),
             ("SPX".to_string(), Cause::Unrendered),
+            ("TSLA".to_string(), Cause::Refused),
         ]);
+        assert_eq!(
+            r.why(DataProduct::Trades, "TSLA").as_deref(),
+            Some("Robinhood refused to add this symbol to Taji's watchlists")
+        );
         assert_eq!(
             r.why(DataProduct::Trades, "AAPL").as_deref(),
             Some("Taji's Robinhood watchlists are full")
         );
         assert_eq!(
             r.why(DataProduct::Trades, "SPX").as_deref(),
-            Some("Robinhood Legend is not drawing this symbol's row")
+            Some("Robinhood Legend's watchlist is not drawing this symbol's row")
         );
         assert_eq!(r.why(DataProduct::Trades, "MSFT"), None, "another symbol");
         assert_eq!(r.why(DataProduct::Quotes, "AAPL"), None, "another product");
