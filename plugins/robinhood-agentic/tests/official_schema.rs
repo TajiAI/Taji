@@ -735,6 +735,9 @@ fn examples() -> Vec<(&'static str, Value)> {
         ),
         AgentCall::ScanPreview(scan_preview),
         AgentCall::LegendChartSettings(legend_chart),
+        AgentCall::AddLegendIndicator(
+            agent::AddLegendIndicator::new("chart-1", "Level 2").expect("both named"),
+        ),
     ];
 
     let mut out: Vec<(&'static str, Value)> = Vec::new();
@@ -787,7 +790,6 @@ fn names(tools: &[Value]) -> BTreeSet<String> {
 /// them and no dispatch list holds them.
 const LEGEND_TOOLS: &[&str] = &[
     "add_legend_drawing",
-    "add_legend_indicator",
     "create_legend_custom_indicator",
     "delete_legend_drawing",
     "get_legend_chart_values",
@@ -805,6 +807,21 @@ const LEGEND_TOOLS: &[&str] = &[
 /// Declared properties this crate never sends, each with why: `(tool, path, why)`,
 /// the path dotted into nested objects and `[]` for array items.
 const NOT_SENT: &[(&str, &str, &str)] = &[
+    (
+        "add_legend_indicator",
+        "parameters",
+        "omitted so the indicator takes the vendor's defaults (Level 2: maxRows 100, AUTO)",
+    ),
+    (
+        "add_legend_indicator",
+        "parameters[].name",
+        "omitted so the indicator takes the vendor's defaults (Level 2: maxRows 100, AUTO)",
+    ),
+    (
+        "add_legend_indicator",
+        "parameters[].value",
+        "omitted so the indicator takes the vendor's defaults (Level 2: maxRows 100, AUTO)",
+    ),
     (
         "get_equity_technical_indicators",
         "symbol",

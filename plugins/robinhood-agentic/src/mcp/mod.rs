@@ -18,9 +18,9 @@
 //! # What may leave this module, and it is the TYPE that decides
 //!
 //! The endpoint advertises 104 tools (its own `tools/list`, held to
-//! `tests/fixtures/tools-list.json` by `tests/official_schema.rs`): 90 this crate
-//! spells, three of them Legend's (`get_legend_layouts`, `get_legend_indicators` and `set_legend_chart_settings`, for
-//! the window's own layout), and the fourteen other `*_legend_*` tools for the user's web charts,
+//! `tests/fixtures/tools-list.json` by `tests/official_schema.rs`): 91 this crate
+//! spells, four of them Legend's (`get_legend_layouts`, `get_legend_indicators`, `set_legend_chart_settings` and
+//! `add_legend_indicator`, for the window's own layout), and the thirteen other `*_legend_*` tools for the user's web charts,
 //! indicators and drawings, which Taji does not call and which sit in none of the three lists below. The grant
 //! returns `scope: "internal"` — the only scope the server issues. There is
 //! nothing to narrow at the protocol layer, so the containment is OURS, and it is
@@ -317,4 +317,5 @@ pub const AGENT_TOOLS: &[&str] = &[
     "update_scan_filters",
     "preview_scan",
     "set_legend_chart_settings",
+    "add_legend_indicator",
 ];

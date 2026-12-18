@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::egress::harness::{Sent, Upstream, fixed, golden};
 
 use super::calls::{
-    AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError, One, QuoteRequest,
-    WatchlistChange, WatchlistCreate, WatchlistItems,
+    AddLegendIndicator, AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError, One,
+    QuoteRequest, WatchlistChange, WatchlistCreate, WatchlistItems,
 };
 use super::session::McpSession;
 use super::{AGENT_TOOLS, CLIENT_ID, ORDER_TOOLS, REFRESH_TOKEN, authorize};
@@ -101,7 +101,7 @@ fn only_window_writes(sent: &[Sent], lists: &[&str], charts: &[&str]) {
                     || name == "create_watchlist"
                     || (matches!(name, "add_to_watchlist" | "remove_from_watchlist")
                         && list.is_some_and(|id| lists.contains(&id)))
-                    || (name == "set_legend_chart_settings"
+                    || (matches!(name, "set_legend_chart_settings" | "add_legend_indicator")
                         && chart.is_some_and(|id| charts.contains(&id))),
                 "{name} on {list:?} {chart:?} was sent"
             );
@@ -229,6 +229,32 @@ async fn legend() {
     );
     let sent = up.sent().await;
     golden(&golden_at("legend"), &sent);
+    only_window_writes(&sent, &[], &["chart-1"]);
+}
+
+/// Level 2 on Taji's chart is one `add_legend_indicator` on the lists budget, no `parameters`.
+#[tokio::test]
+async fn legend_indicator() {
+    let up = Upstream::start().await;
+    up.answer(200, &granted(ACCESS_ONE, Some(REFRESH_TWO), 502_819))
+        .await;
+    handshake(&up).await;
+    up.answer(200, &rpc(&json!({"structuredContent": {"data": {}}})))
+        .await;
+    let session = session(&up);
+    session
+        .background(AgentCall::AddLegendIndicator(
+            AddLegendIndicator::new("chart-1", "Level 2").expect("both named"),
+        ))
+        .await
+        .expect("admitted");
+    assert_eq!(
+        session.lists.spend().used,
+        1,
+        "the add rides the lists budget"
+    );
+    let sent = up.sent().await;
+    golden(&golden_at("legend_indicator"), &sent);
     only_window_writes(&sent, &[], &["chart-1"]);
 }
 

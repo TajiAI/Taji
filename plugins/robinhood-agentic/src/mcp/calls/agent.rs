@@ -685,9 +685,48 @@ impl LegendChartSettings {
     }
 }
 
+/// `add_legend_indicator`: a built-in indicator on a Legend chart by its id, at the vendor's defaults
+/// (the tool's `parameters` is never sent: Level 2 then takes maxRows 100 and AUTO aggregation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddLegendIndicator {
+    pub chart_id: String,
+    pub indicator: String,
+}
+
+impl AddLegendIndicator {
+    /// # Errors
+    ///
+    /// A blank chart id or indicator name: the tool requires both.
+    pub fn new(chart_id: &str, indicator: &str) -> Result<Self, String> {
+        let (chart_id, indicator) = (chart_id.trim(), indicator.trim());
+        if chart_id.is_empty() || indicator.is_empty() {
+            return Err("add_legend_indicator names the chart and the indicator".to_string());
+        }
+        Ok(Self {
+            chart_id: chart_id.to_string(),
+            indicator: indicator.to_string(),
+        })
+    }
+
+    pub(super) fn arguments(&self) -> Value {
+        json!({"chart_id": self.chart_id, "indicator": self.indicator})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legend_indicator_names_its_chart_and_sends_no_parameters() {
+        let add = AddLegendIndicator::new(" chart-1 ", "Level 2").expect("both named");
+        assert_eq!(
+            add.arguments(),
+            json!({"chart_id": "chart-1", "indicator": "Level 2"})
+        );
+        assert!(AddLegendIndicator::new("", "Level 2").is_err());
+        assert!(AddLegendIndicator::new("chart-1", " ").is_err());
+    }
 
     /// The three item kinds are one field, so a change can never name two of them
     /// — the tool's "mutually exclusive" rule, as a type.
