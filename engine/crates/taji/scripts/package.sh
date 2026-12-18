@@ -96,11 +96,11 @@ if [[ $STEP != sign ]]; then
         done
         echo "package: $PACKAGE (unsigned)"
     fi
-    # Every file stage.sh laid under plugins/ (each bundled plugin's program among them) and in the environments (the
+    # Every file stage.sh laid under plugins/ (each bundled plugin's program among them), indicators/ and in the environments (the
     # first-party one and the checkers') is in the package.
     files() { (cd "$1" && find . -type f | LC_ALL=C sort); }
     if [[ $OS == mac ]]; then resources="$APP/Contents/Resources"; else resources="$PACKAGE/resources"; fi
-    for d in plugins python/envs bun/envs; do
+    for d in plugins indicators python/envs bun/envs; do
         [[ "$(files "target/stage/$OS/$d")" == "$(files "$resources/$d")" ]] ||
             { echo "package: $resources/$d differs from the staged $d/" >&2; exit 1; }
     done

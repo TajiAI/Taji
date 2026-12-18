@@ -1,6 +1,6 @@
 // The call: a bar over each composer of the bound conversation (mounted in `ComposerTriggers`), and the dock, a pill at the
 // window's bottom right while a call is on and no composer is drawn (`ComposerLayer` mounts it). Both draw the state `VoiceLayer` holds and
-// dispatch its acts; mute and speed are state here, which playback reads. Every time is `performance.now()` ms, as the state's.
+// dispatch its acts; mute is state here, which playback reads, and speed the kept `voice.speed` Settings also sets. Every time is `performance.now()` ms, as the state's.
 import { Popover } from "@base-ui/react/popover";
 import { Maximize2, Mic, MicOff, Minimize2, PhoneOff, Volume2, VolumeOff } from "lucide-react";
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
@@ -14,7 +14,7 @@ import { Updown } from "@taji/kit/ui/Select";
 import { LiveOrb } from "../shell/Orb";
 import { Dots } from "./Dots";
 import { showAgent } from "./place";
-import { useVoice } from "./VoiceLayer";
+import { keepSpeed, useSpeed, useVoice } from "./VoiceLayer";
 import { CUT_SHOWN, DROP_SHOWN, type Line, type On, SPEEDS, STILL_CONNECTING, statusOf, type VoiceState } from "./voiceState";
 
 /** The user's line stays this long after it ends, then fades as long (`--dur-heard`). */
@@ -114,7 +114,7 @@ function Bar({ state }: { state: Exclude<VoiceState, { at: "off" }> }) {
                   {...tipKeys("voiceSound")}
                   onClick={() => dispatch({ type: "mute", what: "voice", on: !on.voiceMuted })}
                 />
-                <Speed speed={on.speed} />
+                <Speed />
                 <IconAct
                   label={on.minimized ? "Expand" : "Minimize"}
                   eid="agent.voice.minimize"
@@ -184,9 +184,9 @@ function End({ eid, onEnd }: { eid: string; onEnd: () => void }) {
   );
 }
 
-/** The pill and its popover: the six stops on a range, the pick read out, applied at once. */
-function Speed({ speed }: { speed: On["speed"] }) {
-  const { dispatch } = useVoice();
+/** The pill and its popover: Settings' stops on a range, the pick read out, kept and applied at once. */
+function Speed() {
+  const speed = useSpeed();
   const word = speedWord(speed);
   const index = SPEEDS.indexOf(speed);
   const named = useId();
@@ -219,7 +219,7 @@ function Speed({ speed }: { speed: On["speed"] }) {
           step={1}
           value={index}
           style={{ "--pct": `${(index / (SPEEDS.length - 1)) * 100}%` } as CSSProperties}
-          onChange={(event) => dispatch({ type: "speed", speed: SPEEDS[Number(event.target.value)]! })}
+          onChange={(event) => keepSpeed(SPEEDS[Number(event.target.value)]!)}
         />
         <div className="vb-stops num" aria-hidden="true">
           {SPEEDS.map((stop) => (

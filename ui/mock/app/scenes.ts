@@ -11544,7 +11544,7 @@ SCENES.push(
   },
   {
     id: "voice-speed",
-    title: "The speed pill's popover Voice speed open: the six stops, 1.25x picked and read out",
+    title: "The speed pill's popover Voice speed open: the three stops Settings offers, 1.25x picked and read out",
     ...voicing(SPEAKING, SPOKEN_TURN, {}, { ...VOICE_KEPT, "voice.speed": 1.25 }),
     ...VOICE_ON,
     after: ["Voice speed 1.25x"],

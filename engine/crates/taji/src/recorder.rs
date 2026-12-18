@@ -981,7 +981,8 @@ mod tests {
     /// and a crypto pair: the reads `plane` was asked once every read the
     /// polls spawned is done. The runtime runs nothing until driven, and a
     /// marker spawned after them takes the provider's one-at-a-time gate
-    /// after every one of them has.
+    /// after every one of them has. Its clock is paused, so each read's
+    /// sleep yields to the others without a real wait.
     fn run(
         plane: &Arc<Chains>,
         polls: &[i64],
@@ -989,6 +990,7 @@ mod tests {
     ) -> Vec<(String, Option<ProviderId>, Lane)> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
+            .start_paused(true)
             .build()
             .unwrap();
         let mut recorder = Recorder::new(at(polls[0] - 1), Listing::default(), Stamper::booted());

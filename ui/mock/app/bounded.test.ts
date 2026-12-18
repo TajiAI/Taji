@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { bounded } from "./bounded";
 
 test("a call that answers past its bound fails at the bound, naming its phase", async () => {
-  const late = new Promise((done) => setTimeout(done, 2_000));
+  const late = new Promise(() => {});
   await expect(bounded("settle", late, 50)).rejects.toThrow("settle gave no answer in 50 ms");
 }, 1000);
 

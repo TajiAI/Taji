@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mountIn, registerDom } from "@taji/kit/test/dom";
+import { mountIn, registerDom, until } from "@taji/kit/test/dom";
 import type { Columns } from "../layer/contract";
 
 registerDom();
@@ -64,7 +64,7 @@ test("rendered reads the frame's root once its query client's read has landed", 
   const answer = served({ id: "p" }, () => {}, Promise.resolve())
     .rendered()
     .finally(() => (answered = true));
-  await act(() => new Promise((turn) => setTimeout(turn, 50)));
+  await until(() => true);
   expect(answered).toBe(false);
   root.textContent = "drawn";
   await act(async () => land());

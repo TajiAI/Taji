@@ -8,7 +8,7 @@ import { serveProd } from "./prod";
 import { heatDepth, HEAT_PLUGIN } from "./heat";
 import type { Scene } from "./scenes";
 import { allowConsoleError } from "@taji/kit/test/quiet";
-import { until } from "@taji/kit/test/until";
+import { turn, until } from "@taji/kit/test/until";
 import WIRE_CATALOG from "../../../engine/crates/taji/tests/fixtures/wire/catalog.json";
 
 // The stall test asks a path the fake kernel has no route for, to see it held.
@@ -88,7 +88,9 @@ test("an aborted read rejects AbortError, before and during its stall", async ()
   install(scene({ stall: Infinity }));
   const during = new AbortController();
   const read = mock.fetch("http://mock/read/ui", { signal: during.signal });
-  setTimeout(() => during.abort(), 20);
+  // A read is listed as it enters its stall.
+  await until(() => (page.__reads as string[]).includes("ui"));
+  during.abort();
   await expect(read).rejects.toMatchObject({ name: "AbortError" });
   const before = new AbortController();
   before.abort();
@@ -280,7 +282,7 @@ test("a silent scene's /ws/live hears its hello and nothing after: a posted curs
   const answer = await mock.fetch("http://mock/verb/ui/cursor", { method: "POST", body: JSON.stringify(cursor) });
   expect(answer.status).toBe(200);
   expect(await (await mock.fetch("http://mock/read/ui/cursor")).json()).toEqual(cursor);
-  await new Promise((done) => setTimeout(done, 50));
+  await turn();
   expect(live.heard.map((one) => one.type)).toEqual(["hello"]);
   live.socket.close();
 });
@@ -1596,7 +1598,7 @@ test("a next prompt on a working chat is queued, not echoed", async () => {
   heard.length = 0;
   expect((await prompt({ text: "C", when: "next" })).status).toBe(200);
   await until(() => heard.length >= 1);
-  await Bun.sleep(50);
+  await turn();
   expect(heard.map(({ event }) => event)).toEqual(["queue"]);
   socket.close();
 });
@@ -1623,8 +1625,9 @@ test("a paced answer is kept as it is framed: a subscription opened mid-stream h
     await until(() => first.heard.length >= 4);
     const second = agentSocket();
     second.socket.send(JSON.stringify({ type: "subscribe", id: "w2", agent: "s" }));
+    // The last paced frame is the sixth heard: no timer is left, only what it queued.
     await until(() => first.heard.length >= 6);
-    await Bun.sleep(100);
+    await turn();
     const frames = (one: typeof first) => one.heard.filter(({ type }) => type === "agent").map(({ event, data }) => [event, data]);
     expect(frames(first)).toHaveLength(5);
     expect(frames(second)).toEqual(frames(first));
