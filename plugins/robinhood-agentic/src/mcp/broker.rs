@@ -2330,11 +2330,8 @@ mod tests {
     /// ambiguity.
     #[tokio::test]
     async fn a_place_whose_connection_is_refused_is_not_sent() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = closed.local_addr().unwrap();
-        drop(closed);
         let broker = broker_on(crate::mcp::session::tests::session_primed(
-            format!("http://{addr}"),
+            taji_brokerage::egress::harness::REFUSED.to_string(),
             std::time::Duration::from_secs(5),
         ));
         let err = broker

@@ -227,12 +227,10 @@ mod tests {
 
     #[tokio::test]
     async fn link_refuses_with_send_on_a_dead_port() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Port 1 is never an ephemeral port, so no parallel test listens there.
         let (report, log) = recorder();
         let Err(Failed::Word(word)) = Webhook::default()
-            .link(secret(&format!("http://127.0.0.1:{port}/h")), &report)
+            .link(secret("http://127.0.0.1:1/h"), &report)
             .await
         else {
             panic!("expected Word(\"send\")");

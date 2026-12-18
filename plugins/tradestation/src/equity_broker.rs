@@ -2067,11 +2067,8 @@ mod tests {
     /// never opened; a timeout after the bytes left may have placed it.
     #[tokio::test]
     async fn a_placement_transport_fault_is_not_sent_only_before_the_connection() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = closed.local_addr().unwrap();
-        drop(closed);
         let err = broker()
-            .with_test_base(format!("http://{addr}"))
+            .with_test_base(taji_brokerage::egress::harness::REFUSED)
             .place_order("token", &equity_intent(Side::Buy, Exec::Market))
             .await
             .unwrap_err();
