@@ -14,6 +14,7 @@
 pub(crate) mod cdp;
 pub(crate) mod dxlink;
 pub(crate) mod legend;
+pub(crate) mod lists;
 pub(crate) mod live_set;
 pub(crate) mod refusals;
 mod steer;

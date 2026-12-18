@@ -1,5 +1,5 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, when a frame was last heard on it, the groups poll's spacing (whether the page is visible), the
+//! their live rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible), the
 //! latest layouts read, and the robinhood.com scripts the page loaded (Legend's build).
 //! No I/O and no clock: the caller passes the time and fetches the body asked for.
 
@@ -37,11 +37,22 @@ enum Phase {
     Live,
 }
 
+/// The page's row subscriptions over all its channels, each `(kind, eventSymbol)` with when it was first subscribed
+/// and when its last row was received.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Subscribed {
+    pub(crate) since: HashMap<(Kind, String), u64>,
+    pub(crate) last_row: HashMap<(Kind, String), u64>,
+}
+
 #[derive(Default)]
 pub(crate) struct Tap {
     sockets: HashSet<String>,
     /// `(requestId, channel, eventSymbol)` of each deep series held.
     deep: HashMap<(String, u64, String), Phase>,
+    /// Each `(requestId, channel)`'s subscriptions, `(kind, eventSymbol)` to when subscribed.
+    subs: HashMap<(String, u64), HashMap<(Kind, String), u64>>,
+    last_row: HashMap<(Kind, String), u64>,
     polls: VecDeque<u64>,
     layout_reads: HashSet<String>,
     layouts: Option<String>,
@@ -62,10 +73,12 @@ impl Tap {
             "Network.webSocketClosed" => {
                 self.sockets.remove(rid);
                 self.deep.retain(|(r, _, _), _| r != rid);
+                self.subs.retain(|(r, _), _| r != rid);
+                self.prune();
             }
             "Network.webSocketFrameSent" => {
                 if let Some(frame) = self.text(rid, p) {
-                    return self.sent(rid, &frame);
+                    return self.sent(rid, &frame, now_ms);
                 }
             }
             "Network.webSocketFrameReceived" => {
@@ -121,6 +134,33 @@ impl Tap {
         self.heard
     }
 
+    /// Every row subscription held now, the earliest channel's time for one held on two.
+    #[cfg_attr(not(test), allow(dead_code))] // until the ready tick (T5c) reads it
+    pub(crate) fn subscribed(&self) -> Subscribed {
+        let mut since: HashMap<(Kind, String), u64> = HashMap::new();
+        for (key, at) in self.subs.values().flatten() {
+            since
+                .entry(key.clone())
+                .and_modify(|t| *t = (*t).min(*at))
+                .or_insert(*at);
+        }
+        Subscribed {
+            since,
+            last_row: self.last_row.clone(),
+        }
+    }
+
+    fn held(&self, key: &(Kind, String)) -> bool {
+        self.subs.values().any(|subs| subs.contains_key(key))
+    }
+
+    /// Forgets the last row of what no channel holds.
+    fn prune(&mut self) {
+        self.subs.retain(|_, subs| !subs.is_empty());
+        let subs = &self.subs;
+        (self.last_row).retain(|key, _| subs.values().any(|s| s.contains_key(key)));
+    }
+
     /// Legend's build: a hex FNV-1a of the sorted scripts; `None` before one.
     pub(crate) fn legend_build(&self) -> Option<String> {
         if self.scripts.is_empty() {
@@ -168,7 +208,7 @@ impl Tap {
             .flatten()
     }
 
-    fn sent(&mut self, rid: &str, text: &str) -> Vec<Out> {
+    fn sent(&mut self, rid: &str, text: &str, now_ms: u64) -> Vec<Out> {
         let Ok(frame) = serde_json::from_str::<Value>(text) else {
             return Vec::new();
         };
@@ -176,12 +216,26 @@ impl Tap {
             return Vec::new();
         };
         let on_channel = |(r, c, _): &(String, u64, String)| r == rid && *c == channel;
+        let at = (rid.to_string(), channel);
         match frame["type"].as_str() {
-            Some("CHANNEL_CANCEL") => self.deep.retain(|key, _| !on_channel(key)),
+            Some("CHANNEL_CANCEL") => {
+                self.deep.retain(|key, _| !on_channel(key));
+                self.subs.remove(&at);
+                self.prune();
+            }
             Some("FEED_SUBSCRIPTION") => {
                 if frame["reset"] == true {
                     self.deep.retain(|key, _| !on_channel(key));
+                    self.subs.remove(&at);
                 }
+                let subs = self.subs.entry(at).or_default();
+                for (kind, symbol) in entries(&frame["remove"]) {
+                    subs.remove(&(kind, symbol.to_string()));
+                }
+                for (kind, symbol) in entries(&frame["add"]) {
+                    subs.entry((kind, symbol.to_string())).or_insert(now_ms);
+                }
+                self.prune();
                 for entry in candles(&frame["remove"]) {
                     if (entry["fromTime"].is_null() || entry["fromTime"].as_i64() == Some(DEEP))
                         && let Some(symbol) = entry["symbol"].as_str()
@@ -230,9 +284,16 @@ impl Tap {
         self.heard = Some(now_ms);
         let mut live = Vec::new();
         for mut row in rows {
-            let Some((Kind::Candle, symbol)) = dxlink::keyed(&row) else {
+            let Some((kind, symbol)) = dxlink::keyed(&row) else {
                 continue;
             };
+            let key = (kind, symbol.to_string());
+            if self.held(&key) {
+                self.last_row.insert(key, now_ms);
+            }
+            if kind != Kind::Candle {
+                continue;
+            }
             let Some(phase) = self
                 .deep
                 .get_mut(&(rid.to_string(), channel, symbol.to_string()))
@@ -278,6 +339,16 @@ fn keyed(bare: &str) -> &str {
         Some((root, _)) if root.starts_with('/') => root,
         _ => bare,
     }
+}
+
+/// Each entry of a subscription list of a kind the page receives, with its symbol.
+fn entries(list: &Value) -> impl Iterator<Item = (Kind, &str)> {
+    (list.as_array().into_iter().flatten()).filter_map(|entry| {
+        Some((
+            Kind::of_name(entry["type"].as_str()?)?,
+            entry["symbol"].as_str()?,
+        ))
+    })
 }
 
 /// The `Candle` entries of a subscription list.
@@ -601,6 +672,84 @@ mod tests {
             json!({"type": "CHANNEL_CANCEL", "channel": CH + 2}),
         );
         assert!(!gone(&mut tap), "another channel's cancel");
+    }
+
+    #[test]
+    fn every_row_kind_a_channel_subscribes_is_recorded_per_symbol() {
+        let mut tap = opened();
+        let at = |tap: &mut Tap, method: &str, frame: Value, now_ms: u64| {
+            tap.event(
+                &ev(
+                    method,
+                    json!({"requestId": SOCKET, "response": {"opcode": 1, "payloadData": frame.to_string()}}),
+                ),
+                now_ms,
+            )
+        };
+        let sub = |channel: u64, key: &str, kinds: &[&str], symbol: &str| {
+            let list: Vec<Value> = (kinds.iter())
+                .map(|kind| json!({"type": kind, "symbol": symbol}))
+                .collect();
+            json!({"type": "FEED_SUBSCRIPTION", "channel": channel, key: list})
+        };
+        let sent = "Network.webSocketFrameSent";
+        at(
+            &mut tap,
+            sent,
+            sub(CH, "add", &["Trade", "TradeETH", "Quote"], "AAPL"),
+            100,
+        );
+        at(&mut tap, sent, sub(CH + 2, "add", &["Trade"], "SPX"), 200);
+        at(&mut tap, sent, sub(CH + 2, "add", &["Quote"], "AAPL"), 250);
+        let rows = json!({"type": "FEED_DATA", "channel": CH, "data": [
+            {"eventType": "Quote", "eventSymbol": "AAPL", "bidPrice": 1.0},
+            {"eventType": "Quote", "eventSymbol": "MSFT", "bidPrice": 1.0},
+        ]});
+        at(&mut tap, "Network.webSocketFrameReceived", rows, 300);
+        let key = |kind, symbol: &str| (kind, symbol.to_string());
+        let subs = tap.subscribed();
+        assert_eq!(
+            subs.since,
+            HashMap::from([
+                (key(Kind::Trade, "AAPL"), 100),
+                (key(Kind::TradeEth, "AAPL"), 100),
+                (key(Kind::Quote, "AAPL"), 100),
+                (key(Kind::Trade, "SPX"), 200),
+            ])
+        );
+        assert_eq!(
+            subs.last_row,
+            HashMap::from([(key(Kind::Quote, "AAPL"), 300)]),
+            "a row no channel subscribes is not recorded"
+        );
+
+        at(
+            &mut tap,
+            sent,
+            sub(CH, "remove", &["TradeETH", "Quote"], "AAPL"),
+            400,
+        );
+        let subs = tap.subscribed();
+        assert!(!subs.since.contains_key(&key(Kind::TradeEth, "AAPL")));
+        assert_eq!(
+            subs.since.get(&key(Kind::Quote, "AAPL")),
+            Some(&250),
+            "still held on the other channel"
+        );
+        at(
+            &mut tap,
+            sent,
+            json!({"type": "CHANNEL_CANCEL", "channel": CH + 2}),
+            500,
+        );
+        let subs = tap.subscribed();
+        assert_eq!(subs.since, HashMap::from([(key(Kind::Trade, "AAPL"), 100)]));
+        assert!(subs.last_row.is_empty());
+        tap.event(
+            &ev("Network.webSocketClosed", json!({"requestId": SOCKET})),
+            600,
+        );
+        assert_eq!(tap.subscribed(), Subscribed::default());
     }
 
     #[test]
