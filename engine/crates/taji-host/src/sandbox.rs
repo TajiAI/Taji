@@ -1061,7 +1061,8 @@ fn command(argv: &[String]) -> String {
 /// under the four names a library reads it by, on macOS the system's roots
 /// file unless the policy names its own, and on Windows the names it
 /// reads where Unix reads `HOME` and `TMPDIR`, with the two
-/// `ProcessContainer` refuses to launch without.
+/// `ProcessContainer` refuses to launch without and the processor's, unless
+/// the policy names its own: Python's other way to learn it, WMI, is refused there.
 ///
 /// Windows rewrites three of them at launch: `LOCALAPPDATA` becomes
 /// `<the value given>\Packages\<the container's name>\AC`, and `TEMP` and
@@ -1109,6 +1110,13 @@ fn environment(policy: &Policy) -> Vec<(String, String)> {
         };
         let named = [
             ("SystemRoot", std::env::var("SystemRoot").ok()),
+            (
+                "PROCESSOR_ARCHITECTURE",
+                match of("PROCESSOR_ARCHITECTURE") {
+                    Some(_) => None,
+                    None => std::env::var("PROCESSOR_ARCHITECTURE").ok(),
+                },
+            ),
             (
                 "LOCALAPPDATA",
                 std::env::var("LOCALAPPDATA").ok().or_else(|| of("HOME")),
@@ -1411,6 +1419,27 @@ mod tests {
             certs,
             [("SSL_CERT_FILE".into(), "/env/certifi/cacert.pem".into())]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_child_is_told_its_processor_unless_the_policy_names_one() {
+        let told = |env: Vec<(String, String)>| {
+            let policy = Policy {
+                read: Vec::new(),
+                write: Vec::new(),
+                env,
+                proxy: None,
+            };
+            (environment(&policy).into_iter())
+                .filter(|(k, _)| k == "PROCESSOR_ARCHITECTURE")
+                .map(|(_, v)| v)
+                .collect::<Vec<_>>()
+        };
+        let own = std::env::var("PROCESSOR_ARCHITECTURE").unwrap();
+        assert_eq!(told(Vec::new()), [own]);
+        let named = ("PROCESSOR_ARCHITECTURE".into(), "x".into());
+        assert_eq!(told(vec![named]), ["x"]);
     }
 
     #[cfg(target_os = "macos")]
