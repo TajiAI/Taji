@@ -151,10 +151,11 @@ pub fn prepare(
     config.signed_holds = signed_holds;
     config.carry = Some(carry.unwrap_or_else(|| {
         let _entered = tokio.enter();
-        Carry::hub(taji_trading::hub::Hub::boot(
+        Carry::hub(taji_trading::hub::Hub::boot_off(
             &config,
             tokio.clone(),
             vendors,
+            crate::wire::settings::data_off(&config.state_dir),
         ))
     }));
     Prepared {

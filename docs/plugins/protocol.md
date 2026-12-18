@@ -516,7 +516,7 @@ A child is never started again. It ends on its own, past 4 GiB of physical footp
 
 ### `ended`
 
-`{"id": n, "ended": {"child", "status", "why"}}`, a call, sent once a child's ask has been answered and the child has ended. `status` is its exit code, `null` where a signal ended it; `why` is `null`, or the ceiling's sentence where a ceiling ended it (`ceiling: memory past 4 GiB`, `ceiling: children's memory past 8 GiB`). Answer `{"id": n, "ok": null}`.
+`{"id": n, "ended": {"child", "status", "why"}}`, a call, sent once a child's ask has been answered and the child has ended. `status` is its exit code, `null` where a signal ended it; `why` is `null`, or the ceiling's sentence where a ceiling ended it (`ceiling: memory 4.3 GiB past 4 GiB`, `ceiling: children's memory past 8 GiB`). Answer `{"id": n, "ok": null}`.
 
 ## Errors
 

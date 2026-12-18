@@ -16745,14 +16745,13 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
-                "robinhood-web",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Unusual Whales"
         },
         {
           "class": "index",
@@ -17217,14 +17216,13 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
-                "robinhood-web",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Unusual Whales"
         },
         {
           "class": "index",
@@ -17611,14 +17609,13 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
-                "robinhood-web",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood Web or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Unusual Whales"
         },
         {
           "class": "index",
@@ -30759,28 +30756,25 @@
               "providers": [
                 "alpaca",
                 "ibkr",
-                "robinhood-web",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers, Robinhood Web or Unusual Whales",
-          "short": "Needs a source · Alpaca, Interactive Brokers +2"
+          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers or Unusual Whales",
+          "short": "Needs a source · Alpaca, Interactive Brokers +1"
         },
         {
           "class": "index",
           "missing": [
             {
               "product": "statistics",
-              "providers": [
-                "robinhood-web"
-              ],
+              "providers": [],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on indexes: link Robinhood Web",
-          "short": "Needs a source · Robinhood Web"
+          "sentence": "Needs option statistics on indexes: no provider serves it",
+          "short": "Not available"
         },
         {
           "class": "future",
@@ -50479,15 +50473,14 @@
               "providers": [
                 "ibkr",
                 "robinhood-agentic",
-                "robinhood-web",
                 "schwab",
                 "tradestation"
               ],
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Robinhood Web, Schwab or TradeStation",
-          "short": "Needs a source · Interactive Brokers, Robinhood Agentic +3"
+          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood Agentic, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Robinhood Agentic +2"
         },
         {
           "class": "index",
@@ -50508,14 +50501,13 @@
               "product": "depth",
               "providers": [
                 "ibkr",
-                "robinhood-web",
                 "tradestation"
               ],
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on futures: link Interactive Brokers, Robinhood Web or TradeStation",
-          "short": "Needs a source · Interactive Brokers, Robinhood Web +1"
+          "sentence": "Needs order book on futures: link Interactive Brokers or TradeStation",
+          "short": "Needs a source · Interactive Brokers, TradeStation"
         },
         {
           "class": "option",
@@ -50532,14 +50524,13 @@
               "product": "trades",
               "providers": [
                 "alpaca",
-                "massive",
-                "robinhood-web"
+                "massive"
               ],
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca, Massive or Robinhood Web",
-          "short": "Needs a source · Schwab, TradeStation +3"
+          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca or Massive",
+          "short": "Needs a source · Schwab, TradeStation +2"
         },
         {
           "class": "crypto",
@@ -56747,15 +56738,14 @@
                 "databento",
                 "ibkr",
                 "massive",
-                "robinhood-web",
                 "tradestation",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood Web, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +5"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +4"
         },
         {
           "class": "index",
@@ -57450,14 +57440,13 @@
                 "alpaca",
                 "ibkr",
                 "massive",
-                "robinhood-web",
                 "tradestation"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs instrument rules on options: link Alpaca, Interactive Brokers, Massive, Robinhood Web or TradeStation",
-          "short": "Needs a source · Alpaca, Interactive Brokers +3"
+          "sentence": "Needs instrument rules on options: link Alpaca, Interactive Brokers, Massive or TradeStation",
+          "short": "Needs a source · Alpaca, Interactive Brokers +2"
         },
         {
           "class": "crypto",
@@ -59654,15 +59643,14 @@
                 "databento",
                 "ibkr",
                 "massive",
-                "robinhood-web",
                 "tradestation",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood Web, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +5"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +4"
         }
       ],
       "schema": {
@@ -59945,7 +59933,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "Your Robinhood account's market data, read as Robinhood's website reads it once you sign in in your browser: live quotes, trades and minute bars, and no orders.",
+      "about": "Robinhood Legend in a Chrome window Taji opens, off until you turn on its switch in Connections: you sign in to Robinhood there once, Taji parks the window and reads the market data Legend's page receives, and no orders. Live 1-minute bars only, for now; history, quotes and options come from your other providers. It is not officially supported by Robinhood and can stop without notice.",
       "id": "robinhood-web",
       "kind": "plugin",
       "needs": [],

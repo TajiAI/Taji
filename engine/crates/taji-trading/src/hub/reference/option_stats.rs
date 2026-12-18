@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(figure(&out, Stat::IvPercentile), None);
     }
 
-    /// A plane holding IBKR's and Robinhood's own `iv` history of SPY, each
+    /// A plane holding IBKR's and TradeStation's own `iv` history of SPY, each
     /// short of 252 days but over them together; an unpinned read answers a
     /// part of each, a pinned one only that provider's rows. Every ask noted.
     struct TwoProviders {
@@ -599,21 +599,21 @@ mod tests {
         }
     }
 
-    /// IBKR's 200 days and Robinhood's 52 make 252 together, but neither
+    /// IBKR's 200 days and TradeStation's 52 make 252 together, but neither
     /// ranks off the other's: each history read is pinned to its part's
-    /// provider, so neither part has a rank or percentile; Robinhood's own
+    /// provider, so neither part has a rank or percentile; TradeStation's own
     /// 252 give both.
     #[tokio::test]
     async fn a_rank_never_reads_another_providers_rows() {
-        let (ibkr, robinhood) = (taji_ibkr::provider(), taji_robinhood_web::provider());
+        let (ibkr, ts) = (taji_ibkr::provider(), taji_tradestation::provider());
         let today = START + 300 * DAY_NS;
         let now = today / 1_000_000_000 + 2 * 86_400;
         let history = ivs(SESSIONS - 1, today);
         let (old, recent) = history.split_at(199);
         let mut rows: Vec<(ProviderId, Row)> = old.iter().map(|r| (ibkr, r.clone())).collect();
         rows.push((ibkr, row(today, Stat::Iv, "0.20")));
-        rows.extend(recent.iter().map(|r| (robinhood, r.clone())));
-        rows.push((robinhood, row(today, Stat::Iv, "0.20")));
+        rows.extend(recent.iter().map(|r| (ts, r.clone())));
+        rows.push((ts, row(today, Stat::Iv, "0.20")));
         let plane = TwoProviders {
             rows,
             asked: Mutex::new(Vec::new()),
@@ -644,11 +644,11 @@ mod tests {
         assert_eq!(ranks(&answer), [vec![], vec![]], "neither part ranked");
         assert_eq!(
             plane.asked.lock().unwrap()[1..],
-            [Some(ibkr), Some(robinhood)],
+            [Some(ibkr), Some(ts)],
             "each history pinned to its own part's provider"
         );
         let mut whole = plane.rows.clone();
-        whole.extend(old.iter().map(|r| (robinhood, r.clone())));
+        whole.extend(old.iter().map(|r| (ts, r.clone())));
         let plane = TwoProviders {
             rows: whole,
             asked: Mutex::new(Vec::new()),
@@ -657,7 +657,7 @@ mod tests {
             .await
             .expect("an answer");
         let providers: Vec<_> = answer.parts.iter().map(|p| p.provider).collect();
-        assert_eq!(providers, [Some(ibkr), Some(robinhood)]);
+        assert_eq!(providers, [Some(ibkr), Some(ts)]);
         // A batch holds 10 places.
         let pct = d("39.6825396825");
         let computed = vec!["price".to_string()];

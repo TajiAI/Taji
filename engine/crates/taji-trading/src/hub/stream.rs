@@ -2763,7 +2763,7 @@ mod tests {
     /// nothing of its own: a consumer that stops asking gets no upstream.
     #[tokio::test]
     async fn a_lapsed_book_reopens_on_its_consumers_next_ask_and_never_unasked() {
-        let rh = taji_robinhood_web::provider();
+        let rh = taji_ibkr::provider();
         let (hub, opened, _, _) = faked(&[rh]);
         // The source's task holds no sender: the slot's is the only one, as a
         // real source's ends with its task.
@@ -2775,10 +2775,7 @@ mod tests {
             Ok(tokio::spawn(std::future::pending::<()>()).abort_handle())
         }));
         let lapse = |slot: &Slot| {
-            send(
-                slot,
-                TickEvent::Lapsed("robinhood-web: feed refused".into()),
-            );
+            send(slot, TickEvent::Lapsed("ibkr: feed refused".into()));
             *slot.lock().expect("the slot") = None;
         };
         let depth = StreamAsk {
@@ -2793,7 +2790,7 @@ mod tests {
         lapse(&slot);
         tokio::task::yield_now().await;
         assert!(
-            matches!(&book.drain()[..], [Update::Lapsed { reason, .. }] if reason == "robinhood-web: feed refused")
+            matches!(&book.drain()[..], [Update::Lapsed { reason, .. }] if reason == "ibkr: feed refused")
         );
         assert_eq!(book.recv().await, None, "the lapse ends the hold");
         drop(book);
@@ -2826,7 +2823,7 @@ mod tests {
     /// next ask, not joined to read an instant `Lapsed`.
     #[tokio::test]
     async fn a_lapsed_upstream_a_holder_keeps_is_reopened_by_the_next_ask() {
-        let rh = taji_robinhood_web::provider();
+        let rh = taji_ibkr::provider();
         let (hub, opened, _, _) = faked(&[rh]);
         let slot: Arc<Slot> = Arc::default();
         let (count, held) = (opened.clone(), slot.clone());
@@ -2979,44 +2976,6 @@ mod tests {
         };
         open(&hub, &ask, None).expect("ESZ26 served");
         assert_eq!(opens(&opened).len(), 1);
-    }
-
-    /// An index's prints stream inside its one session, to 16:10 ET: a 16:05
-    /// print is kept, a 16:12 one dropped.
-    #[tokio::test]
-    async fn an_index_prints_to_its_1610_close() {
-        let (hub, _, sender, _) = faked(&[taji_robinhood_web::provider()]);
-        let ask = StreamAsk {
-            symbols: vec!["index:$SPX".parse().unwrap()],
-            ..worded(DataProduct::Trades, &[])
-        };
-        let mut feed = open(&hub, &ask, None).expect("$SPX served");
-        // 2026-09-15 16:05 and 16:12 ET.
-        let (kept, late) = (1_789_502_700, 1_789_503_120);
-        for secs in [kept, late] {
-            let ns = secs * 1_000_000_000;
-            let print = trade_tick(
-                (
-                    "$SPX",
-                    InstrumentClass::Index,
-                    taji_robinhood_web::provider(),
-                ),
-                (Decimal::ONE, None),
-                (Some(ns), ns),
-                None,
-            )
-            .expect("a print");
-            send(&sender, TickEvent::Trade(print));
-        }
-        let seen: Vec<i64> = feed
-            .drain()
-            .into_iter()
-            .filter_map(|update| match update {
-                Update::Trade(t) => t.ts_event.map(|ns| ns / 1_000_000_000),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(seen, [kept]);
     }
 
     /// An index's or option's quote after its close is its closing state and
@@ -3397,7 +3356,7 @@ mod tests {
 
     /// A hub whose faked provider sends its depth order by order.
     fn by_order() -> (Arc<Hub>, ProviderId, Arc<Slot>, Arc<AtomicBool>) {
-        let rh = taji_robinhood_web::provider();
+        let rh = taji_ibkr::provider();
         let (hub, _, sender, gone) = faked(&[rh]);
         hub.ticks.by_order.store(true, Ordering::SeqCst);
         (hub, rh, sender, gone)
@@ -3523,7 +3482,7 @@ mod tests {
 
     /// A hub whose faked provider sends its depth level by level, and it.
     fn by_level() -> (Arc<Hub>, ProviderId, Arc<Slot>) {
-        let rh = taji_robinhood_web::provider();
+        let rh = taji_ibkr::provider();
         let (hub, _, sender, _) = faked(&[rh]);
         (hub, rh, sender)
     }

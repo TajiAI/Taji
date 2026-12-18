@@ -12,7 +12,7 @@ import { useLinkOpen } from "../link/Sheet";
 import { useNode, type LinkNode } from "@taji/plugin";
 import { onPhone } from "@taji/plugin/host";
 import { is } from "@taji/kit/shell/keymap";
-import { caps as capsOf, CLASSES, providers, type CoverageNode, type PanelsNode, type Picked } from "./model";
+import { caps as capsOf, CLASSES, providers, type CoverageNode, type DownProvider, type PanelsNode, type Picked } from "./model";
 import ProviderPage from "./Provider";
 import { Compare } from "./Matrix";
 import { AgentCard, Brokerages, ChannelsCard, MarketData, PhoneCard, type Carded, type CardsData } from "./Cards";
@@ -64,13 +64,14 @@ export default function Connections({ link, onAgent }: { link: LinkNode | undefi
   const formsRead = useNode<FormsNode>("link/forms");
   const forms = formsRead.data?.forms;
   const plugins = useNode<Carded[]>("plugins").data;
+  const down = useNode<{ down: DownProvider[] }>("data/liveness").data?.down;
   // The hero is drawn unless this build lists no agent platform; then Brokerages takes its row.
   const hero = useNode<{ platforms: unknown[] | null }>("agent").data?.platforms !== null;
   // A refused forms read leaves no row a door: each card and class panel says why, never its frame.
   const formsRefused = formsRead.error && !forms ? formsRead.error : null;
   // The rows are in hand once the offer, the link forms (each row's door) and the plugin rows (their order and kind) all are.
   const offered = forms && plugins && node.data;
-  const rows = useMemo(() => (offered ? providers(offered, link, forms, plugins) : null), [offered, link, forms, plugins]);
+  const rows = useMemo(() => (offered ? providers(offered, link, forms, plugins, down) : null), [offered, link, forms, plugins, down]);
   const chosenRow = chosen?.kind === "provider" ? rows?.find((row) => row.key === chosen.key) : undefined;
   const page = chosenRow ? chosenRow.key : null;
   const comparing = page === null && chosen?.kind === "compare";

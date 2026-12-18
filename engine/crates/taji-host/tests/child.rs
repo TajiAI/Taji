@@ -1491,12 +1491,19 @@ fn a_child_past_its_ceiling_tells_its_breach() {
         .await;
         until_async("the child ended", || !ended(&state).is_empty()).await;
         let breach = "ceiling: memory past 50 MiB";
+        let unmeasured = |why: Option<String>| why.map(|why| common::unmeasured(&why));
         assert_eq!(
-            ended(&state),
-            [json!({ "child": "1", "status": null, "why": breach })]
+            ended(&state)
+                .iter()
+                .map(|e| common::unmeasured(e["why"].as_str().unwrap_or_default()))
+                .collect::<Vec<_>>(),
+            [breach]
         );
         assert_eq!(
-            faults(&heard),
+            faults(&heard)
+                .into_iter()
+                .map(|(who, why)| (who, unmeasured(why)))
+                .collect::<Vec<_>>(),
             [("child:1".to_string(), Some(breach.to_string()))]
         );
         process.stop().await;

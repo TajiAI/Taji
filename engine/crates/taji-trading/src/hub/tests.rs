@@ -8802,16 +8802,6 @@ pub(crate) fn alpaca_over(client: taji_alpaca::AlpacaClient) -> Vec<Arc<dyn plug
     all
 }
 
-/// The built-in sources, Robinhood web's `web`.
-pub(crate) fn robinhood_web_over(
-    web: Arc<taji_robinhood_web::source::RobinhoodWeb>,
-) -> Vec<Arc<dyn plugin::Source>> {
-    let mut all = Vendors::builtin().seat().0;
-    all.retain(|source| source.facts().id != taji_robinhood_web::source::FACTS.id);
-    all.push(web);
-    all
-}
-
 /// The built-in sources, Robinhood agentic's `agentic`.
 pub(crate) fn robinhood_agentic_over(
     agentic: Arc<taji_robinhood::source::RobinhoodAgentic>,
@@ -12354,608 +12344,6 @@ fn three_inverted_sources_and_an_alpaca_row_link_in_todays_order() {
     assert_eq!(locked.linked(), today);
 }
 
-/// A `robinhood-web` pair sealed in `pass`, never used.
-fn seal_web(pass: &UnlockedVault) {
-    let web = taji_robinhood_web::provider().wire();
-    assert!(taji_secrets::pair::store(
-        Some(pass),
-        web,
-        "refresh",
-        "device"
-    ));
-}
-
-/// A fake Robinhood that grants any pair and mints it a streaming token on a
-/// closed md socket, and Robinhood web's source dialing it.
-fn web_on_a_fake(
-    rt: &tokio::runtime::Runtime,
-) -> (
-    wiremock::MockServer,
-    Arc<taji_robinhood_web::source::RobinhoodWeb>,
-) {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-    let md = "ws://127.0.0.1:9/";
-    let server = rt.block_on(async {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/oauth2/token/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "access-1", "refresh_token": "refresh-2", "expires_in": 734_000,
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/token/v1/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "status": "SUCCESS",
-                "data": {"status": "SUCCESS", "data": {
-                    "token": "dx-token", "wss_url": md, "expiration": "x",
-                    "ttl_ms": "14400000", "dxfeed_id": "x",
-                }},
-            })))
-            .mount(&server)
-            .await;
-        server
-    });
-    let web = Arc::new(taji_robinhood_web::source::RobinhoodWeb::at(
-        &server.uri(),
-        md,
-    ));
-    (server, web)
-}
-
-/// A FRED key sealed in `pass`, never used.
-fn seal_fred(pass: &UnlockedVault) {
-    let id = taji_secrets::ProviderId::new("fred").expect("an id");
-    pass.store(&id, &SecretBytes::from_slice(b"fred-FAKE-0000"))
-        .expect("the key sealed");
-}
-
-/// Robinhood web seats after every data key at boot and at an unlock, so it
-/// links after the rows' venues and FRED, with or without a TradeStation and
-/// a Robinhood agentic row, booted on the open vault or unlocked after a
-/// locked boot.
-#[test]
-fn robinhood_web_links_after_the_rows_venues_and_the_data_keys() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    for (rows, venues) in [
-        (&[][..], &[][..]),
-        (
-            &[Brokerage::of(taji_tradestation::venue())],
-            &[taji_tradestation::provider()],
-        ),
-        (
-            &[Brokerage::of(taji_robinhood::venue())],
-            &[taji_robinhood::provider()],
-        ),
-        (
-            &[
-                Brokerage::of(taji_robinhood::venue()),
-                Brokerage::of(taji_tradestation::venue()),
-            ],
-            &[taji_tradestation::provider(), taji_robinhood::provider()],
-        ),
-    ] {
-        let dir = tempfile::tempdir().expect("a state dir");
-        let pass = vault_at(dir.path());
-        seal_web(&pass);
-        seal_fred(&pass);
-        seal_sign_in(&pass, taji_tradestation::venue());
-        let minted: Vec<Account> = (rows.iter())
-            .map(|brokerage| {
-                let live = *brokerage == Brokerage::of(taji_robinhood::venue());
-                crate::accounts::mint(dir.path(), None, *brokerage, live, "R1", "", "row")
-                    .expect("the row")
-            })
-            .collect();
-        let today: Vec<ProviderId> = (venues.iter().copied())
-            .chain([
-                taji_fred::provider(),
-                taji_robinhood_web::provider(),
-                cboe_daily::provider(),
-            ])
-            .collect();
-        let linked = |hub: &Hub, wanted: Vec<ProviderId>| {
-            assert_eq!(hub.linked(), today, "{rows:?}");
-            assert_eq!(*lock(&hub.wanted), wanted, "{rows:?}");
-        };
-
-        let booted_wanted = (venues.iter().copied())
-            .chain([
-                taji_fred::provider(),
-                cboe_daily::provider(),
-                taji_robinhood_web::provider(),
-            ])
-            .collect();
-        linked(
-            &booted(&rt, dir.path(), Some(&pass), &minted),
-            booted_wanted,
-        );
-
-        let locked = booted(&rt, dir.path(), None, &[]);
-        assert_eq!(locked.linked(), [cboe_daily::provider()], "{rows:?}");
-        locked.unlocked(Some(&pass));
-        let unlocked_wanted = std::iter::once(cboe_daily::provider())
-            .chain(venues.iter().copied())
-            .chain([taji_fred::provider(), taji_robinhood_web::provider()])
-            .collect();
-        linked(&locked, unlocked_wanted);
-    }
-}
-
-/// A source registered as Robinhood web's that is not the in-tree one takes
-/// no captured sign-in: the link is refused, nothing proved or sealed.
-#[test]
-fn a_robinhood_web_link_through_another_source_is_refused() {
-    struct Other;
-    #[async_trait::async_trait]
-    impl plugin::Source for Other {
-        fn facts(&self) -> &'static plugin::Facts {
-            &taji_robinhood_web::source::FACTS
-        }
-
-        fn seat(&self, _cx: &plugin::Cx) -> Option<plugin::Seated> {
-            None
-        }
-
-        async fn probe(&self, _cx: &plugin::Cx) -> Option<plugin::Plan> {
-            None
-        }
-
-        async fn read(&self, _cx: &plugin::Cx, _ask: &Unit) -> Result<Value, VendorError> {
-            Err(VendorError::NoSource("a stand-in".into()))
-        }
-    }
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let pass = vault_at(dir.path());
-    let mut seats = Vendors::builtin().seat();
-    seats
-        .0
-        .retain(|source| source.facts().id != taji_robinhood_web::source::FACTS.id);
-    seats.0.push(Arc::new(Other));
-    let hub = booted_over(&rt, dir.path(), Some(&pass), &[], seats);
-    let verdict = captured_link(
-        rt.handle(),
-        &Vendors::builtin(),
-        Some(&hub),
-        hub.egress(),
-        &pass,
-        taji_robinhood_web::provider(),
-        ("refresh", "device"),
-    );
-    assert!(matches!(verdict, KeyVerdict::Refused(_)), "{verdict:?}");
-    assert!(!hub.linked().contains(&taji_robinhood_web::provider()));
-}
-
-/// An unlock seats a seated Robinhood web no second time, so a key sealed
-/// after it links after it, and a relink puts it last again.
-#[test]
-fn a_robinhood_web_relink_puts_it_last_in_the_linked_order() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let pass = vault_at(dir.path());
-    seal_web(&pass);
-    let (_vendor, web) = web_on_a_fake(&rt);
-    let mut sources = robinhood_web_over(web);
-    sources.push(keyless_tail());
-    let hub = booted_over(
-        &rt,
-        dir.path(),
-        Some(&pass),
-        &[],
-        (sources, Vendors::builtin().seat().1),
-    );
-    assert_eq!(
-        hub.linked(),
-        [taji_robinhood_web::provider(), cboe_daily::provider()]
-    );
-
-    seal_fred(&pass);
-    hub.unlocked(Some(&pass));
-    assert_eq!(
-        hub.linked(),
-        [
-            taji_robinhood_web::provider(),
-            taji_fred::provider(),
-            cboe_daily::provider()
-        ]
-    );
-
-    let verdict = captured_link(
-        rt.handle(),
-        &Vendors::builtin(),
-        Some(&hub),
-        hub.egress(),
-        &pass,
-        taji_robinhood_web::provider(),
-        ("other", "device"),
-    );
-    assert_eq!(verdict, KeyVerdict::Accepted);
-    assert_eq!(
-        hub.linked(),
-        [
-            taji_fred::provider(),
-            taji_robinhood_web::provider(),
-            cboe_daily::provider()
-        ]
-    );
-}
-
-/// A fake Robinhood that refuses every grant as spent, and Robinhood web's
-/// source dialing it.
-fn web_refusing(
-    rt: &tokio::runtime::Runtime,
-) -> (
-    wiremock::MockServer,
-    Arc<taji_robinhood_web::source::RobinhoodWeb>,
-) {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-    let server = rt.block_on(async {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/oauth2/token/"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
-            .mount(&server)
-            .await;
-        server
-    });
-    let md = "ws://127.0.0.1:9/";
-    let web = Arc::new(taji_robinhood_web::source::RobinhoodWeb::at(
-        &server.uri(),
-        md,
-    ));
-    (server, web)
-}
-
-/// The `robinhood-web` record as `(key, secret)`.
-fn web_record(dir: &Path, pass: &Arc<UnlockedVault>) -> Option<(String, String)> {
-    let web = taji_robinhood_web::provider().wire();
-    let pair = taji_secrets::pair::read(dir, web, None, Some(pass))?;
-    Some((pair.key().to_string(), pair.secret().to_string()))
-}
-
-/// The vault over `dir`, handed each captured sign-in's rotation as the
-/// kernel's `Kept` hands it.
-struct KeepCaptured(PathBuf, Arc<UnlockedVault>);
-
-impl taji_brokerage::egress::Keep for KeepCaptured {
-    fn keep(
-        &self,
-        _: &str,
-        record: &str,
-        fields: &[(String, Zeroizing<String>)],
-        _: &[(String, Zeroizing<String>)],
-    ) -> bool {
-        crate::creds::keep_captured(&self.0, Some(&self.1), record, fields).unwrap_or(true)
-    }
-}
-
-/// An accepted link leaves the record holding what the check's grant
-/// rotated to; a refused one leaves the record as it was.
-#[test]
-fn a_web_link_writes_the_vault_only_when_accepted() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    for accepted in [true, false] {
-        let dir = tempfile::tempdir().expect("a state dir");
-        let pass = vault_at(dir.path());
-        seal_web(&pass);
-        let (_vendor, web) = if accepted {
-            web_on_a_fake(&rt)
-        } else {
-            web_refusing(&rt)
-        };
-        let kept = KeepCaptured(dir.path().to_path_buf(), pass.clone());
-        let egress = Egress::keeping(Arc::new(kept));
-        let seats = (robinhood_web_over(web), Vendors::builtin().seat().1);
-        let hub = booted_on(&rt, dir.path(), Some(&pass), &[], seats, egress);
-        let verdict = captured_link(
-            rt.handle(),
-            &Vendors::builtin(),
-            Some(&hub),
-            hub.egress(),
-            &pass,
-            taji_robinhood_web::provider(),
-            ("refresh-1", "device"),
-        );
-        let record = web_record(dir.path(), &pass).expect("a record");
-        if accepted {
-            assert_eq!(verdict, KeyVerdict::Accepted);
-            assert_eq!(record, ("refresh-2".into(), "device".into()));
-        } else {
-            assert!(matches!(verdict, KeyVerdict::Refused(_)), "{verdict:?}");
-            assert_eq!(record, ("refresh".into(), "device".into()));
-        }
-    }
-}
-
-/// A relink the vendor refuses touches neither the seated login, its
-/// rate-limit row and stream, nor the record.
-#[test]
-fn a_refused_web_relink_keeps_the_seated_login() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let pass = vault_at(dir.path());
-    seal_web(&pass);
-    let (_vendor, web) = web_refusing(&rt);
-    let seats = (robinhood_web_over(web), Vendors::builtin().seat().1);
-    let hub = booted_over(&rt, dir.path(), Some(&pass), &[], seats);
-    let p = taji_robinhood_web::provider();
-    let seated = hub.seated_stream(p).expect("seated");
-    let row = hub.rate_limits(p)[0].0.clone();
-    let login = |hub: &Hub| {
-        hub.egress()
-            .login(p.wire(), p.wire())
-            .map(|l| l.id().clone())
-    };
-    let before = login(&hub).expect("admitted");
-
-    let verdict = captured_link(
-        rt.handle(),
-        &Vendors::builtin(),
-        Some(&hub),
-        hub.egress(),
-        &pass,
-        taji_robinhood_web::provider(),
-        ("refresh-other", "device-other"),
-    );
-    assert!(matches!(verdict, KeyVerdict::Refused(_)), "{verdict:?}");
-    assert_eq!(login(&hub), Some(before), "the record's login");
-    assert_eq!(hub.rate_limits(p)[0].0, row);
-    let aapl: Subject = "equity:AAPL".parse().expect("a subject");
-    assert!(
-        seated.ended(&aapl).is_none(),
-        "the seated stream stays open"
-    );
-    let now = hub.seated_stream(p).expect("still seated");
-    assert!(std::ptr::addr_eq(Arc::as_ptr(&now), Arc::as_ptr(&seated)));
-    assert_eq!(
-        web_record(dir.path(), &pass),
-        Some(("refresh".into(), "device".into()))
-    );
-}
-
-/// The seat a link makes streams on the client its check proved through, so
-/// the single-use refresh token is granted once.
-#[test]
-fn a_web_link_and_its_seat_spend_one_grant() {
-    use wiremock::matchers::{method, path, query_param};
-    use wiremock::{Mock, ResponseTemplate};
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let pass = vault_at(dir.path());
-    let (vendor, web) = web_on_a_fake(&rt);
-    rt.block_on(
-        Mock::given(method("GET"))
-            .and(path("/instruments/"))
-            .and(query_param("query", "apple"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"next": null, "results": []})),
-            )
-            .mount(&vendor),
-    );
-    let seats = (robinhood_web_over(web), Vendors::builtin().seat().1);
-    let hub = booted_over(&rt, dir.path(), Some(&pass), &[], seats);
-    let p = taji_robinhood_web::provider();
-    let verdict = captured_link(
-        rt.handle(),
-        &Vendors::builtin(),
-        Some(&hub),
-        hub.egress(),
-        &pass,
-        taji_robinhood_web::provider(),
-        ("refresh", "device"),
-    );
-    assert_eq!(verdict, KeyVerdict::Accepted);
-    assert!(hub.seated_stream(p).is_some(), "seated on the link");
-
-    let source = hub.plugin(p).expect("registered").clone();
-    let raw = rt.block_on(plugin::Source::raw_read(
-        &*source,
-        &hub.cx(p),
-        &web_search(),
-    ));
-    assert!(matches!(raw, Some(Ok(_))), "{raw:?}");
-    let heard = rt.block_on(vendor.received_requests()).expect("recorded");
-    let grants = (heard.iter())
-        .filter(|request| request.url.path() == "/oauth2/token/")
-        .count();
-    assert_eq!(grants, 1, "one grant for the check and the seat");
-}
-
-/// An unlinked sign-in leaves the process's table once its stream ends: the
-/// same pair admitted again is a new login.
-#[test]
-fn an_unlinked_web_sign_in_leaves_the_table() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let pass = vault_at(dir.path());
-    seal_web(&pass);
-    let (_vendor, web) = web_on_a_fake(&rt);
-    let seats = (robinhood_web_over(web), Vendors::builtin().seat().1);
-    let hub = booted_over(&rt, dir.path(), Some(&pass), &[], seats);
-    let p = taji_robinhood_web::provider();
-    assert!(hub.seated_stream(p).is_some(), "seated");
-    let login = |hub: &Hub| {
-        hub.egress()
-            .login(p.wire(), p.wire())
-            .map(|l| l.id().clone())
-    };
-    let before = login(&hub).expect("admitted");
-
-    let id = taji_secrets::ProviderId::new(p.wire()).expect("an id");
-    pass.delete(&id).expect("the record deleted");
-    hub.unlink_data(p);
-    assert_eq!(login(&hub), None, "the record names no login");
-    let hosts = ["127.0.0.1".to_string()];
-    let again = crate::creds::admit_captured_pair(
-        hub.egress(),
-        p.wire(),
-        p.wire(),
-        "refresh",
-        "device",
-        &hosts,
-    );
-    assert_ne!(*again.id(), before, "the pair is a new login");
-}
-
-/// A seated sign-in's rate-limit row is named by its device token's last
-/// four, never its refresh token's.
-#[test]
-fn a_web_rate_limit_row_is_named_by_its_device_tokens_last_four() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let pass = vault_at(dir.path());
-    let p = taji_robinhood_web::provider();
-    let stored = taji_secrets::pair::store(Some(&pass), p.wire(), "RT-TEST-ABCD", "DEVICE-WXYZ");
-    assert!(stored);
-    let (_vendor, web) = web_on_a_fake(&rt);
-    let seats = (robinhood_web_over(web), Vendors::builtin().seat().1);
-    let hub = booted_over(&rt, dir.path(), Some(&pass), &[], seats);
-    let rows: Vec<String> = (hub.rate_limits(p).into_iter())
-        .map(|(row, _)| row)
-        .collect();
-    assert_eq!(rows, ["WXYZ"]);
-}
-
-/// Robinhood web's equity search for `apple`.
-fn web_search() -> Unit {
-    Unit {
-        product: DataProduct::Search,
-        class: InstrumentClass::Equity,
-        asked: None,
-        from: None,
-        to: None,
-        limit: None,
-        words: BTreeMap::from([("search".to_string(), "apple".to_string())]),
-        refresh: false,
-    }
-}
-
-/// A record sealed after the seat found none is read by no product read,
-/// quote or stream: each refuses `NoStoredCredentials`, unsent, until a seat.
-#[test]
-fn a_read_on_an_unseated_robinhood_web_refuses_and_builds_nothing() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (vendor, source) = web_on_a_fake(&rt);
-    let (hub, pass) = locked_hub(&rt, dir.path(), vec![source]);
-    let web = taji_robinhood_web::provider();
-    hub.unlocked(Some(&pass));
-    assert!(hub.seated_stream(web).is_none(), "no record, no seat");
-    seal_web(&pass);
-
-    let source = hub.plugin(web).expect("registered").clone();
-    let cx = hub.cx(web);
-    let raw = rt.block_on(plugin::Source::raw_read(&*source, &cx, &web_search()));
-    assert!(
-        matches!(raw, Some(Err(VendorError::NoStoredCredentials))),
-        "{raw:?}"
-    );
-    let aapl: Subject = "equity:AAPL".parse().expect("an item");
-    let quote = rt.block_on(plugin::Source::quote(
-        &*source,
-        &cx,
-        &aapl,
-        &BTreeMap::new(),
-        0,
-    ));
-    assert!(
-        matches!(quote, Err(VendorError::NoStoredCredentials)),
-        "{quote:?}"
-    );
-    let ask = stream::TickAsk {
-        class: InstrumentClass::Equity,
-        product: DataProduct::Quotes,
-        asked: aapl,
-        from: None,
-        expiry: None,
-        right: None,
-        strike_min: None,
-        strike_max: None,
-        words: Default::default(),
-        session: EquitySession::H24,
-    };
-    let _inside = rt.enter();
-    let opened =
-        plugin::Source::open_ticks(&*source, &cx, &ask, crate::hub::tick_channel(8).0).err();
-    assert!(
-        matches!(opened, Some(VendorError::NoStoredCredentials)),
-        "{opened:?}"
-    );
-    let heard = rt.block_on(vendor.received_requests()).expect("recorded");
-    assert!(heard.is_empty(), "the vendor heard {}", heard.len());
-    assert!(hub.seated_stream(web).is_none(), "nothing seated");
-}
-
-/// Web reads through the client seated off the record, which holds its
-/// tokens, and a lock tears nothing down: a vault locked in place leaves
-/// Robinhood web's product reads answering off the vendor, its stream open
-/// and its bars read; it has no poll loop.
-#[test]
-fn a_vault_locked_in_place_leaves_robinhood_web_reading() {
-    use wiremock::matchers::{method, path, query_param};
-    use wiremock::{Mock, ResponseTemplate};
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (vendor, source) = web_on_a_fake(&rt);
-    rt.block_on(
-        Mock::given(method("GET"))
-            .and(path("/instruments/"))
-            .and(query_param("query", "apple"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"next": null, "results": []})),
-            )
-            .mount(&vendor),
-    );
-    let (hub, pass) = locked_hub(&rt, dir.path(), vec![source]);
-    seal_web(&pass);
-    hub.unlocked(Some(&pass));
-    let web = taji_robinhood_web::provider();
-    let seated = hub.seated_stream(web).expect("seated");
-
-    pass.lock();
-    let source = hub.plugin(web).expect("registered").clone();
-    let cx = hub.cx(web);
-    let raw = rt.block_on(plugin::Source::raw_read(&*source, &cx, &web_search()));
-    assert!(matches!(raw, Some(Ok(_))), "{raw:?}");
-    let heard = rt.block_on(vendor.received_requests()).expect("recorded");
-    assert!(
-        heard
-            .iter()
-            .any(|request| request.url.path() == "/instruments/"),
-        "the vendor heard the read"
-    );
-    let aapl: Subject = "equity:AAPL".parse().expect("an item");
-    assert!(seated.ended(&aapl).is_none(), "the stream stays open");
-    assert!(
-        hub.seated_stream(web)
-            .is_some_and(|stream| Arc::ptr_eq(&stream, &seated)),
-        "the same stream"
-    );
-    assert!(hub.bars_client(web).is_ok(), "bars read on");
-}
-
-/// A `robinhood-web` record whose seat failed on an unlock with no vault is
-/// seated by the unlock that opens one, as boot over the open vault seats it.
-#[test]
-fn an_unlock_seats_a_robinhood_web_record_an_earlier_unlock_could_not() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (_vendor, source) = web_on_a_fake(&rt);
-    let (hub, pass) = locked_hub(&rt, dir.path(), vec![source]);
-    seal_web(&pass);
-    let web = taji_robinhood_web::provider();
-    hub.unlocked(None);
-    assert!(hub.seated_stream(web).is_none(), "no vault, no seat");
-    assert!(!hub.linked().contains(&web));
-    hub.unlocked(Some(&pass));
-    assert!(hub.seated_stream(web).is_some(), "seated on the unlock");
-    assert_eq!(hub.linked(), [web]);
-}
-
 /// A Robinhood agentic sign-in, a public client's, never used.
 fn agentic_sign_in() -> taji_secrets::oauth::OAuthRecord {
     taji_secrets::oauth::OAuthRecord {
@@ -13196,21 +12584,17 @@ fn a_dropped_poll_ends_agentic_reads() {
 }
 
 /// A Robinhood agentic row keeps its place among the rows' venues, booted or
-/// unlocked, with or without TradeStation and Schwab rows and a Robinhood web
-/// record, and a relink of its credential moves it behind them, its poll
+/// unlocked, with or without TradeStation and Schwab rows, and a relink of its credential moves it behind them, its poll
 /// seated each time.
 #[test]
 fn a_robinhood_agentic_row_keeps_its_place_and_a_relink_moves_it_last() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    for (ts, schwab, web) in (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4)) {
+    for (ts, schwab) in (0..4).map(|n| (n & 1 == 1, n & 2 == 2)) {
         let dir = tempfile::tempdir().expect("a state dir");
         let pass = vault_at(dir.path());
         seal_agentic(&pass);
         seal_sign_in(&pass, taji_tradestation::venue());
         seal_sign_in(&pass, taji_schwab::venue());
-        if web {
-            seal_web(&pass);
-        }
         let mut rows = vec![(Brokerage::of(taji_robinhood::venue()), true, "RA1")];
         if ts {
             rows.push((Brokerage::of(taji_tradestation::venue()), false, "SIM1"));
@@ -13229,7 +12613,6 @@ fn a_robinhood_agentic_row_keeps_its_place_and_a_relink_moves_it_last() {
             with(taji_tradestation::provider(), ts),
             Some(taji_robinhood::provider()),
             with(taji_schwab::provider(), schwab),
-            with(taji_robinhood_web::provider(), web),
             Some(cboe_daily::provider()),
         ]
         .into_iter()
@@ -13238,14 +12621,13 @@ fn a_robinhood_agentic_row_keeps_its_place_and_a_relink_moves_it_last() {
         let relinked: Vec<ProviderId> = [
             with(taji_tradestation::provider(), ts),
             with(taji_schwab::provider(), schwab),
-            with(taji_robinhood_web::provider(), web),
             Some(taji_robinhood::provider()),
             Some(cboe_daily::provider()),
         ]
         .into_iter()
         .flatten()
         .collect();
-        let case = format!("ts {ts} schwab {schwab} web {web}");
+        let case = format!("ts {ts} schwab {schwab}");
         let unlocked = booted(&rt, dir.path(), None, &[]);
         unlocked.unlocked(Some(&pass));
         for hub in [booted(&rt, dir.path(), Some(&pass), &rows), unlocked] {
@@ -14628,259 +14010,6 @@ fn no_python_home_seats_no_edgar() {
                 if *p == taji_edgar::provider() && reason == "edgar is not linked; run taji-link"
         ),
         "{refused:?}"
-    );
-}
-
-/// A `robinhood-web` record seats one stream on unlock, linked, streaming
-/// bars and the bars history client; a relink ends it for a stream over the
-/// new client, and an unlink ends that one too. Nothing dials: no
-/// subscription is made.
-#[test]
-fn a_robinhood_web_record_seats_on_unlock_and_relink_and_empties_on_unlink() {
-    use taji_brokerage::LiveStream;
-    let dir = tempfile::tempdir().expect("a state dir");
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let (base, _seen) = fake_vendor(20, massive_vendor);
-    let (_vendor, source) = web_on_a_fake(&rt);
-    let (hub, pass, _) =
-        locked_hub_with_a_massive_key_beside(&rt, dir.path(), (base, None), vec![source]);
-    let web = taji_robinhood_web::provider();
-    assert!(hub.seated_stream(web).is_none());
-
-    assert!(taji_secrets::pair::store(
-        Some(&pass),
-        web.wire(),
-        "refresh",
-        "device"
-    ));
-    hub.unlocked(Some(&pass));
-    assert!(hub.linked().contains(&web));
-    let first = hub.seated_stream(web).expect("seated on unlock");
-    assert!(hub.seated_stream(web).is_some(), "it streams bars");
-    let is_seated = |stream: &Arc<dyn LiveStream>| {
-        hub.bars_client(web)
-            .is_ok_and(|history| std::ptr::addr_eq(Arc::as_ptr(&history), Arc::as_ptr(stream)))
-    };
-    assert!(is_seated(&first), "its history is the seated stream");
-
-    let aapl: Subject = "equity:AAPL".parse().expect("a subject");
-    let verdict = captured_link(
-        rt.handle(),
-        &Vendors::builtin(),
-        Some(&hub),
-        hub.egress(),
-        &pass,
-        taji_robinhood_web::provider(),
-        ("other", "device"),
-    );
-    assert_eq!(verdict, KeyVerdict::Accepted);
-    let second = hub.seated_stream(web).expect("seated on link");
-    assert!(is_seated(&second), "history follows the relink");
-    assert!(first.ended(&aapl).is_some(), "the replaced stream ended");
-    assert!(second.ended(&aapl).is_none());
-    assert_eq!(lock(&hub.wanted).iter().filter(|p| **p == web).count(), 1);
-
-    let id = taji_secrets::ProviderId::new(web.wire()).expect("an id");
-    pass.delete(&id).expect("the record deleted");
-    hub.unlink_data(web);
-    assert!(hub.rate_limits(web).is_empty(), "the source's seat emptied");
-    assert!(!hub.linked().contains(&web));
-    assert!(hub.seated_stream(web).is_none());
-    assert!(matches!(
-        hub.bars_client(web),
-        Err(TradingError::NoStoredCredentials)
-    ));
-    assert!(second.ended(&aapl).is_some(), "the unlinked stream ended");
-}
-
-/// A seated Robinhood web lists its sign-in's budgets and is not spent; a
-/// relink on a new pair ends the stream it replaces in the words a changed
-/// sign-in gives.
-#[test]
-fn a_seated_robinhood_web_lists_its_budgets_and_a_relink_ends_the_replaced_stream() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (_vendor, source) = web_on_a_fake(&rt);
-    let (hub, pass) = locked_hub(&rt, dir.path(), vec![source]);
-    seal_web(&pass);
-    hub.unlocked(Some(&pass));
-    let web = taji_robinhood_web::provider();
-    let first = hub.seated_stream(web).expect("seated");
-    let limits = hub.rate_limits(web);
-    assert_eq!(limits.len(), 1, "one sign-in");
-    assert!(!limits[0].1.is_empty(), "its budgets");
-    assert!(!hub.expired(web), "not spent");
-
-    let verdict = captured_link(
-        rt.handle(),
-        &Vendors::builtin(),
-        Some(&hub),
-        hub.egress(),
-        &pass,
-        taji_robinhood_web::provider(),
-        ("other", "device"),
-    );
-    assert_eq!(verdict, KeyVerdict::Accepted);
-    let aapl: Subject = "equity:AAPL".parse().expect("a subject");
-    assert_eq!(
-        first.ended(&aapl).as_deref(),
-        Some("the robinhood-web sign-in changed")
-    );
-    assert_eq!(hub.rate_limits(web).len(), 1, "the new sign-in's");
-}
-
-/// An equity's depth is one feed, and its book reaches the consumer whole:
-/// an `NTV` snapshot shaped as the md socket sends one (begun on a `NaN`-sized
-/// order, ended on an `UNDEFINED` row flagged end and removal), its figures
-/// made up, off a fake md socket.
-#[test]
-fn a_one_feed_ask_streams_the_robinhood_web_book() {
-    use arrow::array::AsArray;
-    use futures_util::{SinkExt as _, StreamExt as _};
-    use taji_brokerage::egress::harness;
-    use taji_plugin::vendor::captured::{DEVICE_TOKEN, REFRESH_TOKEN};
-    use taji_robinhood_web::client::WebClient;
-    use tokio_tungstenite::tungstenite::Message;
-    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-    use tokio_tungstenite::tungstenite::http::HeaderValue;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let listener = rt
-        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .expect("a local port");
-    let md = format!(
-        "ws://{}/marketdata/streaming/legend/v2/",
-        listener.local_addr().expect("bound")
-    );
-    let order = |flags: u64, index: &str, side: &str, price: Value, size: Value| json!({"eventFlags": flags, "eventSymbol": "AAPL", "eventType": "Order", "index": index, "price": price, "sequence": 0, "side": side, "size": size, "time": 1_700_000_000_000_i64});
-    let snapshot = json!([
-        order(4, "10000000000000006", "BUY", json!(100.5), json!("NaN")),
-        order(0, "10000000000000005", "BUY", json!(100.25), json!(5.0)),
-        order(0, "10000000000000004", "SELL", json!(103.0), json!(1.0)),
-        order(0, "10000000000000003", "BUY", json!(100.5), json!(100.0)),
-        order(0, "10000000000000002", "SELL", json!(102.0), json!(20.0)),
-        order(
-            10,
-            "10000000000000001",
-            "UNDEFINED",
-            json!("NaN"),
-            json!("NaN")
-        ),
-    ]);
-    rt.spawn(async move {
-        let Ok((tcp, _)) = listener.accept().await else {
-            return;
-        };
-        // tungstenite's callback signature, not ours.
-        #[allow(clippy::result_large_err)]
-        let bearer = |_: &Request, mut resp: Response| {
-            resp.headers_mut()
-                .insert("sec-websocket-protocol", HeaderValue::from_static("bearer"));
-            Ok(resp)
-        };
-        let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, bearer).await else {
-            return;
-        };
-        while let Some(Ok(message)) = ws.next().await {
-            let Message::Text(text) = message else {
-                continue;
-            };
-            let frame: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
-            let answer = match frame["type"].as_str() {
-                Some("AUTH") => json!({"type": "AUTH_STATE", "channel": 0, "state": "AUTHORIZED"}),
-                Some("CHANNEL_REQUEST") => {
-                    json!({"type": "CHANNEL_OPENED", "channel": frame["channel"], "service": "FEED"})
-                }
-                Some("FEED_SUBSCRIPTION") if frame["channel"] == 11 => {
-                    json!({"type": "FEED_DATA", "channel": 11, "data": snapshot})
-                }
-                _ => continue,
-            };
-            let _ = ws.send(Message::text(answer.to_string())).await;
-        }
-    });
-    let rest = rt.block_on(async {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/oauth2/token/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "access-1", "refresh_token": "refresh-2", "expires_in": 734_000,
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/token/v1/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "status": "SUCCESS",
-                "data": {"status": "SUCCESS", "data": {
-                    "token": "dx-token", "wss_url": md, "expiration": "x",
-                    "ttl_ms": "14400000", "dxfeed_id": "x",
-                }},
-            })))
-            .mount(&server)
-            .await;
-        server
-    });
-    let pair = [(DEVICE_TOKEN, "device-1"), (REFRESH_TOKEN, "refresh-1")];
-    let (_, login) = harness::fixed(
-        taji_robinhood_web::ID,
-        &[DEVICE_TOKEN, REFRESH_TOKEN],
-        &pair,
-    );
-    let client = WebClient::new(login)
-        .expect("a client")
-        .at(&rest.uri(), &md);
-    let web = Arc::new(taji_robinhood_web::source::RobinhoodWeb::on(client));
-    let sources = robinhood_web_over(web.clone());
-    let hub = Hub::sourced(Vec::new(), sources, rt.handle().clone(), Store::temp());
-    hub.probe_source(taji_robinhood_web::provider());
-    let ask = stream::TickAsk {
-        class: taji_brokerage::InstrumentClass::Equity,
-        product: DataProduct::Depth,
-        asked: it("equity:AAPL"),
-        from: None,
-        expiry: None,
-        right: None,
-        strike_min: None,
-        strike_max: None,
-        words: Default::default(),
-        session: EquitySession::H24,
-    };
-    let (tx, mut rx) = crate::hub::tick_channel(8);
-    let cx = hub.cx(taji_robinhood_web::provider());
-    let _book = plugin::Source::open_ticks(&*web, &cx, &ask, tx).expect("web streams depth");
-    let event = rt
-        .block_on(async { tokio::time::timeout(fake::HANG, rx.recv()).await })
-        .expect("a book in time");
-    let Ok(TickEvent::Batch(batch)) = event else {
-        panic!("a depth frame: {event:?}");
-    };
-    let sides: Vec<&str> = batch
-        .column_by_name("side")
-        .expect("side")
-        .as_string::<i32>()
-        .iter()
-        .map(Option::unwrap)
-        .collect();
-    let prices = batch
-        .column_by_name("price")
-        .expect("price")
-        .as_primitive::<arrow::datatypes::Decimal128Type>();
-    let prices: Vec<String> = (0..batch.num_rows())
-        .map(|i| {
-            taji_brokerage::read::dec_at(prices, i)
-                .expect("a price")
-                .normalize()
-                .to_string()
-        })
-        .collect();
-    assert_eq!(sides, ["bid", "bid", "ask", "ask"]);
-    assert_eq!(
-        prices,
-        ["100.5", "100.25", "102", "103"],
-        "bids best first, asks best first"
     );
 }
 
@@ -25264,7 +24393,6 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
         taji_tradestation::provider(),
         taji_databento::provider(),
         taji_robinhood::provider(),
-        taji_robinhood_web::provider(),
         taji_massive::provider(),
         taji_ibkr::provider(),
         taji_schwab::provider(),
@@ -25289,9 +24417,6 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
                 }
                 p if p == taji_robinhood::provider() => {
                     matches!(c, C::Equity | C::Option | C::Index)
-                }
-                p if p == taji_robinhood_web::provider() => {
-                    matches!(c, C::Equity | C::Option | C::Index | C::Future | C::Crypto)
                 }
                 p if p == taji_yahoo::provider() => matches!(
                     c,
@@ -25326,7 +24451,7 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
 /// the hour tiers asked native, every other (provider, class, session) folded
 /// from the vendor's 30m size, Databento's equity extended and futures 4h,
 /// Massive's and Yahoo's futures and forex 4h, Alpaca's and IBKR's equity
-/// extended 4h and Robinhood's 4h (web's but crypto's) from their native 1h.
+/// extended 4h and Robinhood's 4h from their native 1h.
 #[test]
 fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
     use EquitySession as S;
@@ -25346,11 +24471,6 @@ fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
         (taji_tradestation::provider(), C::Future, S::Regular, H4),
         (taji_robinhood::provider(), C::Equity, S::Extended, H1),
         (taji_robinhood::provider(), C::Equity, S::H24, H1),
-        (taji_robinhood_web::provider(), C::Equity, S::Extended, H1),
-        (taji_robinhood_web::provider(), C::Equity, S::H24, H1),
-        (taji_robinhood_web::provider(), C::Future, S::Regular, H1),
-        (taji_robinhood_web::provider(), C::Crypto, S::Regular, H1),
-        (taji_robinhood_web::provider(), C::Crypto, S::Regular, H4),
         (taji_massive::provider(), C::Equity, S::Extended, H1),
         (taji_massive::provider(), C::Equity, S::Extended, H4),
         (taji_massive::provider(), C::Future, S::Regular, H1),
@@ -25539,7 +24659,7 @@ fn an_index_1m_read_ends_at_its_1610_close() {
         };
         let bars = shaped(
             &ask,
-            taji_robinhood_web::provider(),
+            taji_ibkr::provider(),
             InstrumentClass::Index,
             tape.clone(),
             Timeframe::OneMinute,
@@ -28091,4 +27211,114 @@ fn a_read_outlived_by_its_runtime_waits_rather_than_panics() {
         let waited = tokio::time::timeout(std::time::Duration::from_millis(200), read).await;
         assert!(waited.is_err(), "the read ended: {waited:?}");
     });
+}
+
+/// A keyless source that records each [`plugin::Source::switch`] it is told.
+struct Switched(&'static plugin::Facts, Mutex<Vec<bool>>);
+
+impl Switched {
+    fn told(&self) -> Vec<bool> {
+        lock(&self.1).clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl plugin::Source for Switched {
+    fn facts(&self) -> &'static plugin::Facts {
+        self.0
+    }
+
+    fn seat(&self, _: &plugin::Cx) -> Option<plugin::Seated> {
+        Some(plugin::Seated {
+            history: None,
+            live: None,
+            kept: true,
+        })
+    }
+
+    async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+        None
+    }
+
+    async fn read(&self, _: &plugin::Cx, _: &Unit) -> Result<Value, VendorError> {
+        Err(VendorError::NoSource("no reads".into()))
+    }
+
+    fn switch(&self, _: &plugin::Cx, on: bool) {
+        lock(&self.1).push(on);
+    }
+}
+
+/// A hub booted over a [`Switched`] source under `facts` with `off`'s ids off,
+/// the source and its provider.
+fn switched(
+    dir: &Path,
+    facts: &'static plugin::Facts,
+    off: &[&str],
+) -> (Arc<Hub>, Arc<Switched>, ProviderId) {
+    let source = Arc::new(Switched(facts, Mutex::default()));
+    let vendors = Vendors::of(vec![source.clone()], Vec::new());
+    let p = ProviderId::from_wire(facts.id).expect("registered");
+    let off = (off.iter())
+        .filter_map(|id| ProviderId::from_wire(id))
+        .collect();
+    let config = config_on(dir, None, &[], Egress::new());
+    let hub = Hub::boot_off(&config, tokio::runtime::Handle::current(), &vendors, off);
+    (hub, source, p)
+}
+
+/// A source whose data is off at boot is told it is not read, never that it is.
+#[tokio::test]
+async fn a_source_booted_off_is_told_false_and_never_true() {
+    static OFF_AT_BOOT: plugin::Facts = plugin::Facts {
+        id: "switch-booted-off",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, p) = switched(dir.path(), &OFF_AT_BOOT, &[OFF_AT_BOOT.id]);
+    assert!(!hub.linked().contains(&p));
+    assert!(!source.told().is_empty());
+    assert!(source.told().iter().all(|on| !on), "{:?}", source.told());
+}
+
+/// Switching a seated source's data off then on tells it false then true.
+#[tokio::test]
+async fn data_off_then_on_tells_false_then_true() {
+    static TOGGLED: plugin::Facts = plugin::Facts {
+        id: "switch-toggled",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, p) = switched(dir.path(), &TOGGLED, &[]);
+    assert_eq!(source.told(), [true]);
+    hub.data_off(vec![p]);
+    hub.data_off(Vec::new());
+    assert_eq!(source.told(), [true, false, true]);
+}
+
+/// A source taken off the hub is told it is no longer read.
+#[tokio::test]
+async fn an_unseated_source_is_told_false() {
+    static UNSEATED: plugin::Facts = plugin::Facts {
+        id: "switch-unseated",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, p) = switched(dir.path(), &UNSEATED, &[]);
+    hub.unseat_source(p, "taken out");
+    assert_eq!(source.told(), [true, false]);
+}
+
+/// `data_off` tells only a provider whose membership in the list changed.
+#[tokio::test]
+async fn data_off_tells_nothing_to_a_provider_it_does_not_toggle() {
+    static KEPT_ON: plugin::Facts = plugin::Facts {
+        id: "switch-kept-on",
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, source, _) = switched(dir.path(), &KEPT_ON, &[]);
+    hub.data_off(vec![taji_yahoo::provider()]);
+    hub.data_off(Vec::new());
+    assert_eq!(source.told(), [true]);
 }

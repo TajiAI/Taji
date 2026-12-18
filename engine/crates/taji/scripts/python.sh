@@ -161,7 +161,7 @@ rm -rf "$PY"
 mkdir -p "$PY" "$STAGE/bin"
 ENV=$PY/envs/$NAME
 
-# The wheels' platform is the package's floor (macOS 26, glibc 2.39), never the build host's.
+# The wheels' platform is the package's floor (macOS 27, glibc 2.39), never the build host's.
 case $OS in
     mac)
         standalone aarch64-apple-darwin
@@ -169,7 +169,7 @@ case $OS in
         tar -xzf "$ARCHIVE" -C "$PY" --strip-components 1
         STDLIB=$PY/lib/python3.15
         PLATFORM=aarch64-apple-darwin
-        export MACOSX_DEPLOYMENT_TARGET=26.0 ;;
+        export MACOSX_DEPLOYMENT_TARGET=27.0 ;;
     linux)
         standalone x86_64-unknown-linux-gnu
         standalone_licences x86_64-unknown-linux-gnu

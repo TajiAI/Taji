@@ -797,9 +797,10 @@ mod tests {
         };
         let argv = ["/bin/sleep".to_string(), "600".into()];
         let said = checked(&argv, dir.path(), &policy, Backend::Unsandboxed, &runs);
-        assert_eq!(
-            said.err(),
-            Some("sleep: ceiling: memory past 1024 bytes".into())
+        let said = said.err().unwrap_or_default();
+        assert!(
+            said.starts_with("sleep: ceiling: memory ") && said.ends_with(" past 1024 bytes"),
+            "{said}"
         );
     }
 

@@ -35,7 +35,7 @@ defaults:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -98,7 +98,7 @@ jobs:
 
   mac-build:
     needs: check
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 120
     permissions:
       contents: read
@@ -136,7 +136,7 @@ jobs:
 
   mac-sign:
     needs: mac-build
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 60
     environment: release
     permissions:
@@ -225,60 +225,19 @@ jobs:
             security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
           fi
 
+  # The Windows package is built once: by platforms.yml's stage-windows-build where platforms runs, else here.
   windows-build:
     needs: check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      XWIN_VERSION: "17"
-      XWIN_SDK_VERSION: "10.0.26100"
-      XWIN_CRT_VERSION: "14.44.17.14"
+    if: needs.check.outputs.platforms == 'passed'
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-        with:
-          cache: false
-          install_args: --locked
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: false
-      - run: rustup toolchain install
-      # cargo-xwin builds for it; rust-toolchain.toml does not list it.
-      - run: rustup target add x86_64-pc-windows-msvc
-      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
-      - run: make setup
-      - run: cargo install --locked --features cli cargo-about@0.9.3
-      - run: cargo install --locked cargo-xwin@0.24.1
-      # The image's clang stops at 18 and the MSVC STL wants 19 (stage.sh); 21 is the version release builds use.
-      - name: Install LLVM 21's clang-cl and lld-link
-        env:
-          LLVM: LLVM-21.1.8-Linux-X64
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/$LLVM.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM.tar.xz"
-          echo "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b  $RUNNER_TEMP/$LLVM.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/$LLVM.tar.xz" -C "$RUNNER_TEMP"
-          rm "$RUNNER_TEMP/$LLVM.tar.xz"
-          echo "$RUNNER_TEMP/$LLVM/bin" >> "$GITHUB_PATH"
-      - run: bash engine/crates/taji/scripts/package.sh windows build
-        env:
-          TAJI_COMMIT: ${{ github.sha }}
-      - run: tar -cf target/Taji-windows-unsigned.tar -C target Taji-win32-x64
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: target/Taji-windows-unsigned.tar
-          archive: false
-          retention-days: 1
+    uses: ./.github/workflows/windows-package.yml # zizmor: ignore[self-repository]
 
   windows-sign:
-    needs: windows-build
-    runs-on: ubuntu-24.04
+    needs: [platforms, windows-build]
+    # Taji-windows-unsigned.tar is in this run from whichever of the two built it; a failed platforms run signs nothing.
+    if: ${{ !cancelled() && (needs.platforms.result == 'success' || needs.windows-build.result == 'success') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
     permissions:
@@ -334,7 +293,7 @@ jobs:
   # runs nowhere one is held.
   mac-smoke:
     needs: mac-sign
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -367,7 +326,9 @@ jobs:
 
   windows-smoke:
     needs: windows-sign
-    runs-on: windows-2025
+    # windows-sign's `if` runs it past a skipped ancestor, which the default `success()` would skip this for.
+    if: ${{ !cancelled() && needs.windows-sign.result == 'success' }}
+    runs-on: windows-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -397,7 +358,7 @@ jobs:
   # No secret: the .deb is unsigned (dpkg checks none), so the attestation and SHA256SUMS are its check.
   linux-build:
     needs: check
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read
@@ -433,7 +394,7 @@ jobs:
   # third-party code, so they must be the commit's own, byte for byte.
   linux-attest:
     needs: linux-build
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -469,7 +430,7 @@ jobs:
   # Stock Ubuntu: the user-namespace restriction stays on, as a user's is.
   linux-smoke:
     needs: linux-attest
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -530,7 +491,7 @@ jobs:
   # docs/contribute/testing.md names the globs. Too heavy for every pull request, so a release runs it.
   scenes:
     needs: check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -562,7 +523,7 @@ jobs:
   # Every scene plays and settles in the production build: `eiddump.ts` exits 1 on any `!error` row.
   eiddump:
     needs: check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -594,7 +555,7 @@ jobs:
       needs.windows-smoke.result == 'success' && needs.linux-smoke.result == 'success' && needs.scenes.result == 'success' &&
       needs.eiddump.result == 'success' && (needs.platforms.result == 'success' ||
       needs.platforms.result == 'skipped' && needs.check.outputs.platforms == 'passed')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write

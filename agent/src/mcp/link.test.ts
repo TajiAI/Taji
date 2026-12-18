@@ -3,7 +3,7 @@
 // `stdio.test.ts`, one line per field.
 import { expect, test } from "bun:test";
 import linkedNode from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
-import { choose, type Credential, dataLink, FORMS, type Link, linked, menu, remoteForm, voiceLink } from "./link";
+import { choose, type Credential, dataLink, FORMS, formState, type Link, linked, menu, remoteForm, voiceLink } from "./link";
 import type { Wire } from "./wire";
 
 /** One account row, as `link.accounts` holds it. `tail` is the venue's last four. */
@@ -41,8 +41,8 @@ test("the menu numbers every form in declaration order and ends with done", () =
     "3  databento          not linked",
     "4  massive            not linked",
     "5  alpaca-live",
-    "6  robinhood-agentic",
-    "7  robinhood-web      not linked",
+    "6  tradestation-live",
+    "7  robinhood-agentic",
     "8  ibkr-paper",
     "9  ibkr-live",
     "10  schwab",
@@ -69,6 +69,16 @@ test("the menu says what is linked beside the form that linked it", () => {
   expect(live[4]).toContain("linked · 999000001");
 });
 
+test("each TradeStation form lists only its own env's accounts", () => {
+  const link = {
+    ...NOTHING,
+    venues: { tradestation: { provider: "tradestation", method: "oauth", tier: null, sealed: { paper: true, live: true }, source: "vault" } },
+    accounts: [row("tradestation", false, "SIM1", "paper"), row("tradestation", true, "LIVE1", "live")],
+  } as Link;
+  expect(formState(link, FORMS["tradestation-sim"]!)).toBe("linked · SIM1");
+  expect(formState(link, FORMS["tradestation-live"]!)).toBe("linked · LIVE1");
+});
+
 test("the schwab row lists its live accounts and says when the sign-in is due", () => {
   const schwab = (relink: boolean) =>
     menu({
@@ -91,8 +101,8 @@ test("a number is its form; done, an empty line and anything else end the loop",
   expect(choose("3")).toBe("databento");
   expect(choose("4")).toBe("massive");
   expect(choose("5")).toBe("alpaca-live");
-  expect(choose("6")).toBe("robinhood-agentic");
-  expect(choose("7")).toBe("robinhood-web");
+  expect(choose("6")).toBe("tradestation-live");
+  expect(choose("7")).toBe("robinhood-agentic");
   expect(choose("8")).toBe("ibkr-paper");
   expect(choose("9")).toBe("ibkr-live");
   expect(choose("10")).toBe("schwab");
@@ -207,20 +217,6 @@ test("a data link whose budget is never set exits 1 and posts once", async () =>
     dataLink(taji, DATABENTO, { key: "db-key" }, async () => {}, async () => false, async () => {}),
   ).rejects.toMatchObject({ code: 1, message: expect.stringContaining("No data budget") });
   expect(posts()).toBe(1);
-});
-
-test("the robinhood-web form posts the captured pair as a data link", async () => {
-  const posted: unknown[] = [];
-  const taji: Wire = {
-    ...fake({ status: 200, body: null }).taji,
-    async verb(node: string, verb: string, body: unknown) {
-      posted.push([node, verb, body]);
-      return { status: 200, body: { node: "link" } };
-    },
-  };
-  const web = FORMS["robinhood-web"] as Credential & { provider: string };
-  expect(await dataLink(taji, web, { key: "refresh", secret: "device" })).toMatchObject({ ok: true });
-  expect(posted).toEqual([["link/data", "link", { provider: "robinhood-web", key: "refresh", secret: "device" }]]);
 });
 
 test("a voice form posts its provider and the key to voice/link, and carries the arm's refusal", async () => {

@@ -5,6 +5,12 @@
 
 use taji_ta::window_variance;
 
+/// `x²` as one product, as `taji_ta`'s streams square: unoptimized, `powi(2)` is the C runtime's `pow` on
+/// x86_64-pc-windows-msvc, which can round otherwise.
+fn sq(x: f64) -> f64 {
+    x * x
+}
+
 /// Mean of `src[i-window+1 ..= i]` by a running sum; NaN for `i < window-1`
 /// and while a non-finite value is in the window. O(n).
 #[must_use]
@@ -98,7 +104,7 @@ pub fn alma(src: &[f64], window: usize, offset: f64, sigma: f64) -> Vec<f64> {
     let m = offset * (window - 1) as f64;
     let s = window as f64 / sigma;
     let w: Vec<f64> = (0..window)
-        .map(|k| libm::exp(-((k as f64 - m).powi(2)) / (2.0 * s * s)))
+        .map(|k| libm::exp(-sq(k as f64 - m) / (2.0 * s * s)))
         .collect();
     let norm: f64 = w.iter().sum();
     for i in (window - 1)..n {
@@ -444,7 +450,7 @@ pub fn linreg(src: &[f64], window: usize, offset: i64) -> Vec<f64> {
     }
     let w = window as f64;
     let mean_x = (w - 1.0) / 2.0;
-    let var_x: f64 = (0..window).map(|k| (k as f64 - mean_x).powi(2)).sum();
+    let var_x: f64 = (0..window).map(|k| sq(k as f64 - mean_x)).sum();
     for i in (window - 1)..n {
         let ys = &src[i + 1 - window..=i];
         let mean_y = ys.iter().sum::<f64>() / w;
@@ -498,10 +504,10 @@ pub fn correlation(a: &[f64], b: &[f64], window: usize) -> Vec<f64> {
         let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
         for (x, y) in xs.iter().zip(ys) {
             sxy += (x - mx) * (y - my);
-            sxx += (x - mx).powi(2);
-            syy += (y - my).powi(2);
+            sxx += sq(x - mx);
+            syy += sq(y - my);
         }
-        let den = (sxx * syy).sqrt();
+        let den = libm::sqrt(sxx * syy);
         if den > 0.0 {
             out[i] = sxy / den;
         }

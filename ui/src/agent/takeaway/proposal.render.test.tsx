@@ -40,7 +40,7 @@ const { chooseBook, legTicketDrawn, queryClient } = await import("@taji/plugin/w
 const { TicketBody } = await import("../../trade/Ticket");
 const { ProposalCard, useProposed } = await import("./Proposal");
 
-const ROW = { id: ACCOUNT, brokerage: "robinhood-web", alias: "Robinhood ····4417", tail: "4417", live: false, bound: true, state: "bound", classes: ["equity"] } as AccountRow;
+const ROW = { id: ACCOUNT, brokerage: "robinhood-agentic", alias: "Robinhood ····4417", tail: "4417", live: false, bound: true, state: "bound", classes: ["equity"] } as AccountRow;
 const REV = "01a1d1b3-aa55-76d7-a9a4-000000000001";
 /** The sent order's id, fresh per test: a forgotten order stays hidden for the window's life. */
 let ORDER = "";

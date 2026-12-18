@@ -1188,7 +1188,8 @@ fn an_installed_plugins_sidecar_past_its_ceiling_is_ended() {
         process.start().await.unwrap();
         let breached = "taji: exited (ceiling: memory past 64 MiB)";
         until_async("the sidecar past its ceiling ended", || {
-            lines(&state, "run/sidecar-side.log", breached) >= 1
+            let log = std::fs::read_to_string(home(&state, "run/sidecar-side.log"));
+            common::unmeasured(&log.unwrap_or_default()).contains(breached)
         })
         .await;
         assert!(process.up(), "its process runs on");

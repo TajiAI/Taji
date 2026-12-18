@@ -38,7 +38,7 @@ env:
 
 jobs:
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -81,7 +81,7 @@ jobs:
   test-linux:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -164,12 +164,12 @@ jobs:
           exec sg offline -c "$(printf '%q ' "$@")"
           EOF
           sudo chmod +x /usr/local/bin/offline
-      # Stage 1 first: a unit failure ends the shard before stage 2 runs. Stage 2 less the TypeScript plugins' suite,
-      # which the `bun` step runs whole.
+      # Stage 1 first: a unit failure ends the shard before stage 2 runs. Stage 2 less the TypeScript plugins' and the
+      # armed children's suites, which the `bun` and `armed` steps run whole.
       - if: needs.changes.outputs.warm != 'true'
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile unit "${scope[@]}" --partition "$PARTITION" --no-tests=warn ${FILTER:+-E "$FILTER"}
       - if: needs.changes.outputs.warm != 'true'
-        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile heavy "${scope[@]}" --partition "$PARTITION" --no-tests=warn -E "not binary_id(taji-host::heavy_bun)${FILTER:+ & ($FILTER)}"
+        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile heavy "${scope[@]}" --partition "$PARTITION" --no-tests=warn -E "not (binary_id(taji-host::heavy_bun) | binary_id(taji-host::heavy_armed))${FILTER:+ & ($FILTER)}"
       # Each stage's results and times, kept for the slow and flaky ones: nextest writes them, failed or not.
       - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -212,6 +212,18 @@ jobs:
           path: target/nextest/ci/junit.xml
           retention-days: 14
           if-no-files-found: ignore
+      # taji-host's armed children (tests/armed.rs) under bubblewrap, in one shard so one log holds the suite. On Linux it
+      # fails without bubblewrap, so it runs only where the system packages laid it; it runs whatever the shards said.
+      - name: armed
+        if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn -E "binary_id(taji-host::heavy_armed)${FILTER:+ & ($FILTER)}"
+      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-linux-armed
+          path: target/nextest/ci/junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
       - run: git diff --exit-code
       - &sccache-stats
         if: always()
@@ -222,8 +234,9 @@ jobs:
   test-extras:
     needs: changes
     if: (needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true') && needs.changes.outputs.warm != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    # strategy_gate.sh builds taji's and taji-open's tests on top of the gates before it.
+    timeout-minutes: 90
     env:
       RUSTC_WRAPPER: sccache
       SCOPE: ${{ needs.changes.outputs.scope }}
@@ -273,6 +286,10 @@ jobs:
       - if: needs.changes.outputs.gates == 'true'
         run: cargo fetch --locked
         working-directory: docs/plugins/examples/sidecars/sidecars
+      # strategy_gate.sh's: the root's dev-dependencies, as it builds taji-open's headless example and tests, and the
+      # strategy example's, which its rows build offline.
+      - if: needs.changes.outputs.gates == 'true'
+        run: cargo fetch --locked && (cd docs/plugins/examples/strategy/strategy && cargo fetch --locked)
       - *offline
       - if: needs.changes.outputs.code == 'true'
         run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
@@ -303,13 +320,17 @@ jobs:
       # fewer. It runs on /tmp: `offline` is setuid `sg`, which drops TMPDIR.
       - if: needs.changes.outputs.gates == 'true'
         run: offline bash engine/crates/taji/scripts/sidecar_gate.sh
+      # A strategy proposed, armed, trading on taji_sim, halted, crashed and tampered with, its armed child under
+      # bubblewrap; it builds and tests taji-open, taji and taji-trading itself.
+      - if: needs.changes.outputs.gates == 'true'
+        run: offline bash engine/crates/taji/scripts/strategy_gate.sh
       - run: git diff --exit-code
       - *sccache-stats
 
   test-ts:
     needs: changes
     if: needs.changes.outputs.ts == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -346,7 +367,7 @@ jobs:
   docs:
     needs: changes
     if: needs.changes.outputs.docs == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -366,7 +387,7 @@ jobs:
   lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       RUSTC_WRAPPER: sccache
@@ -411,7 +432,7 @@ jobs:
   workspaces:
     needs: changes
     if: needs.changes.outputs.workspaces == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -447,7 +468,7 @@ jobs:
 
   licences:
     if: github.event_name != 'push'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -476,7 +497,7 @@ jobs:
   sidecar:
     needs: changes
     if: github.event_name != 'push' && needs.changes.outputs.sidecar == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
       run:
@@ -502,7 +523,7 @@ jobs:
 
   workflows:
     if: github.event_name != 'push'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -538,7 +559,7 @@ jobs:
   ci-pass:
     if: always()
     needs: [changes, test-linux, test-extras, test-ts, docs, lint, workspaces, licences, sidecar, workflows, windows]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:

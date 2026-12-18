@@ -48,6 +48,11 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
         "iv",
         "open_interest"
       ]
+    },
+    {
+      "product": "bars",
+      "span": "history",
+      "optional": true
     }
   ],
   "uses": [],
@@ -62,7 +67,6 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
             "alpaca",
             "massive",
             "robinhood-agentic",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "unusual-whales",
@@ -70,7 +74,8 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "short": "Needs a source · Alpaca, Massive +5"
     },
     {
       "class": "index",
@@ -82,7 +87,6 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
             "alpaca",
             "massive",
             "robinhood-agentic",
-            "robinhood-web",
             "schwab",
             "tradestation",
             "unusual-whales",
@@ -90,7 +94,8 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           ]
         }
       ],
-      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Robinhood Web, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance"
+      "sentence": "Needs option chains on options: link Alpaca, Massive, Robinhood Agentic, Schwab, TradeStation or Unusual Whales or turn on Yahoo Finance",
+      "short": "Needs a source · Alpaca, Massive +5"
     },
     {
       "class": "future",
@@ -101,7 +106,8 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
           "providers": []
         }
       ],
-      "sentence": "Needs option chains on future options: no provider serves it"
+      "sentence": "Needs option chains on future options: no provider serves it",
+      "short": "Not available"
     }
   ],
   "schema": {

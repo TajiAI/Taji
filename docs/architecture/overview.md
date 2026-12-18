@@ -102,8 +102,8 @@ At a headless boot the kernel compares that `digest` with the one in the Taji ho
 
 | OS | State |
 |---|---|
-| macOS | Apple Silicon, macOS 26 or later; `make dev` builds and opens the window. |
-| Linux | x64. Builds and tests in CI on Ubuntu 24.04 (`.github/workflows/ci.yml`), the plugin sandbox (bubblewrap) included; [Build from source](../guide/install.md) names Debian 13. |
+| macOS | Apple Silicon, macOS 27 or later; `make dev` builds and opens the window. |
+| Linux | x64. Builds and tests in CI on GitHub's latest Ubuntu (`.github/workflows/ci.yml`), the plugin sandbox (bubblewrap) included; [Build from source](../guide/install.md) names Debian 13. |
 | Windows | Windows 11 24H2, build 26100.9278 or later (x64), the plugin sandbox's floor (`engine/crates/taji-host/src/sandbox.rs`). The release workflow builds and signs its installer; `.github/workflows/platforms.yml` tests it nightly and before a release, the sandbox suite on Windows 11 arm64. Steps: [Build from source](../guide/install.md#windows). |
 
 ## See also

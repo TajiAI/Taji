@@ -243,6 +243,41 @@ test("arrow keys rove a card's rows: one tab stop per card, ↑/↓ and Home/End
   }
 });
 
+test("a down row's Reopen posts `link/data/reopen` with its provider and does not open its page", async () => {
+  const posts: [string, unknown][] = [];
+  const real = globalThis.fetch;
+  // A read stays on its way, as the file's other tests hold it; a verb answers 200.
+  globalThis.fetch = ((url: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return new Promise<Response>(() => {});
+    posts.push([String(url), JSON.parse(String(init.body))]);
+    return Promise.resolve(Response.json({}));
+  }) as unknown as typeof fetch;
+  try {
+    const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, gcTime: Infinity, staleTime: Infinity } } });
+    activeClient = client;
+    client.setQueryData(["read", "link/forms"], forms);
+    client.setQueryData(["read", "plugins"], root.plugins);
+    client.setQueryData(["read", "data/coverage"], coverage);
+    client.setQueryData(["read", "data/coverage/equity"], equity);
+    client.setQueryData(["read", "data/panels"], panels);
+    client.setQueryData(["read", "data/liveness"], { state: "live", last_tick_utc: null, upstreams: [], down: [{ provider: "edgar", reason: "Sign in to EDGAR in its window", reopen: true }] });
+    host = document.body.appendChild(document.createElement("div"));
+    mounted = createRoot(host);
+    await act(async () =>
+      mounted!.render(
+        <QueryClientProvider client={client}>
+          <Connections link={linked as unknown as LinkNode} onAgent={() => {}} />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => host!.querySelector<HTMLElement>('[data-eid="prov.edgar.reopen"]')!.click());
+    expect(posts.filter(([url]) => url.endsWith("/verb/link/data/reopen")).map(([, body]) => body)).toEqual([{ provider: "edgar" }]);
+    expect(host.querySelector('[data-eid="prov.page.edgar"]')).toBeNull();
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test("a row's Delayed chip is the kernel's delays: late on every class it serves, Delayed; on some, those classes", async () => {
   const { FRESHNESS } = await import("../../mock/fixtures");
   const { setProviders } = await import("@taji/kit/link/forms");

@@ -230,9 +230,12 @@ fn sources() -> Vec<(String, String)> {
         for file in std::fs::read_dir(dir).unwrap() {
             let path = file.unwrap().path();
             if path.extension().is_some_and(|e| e == "rs") {
-                let name = path.strip_prefix(checkout()).unwrap();
+                let name = (path.strip_prefix(checkout()).unwrap().components())
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 let text = std::fs::read_to_string(&path).unwrap();
-                found.push((name.display().to_string(), text));
+                found.push((name, text));
             }
         }
     }

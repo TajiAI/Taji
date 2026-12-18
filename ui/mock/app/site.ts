@@ -394,6 +394,7 @@ export const feeds = (n: number): components["schemas"]["Liveness"] => ({
   state: "live",
   last_tick_utc: NOW,
   upstreams: FEEDS.slice(0, n).map((one) => ({ ...one, state: "live", last_tick_utc: NOW })),
+  down: [],
 });
 
 type Link = components["schemas"]["Link"];

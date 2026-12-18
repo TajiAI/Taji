@@ -209,6 +209,8 @@ test("under reduced motion every fact, the aside and next show at once", async (
 });
 
 test("Dismiss and Escape post the shown desk and the at_utc of the takeaway they saw", async () => {
+  // The reveal's timers would fire between the presses on a slow runner, outside act.
+  reduced = true;
   await mount(HELD);
   await press(document.querySelector('[data-eid="agent.takeaway.dismiss"]')!);
   await press(card()!, "Escape");
@@ -365,7 +367,7 @@ test("with no chat that posted it, an ask posts nothing: it goes onto the desk's
 
 const ACCOUNT = "robinhood_4417";
 const TICKET = `trading/${ACCOUNT}/ticket`;
-const ROW = { id: ACCOUNT, brokerage: "robinhood-web", alias: "Robinhood ····4417", tail: "4417", live: false, bound: true, state: "bound", classes: ["equity"] } as AccountRow;
+const ROW = { id: ACCOUNT, brokerage: "robinhood-agentic", alias: "Robinhood ····4417", tail: "4417", live: false, bound: true, state: "bound", classes: ["equity"] } as AccountRow;
 const AGENT_FACE = {
   staged: true,
   rev: "01a1d1b3-aa55-76d7-a9a4-000000000001",
