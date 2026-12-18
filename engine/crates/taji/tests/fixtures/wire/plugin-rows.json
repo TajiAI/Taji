@@ -295,12 +295,25 @@
     "card": {
       "cost": "Free",
       "feed": "Real-time",
-      "needs": "Robinhood sign-in",
+      "needs": "Robinhood Agentic account",
       "value": "Agentic Trading account"
     },
     "id": "robinhood-agentic",
     "layers": [],
-    "name": "Robinhood",
+    "name": "Robinhood Agentic",
+    "products": [],
+    "version": "0.1.0"
+  },
+  "robinhood-web": {
+    "card": {
+      "cost": "Free",
+      "feed": "Live",
+      "needs": "Robinhood web sign-in",
+      "value": "Your Robinhood market data, no orders"
+    },
+    "id": "robinhood-web",
+    "layers": [],
+    "name": "Robinhood Web",
     "products": [],
     "version": "0.1.0"
   },
@@ -315,7 +328,7 @@
   "schwab": {
     "card": {
       "cost": "Free",
-      "feed": "Real-time",
+      "feed": "Real-time if entitled",
       "needs": "Schwab API app",
       "value": "Your Schwab account, weekly sign-in"
     },

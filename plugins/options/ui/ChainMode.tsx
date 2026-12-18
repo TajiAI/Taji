@@ -10,7 +10,7 @@ import { useCompact } from "@taji/kit/shell/compact";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import type { DraftNode, SpreadLeg } from "@taji/kit/trade/ticket";
 import { Dropdown, Updown } from "@taji/kit/ui/Select";
-import { Refused, STAGE_LOADING, trackTerms, useNode, useStage, verb } from "@taji/plugin";
+import { Refused, STAGE_LOADING, trackTerms, Unserved, useNode, useStage, verb } from "@taji/plugin";
 import { legTicketDrawn, useBookAccount } from "@taji/plugin/window";
 import { INDICATIVE } from "@taji/kit/options/surface";
 import Act from "@taji/kit/ui/Act";
@@ -222,7 +222,7 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
         </div>
         <div className="oxp-table" data-eid="options.table" ref={phoneTable}>
           {listing.error ? (
-            <p className="ox-said">{listing.error instanceof Refused ? refusalLine(listing.error.status, listing.refusal) : listing.error.message}</p>
+            <Unserved label="The option chain" product="chains" cls="option" error={listing.error} eid="options.unserved" />
           ) : !listing.data ? (
             <p className="ox-said" data-eid="options.listing.loading">
               Loading {underlying} expiries

@@ -10,8 +10,6 @@
 //! whatever span it is asked. Not here: a backfill whose bought days `scan`
 //! reads.
 
-use std::process::Command;
-
 use serde_json::{Value, json};
 
 use super::*;
@@ -19,44 +17,6 @@ use super::*;
 /// 2026-12-01 00:00 New York, a Tuesday of [`CLOCK`]'s week: the backfill
 /// lacks the 1st to the 3rd, before the 4th the store holds.
 const FROM: i64 = 1_796_101_200;
-
-/// `plugins/taji-gex` built (`cargo build --locked` in its directory, its own
-/// workspace) and laid in `dir/taji-gex`: its manifest, skill files,
-/// indicators, layers and program.
-fn gex(dir: &Path) {
-    let code = Path::new(env!("TAJI_CHECKOUT")).join("plugins/taji-gex");
-    let built = Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--locked",
-            "--message-format=json-render-diagnostics",
-        ])
-        .current_dir(&code)
-        .output()
-        .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let program = (String::from_utf8_lossy(&built.stdout).lines())
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|line| line["reason"] == "compiler-artifact" && line["target"]["name"] == "taji-gex")
-        .and_then(|line| line["executable"].as_str().map(PathBuf::from))
-        .expect("taji-gex's program among the artifacts");
-    let laid = dir.join("taji-gex");
-    std::fs::create_dir_all(&laid).unwrap();
-    for name in [
-        "taji-plugin.toml",
-        "SKILL.md",
-        "levels.md",
-        "indicators",
-        "ui",
-    ] {
-        taji::paths::copy_tree(&code.join(name), &laid.join(name)).unwrap();
-    }
-    taji::paths::copy_tree(&program, &laid.join(program.file_name().unwrap())).unwrap();
-}
 
 /// `desk`'s `taji-gex/levels`.
 fn levels(kernel: &Kernel, desk: &str) -> Value {
@@ -109,7 +69,7 @@ fn backfill(kernel: &Kernel, desk: &str) -> Value {
 fn heavy_a_backfill_past_a_zero_budget_buys_nothing_and_scans_the_held_day() {
     let root = tempfile::tempdir().unwrap();
     let plugins = root.path().join("plugins");
-    gex(&plugins);
+    bundled::lay_built("taji-gex", &plugins);
     // A page bundle of its own, so `ui/open` mints a page in a tree that never built `ui/`.
     let ui = root.path().join("ui");
     std::fs::create_dir_all(&ui).unwrap();
@@ -203,7 +163,7 @@ fn heavy_a_backfill_past_a_zero_budget_buys_nothing_and_scans_the_held_day() {
 fn heavy_an_agents_read_of_a_process_plugins_node_names_it_on_its_next_order() {
     let root = tempfile::tempdir().unwrap();
     let plugins = root.path().join("plugins");
-    gex(&plugins);
+    bundled::lay_built("taji-gex", &plugins);
     let mut kernel = boot_with(root, |command| {
         command.env("TAJI_PLUGINS", &plugins);
         // A Windows runner has no isolation to start a process plugin in.

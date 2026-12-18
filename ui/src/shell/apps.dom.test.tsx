@@ -1,5 +1,5 @@
-// The Plugins dialog in a DOM: the four sections from mixed rows, each act handing over to the link sheet, the ways to
-// close it, the unreadable index's line, and the trades grant's line.
+// The Plugins dialog in a DOM: the sections from mixed rows, each card's mark, by-line, state, description and adds
+// line, each act handing over to the link sheet, the ways to close it, the index's refusals, and the trades grant's line.
 import { answered, press, registerDom } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 
@@ -36,6 +36,8 @@ const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
 const { default: Apps, openApps, closeApps } = await import("./Apps");
+const { KINDS } = await import("./layout");
+const { setBrokerageMarks } = await import("@taji/kit/book/AccountFace");
 
 const row = (id: string, source: string, enabled = true, more: object = {}) => ({
   id,
@@ -83,14 +85,15 @@ async function show() {
 const find = <T extends Element = HTMLElement>(eid: string) => document.querySelector<T>(`[data-eid="${eid}"]`);
 const cards = (section: string) => [...document.querySelectorAll(`[data-eid="apps.sec.${section}"] .pl-card`)].map((card) => card.getAttribute("data-eid"));
 
-test("closed it draws nothing; opened it names itself", async () => {
+test("closed it draws nothing; opened it is titled Plugins over its say line", async () => {
   reads = MIXED;
   const host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   await act(async () => root!.render(createElement(QueryClientProvider, { client: queryClient }, createElement(Apps))));
   expect(find("apps")).toBeNull();
   await act(async () => openApps());
-  expect(find("apps")!.textContent).toContain("Add panes and commands to Taji");
+  expect(find("apps")!.querySelector(".pl-title")!.textContent).toBe("Plugins");
+  expect(find("apps.say")!.textContent).toBe("Panes, chart layers and tools for your desk.");
 });
 
 test("mixed rows fall into Installed, Development, Built in and Available; the built-in rows and an installed offer are not cards", async () => {
@@ -105,8 +108,120 @@ test("mixed rows fall into Installed, Development, Built in and Available; the b
   expect(find("apps.brief.turn")!.textContent).toBe("Turn off");
   expect(find("apps.echo.turn")!.textContent).toBe("Turn on");
   expect(find("apps.taji")!.textContent).toContain("Chart");
-  expect([...find("apps.offer.tide")!.querySelectorAll(".pl-pane")].map((pane) => pane.textContent)).toEqual(["Tides", "Moon"]);
-  expect(find("apps.offer.ping")!.querySelector(".pl-panes")).toBeNull();
+  expect(find("apps.offer.tide.adds")!.textContent).toBe("2 panes · Tides, Moon");
+  expect(find("apps.offer.ping.adds")).toBeNull();
+  expect(document.querySelector(".pl-pane")).toBeNull();
+});
+
+test("an empty Installed draws no section", async () => {
+  reads = { plugins: [row("alpaca", "build")], "plugins/index": [] };
+  await show();
+  expect(find("apps.sec.builtin")).not.toBeNull();
+  expect(find("apps.sec.installed")).toBeNull();
+  expect(find("apps.none")).toBeNull();
+});
+
+test("a card's state: On with a switch, none without, Off when turned off, Off and why otherwise", async () => {
+  reads = {
+    plugins: [
+      row("brief", "installed"),
+      row("echo", "installed", false),
+      row("mill", "installed", false, { reason: "its process exited 5 times in 10 minutes: off until Taji restarts" }),
+      row("hello", "dev"),
+      row("tape", "build", true, { layers: [{ label: "Tape" }] }),
+      row("scan", "build", false, { reason: "consent", consent: { digest: "d" } }),
+    ],
+    "plugins/index": [],
+  };
+  await show();
+  const state = (id: string) => find(`apps.${id}.state`)?.textContent ?? null;
+  const why = (id: string) => find(`apps.${id}.why`)?.textContent ?? null;
+  expect([state("brief"), why("brief")]).toEqual(["On", null]);
+  expect([state("echo"), why("echo")]).toEqual(["Off", null]);
+  expect([state("mill"), why("mill")]).toEqual(["Off", "its process exited 5 times in 10 minutes: off until Taji restarts"]);
+  expect([state("hello"), why("hello")]).toEqual([null, null]);
+  expect([state("tape"), why("tape")]).toEqual([null, null]);
+  expect([state("scan"), why("scan")]).toEqual(["Off", "Waits for your consent"]);
+  expect(state("taji")).toBeNull();
+});
+
+test("the adds line counts then names what a card adds; the build's own row joins the Taji card and has none of its own", async () => {
+  const layers = [{ label: "Session levels" }, { label: "Path bands" }, { label: "Path fan" }];
+  reads = {
+    plugins: [
+      row("brief", "installed", true, { ui: { panes: [{ kind: "brief.today", label: "Today's brief" }] } }),
+      row("taji-gex", "build", true, { layers: [{ label: "GEX levels" }, { label: "GEX profile" }, { label: "GEX curve" }] }),
+      row("taji", "build", true, { panes: [{ kind: "taji.table", label: "Table" }], layers }),
+    ],
+    "plugins/index": [],
+  };
+  await show();
+  expect(find("apps.brief.adds")!.textContent).toBe("1 pane · Today's brief");
+  expect(find("apps.taji-gex.adds")!.textContent).toBe("3 chart layers · GEX levels, GEX profile, GEX curve");
+  expect(cards("builtin")).toEqual(["apps.taji", "apps.taji-gex"]);
+  expect(document.querySelectorAll('[data-eid="apps.taji"]').length).toBe(1);
+  const names = [...KINDS.map((one) => one.word), "Session levels", "Path bands", "Path fan"].join(", ");
+  expect(find("apps.taji.adds")!.textContent).toBe(`${KINDS.length} panes, 3 chart layers · ${names}`);
+  expect(find("apps.taji.adds")!.getAttribute("data-tip")).toBe(names);
+});
+
+test("a card says its plugin's own description, else its manifest's about; one with neither says none", async () => {
+  reads = {
+    plugins: [
+      row("taji-gex", "build", true, { card: { value: "Dealer gamma levels by strike." }, layers: [{ label: "GEX levels" }] }),
+      row("tailscale", "build", true, { card: null, sidecars: [{ name: "tailscale", confined: false }] }),
+      row("brief", "installed", true, { card: null }),
+    ],
+    "plugins/index": [],
+    "data/panels": { providers: [{ provider: "tailscale", about: "Taji on your phone." }, { provider: "taji-gex", about: "Not this one." }], serves: [] },
+  };
+  await show();
+  expect(find("apps.taji-gex.say")!.textContent).toBe("Dealer gamma levels by strike.");
+  expect(find("apps.tailscale.say")!.textContent).toBe("Taji on your phone.");
+  expect(find("apps.brief.say")).toBeNull();
+  expect(find("apps.taji.say")!.textContent).toBe("The panes and chart layers that ship with Taji.");
+});
+
+test("a card's tile is its plugin's mark, else a glyph of how it came; the Taji card's is Taji's mark", async () => {
+  setBrokerageMarks({ brief: { src: "/marks/brief.svg", height: 20 } });
+  try {
+    reads = { ...MIXED, plugins: [...MIXED.plugins, row("levels", "written", true, { written: { head: 1, seated: 1, hosts: [] } })] };
+    await show();
+    const tile = (eid: string) => find(eid)!.querySelector(".pl-mark")!;
+    const glyph = (eid: string) => tile(eid).querySelector("svg")?.getAttribute("class");
+    expect(tile("apps.brief").querySelector("img")!.getAttribute("src")).toBe("/marks/brief.svg");
+    expect(tile("apps.echo").querySelector("img")).toBeNull();
+    expect(glyph("apps.echo")).toContain("lucide-blocks");
+    expect(glyph("apps.offer.tide")).toContain("lucide-blocks");
+    expect(glyph("apps.hello")).toContain("lucide-flask-conical");
+    expect(glyph("apps.levels")).toContain("lucide-sparkles");
+    expect(tile("apps.taji").querySelector("img")).toBeNull();
+    expect(tile("apps.taji").querySelector("svg.tb-mark")).not.toBeNull();
+    expect(tile("apps.taji").textContent).toBe("");
+  } finally {
+    setBrokerageMarks({});
+  }
+});
+
+test("by-lines: publisher and version, <id>@<n>, the version alone; a Built in card has none", async () => {
+  reads = {
+    plugins: [
+      row("brief", "installed"),
+      row("levels", "written", true, { written: { head: 3, seated: 2, hosts: [] } }),
+      row("hello", "dev"),
+      row("tape", "build", true, { layers: [{ label: "Tape" }] }),
+    ],
+    "plugins/index": [offer("tide")],
+  };
+  await show();
+  const by = (eid: string) => find(eid)!.querySelector(".pl-by")?.textContent ?? null;
+  expect(by("apps.brief")).toBe("Acme · 1.0.0");
+  expect(by("apps.levels")).toBe("levels@2");
+  expect(by("apps.hello")).toBe("1.0.0");
+  expect(by("apps.tape")).toBeNull();
+  expect(by("apps.offer.tide")).toBe("Gate · 0.3.0");
+  expect(by("apps.taji")).toBeNull();
+  expect(document.body.textContent).not.toContain("Built in ·");
 });
 
 test("each act hands over to the link sheet and closes the dialog, which shows again once the link sheet closes", async () => {
@@ -128,16 +243,16 @@ test("each act hands over to the link sheet and closes the dialog, which shows a
   }
 });
 
-test("a development card says where it is loaded from and has no acts", async () => {
+test("Development says where its plugins are loaded from; a development card has no acts", async () => {
   reads = MIXED;
   await show();
-  expect(find("apps.hello")!.textContent).toContain("1.0.0 · On · loaded from your development folder");
+  expect(find("apps.sec.development")!.querySelector(".pl-sec-say")!.textContent).toBe("Loaded from your development folder.");
   expect(find("apps.hello")!.querySelector("button")).toBeNull();
   expect(find("apps.hello.turn")).toBeNull();
   expect(find("apps.hello.remove")).toBeNull();
 });
 
-test("a written plugin's card reads Yours, its <id>@N, the hosts its seated version reaches and its switch, which hands over to the link sheet; it has no Remove", async () => {
+test("a written plugin's card sits under Yours: its <id>@N, its state, the hosts its seated version reaches and its switch, which hands over to the link sheet; it has no Remove", async () => {
   const written = (seated: number, hosts: string[], added: string[] = []) => ({ head: seated, seated, follow: true, hosts, added });
   reads = {
     plugins: [
@@ -150,13 +265,15 @@ test("a written plugin's card reads Yours, its <id>@N, the hosts its seated vers
   await show();
   expect(cards("yours")).toEqual(["apps.levels", "apps.calc"]);
   expect(cards("installed")).toEqual(["apps.brief"]);
+  expect(find("apps.sec.yours")!.querySelector(".pl-sec-say")!.textContent).toBe("Written by your agent.");
   const levels = find("apps.levels")!;
-  expect(levels.querySelector(".pl-by")!.textContent).toBe("Yours");
-  expect(levels.querySelector(".pl-line")!.textContent).toBe("levels@2 · On");
+  expect(levels.querySelector(".pl-by")!.textContent).toBe("levels@2");
+  expect(find("apps.levels.state")!.textContent).toBe("On");
   expect([...levels.querySelectorAll(".pl-host")].map((host) => host.textContent)).toEqual(["a.example.com", "b.example.com"]);
-  expect([...levels.querySelectorAll(".pl-pane")].map((pane) => pane.textContent)).toEqual(["Levels"]);
+  expect(find("apps.levels.adds")!.textContent).toBe("1 chart layer · Levels");
   expect(find("apps.levels.remove")).toBeNull();
-  expect(find("apps.calc")!.querySelector(".pl-line")!.textContent).toBe("calc@1 · Off");
+  expect(find("apps.calc")!.querySelector(".pl-by")!.textContent).toBe("calc@1");
+  expect(find("apps.calc.state")!.textContent).toBe("Off");
   expect(find("apps.calc")!.querySelector(".pl-hosts")).toBeNull();
   expect(find("apps.calc.turn")!.textContent).toBe("Turn on");
 
@@ -175,21 +292,24 @@ test("a built-in card names its helpers, one outside the sandbox said so; one sh
       row("tailscale", "build", true, { sidecars: [{ name: "tailscale", confined: false }] }),
       row("scan", "build", false, { reason: "consent", consent: asked, sidecars: [{ name: "fetch", confined: true }] }),
       row("tape", "build", true, { consent: asked }),
+      row("pair", "build", true, { sidecars: [{ name: "fetch", confined: true }, { name: "window", confined: false }, { name: "parse", confined: true }] }),
       // Seated on your consent but off: its switch withdraws the consent.
       row("mill", "build", false, { reason: "its process exited 5 times in 10 minutes: off until Taji restarts", consent: asked }),
     ],
     "plugins/index": [],
   };
   await show();
-  expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.mill"]);
+  expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill"]);
   expect(find("apps.mill.turn")!.textContent).toBe("Turn off");
-  expect(find("apps.tailscale.helpers")!.textContent).toBe("Runs beside it: tailscale (outside the sandbox)");
+  expect(find("apps.tailscale.helpers")!.textContent).toBe("Runs a helper program with your access, outside Taji's sandbox: tailscale.");
   expect(find("apps.tailscale.turn")).toBeNull();
-  expect(find("apps.scan")!.querySelector(".pl-line")!.textContent).toBe("1.0.0 · Waits for your consent");
-  expect(find("apps.scan.helpers")!.textContent).toBe("Runs beside it: fetch");
+  expect(find("apps.scan.state")!.textContent).toBe("Off");
+  expect(find("apps.scan.why")!.textContent).toBe("Waits for your consent");
+  expect(find("apps.scan.helpers")!.textContent).toBe("Runs a helper program: fetch.");
   expect(find("apps.scan.turn")!.textContent).toBe("Turn on");
   expect(find("apps.tape.turn")!.textContent).toBe("Turn off");
   expect(find("apps.tape.helpers")).toBeNull();
+  expect(find("apps.pair.helpers")!.textContent).toBe("Runs a helper program with your access, outside Taji's sandbox: window. Runs helper programs: fetch, parse.");
 
   await press(find("apps.tape.turn")!);
   expect(opened).toEqual([["plugins", undefined]]);
@@ -211,14 +331,25 @@ test("Escape, the scrim and the ✕ close it", async () => {
   expect(find("apps")).toBeNull();
 });
 
-test("nothing installed and an unreadable index each say so, with the kernel's reason", async () => {
+test("no registry set up draws no Available and no alert, only the foot line", async () => {
   reads = { plugins: [row("alpaca", "build")] };
   refused = { "plugins/index": { status: 503, body: { error: "no_registry", reason: "the setting taji.plugins.registry names no registry" } } };
   await show();
-  expect(find("apps.none")!.textContent).toBe("Nothing installed yet.");
-  expect(find("apps.index.refused")!.textContent).toBe("The plugin index could not be read: The setting taji.plugins.registry names no registry");
+  expect(find("apps.sec.available")).toBeNull();
+  expect(find("apps.index.refused")).toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(find("apps.foot")!.textContent).toBe("No plugin registry is set up. Ask your agent to write a plugin.");
   expect(find("apps.sec.development")).toBeNull();
   expect(cards("builtin")).toEqual(["apps.taji"]);
+});
+
+test("any other refused index keeps the alert in the kernel's words, and no foot line", async () => {
+  reads = { plugins: [row("alpaca", "build")] };
+  refused = { "plugins/index": { status: 502, body: { error: "signature", reason: "index.json.sig does not verify index.json under this build's registry key" } } };
+  await show();
+  expect(find("apps.index.refused")!.getAttribute("role")).toBe("alert");
+  expect(find("apps.index.refused")!.textContent).toBe("The plugin index could not be read: Index.json.sig does not verify index.json under this build's registry key");
+  expect(find("apps.foot")).toBeNull();
 });
 
 test("a process plugin with verbs shows its data budget and spend, and Set budget hands over to the link sheet at its budget; one without verbs, or compiled in, shows neither", async () => {
@@ -228,6 +359,7 @@ test("a process plugin with verbs shows its data budget and spend, and Set budge
     plugins: [
       row("taji-gex", "build", true, { layers: [{ label: "GEX levels" }], ...buys }),
       row("flow", "installed", true, buys),
+      row("hello", "dev", true, buys),
       row("brief", "installed"),
       row("levels", "build", true, { layers: [{ label: "Levels" }], ...compiled }),
     ],
@@ -236,6 +368,8 @@ test("a process plugin with verbs shows its data budget and spend, and Set budge
   await show();
   expect(find("apps.taji-gex.budget")!.textContent).toBe("Data budget $25.00 · $3.20 spent");
   expect(find("apps.flow.budget")!.textContent).toBe("Data budget $25.00 · $3.20 spent");
+  expect(find("apps.hello.budget")!.textContent).toBe("Data budget $25.00 · $3.20 spent");
+  expect(find("apps.hello.set-budget")!.textContent).toBe("Set budget");
   expect(find("apps.brief.budget")).toBeNull();
   expect(find("apps.brief.set-budget")).toBeNull();
   expect(find("apps.levels.budget")).toBeNull();
@@ -265,7 +399,7 @@ test("a plugin granted trades says so on its card, written, installed or built i
   const said = "Trades: reads every account, stages orders in your ticket and asks to send them; each send waits for your approval.";
   for (const id of ["ladder", "flow", "tape"]) expect(find(`apps.${id}.trades`)!.textContent).toBe(said);
   const flow = [...find("apps.flow")!.querySelectorAll(".pl-line")].map((line) => line.getAttribute("data-eid"));
-  expect(flow).toEqual([null, "apps.flow.helpers", "apps.flow.trades"]);
+  expect(flow).toEqual(["apps.flow.helpers", "apps.flow.trades"]);
   expect(find("apps.brief.trades")).toBeNull();
   expect(find("apps.calc.trades")).toBeNull();
 });
