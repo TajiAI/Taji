@@ -841,9 +841,12 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .sr-uncompare{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);cursor:pointer}
 .sr-uncompare:hover{background:var(--surface-2);color:var(--ink)}
 
-/* the Watchlist's Add symbol: each row's + (✓ when listed), and the 40px foot naming Shift's close */
+/* the Watchlist's Add symbol: each row's + (✓ when listed), and the foot: the logos' credit, 40px naming Shift's close under Add symbol */
 .sr-add{display:grid;place-items:center;width:24px;height:24px;color:var(--ink)}
-.sr-foot{flex:none;height:40px;padding:9px 20px;box-sizing:border-box;background:var(--surface-2);font-size:var(--fs-body);color:var(--ink-2)}
+.sr-foot{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:28px;padding:0 20px;box-sizing:border-box;font-size:var(--fs-body);color:var(--ink-2)}
+.sr-foot[data-add]{height:40px;background:var(--surface-2)}
+.sr-credit{margin-left:auto;font-size:var(--fs-micro);color:var(--ink-3);text-decoration:none;white-space:nowrap}
+.sr-credit:hover{color:var(--ink-2)}
 .sr-foot kbd{font:inherit;color:var(--ink)}
 /* Add symbol's listed row: Remove from Watchlist and Go to symbol, 28px each */
 button.sr-add{width:28px;height:28px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-act);cursor:pointer}

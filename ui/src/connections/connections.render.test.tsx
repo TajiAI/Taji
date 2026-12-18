@@ -176,8 +176,8 @@ test("a provider's Coverage opens on the address's class where the provider has 
         <ProviderPage {...pageProps(key, linked)} cls={cls} onBack={() => {}} />
       </QueryClientProvider>,
     );
-  expect(on("alpaca", "option")).toContain('data-eid="prov.page.cov.option"');
-  expect(on("alpaca", "nonesuch")).toContain('data-eid="prov.page.cov.equity"');
+  expect(on("schwab", "option")).toContain('data-eid="prov.page.cov.option"');
+  expect(on("schwab", "nonesuch")).toContain('data-eid="prov.page.cov.equity"');
 });
 
 test("a provider's page ends on the licence, the no-warranty notice and the source link", () => {
@@ -250,8 +250,17 @@ test("Robinhood's page: the summary's Live chip and 1 account, a Sign-in row und
   expect(from(markup, "prov.page.signin")).toMatch(/^<div[^>]*><span class="ls-label">Sign-in<\/span>/);
   expect(connection.indexOf('data-eid="prov.page.unlink"')).toBeGreaterThan(connection.indexOf('data-eid="prov.page.signin"'));
   expect(connection.indexOf('data-eid="prov.page.unlink"')).toBeLessThan(markup.length);
-  expect(markup.indexOf('data-eid="prov.page.unlink"')).toBeLessThan(markup.indexOf('data-eid="prov.page.classes"'));
   expect(markup.indexOf('data-eid="prov.page.settings"')).toBeLessThan(markup.indexOf('data-eid="prov.page.connection"'));
+});
+
+test("a linked provider's page ends at Connection: what it gives and its Coverage sit behind one closed disclosure", () => {
+  const markup = robinhood();
+  expect(markup.indexOf('data-eid="prov.page.more"')).toBeGreaterThan(markup.indexOf('data-eid="prov.page.unlink"'));
+  expect(from(markup, "prov.page.more.show")).toMatch(new RegExp(`^<button[^>]*aria-expanded="false"[^>]*><svg[\\s\\S]*?</svg>What ${named("robinhood-agentic")} gives you</button>`));
+  for (const gone of ["prov.page.coverage", "prov.page.classes"]) expect(markup).not.toContain(`data-eid="${gone}"`);
+  const unlinked = pageOf("schwab", linked);
+  expect(unlinked).not.toContain('data-eid="prov.page.more"');
+  expect(unlinked).toContain(`>What ${named("schwab")} gives you<`);
 });
 
 test("a failed account's summary reads 1 account and Failed", () => {
@@ -377,6 +386,16 @@ test("with nothing linked every brokerage and data row with a form says Link, on
   expect(fresh).not.toContain(`aria-label="Link ${named("yahoo")}"`);
 });
 
+test("an unlinked provider row is one line: its cost the one chip, what linking needs and the feed in the sub line, all of it the row's tip", () => {
+  const row = rowOf(board(), "ibkr");
+  expect([...row.matchAll(/class="acc-chip">([^<]*)</g)].map((one) => one[1])).toEqual(["Funded IBKR Pro account"]);
+  expect(row).toMatch(/class="cx-sub"[^>]*>Global stocks, options, futures · IB Gateway · Your data plan</);
+  expect(row).toContain('data-tip="Funded IBKR Pro account · Global stocks, options, futures · IB Gateway · Your data plan"');
+  const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
+  expect(css).toContain(".connections .cx-line{flex-wrap:nowrap}");
+  expect(css).toContain(".connections .cx-chips{flex-wrap:nowrap;");
+});
+
 test("a linked brokerage row says Linked with its sealed stages, opens its page, and a refused link/forms read says why in each card", () => {
   const markup = shown({ "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } }, true, false);
   const alpaca = rowOf(markup, "alpaca");
@@ -385,6 +404,7 @@ test("a linked brokerage row says Linked with its sealed stages, opens its page,
   expect(alpaca).toContain('<span class="acc-chip">Paper</span>');
   expect(alpaca).not.toContain(">Live<");
   expect(alpaca).not.toContain('data-eid="prov.alpaca.link"');
+  expect(alpaca).not.toContain("data-tip=");
   const refused = shown({ "data/coverage": { data: coverage }, "link/forms": { error: new Error("403 forbidden") } }, false, false);
   expect(refused.match(/Taji could not read its link forms: 403 forbidden/g)).toHaveLength(2);
   expect(refused).not.toMatch(/data-eid="prov\.(?!compare")/);

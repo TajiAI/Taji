@@ -225,6 +225,7 @@ const installedRow = (offer: Offer, enabled: boolean): PluginRow & Tree => ({
   enabled,
   reason: enabled ? null : "disabled",
   consent: null,
+  relaunch: null,
   live: false,
   orders: false,
   written: null,

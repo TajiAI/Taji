@@ -8,7 +8,6 @@ import { createRoot } from "react-dom/client";
 import { forwards } from "@taji/kit/shell/keys";
 import Tip from "@taji/kit/shell/Tip";
 import Contained from "../contained";
-import { followLook } from "../look";
 import type { CommandAt, MenuAt, Plugin } from "../plugin";
 import { Realm, watchInput } from "../realm";
 import { bindPaneState, dropPaneState, scrollRestored } from "../state/paneState";
@@ -131,7 +130,6 @@ function bodyOf(plugin: Plugin, kind: string): Body {
 }
 
 async function start(source: Plugin | Loader, port: MessagePort): Promise<void> {
-  followLook();
   const root = createRoot(document.getElementById("root")!);
   let settled!: () => void;
   const ready = new Promise<void>((done) => (settled = done));

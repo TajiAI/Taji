@@ -144,7 +144,7 @@ test("a card's state: On with a switch, none without, Off when turned off, Off a
   expect([state("echo"), why("echo")]).toEqual(["Off", null]);
   expect([state("mill"), why("mill")]).toEqual(["Off", "its process exited 5 times in 10 minutes: off until Taji restarts"]);
   expect([state("hello"), why("hello")]).toEqual([null, null]);
-  expect([state("tape"), why("tape")]).toEqual([null, null]);
+  expect([state("tape"), why("tape")]).toEqual(["On", null]);
   expect([state("scan"), why("scan")]).toEqual(["Off", "Waits for your consent"]);
   expect(state("taji")).toBeNull();
 });
@@ -302,7 +302,7 @@ test("a written plugin's card sits under Yours: its <id>@N, its state, the hosts
   await answered(queryClient);
 });
 
-test("a built-in card names its helpers, one outside the sandbox said so; one shipped to run from boot has its switch, which hands over to the link sheet", async () => {
+test("a built-in card names its helpers, one outside the sandbox said so; each has its switch, which hands over to the link sheet, and says what the next launch makes of a compiled-in one's", async () => {
   const asked = { lines: ["Runs from the moment Taji starts, whether or not anything reads it."], digest: "d" };
   reads = {
     plugins: [
@@ -313,14 +313,23 @@ test("a built-in card names its helpers, one outside the sandbox said so; one sh
       row("pair", "build", true, { sidecars: [{ name: "fetch", confined: true }, { name: "window", confined: false }, { name: "parse", confined: true }] }),
       // Seated on your consent but off: its switch withdraws the consent.
       row("mill", "build", false, { reason: "its process exited 5 times in 10 minutes: off until Taji restarts", consent: asked }),
+      // Compiled in and turned off: it runs until the next launch leaves it out.
+      row("robinhood", "build", true, { sidecars: [{ name: "window", confined: false }], relaunch: false }),
+      // Turned off: out of the registry, it lists nothing it adds.
+      row("taji-gex", "build", false),
     ],
     "plugins/index": [],
   };
   await show();
-  expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill"]);
+  expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill", "apps.robinhood", "apps.taji-gex"]);
   expect(find("apps.mill.turn")!.textContent).toBe("Turn off");
   expect(find("apps.tailscale.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: tailscale");
-  expect(find("apps.tailscale.turn")).toBeNull();
+  expect(find("apps.tailscale.turn")!.textContent).toBe("Turn off");
+  expect(find("apps.tailscale.relaunch")).toBeNull();
+  expect([find("apps.robinhood.state")!.textContent, find("apps.robinhood.relaunch")!.textContent]).toEqual(["On", "Off after relaunch"]);
+  expect(find("apps.robinhood.turn")!.textContent).toBe("Turn on");
+  expect([find("apps.taji-gex.state")!.textContent, find("apps.taji-gex.why")]).toEqual(["Off", null]);
+  expect(find("apps.taji-gex.turn")!.textContent).toBe("Turn on");
   expect(find("apps.scan.state")!.textContent).toBe("Off");
   expect(find("apps.scan.why")!.textContent).toBe("Waits for your consent");
   expect(find("apps.scan.helpers")!.textContent).toBe("Sandboxed helper: fetch");

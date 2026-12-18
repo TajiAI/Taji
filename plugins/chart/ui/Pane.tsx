@@ -113,7 +113,7 @@ import { looksOf, panelTitle, titleOf } from "./looks";
 import { served, useListing } from "./listing";
 import { intervalWord, DIGIT } from "@taji/kit/chart/interval";
 import { barWords, setFocused, stacked, useWanted, wantSelected, type Focused, type TreeRow } from "./focus";
-import { usePalette, type Palette } from "./palette";
+import { documentPalette, type Palette } from "./palette";
 import { bandOf, bandTop, lastTags, volumeBand, type Candle, type Marks, type Renderer, type View } from "./draw";
 import type { Output } from "@taji/kit/chart/buffer";
 import { aheadPath, calendarPath, closePath, extendedAt, extendedTagged, sessionBands, sessionBreaks, type CalendarNode } from "./sessions";
@@ -402,7 +402,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   /** A render for a live frame gone in among the tail's rows, which then is a new array: the marks rebuild off it. */
   const [, setRegrown] = useState(0);
   /** The tokens' colours for the stamped look; a switch hands the renderer the new one (`setPalette`). */
-  const palette = usePalette();
+  const palette = documentPalette();
   // Filled on every render, not only in the renderer's effect: a remount
   // (a page, then Chart) draws the legend's cached indicators before it, and an
   // empty list made their colour undefined and blanked the page.

@@ -12,9 +12,10 @@ on:
 permissions:
   contents: read
 
+# A newer push to a ref supersedes its scan: nothing gates on a scan of one commit, and only the newest main's alerts matter.
 concurrency:
-  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analyze:

@@ -14,7 +14,7 @@ import AgentChip from "./AgentChip";
 import type { ChatAsk } from "../agent/chats";
 import LayoutTabs from "./LayoutTabs";
 import type { LayoutRow } from "@taji/kit/shell/layout";
-import { type Bar as LeftBar, Logos } from "./LeftBar";
+import { type Bar as LeftBar } from "./LeftBar";
 import * as G from "@taji/kit/shell/tbglyphs";
 import { Div, Item } from "@taji/kit/ui/bar";
 
@@ -86,7 +86,6 @@ export default function Toolbar({
           document.body,
         )}
       </Bar.Root>
-      {!side.shown && <Logos className="tb-logos" />}
     </div>
   );
 }
