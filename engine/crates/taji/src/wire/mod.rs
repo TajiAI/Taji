@@ -239,6 +239,7 @@
 //! | `POST /verb/link/data/link` | `DataKey`; 400 `bad_ask` (`provider is not one that links a key or signs in`) for a provider word this build does not have or a provider that takes no key (the metered, keyed and series sources, a captured sign-in and a plugin whose `[sign_in]` is a key do), a missing `key`, a missing `secret` for a captured sign-in or a `secret` (`secret is for a captured sign-in`) for any other, 409 `{"error": "budget_unset", "needs": "link/data/budget"}` for a metered provider (`link.metered`) while the device's data budget is unset, before any vendor call, 409 `vault` while the vault is not open, 409 `linking` while a venue link is in flight; 200 `DataLinked` and `changed link`. It BLOCKS on the vendor first, on the provider's own check (each vendor GET five seconds at most; the metered source prices one daily bar and buys none; the keyed source one stocks minute-bars GET and, on its 200, each class's sockets, which set the plan; a series source one `series` GET; a plugin whose `[sign_in]` is a key its process's `check`, within its `call_timeout_s`; a captured sign-in the token grant, whose rotated token is sealed into the checked sign-in before it is used, then a streaming-token GET; a yes seals the pair, then the rotation), and only the vendor's yes seals the key: any other answer is 409 `rejected`, `reason` the vendor's own words, and a vendor that cannot be reached is 502 `unreachable`; both seal nothing and frame `failed link`. The key never comes back out. A data link touches neither the venue nor the arm. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
 //! | `POST /verb/link/data/unlink` | `DataSource`; 200 `DataUnlinked` — the key leaves the vault, or a plugin's sign-in, its login forgotten; 400 `bad_ask` as for the link (a plugin that signs in is taken by either kind), 409 `vault` when the delete was refused. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
 //! | `POST /verb/link/data/reopen` | `Reopening`; starts again the provider's source whose `down` a status or `data/liveness` names with `reopen: true`, its own or an option's (Robinhood's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below) |
+//! | `POST /verb/link/data/sign_out` | `SigningOut`; switches the provider's option off (`data.<provider>.<option>` set `false` as `ui/settings/set` sets it, so the source stops it), then the source forgets the sign-in the option keeps (Robinhood's window: its Chrome profile). 200 `DataSignedOut` `{provider, option}`; 400 `bad_ask` for no provider's word or an option it does not declare; 409 `not_signed_in` where the option keeps no sign-in (`link.data`'s `options[].signed_in` false), nothing changed. The `agent` token's call parks for the user's approval (any verb, below) |
 //! | `POST /verb/link/plugin/oauth` | `PluginSignIn` — signed in as `venue/oauth` signs in, on the user's own app: the kernel opens the manifest's `authorize` page (`link.linking.url` carries it), holds the declared callback's loopback (an `https://127.0.0.1` one on the state dir's loopback leaf), exchanges the code at its `token` url by Basic or the form as `client_auth` says, with PKCE where `pkce`, and BLOCKS for the sign-in, five minutes at most: 200 `PluginSignedIn` once the sign-in is sealed under the plugin's id and its process greeted with it (no account rows: a sign-in reads data), or 409 `denied`/`exchange`/`cancelled`, `port`/`callback` before the page opens, 504 `timeout`; `changed link`/`failed link` frame the same. 409 `vault` while the vault is not open; 400 `bad_ask` for a plugin that does not sign in by OAuth or a missing `client_id`/`client_secret`. The client id and secret cross in the request only; a refresh its token url refuses marks `data.<plugin>.expired` until it signs in again |
 //! | `POST /verb/link/data/budget` | `DataBudget`: the device's data budget, written to `<state dir>/data_budget.json`, which holds every fetch; 0 counts as set. 200 `BudgetSet` and `changed link`; 400 `data_budget`. The sheet's metered-source and budget forms post it; the `agent` and `page` tokens are 403 `scope` |
 //! | `POST /verb/link/venue/redetect` | `Nothing` — probe the stored key again for its plan tier, BLOCKING as `venue/link` does (90 s at most): its 200, rows as `venue/link`'s, once the tier is written to `venue.tier`, 409 `storage_failed` when nothing is linked or the vault holds none, 409 `method` for a venue with no tier to probe |
@@ -1223,6 +1224,11 @@ pub enum LinkVerb {
     DataReopen {
         provider: taji_brokerage::ProviderId,
     },
+    /// The provider's option is switched off, then its source forgets the sign-in the option keeps.
+    DataSignOut {
+        provider: taji_brokerage::ProviderId,
+        option: &'static str,
+    },
     /// The device's default data budget, USD, which a metered link needs first.
     DataBudget {
         usd: Decimal,
@@ -1270,6 +1276,7 @@ impl LinkVerb {
                 | Self::AccountApprovals { .. }
                 | Self::DataBudget { .. }
                 | Self::DataReopen { .. }
+                | Self::DataSignOut { .. }
                 | Self::Ttl { .. }
                 | Self::VenueCancel
                 | Self::VenueRedirect { .. }
@@ -1326,6 +1333,7 @@ impl std::fmt::Debug for LinkVerb {
             Self::DataLink { .. } => "LinkVerb::DataLink(<redacted>)",
             Self::DataUnlink { .. } => "LinkVerb::DataUnlink",
             Self::DataReopen { .. } => "LinkVerb::DataReopen",
+            Self::DataSignOut { .. } => "LinkVerb::DataSignOut",
             Self::DataBudget { .. } => "LinkVerb::DataBudget",
             Self::AccountAlias { .. } => "LinkVerb::AccountAlias",
             Self::Prefer { .. } => "LinkVerb::Prefer",
@@ -5650,6 +5658,7 @@ fn link_words(target: &str, body: &Value) -> Option<String> {
         "link/venue/link" | "link/venue/oauth" | "link/venue/start" | "link/data/link" => "link",
         "link/venue/unlink" | "link/data/unlink" => "unlink",
         "link/data/reopen" => "reopen",
+        "link/data/sign_out" => "sign out of",
         "link/venue/redirect" => return Some("finish the sign-in in flight".into()),
         "agent/detect" => return Some("detect the agent platforms".into()),
         "agent/connect" => "connect",
@@ -7832,6 +7841,17 @@ pub(crate) fn link_verb(half: &str, verb: &str, body: &[u8]) -> Option<Result<Li
                     .ok_or_else(|| bad_ask("provider is not a provider's word"))?,
             })
         }),
+        ("data", "sign_out") => answers::ask(body).and_then(|SigningOut { provider, option }| {
+            let provider = taji_brokerage::ProviderId::from_wire(&provider)
+                .ok_or_else(|| bad_ask("provider is not a provider's word"))?;
+            let option = (taji_trading::hub::options(provider).iter())
+                .find(|declared| declared.key == option)
+                .ok_or_else(|| bad_ask("option is not one the provider declares"))?;
+            Ok(LinkVerb::DataSignOut {
+                provider,
+                option: option.key,
+            })
+        }),
         ("data", "budget") => answers::ask(body).and_then(|DataBudget { data_budget }| {
             Ok(LinkVerb::DataBudget {
                 usd: dollars(&data_budget)
@@ -7929,6 +7949,16 @@ pub struct DataSource {
 pub struct Reopening {
     /// The provider's wire word, as a bars status's `down` names it.
     pub provider: String,
+}
+
+/// The option whose kept sign-in is forgotten.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SigningOut {
+    /// The provider's wire word.
+    pub provider: String,
+    /// The option's key, as `link.data.<provider>.options[].key` names it.
+    pub option: String,
 }
 
 /// The device's data budget, which holds every fetch.

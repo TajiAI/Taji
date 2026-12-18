@@ -10506,6 +10506,7 @@
           "not_running",
           "not_sealed",
           "not_sighted",
+          "not_signed_in",
           "not_working",
           "parked",
           "partly_filled",
@@ -12458,6 +12459,24 @@
         },
         "required": [
           "reopened"
+        ],
+        "type": "object"
+      },
+      "DataSignedOut": {
+        "description": "What `link/data/sign_out` answers: the option whose kept sign-in was forgotten.",
+        "properties": {
+          "option": {
+            "description": "The option's key, now off.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider's word.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "option"
         ],
         "type": "object"
       },
@@ -25044,6 +25063,10 @@
             "description": "Whether `data.<provider>.<key>` is `true`.",
             "type": "boolean"
           },
+          "signed_in": {
+            "description": "Whether its source keeps a sign-in for it, on or off, which `link/data/sign_out` forgets.",
+            "type": "boolean"
+          },
           "state": {
             "anyOf": [
               {
@@ -25061,7 +25084,8 @@
           "label",
           "caption",
           "on",
-          "state"
+          "state",
+          "signed_in"
         ],
         "type": "object"
       },
@@ -40069,6 +40093,25 @@
         },
         "required": [
           "venue"
+        ],
+        "type": "object"
+      },
+      "SigningOut": {
+        "additionalProperties": false,
+        "description": "The option whose kept sign-in is forgotten.",
+        "properties": {
+          "option": {
+            "description": "The option's key, as `link.data.<provider>.options[].key` names it.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider's wire word.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "option"
         ],
         "type": "object"
       },
@@ -81603,6 +81646,81 @@
           }
         },
         "summary": "Reopen a data source",
+        "tags": [
+          "Connections"
+        ],
+        "x-taji": {
+          "effect": "asks",
+          "gate": "always",
+          "scopes": [
+            "agent",
+            "local",
+            "page",
+            "sheet"
+          ]
+        }
+      }
+    },
+    "/verb/link/data/sign_out": {
+      "post": {
+        "description": "`SigningOut`; switches the provider's option off (`data.<provider>.<option>` set `false` as `ui/settings/set` sets it, so the source stops it), then the source forgets the sign-in the option keeps (Robinhood's window: its Chrome profile). 200 `DataSignedOut` `{provider, option}`; 400 `bad_ask` for no provider's word or an option it does not declare; 409 `not_signed_in` where the option keeps no sign-in (`link.data`'s `options[].signed_in` false), nothing changed. The `agent` token's call parks for the user's approval (any verb, below)",
+        "operationId": "verb.link.data.sign_out",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SigningOut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSignedOut"
+                }
+              }
+            },
+            "description": "What `link/data/sign_out` answers: the option whose kept sign-in was forgotten."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Awaiting"
+                }
+              }
+            },
+            "description": "What a parked verb answers, 202."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`bad_ask`"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`not_signed_in`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Sign out of a data source's option",
         "tags": [
           "Connections"
         ],

@@ -186,6 +186,8 @@ pub struct LinkedOption {
     pub on: bool,
     /// How it fares while on: down as `data/liveness` names a provider, or its health sentence; `null` where it says nothing.
     pub state: Option<LinkedOptionState>,
+    /// Whether its source keeps a sign-in for it, on or off, which `link/data/sign_out` forgets.
+    pub signed_in: bool,
 }
 
 /// How an option that is on fares.
@@ -333,6 +335,15 @@ pub struct DataUnlinked {
 pub struct DataReopened {
     /// The provider's word.
     pub reopened: String,
+}
+
+/// What `link/data/sign_out` answers: the option whose kept sign-in was forgotten.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DataSignedOut {
+    /// The provider's word.
+    pub provider: String,
+    /// The option's key, now off.
+    pub option: &'static str,
 }
 
 /// What `link/venue/unlink` answers.
@@ -634,7 +645,7 @@ pub fn linked_at(
         |_| false,
         |_| false,
         |_, _| None,
-        |p| options_at(state_dir, p, |_| None),
+        |p| options_at(state_dir, p, None),
     )
 }
 
@@ -941,37 +952,49 @@ pub fn overlay(
     node
 }
 
-/// `options` as `link.data` lists them: each `on` where `on` says its key is, and how it `fares`.
+/// `options` as `link.data` lists them: each `on` where `on` says its key is, how it `fares` while
+/// on, and whether its source keeps a sign-in for it.
 #[must_use]
 pub fn linked_options(
     options: &'static [SourceOption],
     on: impl Fn(&str) -> bool,
     fares: impl Fn(&'static SourceOption) -> Option<Fares>,
+    signed_in: impl Fn(&str) -> bool,
 ) -> Vec<LinkedOption> {
     (options.iter())
-        .map(|option| LinkedOption {
-            key: option.key,
-            label: option.label,
-            caption: option.caption,
-            on: on(option.key),
-            state: fares(option).map(|fares| match fares {
-                Fares::Down(down) => LinkedOptionState::Down(crate::wire::ws::down(&down)),
-                Fares::Note(note) => LinkedOptionState::Note(note),
-            }),
+        .map(|option| {
+            let on = on(option.key);
+            LinkedOption {
+                key: option.key,
+                label: option.label,
+                caption: option.caption,
+                on,
+                state: (on.then(|| fares(option)).flatten()).map(|fares| match fares {
+                    Fares::Down(down) => LinkedOptionState::Down(crate::wire::ws::down(&down)),
+                    Fares::Note(note) => LinkedOptionState::Note(note),
+                }),
+                signed_in: signed_in(option.key),
+            }
         })
         .collect()
 }
 
-/// `p`'s options ([`taji_trading::hub::options`]) with their switches in the settings in `state`.
+/// `p`'s options ([`taji_trading::hub::options`]) with their switches in the settings in `state`,
+/// as `hub`'s source fares and keeps a sign-in for each; none of either with no hub.
 #[must_use]
 pub fn options_at(
     state: &Path,
     p: ProviderId,
-    fares: impl Fn(&'static SourceOption) -> Option<Fares>,
+    hub: Option<&taji_trading::hub::Hub>,
 ) -> Vec<LinkedOption> {
     let set = crate::wire::settings::options_on(state);
     let on = |key: &str| set.iter().any(|&(q, k)| q == p && k == key);
-    linked_options(taji_trading::hub::options(p), on, fares)
+    linked_options(
+        taji_trading::hub::options(p),
+        on,
+        |option| hub?.option_fares(p, option),
+        |key| hub.is_some_and(|hub| hub.option_signed_in(p, key)),
+    )
 }
 
 /// [`timed`] for a caller that fills a [`Skeleton`] or overlays one.
@@ -1629,6 +1652,7 @@ ALPACA_API_SECRET=s
                             products: Some(option.products),
                         }))
                     },
+                    |_| false,
                 )
             },
         )["data"]
@@ -1641,10 +1665,41 @@ ALPACA_API_SECRET=s
                 "caption": "Futures bars from the window.",
                 "on": true,
                 "state": {"provider": "row-optioned", "state": "sign_in", "reason": "Sign in to the window", "reopen": true},
+                "signed_in": false,
             }]}),
             "{data}"
         );
         assert_eq!(data.get("row-plain"), None, "{data}");
+    }
+
+    /// An option that is off says nothing of how it fares, whatever its source says, and still
+    /// says whether its source keeps a sign-in for it.
+    #[test]
+    fn an_option_off_has_no_state() {
+        static WINDOW: [taji_plugin::vendor::SourceOption; 1] =
+            [taji_plugin::vendor::SourceOption {
+                key: "window",
+                label: "The window",
+                caption: "Futures bars from the window.",
+                products: &[],
+            }];
+        let listed = linked_options(
+            &WINDOW,
+            |_| false,
+            |_| Some(Fares::Note("Ready".into())),
+            |key| key == "window",
+        );
+        assert_eq!(
+            to_wire(&listed),
+            json!([{
+                "key": "window",
+                "label": "The window",
+                "caption": "Futures bars from the window.",
+                "on": false,
+                "state": null,
+                "signed_in": true,
+            }])
+        );
     }
 
     struct Declared(&'static Facts);

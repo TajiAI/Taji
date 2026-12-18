@@ -824,6 +824,20 @@ pub trait Source: Any + Send + Sync {
     fn option_state(&self, _key: &str) -> Option<OptionState> {
         None
     }
+
+    /// Whether it keeps a sign-in for its option `key`, which [`Source::option_sign_out`] forgets.
+    fn option_signed_in(&self, _key: &str) -> bool {
+        false
+    }
+
+    /// It forgets the sign-in its option `key` keeps, as `POST /verb/link/data/sign_out` asks once
+    /// the option is off.
+    async fn option_sign_out(&self, _key: &str) -> Result<(), VendorError> {
+        Err(VendorError::NoSource(format!(
+            "{} does not sign out",
+            self.facts().id
+        )))
+    }
 }
 
 /// A plugin buying data inside one of its verb calls on a desk: its id, the
