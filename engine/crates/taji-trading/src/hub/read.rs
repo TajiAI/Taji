@@ -192,7 +192,7 @@ impl Hub {
                     adjustment: g.adjustment.or(super::get::unasked_basis(self, g, policy)),
                     ..g.clone()
                 };
-                return held_bars_at(&self.store, &g, policy, cut, now);
+                return held_bars_at(&self.store, &g, policy, cut, &self.grants(), now);
             }
             return bars(
                 g,
@@ -2330,25 +2330,28 @@ pub fn unpriced(provider: Option<ProviderId>, reason: String) -> ReadError {
 /// Bars of `g` off `store` alone, never a vendor: [`Policy::store_only`]'s
 /// read, and a plane's with no hub behind it ([`Span::held`]); a group holding
 /// none is refused whole. `cut` drops each running bar; `g.at` is not read.
+/// No plan is known here: a hub's own read is [`held_bars_at`].
 ///
 /// # Errors
 /// As [`Hub::fetch`].
 pub fn held_bars(store: &Store, g: &Get, policy: &Policy, cut: bool) -> Result<Answer, ReadError> {
-    held_bars_at(store, g, policy, cut, taji_types::clock::now().as_second())
+    let now = taji_types::clock::now().as_second();
+    held_bars_at(store, g, policy, cut, &grants::Grants::default(), now)
 }
 
-/// [`held_bars`] at `now`.
+/// [`held_bars`] at `now`, a tail's provider ceiling read under `grants`.
 pub(super) fn held_bars_at(
     store: &Store,
     g: &Get,
     policy: &Policy,
     cut: bool,
+    grants: &grants::Grants,
     now: i64,
 ) -> Result<Answer, ReadError> {
     use futures_util::FutureExt;
     if let Some((rth, tape, rest)) = Rth::of(g, now, cut)? {
-        let tape = held_bars_at(store, &tape, policy, cut, now);
-        let rest = rest.map(|rest| held_bars_at(store, &rest, policy, cut, now));
+        let tape = held_bars_at(store, &tape, policy, cut, grants, now);
+        let rest = rest.map(|rest| held_bars_at(store, &rest, policy, cut, grants, now));
         return rth.answered(tape, rest);
     }
     fields(g)?;
@@ -2357,7 +2360,7 @@ pub(super) fn held_bars_at(
         g,
         now,
         cut,
-        grants::Grants::default(),
+        grants.clone(),
         |class, asked: Vec<Subject>, span: Span| {
             let found: Vec<Result<Part, ReadError>> = asked
                 .iter()

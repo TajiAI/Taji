@@ -1672,9 +1672,14 @@ impl Series {
             limit: Some(tail_len(tf)),
             ..Get::new(DataProduct::Bars, vec![item], now)
         };
-        let store = self.hub.store.clone();
+        let (store, grants) = (self.hub.store.clone(), self.hub.grants());
+        let now = taji_types::clock::now().as_second();
         let part = tokio::task::spawn_blocking(move || {
-            super::sole_part(super::held_bars(&store, &g, &Policy::default(), true)).ok()
+            let policy = Policy::default();
+            super::sole_part(super::read::held_bars_at(
+                &store, &g, &policy, true, &grants, now,
+            ))
+            .ok()
         });
         part.await.ok().flatten().map(Read::of)
     }
@@ -2841,12 +2846,23 @@ mod tests {
     }
 
     /// A refused fill is asked again at the first close once the provider
-    /// holds through its end (Alpaca SIP's 960 s behind), and not before.
+    /// holds through its end (Alpaca on Basic, 960 s behind; the minutes
+    /// TradeStation's, as they happen), and not before.
     #[tokio::test]
     async fn a_refused_fill_is_asked_again_once_its_end_is_complete() {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (alpaca, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let (_tmp, store) = store();
+        let hub = Hub::stored(
+            vec![(ts, vendor.clone() as Arc<dyn LiveStream>)],
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        hub.seat(alpaca, tape.clone());
+        super::super::lock(&hub.wanted).push(alpaca);
+        hub.seat_grants(alpaca, taji_alpaca::source::plan(false));
+        hub.seat_grants(ts, crate::hub::grants::tradestation_entitled());
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
         refused_fill(&hub, &vendor, &tape, &mut series).await;
@@ -3787,7 +3803,7 @@ mod tests {
         i64,
         Vec<SeriesEvent>,
     ) {
-        let (hub, tmp, tape) = late_history(live, late);
+        let (hub, tmp, tape) = late_history(live, late, ask.from.min(T0 - 3_660));
         let mut series = hub.series(ask, &Policy::default());
         let SeriesEvent::History { bars, gaps, .. } = next(&mut series).await else {
             panic!("no history first");
@@ -3818,8 +3834,13 @@ mod tests {
     }
 
     /// [`late_history_live_stream`]'s hub, opening no series; its tape holds
-    /// the daily bars of the three sessions before `T0`'s.
-    fn late_history(live: &Arc<FakeStream>, late: i64) -> (Arc<Hub>, tempfile::TempDir, Arc<Tape>) {
+    /// minutes from `from` and the daily bars of the three sessions before
+    /// `T0`'s.
+    fn late_history(
+        live: &Arc<FakeStream>,
+        late: i64,
+        from: i64,
+    ) -> (Arc<Hub>, tempfile::TempDir, Arc<Tape>) {
         let (window, yahoo) = (taji_robinhood::provider(), taji_yahoo::provider());
         let (tmp, store) = store();
         let hub = Hub::stored(
@@ -3834,7 +3855,7 @@ mod tests {
         hub.seat_grants(window, [(InstrumentClass::Future, Some(bars))].into());
         let monday = 1_789_344_000;
         let tape = Tape::with_days(
-            (T0 - 3_660..T0 + 1_800).step_by(60),
+            (from..T0 + 1_800).step_by(60),
             [monday - 4 * DAY, monday - 3 * DAY, monday],
         );
         let _ = tape.late.set((Arc::downgrade(&hub), late));
@@ -3968,14 +3989,15 @@ mod tests {
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
 
-    /// A history out 900 s after its bars close against a clip of 660: what
-    /// it does not hold at the deadline is asked again on a backoff, six asks
-    /// at most, until every minute is in.
+    /// A history out 900 s after its bars close against a clip of 660, two
+    /// hours of it, enough to judge it dense: what it does not hold at the
+    /// deadline is asked again on a backoff, six asks at most, until every
+    /// minute is in.
     #[tokio::test(start_paused = true)]
     async fn a_history_later_than_its_clip_is_asked_on_a_backoff_until_it_fills() {
         let live = FakeStream::new();
-        let (hub, _tmp, mut series, tape, last, seam) =
-            late_history_live_stream(&live, Timeframe::OneMinute, 900).await;
+        let ask = mes(Timeframe::OneMinute, T0 - 7_260);
+        let (hub, _tmp, mut series, tape, last, seam) = late_series(&live, &ask, 900).await;
         let asks = || {
             (super::super::lock(&tape.spans).iter())
                 .filter(|(from, to, _)| *from < T0 && *to > last + 60)
@@ -4018,7 +4040,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lapse_before_the_first_close_still_reports_and_fills() {
         let live = FakeStream::new();
-        let (hub, _tmp, tape) = late_history(&live, 600);
+        let (hub, _tmp, tape) = late_history(&live, 600, T0 - 3_660);
         let ask = mes(Timeframe::OneMinute, T0 - 3_660);
         let stored = hub.series(&ask, &Policy::default());
         let hole = (T0 - 2_400, T0 - 1_800);
@@ -4081,7 +4103,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_daily_futures_series_seeds_off_its_history_provider_not_its_stream() {
         let live = FakeStream::new();
-        let (hub, _tmp, _tape) = late_history(&live, 0);
+        let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660);
         let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
         let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
             panic!("no history first");

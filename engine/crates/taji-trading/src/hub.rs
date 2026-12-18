@@ -1936,12 +1936,6 @@ fn complete_before(on: On<'_>, timeframe: Timeframe, now: i64) -> i64 {
     midnight
 }
 
-/// The share of its expected bars, in percent, an answer shows to be dense.
-const DENSE_PCT: usize = 95;
-
-/// The fewest expected bars an answer is judged dense by.
-const JUDGED: usize = 60;
-
 /// Where a fetch of `span` answered by `bars` at `at` stops holding. A daily
 /// series at the first session after the newest row inside it (from `span`'s
 /// first midnight where none came) whose next session had not opened by `at`,
@@ -2023,47 +2017,35 @@ fn returned_from(
     }
 }
 
-/// An intraday answer's rows before `below` where they are dense: at least
-/// [`DENSE_PCT`] of the bars `on`'s calendar expects from the oldest to the
-/// newest present, of [`JUDGED`] expected or more. Its oldest row's start,
-/// its newest's end, and its quiet: the longest in-session run between them
-/// with no row, a run under two bars none. `None` for a thin one, whose
-/// silence is quiet trading.
+/// An intraday answer's rows before `below` where they are dense
+/// ([`coverage::dense`]) over the bars `on`'s calendar expects from the oldest
+/// to the newest ([`coverage::expected`]). Its oldest row's start, its
+/// newest's end, and its quiet: the longest in-session run between them with
+/// no row, a run under two bars none. `None` for a thin one, whose silence is
+/// quiet trading.
 fn dense(on: On<'_>, tier: Timeframe, below: i64, bars: &[OHLCV]) -> Option<(i64, i64, i64)> {
-    let (symbol, class, session) = on;
     let rows: BTreeSet<i64> = (bars.iter().map(|bar| bar.time))
         .filter(|&t| t < below)
         .collect();
     let (&lo, &hi) = (rows.first()?, rows.last()?);
-    let step = tier.seconds();
-    let (mut expected, mut present, mut quiet) = (0, 0, 0);
+    let expected = coverage::expected(on, tier, lo, hi);
+    let (mut present, mut quiet) = (0, 0);
     // The run of expected bars with no row: its bars and in-session seconds.
     let (mut missed, mut run) = (0, 0);
-    let mut t = lo;
-    while t <= hi {
-        // Every session opens on a quarter hour.
-        let Some((open, close)) = chart_session(symbol, class, session, t) else {
-            t += 900 - t.rem_euclid(900);
-            continue;
-        };
-        let mut start = open + (t.max(open) - open + step - 1).div_euclid(step) * step;
-        while start < close && start <= hi {
-            expected += 1;
-            if rows.contains(&start) {
-                present += 1;
-                (missed, run) = (0, 0);
-            } else {
-                (missed, run) = (missed + 1, run + (start + step).min(close) - start);
-                if missed >= 2 {
-                    quiet = quiet.max(run);
-                }
+    for &(start, end) in &expected {
+        if rows.contains(&start) {
+            present += 1;
+            (missed, run) = (0, 0);
+        } else {
+            (missed, run) = (missed + 1, run + end - start);
+            if missed >= 2 {
+                quiet = quiet.max(run);
             }
-            start += step;
         }
-        t = close;
     }
+    let (symbol, class, session) = on;
     let newest = store::knowable::intraday(tier, hi, chart_session(symbol, class, session, hi));
-    (expected >= JUDGED && present * 100 >= expected * DENSE_PCT).then_some((lo, newest, quiet))
+    coverage::dense(expected.len(), present).then_some((lo, newest, quiet))
 }
 
 pub use store::knowable::tail_start;
@@ -2368,7 +2350,8 @@ impl HistoryPlane for Local {
         if g.product != DataProduct::Bars {
             return Err(read::unlinked(g, policy));
         }
-        read::held_bars_at(&Store::open(), g, policy, g.at.is_some(), now)
+        let grants = grants::Grants::default();
+        read::held_bars_at(&Store::open(), g, policy, g.at.is_some(), &grants, now)
     }
 
     /// The store at [`store::root`] alone.
@@ -4838,6 +4821,7 @@ impl HubMarks {
             &g,
             &store_only,
             false,
+            &self.hub.grants(),
             now,
         ))
         .ok()

@@ -789,7 +789,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
             let asked = tail.symbol.clone();
             let at = read_at(g, &asked, timeframe, tail.from, to)?;
             let plan = compose::plan(store, g, policy, &asked, tail.from, &[], grants);
-            match read_one(store, &held, policy, &asked, &plan, at) {
+            match read_one(store, &held, policy, &asked, &plan, (grants, at)) {
                 Ok(part) => answer.parts.push(part),
                 Err(error) => answer.missing.push(Missing {
                     product: DataProduct::Bars,
@@ -920,7 +920,7 @@ fn read_one(
     policy: &Policy,
     symbol: &Subject,
     plan: &Plan,
-    now: i64,
+    (grants, now): (&super::grants::Grants, i64),
 ) -> Result<Part, ReadError> {
     let provider = plan.runs.first().and_then(|(provider, ..)| *provider);
     let one = one(ask, symbol, Some(compose::basis(ask, policy)));
@@ -929,7 +929,9 @@ fn read_one(
         store_only: true,
         ..*policy
     };
-    super::read::sole_part(super::read::held_bars_at(store, &one, &pinned, false, now))
+    super::read::sole_part(super::read::held_bars_at(
+        store, &one, &pinned, false, grants, now,
+    ))
 }
 
 /// The instant a read ending at a live tail starting `from_utc` is read as

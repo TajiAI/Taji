@@ -1172,7 +1172,12 @@ fn read_runs(held: &Held, plan: &Plan, now: i64) -> Result<(Vec<Run>, bool), Rea
             ..*held.policy
         };
         super::read::sole_part(super::read::held_bars_at(
-            held.store, &run, &pinned, false, now,
+            held.store,
+            &run,
+            &pinned,
+            false,
+            held.grants,
+            now,
         ))
     };
     let runs: Vec<(ProviderId, (i64, i64))> = (plan.runs.iter())

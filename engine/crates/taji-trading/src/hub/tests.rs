@@ -3691,8 +3691,15 @@ fn a_futures_daily_bar_is_final_at_its_globex_close() {
         at: Some(at_1800_et),
         ..Get::new(DataProduct::Bars, vec![item(es.0)], at_1800_et)
     };
-    let answer = super::read::held_bars_at(&store, &ask, &store_only(), true, at_1800_et)
-        .expect("an answer");
+    let answer = super::read::held_bars_at(
+        &store,
+        &ask,
+        &store_only(),
+        true,
+        &Grants::default(),
+        at_1800_et,
+    )
+    .expect("an answer");
     let batch = answer.parts[0].rows.batch().expect("a batch");
     assert_eq!(
         (
@@ -5154,7 +5161,14 @@ fn a_hubless_planes_bars_keep_the_forming_row() {
     #[async_trait::async_trait]
     impl HistoryPlane for Held {
         async fn fetch(&self, g: &Get, policy: &Policy, _: &Paid) -> Result<Answer, ReadError> {
-            read::held_bars_at(&self.0, g, policy, g.at.is_some(), MINUTE + 1)
+            read::held_bars_at(
+                &self.0,
+                g,
+                policy,
+                g.at.is_some(),
+                &Grants::default(),
+                MINUTE + 1,
+            )
         }
     }
     let (_tmp, store) = store();
@@ -7854,7 +7868,8 @@ fn tail_at(store: &Store, timeframe: Timeframe, limit: usize, to: i64) -> Vec<OH
         ..Get::new(DataProduct::Bars, vec!["equity:AAPL".parse().unwrap()], to)
     };
     let answer =
-        super::read::held_bars_at(store, &ask, &store_only(), true, to).expect("an answer");
+        super::read::held_bars_at(store, &ask, &store_only(), true, &Grants::default(), to)
+            .expect("an answer");
     bars_of(&answer.parts[0])
 }
 
@@ -7980,8 +7995,15 @@ fn weekly_and_monthly_tails_answer_a_running_bucket_as_forming() {
                     limit: Some(3),
                     ..Get::new(DataProduct::Bars, vec![item(symbol)], now)
                 };
-                let answer = super::read::held_bars_at(&store, &ask, &store_only(), cut, now)
-                    .expect("an answer");
+                let answer = super::read::held_bars_at(
+                    &store,
+                    &ask,
+                    &store_only(),
+                    cut,
+                    &Grants::default(),
+                    now,
+                )
+                .expect("an answer");
                 answer.parts[0].rows.batch().expect("a batch").clone()
             };
             let uncut = read(false);
@@ -8119,7 +8141,8 @@ fn a_bucket_the_reach_ends_inside_is_no_closed_bar() {
             ..Get::new(DataProduct::Bars, vec!["equity:AAPL".parse().unwrap()], to)
         };
         let answer =
-            super::read::held_bars_at(&store, &ask, &store_only(), cut, now).expect("an answer");
+            super::read::held_bars_at(&store, &ask, &store_only(), cut, &Grants::default(), now)
+                .expect("an answer");
         bars_of(&answer.parts[0])
             .iter()
             .map(|bar| bar.time)
@@ -8165,7 +8188,8 @@ fn a_reach_inside_a_forming_minute_or_a_session_holds_no_bar_of_it() {
             ..Get::new(DataProduct::Bars, vec!["equity:AAPL".parse().unwrap()], to)
         };
         let answer =
-            super::read::held_bars_at(&store, &ask, &store_only(), false, now).expect("an answer");
+            super::read::held_bars_at(&store, &ask, &store_only(), false, &Grants::default(), now)
+                .expect("an answer");
         bars_of(&answer.parts[0])
             .iter()
             .map(|bar| bar.time)
@@ -8431,8 +8455,15 @@ fn a_forming_tail_with_a_past_to_holds_no_bar_closing_after_it() {
     );
     let forming = |timeframe, limit, to| {
         let ask = tail_now("AAPL", timeframe, limit, Some(to));
-        let answer = super::read::held_bars_at(&store, &ask, &store_only(), false, wed + 5 * DAY)
-            .expect("an answer");
+        let answer = super::read::held_bars_at(
+            &store,
+            &ask,
+            &store_only(),
+            false,
+            &Grants::default(),
+            wed + 5 * DAY,
+        )
+        .expect("an answer");
         bars_of(&answer.parts[0])
     };
     let daily = forming(Timeframe::Daily, 5, TUE + 18 * 3_600);
@@ -8470,7 +8501,8 @@ fn a_tail_ends_at_its_own_to_inside_the_slack() {
     let last = |to, cut| {
         let ask = tail_now("AAPL", Timeframe::OneMinute, 5, Some(to));
         let answer =
-            super::read::held_bars_at(&store, &ask, &store_only(), cut, now).expect("an answer");
+            super::read::held_bars_at(&store, &ask, &store_only(), cut, &Grants::default(), now)
+                .expect("an answer");
         bars_of(&answer.parts[0]).last().map(|b| b.time)
     };
     assert_eq!(
