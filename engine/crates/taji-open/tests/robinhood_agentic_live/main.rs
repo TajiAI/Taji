@@ -351,9 +351,8 @@ fn spend_line(label: &str, session: &taji_robinhood::mcp::McpSession) {
 }
 
 /// Experiment 1: what one list write costs, on the lane Taji's list writes take,
-/// with every budget, `rh-agentic-lists` among them, after each step. Creates one watchlist named "Taji" and
-/// adds three equities to it; no MCP tool deletes it, so the new list's id is
-/// printed to be adopted by the Legend window's first build, or removed by hand;
+/// with every budget, `rh-agentic-lists` among them, after each step. Creates one watchlist named "Taji X1" and
+/// adds three equities to it; no MCP tool deletes it, so it is removed by hand;
 /// hence no `vendor_live.sh` leg.
 /// Run once: `TAJI_LIVE_SIGNIN=1 cargo test -p taji-open --test
 /// robinhood_agentic_live x1_list_write -- --ignored --test-threads=1`.
@@ -374,7 +373,7 @@ async fn x1_list_write() {
     let t = Instant::now();
     let created = session
         .background(AgentCall::WatchlistCreate(
-            WatchlistCreate::new("Taji").expect("a name"),
+            WatchlistCreate::new("Taji X1").expect("a name"),
         ))
         .await;
     report_lane("create_watchlist", t.elapsed(), &created);

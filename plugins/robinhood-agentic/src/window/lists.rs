@@ -5,9 +5,11 @@
 //! by their venue id and crypto rows by their pair id, each resolved once and cached; [`Lists::serving`] names the
 //! items whose rows the page subscribes.
 //!
-//! The answers' shapes are assumed until X1 records them: `create_watchlist` answers `data.id`; `get_watchlists`
-//! answers `data.results[].id`; `get_watchlist_items` answers `data.results[]`, each row an `object_type` of
-//! `instrument` or `index` (read by `symbol`) or `currency_pair` (read by `object_id`), any other type skipped.
+//! A slot with no kept list takes the account's own list of its name, its rows Taji's (Robinhood refuses a second list
+//! of one name), else makes one. `get_watchlists` answers `data.watchlists[]` (`id`, `display_name`, `owner_type`);
+//! `get_watchlist_items` answers `data.items[]`, each row an `object_type` of `instrument` or `index` (read by
+//! `symbol`) or `currency_pair` (read by `object_id`), any other type skipped. A made list's id is read back by its
+//! name: `create_watchlist` declares no answer shape.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -33,6 +35,15 @@ const PAIR_PAGES: usize = 10;
 pub(crate) enum Applied {
     Created(String),
     Changed,
+}
+
+/// One list on the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// The person's own, so writable; not one they follow.
+    pub(crate) custom: bool,
 }
 
 /// One slot's list as kept on disk.
@@ -76,49 +87,72 @@ impl Lists {
     ///
     /// [`Lane`]: `Busy` and `Paused` sent nothing; an index id that cannot be resolved is `Mcp`.
     pub(crate) async fn write(&mut self, s: &McpSession, w: &Write) -> Result<Applied, Lane> {
-        let call = match w {
-            Write::Create { slot } => {
-                AgentCall::WatchlistCreate(WatchlistCreate::new(NAMES[*slot]).map_err(vendor)?)
-            }
-            Write::Add { list, items } => {
-                AgentCall::WatchlistAdd(self.change(s, list, items).await?)
-            }
-            Write::Remove { list, items } => {
-                AgentCall::WatchlistRemove(self.change(s, list, items).await?)
-            }
+        let (list, items) = match w {
+            Write::Create { slot } => return self.create(s, *slot).await,
+            Write::Add { list, items } | Write::Remove { list, items } => (list, items),
         };
-        let value = s.background(call).await?;
-        let applied = match w {
-            Write::Create { slot } => {
-                let id = text(
-                    "create_watchlist",
-                    &data_of("create_watchlist", &value).map_err(Lane::Mcp)?,
-                    "id",
-                )
-                .map_err(Lane::Mcp)?;
-                self.slots[*slot] = Kept {
-                    id: Some(id.clone()),
-                    members: BTreeSet::new(),
-                };
-                Applied::Created(id)
-            }
-            Write::Add { list, items } => {
-                if let Some(k) = self.by_id(list) {
-                    k.members.extend(items.iter().cloned());
+        let change = self.change(s, list, items).await?;
+        let adding = matches!(w, Write::Add { .. });
+        s.background(if adding {
+            AgentCall::WatchlistAdd(change)
+        } else {
+            AgentCall::WatchlistRemove(change)
+        })
+        .await?;
+        if let Some(k) = self.by_id(list) {
+            for i in items {
+                if adding {
+                    k.members.insert(i.clone());
+                } else {
+                    k.members.remove(i);
                 }
-                Applied::Changed
             }
-            Write::Remove { list, items } => {
-                if let Some(k) = self.by_id(list) {
-                    for i in items {
-                        k.members.remove(i);
-                    }
-                }
-                Applied::Changed
-            }
-        };
+        }
         self.save();
-        Ok(applied)
+        Ok(Applied::Changed)
+    }
+
+    /// The slot's list: the account's own list of its name, adopted with its rows, else one made and read back by
+    /// its name.
+    async fn create(&mut self, s: &McpSession, slot: usize) -> Result<Applied, Lane> {
+        let name = NAMES[slot];
+        let kept = match Self::own(s, name).await? {
+            Some(id) => {
+                let read = s.read(DataCall::WatchlistItems(One::list(&id))).await;
+                let items = read
+                    .and_then(|frame| decode_items(&frame))
+                    .map_err(Lane::Mcp)?;
+                Kept {
+                    id: Some(id),
+                    members: items.into_iter().collect(),
+                }
+            }
+            None => {
+                let call = AgentCall::WatchlistCreate(WatchlistCreate::new(name).map_err(vendor)?);
+                data_of("create_watchlist", &s.background(call).await?).map_err(Lane::Mcp)?;
+                let id = Self::own(s, name).await?.ok_or_else(|| {
+                    Lane::Mcp(McpError::Shape(format!(
+                        "{name} was made but is not listed"
+                    )))
+                })?;
+                Kept {
+                    id: Some(id),
+                    members: BTreeSet::new(),
+                }
+            }
+        };
+        let id = kept.id.clone().unwrap_or_default();
+        self.slots[slot] = kept;
+        self.save();
+        Ok(Applied::Created(id))
+    }
+
+    /// The id of the account's own list named `name`.
+    async fn own(s: &McpSession, name: &str) -> Result<Option<String>, Lane> {
+        let listed = Self::listed(s).await.map_err(Lane::Mcp)?;
+        Ok((listed.into_iter())
+            .find(|l| l.custom && l.name == name)
+            .map(|l| l.id))
     }
 
     /// The slot's list as Robinhood holds it; a kept member it lacks is no longer Taji's.
@@ -144,16 +178,22 @@ impl Lists {
         Ok(items)
     }
 
-    /// Every list id on the account.
+    /// Every list on the account.
     ///
     /// # Errors
     ///
     /// The venue's refusal, or [`McpError::Shape`].
-    pub(crate) async fn listed(s: &McpSession) -> Result<Vec<String>, McpError> {
+    pub(crate) async fn listed(s: &McpSession) -> Result<Vec<Listed>, McpError> {
         const TOOL: &str = "get_watchlists";
         let data = data_of(TOOL, &s.read(DataCall::Watchlists).await?)?;
-        (rows_of(TOOL, &data, "results")?.iter())
-            .map(|row| text(TOOL, row, "id"))
+        (rows_of(TOOL, &data, "watchlists")?.iter())
+            .map(|row| {
+                Ok(Listed {
+                    id: text(TOOL, row, "id")?,
+                    name: text(TOOL, row, "display_name")?,
+                    custom: row["owner_type"] == "custom",
+                })
+            })
             .collect()
     }
 
@@ -328,7 +368,7 @@ fn decode_items(frame: &Value) -> Result<Vec<Item>, McpError> {
     const TOOL: &str = "get_watchlist_items";
     let data = data_of(TOOL, frame)?;
     let mut items = Vec::new();
-    for row in rows_of(TOOL, &data, "results")? {
+    for row in rows_of(TOOL, &data, "items")? {
         items.push(match row["object_type"].as_str() {
             Some("instrument") => Item::Equity(text(TOOL, &row, "symbol")?),
             Some("index") => Item::Index(text(TOOL, &row, "symbol")?),
@@ -397,10 +437,12 @@ mod tests {
     #[tokio::test]
     async fn a_write_through_the_lane_is_applied_and_kept() {
         let server = MockServer::start().await;
+        answer(&server, "get_watchlists", json!({"watchlists": []}), 1).await;
+        answer(&server, "create_watchlist", json!({}), 1).await;
         answer(
             &server,
-            "create_watchlist",
-            json!({"id": "list-1", "display_name": "Taji"}),
+            "get_watchlists",
+            json!({"watchlists": [{"id": "list-1", "display_name": "Taji", "owner_type": "custom"}]}),
             1,
         )
         .await;
@@ -420,10 +462,12 @@ mod tests {
         assert_eq!(
             calls(&server).await,
             [
+                ("get_watchlists".to_string(), json!({})),
                 (
                     "create_watchlist".to_string(),
                     json!({"display_name": "Taji"})
                 ),
+                ("get_watchlists".to_string(), json!({})),
                 (
                     "add_to_watchlist".to_string(),
                     json!({"list_id": "list-1", "symbols": ["AAPL", "MSFT"]})
@@ -438,6 +482,81 @@ mod tests {
             }
         );
         assert_eq!(lists.kept()[1], Kept::default());
+    }
+
+    #[tokio::test]
+    async fn a_list_already_named_for_the_slot_is_adopted_with_its_rows_not_made_again() {
+        let server = MockServer::start().await;
+        answer(
+            &server,
+            "get_watchlists",
+            json!({"watchlists": [
+                {"id": "theirs", "display_name": "foo", "owner_type": "custom"},
+                {"id": "followed", "display_name": "Taji", "owner_type": "robinhood"},
+                {"id": "list-7", "display_name": "Taji", "owner_type": "custom"},
+            ]}),
+            1,
+        )
+        .await;
+        answer(
+            &server,
+            "get_watchlist_items",
+            json!({"items": [{"object_type": "instrument", "object_id": "i-aapl", "symbol": "AAPL"}]}),
+            1,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut lists = Lists::load(dir.path());
+
+        let made = lists
+            .write(&session(&server), &Write::Create { slot: 0 })
+            .await;
+
+        assert_eq!(made, Ok(Applied::Created("list-7".into())));
+        assert_eq!(
+            lists.kept()[0],
+            Kept {
+                id: Some("list-7".into()),
+                members: BTreeSet::from([eq("AAPL")]),
+            },
+            "its rows are Taji's"
+        );
+        assert!(
+            !calls(&server)
+                .await
+                .iter()
+                .any(|(tool, _)| tool == "create_watchlist"),
+            "Robinhood refuses a second list of one name"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_made_list_is_read_back_by_its_name() {
+        let server = MockServer::start().await;
+        answer(&server, "get_watchlists", json!({"watchlists": []}), 1).await;
+        answer(
+            &server,
+            "create_watchlist",
+            json!({"operation": "created", "list": {"display_name": "Taji 2"}}),
+            1,
+        )
+        .await;
+        answer(
+            &server,
+            "get_watchlists",
+            json!({"watchlists": [{"id": "list-2", "display_name": "Taji 2", "owner_type": "custom"}]}),
+            1,
+        )
+        .await;
+        let mut lists = Lists::load(tempfile::tempdir().unwrap().path());
+
+        let made = lists
+            .write(&session(&server), &Write::Create { slot: 1 })
+            .await;
+
+        assert_eq!(made, Ok(Applied::Created("list-2".into())));
+        assert_eq!(lists.kept()[1].id.as_deref(), Some("list-2"));
+        assert!(lists.kept()[1].members.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -470,7 +589,15 @@ mod tests {
     #[tokio::test]
     async fn ids_and_members_survive_a_restart() {
         let server = MockServer::start().await;
-        answer(&server, "create_watchlist", json!({"id": "list-2"}), 1).await;
+        answer(&server, "get_watchlists", json!({"watchlists": []}), 1).await;
+        answer(&server, "create_watchlist", json!({}), 1).await;
+        answer(
+            &server,
+            "get_watchlists",
+            json!({"watchlists": [{"id": "list-2", "display_name": "Taji 2", "owner_type": "custom"}]}),
+            1,
+        )
+        .await;
         answer(&server, "add_to_watchlist", json!({}), 2).await;
         answer(&server, "remove_from_watchlist", json!({}), 1).await;
         let dir = tempfile::tempdir().unwrap();
@@ -514,7 +641,7 @@ mod tests {
         answer(
             &server,
             "get_watchlist_items",
-            json!({"results": [
+            json!({"items": [
                 {"object_type": "instrument", "object_id": "i-aapl", "symbol": "AAPL"},
                 {"object_type": "index", "object_id": "x-spx", "symbol": "SPX"},
                 {"object_type": "currency_pair", "object_id": "pair-btc", "symbol": "BTC-USD"},
@@ -526,7 +653,10 @@ mod tests {
         answer(
             &server,
             "get_watchlists",
-            json!({"results": [{"id": "list-1"}, {"id": "mine"}]}),
+            json!({"watchlists": [
+                {"id": "list-1", "display_name": "Taji", "owner_type": "custom"},
+                {"id": "picks", "display_name": "Picks", "owner_type": "robinhood"},
+            ]}),
             1,
         )
         .await;
@@ -546,7 +676,16 @@ mod tests {
             "TSLA was removed"
         );
         assert_eq!(Lists::load(dir.path()).kept(), lists.kept());
-        assert_eq!(Lists::listed(&s).await.unwrap(), ["list-1", "mine"]);
+        let listed = Lists::listed(&s).await.unwrap();
+        assert_eq!(
+            listed[1],
+            Listed {
+                id: "picks".into(),
+                name: "Picks".into(),
+                custom: false
+            }
+        );
+        assert!(listed[0].custom);
         assert_eq!(
             calls(&server).await[0],
             (

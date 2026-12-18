@@ -13,7 +13,15 @@ use tokio::time::{Instant, sleep};
 use super::cdp::{Cdp, CdpError, Method};
 use super::lists::NAMES;
 
-const ROLES: &[&str] = &["button", "menuitem", "textbox", "dialog", "alertdialog"];
+/// A watchlist widget's list chooser lists each list as a `menuitemradio`.
+const ROLES: &[&str] = &[
+    "button",
+    "menuitem",
+    "menuitemradio",
+    "textbox",
+    "dialog",
+    "alertdialog",
+];
 const NEVER: &[&str] = &[
     "buy",
     "sell",
@@ -203,12 +211,8 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                 || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
         }
-        "menuitem" => {
-            n.name == ONE_MINUTE
-                || n.name == UNLINK
-                || n.name == ADD_WATCHLIST
-                || NAMES.contains(&n.name.as_str())
-        }
+        "menuitem" => n.name == ONE_MINUTE || n.name == UNLINK || n.name == ADD_WATCHLIST,
+        "menuitemradio" => NAMES.contains(&n.name.as_str()),
         _ => false,
     }
 }
@@ -645,7 +649,8 @@ impl Page<'_> {
     }
 
     /// Adds a watchlist widget through Add Widgets, done once a button names `list` more often than before: the new
-    /// widget opens on the newest list (E13), so the caller makes `list` just before. Escape and a miss otherwise.
+    /// widget opens on the account's newest list (E13), so the caller makes `list` just before; one it adopted is not
+    /// the newest, and [`BOUND`] missed leaves the widget on another list. Escape and a miss otherwise.
     pub(crate) async fn add_watchlist(&self, list: &str) -> Result<(), Miss> {
         let shown = |ns: &[Node]| {
             (ns.iter())
@@ -679,7 +684,7 @@ impl Page<'_> {
         self.click(chooser, true).await?;
         let (item, ns) = (self.or_escape(self.wait_for(
             LIST_ITEM,
-            named("menuitem", list),
+            named("menuitemradio", list),
             Duration::from_secs(3),
         )))
         .await?;
@@ -1427,8 +1432,8 @@ pub(crate) mod tests {
         // `press` takes no chooser and no button named for Taji's list; the menu item named for it, it does.
         let ns = two_widgets("Taji", "foo", "MSFT");
         assert!(!clickable(&ns[8], &ns) && !clickable(&ns[5], &ns));
-        assert!(clickable(&node("menuitem", "Taji 2", 50), &ns));
-        assert!(!clickable(&node("menuitem", "foo", 51), &ns));
+        assert!(clickable(&node("menuitemradio", "Taji 2", 50), &ns));
+        assert!(!clickable(&node("menuitemradio", "foo", 51), &ns));
     }
 
     #[tokio::test(start_paused = true)]

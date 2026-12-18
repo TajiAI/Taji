@@ -150,9 +150,11 @@ impl LiveSet {
         s
     }
 
-    /// The slot's list was created with this id.
-    pub fn created(&mut self, slot: usize, id: String) {
-        self.lists[slot].id = Some(id);
+    /// The slot's list is `id` from `now_ms`, `members` Taji's rows on it (an adopted list's).
+    pub fn created(&mut self, slot: usize, id: String, members: &BTreeSet<Item>, now_ms: u64) {
+        let l = &mut self.lists[slot];
+        l.id = Some(id);
+        l.members = members.iter().map(|m| (m.clone(), now_ms)).collect();
     }
 
     /// The slot's widget shows its list from `now_ms`.
@@ -728,7 +730,7 @@ mod tests {
             tick(&mut s, &[], &[], 0).write,
             Some(Write::Create { slot: 1 })
         );
-        s.created(1, "b2".into());
+        s.created(1, "b2".into(), &BTreeSet::new(), 0);
         s.mounted(1, 10 * S);
         tick(&mut s, &[], &["a", "b", "c"], 10 * S);
         assert_eq!(
@@ -799,7 +801,7 @@ mod tests {
         s.acked(&t.write.unwrap(), true, 10 * S);
         s.read_back(0, None, 20 * S);
         tick(&mut s, &[], &[], 20 * S);
-        s.created(0, "a2".into());
+        s.created(0, "a2".into(), &BTreeSet::new(), 0);
         s.mounted(0, 20 * S);
         let w = s.want(&trades, &BTreeSet::new(), 30 * S).write;
         assert_eq!(

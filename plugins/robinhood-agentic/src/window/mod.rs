@@ -46,7 +46,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::mcp::McpSession;
-use crate::mcp::calls::{self, DataCall, McpError, data_of, rows_of};
+use crate::mcp::calls::McpError;
 use crate::mcp::session::Lane;
 use cdp::{Cdp, CdpError, Event, Method};
 use dxlink::Kind;
@@ -1398,6 +1398,8 @@ async fn watchlists(
 trait MakeList: Send {
     /// Whether the slot's list exists now.
     fn make(&mut self, slot: usize) -> BoxFuture<'_, bool>;
+    /// Every list's name on the account; none when they cannot be read.
+    fn names(&mut self) -> BoxFuture<'_, Vec<String>>;
 }
 
 /// Taji's lists on the account: a slot's kept list, else one `Write::Create` makes.
@@ -1407,6 +1409,18 @@ struct Made<'a> {
 }
 
 impl MakeList for Made<'_> {
+    fn names(&mut self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            match Lists::listed(self.session).await {
+                Ok(listed) => listed.into_iter().map(|l| l.name).collect(),
+                Err(e) => {
+                    log::info!("robinhood: the account's list names were not read: {e:?}");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
     fn make(&mut self, slot: usize) -> BoxFuture<'_, bool> {
         Box::pin(async move {
             if self.rows.lists.kept()[slot].id.is_some() {
@@ -1417,7 +1431,9 @@ impl MakeList for Made<'_> {
                 .await
             {
                 Ok(Applied::Created(id)) => {
-                    self.rows.live.created(slot, id);
+                    let now = self.rows.now_ms();
+                    let members = &self.rows.lists.kept()[slot].members;
+                    self.rows.live.created(slot, id, members, now);
                     true
                 }
                 Ok(Applied::Changed) => true,
@@ -1451,7 +1467,11 @@ async fn add_watchlists(
         if !make.make(slot).await {
             break;
         }
-        p.add_watchlist(list).await?;
+        match p.add_watchlist(list).await {
+            Ok(()) => {}
+            Err(Miss::NotThere(legend::BOUND)) => p.repick(list, &make.names().await).await?,
+            Err(m) => return Err(m),
+        }
         bound[slot] = true;
         held += 1;
     }
@@ -1476,8 +1496,8 @@ async fn repick(
             continue;
         }
         rows.repick_after[slot] = now + READ_RETRY_MS;
-        let names = match list_names(s).await {
-            Ok(names) => names,
+        let names = match Lists::listed(s).await {
+            Ok(listed) => listed.into_iter().map(|l| l.name).collect::<Vec<_>>(),
             Err(e) => {
                 log::info!("robinhood: the account's list names were not read: {e:?}");
                 continue;
@@ -1493,16 +1513,6 @@ async fn repick(
         }
     }
     Ok(shown)
-}
-
-/// Every list's name on the account: `get_watchlists` answers `data.results[].display_name`, assumed until X1
-/// records it.
-async fn list_names(s: &McpSession) -> Result<Vec<String>, McpError> {
-    const TOOL: &str = "get_watchlists";
-    let data = data_of(TOOL, &s.read(DataCall::Watchlists).await?)?;
-    (rows_of(TOOL, &data, "results")?.iter())
-        .map(|row| calls::text(TOOL, row, "display_name"))
-        .collect()
 }
 
 /// Taji's layout built from scratch, its id kept the moment the URL shows it.
@@ -1687,7 +1697,8 @@ impl Rows {
             };
             match (&done, w) {
                 (Ok(Applied::Created(id)), Write::Create { slot }) => {
-                    self.live.created(*slot, id.clone());
+                    let members = &self.lists.kept()[*slot].members;
+                    self.live.created(*slot, id.clone(), members, now);
                 }
                 (Err(Lane::Paused(_)), _) => paused = true,
                 (Err(Lane::Mcp(e)), w) => {
@@ -1779,7 +1790,7 @@ impl Rows {
             }
             // A failed read alone could be a blip: the account's lists say whether the list is gone.
             Err(e) => match Lists::listed(s).await {
-                Ok(ids) => !ids.contains(&id),
+                Ok(listed) => !listed.iter().any(|l| l.id == id),
                 Err(_) => {
                     log::info!("robinhood: {} was not read back: {e:?}", lists::NAMES[slot]);
                     false
@@ -3353,6 +3364,10 @@ pub(crate) mod tests {
     }
 
     impl MakeList for Making {
+        fn names(&mut self) -> BoxFuture<'_, Vec<String>> {
+            Box::pin(async { ["foo", "My First List", "Taji"].map(String::from).to_vec() })
+        }
+
         fn make(&mut self, slot: usize) -> BoxFuture<'_, bool> {
             Box::pin(async move {
                 if self.ok {
@@ -3462,6 +3477,68 @@ pub(crate) mod tests {
         assert_eq!(pressed, [json!(5), json!(6)]);
     }
 
+    /// Taji's layout with one widget in its body: Add Widgets, its entry, then a widget on the person's newest list,
+    /// "foo"; that widget's chooser lists each list as Legend does (`menuitemradio`), and the item pressed is what it
+    /// shows.
+    fn newest_page() -> legend::tests::Look {
+        use legend::tests::{chart, node, within};
+        legend::tests::Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = within(&["root", "chart"], chart("Secondary Foreground", "SPY"));
+            ns.push(node("button", "Add Widgets", 5));
+            if presses == 1 {
+                ns.push(node("button", "Add watchlist table", 6));
+            }
+            if presses >= 2 {
+                let list = if presses >= 4 { "Taji" } else { "foo" };
+                ns.extend(within(
+                    &["root", "watchlist"],
+                    vec![
+                        node("button", "Secondary Foreground", 100),
+                        node("button", "AAPL", 101),
+                        node("button", list, 102),
+                    ],
+                ));
+            }
+            if presses == 3 {
+                ns.extend(within(
+                    &["root", "menu"],
+                    vec![
+                        node("menuitem", "New watchlist", 200),
+                        node("menuitemradio", "foo", 201),
+                        node("menuitemradio", "Taji", 203),
+                    ],
+                ));
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_widget_on_another_list_is_put_on_its_list_through_the_chooser() {
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let (cdp, log) = legend::tests::rig(newest_page()).await;
+        let p = legend::tests::page(&cdp);
+        let mut making = Making {
+            made,
+            log: log.clone(),
+            at: Vec::new(),
+            ok: true,
+        };
+        let bound = add_watchlists(&p, 1, &mut making).await.unwrap();
+        assert_eq!(bound, [true, false]);
+        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            pressed,
+            [json!(5), json!(6), json!(102), json!(203)],
+            "Add Widgets, its entry, the new widget's chooser, then Taji"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn no_widget_is_added_unless_its_list_is_made() {
         let (bound, made, _, pressed) = add_on(&[], 0, false).await;
@@ -3497,9 +3574,10 @@ pub(crate) mod tests {
                 ns.extend(within(
                     &["root", "menu"],
                     vec![
-                        node("menuitem", "foo", 201),
-                        node("menuitem", "Taji 2", 202),
-                        node("menuitem", "Taji", 203),
+                        node("menuitem", "New watchlist", 200),
+                        node("menuitemradio", "foo", 201),
+                        node("menuitemradio", "Taji 2", 202),
+                        node("menuitemradio", "Taji", 203),
                     ],
                 ));
             }
@@ -3512,10 +3590,10 @@ pub(crate) mod tests {
         use wiremock::matchers::{body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
-        let lists = json!({"data": {"results": [
-            {"id": "list-1", "display_name": "Taji"},
-            {"id": "mine", "display_name": "foo"},
-            {"id": "list-9", "display_name": "Taji 2"},
+        let lists = json!({"data": {"watchlists": [
+            {"id": "list-1", "display_name": "Taji", "owner_type": "custom"},
+            {"id": "mine", "display_name": "foo", "owner_type": "custom"},
+            {"id": "list-9", "display_name": "Taji 2", "owner_type": "custom"},
         ]}});
         Mock::given(method("POST"))
             .and(path("/mcp/trading"))

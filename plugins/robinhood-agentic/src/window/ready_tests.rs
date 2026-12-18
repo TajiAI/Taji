@@ -20,6 +20,11 @@ use crate::mcp::session::tests::session_primed;
 
 /// `tool` answers `structured` as its structured content.
 async fn answer(server: &MockServer, tool: &str, structured: Value) {
+    answer_n(server, tool, structured, u64::MAX).await;
+}
+
+/// `tool` answers `structured` the next `times` times it is called.
+async fn answer_n(server: &MockServer, tool: &str, structured: Value, times: u64) {
     Mock::given(method("POST"))
         .and(path("/mcp/trading"))
         .and(body_partial_json(
@@ -28,6 +33,7 @@ async fn answer(server: &MockServer, tool: &str, structured: Value) {
         .respond_with(ResponseTemplate::new(200).set_body_json(
             json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": structured}}),
         ))
+        .up_to_n_times(times)
         .mount(server)
         .await;
 }
@@ -95,7 +101,7 @@ fn own() -> &'static Refusals {
 #[tokio::test]
 async fn a_restart_keeps_tajis_members_off_the_persons_count() {
     let server = MockServer::start().await;
-    let items = json!({"data": {"results": [
+    let items = json!({"data": {"items": [
         {"object_type": "instrument", "symbol": "OLD"},
         {"object_type": "instrument", "symbol": "MINE"},
     ]}});
@@ -276,12 +282,33 @@ async fn a_gone_list_is_recreated_once_and_a_second_loss_that_day_is_noted() {
         json!({"error": "list not found"}),
     )
     .await;
-    let listed = json!({"data": {"results": [{"id": "mine"}]}});
-    answer(&server, "get_watchlists", listed).await;
+    // Listed without Taji's list while it is read back gone and made, with it once made, then gone again.
+    let mine = json!({"id": "mine", "display_name": "foo", "owner_type": "custom"});
+    let made = json!({"id": "list-9", "display_name": "Taji", "owner_type": "custom"});
+    answer_n(
+        &server,
+        "get_watchlists",
+        json!({"data": {"watchlists": [mine]}}),
+        2,
+    )
+    .await;
+    answer_n(
+        &server,
+        "get_watchlists",
+        json!({"data": {"watchlists": [mine, made]}}),
+        1,
+    )
+    .await;
+    answer(
+        &server,
+        "get_watchlists",
+        json!({"data": {"watchlists": [mine]}}),
+    )
+    .await;
     answer(
         &server,
         "create_watchlist",
-        json!({"data": {"id": "list-9"}}),
+        json!({"data": {"operation": "created"}}),
     )
     .await;
     let s = session(&server);
