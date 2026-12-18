@@ -2812,6 +2812,9 @@ fn live(product: DataProduct, query: &str, hub: &dyn HistoryPlane) -> Reply {
         frames = vec![taji_brokerage::read::quotes_batch(&rows)];
     }
     frames.truncate(limit);
+    let scope = (product == DataProduct::Depth)
+        .then(|| agreed_scope(&ask.symbols, feed.provider(), &frames))
+        .flatten();
     if let Some(fold) = fold {
         frames = match frames
             .iter()
@@ -2822,7 +2825,14 @@ fn live(product: DataProduct, query: &str, hub: &dyn HistoryPlane) -> Reply {
             Err(reply) => return reply,
         };
     }
-    live_arrow(product, &ask.symbols, feed.provider(), frames, lapsed)
+    live_arrow(
+        product,
+        &ask.symbols,
+        feed.provider(),
+        frames,
+        lapsed,
+        scope,
+    )
 }
 
 /// 400 `bad_ask` naming a live read's words for a key of `query` none of them.
@@ -3667,6 +3677,40 @@ fn fold_item(
     Ok((part, Some(rows.slice(0, rows.num_rows().min(limit)))))
 }
 
+/// The `scope` a live depth read states: each asked symbol's, read off its
+/// frames (the first symbol row's batch metadata) else its provider's, and
+/// only when every symbol's is stated and they agree.
+fn agreed_scope(
+    symbols: &[Subject],
+    provider: ProviderId,
+    frames: &[RecordBatch],
+) -> Option<String> {
+    let mut stated: BTreeMap<String, String> = BTreeMap::new();
+    for frame in frames {
+        let (Some(scope), Some(symbol)) = (
+            frame.schema().metadata().get(read_meta::SCOPE).cloned(),
+            frame
+                .column_by_name("symbol")
+                .and_then(|c| c.as_any().downcast_ref::<arrow::array::StringArray>())
+                .filter(|_| frame.num_rows() > 0)
+                .map(|c| c.value(0).to_string()),
+        ) else {
+            continue;
+        };
+        stated.insert(symbol, scope);
+    }
+    let mut scopes = symbols.iter().map(|item| {
+        stated.remove(&item.key()).or_else(|| {
+            let scope = taji_trading::hub::book_scope(provider, item.class()?)?;
+            Some(json!(scope).to_string())
+        })
+    });
+    let first = scopes.next()??;
+    scopes
+        .all(|scope| scope.as_ref() == Some(&first))
+        .then_some(first)
+}
+
 /// A live read's frames as one Arrow batch on `product`'s schema, its
 /// metadata `provider`, `source` (`live` by symbol) and, where any
 /// symbol lapsed, `lapsed`.
@@ -3676,6 +3720,7 @@ fn live_arrow(
     provider: ProviderId,
     frames: Vec<RecordBatch>,
     lapsed: Option<String>,
+    scope: Option<String>,
 ) -> Reply {
     let Some(schema) = frames
         .first()
@@ -3692,13 +3737,8 @@ fn live_arrow(
     metadata.insert("provider".to_string(), provider.wire().to_string());
     metadata.insert("source".to_string(), Value::Object(source).to_string());
     metadata.extend(lapsed.map(|why| ("lapsed".to_string(), why)));
-    if product == DataProduct::Depth
-        && let Some(scope) = symbols
-            .iter()
-            .find_map(|item| taji_trading::hub::book_scope(provider, item.class()?))
-    {
-        metadata.insert(read_meta::SCOPE.to_string(), json!(scope).to_string());
-    }
+    metadata.remove(read_meta::SCOPE);
+    metadata.extend(scope.map(|scope| (read_meta::SCOPE.to_string(), scope)));
     let schema = std::sync::Arc::new(
         arrow::datatypes::Schema::new(schema.fields().clone()).with_metadata(metadata),
     );
@@ -10665,6 +10705,42 @@ pub(super) mod tests {
 
     /// `store_only` on a product no written plugin serves is the product's
     /// own words' refusal, as before written plugins kept served rows: no
+    /// A live depth read states a scope only when every symbol's frames agree.
+    #[test]
+    fn a_live_depth_read_states_the_scope_its_frames_agree_on() {
+        let frame = |symbol: &str, scope: Option<&str>| {
+            let batch = taji_brokerage::reference::depth::to_batch(&[
+                taji_brokerage::reference::depth::Row {
+                    symbol: symbol.into(),
+                    ts_event: 1,
+                    ts_init: 1,
+                    level: 0,
+                    ..Default::default()
+                },
+            ])
+            .expect("depth batch");
+            let mut metadata = batch.schema().metadata().clone();
+            metadata.extend(scope.map(|s| (read_meta::SCOPE.to_string(), s.to_string())));
+            let schema = batch.schema().as_ref().clone().with_metadata(metadata);
+            batch
+                .with_schema(std::sync::Arc::new(schema))
+                .expect("same fields")
+        };
+        let items: Vec<Subject> = ["equity:AAA", "equity:BBB"]
+            .iter()
+            .map(|s| s.parse().expect("subject"))
+            .collect();
+        let provider = taji_alpaca::provider();
+        let a = r#"{"levels":10,"venues":["XNAS"]}"#;
+        let b = r#"{"levels":null,"venues":["XNAS"]}"#;
+        let agree = [frame("AAA", Some(a)), frame("BBB", Some(a))];
+        assert_eq!(agreed_scope(&items, provider, &agree).as_deref(), Some(a));
+        let differ = [frame("AAA", Some(a)), frame("BBB", Some(b))];
+        assert_eq!(agreed_scope(&items, provider, &differ), None);
+        let one_silent = [frame("AAA", Some(a)), frame("BBB", None)];
+        assert_eq!(agreed_scope(&items, provider, &one_silent), None);
+    }
+
     /// 409 telling the caller to read it once.
     #[test]
     fn store_only_on_a_product_no_written_plugin_serves_is_its_own_words() {
