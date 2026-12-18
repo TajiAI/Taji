@@ -1213,14 +1213,23 @@ fn no_sidecar_starts_for_a_process_with_no_hello() {
     let hosted = hosted.unwrap();
     block_on(async {
         let process = hosted.process();
+        let lives = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = lives.clone();
+        process.on_life(move |life| told.lock().unwrap().push(life.clone()));
         let refused = process.call("verb", json!({})).await.unwrap_err();
         assert!(
             refused.reason.contains("its first line must be"),
             "{refused:?}"
         );
         assert!(matches!(process.phase(), taji_host::Phase::Off(_)));
-        // Long enough for a row started before the hello to have logged its start.
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let lives = lives.lock().unwrap().clone();
+        assert!(
+            !lives.contains(&taji_host::process::Life::Started),
+            "{lives:?}"
+        );
+        // Waits out any row's run, so one started before the hello has logged.
+        tokio::task::yield_now().await;
+        process.stop().await;
         assert!(!home(&state, "run/sidecar-side.pid").exists());
         assert!(!home(&state, "run/sidecar-side.log").exists());
         assert!(!home(&state, "data/sidecars").exists());
@@ -1263,8 +1272,10 @@ fn a_stop_told_before_its_start_leaves_no_sidecar() {
             matches!(process.phase(), taji_host::Phase::Off(_))
         })
         .await;
-        // Long enough for a row started past the stop to have started.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Each row's keep, spawned at the start, takes its turn; the stop
+        // waits each turn out, so a row started past the stop has started.
+        tokio::task::yield_now().await;
+        process.stop().await;
         until_async("no sidecar left running", || !running(&pid)).await;
     });
 }

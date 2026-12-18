@@ -578,6 +578,31 @@ fn record_row(path: &Path, dir: &str, line: &str) {
         .unwrap();
 }
 
+/// Blocks until the [`Release`] at `at` lets go.
+fn held(at: &str) {
+    use std::io::Read;
+    let mut held = std::net::TcpStream::connect(at).unwrap();
+    let _ = held.read_to_end(&mut Vec::new());
+}
+
+/// What a child holding it waits on ([`held`]) until [`Self::go`].
+struct Release(std::net::TcpListener);
+
+impl Release {
+    fn new() -> Self {
+        Self(std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+    }
+
+    fn at(&self) -> String {
+        self.0.local_addr().unwrap().to_string()
+    }
+
+    /// Lets go of the child holding it, once it holds.
+    fn go(&self) {
+        drop(self.0.accept().unwrap());
+    }
+}
+
 /// The child: `echo` answers each call with its pid and args; `hang` leaves
 /// its first call unanswered; `crash` exits on its first call; `badhello`
 /// opens with another protocol's hello; `chatty` says a line that is not
@@ -606,10 +631,10 @@ fn record_row(path: &Path, dir: &str, line: &str) {
 /// refuses any other call 503 with a reason of [`LONG`] bytes. Any of the
 /// generic modes exits 3 on a call whose args hold `exit: true`, and at the
 /// end of its stdin writes `$HOME/ended` and exits 0, leaves a call whose
-/// args hold `hold: true` unanswered, answers one holding `pause_ms`
-/// after that pause and says each line of one holding `say`, then `burst`
-/// unrecorded `field`s of `desk/D1`'s `bound`, before its answer; `slowhello` is the generic child saying its hello a
-/// second late; `bound` answers a `node` call `{pulled: <its body>}`;
+/// args hold `hold: true` unanswered, answers one holding `release` once
+/// [`Release::go`] lets it go and says each line of one holding `say`, then `burst`
+/// unrecorded `field`s of `desk/D1`'s `bound`, before its answer; `slowhello` is the generic child saying its hello
+/// once the [`Release`] at `$TAJI_RELEASE` lets it go; `bound` answers a `node` call `{pulled: <its body>}`;
 /// `scanner` is [`scanner`].
 fn child(mode: &str) -> ! {
     if mode == "sdk" {
@@ -640,7 +665,7 @@ fn child(mode: &str) -> ! {
     };
     let hello = json!({ "hello": protocol, "id": id, "version": "0.1.0" });
     if mode == "slowhello" {
-        std::thread::sleep(Duration::from_secs(1));
+        held(&std::env::var("TAJI_RELEASE").unwrap());
     }
     say(hello.to_string(), mode != "badhello");
     if mode == "quick" {
@@ -699,8 +724,8 @@ fn child(mode: &str) -> ! {
         if msg["verb"]["args"]["hold"] == true {
             continue;
         }
-        if let Some(ms) = msg["verb"]["args"]["pause_ms"].as_u64() {
-            std::thread::sleep(Duration::from_millis(ms));
+        if let Some(at) = msg["verb"]["args"]["release"].as_str() {
+            held(at);
         }
         for line in msg["verb"]["args"]["say"].as_array().into_iter().flatten() {
             say(line.to_string(), true);
@@ -712,7 +737,6 @@ fn child(mode: &str) -> ! {
         if mode == "close_stdout" {
             close_stdout();
             if msg["verb"]["args"]["exit_after"] == true {
-                std::thread::sleep(Duration::from_millis(50));
                 std::process::exit(3);
             }
             loop {
@@ -771,7 +795,6 @@ fn child(mode: &str) -> ! {
                     }
                     if sub["asked"] == "EXIT/USD" && !exited.exists() {
                         std::fs::write(&exited, "").unwrap();
-                        std::thread::sleep(Duration::from_millis(200));
                         std::process::exit(3);
                     }
                 }
@@ -1721,16 +1744,18 @@ fn a_changes_verb_call_outlives_call_timeout() {
     let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (hosted, b, _events) = bound(plugins.path(), state.path());
     let home = state.path().join("plugins/bound");
+    let release = Release::new();
     block_on(async {
         let p = hosted.process();
         assert_eq!(
-            on_d1_with(&b, BACKFILL, json!({ "pause_ms": 3000 })).await,
+            on_d1_with(&b, BACKFILL, json!({ "release": release.at() })).await,
             Ok(json!({ "node": "desk/D1/bound/levels" }))
         );
         until_async("the child read the call", || verb_ids(&home).len() == 1).await;
         let id = verb_ids(&home)[0];
-        tokio::time::sleep(Duration::from_millis(1800)).await;
+        advance(Duration::from_millis(1800)).await;
         assert_eq!(p.open_desk(id), Some(Some("D1".into())), "open past 1 s");
+        release.go();
         until_async("its answer settles it", || p.open_desk(id).is_none()).await;
         p.stop().await;
     });
@@ -1750,7 +1775,7 @@ fn a_202_call_past_its_ceiling_is_settled() {
         let answer = tokio::spawn(p.call_open("verb", held).await.unwrap());
         until_async("the child read the call", || verb_ids(&home).len() == 1).await;
         let id = verb_ids(&home)[0];
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        advance(Duration::from_millis(500)).await;
         assert_eq!(
             p.open_desk(id),
             Some(Some("D1".into())),
@@ -1886,11 +1911,14 @@ fn a_dropped_call_is_settled() {
     block_on(async {
         let p = process(state.path(), "echo");
         p.start().await.unwrap();
-        let paused = || verb_on(Some("D1"), json!({ "pause_ms": 300 }));
+        let release = Release::new();
+        let paused = || verb_on(Some("D1"), json!({ "release": release.at() }));
         let cut = tokio::time::timeout(Duration::from_millis(50), p.call("verb", paused())).await;
         assert!(cut.is_err(), "cut off before its answer");
         drop(p.call_open("verb", paused()).await.unwrap());
+        release.go();
         until_async("the child read both", || verb_ids(&home).len() == 2).await;
+        release.go();
         let ids = verb_ids(&home);
         until_async("the child answered both", || answer_ids(&home) == ids).await;
         for id in ids {
@@ -2257,8 +2285,11 @@ fn a_desk_call_never_starts_a_process() {
 fn a_desk_made_during_start_is_sent_once_running() {
     let state = tempfile::tempdir().unwrap();
     let home = state.path().join("plugins/slowhello");
+    let release = Release::new();
+    let mut spec = spec(state.path(), "slowhello", HANG);
+    spec.env.push(("TAJI_RELEASE".into(), release.at()));
     block_on(async {
-        let p = process(state.path(), "slowhello");
+        let p = Process::new(spec, &DEV);
         let start = {
             let p = p.clone();
             tokio::spawn(async move { p.start().await })
@@ -2266,6 +2297,7 @@ fn a_desk_made_during_start_is_sent_once_running() {
         until_async("its spawn", || home.join("pid").exists()).await;
         assert!(!p.up(), "still starting");
         p.desk(&DeskMove::Made("D9".into()));
+        release.go();
         start.await.unwrap().unwrap();
         until_async("the child read the move", || !desk_calls(&home).is_empty()).await;
         p.call("verb", verb(json!({}))).await.unwrap();
@@ -2821,7 +2853,7 @@ impl Out {
 /// `subscribe`'s subs to `$HOME/subs` and answers it `ok {}` (but a set
 /// holding `$HANG`), and every 50 ms pushes one quote per sub of the last
 /// set it answered `ok` off a second thread. By asked item: `$BAD` pushes a row with a key `QuoteRow` lacks,
-/// `$NOPE` is ended 404, `$ONCE` exits 200 ms after its first row on the
+/// `$NOPE` is ended 404, `$ONCE` exits after its first row on the
 /// first start alone and `$EXIT` on every start, and `$FLOOD` is 5000 rows
 /// of 1 KiB at once, each a byte of `$HOME/written` once said. `$AGAIN` is `$ONCE`,
 /// and a set holding it is refused 404 on every later start; `$WIDE` pushes
@@ -2860,7 +2892,6 @@ fn streamer(id: &str, home: &Path) -> ! {
                 let once = matches!(asked.as_str(), "$ONCE" | "$AGAIN");
                 if asked == "$EXIT" || (once && !marker.exists()) {
                     std::fs::write(marker, "").unwrap();
-                    std::thread::sleep(Duration::from_millis(200));
                     std::process::exit(3);
                 }
             }
@@ -3628,7 +3659,6 @@ fn a_full_book_holds_the_process_and_loses_nothing() {
         let (_rx, mut book, _task) = s.open_book("crypto:SLOW/USD", 1);
         let mut ids = Vec::new();
         for _ in 0..300 {
-            tokio::time::sleep(Duration::from_millis(2)).await;
             ids.push(ordered(&mut book).await.order_id);
         }
         assert_eq!(ids, (0..300).collect::<Vec<u64>>());
