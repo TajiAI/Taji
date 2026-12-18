@@ -460,44 +460,14 @@ jobs:
       - run: make type-check
       - run: git diff --exit-code
 
-  # stage.sh builds a Windows package on Linux alone (cargo-xwin), as release.yml's windows-build does; stage-windows
-  # runs its gates on Windows.
+  # The Windows package, built once: release.yml's windows-sign signs this build when it calls this workflow.
   stage-windows-build:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      XWIN_VERSION: "17"
-      XWIN_SDK_VERSION: "10.0.26100"
-      XWIN_CRT_VERSION: "14.44.17.14"
-    steps:
-      - *checkout
-      # Node, Bun, pnpm and Go at .mise.toml's lines: stage.sh builds the page, the programs and the Go sidecar.
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-        with:
-          cache: false
-      - *uv
-      - *toolchain
-      # cargo-xwin builds for it; rust-toolchain.toml does not list it.
-      - run: rustup target add x86_64-pc-windows-msvc
-      # A release build fills the runner's disk: drop the preinstalled SDKs it never uses.
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
-      - *setup
-      # stage.sh's notices.
-      - run: cargo install --locked --features cli cargo-about@0.9.3
-      - run: cargo install --locked cargo-xwin@0.24.1
-      # The image's LLVM 21: clang-cl and lld-link (the MSVC STL wants 19 or later, stage.sh), and llvm-21's llvm-lib.
-      - run: sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 && echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
-      - run: bash engine/crates/taji/scripts/stage.sh windows "$RUNNER_TEMP/stage"
-      - run: tar -cf "$RUNNER_TEMP/stage-windows.tar" -C "$RUNNER_TEMP" stage
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ runner.temp }}/stage-windows.tar
-          archive: false
-          retention-days: 1
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-package.yml # zizmor: ignore[self-repository]
 
-  # The staged Windows package's kernel writes a Rust indicator on its own taji-rustc/, and a Python and a TypeScript
+  # The unsigned Windows package's kernel writes a Rust indicator on its own taji-rustc/, and a Python and a TypeScript
   # backend, with none of their tools on PATH, and walks a person's first hour.
   stage-windows:
     if: ${{ !inputs.windows-checks-only }}
@@ -513,14 +483,14 @@ jobs:
       - run: bash engine/crates/taji/scripts/python.sh .python
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: stage-windows.tar
+          name: Taji-windows-unsigned.tar
           path: ${{ runner.temp }}
-      # Windows' D:/… form, which bash and the kernel both read.
+      # Windows' D:/… form, which bash and the kernel both read; the package's resources/ holds bin/ and python/.
       - id: staged
         run: |
           # Git Bash's GNU tar reads `D:\…` as a remote host, so it is given no drive path.
-          cd "$RUNNER_TEMP" && tar -xf stage-windows.tar
-          echo "STAGE=$(cygpath -m "$RUNNER_TEMP")/stage" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP" && tar -xf Taji-windows-unsigned.tar
+          echo "STAGE=$(cygpath -m "$RUNNER_TEMP")/Taji-win32-x64/resources" >> "$GITHUB_ENV"
       # Each gate runs whatever an earlier one said: one run names every failure.
       - run: bash engine/crates/taji/scripts/rust_gate.sh "$STAGE"
       # Windows Server lacks the process security environment, so the kernel's sandbox gate refuses each write, and the
