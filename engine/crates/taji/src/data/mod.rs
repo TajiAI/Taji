@@ -1797,10 +1797,10 @@ impl PrevRead {
 /// The minutes of a key's display bars being built ([`Fold::over`], [`step`]).
 #[derive(Debug)]
 pub struct Fold {
-    /// Each bucket's minutes: a minute's close may land after the next
-    /// bucket's first forming frame, and a fill's
-    /// in an older bucket, each re-folding its bucket. Kept [`KEPT_S`], a
-    /// weekly or monthly fold's its period.
+    /// Each bucket's minutes, every one since the load: a minute's close may
+    /// land after the next bucket's first forming frame, and a fill's in any
+    /// older bucket, each replacing its own minute there and re-folding the
+    /// bucket whole.
     buckets: BTreeMap<i64, BTreeMap<i64, OHLCV>>,
     /// The bar today's minutes are laid onto: the history's last, else a
     /// vendor's forming day ([`Fold::rebase`]).
@@ -1831,10 +1831,6 @@ pub struct Fold {
     /// The daily buckets a vendor's day sent final: no fill re-folds them.
     given: BTreeSet<i64>,
 }
-
-/// How long past the newest minute it folded a [`Fold`] keeps a bucket's
-/// minutes; an intraday bucket older keeps them folded as two ([`compact`]).
-const KEPT_S: i64 = 86_400;
 
 impl Fold {
     /// An empty fold of `session`'s minutes.
@@ -1981,8 +1977,8 @@ impl Fold {
             minutes
         } else {
             let start = bar_start(bucket, tf);
-            period = (self.buckets.iter())
-                .filter(|(at, _)| bar_start(**at, tf) == start)
+            period = (self.buckets.range(start..))
+                .take_while(|(at, _)| bar_start(**at, tf) == start)
                 .flat_map(|(_, minutes)| minutes.iter().map(|(&time, &minute)| (time, minute)))
                 .collect::<BTreeMap<_, _>>();
             &period
@@ -2071,25 +2067,6 @@ fn merged(mut bar: OHLCV, minute: &OHLCV) -> OHLCV {
     bar.close = minute.close;
     bar.volume += minute.volume;
     bar
-}
-
-/// A bucket's `minutes` as two: all but the last folded at the first's time,
-/// then the last. Folded, they give the bar all of them did, and a fill
-/// minute anywhere among them folds on as among the minutes themselves.
-fn compact(minutes: &mut BTreeMap<i64, OHLCV>) {
-    if minutes.len() <= 2 {
-        return;
-    }
-    let last = minutes.pop_last();
-    let mut rest = std::mem::take(minutes).into_values();
-    let head = rest
-        .next()
-        .map(|first| rest.fold(first, |bar, m| merged(bar, &m)));
-    minutes.extend(
-        head.into_iter()
-            .chain(last.map(|(_, bar)| bar))
-            .map(|bar| (bar.time, bar)),
-    );
 }
 
 /// The start of `symbol`'s `tf` bar `time` falls in, an intraday one counted
@@ -2217,25 +2194,6 @@ fn step(
             fold.bar(tf, at, &fold.buckets[&at])
                 .map(|bar| (bar, older || past || closed && ends)),
         );
-    }
-    if let Some((&bucket, minutes)) = fold.buckets.last_key_value()
-        && let Some((&newest, _)) = minutes.last_key_value()
-    {
-        let kept = |minutes: &BTreeMap<i64, OHLCV>| {
-            (minutes.last_key_value()).is_some_and(|(&last, _)| last >= newest - KEPT_S)
-        };
-        if tf.is_intraday() {
-            // A fill into an older bucket re-folds it whole.
-            (fold.buckets.values_mut())
-                .filter(|minutes| !kept(minutes))
-                .for_each(compact);
-        } else if tf == Timeframe::Daily {
-            fold.buckets.retain(|_, minutes| kept(minutes));
-        } else {
-            // A weekly or monthly bar keeps its whole period's days.
-            let start = bar_start(bucket, tf);
-            fold.buckets.retain(|&at, _| bar_start(at, tf) == start);
-        }
     }
     if let Some(&(bar, _)) = out.iter().rev().find(|(_, closed)| *closed)
         && fold.last.is_none_or(|last| last.time <= bar.time)
@@ -3934,10 +3892,18 @@ pub(crate) mod static_pipeline_tests {
         (fold, open, today)
     }
 
-    /// A fill minute into a 5m bucket past [`KEPT_S`] re-folds it with the
+    /// `rows` folded in time order as the bar stamped `time`.
+    fn folded(time: i64, rows: &[OHLCV]) -> OHLCV {
+        let mut rows = rows.to_vec();
+        rows.sort_by_key(|row| row.time);
+        let first = OHLCV { time, ..rows[0] };
+        rows[1..].iter().fold(first, merged)
+    }
+
+    /// A fill minute into a 5m bucket of an earlier day re-folds it with the
     /// minutes it already counted, wherever in the bucket it lands.
     #[test]
-    fn a_fill_past_kept_re_folds_its_whole_bucket() {
+    fn a_fill_a_day_later_re_folds_its_whole_bucket() {
         let tf = Timeframe::FiveMinute;
         let at = RTH_OPEN;
         let next_day = RTH_OPEN + 86_400 + 1_800; // Friday 10:00 ET
@@ -3957,18 +3923,131 @@ pub(crate) mod static_pipeline_tests {
         for fill in fills {
             filled = fold_step(tf, &mut fold, vec![event(fill)], "equity:AAPL", ANY).pop();
         }
-        let mut all: Vec<(i64, f64)> = live.into_iter().chain(fills).collect();
-        all.sort_by_key(|&(t, _)| t);
-        let whole = fold_step(
-            tf,
-            &mut on(EquitySession::Regular),
-            all.into_iter().map(event).collect(),
-            "equity:AAPL",
-            ANY,
-        )
-        .pop();
-        assert_eq!(whole.map(|bar| bar.volume), Some(d(60.0)));
-        assert_eq!(filled, whole);
+        let rows: Vec<OHLCV> = (live.into_iter().chain(fills))
+            .map(|(t, close)| minute(t, close, close))
+            .collect();
+        assert_eq!(filled, Some(folded(at, &rows)));
+    }
+
+    /// A minute a fill re-sends replaces the one its bucket counted, a day
+    /// later too: the first, a middle one and the last, as sent or corrected.
+    #[test]
+    fn a_re_sent_minute_replaces_its_own_in_the_bucket() {
+        let tf = Timeframe::FiveMinute;
+        let at = RTH_OPEN;
+        let next_day = RTH_OPEN + 86_400 + 1_800; // Friday 10:00 ET
+        let mut rows: Vec<OHLCV> = (0..5)
+            .map(|m| minute(at + m * 60, 10.0 + m as f64, 100.0))
+            .collect();
+        let mut fold = on(EquitySession::Regular);
+        let live = rows.iter().copied().map(FeedEvent::closed).collect();
+        fold_step(tf, &mut fold, live, "equity:AAPL", ANY);
+        fold_step(tf, &mut fold, closed(&[next_day]), "equity:AAPL", ANY);
+        let re_sent = [
+            rows[0],
+            rows[2],
+            rows[4],
+            minute(at, 9.0, 70.0),
+            minute(at + 120, 20.0, 130.0),
+            minute(at + 240, 8.0, 90.0),
+        ];
+        for row in re_sent {
+            rows[((row.time - at) / 60) as usize] = row;
+            let out = step(
+                tf,
+                &mut fold,
+                vec![FeedEvent::closed(row)],
+                &crate::it("equity:AAPL"),
+                ANY,
+            );
+            assert_eq!(out, [(folded(at, &rows), true)], "re-sent {row:?}");
+        }
+    }
+
+    /// A fill minute into a day the minutes built days ago re-folds it with
+    /// the minutes it already counted, final.
+    #[test]
+    fn a_daily_fill_days_later_re_folds_its_whole_day() {
+        let aapl = crate::it("equity:AAPL");
+        let (mut fold, open, today) = seeded_day();
+        let monday = open + 4 * 86_400;
+        let _ = step(
+            Timeframe::Daily,
+            &mut fold,
+            closed(&[monday]),
+            &aapl,
+            monday + 60,
+        );
+        let fill = minute(open + 120, 3.0, 5.0);
+        let out = step(
+            Timeframe::Daily,
+            &mut fold,
+            vec![FeedEvent::closed(fill)],
+            &aapl,
+            monday + 120,
+        );
+        let rows = [minute(open, 1.0, 10.0), minute(open + 60, 2.0, 20.0), fill];
+        assert_eq!(out, [(folded(today + 14_400, &rows), true)]);
+    }
+
+    /// A fill minute into a week or month before the one forming re-folds it
+    /// with every day of it the minutes built, final.
+    #[test]
+    fn a_weekly_or_monthly_fill_re_folds_its_whole_period() {
+        let aapl = crate::it("equity:AAPL");
+        let day = |days: i64, close: f64| minute(RTH_OPEN + days * 86_400, close, close);
+        for tf in [Timeframe::Weekly, Timeframe::Monthly] {
+            let mut fold = on(EquitySession::Regular);
+            // Monday 09-21, Wednesday 09-23, then Thursday 10-01.
+            let live = [day(-3, 7.0), day(-1, 4.0), day(7, 1.0)];
+            for row in live {
+                let _ = step(tf, &mut fold, vec![FeedEvent::closed(row)], &aapl, row.time);
+            }
+            let fill = day(-2, 9.0);
+            let out = step(
+                tf,
+                &mut fold,
+                vec![FeedEvent::closed(fill)],
+                &aapl,
+                live[2].time,
+            );
+            let period = bar_start(RTH_OPEN, tf);
+            assert_eq!(
+                out,
+                [(folded(period, &[live[0], live[1], fill]), true)],
+                "{tf:?}"
+            );
+        }
+    }
+
+    /// A week or month a fill builds day by day folds the days it has, and
+    /// again, in their order, as a missing day lands.
+    #[test]
+    fn a_partial_week_or_month_re_folds_as_a_missing_day_lands() {
+        let aapl = crate::it("equity:AAPL");
+        let day = |days: i64, close: f64| minute(RTH_OPEN + days * 86_400, close, close);
+        for tf in [Timeframe::Weekly, Timeframe::Monthly] {
+            let mut fold = on(EquitySession::Regular);
+            let now = day(7, 1.0).time;
+            let _ = step(
+                tf,
+                &mut fold,
+                vec![FeedEvent::closed(day(7, 1.0))],
+                &aapl,
+                now,
+            );
+            let period = bar_start(RTH_OPEN, tf);
+            // Monday 09-21, Wednesday 09-23, then the Tuesday between.
+            let fills = [day(-3, 7.0), day(-1, 4.0), day(-2, 9.0)];
+            for (n, fill) in fills.into_iter().enumerate() {
+                let out = step(tf, &mut fold, vec![FeedEvent::closed(fill)], &aapl, now);
+                assert_eq!(
+                    out,
+                    [(folded(period, &fills[..=n]), true)],
+                    "{tf:?} after {fill:?}"
+                );
+            }
+        }
     }
 
     /// A fill minute landing after the session's end re-folds a day the
