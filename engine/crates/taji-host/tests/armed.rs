@@ -177,6 +177,7 @@ fn child() -> ! {
                 "cwd": std::env::current_dir().unwrap(),
                 "env": env,
                 "read_wire_token": std::fs::read(state.join("wire-token")).is_ok(),
+                "namespaces": namespaces(),
             }));
         }
         _ => {}
@@ -205,6 +206,13 @@ fn child() -> ! {
         }
     }
     std::process::exit(0)
+}
+
+/// This process's pid and user namespaces, as `/proc/self/ns` links them
+/// (`pid:[4026531836]`); `null` where it cannot read one.
+fn namespaces() -> Value {
+    let link = |ns: &str| std::fs::read_link(format!("/proc/self/ns/{ns}")).ok();
+    json!({ "pid": link("pid"), "user": link("user") })
 }
 
 /// A market buy of one SPY share, as the kernel's `OrderKind` JSON.
@@ -392,6 +400,14 @@ impl Row {
         on: impl FnOnce(std::pin::Pin<Box<dyn Future<Output = ()> + '_>>),
     ) {
         let gate: Gate = taji_host::sandbox::probe(false);
+        // Linux CI lays bubblewrap: a refusal there would pass every test without starting a child.
+        if cfg!(target_os = "linux")
+            && let Err(why) = &gate
+        {
+            panic!(
+                "bubblewrap is missing or refused on this Linux host, so no armed child runs confined: {why}"
+            );
+        }
         let run = armed(&self.plugin, &gate, self.start.clone());
         if let Err(why) = &gate {
             let refusal = run.err().expect("a shut sandbox arms no child");
@@ -573,6 +589,18 @@ fn an_armed_child_is_handed_no_token_and_no_path() {
         assert_eq!(env["HOME"], own);
         assert_eq!(env["TMPDIR"], own);
         assert_eq!(report["read_wire_token"], false);
+        // Bubblewrap starts it in a pid and a user namespace of its own (`--unshare-pid`, `--unshare-user`).
+        if cfg!(target_os = "linux") {
+            let ours = namespaces();
+            for ns in ["pid", "user"] {
+                let theirs = &report["namespaces"][ns];
+                assert!(
+                    theirs.is_string() && *theirs != ours[ns],
+                    "the armed child ran in {ns} namespace {theirs}, not one of its own beside ours, {}: bubblewrap did not confine it",
+                    ours[ns]
+                );
+            }
+        }
     });
 }
 
