@@ -12,6 +12,7 @@
 .fa-row input{margin:0;width:18px;height:18px;accent-color:var(--accent)}
 .fa-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-control);background:var(--well);box-shadow:var(--rim-well);color:var(--ink-2)}
 .fa-mark img{width:18px;height:18px;object-fit:contain}
+.fa-mark .app-mono{width:18px;height:18px}
 .fa-mark svg{width:16px;height:16px;stroke-width:1.75}
 .fa-words{display:flex;flex-direction:column;min-width:0;line-height:17px}
 .fa-name{font-weight:500}

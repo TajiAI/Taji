@@ -1,12 +1,17 @@
-// Connections' agent apps, the Your agent card's rows: each platform `GET /read/agent` lists, set-up apps first (`rankApps`), with Connect, which posts `agent/connect` for that one and
-// says the kernel's answer on its row until the next press. Mounting posts `agent/detect` once, so an app installed since Taji started is listed. Nothing where this build has no `taji-register` (`platforms` null).
+// Connections' agent apps, the Your agent card's rows: of the platforms `GET /read/agent` lists, every app set up or pressed this visit, filled to three
+// in `rankApps`' order; the rest named on one line, each a Connect in its More apps menu. Connect posts `agent/connect` for that one and says the
+// kernel's answer on its row until the next press. Mounting posts `agent/detect` once, so an app installed since Taji started is listed. Nothing where
+// this build has no `taji-register` (`platforms` null).
 import { useEffect, useRef, useState } from "react";
+import { Menu } from "@base-ui/react/menu";
 import type { components } from "@taji/wire";
 import { invalidate, useNode, verb } from "@taji/plugin";
-import { AppWindow, CircleAlert } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { Button } from "@taji/kit/liquikit/button";
+import { MenuPop } from "@taji/kit/ui/Pop";
 import { refusal } from "../link/forms";
-import { appLogo, rankApps, type Platform } from "./apps";
+import { rankApps, type Platform } from "./apps";
+import AppMark from "./AppMark";
 import Row from "./Row";
 import { agentAppsAsked } from "../shell/asked";
 
@@ -14,13 +19,17 @@ type Registration = components["schemas"]["AgentRegistration"];
 /** A press's answer: `done`, connected; else the refusal's sentence. */
 type Said = { done: true } | { error: string };
 
-const caption = (row: Platform, said: Said | undefined) =>
-  said && "done" in said ? `Connected: start a new session in ${row.name}` : row.registered ? "Set up for another copy of Taji" : "Not connected";
+/** The rows drawn when fewer apps are set up or pressed: the hero's height at the sample desk's. */
+const LEAD = 3;
+/** The rest's names the More apps line spells out before "and K more". */
+const NAMED = 3;
 
 export default function AgentApps() {
   const read = useNode<{ platforms: Platform[] | null }>("agent");
   const [said, setSaid] = useState<Record<string, Said>>({});
   const [busy, setBusy] = useState(false);
+  // An app pressed this visit keeps its row, so its answer, a refusal's sentence above all, is read where every other is.
+  const [pressed, setPressed] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => void verb("agent/detect", {}).then(() => invalidate("agent")), []);
   const found = read.data?.platforms;
   // Asked from the desk's Connect an agent: the list scrolls into view once drawn, and stays there while what draws
@@ -44,9 +53,14 @@ export default function AgentApps() {
     };
   }, [shown, asked]);
   if (!shown) return null;
-  const platforms = found ?? [];
+  const ranked = rankApps(found ?? []);
+  const keeps = (row: Platform) => row.current || row.registered || pressed.has(row.id);
+  const fill = ranked.filter((row) => !keeps(row)).slice(0, Math.max(0, LEAD - ranked.filter(keeps).length));
+  const lead = ranked.filter((row) => keeps(row) || fill.includes(row));
+  const rest = ranked.filter((row) => !lead.includes(row));
   const connect = async (row: Platform) => {
     setBusy(true);
+    setPressed((was) => new Set(was).add(row.id));
     setSaid(({ [row.id]: _, ...rest }) => rest);
     const answer = await verb("agent/connect", { platforms: [row.id] });
     setBusy(false);
@@ -56,48 +70,77 @@ export default function AgentApps() {
     await invalidate("agent");
   };
   return (
-    <div className="cx-rows" data-eid="agentapps.list" ref={box}>
-      {platforms.length === 0 && <p className="cx-refused">{read.error ? `Taji could not read your agent apps: ${read.error.message}` : "Taji found no agent app on this device."}</p>}
-      {rankApps(platforms).map((row) => {
-        const one = said[row.id];
-        const done = row.current || (one !== undefined && "done" in one);
-        const logo = appLogo(row.id);
-        return (
-          <Row
-            key={row.id}
-            eid={`agentapp.${row.id}`}
-            logo={logo ? <img src={logo} alt="" /> : <AppWindow size={20} strokeWidth={1.75} aria-hidden />}
-            name={row.name}
-            // A connected row's "Connected" is its trailing state's word: the sub carries only what that does not say.
-            sub={
-              row.current && one === undefined ? undefined : (
-                <span data-eid={`agentapp.${row.id}.state`}>
-                  {one && "error" in one ? (
-                    <span className="mark failed">
-                      <CircleAlert size={16} strokeWidth={1.75} aria-hidden />
-                      {one.error}
-                    </span>
-                  ) : (
-                    caption(row, one)
-                  )}
-                </span>
-              )
-            }
-            trailing={
-              done ? (
-                <span className="linked">
-                  <span className="dot" />
-                  Connected
-                </span>
-              ) : (
-                <Button variant="glass" size="small" data-eid={`agentapp.${row.id}.connect`} disabled={busy} aria-label={`Connect ${row.name}`} onClick={() => void connect(row)}>
-                  Connect
+    <>
+      <div className="cx-rows" data-eid="agentapps.list" ref={box}>
+        {ranked.length === 0 && <p className="cx-refused">{read.error ? `Taji could not read your agent apps: ${read.error.message}` : "Taji found no agent app on this device."}</p>}
+        {lead.map((row) => {
+          const one = said[row.id];
+          const done = row.current || (one !== undefined && "done" in one);
+          // The sub carries only what the trailing state (Connected, or Connect) does not say.
+          const sub =
+            one && "error" in one ? (
+              <span className="mark failed">
+                <CircleAlert size={16} strokeWidth={1.75} aria-hidden />
+                {one.error}
+              </span>
+            ) : one ? (
+              `Connected: start a new session in ${row.name}`
+            ) : row.registered && !row.current ? (
+              "Set up for another copy of Taji"
+            ) : null;
+          return (
+            <Row
+              key={row.id}
+              eid={`agentapp.${row.id}`}
+              logo={<AppMark app={row} />}
+              name={row.name}
+              sub={sub && <span data-eid={`agentapp.${row.id}.state`}>{sub}</span>}
+              trailing={
+                done ? (
+                  <span className="linked">
+                    <span className="dot" />
+                    Connected
+                  </span>
+                ) : (
+                  <Button variant="glass" size="small" data-eid={`agentapp.${row.id}.connect`} disabled={busy} aria-label={`Connect ${row.name}`} onClick={() => void connect(row)}>
+                    Connect
+                  </Button>
+                )
+              }
+            />
+          );
+        })}
+      </div>
+      {rest.length > 0 && (
+        <p className="cx-free" data-eid="agentapps.rest">
+          <span>
+            {rest
+              .slice(0, NAMED)
+              .map((row) => row.name)
+              .join(", ")}
+            {rest.length > NAMED && ` and ${rest.length - NAMED} more`}
+          </span>
+          <Menu.Root>
+            <Menu.Trigger
+              render={
+                <Button variant="glass" size="small" data-eid="agentapps.more">
+                  More apps
                 </Button>
-              )
-            }
-          />
-        );
-      })}
-    </div>
+              }
+            />
+            <MenuPop align="end" data-eid="agentapps.more.menu">
+              {rest.map((row) => (
+                <Menu.Item key={row.id} className="tb-item" data-eid={`agentapp.${row.id}.connect`} aria-label={`Connect ${row.name}`} disabled={busy} onClick={() => void connect(row)}>
+                  <span className="app-item-mark">
+                    <AppMark app={row} />
+                  </span>
+                  {row.name}
+                </Menu.Item>
+              ))}
+            </MenuPop>
+          </Menu.Root>
+        </p>
+      )}
+    </>
   );
 }

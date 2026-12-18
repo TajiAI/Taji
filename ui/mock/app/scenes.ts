@@ -4367,6 +4367,24 @@ export const CONNECTIONS: Tree = {
 const AGENT_APPS = root.agent as components["schemas"]["AgentRegistration"];
 /** A device Taji has never registered on: Claude Code, Cursor and Codex found, none connected. */
 const AGENT_APPS_FRESH = { ...AGENT_APPS, platforms: AGENT_APPS.platforms!.map((one) => ({ ...one, command: null, registered: false, current: false })) };
+/** A device with twelve agent apps found, none set up: the list a machine with many installed gets. */
+const AGENT_APPS_MANY = {
+  ...AGENT_APPS,
+  platforms: ([
+    ["claude-code", "Claude Code", "~/.claude.json"],
+    ["codex", "Codex", "~/.codex/config.toml"],
+    ["cursor", "Cursor", "~/.cursor/mcp.json"],
+    ["claude-desktop", "Claude Desktop", "~/Library/Application Support/Claude/claude_desktop_config.json"],
+    ["antigravity", "Antigravity", "~/.gemini/antigravity/mcp_config.json"],
+    ["gemini-cli", "Gemini CLI", "~/.gemini/settings.json"],
+    ["grok-build", "Grok Build", "~/.grok/mcp.json"],
+    ["junie", "Junie", "~/.junie/mcp/mcp.json"],
+    ["opencode", "OpenCode", "~/.config/opencode/opencode.json"],
+    ["muse", "Muse Code", "~/.muse/mcp.json"],
+    ["windsurf", "Windsurf", "~/.codeium/windsurf/mcp_config.json"],
+    ["zed", "Zed", "~/.config/zed/settings.json"],
+  ] as const).map(([id, name, config]) => ({ command: null, config, current: false, id, name, registered: false })),
+};
 /** Discord sent at 14:02 ET today, Slack not paired, the webhook's last send refused, iMessage never sent. */
 const CHANNELS_LINKED: Tree = {
   ...CONNECTIONS,
@@ -4490,6 +4508,23 @@ const SCHWAB_DUE: Tree = {
     },
   }),
 };
+
+/** Robinhood linked by sign-in beside Alpaca, its one live margin account patched by `over`. */
+const robinhood = (over: Partial<AccountRow> = {}): Tree => ({
+  ...CONNECTIONS,
+  "data/coverage": coverageLinked(["robinhood-agentic"]),
+  link: linked({
+    venues: {
+      alpaca: ALPACA,
+      "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null },
+    },
+    accounts: [
+      clone(ROWS[0]!),
+      PAPER_ROW,
+      { ...PAPER_ROW, id: "robinhood_live_00002", brokerage: "robinhood-agentic", alias: "Robinhood ····00002", arm: "live", live: true, tail: "00002", record: "robinhood-agentic", kind: "margin", ...over },
+    ],
+  }),
+});
 
 /** A bracket staged on Alpaca paper: a 185.00 buy limit, a 188.00 target and a 183.50 stop. */
 
@@ -4951,7 +4986,9 @@ export const SCENES: Scene[] = [
     get tree() { return { ...CONNECTIONS, ...remoteTree({ ...TS_ON, state: "off", error: SIGNED_OUT }) }; },
     height: 1900,
   },
-  { id: "connections-agent-apps", title: "Connections › Your agent: Claude Code connected, Cursor set up for another copy of Taji, Codex not connected, each unconnected one with Connect; the sample desk named for Claude Code", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-agent-apps", title: "Connections › Your agent: Claude Code connected, Cursor set up for another copy of Taji, Codex with only its Connect; the sample desk named for Claude Code", url: "?view=connections", tree: CONNECTIONS, height: 1900 },
+  { id: "connections-agent-apps-many", title: "Connections › Your agent on a device with twelve agent apps found, none set up", url: "?view=connections", get tree() { return { ...CONNECTIONS, agent: AGENT_APPS_MANY }; }, width: 1440, height: 900 },
+  { id: "connections-agent-apps-more", title: "Connections › Your agent on a device with twelve agent apps found: More apps open, a Connect for each app past the first three", url: "?view=connections", get tree() { return { ...CONNECTIONS, agent: AGENT_APPS_MANY }; }, width: 1440, height: 900, click: { at: '[data-eid="agentapps.more"]' } },
   {
     id: "connections-agent-apps-connected",
     title: "Connections › Your agent, Codex's Connect pressed: Connected: start a new session in Codex, its Connect gone",
@@ -5133,21 +5170,20 @@ export const SCENES: Scene[] = [
     id: "connections-robinhood",
     title: "Robinhood's page: one live account, the sign-in, no stages, no plan",
     url: "?view=connections&provider=robinhood-agentic",
-    get tree() { return {
-      ...CONNECTIONS,
-      "data/coverage": coverageLinked(["robinhood-agentic"]),
-      link: linked({
-        venues: {
-          alpaca: ALPACA,
-          "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null },
-        },
-        accounts: [
-          clone(ROWS[0]!),
-          PAPER_ROW,
-          { ...PAPER_ROW, id: "robinhood_live_00002", brokerage: "robinhood-agentic", alias: "Robinhood ····00002", arm: "live", live: true, tail: "00002", record: "robinhood-agentic", kind: "margin" },
-        ],
-      }),
-    }; },
+    get tree() { return robinhood(); },
+  },
+  {
+    id: "connections-robinhood-by-class",
+    title: "Robinhood's page, Order routing opened by class: a pick per class it trades, then the caption",
+    url: "?view=connections&provider=robinhood-agentic",
+    get tree() { return robinhood(); },
+    click: { at: '[data-eid="prov.page.routing.show"]' },
+  },
+  {
+    id: "connections-robinhood-failed",
+    title: "Robinhood's page, its one account failed to bind: the summary says Failed, the account's cell why and when it retries",
+    url: "?view=connections&provider=robinhood-agentic",
+    get tree() { return robinhood({ state: "failed", bound: false, kind: "", approvals: true, reason: "bind: the venue listed no accounts; retries after 2026-09-30T17:05:25Z" }); },
   },
   ...(["yahoo", "edgar", "fred"] as const).map((key) => {
     const also = { yahoo: ["massive", "yahoo"], edgar: ["edgar"], fred: ["fred"] }[key];
