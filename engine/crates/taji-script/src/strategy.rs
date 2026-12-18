@@ -16,7 +16,7 @@ pub const FUEL: u64 = 50_000_000;
 pub const DEADLINE: u64 = 20;
 const TICK: Duration = Duration::from_millis(10);
 /// Whose per-operator fuel costs [`FUEL`] counts, which a log records beside it.
-pub const COST_TABLE: &str = "wasmtime 51.0.1";
+pub const COST_TABLE: &str = "wasmtime 51.0.2";
 const MEMORY_CAP: usize = 64 << 20;
 const NATIVE_CAP: usize = 16 << 20;
 /// Bounds a hand-built module's table, as the lane's does.
