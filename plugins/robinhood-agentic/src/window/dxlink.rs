@@ -11,8 +11,6 @@ use serde_json::Value;
 use taji_plugin::vendor::book::BookSide;
 use taji_plugin::vendor::types::{OHLCV, px};
 
-// T7's tap is its first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod book;
 
 /// The event kinds Legend's page receives.
@@ -270,7 +268,6 @@ impl OrderRow {
 }
 
 /// An `Order` row's symbol and order; `None` for another kind or a row with no `index`.
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub fn order(row: &Value) -> Option<(&str, OrderRow)> {
     let (Kind::Order, symbol) = keyed(row)? else {

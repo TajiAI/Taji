@@ -1160,12 +1160,17 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         stream.deliver_ticks(rows);
                     }
                 }
+                Out::Book(rows) if shared.ready() => {
+                    if let Some(stream) = shared.stream() {
+                        stream.deliver_book(&rows);
+                    }
+                }
                 Out::Added { symbol, period } => {
                     if let Some(seen) = locked(&life.steering).as_mut() {
                         seen.push((symbol, period));
                     }
                 }
-                Out::Bars(_) | Out::Ticks(_) => {}
+                Out::Bars(_) | Out::Ticks(_) | Out::Book(_) => {}
             }
         }
     }
