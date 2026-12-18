@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { press, registerDom } from "@taji/kit/test/dom";
 import type { LinkNode } from "@taji/plugin";
 
-registerDom();
+// Reduced motion: Preview types its sample on a real 600 ms timer otherwise, a render outside act in any test that long.
+registerDom(undefined, { device: { prefersReducedMotion: "reduce" } });
 type Platform = { id: string; name: string; current: boolean; registered: boolean; command: string | null; config: string };
 const app = (id: string, name: string, over: Partial<Platform> = {}): Platform => ({ command: null, config: `~/.${id}`, current: false, id, name, registered: false, ...over });
 

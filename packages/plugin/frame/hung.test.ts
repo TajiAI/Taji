@@ -1,32 +1,47 @@
 // The frames watchdog (D3): a frame silent past its window is hung once, a slow one that answers is not, and a stop
 // kills through the window's door once, reports through one pane, and tells every held frame of the plugins that shared
 // the process; a restart revives each held frame of the plugin.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { held, restart, stopped, watch } from "./hung";
 
 const g = globalThis as { taji?: unknown };
-afterEach(() => void delete g.taji);
+afterEach(() => {
+  delete g.taji;
+  jest.useRealTimers();
+});
 const sleep = (ms: number) => new Promise((wake) => setTimeout(wake, ms));
+/** Moves the faked clock `ms` one millisecond at a time, settling every answer due at each before the next, so the
+ *  watchdog's verdict depends on the clock alone, never on how fast the runner schedules. */
+async function pass(ms: number) {
+  for (let at = 0; at < ms; at++) {
+    jest.advanceTimersByTime(1);
+    await new Promise((settled) => setImmediate(settled));
+  }
+}
 
 test("a frame that never answers is hung once, past its window and not before", async () => {
+  jest.useFakeTimers();
   let hung = 0;
   let pings = 0;
   const stop = watch(() => (pings++, new Promise(() => {})), () => void hung++, 10, 60);
-  await sleep(40);
+  await pass(69);
   expect(hung).toBe(0);
-  await sleep(120);
+  await pass(1);
+  expect(hung).toBe(1);
+  await pass(100);
   stop();
   expect([hung, pings]).toEqual([1, 1]);
 });
 
 test("a slow frame that answers each ping, or throws back, is never hung", async () => {
+  jest.useFakeTimers();
   let hung = 0;
   let pings = 0;
   const stop = watch(() => (pings++ % 2 ? sleep(40).then(() => Promise.reject(new Error("no function ping"))) : sleep(40)), () => void hung++, 10, 60);
-  await sleep(300);
+  await pass(300);
   stop();
   expect(hung).toBe(0);
-  expect(pings).toBeGreaterThan(3);
+  expect(pings).toBe(6);
 });
 
 test("a stop kills through the door once, tells the plugin's frames it hung and the plugins that shared it to remount", async () => {
