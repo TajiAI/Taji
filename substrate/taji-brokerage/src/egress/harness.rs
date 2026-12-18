@@ -6,17 +6,19 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{
     Callback, ErrorResponse, Request, Response,
 };
 use wiremock::matchers::any;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 use zeroize::Zeroizing;
 
 use super::{Egress, Grant, Login};
@@ -47,6 +49,8 @@ pub struct Upstream {
     http: MockServer,
     ws: SocketAddr,
     heard: Log,
+    /// Woken at each request a queued answer serves and each handshake and frame heard.
+    moved: Arc<Notify>,
     script: Arc<Mutex<Vec<Message>>>,
     acceptor: JoinHandle<()>,
 }
@@ -65,12 +69,19 @@ impl Upstream {
             .expect("a loopback port");
         let ws = listener.local_addr().expect("a bound address");
         let heard = Log::default();
+        let moved = Arc::<Notify>::default();
         let script = Arc::<Mutex<Vec<Message>>>::default();
-        let acceptor = tokio::spawn(accept(listener, heard.clone(), script.clone()));
+        let acceptor = tokio::spawn(accept(
+            listener,
+            heard.clone(),
+            moved.clone(),
+            script.clone(),
+        ));
         Self {
             http,
             ws,
             heard,
+            moved,
             script,
             acceptor,
         }
@@ -99,7 +110,7 @@ impl Upstream {
 
     async fn queue(&self, template: ResponseTemplate) {
         Mock::given(any())
-            .respond_with(template)
+            .respond_with(Told(template, self.moved.clone()))
             .up_to_n_times(1)
             .mount(&self.http)
             .await;
@@ -138,21 +149,54 @@ impl Upstream {
         );
         sent
     }
+
+    /// [`Upstream::sent`] once it holds `n` items, looked at again each time
+    /// one arrives; panics past a minute.
+    pub async fn heard(&self, n: usize) -> Vec<Sent> {
+        let heard = async {
+            loop {
+                let moved = self.moved.notified();
+                let sent = self.sent().await;
+                if sent.len() >= n {
+                    return sent;
+                }
+                moved.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), heard)
+            .await
+            .unwrap_or_else(|_| panic!("{n} items not heard in a minute"))
+    }
 }
 
-async fn accept(listener: TcpListener, heard: Log, script: Arc<Mutex<Vec<Message>>>) {
+/// A queued answer that says it served.
+struct Told(ResponseTemplate, Arc<Notify>);
+
+impl Respond for Told {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        self.1.notify_waiters();
+        self.0.clone()
+    }
+}
+
+async fn accept(
+    listener: TcpListener,
+    heard: Log,
+    moved: Arc<Notify>,
+    script: Arc<Mutex<Vec<Message>>>,
+) {
     while let Ok((tcp, _)) = listener.accept().await {
         let frames = script
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        tokio::spawn(serve(tcp, heard.clone(), frames));
+        tokio::spawn(serve(tcp, heard.clone(), moved.clone(), frames));
     }
 }
 
 /// Logs the handshake it is handed and accepts the first subprotocol
 /// offered, as a client that offers one requires.
-struct Record(Log);
+struct Record(Log, Arc<Notify>);
 
 impl Callback for Record {
     fn on_request(self, req: &Request, mut resp: Response) -> Result<Response, ErrorResponse> {
@@ -173,12 +217,15 @@ impl Callback for Record {
                 target: target(uri.path(), uri.query()),
                 headers: headers(req.headers()),
             });
+        self.1.notify_waiters();
         Ok(resp)
     }
 }
 
-async fn serve(tcp: TcpStream, heard: Log, frames: Vec<Message>) {
-    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, Record(heard.clone())).await else {
+async fn serve(tcp: TcpStream, heard: Log, moved: Arc<Notify>, frames: Vec<Message>) {
+    let Ok(mut ws) =
+        tokio_tungstenite::accept_hdr_async(tcp, Record(heard.clone(), moved.clone())).await
+    else {
         return;
     };
     let mut frames = frames.into_iter();
@@ -198,6 +245,7 @@ async fn serve(tcp: TcpStream, heard: Log, frames: Vec<Message>) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Sent::Frame { binary, payload });
+        moved.notify_waiters();
         if let Some(frame) = frames.next()
             && ws.send(frame).await.is_err()
         {

@@ -8,7 +8,6 @@ use std::io::{BufRead, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use taji_secrets::oauth::OAuthRecord;
@@ -360,11 +359,7 @@ fn sealed(root: &Path) -> Option<OAuthRecord> {
 /// `ui/quit`, waited for; its root back.
 fn quit(mut kernel: Kernel) -> tempfile::TempDir {
     kernel.ask("POST", "/verb/ui/quit", "{}");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while kernel.child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "the kernel never quit");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    kernel.exited();
     std::mem::replace(&mut kernel.root, tempfile::tempdir().unwrap())
 }
 

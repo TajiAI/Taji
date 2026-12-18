@@ -13,7 +13,7 @@ use taji_alpaca::exec::ws::run_trade_updates;
 use taji_alpaca::link::{ProbeOutcome, ValidationOutcome, sip_tier, validate};
 use taji_alpaca::live::Channel;
 use taji_alpaca::ratelimit::RateLimits;
-use taji_plugin::vendor::brokerage::egress::harness::{Sent, Upstream, fixed, golden};
+use taji_plugin::vendor::brokerage::egress::harness::{Upstream, fixed, golden};
 use taji_plugin::vendor::brokerage::egress::{Egress, Grant, Login};
 use taji_plugin::vendor::brokerage::{HistoricalData, Subject};
 use taji_plugin::vendor::types::Timeframe;
@@ -47,21 +47,6 @@ fn data_client(trading: &str) -> AlpacaClient {
 
 fn it(text: &str) -> Subject {
     text.parse().expect("a subject")
-}
-
-/// Waits until `up` has heard `n` items.
-async fn heard(up: &Upstream, n: usize) -> Vec<Sent> {
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            let sent = up.sent().await;
-            if sent.len() >= n {
-                return sent;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("heard in time")
 }
 
 /// The account, one equity limit order, its cancel.
@@ -150,7 +135,7 @@ async fn trade_updates() {
         .await
         .expect("listening in time")
         .expect("woken");
-    let sent = heard(&up, 3).await;
+    let sent = up.heard(3).await;
     run.abort();
     golden(&golden_at("trade_updates"), &sent);
 }
@@ -171,7 +156,7 @@ async fn stream() {
         .subscribe_ticks(Channel::Trades, &it("equity:AAPL"))
         .await
         .expect("held");
-    let sent = heard(&up, 3).await;
+    let sent = up.heard(3).await;
     golden(&golden_at("stream"), &sent);
 }
 

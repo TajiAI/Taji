@@ -185,11 +185,7 @@ impl Kernel {
     /// `ui/quit`, then a kernel on the same dirs.
     fn relaunch(mut self) -> Kernel {
         self.verb("ui/quit", "");
-        let deadline = Instant::now() + kernel::HANG;
-        while self.child.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the kernel never quit");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        self.exited();
         let root = std::mem::replace(&mut self.root, tempfile::tempdir().unwrap());
         drop(self);
         boot_in(root)
@@ -650,14 +646,10 @@ fn an_alert_on_a_pinned_macd_reads_the_charts_instance() {
         "of": {"indicator": {"name": "macd", "params": params, "plot": "hist"}}});
     let added = kernel.verb(&format!("desk/{desk}/watches/add"), &body.to_string());
     let id = added["id"].as_str().unwrap_or_else(|| panic!("{added}"));
-    let deadline = Instant::now() + kernel::HANG;
-    let row = loop {
-        let row = kernel.get(&format!("desk/{desk}/watches/{id}"));
-        if !row["of_value"].is_null() || Instant::now() > deadline {
-            break row;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let row = kernel.settled("the watch's of_value", || {
+        Some(kernel.get(&format!("desk/{desk}/watches/{id}")))
+            .filter(|row| !row["of_value"].is_null())
+    });
     assert_eq!(row["of"]["indicator"]["name"], "macd@1", "{row}");
     let value = row["of_value"].as_f64().unwrap_or_else(|| panic!("{row}"));
     assert_eq!(

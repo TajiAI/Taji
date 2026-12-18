@@ -649,15 +649,26 @@ fn an_iv_read_before_cboe_posts_the_day_is_held_to_the_day_before() {
     assert_eq!(log.borrow().len(), 2, "{:?}", log.borrow());
 }
 
-/// Polls `done` until it holds; a hang ends at 60 s.
-async fn until<Fut: std::future::Future<Output = bool>>(what: &str, mut done: impl FnMut() -> Fut) {
+/// `n` signals off `heard`; a hang ends at 60 s.
+async fn heard(what: &str, heard: &mut tokio::sync::mpsc::UnboundedReceiver<()>, n: usize) {
     tokio::time::timeout(Duration::from_secs(60), async {
-        while !done().await {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        for _ in 0..n {
+            heard.recv().await.expect("a sender");
         }
     })
     .await
     .expect(what);
+}
+
+/// Answers its template and says so on its sender as each request arrives:
+/// before the template's delay.
+struct Arrives(ResponseTemplate, tokio::sync::mpsc::UnboundedSender<()>);
+
+impl wiremock::Respond for Arrives {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        let _ = self.1.send(());
+        self.0.clone()
+    }
 }
 
 /// A hub over Cboe's source gates it with the 4 permits its facts name: four
@@ -669,12 +680,15 @@ async fn a_hub_over_cboe_gates_it_with_its_four_permits() {
     let gate = fake::gate(&hub(&server, &store), cboe_daily::provider()).expect("a gate");
     let (release, held) = tokio::sync::watch::channel(false);
     let started = Arc::new(AtomicUsize::new(0));
+    let (began, mut beginning) = tokio::sync::mpsc::unbounded_channel();
     let calls: Vec<_> = (0..5)
         .map(|_| {
             let (gate, started, mut held) = (gate.clone(), started.clone(), held.clone());
+            let began = began.clone();
             tokio::spawn(async move {
                 gate.call(async move {
                     started.fetch_add(1, Ordering::AcqRel);
+                    began.send(()).expect("the test");
                     held.wait_for(|go| *go).await.expect("the sender");
                     Ok::<_, VendorError>(())
                 })
@@ -682,10 +696,7 @@ async fn a_hub_over_cboe_gates_it_with_its_four_permits() {
             })
         })
         .collect();
-    until("four calls started", || async {
-        started.load(Ordering::Acquire) >= 4
-    })
-    .await;
+    heard("four calls started", &mut beginning, 4).await;
     assert_eq!(started.load(Ordering::Acquire), 4);
     release.send(true).expect("held calls");
     for call in calls {
@@ -699,13 +710,15 @@ async fn a_hub_over_cboe_gates_it_with_its_four_permits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_past_the_sources_permits_waits_for_one() {
     let server = MockServer::start().await;
+    let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
     Mock::given(method("GET"))
         .and(path(VIX))
-        .respond_with(
+        .respond_with(Arrives(
             ResponseTemplate::new(200)
                 .set_body_string(csv(&[day("2026-09-08")], |_| 1.0))
                 .set_delay(Duration::from_millis(1_000)),
-        )
+            arrived,
+        ))
         .mount(&server)
         .await;
     let (_tmp, store) = a_store();
@@ -724,10 +737,7 @@ async fn a_read_past_the_sources_permits_waits_for_one() {
             tokio::spawn(async move { source.read(&cx, &ask).await })
         })
         .collect();
-    until("four GETs reached the vendor", || async {
-        asked(&server).await >= 4
-    })
-    .await;
+    heard("four GETs reached the vendor", &mut arrival, 4).await;
     assert_eq!(asked(&server).await, 4);
     for read in reads {
         read.await.expect("joined").expect("answered");
