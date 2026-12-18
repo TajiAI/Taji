@@ -8,6 +8,13 @@
 //! on the hub's clock that needs no live close. What stays unfilled is
 //! reported.
 //!
+//! What a level and the stream vouch may still lack bars: a dense series'
+//! runs its calendar expects and no bar sent fills ([`coverage::suspect`]),
+//! found at the history and each close, are gaps too, asked as the rest with
+//! `refresh` off the level's provider. One read answered once complete is
+//! the vendor's answer: its run is verified, no longer a gap. A metered
+//! provider's are reported, never asked.
+//!
 //! The stream vouches spans for this series alone, in memory. A span opens at
 //! the base after each break, a delayed feed's delay before it: the hold
 //! opening, a re-dial or the relay's lag at [`Feed::landed`], the hold's lag
@@ -160,6 +167,13 @@ pub struct Series {
     /// No fill asks before this wall second: a vendor's latest `rest_after`.
     rest: i64,
     sent: Vec<(i64, i64)>,
+    /// The bar starts sent at the top level's timeframe: its history's and,
+    /// on a base tier, each close.
+    shown: BTreeSet<i64>,
+    /// The suspect runs less those verified, as of the last [`Self::suspected`].
+    suspects: Vec<(i64, i64)>,
+    /// Suspect runs a read answered once complete: the vendor's answer.
+    verified: Vec<(i64, i64)>,
     /// The wall second of the last forming-day read.
     day_at: Option<i64>,
     /// The last forming day served this session.
@@ -240,6 +254,9 @@ impl Hub {
             due: None,
             rest: i64::MIN,
             sent: Vec::new(),
+            shown: BTreeSet::new(),
+            suspects: Vec::new(),
+            verified: Vec::new(),
             day_at: None,
             held: None,
             ends: None,
@@ -894,6 +911,8 @@ impl Series {
         } else {
             self.seed(unheld.map(|session| session.open)).await
         };
+        self.shown = bars.iter().map(|bar| bar.time).collect();
+        self.suspected();
         self.sent = self.gaps();
         self.out.push_back(SeriesEvent::History {
             bars,
@@ -1216,6 +1235,10 @@ impl Series {
 
     async fn closed(&mut self, bar: OHLCV) {
         self.redialed();
+        let kept = self.kept(&bar);
+        if kept && self.upper.is_none() {
+            self.shown.insert(bar.time);
+        }
         if self.spans.closed(bar.time) {
             // The history-to-stream stretch is filled before it is reported.
             if self.minutes.tip.is_none() {
@@ -1225,11 +1248,14 @@ impl Series {
             self.tried.clear();
             self.fill().await;
             self.recompute();
-        } else if self.ripe() {
-            self.fill().await;
+        } else {
             self.recompute();
+            if self.ripe() {
+                self.fill().await;
+                self.recompute();
+            }
         }
-        if self.kept(&bar) {
+        if kept {
             self.out.push_back(SeriesEvent::Closed(bar));
         }
         if self.ask.timeframe.is_intraday() {
@@ -1259,13 +1285,14 @@ impl Series {
     }
 
     /// Records `gap` at `tf` asked now: once complete, the next ask a
-    /// backoff after it.
-    fn ask(&mut self, gap: (i64, i64), tf: Timeframe) {
+    /// backoff after it. Whether it is complete.
+    fn ask(&mut self, gap: (i64, i64), tf: Timeframe) -> bool {
         let complete = self.complete(gap, tf);
         let asks = self.tried(gap).map_or(0, |tried| tried.asks) + u32::from(complete);
         let wait = BACKOFF_S << asks.saturating_sub(1).min(4);
         let at = self.hub.wall() + wait.min(BACKOFF_CAP_S);
         self.tried.insert(gap, Tried { complete, asks, at });
+        complete
     }
 
     /// No fill asks before the vendor's `rest_after` of `got`.
@@ -1387,7 +1414,9 @@ impl Series {
     /// edges and between them: a minute one's bars sent as closes, an upper
     /// one's as the history sent again. A refused one, a seam's too, sends no
     /// bar, moves no floor, and stays a gap until a read of it answers. None
-    /// is asked before a vendor's `rest_after`. The minute level's tip, once
+    /// is asked before a vendor's `rest_after`. A suspect run is read with
+    /// `refresh`, the store holding it, and verified by an answer once
+    /// complete. The minute level's tip, once
     /// a stream close follows it and every gap past it is filled, is vouched
     /// as the store holds it.
     pub(super) async fn fill(&mut self) {
@@ -1399,14 +1428,15 @@ impl Series {
         // The stretch past the tip is confirmed by a stream close and an answer for each gap in it.
         let mut confirmed = self.spans.all().iter().any(|(start, end)| start < end);
         for gap in minutes {
-            if !self.asks(gap, self.base()) {
+            let suspect = self.suspect_in(gap, self.base());
+            if !self.asks(gap, self.base()) || suspect.as_ref().is_some_and(Vec::is_empty) {
                 confirmed &= tip.is_none_or(|tip| gap.1 <= tip);
                 continue;
             }
-            self.ask(gap, self.base());
+            let complete = self.ask(gap, self.base());
             let policy = Policy {
                 provider: self.minutes.pin().or(self.policy.provider),
-                refresh: tip.is_some(),
+                refresh: tip.is_some() || suspect.is_some(),
                 joins: Some(gap),
                 ..self.policy
             };
@@ -1418,9 +1448,13 @@ impl Series {
                     self.minutes.dataset = self.minutes.dataset.take().or(read.dataset);
                     for bar in read.bars {
                         if (gap.0..gap.1).contains(&bar.time) && self.kept(&bar) {
+                            if self.upper.is_none() {
+                                self.shown.insert(bar.time);
+                            }
                             self.out.push_back(SeriesEvent::Closed(bar));
                         }
                     }
+                    self.verify(suspect.filter(|_| complete));
                 }
                 Err(e) => {
                     confirmed = false;
@@ -1438,21 +1472,28 @@ impl Series {
         let provider = (self.upper.as_ref().and_then(Level::pin)).or(self.policy.provider);
         let mut landed = false;
         for gap in upper {
-            if !self.asks(gap, self.ask.timeframe) {
+            let suspect = self.suspect_in(gap, self.ask.timeframe);
+            if !self.asks(gap, self.ask.timeframe) || suspect.as_ref().is_some_and(Vec::is_empty) {
                 continue;
             }
-            self.ask(gap, self.ask.timeframe);
+            let complete = self.ask(gap, self.ask.timeframe);
             let policy = Policy {
                 provider,
+                refresh: suspect.is_some(),
                 joins: Some(gap),
                 ..self.policy
             };
             let got = self.read(self.ask.timeframe, gap.0, gap.1, &policy).await;
             self.rested(&got);
             match got {
-                Ok(_) => {
+                Ok(read) => {
                     forget(&mut self.refused.0, gap);
-                    landed = true;
+                    landed |= suspect.is_none()
+                        || read
+                            .bars
+                            .iter()
+                            .any(|bar| (gap.0..gap.1).contains(&bar.time));
+                    self.verify(suspect.filter(|_| complete));
                 }
                 Err(e) => {
                     self.refused.0 = store::union(&self.refused.0, gap);
@@ -1469,7 +1510,8 @@ impl Series {
     }
 
     /// The upper level's gaps and the minute level's, each over its own
-    /// `[from, newest vouched)` and with its refused ones.
+    /// `[from, newest vouched)` and with its refused ones; the top level's
+    /// with its suspect runs.
     #[allow(clippy::type_complexity)] // every caller destructures it: an alias would name nothing
     fn levels(&self) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
         let spans = self.spans.all();
@@ -1480,7 +1522,55 @@ impl Series {
         let minutes = coverage::gaps(&self.minutes.vouched(), &spans, from, i64::MAX);
         let with =
             |gaps: Vec<_>, refused: &[_]| (refused.iter()).fold(gaps, |g, r| store::union(&g, *r));
-        (with(upper, &self.refused.0), with(minutes, &self.refused.1))
+        let (upper, minutes) = (with(upper, &self.refused.0), with(minutes, &self.refused.1));
+        if self.upper.is_some() {
+            (with(upper, &self.suspects), minutes)
+        } else {
+            (upper, with(minutes, &self.suspects))
+        }
+    }
+
+    /// The runs of the top level's bars its calendar expects inside what it
+    /// and, on a base tier, the stream vouch, which no bar shown fills
+    /// ([`coverage::suspect`]), less those verified.
+    fn suspected(&mut self) {
+        let Some(class) = self.ask.symbol.class() else {
+            return;
+        };
+        let level = self.upper.as_ref().unwrap_or(&self.minutes);
+        let mut vouched = level.vouched();
+        if self.upper.is_none() {
+            vouched.extend(self.spans.all());
+        }
+        let shown: Vec<i64> = self.shown.iter().copied().collect();
+        let symbol = self.ask.symbol.key();
+        let on = (symbol.as_str(), class, self.ask.session);
+        let runs = coverage::suspect(&shown, &vouched, on, level.timeframe);
+        self.suspects = less(&runs, &self.verified);
+    }
+
+    /// The suspect runs inside `gap` at `tf`, `None` where it holds none;
+    /// empty where its provider is metered: reported, never asked.
+    fn suspect_in(&self, gap: (i64, i64), tf: Timeframe) -> Option<Vec<(i64, i64)>> {
+        let runs: Vec<(i64, i64)> = (self.suspects.iter())
+            .filter(|run| run.0 < gap.1 && gap.0 < run.1)
+            .copied()
+            .collect();
+        if runs.is_empty() {
+            return None;
+        }
+        Some(if self.metered(gap, tf) {
+            Vec::new()
+        } else {
+            runs
+        })
+    }
+
+    /// `runs`, answered once complete, verified: no longer gaps.
+    fn verify(&mut self, runs: Option<Vec<(i64, i64)>>) {
+        for run in runs.into_iter().flatten() {
+            self.verified = store::union(&self.verified, run);
+        }
     }
 
     /// Every level's gaps, and what a seam cut off the history.
@@ -1493,8 +1583,10 @@ impl Series {
         gaps
     }
 
-    /// The gaps sent where they changed, and the next deadline set.
+    /// The suspect runs found again, the gaps sent where they changed, and
+    /// the next deadline set.
     fn recompute(&mut self) {
+        self.suspected();
         let gaps = self.gaps();
         if gaps != self.sent {
             self.sent = gaps.clone();
@@ -1938,6 +2030,26 @@ fn retry_wait(refusals: u32) -> Duration {
 /// overlapping it into it.
 fn forget(refused: &mut Vec<(i64, i64)>, gap: (i64, i64)) {
     refused.retain(|span| span.1 <= gap.0 || gap.1 <= span.0);
+}
+
+/// `runs` less every span of `verified`, sorted and disjoint.
+fn less(runs: &[(i64, i64)], verified: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    for &(mut from, to) in runs {
+        for &(start, end) in verified {
+            if end <= from || to <= start {
+                continue;
+            }
+            if start > from {
+                out.push((from, start));
+            }
+            from = from.max(end);
+        }
+        if from < to {
+            out.push((from, to));
+        }
+    }
+    out
 }
 
 /// How many bars a refused first load draws off the store: 30 ETH sessions
@@ -3978,6 +4090,112 @@ mod tests {
         assert_eq!(series.feed().map(Feed::provider), Some(window));
         assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
         assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
+    }
+
+    /// AAPL's 1m series off TradeStation, which clips none of its bars,
+    /// reading `tape` on a clock running with tokio's from `T0`, its history
+    /// in with no gap and its hold subscribed.
+    async fn unclipped(tape: &Arc<Tape>) -> (Arc<Hub>, tempfile::TempDir, Arc<FakeStream>, Series) {
+        let vendor = FakeStream::new();
+        let (hub, tmp) = rig(taji_tradestation::provider(), vendor.clone(), tape);
+        hub.clock_at(T0);
+        hub.fetch_on_clock();
+        let mut series = hub.series(&aapl_minutes(), &Policy::default());
+        let first = next(&mut series).await;
+        assert!(
+            matches!(&first, SeriesEvent::History { gaps, .. } if gaps.is_empty()),
+            "{first:?}"
+        );
+        subscribed(&vendor).await;
+        (hub, tmp, vendor, series)
+    }
+
+    /// The stream closes `T0`, `T0 + 60` and `T0 + 300` with no break: its
+    /// span vouches the three minutes it skipped. The events through the last.
+    async fn skips(hub: &Hub, vendor: &FakeStream, series: &mut Series) -> Vec<SeriesEvent> {
+        let mut seen = Vec::new();
+        for close in [T0, T0 + 60, T0 + 300] {
+            tokio::time::advance(hub.until(close + 61)).await;
+            vendor.publish(FakeStream::closed_bar(close, 1.0));
+            seen.extend(until(series, closed_at(close)).await);
+        }
+        seen
+    }
+
+    /// The vendor reads of `[from, to)` `tape` answered.
+    fn asked(tape: &Tape, (from, to): (i64, i64)) -> usize {
+        (super::super::lock(&tape.spans).iter())
+            .filter(|(start, end, _)| *start < to && from < *end)
+            .count()
+    }
+
+    /// A dense stream that skipped minutes with no break: the run is a gap,
+    /// asked once, the vendor's bars its fill.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_skipping_minutes_with_no_break_is_one_gap_until_filled() {
+        let tape = Tape::of(hour());
+        let (hub, _tmp, vendor, mut series) = unclipped(&tape).await;
+        let seen = skips(&hub, &vendor, &mut series).await;
+        let hole = (T0 + 120, T0 + 300);
+        assert_eq!(gaps_of(&seen), [vec![hole], vec![]], "{seen:?}");
+        assert_eq!(closes(&seen), minutes(T0, T0 + 360), "{seen:?}");
+        assert_eq!(asked(&tape, hole), 1);
+    }
+
+    /// A halt: the vendor answers the skipped run empty once it holds all
+    /// before its end. That is its answer: no gap, never asked again.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_the_vendor_answers_empty_is_asked_once_and_no_gap() {
+        let hole = (T0 + 120, T0 + 300);
+        let tape = Tape::of(hour().filter(|t| !(hole.0..hole.1).contains(t)));
+        let (hub, _tmp, vendor, mut series) = unclipped(&tape).await;
+        let seen = skips(&hub, &vendor, &mut series).await;
+        assert_eq!(gaps_of(&seen), [vec![hole], vec![]], "{seen:?}");
+        assert_eq!(asked(&tape, hole), 1);
+        let later = events_to(&hub, &mut series, hub.wall() + 7_200).await;
+        assert_eq!(asked(&tape, hole), 1, "{later:?}");
+        assert_eq!(gaps_of(&later), Vec::<Vec<_>>::new(), "{later:?}");
+    }
+
+    /// A hole one hub stored as held, its vendor silent then: the next hub on
+    /// that store finds it in the bars it shows, reports it and fills it.
+    #[tokio::test(start_paused = true)]
+    async fn a_hole_stored_as_held_is_found_and_filled_by_the_next_hub() {
+        let ts = taji_tradestation::provider();
+        let hole = (T0 - 1_800, T0 - 1_620);
+        let holed = Tape::of(hour().filter(|t| !(hole.0..hole.1).contains(t)));
+        let (first, tmp) = rig(ts, FakeStream::new(), &holed);
+        first.clock_at(T0);
+        first.fetch_on_clock();
+        let read = (first.series(&aapl_minutes(), &Policy::default()))
+            .read(Timeframe::OneMinute, T0 - 3_600, T0, &Policy::default())
+            .await;
+        assert!(read.is_ok(), "the first hub's read");
+        first.store.settled().expect("landed");
+        drop(first);
+
+        let tape = Tape::of(hour());
+        let vendor: Arc<dyn LiveStream> = FakeStream::new();
+        let store = super::super::store::Store::new(tmp.path().join("store"));
+        let hub = Hub::stored(vec![(ts, vendor)], tokio::runtime::Handle::current(), store);
+        hub.seat(ts, tape.clone());
+        hub.clock_at(T0);
+        hub.fetch_on_clock();
+        let mut series = hub.series(&aapl_minutes(), &Policy::default());
+        let first = next(&mut series).await;
+        let SeriesEvent::History { gaps, .. } = &first else {
+            panic!("no history first: {first:?}");
+        };
+        assert_eq!(gaps, &[hole]);
+        assert_eq!(
+            asked(&tape, (T0 - 3_600, T0)),
+            0,
+            "the store answered the load"
+        );
+        let healed = events_to(&hub, &mut series, T0 + 1).await;
+        assert_eq!(closes(&healed), minutes(hole.0, hole.1), "{healed:?}");
+        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+        assert_eq!(asked(&tape, hole), 1);
     }
 
     /// Two re-dials within the delay: the spans meet, no minute vouched twice.
