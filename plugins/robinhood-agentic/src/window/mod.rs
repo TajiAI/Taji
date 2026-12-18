@@ -5,8 +5,9 @@
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
 //! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
-//! the page again, or a new Chrome; a layout cap, or ten steer-backs within 30 minutes, waits for Reopen alone, and
-//! Reopen while signed out brings the shown window to the front. Steers past 20 a minute or 1000 a day are refused,
+//! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
+//! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
+//! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
 //! as hidden is, until the first counted ages out.
 
 pub(crate) mod cdp;
@@ -53,6 +54,9 @@ const READY_TICK: Duration = Duration::from_secs(5);
 const STEER_GAP: Duration = Duration::from_secs(3);
 const CONFIRM: Duration = Duration::from_secs(6);
 const MISSES: u32 = 3;
+/// No md frame this long while ready reloads the page once; this much more is not ready.
+const SILENCE: Duration = Duration::from_secs(120);
+const SILENCE_AFTER_RELOAD: Duration = Duration::from_secs(60);
 /// Each retry's wait, the last repeated.
 const WAITS: [Duration; 4] = [
     Duration::from_secs(5),
@@ -73,6 +77,7 @@ enum Health {
     Hidden,
     LayoutMissing,
     LayoutCap,
+    Silent,
     SteeredBack,
     Drift(String),
     /// With the supervisor's words when it refused the start.
@@ -88,6 +93,7 @@ impl Health {
             Health::Hidden => "hidden",
             Health::LayoutMissing => "layout missing",
             Health::LayoutCap => "layout cap",
+            Health::Silent => "silent",
             Health::SteeredBack => "steered back",
             Health::Drift(_) => "drift",
             Health::Closed(_) => "closed",
@@ -101,7 +107,8 @@ impl Health {
             Health::SignedOut => "Sign in to Robinhood in Taji's Chrome window".into(),
             Health::Hidden => "Robinhood's window is hidden, so Taji cannot switch symbols".into(),
             Health::LayoutMissing => "Taji's Robinhood Legend layout is not in front".into(),
-            Health::LayoutCap => "Robinhood Legend holds 8 layouts: delete one, then reopen".into(),
+            Health::LayoutCap => "Robinhood Legend holds 8 layouts: delete one; Taji will retry".into(),
+            Health::Silent => "Robinhood Legend's market data went silent".into(),
             Health::SteeredBack => {
                 "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again"
                     .into()
@@ -118,7 +125,7 @@ impl Health {
         let state = match self {
             Health::Starting => DownState::Starting,
             Health::SignedOut => DownState::SignIn,
-            Health::LayoutCap | Health::SteeredBack => DownState::Stopped,
+            Health::SteeredBack => DownState::Stopped,
             _ => DownState::Retrying,
         };
         Some(Downed {
@@ -292,6 +299,7 @@ impl Shared {
         let was = locked(&self.down).take().is_none();
         *locked(&self.health) = None;
         *locked(&self.shown) = None;
+        self.refusals.block(None);
         drop(task);
         if was {
             self.told_ready(false);
@@ -362,6 +370,9 @@ impl Shared {
         }
         drop((last, task));
         let ready = health == Health::Ready;
+        if !ready {
+            self.refusals.block(None);
+        }
         if was != ready {
             self.told_ready(ready);
         }
@@ -431,14 +442,13 @@ fn taji_layout(dir: &Path, body: &str) -> Option<String> {
     stored_layout(dir).filter(|id| body.contains(id.as_str()))
 }
 
-/// Until Reopen, or the next of [`WAITS`] unless `health` waits for the user: a layout cap, steering stopped, or a
-/// sign-in `page` already waits for.
+/// Until Reopen, or the next of [`WAITS`]; steering stopped waits for Reopen alone, and a sign-out not at all, as
+/// the page's sign-in branch waits for it.
 async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
-    if matches!(
-        health,
-        Health::LayoutCap | Health::SteeredBack | Health::SignedOut
-    ) {
-        return shared.reopen.notified().await;
+    match health {
+        Health::SignedOut => return,
+        Health::SteeredBack => return shared.reopen.notified().await,
+        _ => {}
     }
     let wait = WAITS[(*tries).min(WAITS.len() - 1)];
     *tries += 1;
@@ -995,6 +1005,9 @@ async fn flow(
     let mut misses: (String, u32) = (String::new(), 0);
     // The symbol the chart's button last showed as wanted, so steering to it again is a steer-back.
     let mut confirmed: Option<String> = None;
+    let ready_ms = life.now_ms();
+    // When the page was reloaded for silence.
+    let mut reloaded: Option<u64> = None;
     loop {
         let _ = timeout(READY_TICK, orders.recv()).await;
         while orders.try_recv().is_ok() {}
@@ -1002,10 +1015,26 @@ async fn flow(
         if let Some(stream) = &stream {
             stream.sweep();
         }
+        let (now, heard) = (life.now_ms(), locked(&life.tap).heard());
+        let since = |t: u64| Duration::from_millis(now.saturating_sub(t));
+        match reloaded {
+            _ if since(heard.map_or(ready_ms, |t| t.max(ready_ms))) < SILENCE => reloaded = None,
+            None => {
+                log::info!("robinhood: the window's md socket is silent; reloading");
+                life.call(Method::PageReload, json!({}), session).await?;
+                reloaded = Some(now);
+            }
+            Some(at) if since(at) >= SILENCE_AFTER_RELOAD => return Err(Health::Silent),
+            Some(_) => {}
+        }
         // Check 1.
-        if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == taji) {
-            shared.steer_back()?;
-            return Err(Health::LayoutMissing);
+        match at(&life.url(&ids).await?) {
+            At::Layout(front) if front == taji => {}
+            At::Login => return Err(Health::SignedOut),
+            _ => {
+                shared.steer_back()?;
+                return Err(Health::LayoutMissing);
+            }
         }
         let blocked = (life.blocked()).or_else(|| locked(&shared.budget).capped(Instant::now()));
         shared.refusals.block(blocked);
@@ -1139,6 +1168,7 @@ mod tests {
     use taji_plugin::vendor::types::Timeframe;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
     use tokio::sync::{broadcast, oneshot};
+    use tokio::time::sleep_until;
 
     use super::*;
 
@@ -1445,10 +1475,11 @@ mod tests {
         let state = |health: Health| health.downed().map(|down| down.state);
         assert_eq!(state(Health::Starting), Some(DownState::Starting));
         assert_eq!(state(Health::SignedOut), Some(DownState::SignIn));
-        assert_eq!(state(Health::LayoutCap), Some(DownState::Stopped));
         assert_eq!(state(Health::SteeredBack), Some(DownState::Stopped));
         for health in [
             Health::Hidden,
+            Health::LayoutCap,
+            Health::Silent,
             Health::LayoutMissing,
             Health::Drift("x".into()),
             Health::Closed(None),
@@ -1620,21 +1651,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn layout_cap_waits_for_reopen() {
+    async fn layout_cap_retries_on_the_waits_without_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", Chrome::at(LOGIN));
         let shared = Shared::new(sidecar, dir.path().to_path_buf());
         let mut tries = 0;
-        let rested = rest(&shared, &Health::LayoutCap, &mut tries);
-        tokio::pin!(rested);
-        assert!(
-            timeout(Duration::from_secs(3600), &mut rested)
-                .await
-                .is_err(),
-            "no retry in an hour"
+        for wait in &WAITS[..3] {
+            let rested = rest(&shared, &Health::LayoutCap, &mut tries);
+            tokio::pin!(rested);
+            assert!(
+                timeout(*wait - Duration::from_millis(100), &mut rested)
+                    .await
+                    .is_err(),
+                "not before {wait:?}"
+            );
+            assert!(timeout(Duration::from_millis(200), rested).await.is_ok());
+        }
+        assert_eq!(
+            Health::LayoutCap.downed(),
+            Some(Downed {
+                state: DownState::Retrying,
+                reason: "Robinhood Legend holds 8 layouts: delete one; Taji will retry".into()
+            })
         );
-        shared.reopen();
-        assert!(timeout(Duration::from_millis(1), rested).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1876,7 +1915,11 @@ mod tests {
         let leave = || *chrome.url.lock().unwrap() = OTHER.into();
 
         locked(&shared.backs).back(Instant::now());
-        sleep(Duration::from_secs(31 * 60)).await;
+        md_open(&chrome);
+        for _ in 0..31 {
+            keepalive(&chrome);
+            sleep(Duration::from_secs(60)).await;
+        }
         for _ in 0..8 {
             locked(&shared.backs).back(Instant::now());
         }
@@ -2206,5 +2249,135 @@ mod tests {
             5,
             "starting, then signed out again"
         );
+    }
+
+    /// Legend's md socket opened.
+    fn md_open(chrome: &Chrome) {
+        event(
+            chrome,
+            "Network.webSocketCreated",
+            json!({"requestId": "WS",
+            "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+        );
+    }
+
+    /// One md keepalive frame.
+    fn keepalive(chrome: &Chrome) {
+        let frame = json!({"type": "KEEPALIVE", "channel": 0});
+        let got =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": frame.to_string()}});
+        event(chrome, "Network.webSocketFrameReceived", got);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_tap_reloads_once_then_is_not_ready() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        md_open(&chrome);
+        for _ in 0..10 {
+            keepalive(&chrome);
+            sleep(Duration::from_secs(60)).await;
+        }
+        assert!(shared.ready(), "keepalives alone: {:?}", shared.down());
+        assert_eq!(chrome.of("Page.reload").len(), 1, "flow's reload alone");
+        keepalive(&chrome);
+        let quiet = Instant::now();
+        sleep_until(quiet + SILENCE - Duration::from_secs(1)).await;
+        assert_eq!(chrome.of("Page.reload").len(), 1, "not before 120 s");
+        sleep_until(quiet + SILENCE + READY_TICK + Duration::from_secs(1)).await;
+        assert_eq!(chrome.of("Page.reload").len(), 2);
+        assert_eq!(chrome.of("Page.reload")[1], (json!({}), json!("S1")));
+        assert!(shared.ready(), "{:?}", shared.down());
+        let at = quiet + SILENCE + SILENCE_AFTER_RELOAD;
+        sleep_until(at - Duration::from_secs(1)).await;
+        assert!(shared.ready(), "not before 60 s more: {:?}", shared.down());
+        let navigated = chrome.of("Page.navigate").len();
+        while shared.ready() && Instant::now() < at + 2 * READY_TICK {
+            sleep(Duration::from_secs(1)).await;
+        }
+        let down = shared.down().unwrap();
+        assert_eq!(
+            (down.state, down.reason.as_str()),
+            (
+                DownState::Retrying,
+                "Robinhood Legend's market data went silent"
+            )
+        );
+        assert_eq!(chrome.of("Page.reload").len(), 2, "reloaded once");
+        sleep(WAITS[0]).await;
+        assert!(
+            chrome.of("Page.navigate").len() > navigated,
+            "the page again"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_url_in_the_ready_loop_is_signed_out_and_shows_the_window_once() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = window(&chrome);
+        keep_layout(&dir);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (weak, told) = (Arc::downgrade(&shared), seen.clone());
+        shared.start(
+            |task| tokio::spawn(task).abort_handle(),
+            move || {
+                if let Some(shared) = weak.upgrade() {
+                    told.lock().unwrap().push(reason(&shared));
+                }
+            },
+            |_| {},
+        );
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        *chrome.url.lock().unwrap() = LOGIN.into();
+        sleep(READY_TICK + Duration::from_secs(2)).await;
+        assert_eq!(
+            shared.down().map(|down| down.state),
+            Some(DownState::SignIn)
+        );
+        let shown = || {
+            (chrome.of("Browser.setWindowBounds").iter())
+                .filter(|s| s.0 == bounds(SHOWN))
+                .count()
+        };
+        assert_eq!(shown(), 1);
+        sleep(Duration::from_secs(600)).await;
+        assert_eq!(shown(), 1, "shown once, then waits");
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
+        let missing = Some("Taji's Robinhood Legend layout is not in front".to_string());
+        assert!(!seen.lock().unwrap().contains(&missing), "{seen:?}");
+        let mut backs = locked(&shared.backs);
+        assert!((0..9).all(|_| !backs.back(Instant::now())), "no steer-back");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_ready_clears_the_block() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let why = || shared.refusals.why(DataProduct::Bars, "/MES");
+        shared.refusals.block(Some(Blocked::Hidden));
+        assert!(why().is_some());
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
+        assert_eq!(why(), None, "closed");
+
+        sleep(WAITS[0]).await;
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        shared.refusals.block(Some(Blocked::Hidden));
+        shared.stop();
+        assert_eq!(why(), None, "stopped");
     }
 }

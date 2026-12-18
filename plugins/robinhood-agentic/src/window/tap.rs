@@ -1,5 +1,6 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, the groups poll's spacing (whether the page is visible), and the latest layouts read.
+//! their live rows, when a frame was last heard on it, the groups poll's spacing (whether the page is visible), and
+//! the latest layouts read.
 //! No I/O and no clock: the caller passes the time and fetches the body asked for.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -44,6 +45,8 @@ pub(crate) struct Tap {
     polls: VecDeque<u64>,
     layout_reads: HashSet<String>,
     layouts: Option<String>,
+    /// When the last md rows or keepalive were received.
+    heard: Option<u64>,
 }
 
 impl Tap {
@@ -65,7 +68,7 @@ impl Tap {
             }
             "Network.webSocketFrameReceived" => {
                 if let Some(text) = self.text(rid, p) {
-                    return self.received(rid, &text);
+                    return self.received(rid, &text, now_ms);
                 }
             }
             "Network.requestWillBeSent" if p["request"]["method"] == "GET" => {
@@ -103,6 +106,11 @@ impl Tap {
     /// The latest `/hippo/bw/layouts` body.
     pub(crate) fn layouts(&self) -> Option<&str> {
         self.layouts.as_deref()
+    }
+
+    /// When the last md frame was received.
+    pub(crate) fn heard(&self) -> Option<u64> {
+        self.heard
     }
 
     /// Whether the page is visible by the groups poll's median gap over the last 30 s; `None` with fewer than
@@ -188,11 +196,17 @@ impl Tap {
         Vec::new()
     }
 
-    fn received(&mut self, rid: &str, text: &str) -> Vec<Out> {
+    fn received(&mut self, rid: &str, text: &str, now_ms: u64) -> Vec<Out> {
+        // Only the md protocol's rows and keepalives count as heard: the page opens other sockets too.
         let (channel, rows) = match dxlink::frame(text) {
             Frame::Rows { channel, rows } => (channel, rows),
-            _ => return Vec::new(),
+            Frame::Keepalive => {
+                self.heard = Some(now_ms);
+                return Vec::new();
+            }
+            Frame::Other => return Vec::new(),
         };
+        self.heard = Some(now_ms);
         let mut live = Vec::new();
         for mut row in rows {
             let Some((Kind::Candle, symbol)) = dxlink::keyed(&row) else {
@@ -342,6 +356,32 @@ mod tests {
             ),
             0,
         )
+    }
+
+    #[test]
+    fn only_md_rows_and_keepalives_are_heard() {
+        let mut tap = opened();
+        let frame = |tap: &mut Tap, text: &str, at: u64| {
+            tap.event(
+                &ev(
+                    "Network.webSocketFrameReceived",
+                    json!({"requestId": SOCKET, "response": {"opcode": 1, "payloadData": text}}),
+                ),
+                at,
+            )
+        };
+        frame(
+            &mut tap,
+            r#"{"type":"AUTH_STATE","channel":0,"state":"AUTHORIZED"}"#,
+            5,
+        );
+        frame(&mut tap, "not json", 6);
+        assert_eq!(tap.heard(), None);
+        frame(&mut tap, r#"{"type":"KEEPALIVE","channel":0}"#, 7);
+        assert_eq!(tap.heard(), Some(7));
+        let rows = json!({"type": "FEED_DATA", "channel": CH, "data": []}).to_string();
+        frame(&mut tap, &rows, 9);
+        assert_eq!(tap.heard(), Some(9));
     }
 
     fn candle(symbol: &str, time_ms: i64, flags: u64) -> Value {
