@@ -1378,7 +1378,7 @@ pub async fn serve_range<
 
 /// The part of `ask` `store` does not hold off `provider` at `now`.
 pub fn uncovered(ask: &Unit, provider: ProviderId, store: &Store, now: i64) -> Option<(i64, i64)> {
-    products::uncovered(ask, provider, store, now)
+    products::uncovered(ask, provider, &super::grants::Grants::default(), store, now)
 }
 
 /// What `store` holds of `ask`'s span, off `pin` where named.

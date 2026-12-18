@@ -21,6 +21,7 @@ use taji_brokerage::{
     EquitySession, HistoricalData, InstrumentClass, Interval, ProviderId, Subject,
 };
 use taji_trading::TradingError;
+use taji_trading::hub::grants::Grants;
 use taji_trading::hub::store::{Paid, Store};
 use taji_trading::hub::{HistoryAsk, aggregate_session, serve};
 use taji_types::{Adjustment, OHLCV, Timeframe};
@@ -92,6 +93,7 @@ async fn check(
     let history = serve(
         &ask,
         provider,
+        &Grants::default(),
         &store,
         &Paid::default(),
         taji_types::clock::now().as_second(),

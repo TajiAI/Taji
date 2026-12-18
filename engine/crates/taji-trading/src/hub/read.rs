@@ -43,7 +43,7 @@ use taji_types::{Adjustment, OHLCV, Timeframe};
 use super::products::{ProductRefusal, Refused, Unit};
 use super::series::Day;
 use super::store::{Paid, Store};
-use super::{History, HistoryAsk, HistoryPlane, Hub, products};
+use super::{History, HistoryAsk, HistoryPlane, Hub, grants, products};
 #[cfg(any(test, feature = "test-support"))]
 use super::{held, lock};
 use super::{plugin, source, stream};
@@ -139,6 +139,7 @@ impl Hub {
                         e,
                         &[],
                         &self.unseated(),
+                        now,
                     ));
                 }
             }
@@ -192,12 +193,13 @@ impl Hub {
                     adjustment: g.adjustment.or(super::get::unasked_basis(self, g, policy)),
                     ..g.clone()
                 };
-                return held_bars_at(&self.store, &g, policy, cut, now);
+                return held_bars_at(&self.store, &g, policy, cut, &self.grants(), now);
             }
             return bars(
                 g,
                 now,
                 cut,
+                self.grants(),
                 move |class, asked: Vec<Subject>, span: Span| async move {
                     self.bars_on(g, policy, paid, class, &asked, &span, now)
                         .await
@@ -392,7 +394,9 @@ impl Hub {
             refused,
             &self.withheld(),
             &self.unseated(),
-            native_refusal,
+            |product, p, class, symbol, e| {
+                native_refusal(product, p, class, symbol, e, self.wall())
+            },
         );
         // `TradingError::FetchFirst`'s words are a restatement's.
         if let (
@@ -497,7 +501,7 @@ impl Hub {
             .and_then(|provider| {
                 Some((
                     provider,
-                    products::uncovered(ask, provider, &self.store, now)?,
+                    products::uncovered(ask, provider, &self.grants(), &self.store, now)?,
                 ))
             });
         match gap {
@@ -834,7 +838,9 @@ impl Hub {
                 refused,
                 &locked,
                 &unseated,
-                |product, p, class, _, e| refusal(product, p, Some(class), e, &locked, &unseated),
+                |product, p, class, _, e| {
+                    refusal(product, p, Some(class), e, &locked, &unseated, now)
+                },
             )
         };
         if policy.dry_run {
@@ -939,6 +945,7 @@ impl Hub {
             held.as_ref(),
             interval,
             provider,
+            &self.grants(),
             (&symbol.to_uppercase(), ask.class()?, ask.session),
             (ask.from, ask.to),
             now,
@@ -1034,6 +1041,7 @@ impl Hub {
                 e,
                 &self.withheld(),
                 &self.unseated(),
+                self.wall(),
             )
         };
         let rows = match self.plugin(provider) {
@@ -1065,7 +1073,8 @@ fn batch(provider: ProviderId) -> usize {
     plugin::facts(provider).map_or(1, |facts| facts.quote_batch)
 }
 
-/// `e` off `provider` as the read contract words it.
+/// `e` off `provider` as the read contract words it, a rate limit's wait
+/// from `now`, the hub's ([`Hub::wall`]).
 pub(super) fn refusal(
     product: DataProduct,
     provider: ProviderId,
@@ -1073,6 +1082,7 @@ pub(super) fn refusal(
     e: TradingError,
     locked: &[ProviderId],
     unseated: &[(ProviderId, String)],
+    now: i64,
 ) -> ReadError {
     let reason = e.to_string();
     match e {
@@ -1093,23 +1103,12 @@ pub(super) fn refusal(
             symbol: symbol.clone(),
             reason: e.to_string(),
         },
-        TradingError::FetchFirst { provider, from, to } => ReadError::FetchFirst {
-            provider,
-            from,
-            to,
-            gaps: Vec::new(),
-            quote_usd: None,
-            reason,
-        },
+        TradingError::FetchFirst { provider, from, to } => fetch_first(provider, from, to),
         TradingError::RateLimited { retry_after_ms }
         | TradingError::RateLimitedPart { retry_after_ms, .. } => ReadError::RateLimited {
             tried: Vec::new(),
             provider,
-            rest_after: Some(
-                taji_types::clock::now()
-                    .as_second()
-                    .saturating_add(retry_after_ms.div_ceil(1000) as i64),
-            ),
+            rest_after: Some(now.saturating_add(retry_after_ms.div_ceil(1000) as i64)),
             reason,
         },
         // The vendor's words, and the order, account and config errors a read
@@ -1119,6 +1118,18 @@ pub(super) fn refusal(
             provider,
             reason,
         },
+    }
+}
+
+/// `[from, to)` to fetch from `provider` first, as the read contract words it.
+fn fetch_first(provider: ProviderId, from: i64, to: i64) -> ReadError {
+    ReadError::FetchFirst {
+        provider,
+        from,
+        to,
+        gaps: Vec::new(),
+        quote_usd: None,
+        reason: TradingError::FetchFirst { provider, from, to }.to_string(),
     }
 }
 
@@ -1146,14 +1157,7 @@ fn walk_refusal(
                 None => source::not_linked(provider, locked),
             }
         }
-        ProductRefusal::FetchFirst { provider, from, to } => refusal(
-            product,
-            provider,
-            Some(class),
-            TradingError::FetchFirst { provider, from, to },
-            locked,
-            unseated,
-        ),
+        ProductRefusal::FetchFirst { provider, from, to } => fetch_first(provider, from, to),
         ProductRefusal::Vendor(TradingError::Ask(reason)) => ReadError::BadAsk { reason },
         ProductRefusal::Vendor(e) => match provider {
             Some(provider) => vendor(product, provider, class, symbol, e),
@@ -1194,10 +1198,11 @@ fn native_refusal(
     class: InstrumentClass,
     symbol: &str,
     e: TradingError,
+    now: i64,
 ) -> ReadError {
     let reason = match e {
         TradingError::Vendor(_) | TradingError::RateLimited { .. } => {
-            return refusal(product, provider, Some(class), e, &[], &[]);
+            return refusal(product, provider, Some(class), e, &[], &[], now);
         }
         TradingError::NoStoredCredentials if symbol.is_empty() => "no source for this ask".into(),
         TradingError::NoStoredCredentials => format!("no source for {symbol}"),
@@ -1592,6 +1597,8 @@ pub(super) struct Span {
     /// The read; each class's session is its [`Get::session_for`].
     ask: Get,
     adjustment: Option<Adjustment>,
+    /// The plans a tail's provider ceiling is read under ([`super::ceiling`]).
+    grants: grants::Grants,
 }
 
 impl Span {
@@ -1632,6 +1639,7 @@ impl Span {
             now,
             ask: g.clone(),
             adjustment: g.adjustment,
+            grants: grants::Grants::default(),
         })
     }
 
@@ -1767,7 +1775,9 @@ impl Span {
         let Some(limit) = self.tail else {
             return (self.from, self.to);
         };
-        let ceiling = provider.map_or(i64::MAX, |p| super::ceiling(p, class, self.now));
+        let ceiling = provider.map_or(i64::MAX, |p| {
+            super::ceiling(p, class, &self.grants, self.now)
+        });
         let clock = self.to.min(self.now).min(ceiling);
         let (tf, session) = (self.timeframe, self.ask.session_for(class));
         // The forming bar is the wall clock's alone: a `to` before now, past
@@ -1822,17 +1832,20 @@ type Grouped = Result<Vec<Result<Part, ReadError>>, ReadError>;
 
 /// A bars read: `g.symbols` grouped by class (and by a vendor's own symbology,
 /// which routes alone), each group through `group`, assembled in the asked
-/// order, each part and miss echoing its item; `cut` drops each running bar.
+/// order, each part and miss echoing its item; `cut` drops each running bar;
+/// a tail's provider ceiling is read under `grants`.
 /// A spread is read as its legs, each an option, and folded by [`net_bars`]:
 /// no provider serves a spread as such. A leg's refusal is the spread's.
 async fn bars<F: Future<Output = Grouped>>(
     g: &Get,
     now: i64,
     cut: bool,
+    grants: grants::Grants,
     mut group: impl FnMut(InstrumentClass, Vec<Subject>, Span) -> F,
 ) -> Result<Answer, ReadError> {
     let span = Span {
         cut,
+        grants,
         ..Span::of(g, now)?
     };
     let leg = |leg: &Leg| Subject::Instrument(leg.instrument.clone());
@@ -2320,56 +2333,65 @@ pub fn unpriced(provider: Option<ProviderId>, reason: String) -> ReadError {
 /// Bars of `g` off `store` alone, never a vendor: [`Policy::store_only`]'s
 /// read, and a plane's with no hub behind it ([`Span::held`]); a group holding
 /// none is refused whole. `cut` drops each running bar; `g.at` is not read.
+/// No plan is known here: a hub's own read is [`held_bars_at`].
 ///
 /// # Errors
 /// As [`Hub::fetch`].
 pub fn held_bars(store: &Store, g: &Get, policy: &Policy, cut: bool) -> Result<Answer, ReadError> {
-    held_bars_at(store, g, policy, cut, taji_types::clock::now().as_second())
+    let now = taji_types::clock::now().as_second();
+    held_bars_at(store, g, policy, cut, &grants::Grants::default(), now)
 }
 
-/// [`held_bars`] at `now`.
+/// [`held_bars`] at `now`, a tail's provider ceiling read under `grants`.
 pub(super) fn held_bars_at(
     store: &Store,
     g: &Get,
     policy: &Policy,
     cut: bool,
+    grants: &grants::Grants,
     now: i64,
 ) -> Result<Answer, ReadError> {
     use futures_util::FutureExt;
     if let Some((rth, tape, rest)) = Rth::of(g, now, cut)? {
-        let tape = held_bars_at(store, &tape, policy, cut, now);
-        let rest = rest.map(|rest| held_bars_at(store, &rest, policy, cut, now));
+        let tape = held_bars_at(store, &tape, policy, cut, grants, now);
+        let rest = rest.map(|rest| held_bars_at(store, &rest, policy, cut, grants, now));
         return rth.answered(tape, rest);
     }
     fields(g)?;
     // Nothing here waits, so the future is ready on its first poll.
-    bars(g, now, cut, |class, asked: Vec<Subject>, span: Span| {
-        let found: Vec<Result<Part, ReadError>> = asked
-            .iter()
-            .map(|asked| {
-                let symbol = asked.key();
-                span.held(store, asked, class, policy.provider)
-                    .and_then(|found| {
-                        found.ok_or_else(|| ReadError::NotServed {
-                            tried: Vec::new(),
-                            product: DataProduct::Bars,
-                            class: Some(class),
-                            skipped: Vec::new(),
-                            reason: format!("no source for {symbol}"),
+    bars(
+        g,
+        now,
+        cut,
+        grants.clone(),
+        |class, asked: Vec<Subject>, span: Span| {
+            let found: Vec<Result<Part, ReadError>> = asked
+                .iter()
+                .map(|asked| {
+                    let symbol = asked.key();
+                    span.held(store, asked, class, policy.provider)
+                        .and_then(|found| {
+                            found.ok_or_else(|| ReadError::NotServed {
+                                tried: Vec::new(),
+                                product: DataProduct::Bars,
+                                class: Some(class),
+                                skipped: Vec::new(),
+                                reason: format!("no source for {symbol}"),
+                            })
                         })
-                    })
-                    .and_then(|found| {
-                        bars_part(asked, class, policy.provider, &span, found, g.limit, now)
-                    })
+                        .and_then(|found| {
+                            bars_part(asked, class, policy.provider, &span, found, g.limit, now)
+                        })
+                })
+                .collect();
+            std::future::ready(match found.iter().find_map(|f| f.as_ref().err()) {
+                Some(e) if found.iter().all(Result::is_err) => {
+                    Err(first_refusal(&found).unwrap_or_else(|| e.clone()))
+                }
+                _ => Ok(found),
             })
-            .collect();
-        std::future::ready(match found.iter().find_map(|f| f.as_ref().err()) {
-            Some(e) if found.iter().all(Result::is_err) => {
-                Err(first_refusal(&found).unwrap_or_else(|| e.clone()))
-            }
-            _ => Ok(found),
-        })
-    })
+        },
+    )
     .now_or_never()
     .expect("a held read never waits")
 }
@@ -2627,14 +2649,7 @@ pub(super) fn unlinked(g: &Get, policy: &Policy) -> ReadError {
             skipped: Vec::new(),
             reason: "no provider prices option legs here".into(),
         },
-        (None, Some(provider)) => refusal(
-            g.product,
-            provider,
-            class_of(g),
-            TradingError::NoStoredCredentials,
-            &[],
-            &[],
-        ),
+        (None, Some(provider)) => source::not_linked(provider, &[]),
         (None, None) => source::unlinked(g.product, class_of(g)),
     }
 }
@@ -2772,6 +2787,7 @@ pub fn bars_answer(g: &Get, provider: Option<ProviderId>, rows: &[OHLCV]) -> Ans
         now: 0,
         ask: g.clone(),
         adjustment: None,
+        grants: grants::Grants::default(),
     };
     let parts = g
         .symbols
@@ -2905,6 +2921,7 @@ pub async fn read_over(
         g,
         now,
         true,
+        grants::Grants::default(),
         move |class, asked: Vec<Subject>, span: Span| async move {
             let span = &span;
             let provider = policy.provider;
@@ -2938,8 +2955,9 @@ pub async fn read_over(
                                 return Ok(part);
                             }
                             Some(p) if !policy.store_only => {
-                                let refused =
-                                    |e| refusal(DataProduct::Bars, p, Some(class), e, &[], &[]);
+                                let refused = |e| {
+                                    refusal(DataProduct::Bars, p, Some(class), e, &[], &[], now)
+                                };
                                 let pulls = super::SeriesPulls::new(
                                     &history,
                                     p,
@@ -2953,6 +2971,7 @@ pub async fn read_over(
                                 super::serve(
                                     &history,
                                     p,
+                                    &grants::Grants::default(),
                                     store,
                                     paid,
                                     now,
@@ -3203,7 +3222,7 @@ mod tests {
             (Some(alpaca), refused),
             &[],
             &[],
-            native_refusal,
+            |product, p, class, symbol, e| native_refusal(product, p, class, symbol, e, 0),
         );
         assert!(
             matches!(&e, ReadError::Vendor { provider, tried: named, .. } if *provider == alpaca && *named == tried),
