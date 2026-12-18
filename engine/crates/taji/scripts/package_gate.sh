@@ -62,7 +62,7 @@ trap stop EXIT
 packaged_path "$R/path"
 mkdir -p "$R/state" "$R/store" "$R/home" "$R/user"
 taji_boot "$R/state" "$R/boot.log" env -u TAJI_PYTHON PATH="$KPATH" HOME="$R/user" USERPROFILE="$R/user" \
-  XDG_CONFIG_HOME="$R/user/.config" APPDATA="$R/user/AppData/Roaming" LOCALAPPDATA="$R/user/AppData/Local" \
+  XDG_CONFIG_HOME="$R/user/.config" APPDATA="$R/user/AppData/Roaming" \
   TAJI_STORE_DIR="$R/store" TAJI_HOME="$R/home" TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 \
   "$BIN/taji$EXE"
 check $? "the kernel boots headless"

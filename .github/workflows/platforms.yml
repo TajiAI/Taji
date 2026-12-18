@@ -280,11 +280,11 @@ jobs:
       - *sccache-stats
 
   # The Linux package's kernel writes a Rust indicator, and a Python and a TypeScript backend with none of its tools on
-  # PATH, under bubblewrap, laying them from PyPI and npm.
+  # PATH, under bubblewrap, laying them from PyPI and npm, and walks a person's first hour.
   stage-linux:
     if: ${{ !inputs.windows-checks-only }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 95
     env:
       RUSTC_WRAPPER: sccache
     steps:
@@ -316,6 +316,10 @@ jobs:
       - env:
           WRITTEN_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/written_gate.sh "$RUNNER_TEMP/stage"
+      # Yahoo and the crypto venues, keyless; bubblewrap admits their plugins.
+      - env:
+          PACKAGE_GATE_SANDBOX: required
+        run: bash engine/crates/taji/scripts/package_gate.sh "$RUNNER_TEMP/stage"
       - *sccache-stats
 
   ts-macos:
