@@ -110,7 +110,7 @@ pub struct Runs {
 }
 
 /// What a run left: its exit, whether its owner asked for its end, its
-/// ceiling's sentence where a breach ended it, its stdout and its stderr's last line.
+/// ceiling's sentence where a breach ended it, its stdout and its stderr's last lines.
 pub(crate) struct Ran {
     pub status: Status,
     pub asked: bool,
@@ -155,6 +155,15 @@ impl Runs {
             dir,
             ceiling: Ceiling::TOOL,
         }
+    }
+
+    /// An empty directory of the kernel's own among its pid files, removed when dropped.
+    ///
+    /// # Errors
+    /// Why it could not be made, naming it.
+    pub(crate) fn scratch(&self, prefix: &str) -> Result<Scratch, String> {
+        private_dir(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        Scratch::beside(&self.dir.join(prefix), prefix)
     }
 
     /// The log its runs reach.
@@ -444,10 +453,11 @@ async fn confined(
     if ran.cut() {
         return Err(Fail::Tool(format!("no exit in {} s", wait.as_secs())));
     }
-    let last = if ran.last.trim().is_empty() {
+    let last = ran.last.lines().last().unwrap_or_default();
+    let last = if last.trim().is_empty() {
         &ran.status.said
     } else {
-        &ran.last
+        last
     };
     Err(Fail::Tool(clip(last.trim())))
 }

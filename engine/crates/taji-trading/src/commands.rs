@@ -2154,14 +2154,10 @@ mod tests {
         .await
         .expect("the actor answers");
         assert_eq!(placed.outcome, SubmitOutcome::Accepted { intent_id: id });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while root.read_model().order(SEATED, id).is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the order never folded"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        taji_types::testing::until_async("the order folded", || {
+            root.read_model().order(SEATED, id).is_some()
+        })
+        .await;
         id
     }
 

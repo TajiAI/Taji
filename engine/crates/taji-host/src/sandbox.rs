@@ -51,7 +51,22 @@ impl Backend {
             Self::Unsandboxed => "unsandboxed (dev)",
         }
     }
+
+    /// Whether a process under it runs Bun on a directory it is granted to read.
+    ///
+    /// # Errors
+    /// [`NO_BUN`] under Windows' container.
+    pub fn runs_bun(self) -> Result<(), String> {
+        match self {
+            Self::ProcessContainer => Err(NO_BUN.into()),
+            Self::Seatbelt | Self::Bubblewrap | Self::Unsandboxed => Ok(()),
+        }
+    }
 }
+
+/// Why Windows' container runs no `[process.bun]` plugin, `runtime = "bun"` row or npm lay: it refuses the directory
+/// opens Bun makes under a read grant (oven-sh/bun#48581) and the renames of `bun install`. A pane's transform runs.
+pub const NO_BUN: &str = "Windows' process isolation runs no Bun but a pane's transform: no [process.bun] plugin, `runtime = \"bun\"` sidecar or npm package runs on Windows (oven-sh/bun#48581)";
 
 /// What a confined process may touch: no network but its `proxy`, when it has one.
 #[derive(Debug, Clone)]

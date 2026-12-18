@@ -20,6 +20,9 @@ fn bindings(out: &Path) -> bool {
         .filter("Windows.Security.Credentials.KeyCredentialCreationOption")
         .filter("Windows.Security.Cryptography.CryptographicBuffer::{CreateFromByteArray, CopyToByteArray}")
         .filter("Windows.UI.WindowId")
+        .filter("Windows.Security.Credentials.UI.UserConsentVerifier::CheckAvailabilityAsync")
+        .filter("Windows.Security.Credentials.UI.UserConsentVerificationResult")
+        .filter("IUserConsentVerifierInterop")
         .output(out)
         .write()
 }

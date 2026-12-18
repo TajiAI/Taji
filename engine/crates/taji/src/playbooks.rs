@@ -2391,16 +2391,12 @@ mod tests {
             .to_owned();
         assert_eq!(ran["reason"], Value::Null);
         drop(open);
-        let start = std::time::Instant::now();
-        let reason = loop {
-            if let Some(reason) =
-                read_back(&runs, desk, dir.path(), &id).and_then(|(ran, _)| ran.reason)
-            {
-                break reason;
-            }
-            assert!(start.elapsed().as_secs() < 30, "the step fails");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        let mut reason = None;
+        taji_types::testing::until("the step fails", || {
+            reason = read_back(&runs, desk, dir.path(), &id).and_then(|(ran, _)| ran.reason);
+            reason.is_some()
+        });
+        let reason = reason.unwrap();
         assert!(reason.starts_with("step 2: weights nope"), "{reason}");
     }
 

@@ -1,4 +1,4 @@
-//! Robinhood on the Agentic credential; the web login's is `plugins/robinhood-web`.
+//! Robinhood on the Agentic credential, and its optional Legend [`window`]: the plugin's one source.
 //!
 //! [`mcp`] is the Agentic credential, the venue's OFFICIAL agent grant: the
 //! hosted MCP session, the broker that places equity, option and crypto orders
@@ -16,6 +16,9 @@ pub mod mcp;
 mod offer;
 pub mod source;
 pub mod venue;
+mod window;
+
+use std::sync::Arc;
 
 use taji_plugin::vendor::brokerage::ProviderId;
 use taji_plugin::vendor::types::Venue;
@@ -45,7 +48,9 @@ impl taji_plugin::Plugin for Plugin {
     }
 
     fn build(&self, b: &mut taji_plugin::Build) {
-        b.source(source::RobinhoodAgentic::default);
+        let dir = taji_plugin::state_dir().join("robinhood-window");
+        let window = Arc::new(window::Shared::new(b.sidecar("window"), dir));
+        b.source(move || source::RobinhoodAgentic::with_window(window.clone()));
         b.venue(venue::Arm);
         b.auth(link::Auth::default());
         b.mark(include_bytes!("../ui/mark.svg").as_slice());

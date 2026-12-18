@@ -21,7 +21,7 @@ import { calmAnimations, pinHost } from "./eidrows";
 import { HANG_MS, loaded, play, quiet } from "./play";
 import { drawPointer, frameNodes } from "./reel";
 import { serveProd } from "./prod";
-import { CLIP_AGENT, CLIP_BACKTEST, clipTick, DESK, NOW, SCENES } from "./scenes";
+import { clipAgentOf, clipBacktestOf, clipTick, DESK, NOW, SCENES } from "./scenes";
 
 const [out, reel = "hero"] = process.argv.slice(2);
 const REELS: Record<string, () => Promise<void>> = { hero, canvas, backtest };
@@ -304,7 +304,8 @@ async function hero() {
   // D. Agent: the orb, voice on and the ask spoken, the read, the zone, the order waiting on its approval, approved on the
   // phone; then the working limit and the reply. Each step that reloads or pushes ticks too, so the panes move behind it.
   const both = ["5m", "1h"];
-  const frames = CLIP_AGENT.frames;
+  const agent = clipAgentOf();
+  const frames = agent.frames;
   await load("clip-agent");
   await tick(both);
   await shot(500);
@@ -330,8 +331,8 @@ async function hero() {
   caption = null;
   await turn(frames.slice(0, 3), {}, 500);
   await turn(frames.slice(0, 4), {}, 400);
-  await turn(frames.slice(0, 5), CLIP_AGENT.zone, 1000);
-  await turn(frames.slice(0, 6), { ...CLIP_AGENT.zone, ...CLIP_AGENT.approval }, 1300);
+  await turn(frames.slice(0, 5), agent.zone, 1000);
+  await turn(frames.slice(0, 6), { ...agent.zone, ...agent.approval }, 1300);
 
   // Remote Control: the same desk on the phone rises over the desktop, the approval opened and approved there; it drops away.
   const desktop = page;
@@ -348,13 +349,13 @@ async function hero() {
   await press(page.getByRole("button", { name: "Place order", exact: true }));
   await page.waitForFunction(() => (window as unknown as { __tree: { approvals: { state: string }[] } }).__tree.approvals.every((row) => row.state !== "pending"));
   const approvals = await page.evaluate(() => (window as unknown as { __tree: Record<string, unknown> }).__tree.approvals);
-  await framed(CLIP_AGENT.working);
+  await framed(agent.working);
   await glide(rest);
   await shot(1000);
   for (const lift of [0.75, 0.5, 0.25]) await shot(50, { lift });
   await page.close();
   [page, under, at] = [desktop, null, left];
-  await framed({ approvals, ...CLIP_AGENT.working });
+  await framed({ approvals, ...agent.working });
   await tick(both);
   await glide(REST);
   await shot(900);
@@ -362,7 +363,7 @@ async function hero() {
   const [event, data] = frames[7]! as [string, { update: { content: { text: string } } }];
   const words = data.update.content.text.split(/(?<= )/);
   const chunks = Array.from({ length: Math.ceil(words.length / 4) }, (_, k): [string, unknown] => [event, { ...data, update: { ...data.update, content: { type: "text", text: words.slice(k * 4, k * 4 + 4).join("") } } }]);
-  const placed = { ...CLIP_AGENT.zone, ...CLIP_AGENT.working };
+  const placed = { ...agent.zone, ...agent.working };
   for (let n = 1; n <= chunks.length; n++) await turn([...frames.slice(0, 7), ...chunks.slice(0, n)], placed, 140);
 
   // E. Hold: the turn done.
@@ -420,7 +421,7 @@ async function canvas() {
 /** The backtest reel: the ask typed into the agent's float over one daily SPY chart, the point-in-time read, the modest result,
  *  then SMA 200 on the chart and its alert landing as the agent's calls complete. */
 async function backtest() {
-  const b = CLIP_BACKTEST;
+  const b = clipBacktestOf();
   const day = ["D"];
   at = REST;
   await load("clip-backtest");

@@ -238,7 +238,7 @@ async fn two_consumers_on_one_wire_open_one_upstream() {
 
 /// The last holder to drop unsubscribes the vendor, once; one still holding
 /// keeps it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_last_holder_dropping_unsubscribes_the_vendor() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
@@ -247,6 +247,7 @@ async fn the_last_holder_dropping_unsubscribes_the_vendor() {
     settle("the relay subscribed", || !vendor.asked().is_empty()).await;
 
     drop(second);
+    // The clock is paused: the sleep ends once every task here is idle.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(vendor.left().is_empty(), "{:?}", vendor.left());
 
@@ -260,7 +261,7 @@ async fn the_last_holder_dropping_unsubscribes_the_vendor() {
 }
 
 /// A wire of another session on the same vendor subscription keeps it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn another_sessions_wire_keeps_the_vendor_subscribed() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
@@ -284,7 +285,7 @@ async fn another_sessions_wire_keeps_the_vendor_subscribed() {
 
 /// A holder that arrives after the last one dropped subscribes afresh, and only
 /// once the unsubscribe in flight has completed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hold_after_the_last_drop_subscribes_after_the_unsubscribe() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
@@ -1283,10 +1284,12 @@ pub(crate) fn tiered(
         state_dir: dir.to_path_buf(),
         vault: Mutex::default(),
         egress: Egress::new(),
-        wanted: Mutex::new(providers),
+        wanted: Mutex::new(providers.clone()),
+        seats: Mutex::new(providers),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
+        options: Mutex::default(),
         store: Store::new(dir.join("store")),
         gates: RwLock::new(super::gate::gates(&Vendors::builtin().seat().0)),
         ticks: stream::Streams::default(),
@@ -1650,17 +1653,11 @@ fn equity_limit(symbol: &str, at: jiff::Timestamp) -> taji_brokerage::intent::Or
 
 /// The sender of the tick upstream `slot` serves, once one opened.
 async fn opened(slot: &TickSender) -> TickTx {
-    let held = async {
-        loop {
-            if let Some(tx) = slot.lock().unwrap().clone() {
-                return tx;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(fake::HANG, held)
-        .await
-        .expect("placing opened the quote upstream")
+    settle("placing opened the quote upstream", || {
+        slot.lock().unwrap().is_some()
+    })
+    .await;
+    slot.lock().unwrap().clone().expect("opened")
 }
 
 /// Alpaca's crypto bars are their own feed, real time on Basic: a pair
@@ -5217,9 +5214,11 @@ fn a_rest_client_builds_on_a_thread_inside_no_runtime() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(Vec::new()),
+        seats: Mutex::new(Vec::new()),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
+        options: Mutex::default(),
         store: Store::new(dir.path().join("store")),
         gates: RwLock::new(super::gate::gates(&Vendors::builtin().seat().0)),
         ticks: stream::Streams::default(),
@@ -5367,9 +5366,11 @@ async fn a_carried_hub_keeps_its_upstream() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(vec![taji_alpaca::provider()]),
+        seats: Mutex::new(vec![taji_alpaca::provider()]),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
+        options: Mutex::default(),
         store: Store::new(dir.path().join("store")),
         gates: RwLock::new(super::gate::gates(&Vendors::builtin().seat().0)),
         ticks: stream::Streams::default(),
@@ -6409,9 +6410,11 @@ fn databento_unlinked_answering(
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(vec![taji_alpaca::provider()]),
+        seats: Mutex::new(vec![taji_alpaca::provider()]),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
+        options: Mutex::default(),
         store: Store::new(dir.join("store")),
         gates: RwLock::new(super::gate::gates(&Vendors::builtin().seat().0)),
         ticks: stream::Streams::default(),
@@ -6464,9 +6467,11 @@ fn a_client_built_after_the_unlock_reads_the_vault() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(Vec::new()),
+        seats: Mutex::new(Vec::new()),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
+        options: Mutex::default(),
         store: Store::new(dir.path().join("store")),
         gates: RwLock::new(super::gate::gates(&Vendors::builtin().seat().0)),
         ticks: stream::Streams::default(),
@@ -6528,9 +6533,11 @@ fn a_hub_booted_locked_does_not_carry_its_unbuilt_venue_across_the_unlock() {
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(vec![taji_tradestation::provider()]),
+        seats: Mutex::new(vec![taji_tradestation::provider()]),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
+        options: Mutex::default(),
         store: Store::new(dir.path().join("store")),
         gates: RwLock::new(super::gate::gates(&Vendors::builtin().seat().0)),
         ticks: stream::Streams::default(),
@@ -9667,17 +9674,7 @@ async fn a_sim_equity_limit_fills_off_a_live_quote() {
         },
     };
     let placed = sim.place_order("tok", &limit).await.expect("placed");
-    let opened = async {
-        loop {
-            if let Some(tx) = slot.lock().unwrap().clone() {
-                return tx;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let tx = tokio::time::timeout(Duration::from_secs(5), opened)
-        .await
-        .expect("placing opened SPY's quote upstream");
+    let tx = opened(&slot).await;
     let mut quote = async |secs: i64, bid: i64, ask: i64| {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
@@ -10213,14 +10210,12 @@ async fn the_robinhood_poll_relays_quotes_and_books_and_nothing_else() {
         let mut ticks = hub
             .stream(&quote_ask(class, symbol), &policy)
             .expect("the poll streams quotes");
-        let mut drained = ticks.drain();
-        for _ in 0..fake::HANG.as_millis() / 50 {
-            if !drained.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut drained = Vec::new();
+        settle("the poll streamed a quote", || {
             drained = ticks.drain();
-        }
+            !drained.is_empty()
+        })
+        .await;
         assert!(
             matches!(&drained[..], [.., Update::Quote(tick)] if tick.symbol == symbol && tick.bid_price.is_some()),
             "{drained:?}"
@@ -10243,14 +10238,12 @@ async fn the_robinhood_poll_relays_quotes_and_books_and_nothing_else() {
         let mut ticks = hub
             .stream(&quote_ask(class, symbol), &policy)
             .expect("the poll streams quotes");
-        let mut drained = ticks.drain();
-        for _ in 0..fake::HANG.as_millis() / 50 {
-            if !drained.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut drained = Vec::new();
+        settle("the poll streamed a quote", || {
             drained = ticks.drain();
-        }
+            !drained.is_empty()
+        })
+        .await;
         match (class, &drained[..]) {
             (Opt, [Update::Quote(tick)]) => {
                 assert_eq!(tick.symbol, symbol);
@@ -10444,9 +10437,11 @@ fn locked_hub(
         vault: Mutex::default(),
         egress: Egress::new(),
         wanted: Mutex::new(Vec::new()),
+        seats: Mutex::new(Vec::new()),
         locked: Mutex::default(),
         unseated: Mutex::default(),
         off: Mutex::default(),
+        options: Mutex::default(),
         store: Store::new(dir.join("store")),
         gates: RwLock::new(super::gate::gates(&Vendors::builtin().seat().0)),
         ticks: stream::Streams::default(),
@@ -15261,7 +15256,7 @@ fn realtime_gateway() -> Arc<taji_ibkr::fake::FakeTws> {
 /// IBKR's source is a venue's: a Gateway record with no row linking IBKR
 /// seats and probes nothing; with the row it is seated and probed once, and
 /// a later unlock leaves it be.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_venue_source_is_seated_only_while_a_row_links_it() {
     let dir = tempfile::tempdir().expect("a state dir");
     let fake = realtime_gateway();
@@ -15283,6 +15278,7 @@ async fn a_venue_source_is_seated_only_while_a_row_links_it() {
     taji_ibkr::probe(one.as_ref()).await;
     let probe = one.snapshot_asked.lock().unwrap().len();
     hub.unlocked(Some(&pass));
+    // The clock is paused: the sleep ends once every task here is idle.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         fake.snapshot_asked.lock().unwrap().len(),
@@ -27202,11 +27198,15 @@ fn a_read_outlived_by_its_runtime_waits_rather_than_panics() {
     let hub = Hub::quiet(runtime.handle().clone());
     let waiting = tokio::runtime::Runtime::new().expect("a runtime");
     waiting.block_on(async move {
+        let (entered, detached) = tokio::sync::oneshot::channel();
         let read = tokio::spawn(async move {
-            hub.detached(Lane::Interactive, |_| std::future::pending::<()>())
-                .await;
+            hub.detached(Lane::Interactive, |_| async move {
+                let _ = entered.send(());
+                std::future::pending::<()>().await;
+            })
+            .await;
         });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        detached.await.expect("the read entered its runtime");
         runtime.shutdown_background();
         let waited = tokio::time::timeout(std::time::Duration::from_millis(200), read).await;
         assert!(waited.is_err(), "the read ended: {waited:?}");
@@ -27321,4 +27321,196 @@ async fn data_off_tells_nothing_to_a_provider_it_does_not_toggle() {
     hub.data_off(vec![taji_yahoo::provider()]);
     hub.data_off(Vec::new());
     assert_eq!(source.told(), [true]);
+}
+
+/// The products only [`Optioned`]'s option serves.
+const WINDOWED: &[(InstrumentClass, DataProduct)] = &[(InstrumentClass::Future, DataProduct::Bars)];
+
+/// A source declaring option `window` that seats [`WINDOWED`] refused at each
+/// seat, as a window not ready does, and records each option it is told; its
+/// seat is a new key's, or none.
+struct Optioned(&'static plugin::Facts, bool, Mutex<Vec<(String, bool)>>);
+
+#[async_trait::async_trait]
+impl plugin::Source for Optioned {
+    fn facts(&self) -> &'static plugin::Facts {
+        self.0
+    }
+
+    fn seat(&self, cx: &plugin::Cx) -> Option<plugin::Seated> {
+        let refused = grants::ClassGrant {
+            products: [(DataProduct::Bars, Access::Refused)].into(),
+            ..grants::ClassGrant::default()
+        };
+        cx.seat_grants([(InstrumentClass::Future, Some(refused))].into());
+        self.1.then_some(plugin::Seated {
+            history: None,
+            live: None,
+            kept: false,
+        })
+    }
+
+    async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+        None
+    }
+
+    async fn read(&self, _: &plugin::Cx, _: &Unit) -> Result<Value, VendorError> {
+        Err(VendorError::NoSource("no reads".into()))
+    }
+
+    fn option(&self, _: &plugin::Cx, key: &str, on: bool) {
+        lock(&self.2).push((key.to_string(), on));
+    }
+}
+
+/// `id`'s facts declaring option `window` over [`WINDOWED`].
+const fn optioned(id: &'static str) -> plugin::Facts {
+    plugin::Facts {
+        id,
+        options: &[plugin::SourceOption {
+            key: "window",
+            label: "Window",
+            caption: "",
+            products: WINDOWED,
+        }],
+        ..plugin::Facts::NONE
+    }
+}
+
+/// The plan a source seated for its option's products is not the key's: a
+/// relink to a new key and a Forget keep it.
+#[tokio::test]
+async fn a_seated_plan_survives_relink_and_forget() {
+    static FACTS: plugin::Facts = optioned("plan-seated");
+    let dir = tempfile::tempdir().expect("a state dir");
+    let source = Arc::new(Optioned(&FACTS, true, Mutex::default()));
+    let vendors = Vendors::of(vec![source], Vec::new());
+    let p = ProviderId::from_wire(FACTS.id).expect("registered");
+    let hub = Hub::boot(
+        &config_on(dir.path(), None, &[], Egress::new()),
+        tokio::runtime::Handle::current(),
+        &vendors,
+    );
+    let refused = |hub: &Hub| {
+        hub.grants()
+            .access(p, InstrumentClass::Future, Some(DataProduct::Bars))
+    };
+    assert_eq!(refused(&hub), Some(Access::Refused));
+    hub.link(p, None, BTreeMap::new());
+    assert_eq!(refused(&hub), Some(Access::Refused), "relinked");
+    hub.forget_every_grant();
+    assert_eq!(refused(&hub), Some(Access::Refused), "forgotten");
+}
+
+/// A venue's provider its row wants and its seat does not read (the vault
+/// locked at boot) is told its option is off when it is switched on.
+#[tokio::test]
+async fn an_option_of_an_unseated_provider_is_told_off() {
+    static FACTS: plugin::Facts = optioned("unseated-window");
+    static VENUE: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
+        name: "Unseated",
+        handle: "unseatedwindow",
+        ..taji_plugin::vendor::VenueFacts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let source = Arc::new(Optioned(&FACTS, false, Mutex::default()));
+    let vendors = Vendors::of(vec![source.clone()], Vec::new());
+    let venue = crate::venues::standin::venue(FACTS.id, &VENUE);
+    let p = ProviderId::from_wire(FACTS.id).expect("registered");
+    let row = Account::new(
+        Brokerage::of(venue),
+        true,
+        "1234".into(),
+        "hash".into(),
+        String::new(),
+        FACTS.id.into(),
+        &[],
+    );
+    let hub = Hub::boot(
+        &config_on(dir.path(), None, &[row], Egress::new()),
+        tokio::runtime::Handle::current(),
+        &vendors,
+    );
+    assert!(lock(&hub.wanted).contains(&p), "its row wants it");
+    hub.options_on(vec![(p, "window")]);
+    assert_eq!(*lock(&source.2), [("window".to_string(), false)]);
+}
+
+/// Data switched back on for a provider its row wants and its seat does not read starts none of its options.
+#[tokio::test]
+async fn data_back_on_for_an_unseated_provider_starts_no_option() {
+    static FACTS: plugin::Facts = optioned("unseated-data-on");
+    static VENUE: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
+        name: "Unseated data on",
+        handle: "unseateddataon",
+        ..taji_plugin::vendor::VenueFacts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let source = Arc::new(Optioned(&FACTS, false, Mutex::default()));
+    let vendors = Vendors::of(vec![source.clone()], Vec::new());
+    let venue = crate::venues::standin::venue(FACTS.id, &VENUE);
+    let p = ProviderId::from_wire(FACTS.id).expect("registered");
+    let row = Account::new(
+        Brokerage::of(venue),
+        true,
+        "1234".into(),
+        "hash".into(),
+        String::new(),
+        FACTS.id.into(),
+        &[],
+    );
+    let hub = Hub::boot(
+        &config_on(dir.path(), None, &[row], Egress::new()),
+        tokio::runtime::Handle::current(),
+        &vendors,
+    );
+    hub.options_on(vec![(p, "window")]);
+    hub.data_off(vec![p]);
+    hub.data_off(Vec::new());
+    assert!(
+        !lock(&source.2).iter().any(|(_, on)| *on),
+        "{:?}",
+        lock(&source.2)
+    );
+}
+
+/// A class with its own cap reports its own row beside its product's.
+#[tokio::test(flavor = "multi_thread")]
+async fn slots_name_a_class_row() {
+    static FACTS: plugin::Facts = plugin::Facts {
+        reads: &[
+            (
+                InstrumentClass::Equity,
+                DataProduct::Bars,
+                products::Span::Live,
+            ),
+            (
+                InstrumentClass::Future,
+                DataProduct::Bars,
+                products::Span::Live,
+            ),
+        ],
+        capacity: &[(DataProduct::Bars, 75)],
+        class_capacity: &[(InstrumentClass::Future, DataProduct::Bars, 1)],
+        ..streamed("toy-class-capped")
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, _make, p) = swapped_in(dir.path(), &FACTS);
+    let policy = Policy {
+        provider: Some(p),
+        ..Policy::default()
+    };
+    let _bars = hub.stream(&future("ESZ26"), &policy).expect("streamed");
+    let streams: Vec<(String, u32, Option<u32>)> = (crate::arms::rate_limits(Some(&hub)).iter())
+        .filter(|row| row.provider == p)
+        .flat_map(|row| &row.limits)
+        .map(|spend| (spend.name.clone(), spend.used, spend.quota))
+        .collect();
+    assert_eq!(
+        streams,
+        [
+            ("bars_streams".to_string(), 0, Some(75)),
+            ("future_bars_streams".to_string(), 1, Some(1)),
+        ]
+    );
 }

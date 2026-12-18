@@ -114,22 +114,25 @@ test("a number is its form; done, an empty line and anything else end the loop",
 });
 
 /**
- * A wire whose link post answers `answer` after `ms`, and whose
+ * A wire whose link post answers `answer` a turn later, or once `link/linking` has been read when `held`, and whose
  * `link/linking` reads `linking` meanwhile.
  */
-function fake(answer: { status: number; body: unknown }, linking: unknown = null, ms = 30) {
+function fake(answer: { status: number; body: unknown }, linking: unknown = null, held = false) {
   const reads: string[] = [];
+  let release!: () => void;
+  const read1 = new Promise<void>((done) => (release = done));
   const taji: Wire = {
     root: () => Promise.reject(new Error("unused")),
     prove: async () => {},
     async read(path) {
       reads.push(path);
+      setTimeout(release, 0);
       return { status: 200, body: linking };
     },
     get: () => Promise.reject(new Error("unused")),
     post: () => Promise.reject(new Error("unused")),
     async verb() {
-      await Bun.sleep(ms);
+      await (held ? read1 : new Promise((turn) => setTimeout(turn, 0)));
       return answer;
     },
     changes: () => Promise.reject(new Error("a link waits on no frame")),
@@ -159,7 +162,7 @@ test("a sign-in hears the URL the kernel opened once `linking` names its own rec
   const { taji } = fake(
     { status: 504, body: { error: "timeout", record: "tradestation" } },
     { verb: "venue/oauth", record: "tradestation", url, since_utc: "2026-09-30T00:00:00Z" },
-    700,
+    true,
   );
   await sign(taji, (said) => heard.push(said));
   expect(heard).toEqual([url]);

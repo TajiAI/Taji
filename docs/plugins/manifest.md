@@ -39,7 +39,7 @@ taji = ">=0.4, <0.5"
 
 ## `[mark]`
 
-Schema type `Mark`. The plugin's logo, served at `GET /plugin/<id>/mark`.
+Schema type `Mark`. The plugin's logo, served at `GET /plugin/<id>/mark` and drawn wherever the window shows the plugin: its Connections row, its Plugins card, its link sheet and the accounts it links.
 
 | Key | Type | Required, default | Rule |
 |---|---|---|---|
@@ -169,7 +169,7 @@ Schema type `Process`.
 | `python` | table | none | `[process.python]`, empty is enough: `run[0]` is a script Taji's own Python runs, resolved from `TAJI_PYTHON`, else `python/` beside the packaged `bin/`, else `.python` in a debug checkout. Never beside `bun` |
 | `python.lock` | string | none | a path inside the directory: a hashed `uv pip compile --universal --generate-hashes` requirements file, wheels only; absent, the standard library and the SDK alone |
 | `python.packages` | string list | `[]` | a plugin the agent writes: the packages it imports, each a PEP 508 requirement by name, with any extras, versions and markers (`"polars[pyarrow]>=2.2; sys_platform != 'win32'"`), resolved from PyPI, wheels only, into the version's `requirements.lock` at the write; a source's (`net.hosts` or `[sign_in]`) also lock `certifi`, whose bundle is its `SSL_CERT_FILE`. A URL (`name @ url`), a path (`./pkg`, a `.whl`) or an option (`-e`, `--index-url`) is refused, naming its index. Refused at load in any other plugin, which names its `lock` |
-| `bun` | table | none | `[process.bun]`, an empty table: `run[0]` is a `.ts` script Taji's own Bun runs. Never beside `python` |
+| `bun` | table | none | `[process.bun]`, an empty table: `run[0]` is a `.ts` script Taji's own Bun runs. Never beside `python`. On Windows it does not start: its sandbox runs no Bun ([oven-sh/bun#48581](https://github.com/oven-sh/bun/issues/48581)) |
 | `start` | string | `"call"` | `call`: started at the first call that needs it. `boot`: started at its seat and again after each exit while seated; a bundled plugin's waits for your consent in Taji's window |
 | `children` | table | none | `[process.children]`: it may ask the kernel for a child, a program of its package run in the sandbox inside its own directory, capped at the plugin's grants, at lowered priority, and ended with the process. Absent, a child ask is 403 `child` |
 | `children.max` | int | required | 1 to 8: how many of its children run at once |
@@ -194,7 +194,7 @@ A helper program the kernel's supervisor starts for the plugin: logged, restarte
 |---|---|---|---|
 | `name` | string | required | `^[a-z][a-z0-9-]{0,31}$`, listed once; never `main`, the plugin's own process |
 | `run` | string list | required | the argv. A process plugin's `run[0]` is relative to the manifest's directory, as `[process] run[0]`; a compiled-in plugin's is a program beside the kernel's binary |
-| `runtime` | string | none | `bun`: `run[0]` is a script Taji's own Bun runs |
+| `runtime` | string | none | `bun`: `run[0]` is a script Taji's own Bun runs. On Windows a process plugin's `bun` row does not start, as `[process.bun]` does not |
 | `source` | string | none | a compiled-in `runtime = "bun"` row's checkout file, which a debug build runs when `run[0]` is not beside the kernel; a release build never does |
 
 ```toml

@@ -1,4 +1,4 @@
-import { afterAll, expect, jest, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1714,47 +1714,56 @@ test("mock kernel serves /plugin/<id>/shader/<word>, /layer/<name> and /ui/<name
   }
 });
 
-test("prod server serves a packed stub builder under the layer CSP and its rect arrives through the frame", async () => {
-  const root = mkdtempSync(join(tmpdir(), "taji-stub-layer-"));
-  const pluginDir = join(root, "stub");
-  const packedDir = join(root, "packed");
-  mkdirSync(join(pluginDir, "ui"), { recursive: true });
-  mkdirSync(packedDir, { recursive: true });
-  writeFileSync(
-    join(pluginDir, "taji-plugin.toml"),
-    'id = "stub"\nname = "Stub"\nversion = "0.1.0"\ntaji = ">=0.4, <0.5"\n[[ui.layers]]\nid = "stub.box"\nlabel = "Box"\nproduct = "stub.rows"\nrenderer = "ui/stub.js"\n',
-  );
-  writeFileSync(
-    join(pluginDir, "ui", "stub.ts"),
-    [
-      'import { defineLayer } from "@taji/plugin/layer";',
-      "export default defineLayer({",
-      "  build: ({ view, tokens }) => ({",
-      "    rects: {",
-      "      x0: new Float64Array([view.x0]),",
-      "      x1: new Float64Array([view.x1]),",
-      "      y0: new Float64Array([view.y0]),",
-      "      y1: new Float64Array([view.y1]),",
-      "      rgba: new Uint32Array([tokens.accent]),",
-      "      row: new Uint32Array([0]),",
-      "    },",
-      "  }),",
-      "});",
-      "",
-    ].join("\n"),
-  );
+// The cold pack and prod build run before the test, as a shared prod build does elsewhere: inside it, a loaded runner passed its 60 s.
+describe("a packed stub builder", () => {
+  let root: string;
+  let packedJs: string;
+  let served: Awaited<ReturnType<typeof serveProd>>;
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "taji-stub-layer-"));
+    const pluginDir = join(root, "stub");
+    const packedDir = join(root, "packed");
+    mkdirSync(join(pluginDir, "ui"), { recursive: true });
+    mkdirSync(packedDir, { recursive: true });
+    writeFileSync(
+      join(pluginDir, "taji-plugin.toml"),
+      'id = "stub"\nname = "Stub"\nversion = "0.1.0"\ntaji = ">=0.4, <0.5"\n[[ui.layers]]\nid = "stub.box"\nlabel = "Box"\nproduct = "stub.rows"\nrenderer = "ui/stub.js"\n',
+    );
+    writeFileSync(
+      join(pluginDir, "ui", "stub.ts"),
+      [
+        'import { defineLayer } from "@taji/plugin/layer";',
+        "export default defineLayer({",
+        "  build: ({ view, tokens }) => ({",
+        "    rects: {",
+        "      x0: new Float64Array([view.x0]),",
+        "      x1: new Float64Array([view.x1]),",
+        "      y0: new Float64Array([view.y0]),",
+        "      y1: new Float64Array([view.y1]),",
+        "      rgba: new Uint32Array([tokens.accent]),",
+        "      row: new Uint32Array([0]),",
+        "    },",
+        "  }),",
+        "});",
+        "",
+      ].join("\n"),
+    );
 
-  const packScript = fileURLToPath(new URL("../../pack.ts", import.meta.url));
-  const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
-  const packed = Bun.spawnSync(["bun", "run", packScript, pluginDir, "--out", packedDir], { cwd: repoRoot });
-  expect(packed.exitCode, packed.stderr.toString()).toBe(0);
-  const packedJs = readFileSync(join(packedDir, "stub.js"), "utf8");
+    const packScript = fileURLToPath(new URL("../../pack.ts", import.meta.url));
+    const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+    const packed = Bun.spawnSync(["bun", "run", packScript, pluginDir, "--out", packedDir], { cwd: repoRoot });
+    expect(packed.exitCode, packed.stderr.toString()).toBe(0);
+    packedJs = readFileSync(join(packedDir, "stub.js"), "utf8");
+    served = await serveProd(undefined, [], { plugins: { stub: packedDir } });
+  });
+  afterAll(async () => {
+    await served?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
 
-  const served = await serveProd(undefined, [], { plugins: { stub: packedDir } });
-  const origin = new URL(served.base).origin;
-  const csp = `sandbox allow-scripts; default-src 'none'; script-src ${origin}/plugin/stub/ui/stub.js; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors ${origin}`;
-
-  try {
+  test("prod server serves a packed stub builder under the layer CSP and its rect arrives through the frame", async () => {
+    const origin = new URL(served.base).origin;
+    const csp = `sandbox allow-scripts; default-src 'none'; script-src ${origin}/plugin/stub/ui/stub.js; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors ${origin}`;
     // Bun's own fetch: the file's mock is installed over `globalThis.fetch`.
     const doc = await Bun.fetch(`${origin}/plugin/stub/layer/stub`);
     expect([doc.status, doc.headers.get("content-type"), doc.headers.get("cache-control"), doc.headers.get("x-content-type-options"), doc.headers.get("content-security-policy")]).toEqual([
@@ -1830,11 +1839,8 @@ test("prod server serves a packed stub builder under the layer CSP and its rect 
     } finally {
       await browser.close();
     }
-  } finally {
-    await served.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 60_000);
+  }, 60_000);
+});
 
 test("a chart's series framed changed resends its indicator streams whole, so a binding framed in lands on the open chart", async () => {
   const built = SCENES.find((one) => one.id === "site-tools-built")!;

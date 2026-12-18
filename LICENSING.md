@@ -24,7 +24,6 @@ The project's own, binary:
 - `ui/src/agent/voices/` (57 `.mp3`): voice clips generated 2026-12-02 on the owner's own API keys by OpenAI's `gpt-realtime-2.1-mini` (`openai/`, 30) and Google's `gemini-4-live` (`gemini/`, 27); OpenAI's Services Agreement assigns API Output to the customer and Google claims no ownership of generated content, and each clip's voice is AI-generated, which the picker discloses.
 - `window/Taji.icns`, `window/Taji.ico`, `window/tray/*.png` (3), `ui/public/icon-*.png` (4), `docs-site/static/img/taji.png`, `.github/readme/logo.svg`: Taji's icon.
 - `plugins/imessage/ui/mark.svg`: a generic speech bubble drawn for Taji; the service is named in words only.
-- `plugins/tailscale/ui/mark.svg`: a generic phone drawn for Taji; the service is named in words only.
 - `plugins/fred/ui/mark.svg`: a generic line chart drawn for Taji; the service is named in words only.
 - `plugins/edgar/ui/mark.svg`: a generic document drawn for Taji; the service is named in words only.
 - `plugins/gemini/ui/mark.svg`: a generic sound wave drawn for Taji; the service is named in words only.
@@ -42,7 +41,7 @@ The project's own, binary:
 
 The vendor and tool marks below belong to their owners, are used only to identify the service or tool, imply no affiliation or endorsement, and are not covered by the project's licence.
 
-- `plugins/*/ui/mark.*` (19: `alpaca`, `bitstamp`, `cboe-daily`, `coinbase`, `databento`, `discord`, `ibkr`, `kraken`, `massive`, `openai`, `robinhood-agentic`, `robinhood-web`, `schwab`, `slack`, `ssga`, `tradestation`, `tradovate`, `unusual-whales`, `yahoo`): each service's mark.
+- `plugins/*/ui/mark.*` (19: `alpaca`, `bitstamp`, `cboe-daily`, `coinbase`, `databento`, `discord`, `ibkr`, `kraken`, `massive`, `openai`, `robinhood-agentic`, `schwab`, `slack`, `ssga`, `tailscale`, `tradestation`, `tradovate`, `unusual-whales`, `yahoo`): each service's mark.
 - `ui/src/art/logos/*.svg` (6): the marks of the agent tools they name.
 - `.github/readme/codex.svg`, `.github/readme/grok.svg`: light-mode copies of the Codex and Grok marks; `.github/readme/cboe.png`: a dark-theme copy of Cboe's.
 - Rust and LLVM, named by `bin/taji-rustc/` and its notices: the Rust Foundation's and the LLVM Foundation's marks.

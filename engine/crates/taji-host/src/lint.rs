@@ -87,17 +87,19 @@ impl Step {
 }
 
 /// The `.py` files in `dir` held to `ruff check --isolated --select E9,F`,
-/// then `ty check` against `rt`'s interpreter (but on Windows), its SDK and
-/// `env`, the version's environment if it has one, both on [`PYTHON`], neither honouring
-/// `# noqa` or `# type: ignore`; each `# ty: ignore` and `no_type_check`,
-/// which ty honours whatever it is told, is itself a finding. `checkers` is
+/// then `ty check` against `rt`'s SDK and `env`, the version's environment
+/// if it has one, in a project of its own whose first-party root is `dir`
+/// (so no `.venv` or configuration of the author's is read), both on
+/// [`PYTHON`], neither honouring `# noqa` or `# type: ignore`; each
+/// `# ty: ignore` and `no_type_check`, which ty honours whatever it is
+/// told, is itself a finding. `checkers` is
 /// the environment of `taji_python::CHECKERS`, laid: this never lays it.
 /// Each checker starts in `runs`.
 ///
 /// # Errors
-/// A checker absent from `checkers`, the gate's `Err`, or a checker that did
-/// not start, did not exit within [`WAIT`], passed its ceiling or answered
-/// other than its findings.
+/// A checker absent from `checkers`, the gate's `Err`, ty's project not
+/// made, or a checker that did not start, did not exit within [`WAIT`],
+/// passed its ceiling or answered other than its findings.
 pub fn python(
     rt: &Runtime,
     checkers: &Path,
@@ -128,11 +130,23 @@ pub fn python(
     }
     let mut read = rt.reads()?;
     // `reads` names the home, then its SDK, resolved: ty searches what the grant holds.
-    let (home, sdk) = (text(&read[0]), text(&read[1]));
-    read.extend([dir.clone(), checkers.clone()]);
+    let sdk = text(&read[1]);
+    // ty resolves a `--python` path, and else the `.venv` its project holds, to its drive-letter
+    // name, which Windows' container refuses (microsoft/mxc#1464): it is given no interpreter and an
+    // empty project of the kernel's own, its configuration named so no `pyproject.toml` above is read.
+    let project = Scratch::beside(&dir, "ty")?;
+    let config = project.path().join("ty.toml");
+    // A JSON string is a TOML basic string.
+    let root = format!("[environment]\nroot = [{}]\n", json!(text(&dir)));
+    std::fs::write(&config, root).map_err(|e| format!("{}: {e}", config.display()))?;
+    read.extend([dir.clone(), checkers.clone(), project.path().to_path_buf()]);
     let mut typed = vec![
         text(&ty),
         "check".into(),
+        "--project".into(),
+        text(project.path()),
+        "--config-file".into(),
+        text(&config),
         "--python-version".into(),
         PYTHON.into(),
         "--extra-search-path".into(),
@@ -141,11 +155,6 @@ pub fn python(
         "-c".into(),
         "analysis.respect-type-ignore-comments=false".into(),
     ];
-    // Windows: the container refuses a path's full name off the system drive, which ends ty on `--python` alone; the
-    // home is bare, so it holds no package ty would find there.
-    if !cfg!(windows) {
-        typed.extend(["--python".into(), home]);
-    }
     if let Some(env) = env {
         let env = resolved(env)?;
         typed.extend(["--extra-search-path".into(), text(&env)]);
@@ -578,7 +587,7 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// What one checker said: its name, its exit, its stdout and its stderr's last line.
+/// What one checker said: its name, its exit, its stdout and its stderr's last lines.
 struct Said {
     name: String,
     exit: String,

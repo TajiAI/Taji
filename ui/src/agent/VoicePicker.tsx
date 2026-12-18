@@ -1,14 +1,14 @@
-// The voice picker, Antigravity's: one voice at a time around the orb, each heard from its own clips (`voiceSamples.ts`)
-// at the kept volume. A dialog on `Float`, on the phone the kit's `PhoneSheet`; an outside click does not close it.
+// The voice picker, Antigravity's: the title, the orb between the arrows, the voice's name, tone and dots, then Use. Each voice
+// is heard from its own clips (`voiceSamples.ts`) at the kept volume. A dialog on `Float`, on the phone the kit's `PhoneSheet`; an outside click does not close it.
 import { Dialog } from "@base-ui/react/dialog";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { components } from "@taji/wire";
 import { setting } from "@taji/plugin";
 import { useCompact } from "@taji/kit/shell/compact";
 import Act from "@taji/kit/ui/Act";
 import Float from "@taji/kit/ui/Float";
-import IconAct, { Close } from "@taji/kit/ui/IconAct";
+import { Close } from "@taji/kit/ui/IconAct";
 import PhoneSheet from "@taji/kit/ui/Sheet";
 import { LiveOrb } from "../shell/Orb";
 import { samples } from "./voiceSamples";
@@ -19,19 +19,18 @@ type Preset = components["schemas"]["VoicePreset"];
 const TITLE = "Choose Taji's voice";
 /** After opening, the first clip waits this long: the dialog is in before the voice. */
 const FIRST_MS = 250;
+const ORB = 224;
 
 export default function VoicePicker({
   provider,
   voices,
   kept,
-  first,
   onUse,
   onClose,
 }: {
   provider: { id: string; name: string };
   voices: Preset[];
   kept: string | null;
-  first: boolean;
   onUse: (id: string) => void;
   onClose: () => void;
 }) {
@@ -90,15 +89,13 @@ export default function VoicePicker({
 
   const body = (
     <>
-      {first && (
-        <p className="vp-sub" data-eid="voice.picker.sub">
-          AI-generated, from {provider.name} · You can change this in Connections later.
-        </p>
-      )}
+      <p className="vp-sub" data-eid="voice.picker.sub">
+        AI-generated · {provider.name}
+      </p>
       <div className="vp-stage">
-        <IconAct label="Previous voice" eid="voice.picker.prev" icon={ChevronLeft} disabled={at === 0} onClick={() => move(-1)} />
-        <LiveOrb size={120} live />
-        <IconAct label="Next voice" eid="voice.picker.next" icon={ChevronRight} disabled={at === voices.length - 1} onClick={() => move(1)} />
+        <Arrow label="Previous voice" eid="voice.picker.prev" icon={ChevronLeft} disabled={at === 0} onClick={() => move(-1)} />
+        <LiveOrb size={ORB} live />
+        <Arrow label="Next voice" eid="voice.picker.next" icon={ChevronRight} disabled={at === voices.length - 1} onClick={() => move(1)} />
       </div>
       <div className="vp-name" data-eid="voice.picker.name">
         {voice.name}
@@ -135,13 +132,20 @@ export default function VoicePicker({
       <Dialog.Portal>
         <Dialog.Backdrop className="scrim" />
         <Dialog.Popup className="vpick" data-eid="voice.picker" initialFocus={use} onKeyDown={keys} render={(props) => <Float {...props} corner="--r-glass-dialog" />}>
-          <div className="vp-top">
-            <Dialog.Title className="vp-title">{TITLE}</Dialog.Title>
-            <Close eid="voice.picker.close" />
-          </div>
+          <Dialog.Title className="vp-title">{TITLE}</Dialog.Title>
+          <Close eid="voice.picker.close" className="vp-close" />
           {body}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+/** A plain chevron at the dialog's side, Antigravity's: no glass box, as IconAct's would draw. */
+function Arrow({ label, eid, icon: Icon, disabled, onClick }: { label: string; eid: string; icon: LucideIcon; disabled: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="vp-arrow" aria-label={label} data-tip={label} data-eid={eid} disabled={disabled} onClick={onClick}>
+      <Icon size={28} strokeWidth={1.5} aria-hidden="true" />
+    </button>
   );
 }

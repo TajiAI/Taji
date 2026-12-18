@@ -3,7 +3,6 @@ import { mountIn, press, registerDom } from "@taji/kit/test/dom";
 import { expect, mock, test } from "bun:test";
 
 registerDom("http://localhost/app/");
-window.matchMedia = ((media: string) => ({ media, matches: media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 const real = await import("@assistant-ui/react");
 mock.module("@assistant-ui/react", () => ({

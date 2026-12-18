@@ -20,7 +20,7 @@ Every vendor plugin, a manifest with `about` and `[[sources]]` or `[[link]]`, ag
 |---|---|---|---|---|---|---|---|---|---|---|
 | [Alpaca](../../plugins/alpaca/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/alpaca/ARCHITECTURE.md) | yes | [alpaca.md](coverage/alpaca.md) | `tests/live.rs` | brand list | yes | yes | — |
 | [Interactive Brokers](../../plugins/ibkr/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/ibkr/ARCHITECTURE.md) | yes | [ibkr.md](coverage/ibkr.md) | `tests/live.rs` | brand list | yes | yes | — |
-| [Robinhood Agentic](../../plugins/robinhood-agentic/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/robinhood-agentic/ARCHITECTURE.md) | yes | [robinhood-agentic.md](coverage/robinhood-agentic.md) | `vendor_live.sh` | brand list | yes | yes | — |
+| [Robinhood](../../plugins/robinhood-agentic/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/robinhood-agentic/ARCHITECTURE.md) | yes | [robinhood-agentic.md](coverage/robinhood-agentic.md) | `vendor_live.sh` | brand list | yes | yes | — |
 | [Schwab](../../plugins/schwab/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/schwab/ARCHITECTURE.md) | yes | [schwab.md](coverage/schwab.md) | `vendor_live.sh` | brand list | yes | yes | — |
 | [TradeStation](../../plugins/tradestation/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/tradestation/ARCHITECTURE.md) | yes | [tradestation.md](coverage/tradestation.md) | `tests/live.rs` | brand list | yes | yes | — |
 | [Tradovate](../../plugins/tradovate/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/tradovate/ARCHITECTURE.md) | yes | [tradovate.md](coverage/tradovate.md) | `vendor_live.sh` | brand list | yes | yes | — |
@@ -43,7 +43,6 @@ Every vendor plugin, a manifest with `about` and `[[sources]]` or `[[link]]`, ag
 | [Coinbase](../../plugins/coinbase/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/coinbase/ARCHITECTURE.md) | yes | [coinbase.md](coverage/coinbase.md) | `tests/live.rs` | brand list | yes | yes | yes |
 | [SEC EDGAR](../../plugins/edgar/README.md) | none | drawn | [ARCHITECTURE.md](../../plugins/edgar/ARCHITECTURE.md) | yes | [edgar.md](coverage/edgar.md) | `tests/live.rs` | own line | — | yes | yes |
 | [Kraken](../../plugins/kraken/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/kraken/ARCHITECTURE.md) | yes | [kraken.md](coverage/kraken.md) | `tests/live.rs` | brand list | yes | yes | yes |
-| [Robinhood Web](../../plugins/robinhood-web/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/robinhood-web/ARCHITECTURE.md) | yes | [robinhood-web.md](coverage/robinhood-web.md) | `tests/live.rs` | brand list | yes | as Robinhood Agentic | yes |
 | [SSGA](../../plugins/ssga/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/ssga/ARCHITECTURE.md) | yes | [ssga.md](coverage/ssga.md) | `tests/live.rs` | brand list | yes | yes | yes |
 | [Yahoo Finance](../../plugins/yahoo/README.md) | none | brand | [ARCHITECTURE.md](../../plugins/yahoo/ARCHITECTURE.md) | yes | [yahoo.md](coverage/yahoo.md) | `tests/live.rs` | brand list | yes | yes | yes |
 
@@ -67,4 +66,4 @@ Every vendor plugin, a manifest with `about` and `[[sources]]` or `[[link]]`, ag
 
 | Vendor | Key | Mark | Architecture | Offered, not read | Coverage | Live leg | Licensing | README strip | Welcome hero | No-key hosts |
 |---|---|---|---|---|---|---|---|---|---|---|
-| [Tailscale](../../plugins/tailscale/README.md) | sign-in | drawn | [ARCHITECTURE.md](../../plugins/tailscale/ARCHITECTURE.md) | — | — | — | own line | — | — | — |
+| [Tailscale](../../plugins/tailscale/README.md) | sign-in | brand | [ARCHITECTURE.md](../../plugins/tailscale/ARCHITECTURE.md) | — | — | — | brand list | — | — | — |

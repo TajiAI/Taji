@@ -8,7 +8,7 @@ A Gemini API key with billing, from Google AI Studio's [API keys](https://aistud
 
 ## Link
 
-Link `gemini` in Settings › Voice, or run `taji link gemini`; headless, `POST /verb/voice/link` (`provider: "gemini"`, field `key`). Taji verifies the key with one models read and seals it in your vault.
+Link `gemini` from **Link Gemini** under Settings › Voice mode › Manage (or Link, while no voice provider is linked), or run `taji link gemini`; headless, `POST /verb/voice/link` (`provider: "gemini"`, field `key`). Taji verifies the key with one models read and seals it in your vault.
 
 ## Use
 
@@ -28,7 +28,7 @@ Measured 2026-11-22 and 2026-11-23 on `gemini-3.8-live` by `plugins/gemini/tests
 
 ## Unlink
 
-Unlink Gemini from its row under Settings › Voice (or `POST /verb/voice/unlink` with `{"provider": "gemini"}`) while your vault is open. Taji deletes the sealed API key from the vault and removes the link from its state.
+Pick **Unlink Gemini…** under Settings › Voice mode › Manage and confirm, while your vault is open: Taji deletes the sealed API key from the vault and removes the link from its state. Setting Provider to Off only stops voice; the key stays linked.
 
 Taji does not revoke the key at Google. Delete it on Google AI Studio's [API keys](https://aistudio.google.com/apikey) page if you no longer need it.
 

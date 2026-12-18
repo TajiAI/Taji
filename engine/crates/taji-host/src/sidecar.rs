@@ -349,6 +349,10 @@ impl Kept {
     async fn start(&self, row: &Boxed) -> Result<(Start, Option<Proxy>), String> {
         let spec = &self.spec;
         let backend = (self.gate)(!spec.hosts.is_empty())?;
+        // Only a `runtime = "bun"` row reads beside its plugin's.
+        if !row.reads.is_empty() {
+            backend.runs_bun()?;
+        }
         process::made(&spec.home.join("run"))?;
         let cwd = working(
             &process::made(&spec.home.join("data"))?,
@@ -951,6 +955,16 @@ mod tests {
         argv.extend([text(&code.join("side.js")), "--fixed".into()]);
         let row = &sidecars.kept.as_ref().unwrap().rows[0];
         assert_eq!((&row.argv, &row.reads), (&argv, &vec![bun]));
+        // Windows' container starts no such row, and says why.
+        let gate: Arc<dyn Fn(bool) -> Gate + Send + Sync> =
+            Arc::new(|_| Ok(crate::Backend::ProcessContainer));
+        let sidecars = sandboxed(&m, &spec, gate, Ceiling::SIDECAR).unwrap();
+        let kept = sidecars.kept.as_ref().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let started = rt.block_on(kept.start(&kept.rows[0])).map(drop);
+        assert_eq!(started, Err(crate::sandbox::NO_BUN.to_string()));
     }
 
     /// `load` holds a process plugin's sidecars to [`Ceiling::SIDECAR`] (decision 9).

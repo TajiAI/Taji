@@ -30,7 +30,7 @@ export default function RowConfirm({ anchor, title, words, act, eid, busy = fals
 type Unlink = { title: string; words: string; act: string; ask: string; route: string; body: Record<string, unknown>; node: string };
 
 /** A confirm's state: `go` posts `route` with `body`, says a refusal in the confirm's words, and rereads `node`. */
-function useConfirm({ route, body, node }: Unlink) {
+export function useConfirm({ route, body, node }: Pick<Unlink, "route" | "body" | "node">) {
   const [asking, setAsking] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

@@ -12,8 +12,8 @@ publish = false
 test-endpoint = []
 
 [dependencies]
-taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }
-# Robinhood's frames, decoders and mappers, which web's source reads too.
+taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor", "launch"] }
+# Robinhood's frames, decoders and mappers.
 taji-robinhood-reads = { workspace = true }
 bytes = "1"
 jiff.workspace = true
@@ -38,7 +38,10 @@ taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-su
 tokio-tungstenite.workspace = true
 taji-brokerage = { workspace = true, features = ["egress-harness"] }
 taji-types = { workspace = true }
-tokio ={ workspace = true, features = ["rt", "macros", "test-util"] }
+# `process`, `io-util`, `net`: the window's live test starts its helper as the kernel's supervisor does.
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "test-util", "process", "io-util"] }
+# The window live test's CELL line.
+taji-live = { path = "../../substrate/taji-live" }
 tempfile = "3"
 # The tests answer every request from a fake server in-process:
 # no credential, no network, no venue.

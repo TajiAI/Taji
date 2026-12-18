@@ -871,7 +871,7 @@ async fn a_form_body_encodes_the_value() {
 #[tokio::test]
 async fn a_subprotocol_marker_is_dialled_as_its_value() {
     let up = Upstream::start().await;
-    let (_, login) = fixed("robinhood-web", &["access"], &[("access", "a-TEST")]);
+    let (_, login) = fixed("robinhood-agentic", &["access"], &[("access", "a-TEST")]);
     let mut req = up.ws().into_client_request().expect("a request");
     let offer =
         HeaderValue::from_str(&format!("bearer, {}", login.secret("access"))).expect("a header");

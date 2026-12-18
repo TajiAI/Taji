@@ -1586,7 +1586,6 @@ mod tests {
         let declared = begun.registered("fake-client".into());
         let state = query_of(declared.url(), "state").expect("a state");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             http_get(port, &format!("/?code=fake-code&state={state}"));
         });
         let tokens = declared.tokens().await.expect("the exchange");
@@ -2124,7 +2123,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let state = query_of(&url, "state").expect("a state");
         let challenge_sent = query_of(&url, "code_challenge").expect("a challenge");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             http_get(port, &format!("/cb?code=C-1&state={state}"));
         });
         let record = begun.finish().await.expect("linked on http");
@@ -2163,7 +2161,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let state = query_of(&url, "state").expect("a state");
         let cert = begun.cert.clone().expect("the loopback leaf");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             tls_get(port, cert, &format!("/?code=C-2&state={state}"));
         });
         let record = begun.finish().await.expect("linked on tls");
@@ -2242,7 +2239,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let state = query_of(&url, "state").expect("a state");
         let challenge_sent = query_of(&url, "code_challenge").expect("a challenge");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             http_get(port, &format!("/?code=C-p&state={state}"));
         });
         let tokens = declared.tokens().await.expect("linked");
@@ -2311,7 +2307,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         );
         let state = query_of(&url, "state").expect("a state");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             http_get(port, &format!("/?code=C-r&state={state}"));
         });
         declared.tokens().await.expect("linked");
@@ -2357,7 +2352,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         .expect("begun");
         let state = query_of(begun.url(), "state").expect("a state");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             http_get(port, &format!("/cb?code=C-1&state={state}"));
         });
         begun.tokens().await.expect("exchanged");
@@ -2402,7 +2396,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         .expect("begun");
         let state = query_of(begun.url(), "state").expect("a state");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
             http_get(port, "/cb?code=C-1&state=forged");
             http_get(port, "/cb?error=access_denied");
             http_get(port, &format!("/cb?error=access_denied&state={state}"));
@@ -2496,7 +2489,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
                 .write_all(b"\x16\x03\x01 not a hello")
                 .expect("junk");
             drop(aborted);
-            std::thread::sleep(Duration::from_millis(300));
             tls_get(port, cert, &target);
         });
         let Given::Declared(sign_in) = ceremony.given else {
@@ -2569,7 +2561,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let (state, cert) = schwab_sign_in(&ceremony);
         let target = format!("/?code=C0.test%40&session=s-1&state={state}");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             tls_get(port, cert, &target);
         });
         let (linked, record) = linked_of(finish(ceremony).await);
@@ -2710,7 +2701,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let (state, cert) = schwab_sign_in(&ceremony);
         let target = format!("/cb?code=C0.verb%40&session=s-1&state={state}");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             tls_get(port, cert, &target);
         });
         let (linked, record) = linked_of(finish(ceremony).await);
@@ -2823,11 +2813,10 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let relinked = tokio::spawn(finish(ceremony));
         let pasted =
             format!("https://127.0.0.1:{port}/cb?code=C0.paste%40&session=s&state={state}");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while paste(&pasted) == Err(IDLE) {
-            assert!(Instant::now() < deadline, "the sign-in never waited");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        taji_types::testing::until_async("the sign-in never waited", || {
+            paste(&pasted) != Err(IDLE)
+        })
+        .await;
         let (relinked, relinked_record) = linked_of(relinked.await.expect("joined"));
         assert_eq!(relinked_record.refresh_token, "paste-refresh");
         assert_eq!(relinked_record.redirect_uri, sealed.redirect_uri);
@@ -2940,7 +2929,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let state = query_of(begun.url(), "state").expect("a state");
         let cert = begun.cert.clone().expect("the loopback leaf");
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
             tls_get(port, cert, &format!("/?code=CODE-TEST&state={state}"));
         });
         begun.tokens().await
@@ -3130,7 +3118,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         .expect("begun");
         let state = query_of(begun.url(), "state").expect("a state");
         let sender = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
             let mut tcp =
                 std::net::TcpStream::connect(("::1", port)).expect("the ipv6 loopback listener");
             tcp.write_all(

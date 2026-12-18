@@ -292,7 +292,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       >
         <div
           className={cn(
-            "tw:mx-auto tw:flex tw:w-full tw:max-w-(--thread-max-width) tw:flex-1 tw:flex-col tw:px-4 tw:pt-4",
+            "tw:mx-auto tw:flex tw:w-full tw:max-w-(--thread-max-width) tw:flex-1 tw:flex-col tw:px-[19px] tw:pt-4",
             isEmpty && "tw:justify-center",
           )}
         >
@@ -581,7 +581,7 @@ const ComposerInput: FC<{ placeholder: string; autoFocus: boolean; focusOnRunSta
   return (
     <ComposerPrimitive.Input
       placeholder={placeholder}
-      className="tw:aui-composer-input tw:caret-primary tw:placeholder:text-muted-foreground tw:max-h-48 tw:min-h-6 tw:min-w-0 tw:flex-1 tw:resize-none tw:bg-transparent tw:text-(length:--fs-page-line) tw:leading-6 tw:outline-none"
+      className="tw:aui-composer-input tw:caret-primary tw:placeholder:text-muted-foreground tw:max-h-48 tw:min-h-8 tw:min-w-0 tw:flex-1 tw:resize-none tw:bg-transparent tw:py-1 tw:ps-2.5 tw:text-(length:--fs-page-line) tw:leading-6 tw:outline-none"
       rows={1}
       autoFocus={autoFocus}
       // Taji: while voice is on, a run's start leaves the focus where it is: the user may be keying the chart while they talk.
@@ -602,9 +602,9 @@ const ComposerForm: FC<{ autoFocus?: boolean }> = ({ autoFocus = false }) => {
   const voicing = useVoice().state.at !== "off";
   return (
     <ComposerPrimitive.TriggerPopoverRoot>
-    <ComposerPrimitive.Root className="tw:aui-composer-root tw:relative tw:flex tw:w-full tw:flex-col tw:gap-2.5 tw:[anchor-name:--composer] tw:[anchor-scope:--composer]">
+    <ComposerPrimitive.Root className="tw:aui-composer-root tw:relative tw:flex tw:w-full tw:flex-col tw:gap-2 tw:[anchor-name:--composer] tw:[anchor-scope:--composer]">
       {ComposerTrigger && <ComposerTrigger />}
-      <ComposerPrimitive.AttachmentDropzone data-slot="aui_composer-shell" className="tw:border-foreground/10 tw:focus-within:border-foreground/25 tw:data-[dragging=true]:border-foreground/40 tw:flex tw:w-full tw:cursor-text tw:flex-col tw:gap-2 tw:rounded-(--r-composer) tw:border tw:bg-(--composer) tw:px-[15px] tw:py-[13px] tw:transition-[border-color]">
+      <ComposerPrimitive.AttachmentDropzone data-slot="aui_composer-shell" className="tw:border-foreground/10 tw:focus-within:border-foreground/25 tw:data-[dragging=true]:border-foreground/40 tw:flex tw:w-full tw:cursor-text tw:flex-col tw:gap-2 tw:rounded-(--r-composer) tw:border tw:bg-(--composer) tw:p-[9px] tw:transition-[border-color]">
         {ComposerAbove && <ComposerAbove />}
         {ComposerTop && <ComposerTop />}
         <div className="tw:flex tw:items-end tw:gap-2">
@@ -612,7 +612,7 @@ const ComposerForm: FC<{ autoFocus?: boolean }> = ({ autoFocus = false }) => {
           <ComposerSend />
         </div>
       </ComposerPrimitive.AttachmentDropzone>
-      <div data-slot="aui_composer-row" className="tw:flex tw:min-w-0 tw:items-center tw:gap-2 tw:px-2">
+      <div data-slot="aui_composer-row" className="tw:flex tw:min-w-0 tw:items-center tw:gap-2 tw:px-3">
         {ComposerStart && (
           <div className="tw:flex tw:shrink-0 tw:items-center">
             <ComposerStart />
@@ -638,9 +638,9 @@ const ComposerForm: FC<{ autoFocus?: boolean }> = ({ autoFocus = false }) => {
   );
 };
 
-/** Taji: a bare glyph as tall as the field's line, so it lies on the last line's centre, its right edge on the box's
- *  inner edge: `--ink-2` with nothing to send, `--ink` with a draft or a turn to stop. */
-const SEND = "tw:-me-1 tw:size-6 tw:shrink-0 tw:p-1 tw:text-foreground tw:hover:bg-transparent tw:dark:hover:bg-transparent";
+/** Taji: a bare glyph in a control as tall as the field's row, so it lies on the last line's centre, its right edge on
+ *  the box's inner edge: `--ink-2` with nothing to send, `--ink` with a draft or a turn to stop. */
+const SEND = "tw:size-8 tw:shrink-0 tw:p-2 tw:text-foreground tw:hover:bg-transparent tw:dark:hover:bg-transparent";
 
 const ComposerSend: FC = () => {
   useKeymap();

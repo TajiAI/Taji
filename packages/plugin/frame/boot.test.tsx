@@ -60,8 +60,8 @@ test("a data-tip in the frame's body shows one kit tip in the frame, across a re
   await mounted(host, "tipped");
   await act(async () => {
     document.querySelector("[data-tip]")!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 600));
   });
+  await until(() => document.querySelector(".tip") !== null);
   expect([...document.querySelectorAll(".tip")].map((tip) => tip.textContent)).toEqual(["pane tip"]);
   host.close();
 });
@@ -77,7 +77,7 @@ test("a body that throws is reported once across renders and draws the sentence"
     await host.call("mount", "panes", "bad", {});
     await host.call("props", { n: 1 });
     await host.call("props", { n: 2 });
-    await new Promise((r) => setTimeout(r, 20));
+    await until(() => faults.length > 0);
   } finally {
     console.error = quiet;
   }
@@ -90,7 +90,7 @@ test("an unhandled rejection is reported", async () => {
   const { host, faults } = await up({ id: "t2" } as Plugin);
   const reason = new Error("nobody caught this");
   dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason }));
-  await new Promise((r) => setTimeout(r, 20));
+  await until(() => faults.length > 0);
   expect(faults.map((f) => f.message)).toEqual(["nobody caught this"]);
   host.close();
 });
@@ -156,7 +156,7 @@ test("a body that throws on handed state is drawn again without it, with one fau
   console.error = () => {};
   try {
     await mounted(host, "shaped");
-    await act(() => new Promise((r) => setTimeout(r, 200)));
+    await until(() => faults.length > 0 && held.pushes.at(-1) === '{"state":{"v":{"ok":true}},"scroll":{}}');
   } finally {
     console.error = quiet;
   }

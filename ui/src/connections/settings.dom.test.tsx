@@ -50,14 +50,16 @@ async function mount() {
 
 const find = (eid: string) => host!.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
 
-test("the page is Settings' one card, its sections in order, each under its h2, Startup only where the window can open at login", async () => {
+test("the page is Settings' card, its sections in order, each under its h2, Startup only where the window can open at login; then Voice mode's own card", async () => {
   await mount();
   expect(find("settings.head")!.querySelector("h1")!.textContent).toBe("Settings");
   const sections = [...host!.querySelectorAll("[data-eid^='settings.']")].map((one) => one.getAttribute("data-eid")).filter((eid) => eid !== "settings.head");
   expect(sections).toEqual(["settings.vault", "settings.recorder", "settings.voice"]);
   const card = host!.querySelector(".settings-card")!;
-  for (const eid of sections) expect(card.contains(find(eid!))).toBe(true);
-  expect(sections.map((eid) => find(eid!)!.querySelector("h2")!.textContent)).toEqual(["Vault", "Recorder", "Voice"]);
+  for (const eid of ["settings.vault", "settings.recorder"]) expect(card.contains(find(eid))).toBe(true);
+  expect(card.contains(find("settings.voice"))).toBe(false);
+  expect(find("settings.voice")!.querySelector(".settings-card")).not.toBeNull();
+  expect(sections.map((eid) => find(eid!)!.querySelector("h2")!.textContent)).toEqual(["Vault", "Recorder", "Voice mode"]);
   // A one-row section's name shows once: its row's name is the h2, which names the section.
   for (const eid of ["vault", "recorder"]) {
     const section = find(`settings.${eid}`)!;
@@ -65,7 +67,7 @@ test("the page is Settings' one card, its sections in order, each under its h2, 
     expect(find(`${eid}.row`)!.contains(section.querySelector("h2"))).toBe(true);
     expect(document.getElementById(section.getAttribute("aria-labelledby")!)).toBe(section.querySelector("h2"));
   }
-  expect(find("settings.voice")!.querySelector("h2")!.className).toBe("settings-grp-title");
+  expect(find("settings.voice")!.querySelector("h2")!.className).toBe("settings-sec-title");
   expect(find("settings.vault")!.querySelector('[data-eid="vault.row"]')).not.toBeNull();
   expect(find("vault.settings")!.textContent).toBe("Manage");
   expect(find("settings.recorder")!.querySelector('[data-eid="recorder.row"]')).not.toBeNull();

@@ -138,7 +138,7 @@ boot() {
 again() {
   local dir=$GATE/$1 kernel=$2; shift 2
   taji_boot "$dir/state" "$dir/boot.log" env HOME="$dir/home" USERPROFILE="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" \
-    APPDATA="$dir/home/AppData/Roaming" LOCALAPPDATA="$dir/home/AppData/Local" TAJI_STORE_DIR="$dir/store" \
+    APPDATA="$dir/home/AppData/Roaming" TAJI_STORE_DIR="$dir/store" \
     TAJI_HOME="$dir/taji" TAJI_UI_DIR="$UI" "$@" "$kernel"
   [ -n "$TOKEN" ]; check $? "the kernel answers on its port"
   [ -n "$TOKEN" ] || { echo "VERDICT: FAIL ($FAILED)"; exit "$FAILED"; }
