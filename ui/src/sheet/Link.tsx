@@ -525,9 +525,9 @@ function Body({
   // While the standing step is the agent's, the body is its title and the strip; the user's acts come back with Take over.
   const driving = hand !== null && stand !== null && !yoursOf(stand) && !done;
   // A live form ends on what turning live means, ticked before its press. The kernel asks the device itself before a
-  // live `venue/link` or `venue/start` dials anything, so the press names it there.
+  // live `venue/{link,oauth,start}` dials anything, so the press names it there.
   const live = provider?.env === "live" && step === "provider" && !brief && !done && !driving;
-  const proves = live && device !== null && link?.vault?.device?.enrolled === true && ["link/venue/link", "link/venue/start"].includes(provider!.post?.route ?? "");
+  const proves = live && device !== null && link?.vault?.device?.enrolled === true && ["link/venue/link", "link/venue/oauth", "link/venue/start"].includes(provider!.post?.route ?? "");
   const ready = ack && own.every((one) => carried.includes(one.name) || one.default !== null || (typed[one.name] ?? "").trim() !== "");
   const liveAct = proves ? `Turn on live with ${device}` : "Turn on live trading";
   const maker = hand?.name ?? null;

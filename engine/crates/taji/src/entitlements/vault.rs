@@ -277,8 +277,8 @@ pub enum Derive {
     },
     /// Open the vault through its device slot: one prompt.
     UnlockDevice,
-    /// The person at the device before a live link: one prompt on the device
-    /// slot, the vault it opens dropped, nothing written.
+    /// The person at the device before a live link: one prompt, nothing
+    /// opened or written.
     ProveDevice,
     /// Replace `open`'s device slot with one the device enrols now: the
     /// backup `password` proven first, then one prompt, then the write.
@@ -349,14 +349,7 @@ impl Derive {
             ),
             Self::Unlock { password } => Derived::Unlocked(unlock_vault_at(dir, &password)),
             Self::UnlockDevice => Derived::Unlocked(unlock_device_at(dir)),
-            Self::ProveDevice => {
-                Derived::DeviceProven(unlock_device_at(dir).map(|vault| vault.lock()).map_err(
-                    |err| match err {
-                        UnlockError::Device(word) => word,
-                        _ => Code::Vault,
-                    },
-                ))
-            }
+            Self::ProveDevice => Derived::DeviceProven(prove_device_at(dir)),
             Self::EnrollDevice { open, password } => Derived::Enrolled(enroll_device_at(
                 dir,
                 open,
@@ -715,6 +708,13 @@ fn unlock_device_at(dir: &Path) -> Result<Arc<UnlockedVault>, UnlockError> {
         }
         Err(_) => Err(UnlockError::Vault),
     }
+}
+
+/// [`Derive::ProveDevice`]: the device's prompt for its slot, nothing opened.
+fn prove_device_at(dir: &Path) -> Result<(), Code> {
+    let handle = VaultHandle::open(dir).map_err(|_| Code::Vault)?;
+    let (credential_id, salt) = handle.device().ok_or(Code::Vault)?;
+    device::prove(&credential_id, &salt).map_err(device::DeviceError::wire)
 }
 
 /// Who may change how the vault opens: the backup password, proven against
