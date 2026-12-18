@@ -39,7 +39,7 @@ taji = ">=0.4, <0.5"
 
 ## `[mark]`
 
-Schema type `Mark`. The plugin's logo, served at `GET /plugin/<id>/mark`.
+Schema type `Mark`. The plugin's logo, served at `GET /plugin/<id>/mark` and drawn wherever the window shows the plugin: its Connections row, its Plugins card, its link sheet and the accounts it links.
 
 | Key | Type | Required, default | Rule |
 |---|---|---|---|

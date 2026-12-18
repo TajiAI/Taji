@@ -1060,7 +1060,7 @@ fn covers(entry: &str, host: &str) -> bool {
 
 /// `GET /read/plugins` row's `mark` key: where the window loads it and its
 /// declared `optical` scale; `null` without a `mark`.
-fn mark_row(m: &Manifest) -> Option<PluginMark> {
+pub(crate) fn mark_row(m: &Manifest) -> Option<PluginMark> {
     m.mark.as_ref().map(|mark| {
         // The scale as written: an `f32` widened to JSON would read 1.100000023841858.
         let optical = mark

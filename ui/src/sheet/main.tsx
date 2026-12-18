@@ -14,13 +14,9 @@ import { StrictMode, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "../sheets";
 import { boot, connect, Contained, watchInput } from "@taji/plugin/host";
-import { setBrokerageMarks } from "@taji/kit/book/AccountFace";
 import Failed from "../failed";
-import { MARKS } from "../marks";
 import { followPlugins } from "../link/providers";
 import Forms, { ready } from "./Forms";
-
-setBrokerageMarks(MARKS);
 
 const query = new URLSearchParams(location.search);
 const asked = { form: query.get("form") ?? "", target: query.get("target"), again: query.get("again") === "1" };

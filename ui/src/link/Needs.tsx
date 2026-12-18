@@ -1,7 +1,7 @@
 // A no_data pane's Link provider: the providers the kernel says would serve its read (`would` on the layout's pane row),
 // each by its mark and its link form's title; picking one opens its link sheet.
 import { Menu } from "@base-ui/react/menu";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { useMarks } from "@taji/kit/book/AccountFace";
 import { named } from "@taji/kit/link/forms";
 import Act from "@taji/kit/ui/Act";
 import { MenuPop } from "@taji/kit/ui/Pop";
@@ -14,7 +14,7 @@ import "./needs.css";
 function Face({ id }: { id: string }) {
   const forms = useNode<FormsNode>("link/forms").data?.forms ?? [];
   const form = forms.find((one) => one.plugin === id);
-  const mark = markOf(id);
+  const mark = useMarks()(id);
   return (
     <>
       {mark ? <img className="needs-mark" src={mark.src} alt="" /> : <i className="needs-mark" />}

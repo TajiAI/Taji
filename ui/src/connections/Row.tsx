@@ -4,7 +4,7 @@
 // `RowList` holds a card's rows as one tab stop that ↑/↓, Home and End rove.
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { useMarks } from "@taji/kit/book/AccountFace";
 import Mark from "@taji/kit/shell/Mark";
 import { rove } from "@taji/kit/shell/keys";
 import "./page.css";
@@ -66,7 +66,7 @@ export default function Row({ eid, logo, name, sub, chips, trailing, onOpen }: R
 
 /** A provider's mark at the row's 20px, or Taji's where it has none. */
 export function ProviderLogo({ provider }: { provider: string }) {
-  const logo = markOf(provider);
+  const logo = useMarks()(provider);
   return logo ? <img src={logo.src} style={{ height: logo.height }} alt="" /> : <Mark size={20} />;
 }
 

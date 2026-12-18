@@ -249,7 +249,7 @@ const UI = (id: string, name: string, panes: { kind: string; label: string }[]) 
 const shipped = (id: string, layers: string[], ui: ReturnType<typeof UI> | null = null) => {
   const manifest = pluginRow(id, { layers });
   const { publisher: _, ...row } = installedRow({ id, name: manifest.name, version: manifest.version, publisher: "" } as Offer, true);
-  return { ...row, source: "build", card: manifest.card, layers: manifest.layers, ...(ui ? { ui } : {}) };
+  return { ...row, source: "build", card: manifest.card, mark: manifest.mark, layers: manifest.layers, ...(ui ? { ui } : {}) };
 };
 export const APPS_ROWS = [
   ...root.plugins.filter((row) => row.source === "build"),

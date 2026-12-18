@@ -9,8 +9,6 @@ import builtin from "./shell/builtin";
 import plugins from "virtual:taji-plugins";
 import { askPasskey, boot, connect, Contained, followLook, holdToken, loadSettings, Realm, register, watchInput, wireToken } from "@taji/plugin/host";
 import { setSoundToken } from "@taji/kit/trade/sounds";
-import { setBrokerageMarks } from "@taji/kit/book/AccountFace";
-import { MARKS } from "./marks";
 import { followPlugins } from "./link/providers";
 import HomeHint from "./remote/HomeHint";
 import Linked from "./remote/Linked";
@@ -47,7 +45,6 @@ const contained = (tree: ReactNode) => (
 /** Every page but `?gate=sound`: the window, the Agent's own window, or `?gate=capture`. */
 export async function open(gate: string | null): Promise<void> {
   setSoundToken(wireToken);
-  setBrokerageMarks(MARKS);
   // The window's own contributions first, then every plugin the build found, before anything renders.
   register([builtin, ...plugins]);
   followLook();

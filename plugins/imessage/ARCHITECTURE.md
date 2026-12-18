@@ -62,7 +62,7 @@ The crate is one source file, its manifest and its mark.
 | `plugins/imessage/src/lib.rs` | The `IMessage` arm: `link`, `send`, `run`. Also the `chat.db` queries (`own_addresses`, `self_chat`, `poll`), the owner rule's database half (`hear`), the typedstream decoder (`attributed_text`), the `osascript` runner and its error words (`osascript`, `classify_osascript`), and every test | `impl Channel for IMessage`, then `hear` |
 | `plugins/imessage/taji-plugin.toml` | The `imessage` link form: brief, three steps, risk line and the four refusal words with their sentences | `steps` |
 | `plugins/imessage/Cargo.toml` | Dependencies: `taji-plugin`, `rusqlite` (bundled SQLite), `tokio`, `async-trait` | — |
-| `plugins/imessage/ui/mark.svg` | The Connections row's mark, a generic speech bubble (`LICENSING.md`), picked up by `ui/src/marks.ts` | — |
+| `plugins/imessage/ui/mark.svg` | The Connections row's mark, a generic speech bubble (`LICENSING.md`), declared in the manifest's `mark` | — |
 
 ## How it plugs into Taji
 
