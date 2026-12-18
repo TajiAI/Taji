@@ -1,6 +1,6 @@
 //! Arrow row schemas of the reference and tick products: `instrument`, `search`, `details`, `fundamentals`, `news`,
 //! `corporate_actions`, `earnings`, `filings`, `filing_sections`,
-//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `economic`, `screener`,
+//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `economic`, `screener`,
 //! `statistics`, `imbalance`, `status`, `depth`, `index_daily`, `constituents`. Each module holds its `Row`, `schema()` and `to_batch`. A field a
 //! vendor lacks is `None`, null in the batch; prices and quantities are
 //! `Decimal128(38,10)` ([`crate::read::DEC`]), instants `Int64`, calendar
@@ -977,6 +977,18 @@ product! {
 }
 
 product! {
+    /// One trade a member of Congress disclosed; `chamber`: house|senate;
+    /// `kind`: buy|sell|exchange|other; `asset` the traded asset's type as
+    /// disclosed; `amount_min` and `amount_max` the disclosed dollar range,
+    /// `amount_max` null on an open top; `date` the trade's, `filed` the
+    /// disclosure's; `source` the disclosure's origin as the provider states it.
+    political_trades keys[politician, knowable_utc] {
+        politician: String, party: S, chamber: S, symbol: S, item: S, knowable_utc: i64,
+        filed: Date, date: Date, kind: S, asset: S, amount_min: D, amount_max: D, source: S,
+    }
+}
+
+product! {
     /// One economic event of one instant: `event` is a headline event's
     /// `<release>.<event>`, else the calendar's `<country lower>.<slug of its
     /// name>`. `title` is the event's own name (`CPI MoM`); `name` the
@@ -1176,6 +1188,7 @@ mod tests {
             holdings,
             ownership_stakes,
             executive_comp,
+            political_trades,
             constituents,
             ipos,
             screener,
@@ -1647,6 +1660,28 @@ mod tests {
             .unwrap(),
             &executive_comp::schema(),
             1,
+        );
+        round_trip(
+            &political_trades::to_batch(&[political_trades::Row {
+                politician: "Jane Q. Member".into(),
+                chamber: Some("house".into()),
+                symbol: Some("SYNA".into()),
+                knowable_utc: 1,
+                kind: Some("buy".into()),
+                amount_min: Some(dec("1001")),
+                amount_max: Some(dec("15000")),
+                ..Default::default()
+            }])
+            .unwrap(),
+            &political_trades::schema(),
+            1,
+        );
+        assert!(
+            political_trades::to_batch(&[political_trades::Row {
+                knowable_utc: 1,
+                ..Default::default()
+            }])
+            .is_err()
         );
         assert!(
             insider_trades::to_batch(&[insider_trades::Row {

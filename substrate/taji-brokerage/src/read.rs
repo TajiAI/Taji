@@ -569,6 +569,7 @@ pub fn fills_of(product: DataProduct) -> &'static [&'static str] {
         DataProduct::Holdings => r::holdings::FILLS,
         DataProduct::OwnershipStakes => r::ownership_stakes::FILLS,
         DataProduct::ExecutiveComp => r::executive_comp::FILLS,
+        DataProduct::PoliticalTrades => r::political_trades::FILLS,
         DataProduct::Search => r::search::FILLS,
         DataProduct::Statistics => r::Stat::WORDS,
         DataProduct::Imbalance => r::imbalance::FILLS,
