@@ -6,7 +6,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { createColumnHelper } from "@tanstack/react-table";
 import { Ban, CircleCheck, CircleDashed, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { AccountMark, nameParts, markOf, stateWords } from "@taji/kit/book/AccountFace";
+import { AccountMark, nameParts, stateWords, useMarks } from "@taji/kit/book/AccountFace";
 import { named } from "@taji/kit/link/forms";
 import { type AccountRow, type LinkNode, read, Refused, useNode, verb } from "@taji/plugin";
 import type { components } from "@taji/wire";
@@ -82,6 +82,7 @@ const distinct = (words: string[]) => [...new Set(words)];
 
 /** A desk's item's providers: those its reads ask, else, for a gap some would fill, the Link provider picker. */
 function From({ item, forms }: { item: Item; forms: LinkForm[] }) {
+  const markOf = useMarks();
   const would = distinct(item.needs.flatMap((one) => one.would));
   if (item.state === "no_data" && would.length > 0) return <Needs would={would} sentence={item.sentence} />;
   return distinct(item.needs.flatMap((one) => one.asks)).map((id) => {

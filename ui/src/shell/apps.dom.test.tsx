@@ -37,7 +37,7 @@ const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
 const { default: Apps, openApps, closeApps } = await import("./Apps");
 const { KINDS } = await import("./layout");
-const { setBrokerageMarks } = await import("@taji/kit/book/AccountFace");
+const { setProviders } = await import("@taji/kit/link/forms");
 
 const row = (id: string, source: string, enabled = true, more: object = {}) => ({
   id,
@@ -182,14 +182,15 @@ test("a card says its plugin's own description, else its manifest's about; one w
   expect(find("apps.taji.say")!.textContent).toBe("The panes and chart layers that ship with Taji.");
 });
 
-test("a card's tile is its plugin's mark, else a glyph of how it came; the Taji card's is Taji's mark", async () => {
-  setBrokerageMarks({ brief: { src: "/marks/brief.svg", height: 20 } });
+test("a card's tile is the mark its plugin declares, drawn when the plugin rows arrive, else a glyph of how it came; the Taji card's is Taji's mark", async () => {
   try {
     reads = { ...MIXED, plugins: [...MIXED.plugins, row("levels", "written", true, { written: { head: 1, seated: 1, hosts: [] } })] };
     await show();
     const tile = (eid: string) => find(eid)!.querySelector(".pl-mark")!;
     const glyph = (eid: string) => tile(eid).querySelector("svg")?.getAttribute("class");
-    expect(tile("apps.brief").querySelector("img")!.getAttribute("src")).toBe("/marks/brief.svg");
+    expect(tile("apps.brief").querySelector("img")).toBeNull();
+    await act(async () => setProviders([{ id: "brief", mark: { src: "/plugin/brief/mark", optical: null } }]));
+    expect(tile("apps.brief").querySelector("img")!.getAttribute("src")).toBe("/plugin/brief/mark");
     expect(tile("apps.echo").querySelector("img")).toBeNull();
     expect(glyph("apps.echo")).toContain("lucide-blocks");
     expect(glyph("apps.offer.tide")).toContain("lucide-blocks");
@@ -199,7 +200,7 @@ test("a card's tile is its plugin's mark, else a glyph of how it came; the Taji 
     expect(tile("apps.taji").querySelector("svg.tb-mark")).not.toBeNull();
     expect(tile("apps.taji").textContent).toBe("");
   } finally {
-    setBrokerageMarks({});
+    await act(async () => setProviders([]));
   }
 });
 

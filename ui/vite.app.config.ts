@@ -1,10 +1,26 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Connect, type Plugin } from "vite";
 import installed from "./mock/app/installed";
 import plugins from "./plugins.vite.ts";
+import { declaredMark } from "./src/art/providers";
 import { gamut } from "./vite.config.ts";
+
+/** The kernel's `GET /plugin/<id>/mark`: the file an in-tree plugin's manifest declares in `[mark]`, else a 404. */
+function marks(): Plugin {
+  const serve: Connect.NextHandleFunction = (req, res, next) => {
+    const id = /^\/plugin\/([a-z0-9_-]+)\/mark$/.exec((req.url ?? "").split("?")[0]!)?.[1];
+    if (!id) return next();
+    const dir = fileURLToPath(new URL(`../plugins/${id}/`, import.meta.url));
+    const mark = existsSync(`${dir}taji-plugin.toml`) ? declaredMark(readFileSync(`${dir}taji-plugin.toml`, "utf8")) : null;
+    if (!mark) return void ((res.statusCode = 404), res.end());
+    res.setHeader("Content-Type", mark.file.endsWith(".svg") ? "image/svg+xml" : "image/png");
+    res.end(readFileSync(`${dir}${mark.file}`));
+  };
+  return { name: "marks", configureServer: (server) => void server.middlewares.use(serve), configurePreviewServer: (server) => void server.middlewares.use(serve) };
+}
 
 /** The kernel's `GET /app/logo/<category>/<symbol>`, asked of the logo service it fetches from (`TAJI_LOGO_URL`, empty for none). */
 function logos(): Plugin {
@@ -31,7 +47,7 @@ export default defineConfig({
   base: "/app/",
   // The app's own static files (`offline.html`), as the page's build serves them.
   publicDir: fileURLToPath(new URL("./public", import.meta.url)),
-  plugins: [react(), tailwindcss(), gamut(), logos(), plugins(), installed()],
+  plugins: [react(), tailwindcss(), gamut(), logos(), marks(), plugins(), installed()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: { port: 7793 },
   // The sheet's page beside the app's, as the kernel serves `/app/sheet/`.

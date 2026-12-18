@@ -223,6 +223,7 @@ fn link(state: &Path) -> (Value, Value) {
         |_| false,
         |_| false,
         |p, grants| taji_trading::hub::link_tier(plugins.vendors(), None, p, grants),
+        |p| crate::entitlements::link::options_at(state, p, |_| None),
     );
     // The app decorates the link in flight and the last one's outcome onto the
     // node it serves (`App::wire_root`); no fixture run has either, so both
@@ -306,18 +307,6 @@ fn capability() -> Value {
     capability
 }
 
-/// A provider seated on a captured sign-in, its facts admitted: the seat's
-/// test source, which no first-party plugin is.
-pub(crate) fn captured() -> ProviderId {
-    static CAPTURED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
-        id: "captured-web",
-        seat: taji_plugin::vendor::Seat::Captured,
-        ..taji_plugin::vendor::Facts::NONE
-    };
-    taji_trading::hub::fake::admit(&CAPTURED);
-    ProviderId::register(CAPTURED.id).expect("a provider id")
-}
-
 /// The plugins the kernel adds (`taji_open::kernel`), registered as its
 /// boot registers them: the root's `plugins` rows, and each moved vendor's
 /// facts admitted before a shape reads them.
@@ -344,7 +333,6 @@ pub(crate) fn composed() -> crate::plugin::Registry {
         None,
     );
     registry.add(std::sync::Arc::new(taji_databento::Plugin), &wake, None);
-    registry.add(std::sync::Arc::new(taji_robinhood_web::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_schwab::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_robinhood::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_yahoo::Plugin), &wake, None);
@@ -2097,8 +2085,8 @@ fn wire_ts() -> PathBuf {
     Path::new(env!("TAJI_CHECKOUT")).join("packages/wire/wire.ts")
 }
 
-/// The mock's plugin rows: by id, each in-tree manifest's card, products and
-/// layers as `GET /read/plugins` lists them, less `readiness`, which is the links'.
+/// The mock's plugin rows: by id, each in-tree manifest's card, mark, products
+/// and layers as `GET /read/plugins` lists them, less `readiness`, which is the links'.
 fn plugin_rows() -> (String, Value) {
     let world = crate::plugin::readiness::World::default();
     let plugins = Path::new(env!("TAJI_CHECKOUT")).join("plugins");
@@ -2122,6 +2110,7 @@ fn plugin_rows() -> (String, Value) {
             "name": m.name,
             "version": m.version,
             "card": m.card.as_ref().map(crate::plugin::PluginCard::from),
+            "mark": crate::plugin::mark_row(&m),
             "products": crate::plugin::products(&m),
             "layers": layers,
         });

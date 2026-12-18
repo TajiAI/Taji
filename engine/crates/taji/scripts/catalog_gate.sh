@@ -88,7 +88,7 @@ trap 'exit 143' TERM
 # boot <env…>: the boot rule on $GATE's dirs as they stand.
 boot() {
   taji_boot "$STATE" "$GATE/boot.log" env HOME="$GATE/home" USERPROFILE="$GATE/home" XDG_CONFIG_HOME="$GATE/home/.config" \
-    APPDATA="$GATE/home/AppData/Roaming" LOCALAPPDATA="$GATE/home/AppData/Local" TAJI_STORE_DIR="$GATE/store" \
+    APPDATA="$GATE/home/AppData/Roaming" TAJI_STORE_DIR="$GATE/store" \
     TAJI_HOME="$GATE/taji" TAJI_PLUGINS="$GATE/plugins" TAJI_CLOCK="$CLOCK" "$@" "$KERNEL"
   [ -n "$TOKEN" ]; check $? "the kernel answers on its port"
   [ -n "$TOKEN" ] || { echo "VERDICT: FAIL ($FAILED)"; exit "$FAILED"; }

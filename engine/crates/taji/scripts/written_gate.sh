@@ -93,7 +93,7 @@ TOML
 printf 'import taji\n\ntaji.plugin().run()\n' > "$R/plugins/gateprobe/main.py"
 cp "$ROOT/engine/crates/taji/src/plugin_dev/keyless.json" "$R/state/settings.json"
 taji_boot "$R/state" "$R/boot.log" env -u TAJI_PYTHON PATH="$KPATH" HOME="$R/user" USERPROFILE="$R/user" \
-  XDG_CONFIG_HOME="$R/user/.config" APPDATA="$R/user/AppData/Roaming" LOCALAPPDATA="$R/user/AppData/Local" \
+  XDG_CONFIG_HOME="$R/user/.config" APPDATA="$R/user/AppData/Roaming" \
   TAJI_STORE_DIR="$R/store" TAJI_HOME="$R/home" TAJI_PLUGINS="$R/plugins" TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 \
   "$BIN/taji$EXE"
 check $? "the kernel boots headless"
@@ -295,7 +295,7 @@ with open(os.path.join(dev, "main.ts"), "w") as f:
 user = os.path.join(scratch, "user")
 env = {k: v for k, v in os.environ.items() if k != "TAJI_PYTHON"}
 env.update(PATH=kpath, HOME=user, USERPROFILE=user, XDG_CONFIG_HOME=f"{user}/.config",
-           APPDATA=f"{user}/AppData/Roaming", LOCALAPPDATA=f"{user}/AppData/Local",
+           APPDATA=f"{user}/AppData/Roaming",
            TAJI_STATE_DIR=os.path.join(scratch, "devstate"), TAJI_STORE_DIR=os.path.join(scratch, "store"),
            TAJI_HOME=os.path.join(scratch, "home"), TAJI_NO_UPDATE_CHECK="1", TAJI_NO_REPORT="1")
 ran = subprocess.run([kernel, "plugin", "check", "."], cwd=dev, env=env, capture_output=True, text=True, timeout=300)

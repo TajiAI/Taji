@@ -3895,15 +3895,13 @@ export interface components {
         };
         /** A data provider's key into the vault. */
         DataKey: {
-            /** The provider's API key; a captured sign-in's refresh token. Blank is 400. */
+            /** The provider's API key. Blank is 400. */
             key: string;
             /**
-             * The provider's wire word: a metered, keyed or series source, a captured
-             * sign-in, or a plugin whose `[sign_in]` is a key.
+             * The provider's wire word: a metered, keyed or series source, or a
+             * plugin whose `[sign_in]` is a key.
              */
             provider: string;
-            /** A captured sign-in's device token, beside its refresh token; refused for any other provider. */
-            secret?: (string | null);
         };
         /** What `link/data/link` answers: the node, and for a keyed source its plan per class. */
         DataLinked: {
@@ -7396,11 +7394,6 @@ export interface components {
             form: string;
             /** The heading its title sits under (`Brokerages`). */
             group: string;
-            /**
-             * Its post only hands the sign-in to `taji-link`: the 200 is no verdict
-             * (`link.last` is), and no kernel link waits to be cancelled.
-             */
-            handoff: boolean;
             /** A key of `refusals` to the seconds a link that failed so stays held. */
             holds: { [key: string]: number };
             /**
@@ -7565,12 +7558,29 @@ export interface components {
             /** The last four of the venue's own account number, which is all of it this device keeps. */
             tail: string;
         };
+        /** A setting below a provider, as `link.data` lists it. */
+        LinkedOption: {
+            /** What it adds. */
+            caption: string;
+            /** Its key: `data.<provider>.<key>` switches it (`ui/settings/set`). */
+            key: string;
+            /** Its name to the person. */
+            label: string;
+            /** Whether `data.<provider>.<key>` is `true`. */
+            on: boolean;
+            /** How it fares while on: down as `data/liveness` names a provider, or its health sentence; `null` where it says nothing. */
+            state: (components["schemas"]["LinkedOptionState"] | null);
+        };
+        /** How an option that is on fares. */
+        LinkedOptionState: (components["schemas"]["DownProvider"] | string);
         /** A data source this device has linked, as `link.data` keys it by the provider's word. */
         LinkedSource: {
             /** Whether Taji reads its data (`data.<provider>`, `ui/settings/set`); off leaves its accounts linked and tradable. */
             enabled: boolean;
             /** Whether its sign-in was refused as spent, which only a new link repairs; `false` for a key. */
             expired: boolean;
+            /** Its settings below the provider; absent where it declares none. */
+            options?: components["schemas"]["LinkedOption"][];
             /** What the link buys: the provider's own tier word, else each class's access where its plan decides any, else `null`. */
             tier: (components["schemas"]["Tier"] | null);
         };
@@ -8258,7 +8268,7 @@ export interface components {
             code: (string | null);
             /** How many seconds late a `delayed` feed's rows arrive; `null` unless `delayed`. */
             delay_s: (number | null);
-            /** A bars stream's: each linked provider reading the class's bars whose feed is down, in the hub's order; absent on a tick stream's. */
+            /** Each linked provider whose feed is down that would serve the item, in the hub's order: a bars stream's, those reading the class's bars, an option's only where it alone serves the class's bars; a tick stream's, those streaming the product, an option's likewise, absent while none. */
             down?: components["schemas"]["DownProvider"][];
             /** A bars stream's: the rate limits the series spends, every login's of each provider that answered it; absent on a tick stream's. */
             draws?: components["schemas"]["Draw"][];
@@ -12413,10 +12423,7 @@ export interface components {
         };
         /** The sign-in a browser hands over unasked. */
         SignInStart: {
-            /**
-             * A venue that signs in as a public client, or a provider whose sign-in
-             * is captured off the user's browser.
-             */
+            /** A venue that signs in as a public client. */
             venue: string;
         };
         /** A kept card's count since Keep (Evidence7). */
@@ -12493,6 +12500,8 @@ export interface components {
             serves: boolean;
             /** Why a source whose data is on did not seat (`<provider> is not running: <why>`, the words a read of it is refused 501 in); `null` where it seated or was never asked. */
             unseated: (string | null);
+            /** Per product only an option serves for the class, by product word, `with <option label> on`; empty where none. */
+            with_option: { [key: string]: string };
         };
         /**
          * A figure a Desk custom, a written plugin or a process plugin computed:
@@ -12529,7 +12538,7 @@ export interface components {
              */
             said: (string | null);
         };
-        /** Each provider that links a record of its own, `null` with none held; any other linked provider is here only while its data is switched off. */
+        /** Each provider that links a record of its own, `null` with none held; any other linked provider is here while its data is switched off or while it declares options. */
         Sources: { [key: string]: (components["schemas"]["LinkedSource"] | null) };
         /** A study's body: the events, what is measured after each, and over what. */
         Spec: {
@@ -14602,8 +14611,6 @@ export interface components {
             /** A venue this build signs in by OAuth, as `link.venues` keys it. */
             venue: string;
         };
-        /** What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running. */
-        VenueStart: (components["schemas"]["VenueLinked"] | components["schemas"]["WebStarted"]);
         /** A venue's credential to take out of the vault. */
         VenueUnlink: {
             /** That env's record alone; absent, every env's. */
@@ -15433,11 +15440,6 @@ export interface components {
             /** The other lists, in the order made. */
             shelved?: components["schemas"]["ShelvedListAsk"][];
             show: components["schemas"]["SymbolDisplay"];
-        };
-        /** A captured provider's `taji-link`, running. */
-        WebStarted: {
-            /** The provider's word. */
-            started: string;
         };
         /** Monday first, as the schedule's chips are. */
         Weekday: ("mo" | "tu" | "we" | "th" | "fr" | "sa" | "su");

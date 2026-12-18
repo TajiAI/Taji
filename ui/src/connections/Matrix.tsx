@@ -15,7 +15,7 @@ import { refusalLine } from "@taji/kit/trade/refusal";
 import Flip from "@taji/kit/ui/Flip";
 import TabBar from "@taji/kit/ui/TabBar";
 import Act from "@taji/kit/ui/Act";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { useMarks } from "@taji/kit/book/AccountFace";
 import { dataSheet, type DataCell } from "./data";
 import { aboutOf, CLASSES, drawn, FACETS, LABEL, offerLine, venuesOf, type Cap, type CoverageNode, type PanelsNode, type ProviderRow } from "./model";
 import { handedOf, type FlowsNode } from "../link/flows";
@@ -296,6 +296,7 @@ function Wide({ eid, children }: { eid: string; children: ReactNode }) {
 function Economic({ node, rows }: { node: CoverageNode; rows: ProviderRow[] }) {
   const row = rows.find((one) => one.key === node.economic?.provider);
   const flows = useNode<FlowsNode>("flows").data;
+  const markOf = useMarks();
   if (!row) return null;
   const hand = handedOf(flows, row.key);
   const logo = markOf(row.key);
@@ -336,7 +337,7 @@ export function tipLines(row: ProviderRow, node: CoverageNode | undefined, panel
 
 /** A provider's column head: its mark over its name, its tip for the reader, the agent and the hover. */
 function Head({ row, node, panels }: { row: ProviderRow; node: CoverageNode; panels: PanelsNode | undefined }) {
-  const logo = markOf(row.key);
+  const logo = useMarks()(row.key);
   return (
     <th scope="col" className="c" data-eid={`head.${row.key}`}>
       <ProviderTip label={row.label} lines={tipLines(row, node, panels)} side="bottom">

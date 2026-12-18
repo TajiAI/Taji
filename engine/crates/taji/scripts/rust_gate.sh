@@ -6,11 +6,18 @@
 # nothing else. Checks: `taji-rustc/bin/rustc` lies beside the kernel and is rust-toolchain.toml's; none of the four is
 # on that `PATH`; `indicators/write` of `taji-script/examples/rsi.rs` stores it; `add_indicator` binds it to the Desk's
 # chart; `get/indicators` answers its rows, an `rsi` among them; the same source with a type error is 422 `compile` at
-# its line in `indicator.rs`. The kernel is stopped by its PID.
+# its line in `indicator.rs`. Where this host's sandbox admits no process (Windows without its process security
+# environment), samplefeed is off with the sandbox gate's reason and no bars come, so the `rsi` read alone is skipped. A CI
+# job names the leg its runner must take, as `written_gate.sh`'s: `RUST_GATE_SANDBOX=required` fails the refusal leg,
+# `refused` the reading one; unset, either passes. The kernel is stopped by its PID.
 #   bash engine/crates/taji/scripts/rust_gate.sh <staged dir or Taji.app>
 # Exit code = FAIL count.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
 [ -d "${1:-}" ] || { echo "usage: rust_gate.sh <staged dir or Taji.app>" >&2; exit 1; }
+case ${RUST_GATE_SANDBOX:-} in
+  "" | required | refused) ;;
+  *) echo "RUST_GATE_SANDBOX is required or refused, not $RUST_GATE_SANDBOX" >&2; exit 1 ;;
+esac
 PACKAGE=$(cd "$1" && pwd)
 case $PACKAGE in
   *.app) BIN=$PACKAGE/Contents/Resources/bin PYTHON=$PACKAGE/Contents/Resources/python ;;
@@ -63,7 +70,7 @@ stop() {
 trap stop EXIT
 
 OUT=$("$PY" - "$ROOT" "$PORT" "$TAJI_STATE_DIR/wire-token" <<'PY'
-import json, sys, time, urllib.error, urllib.request
+import json, os, sys, time, urllib.error, urllib.request
 root, port, token_file = sys.argv[1:]
 sys.path.insert(0, f"{root}/engine/crates/taji/scripts")
 import wirearrow
@@ -92,16 +99,25 @@ check(code == 200, f"indicators/write gate_rsi: {code} {said[:400].decode(errors
 code, _, said = ask("POST", f"/verb/desk/{desk}/chart/add_indicator", {"definition": "gate_rsi", "params": {}})
 check(code == 200, f"add_indicator gate_rsi: {code} {said[:200].decode(errors='replace')}")
 binding = json.loads(said)["node"].rsplit("/", 1)[-1]
-# A hang guard alone: the rows come once the chart's bars are read.
+def feed():
+    return next((p for p in json.loads(ask("GET", "/read/plugins")[2]) if p["id"] == "samplefeed"), {})
+
+# A hang guard alone: the rows come once the chart's bars are read, or samplefeed is refused and none come.
 deadline = time.monotonic() + 60
 while True:
     code, ct, raw = ask("GET", f"/get/indicators?chart=desk/{desk}/chart&binding={binding}")
     body = wirearrow.body(ct, raw) if code == 200 else None
     values = [r["rsi"] for r in body.rows if r["rsi"] is not None] if isinstance(body, wirearrow.Arrow) else []
-    if values or time.monotonic() > deadline:
+    plugin = feed()
+    refused = not plugin.get("enabled") and "no sandbox: " in (plugin.get("reason") or "")
+    if values or refused or time.monotonic() > deadline:
         break
     time.sleep(0.5)
-check(values, f"get/indicators {code}: no rsi value in 60 s")
+want = os.environ.get("RUST_GATE_SANDBOX", "")
+if want:
+    check(refused == (want == "refused"), f"this runner's sandbox is {want} (RUST_GATE_SANDBOX): samplefeed {plugin}")
+if not refused:
+    check(values, f"get/indicators {code}: no rsi value in 60 s")
 
 wrong = "out.set(self.rsi, rsi);"
 line = next(i for i, text in enumerate(source.splitlines(), 1) if wrong in text)
@@ -111,8 +127,9 @@ said = json.loads(said)
 first = (said.get("errors") or [{}])[0]
 check((code, said.get("error"), first.get("line")) == (422, "compile", line) and f"indicator.rs:{line}:" in first.get("message", ""),
       f"indicators/write gate_typo: {code}, not 422 compile at indicator.rs:{line}: {json.dumps(said)[:400]}")
-print(f"{len(values)} rsi values, the last {values[-1]:.2f}; the type error refused at indicator.rs:{line}:{first['column']}")
+read = f"samplefeed refused, no rsi read: {plugin['reason']}" if refused else f"{len(values)} rsi values, the last {values[-1]:.2f}"
+print(f"{read}; the type error refused at indicator.rs:{line}:{first['column']}")
 PY
 )
-check $? "rsi written, bound and read, a type error refused at its line: $OUT"
+check $? "rsi written, bound and read (where the sandbox admits samplefeed), a type error refused at its line: $OUT"
 verdict

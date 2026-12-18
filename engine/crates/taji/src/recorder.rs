@@ -1549,16 +1549,10 @@ mod tests {
             symbol: spy(),
             words: BTreeMap::new(),
         };
-        rt.block_on(async {
-            for _ in 0..250 {
-                if matches!(recorder.tape.get(&quotes), Some(Ok((task, _))) if task.0.is_finished())
-                {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            panic!("the fold never ended");
-        });
+        rt.block_on(taji_types::testing::until_async(
+            "the fold never ended",
+            || matches!(recorder.tape.get(&quotes), Some(Ok((task, _))) if task.0.is_finished()),
+        ));
         store.settled().expect("landed");
         let listed = recordings(&listing, &store);
         let rows = tape_rows(&listed.rows);

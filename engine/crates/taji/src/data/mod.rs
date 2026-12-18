@@ -242,9 +242,6 @@ pub enum UserEvent {
     },
     /// The sign-in URL of the link in flight, once the ceremony knows it.
     LinkUrl(String),
-    /// A web sign-in's `taji-link` ended, why in words: its exit status and
-    /// its last stderr line (`kernel::reap`).
-    WebLinkEnded(String),
     /// A vault verb's derive finished on its blocking thread (`App::vault_derive`).
     /// The handler lands it only while `token` still holds `App.vaulting`;
     /// what it opened is dropped when a lock took the session meanwhile.
@@ -340,7 +337,6 @@ impl UserEvent {
             | Self::FrozenWindowLoaded(_)
             | Self::LinkCeremonyResult { .. }
             | Self::LinkUrl(_)
-            | Self::WebLinkEnded(_)
             | Self::DataSwitched
             | Self::Signaled
             | Self::TradingWake(_) => Lane::Background,
@@ -1288,7 +1284,8 @@ impl Sub {
     /// would refuse the next symbol a chart switches to.
     fn capped(&self) -> bool {
         matches!(self.feed, Some(Feed::Held(p, _) | Feed::Dialing(p))
-            if hub::capacity(p, DataProduct::Bars).is_some())
+            if self.key.symbol.class()
+                .is_some_and(|class| hub::capacity(p, class, DataProduct::Bars).is_some()))
     }
 
     /// `key`'s subscription for `listeners`, its series' task started, its
@@ -3115,9 +3112,7 @@ pub(crate) mod static_pipeline_tests {
             _policy: &Policy,
         ) -> Result<Vec<ProviderId>, ReadError> {
             self.entered.store(true, Ordering::SeqCst);
-            while !self.release.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            until("released", || self.release.load(Ordering::SeqCst));
             Err(hub::source::not_served(
                 ask.product,
                 Some(class),
@@ -4395,7 +4390,7 @@ pub(crate) mod static_pipeline_tests {
         std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
 
     /// A vendor's minutes, each from the hour before [`T0`] to ten after it;
-    /// `slow`'s answered 3 s late. Keeps each read's symbol and start.
+    /// `slow`'s never answered. Keeps each read's symbol and start.
     #[derive(Default)]
     struct Tape {
         slow: Option<&'static str>,
@@ -4463,7 +4458,7 @@ pub(crate) mod static_pipeline_tests {
             };
             Box::pin(async move {
                 if slow {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    std::future::pending::<()>().await;
                 }
                 Ok(bars)
             })
@@ -4956,6 +4951,7 @@ pub(crate) mod static_pipeline_tests {
             )
         });
         assert_eq!(rig.tape.loads("AAPL"), loads, "loads");
+        rig.streams(1);
         assert_eq!(rig.vendor.asked().len(), 1, "streams");
     }
 
@@ -5095,6 +5091,7 @@ pub(crate) mod static_pipeline_tests {
         let mut again = rig.socket("equity:AAPL");
         again.until("load", loaded);
         assert_eq!(rig.tape.loads("AAPL"), loads, "loads");
+        rig.streams(1);
         assert_eq!(rig.vendor.asked().len(), 1, "streams");
     }
 
@@ -5639,7 +5636,6 @@ mod lane_tests {
                 token: 1,
             },
             UserEvent::LinkUrl("https://example.invalid".into()),
-            UserEvent::WebLinkEnded("taji link ended (exit status: 1)".into()),
             UserEvent::DataSwitched,
             UserEvent::TradingWake(crate::trading::Wake::Rebind(1)),
             UserEvent::HeldAnswered,

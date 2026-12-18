@@ -35,7 +35,8 @@ packaged_path() {
 }
 
 # taji_boot <state dir> <log> <command…>: the rule above; sets PID, PORT, TOKEN.
-# Returns 1 after printing the tails of <log> and <state dir>/taji.log.
+# Returns 1 after printing the tails of <log> and <state dir>/taji.log. A gate leaves `LOCALAPPDATA` alone: Windows
+# makes a sandboxed child's directory only under the real one, which the kernel passes on.
 taji_boot() {
   local state=$1 log=$2
   shift 2

@@ -70,7 +70,7 @@ export function statsAnswer(providers: string[]): StatRead & { lapsed: null; los
  *  volumes and IBKR's IV and open interest; Massive, open interest alone; none. */
 const LINKED = { ready: ["ibkr"], mixed: ["alpaca", "ibkr"], partial: ["massive"], none: [] };
 
-const NAMES: Record<string, string> = { alpaca: "Alpaca", databento: "Databento", ibkr: "Interactive Brokers", massive: "Massive", "robinhood-web": "Robinhood Web", tradestation: "TradeStation" };
+const NAMES: Record<string, string> = { alpaca: "Alpaca", databento: "Databento", ibkr: "Interactive Brokers", massive: "Massive", "robinhood-agentic": "Robinhood", tradestation: "TradeStation" };
 const list = (ids: string[], last: string) => ids.map((id) => NAMES[id]!).reduce((so, one, at) => (at === 0 ? one : at === ids.length - 1 ? `${so} ${last} ${one}` : `${so}, ${one}`), "");
 /** `head` and at most two names, the rest counted, as the kernel's `words::few`. */
 const few = (head: string, ids: string[]) => {

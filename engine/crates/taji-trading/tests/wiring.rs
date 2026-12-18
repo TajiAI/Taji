@@ -61,15 +61,15 @@ fn human_equity_intent() -> OrderIntent {
 }
 
 /// The read model refolds off the append notification, so a query issued the
-/// instant `submit` returns may race it. Bounded poll rather than a fixed sleep.
+/// instant `submit` returns may race it: polled until it lands.
 async fn await_order(root: &TradingRoot, intent_id: Uuid) -> Option<taji_trading::OrderView> {
-    for _ in 0..100 {
-        if let Some(view) = root.read_model().order(ACCOUNT, intent_id) {
-            return Some(view);
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    None
+    let mut view = None;
+    taji_types::testing::until_async("the order folded", || {
+        view = root.read_model().order(ACCOUNT, intent_id);
+        view.is_some()
+    })
+    .await;
+    view
 }
 
 #[tokio::test]

@@ -11978,15 +11978,10 @@ taji::export!(Boom);
         what: &str,
         done: impl Fn(&Store) -> bool,
     ) {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(60) {
+        taji_types::testing::until(what, || {
             pass_on(store, series, &[(1, engine)], now);
-            if done(store) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{what}");
+            done(store)
+        });
     }
 
     /// An alert's slot on dividends waits on the read, then says why it refused.
@@ -13597,11 +13592,11 @@ value: NumberColumn = d.number(p, "value");"#,
         );
     }
 
-    /// SPY's daily option statistics, each knowable at 21:00 UTC: Robinhood
-    /// web's `iv` over the 281 weekdays to Monday 2026-11-30 (a year and 30
+    /// SPY's daily option statistics, each knowable at 21:00 UTC: Robinhood's
+    /// `iv` over the 281 weekdays to Monday 2026-11-30 (a year and 30
     /// sessions) and call and put volume over the last 30, IBKR's call and put
     /// volume over those 30 alone. An unpinned read walks IBKR, then
-    /// Robinhood web; a fetch answers the rows its span holds.
+    /// Robinhood; a fetch answers the rows its span holds.
     struct OptionStats(
         Vec<(
             taji_brokerage::ProviderId,
@@ -13631,7 +13626,7 @@ value: NumberColumn = d.number(p, "value");"#,
             price: rust_decimal::Decimal::from_f64_retain(price),
             ..Default::default()
         };
-        let (robinhood, ibkr) = (taji_robinhood_web::provider(), taji_ibkr::provider());
+        let (robinhood, ibkr) = (taji_robinhood::provider(), taji_ibkr::provider());
         let mut rows = Vec::new();
         for (k, at) in days.iter().enumerate() {
             let k = k as f64;
@@ -13656,7 +13651,7 @@ value: NumberColumn = d.number(p, "value");"#,
     }
 
     fn option_stats_order() -> [taji_brokerage::ProviderId; 2] {
-        [taji_ibkr::provider(), taji_robinhood_web::provider()]
+        [taji_ibkr::provider(), taji_robinhood::provider()]
     }
 
     #[async_trait::async_trait]
@@ -13723,7 +13718,7 @@ value: NumberColumn = d.number(p, "value");"#,
     /// The exit: a script writes `data.product("statistics", { stat })` for
     /// `iv_rank` and `put_call_volume`, and its read of SPY over 30 sessions
     /// is 30 rows of that stat, each naming its provider; the rank Taji
-    /// derives over the year of Robinhood web's `iv` before each day, the
+    /// derives over the year of Robinhood's `iv` before each day, the
     /// ratio off IBKR's volumes, which rank first, each marked `computed`. The
     /// read of every stat names both.
     #[test]
@@ -13732,7 +13727,7 @@ value: NumberColumn = d.number(p, "value");"#,
         let _vendors = crate::wire::fixture::composed();
         let plane = option_stats();
         let spy: Subject = "equity:SPY".parse().expect("an item");
-        let (robinhood, ibkr) = (taji_robinhood_web::provider(), taji_ibkr::provider());
+        let (robinhood, ibkr) = (taji_robinhood::provider(), taji_ibkr::provider());
         let from = (plane.0.iter())
             .filter(|(p, _)| *p == ibkr)
             .map(|(_, r)| r.ts_event / 1_000_000_000)

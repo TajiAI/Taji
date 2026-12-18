@@ -10,8 +10,9 @@ export function said(path: string, read: (path: string) => unknown): string | nu
   if (path === "link" || path === "link/vault") {
     const link = read("link") as Schemas["Link"] | undefined;
     if (!link) return null;
-    const sources = Object.values(link.data);
-    const linked = link.accounts.filter((one) => one.state === "bound").length + sources.filter((one) => one !== null).length;
+    const held = new Set(link.accounts.map((one) => one.brokerage));
+    const sources = Object.entries(link.data).filter(([key]) => !held.has(key));
+    const linked = link.accounts.filter((one) => one.state === "bound").length + sources.filter(([, one]) => one !== null).length;
     return `connected ${linked} of ${link.accounts.length + sources.length}`;
   }
   if (path === "data/hub" || path === "data/liveness" || path === "link/data") {

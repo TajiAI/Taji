@@ -16,6 +16,7 @@ use taji_types::Adjustment;
 
 use super::Hub;
 use super::grants::{self, Grants};
+use super::plugin::{OptionState, SourceOption};
 use super::plugin::{bars_cap, capped};
 use super::products::{self, Span};
 
@@ -44,6 +45,8 @@ pub struct Held {
     pub off: Vec<ProviderId>,
     /// `Source::down` of each linked provider.
     pub down: Vec<(ProviderId, String)>,
+    /// [`Hub::downs`] of an option that is on.
+    pub option_down: Vec<Down>,
     /// The hub's [`Ties`].
     pub ties: &'static Ties,
 }
@@ -99,7 +102,8 @@ impl Hub {
         judge(g, span, class, policy, &self.held(g, span, class))
     }
 
-    /// Each linked provider whose source is down, whatever it reads.
+    /// Each linked provider whose source is down, whatever it reads; else whose first option is
+    /// down, scoped to that option's products.
     #[must_use]
     pub fn downs(&self) -> Vec<Down> {
         let sources = self.sources();
@@ -107,15 +111,44 @@ impl Hub {
             .into_iter()
             .filter_map(|provider| {
                 let source = sources.iter().find(|s| s.facts().id == provider.wire())?;
-                let downed = source.down()?;
+                let (downed, products) = match source.down() {
+                    Some(downed) => (downed, None),
+                    None => source.facts().options.iter().find_map(|option| {
+                        match source.option_state(option.key)? {
+                            OptionState::Down(downed) => Some((downed, Some(option.products))),
+                            OptionState::Note(_) => None,
+                        }
+                    })?,
+                };
                 Some(Down {
                     provider,
                     state: downed.state,
                     reason: downed.reason,
                     reopen: source.reopens(),
+                    products,
                 })
             })
             .collect()
+    }
+
+    /// How `p`'s `option` fares, its down as [`Hub::downs`] names one; `None` where `p` is not read
+    /// or its source says nothing.
+    #[must_use]
+    pub fn option_fares(&self, p: ProviderId, option: &'static SourceOption) -> Option<Fares> {
+        if !self.linked().contains(&p) {
+            return None;
+        }
+        let source = self.plugin(p).ok()?;
+        Some(match source.option_state(option.key)? {
+            OptionState::Down(downed) => Fares::Down(Down {
+                provider: p,
+                state: downed.state,
+                reason: downed.reason,
+                reopen: source.reopens(),
+                products: Some(option.products),
+            }),
+            OptionState::Note(note) => Fares::Note(note),
+        })
     }
 
     /// [`Hub::downs`] that read `class` bars, live or history.
@@ -130,7 +163,23 @@ impl Hub {
         };
         self.downs()
             .into_iter()
-            .filter(|down| reads(down.provider))
+            .filter(|down| down.reaches(class, DataProduct::Bars) && reads(down.provider))
+            .collect()
+    }
+
+    /// [`Hub::downs`] that would stream `class`'s `product`.
+    #[must_use]
+    pub fn down_streaming(&self, class: InstrumentClass, product: DataProduct) -> Vec<Down> {
+        let reads = |p: ProviderId| {
+            self.plugin(p)
+                .is_ok_and(|source| (source.facts().reads).contains(&(class, product, Span::Live)))
+        };
+        self.downs()
+            .into_iter()
+            .filter(|down| match down.products {
+                None => reads(down.provider),
+                Some(products) => products.contains(&(class, product)),
+            })
             .collect()
     }
 
@@ -147,7 +196,10 @@ impl Hub {
         };
         self.downs()
             .into_iter()
-            .filter(|down| serves(down.provider))
+            .filter(|down| match down.products {
+                None => serves(down.provider),
+                Some(products) => products.contains(&(class, DataProduct::Bars)),
+            })
             .collect()
     }
 
@@ -203,6 +255,9 @@ impl Hub {
             unseated: self.unseated(),
             off: self.off(),
             down,
+            option_down: (self.downs().into_iter())
+                .filter(|down| down.products.is_some())
+                .collect(),
             ties: self.ties,
         }
     }
@@ -246,6 +301,25 @@ pub struct Down {
     pub reason: String,
     /// Its `Source::reopens`: `POST /verb/link/data/reopen` starts it again.
     pub reopen: bool,
+    /// An option's down: the products only that option serves; `None` where the source is down.
+    pub products: Option<&'static [(InstrumentClass, DataProduct)]>,
+}
+
+/// How an option that is on fares ([`Hub::option_fares`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fares {
+    Down(Down),
+    /// Its health sentence.
+    Note(String),
+}
+
+impl Down {
+    /// Whether it reaches an ask of `class`'s `product`: a source's always, an option's on its products.
+    #[must_use]
+    pub fn reaches(&self, class: InstrumentClass, product: DataProduct) -> bool {
+        self.products
+            .is_none_or(|products| products.contains(&(class, product)))
+    }
 }
 
 /// One provider a series may be pinned to ([`Hub::candidates`]).
@@ -273,22 +347,40 @@ impl Hub {
         candidates(g, class, &self.held(g, Span::History, class))
     }
 
-    /// Each product `provider` streams under a symbol cap: the most symbols of
-    /// one class it holds open, and the cap.
-    pub(crate) fn slots(&self, provider: ProviderId) -> Vec<(DataProduct, usize, usize)> {
-        [DataProduct::Bars, DataProduct::Quotes, DataProduct::Depth]
-            .into_iter()
-            .filter_map(|product| {
-                let cap = super::plugin::capacity(provider, product)?;
-                let used = (InstrumentClass::ALL.iter())
-                    .map(|class| {
-                        (self.streaming(*class, product).get(&provider)).map_or(0, BTreeSet::len)
-                    })
+    /// Each product `provider` streams under a symbol cap, with the most
+    /// symbols of one class it holds open and the cap: a product's row over the
+    /// classes without a cap of their own (`None`), then one per class with one.
+    pub(crate) fn slots(
+        &self,
+        provider: ProviderId,
+    ) -> Vec<(DataProduct, Option<InstrumentClass>, usize, usize)> {
+        let Some(facts) = super::plugin::facts(provider) else {
+            return Vec::new();
+        };
+        let used = |class: InstrumentClass, product| {
+            (self.streaming(class, product).get(&provider)).map_or(0, BTreeSet::len)
+        };
+        let mut slots = Vec::new();
+        for product in [
+            DataProduct::Bars,
+            DataProduct::Quotes,
+            DataProduct::Trades,
+            DataProduct::Depth,
+        ] {
+            let classed = (facts.class_capacity.iter()).filter(|(_, q, _)| *q == product);
+            if let Some(&(_, cap)) = facts.capacity.iter().find(|(q, _)| *q == product) {
+                let most = (InstrumentClass::ALL.iter())
+                    .filter(|class| !classed.clone().any(|(c, _, _)| c == *class))
+                    .map(|class| used(*class, product))
                     .max()
                     .unwrap_or(0);
-                Some((product, used, cap))
-            })
-            .collect()
+                slots.push((product, None, most, cap));
+            }
+            slots.extend(
+                classed.map(|&(class, _, cap)| (product, Some(class), used(class, product), cap)),
+            );
+        }
+        slots
     }
 }
 
@@ -798,7 +890,7 @@ fn why_not(
     }
     // The plan gates serve applies (`products` `entitled`), judged here so no
     // refusal names a provider whose fetch would refuse.
-    if let Some(why) = grants::why_not(&held.grants, p, class, g.product, span, policy.lagged) {
+    if let Some(why) = plan_why_not(held, p, class, g.product, span, policy.lagged) {
         return Some(why);
     }
     // Every other product's past is the store's to answer or refuse
@@ -869,6 +961,23 @@ fn why_not(
     None
 }
 
+/// [`grants::why_not`], but a product of an option that is on and down passed over with its down reason.
+fn plan_why_not(
+    held: &Held,
+    p: ProviderId,
+    class: InstrumentClass,
+    product: DataProduct,
+    span: Span,
+    lagged: bool,
+) -> Option<String> {
+    let why = grants::why_not(&held.grants, p, class, product, span, lagged)?;
+    Some(
+        (held.option_down.iter())
+            .find(|down| down.provider == p && down.reaches(class, product))
+            .map_or(why, |down| down.reason.clone()),
+    )
+}
+
 /// Why `p` does not stream `g`, in the order a tick stream has always said it.
 fn why_not_live(
     g: &Get,
@@ -907,11 +1016,11 @@ fn why_not_live(
             grants::LIVE_ONLY
         ));
     }
-    if let Some(why) = grants::why_not(&held.grants, p, class, product, Span::Live, policy.lagged) {
+    if let Some(why) = plan_why_not(held, p, class, product, Span::Live, policy.lagged) {
         return Some(why);
     }
     // A full provider is passed over for a new symbol, so it overflows to the next ranked one.
-    if let Some(cap) = super::plugin::capacity(p, product) {
+    if let Some(cap) = super::plugin::capacity(p, class, product) {
         let streamed = held.streaming.get(&p);
         let in_use = streamed.map_or(0, BTreeSet::len);
         // Joining a symbol already streamed takes no slot.
@@ -1888,6 +1997,49 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A product only an option serves, refused by the plan, is passed over with the option's down reason while the
+    /// option is on and down; off, with the option named to switch on.
+    #[test]
+    fn an_option_on_but_down_passes_over_with_its_down_reason() {
+        crate::hub::plugin::seeded();
+        let rh = taji_robinhood::provider();
+        let refused = ClassGrant {
+            products: BTreeMap::from([(DataProduct::Bars, Access::Refused)]),
+            ..ClassGrant::default()
+        };
+        let off = Held {
+            grants: seated(Grants::default(), rh, &[(Future, refused)]),
+            ..held(&[rh])
+        };
+        let [window] = crate::hub::plugin::options(rh) else {
+            panic!("one option");
+        };
+        let down = Held {
+            option_down: vec![Down {
+                provider: rh,
+                state: crate::hub::plugin::DownState::Retrying,
+                reason: "Robinhood's window closed".into(),
+                reopen: true,
+                products: Some(window.products),
+            }],
+            ..off.clone()
+        };
+        let mes = Get {
+            timeframe: Some(Timeframe::OneMinute),
+            ..live(DataProduct::Bars, "continuous:@MES")
+        };
+        let why =
+            |held: &Held| reasons(&streamed(&mes, Future, &Policy::default(), held).unwrap_err());
+        assert_eq!(
+            why(&off),
+            [(
+                rh,
+                "Robinhood serves this with Robinhood Legend on".to_string()
+            )]
+        );
+        assert_eq!(why(&down), [(rh, "Robinhood's window closed".to_string())]);
     }
 
     /// A read one provider serves lists a switched-off provider that would
@@ -2972,6 +3124,40 @@ mod tests {
         );
     }
 
+    /// A class's own cap is spent apart from its product's: a second future
+    /// bars symbol passes a cap of one over, a second equity one takes a slot of 75.
+    #[test]
+    fn a_class_capacity_overrides_the_products() {
+        static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+            id: "class-capped",
+            reads: &[
+                (Equity, DataProduct::Bars, Span::Live),
+                (Future, DataProduct::Bars, Span::Live),
+            ],
+            capacity: &[(DataProduct::Bars, 75)],
+            class_capacity: &[(Future, DataProduct::Bars, 1)],
+            ..taji_plugin::vendor::Facts::NONE
+        };
+        crate::hub::plugin::admit(&[&FACTS]).expect("admitted");
+        let capped = ProviderId::register(FACTS.id).expect("an id");
+        let next = taji_tradestation::provider();
+        let subject = |symbol: &str| symbol.parse::<Subject>().expect(symbol);
+        let holding = |symbol: &str| Held {
+            streaming: HashMap::from([(capped, BTreeSet::from([subject(symbol).key()]))]),
+            ..held(&[capped, next])
+        };
+        let order = |symbol: &str, class, held: &Held| {
+            let g = Get {
+                symbols: vec![subject(symbol)],
+                ..live(DataProduct::Bars, "")
+            };
+            streamed(&g, class, &Policy::default(), held).expect("served")
+        };
+        assert!(!order("future:ESH27", Future, &holding("future:ESZ26")).contains(&capped));
+        assert!(order("equity:MSFT", Equity, &holding("equity:AAPL")).contains(&capped));
+        assert!(order("future:ESZ26", Future, &holding("future:ESZ26")).contains(&capped));
+    }
+
     /// A tick stream ranks as bars do, not in linked order.
     #[test]
     fn a_tick_stream_ranks_by_stream_rank() {
@@ -3850,6 +4036,7 @@ mod tests {
                 state: crate::hub::plugin::DownState::Stopped,
                 reason: why.into(),
                 reopen: true,
+                products: None,
             }]
         );
         assert_eq!(hub.down(Forex), []);
@@ -3951,6 +4138,7 @@ mod tests {
             state: crate::hub::plugin::DownState::Stopped,
             reason: reason.into(),
             reopen: false,
+            products: None,
         };
         assert_eq!(
             downs,

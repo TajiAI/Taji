@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::Value;
 
 use super::cdp::{Event, host_path};
-use crate::dxlink::{self, Flags, Frame, Kind};
+use super::dxlink::{self, Flags, Frame, Kind};
 
 /// The `fromTime` of Legend's deep `Candle` add; any other is its windowed load.
 const DEEP: i64 = 10_000_000_000;
@@ -21,12 +21,8 @@ const VISIBLE_UNDER_MS: u64 = 5_600;
 pub(crate) enum Out {
     /// One frame's live `=m` rows.
     Bars(Vec<Value>),
-    Keepalive,
     /// A deep `Candle` add: the bare symbol and its period.
-    Added {
-        symbol: String,
-        period: String,
-    },
+    Added { symbol: String, period: String },
     /// A finished `/hippo/bw/layouts` read whose body the caller should fetch.
     WantBody {
         request_id: String,
@@ -194,7 +190,6 @@ impl Tap {
 
     fn received(&mut self, rid: &str, text: &str) -> Vec<Out> {
         let (channel, rows) = match dxlink::frame(text) {
-            Frame::Keepalive => return vec![Out::Keepalive],
             Frame::Rows { channel, rows } => (channel, rows),
             _ => return Vec::new(),
         };
@@ -462,10 +457,12 @@ mod tests {
         use taji_plugin::vendor::types::Timeframe;
 
         let (orders, _orders) = tokio::sync::mpsc::unbounded_channel();
-        let stream = crate::RhWebStream::window(crate::WindowEnd {
-            orders,
-            down: std::sync::Arc::default(),
-        });
+        let stream =
+            crate::window::stream::WindowStream::window(crate::window::stream::WindowEnd {
+                orders,
+                down: std::sync::Arc::default(),
+                refusals: Box::leak(Box::default()),
+            });
         let mes: Subject = "continuous:@MES".parse().unwrap();
         let mut rx = stream
             .subscribe_bars(&mes, Timeframe::OneMinute, None)

@@ -301,7 +301,7 @@ fn takes(provider: ProviderId, product: DataProduct, span: Span, word: &str) -> 
 /// `words` (name, value), or `None` where it does. A read takes a row at its
 /// own `span` alone: a now read of `quotes` or `status` (no `from`) a `Now`
 /// row, a ranged one a `History` row. Bars also at `interval`, where the ask
-/// names one, off its bars row, and at `session`: a future's intraday
+/// names one, off its bars row's intervals for the class, and at `session`: a future's intraday
 /// bars at `extended` too; past the regular one, the sessions its facts
 /// serve the class ([`super::plugin::Facts::sessions`]).
 /// `instrument` gates on the `symbology` word (the item's
@@ -348,7 +348,7 @@ pub(crate) fn why_not(
     }
     if product == DataProduct::Bars
         && let Some(interval) = interval
-        && !bars_cap(provider).is_some_and(|cap| cap.intervals.contains(&interval))
+        && !bars_cap(provider).is_some_and(|cap| cap.intervals_of(class).contains(&interval))
     {
         return Some(format!("has no {} bars", interval.wire()));
     }
@@ -4227,6 +4227,33 @@ mod tests {
                 None
             );
         }
+    }
+
+    /// A live bars ask is held to its class's own intervals: Robinhood's window streams a future's and a pair's 1m
+    /// alone.
+    #[test]
+    fn a_live_5m_future_bars_ask_is_not_robinhoods() {
+        let _table = crate::hub::plugin::TABLE.blocking_read();
+        let live = |class, interval| {
+            why_not(
+                taji_robinhood::provider(),
+                class,
+                DataProduct::Bars,
+                Some(interval),
+                EquitySession::Regular,
+                Span::Live,
+                &[],
+            )
+        };
+        for class in [InstrumentClass::Future, InstrumentClass::Crypto] {
+            assert_eq!(live(class, Interval::OneMinute), None, "{class:?}");
+            assert_eq!(
+                live(class, Interval::FiveMinute).as_deref(),
+                Some("has no 5m bars"),
+                "{class:?}"
+            );
+        }
+        assert_eq!(live(InstrumentClass::Equity, Interval::FiveMinute), None);
     }
 
     /// A provider serves the fundamentals kinds it declares: Massive its seven,

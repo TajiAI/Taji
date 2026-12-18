@@ -418,7 +418,7 @@ export function readsLink(link: Link, uw: boolean, robinhood: boolean): Link {
 }
 
 /** Robinhood's form and the brokerage of the book's account: Connect on its row opens the link sheet for it. */
-export const RH = "robinhood-web";
+export const RH = "robinhood-agentic";
 type Item = components["schemas"]["RecipeItem"];
 const need = (product: string, asks: string[], would: string[], fresh: "realtime" | "delayed" | "close", back: string | null = null) => ({
   need: { product, span: "history", fresh, back },
@@ -584,7 +584,7 @@ const linkFlows = (uw: boolean, robinhood: boolean): Tree => ({
   "link/forms": { forms: [...linkForms.forms, UW_FORM] },
   flows: {
     [UW]: flowOf(UW, "Unusual Whales", { id: "type", kind: "type", title: FRED.next, say: FRED.lede, open: null, fails: [], done: false, yours: false }, "Stored in the kernel. The app and your agent get the flow, never the key.", uw),
-    [RH]: flowOf(RH, "Robinhood Web", { id: "sign_in", kind: "sign_in", title: "Sign in to Robinhood in Chrome", say: "Sign in on Robinhood's page in Chrome.", open: null, fails: [], done: false, yours: true }, "Your password and MFA stay in Chrome; Taji keeps the session token.", robinhood),
+    [RH]: flowOf(RH, "Robinhood", { id: "sign_in", kind: "sign_in", title: "Sign in to Robinhood in Chrome", say: "Sign in on Robinhood's page in Chrome.", open: null, fails: [], done: false, yours: true }, "Your password and MFA stay in Chrome; Taji keeps the session token.", robinhood),
   } satisfies FlowsNode,
 });
 

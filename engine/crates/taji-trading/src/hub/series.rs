@@ -1972,11 +1972,11 @@ mod tests {
 
     /// A stream opened a second past a pinned minute's start spans from the
     /// next minute, so a stall on a loaded machine must not move the pin.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_pinned_clock_holds_through_a_stall() {
         let hub = Hub::quiet(tokio::runtime::Handle::current());
         at(&hub, T0);
-        std::thread::sleep(Duration::from_millis(1_100));
+        tokio::time::advance(Duration::from_millis(1_100)).await;
         assert_eq!(hub.wall(), T0);
     }
 

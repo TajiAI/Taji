@@ -583,7 +583,7 @@ mod tests {
     }
 
     /// Rows are written fifteen at a time.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fifteen_rows_are_written_at_once() {
         let store = Store::temp();
         let (tx, feed) = fed(DataProduct::Quotes, alpaca());
@@ -599,13 +599,11 @@ mod tests {
         tx.send(TickEvent::Quote(quote_at((base + 15) * NS, 1, alpaca())))
             .expect("held");
         let mut got = Vec::new();
-        for _ in 0..100 {
+        taji_types::testing::until_async("the fifteenth row", || {
             got = held(&store, alpaca());
-            if !got.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+            !got.is_empty()
+        })
+        .await;
         assert_eq!(
             got.iter().map(|row| row.0).collect::<Vec<_>>(),
             (base..base + 15).collect::<Vec<_>>()
@@ -638,7 +636,7 @@ mod tests {
 
     /// A trades tape keeps its row a second as before and seals its prints
     /// whole, the unclosed bucket's dropped at the end.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_trades_tape_keeps_its_rows_and_seals_its_prints() {
         let store = Store::temp();
         let flow = std::sync::Arc::new(taji_trading::hub::flow::db::Flow::memory());

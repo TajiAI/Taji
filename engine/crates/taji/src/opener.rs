@@ -196,15 +196,10 @@ mod tests {
     #[test]
     fn a_spawned_opener_leaves_no_zombie() {
         let pid = spawn("/bin/sh", &["-c", "exit 0"]).expect("sh starts") as libc::pid_t;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         // SAFETY: signal 0 sends nothing; it only asks whether `pid` names a process, a zombie included.
-        while unsafe { libc::kill(pid, 0) } == 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "pid {pid} is a zombie"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        taji_types::testing::until(&format!("pid {pid} is a zombie"), || unsafe {
+            libc::kill(pid, 0) != 0
+        });
     }
 
     #[test]

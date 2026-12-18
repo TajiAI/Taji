@@ -16,7 +16,6 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use rust_decimal::Decimal;
 use taji::trading::TradingState;
@@ -26,6 +25,7 @@ use taji_brokerage::intent::{OrderSource, Side};
 use taji_brokerage::order::Leg;
 use taji_trading::{Actor, Draft, LineState, ModelEvent, SymbolView, TradingModel};
 use taji_types::DeskId;
+use taji_types::testing::{HANG, until};
 
 const SYMBOL: &str = "AMD";
 
@@ -41,8 +41,6 @@ const RESTING: f64 = 205.00;
 const STOP: f64 = 211.85;
 const TP1: f64 = 214.20;
 const TP2: f64 = 215.50;
-/// Generous: the sim arm answers in milliseconds; this only bounds a hang.
-const SETTLE: Duration = Duration::from_secs(10);
 
 fn dec(price: f64) -> Decimal {
     Decimal::try_from(price)
@@ -77,19 +75,15 @@ fn settle(
     what: &str,
     f: impl Fn(&SymbolView) -> bool,
 ) -> SymbolView {
-    let deadline = Instant::now() + SETTLE;
-    loop {
+    let mut view = None;
+    until(&format!("waiting for {what}"), || {
         state.rebuild(SYMBOL, desk_id, Some(SPOT));
-        let view = model(state).symbol(SYMBOL);
-        if f(&view) {
-            return view;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {what}: {view:?}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+        let now = model(state).symbol(SYMBOL);
+        let done = f(&now);
+        view = Some(now);
+        done
+    });
+    view.unwrap()
 }
 
 /// Poll the model's plan until `f` accepts it. Arming is a spawn, as every verb
@@ -100,18 +94,12 @@ fn settle_plan(
     what: &str,
     f: impl Fn(&taji_trading::Plan) -> bool,
 ) -> taji_trading::Plan {
-    let deadline = Instant::now() + SETTLE;
-    loop {
-        if let Some(plan) = state.plan(SYMBOL).filter(&f) {
-            return plan;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {what}: {:?}",
-            state.plan(SYMBOL)
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    let mut plan = None;
+    until(&format!("waiting for {what}"), || {
+        plan = state.plan(SYMBOL).filter(&f);
+        plan.is_some()
+    });
+    plan.unwrap()
 }
 
 /// What the venue said, queued the way `bridge::boot`'s sink queues it for the
@@ -142,19 +130,10 @@ fn receipts(state: &TradingState) -> Vec<String> {
 
 /// Pump until the chart carries a receipt beginning `word`.
 fn settle_receipt(state: &mut TradingState, answers: &Answers, desk_id: DeskId, word: &str) {
-    let deadline = Instant::now() + SETTLE;
-    loop {
+    until(&format!("waiting for the {word} receipt"), || {
         pump(state, answers, desk_id);
-        let drawn = receipts(state);
-        if drawn.iter().any(|t| t.starts_with(word)) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for the {word} receipt, drawn: {drawn:?}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+        receipts(state).iter().any(|t| t.starts_with(word))
+    });
 }
 
 /// The reprice the wire's `orders/reprice` makes, awaited.
@@ -230,7 +209,7 @@ fn the_manual_order_and_the_approved_proposal_both_reach_the_sim_arm() {
         },
     );
     while !state.woke(
-        woken.recv_timeout(SETTLE).expect("the boot lands"),
+        woken.recv_timeout(HANG).expect("the boot lands"),
         &handle,
         |_| {},
     ) {}
@@ -377,9 +356,9 @@ fn the_manual_order_and_the_approved_proposal_both_reach_the_sim_arm() {
     // rest would be Taji's to hold, and the window states no opt-in: nothing
     // arms, and the plan says why.
     let _ = handle.block_on(model.arm_plan(SYMBOL, false, false));
-    let deadline = Instant::now() + SETTLE;
-    let refused = loop {
-        let heard = answers
+    let mut refused = None;
+    until("waiting for the refusal", || {
+        refused = answers
             .lock()
             .expect("the answer queue")
             .iter()
@@ -391,15 +370,9 @@ fn the_manual_order_and_the_approved_proposal_both_reach_the_sim_arm() {
                 }
                 _ => None,
             });
-        if let Some(err) = heard {
-            break err;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for the refusal"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    };
+        refused.is_some()
+    });
+    let refused = refused.unwrap();
     assert!(refused.contains("held: true"), "{refused}");
     assert!(
         !state.plan(SYMBOL).expect("the plan").armed,

@@ -121,7 +121,7 @@ The chart draws bars the kernel serves, here its newest five from `GET /get/bars
   | Coinbase | A coin's live order book and trades | `advanced-trade-ws.coinbase.com` |
   | Kraken | A coin's live order book, to 1,000 levels, and trades | `ws.kraken.com` |
   | Bitstamp | A coin's live orders one by one, and trades | `ws.bitstamp.net`, `www.bitstamp.net` |
-  | Robinhood Web | Live 1-minute bars, once you switch it on in Connections | Robinhood Legend in Taji's own Chrome window (`LEGEND` in `plugins/robinhood-web/src/window/mod.rs`) |
+  | Robinhood Legend window | Live 1-minute bars of a future or a crypto pair, once you switch on the Robinhood plugin's `window` option in Connections | Robinhood Legend in Taji's own Chrome window (`LEGEND` in `plugins/robinhood-agentic/src/window/mod.rs`) |
 
 - Yahoo Finance is contacted at boot; the others only when a read or a live stream asks. Symbol logos come from `logos.taji.is` (`TAJI_LOGO_URL=` turns them off).
 - To turn a source off, set `{"data.<id>": false}` in `<state dir>/settings.json` ([Configuration](../reference/configuration.md), [Security](../architecture/security.md)).
