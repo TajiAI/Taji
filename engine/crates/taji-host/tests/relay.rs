@@ -369,13 +369,14 @@ async fn until(s: &mut TcpStream, got: &mut Vec<u8>, want: &str) -> Vec<u8> {
 }
 
 /// A loopback vendor whose answers never end: `/lines` writes `one`, then
-/// `two` once `more` is set; `/split` writes `KEY` in two parts 200 ms apart;
+/// `two` once `more` is set; `/split` writes `KEY` in two parts, the second
+/// once `more` is set;
 /// `/quick` answers `ok` whole. `closed` counts the never-ending answers
 /// whose connection the relay closed.
 struct Endless {
     port: u16,
     more: watch::Sender<bool>,
-    closed: Arc<AtomicUsize>,
+    closed: watch::Receiver<usize>,
 }
 
 impl Endless {
@@ -383,8 +384,8 @@ impl Endless {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (more, said) = watch::channel(false);
-        let closed = Arc::new(AtomicUsize::new(0));
-        let counted = closed.clone();
+        let (counted, closed) = watch::channel(0);
+        let counted = Arc::new(counted);
         tokio::spawn(async move {
             while let Ok((s, _)) = listener.accept().await {
                 tokio::spawn(endless(s, said.clone(), counted.clone()));
@@ -401,7 +402,11 @@ fn chunk(data: &[u8]) -> Vec<u8> {
     c
 }
 
-async fn endless(mut s: TcpStream, mut more: watch::Receiver<bool>, closed: Arc<AtomicUsize>) {
+async fn endless(
+    mut s: TcpStream,
+    mut more: watch::Receiver<bool>,
+    closed: Arc<watch::Sender<usize>>,
+) {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -429,11 +434,10 @@ async fn endless(mut s: TcpStream, mut more: watch::Receiver<bool>, closed: Arc<
             return;
         }
     }
+    let _ = more.wait_for(|m| *m).await;
     let rest = if path == "/split" {
-        tokio::time::sleep(Duration::from_millis(200)).await;
         chunk(format!("{}\"}}\n", &KEY[9..]).as_bytes())
     } else {
-        let _ = more.wait_for(|m| *m).await;
         chunk(b"two\n")
     };
     if s.write_all(&rest).await.is_err() {
@@ -441,7 +445,7 @@ async fn endless(mut s: TcpStream, mut more: watch::Receiver<bool>, closed: Arc<
     }
     let mut sink = [0u8; 64];
     while matches!(s.read(&mut sink).await, Ok(1..)) {}
-    closed.fetch_add(1, Ordering::SeqCst);
+    closed.send_modify(|n| *n += 1);
 }
 
 /// `GET <target>` on a connection of its own, left open.
@@ -1061,13 +1065,10 @@ fn an_answer_reaches_the_plugin_as_it_arrives() {
             (200, "ok"),
             "a tenth request beside nine answers still arriving"
         );
-        let closed = vendor.closed.load(Ordering::SeqCst);
+        let mut closes = vendor.closed.clone();
+        let closed = *closes.borrow_and_update();
         drop(streams.pop());
-        let freed = async {
-            while vendor.closed.load(Ordering::SeqCst) == closed {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        };
+        let freed = closes.wait_for(|n| *n > closed);
         assert!(
             tokio::time::timeout(HANG, freed).await.is_ok(),
             "the plugin's close closes the vendor's connection"
@@ -1090,6 +1091,9 @@ fn a_value_split_across_two_parts_reaches_the_plugin_as_its_marker() {
         let (_p, relay) = started(state.path(), Some(relay(decl, &Refusals::default())), &[]).await;
         let mut s = open(relay, &format!("/http/{at}/split")).await;
         let mut got = Vec::new();
+        // The first part passed on, so the second reaches the relay apart from it.
+        until(&mut s, &mut got, "{\"hello\":\"").await;
+        vendor.more.send(true).unwrap();
         let body = until(&mut s, &mut got, "\n").await;
         assert_eq!(body, format!("{{\"hello\":\"{marker}\"}}\n").into_bytes());
         assert!(!holds(&got, &KEY[..9]), "{}", String::from_utf8_lossy(&got));

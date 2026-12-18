@@ -626,11 +626,7 @@ fn a_canary_left_by_a_dead_kernel_is_reaped_at_boot() {
     let pid: u32 = held.split(' ').next().unwrap().parse().unwrap();
     taji_host::reap(state.path());
     assert!(!file.exists());
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    while alive::alive(pid) && std::time::Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(!alive::alive(pid), "reap kills the canary");
+    alive::until_gone(&[pid]);
     assert!(gated.join().unwrap().is_err());
 }
 
@@ -802,11 +798,5 @@ fn a_killed_host_leaves_no_child() {
     assert!(pids.iter().all(|&pid| alive::alive(pid)), "{line}");
     host.kill().unwrap();
     host.wait().unwrap();
-    for _ in 0..100 {
-        if !pids.iter().any(|&pid| alive::alive(pid)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    panic!("alive 10 s after the host was killed: {pids:?}");
+    alive::until_gone(&pids);
 }

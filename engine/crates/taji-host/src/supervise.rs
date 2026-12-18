@@ -1376,10 +1376,8 @@ mod heavy_tests {
         let dir = tempfile::tempdir().unwrap();
         let slot = slot(dir.path());
         let mut running = slot.start(crash(dir.path())).unwrap();
-        // Past its watcher's poll: the exit is seen, and its owner has not read it.
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(slot.held(), None, "an exit its owner has not booked");
         let asked = exit(&mut running).await;
+        assert_eq!(slot.held(), None, "an exit its owner has not booked");
         assert!(!asked.asked, "it ended itself");
         assert_eq!(slot.book(&asked, true), None, "its owner asked since");
         assert_eq!(slot.held(), None);
