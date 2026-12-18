@@ -58,7 +58,8 @@ fn serve(
 }
 
 /// [`super::serve`] over a sync fake, each call a pull as [`Hub::many_on`]
-/// makes it, run to its end; shadows it here.
+/// makes it, run to its end, an Alpaca key on Basic ([`basic`]); shadows it
+/// here.
 #[allow(clippy::too_many_arguments)]
 fn serve_behind(
     ask: &HistoryAsk,
@@ -75,6 +76,7 @@ fn serve_behind(
     super::serve(
         ask,
         provider,
+        &basic(),
         store,
         paid,
         now,
@@ -83,6 +85,11 @@ fn serve_behind(
         |tf, from, to| pulls.called(tf, from, to, std::future::ready(fetch(tf, from, to))),
     )
     .block()
+}
+
+/// Alpaca's Basic plan: SIP's history 900 s late.
+fn basic() -> Grants {
+    Grants::default().with_probed(taji_alpaca::provider(), taji_alpaca::source::plan(false))
 }
 
 /// A quote part's row.
@@ -2763,6 +2770,7 @@ async fn a_dropped_serve_frees_its_pieces() {
         super::serve(
             &ask,
             taji_alpaca::provider(),
+            &Grants::default(),
             &store,
             &paid,
             AFTER_CLOSE,
@@ -2778,6 +2786,7 @@ async fn a_dropped_serve_frees_its_pieces() {
         super::serve(
             &ask,
             taji_alpaca::provider(),
+            &Grants::default(),
             &store,
             &paid,
             AFTER_CLOSE,
@@ -3189,7 +3198,9 @@ fn an_extended_read_over_regular_coverage_asks_the_premarket_and_a_settle() {
         limit: None,
     };
     let (_tmp, store) = store();
-    let rth = serve_over(&vendor, &store, &ask(EquitySession::Regular), AFTER_CLOSE)
+    // Past the extended close: the tape's silent tail is held ([`returned_through`]).
+    let night = AFTER_CLOSE + 4 * HOUR;
+    let rth = serve_over(&vendor, &store, &ask(EquitySession::Regular), night)
         .expect("the vendor answers");
     assert_eq!(
         rth.dataset_id.as_deref(),
@@ -3215,7 +3226,7 @@ fn an_extended_read_over_regular_coverage_asks_the_premarket_and_a_settle() {
         "regular coverage holds its minutes of the extended view"
     );
 
-    let wide = serve_over(&vendor, &store, &ask(EquitySession::Extended), AFTER_CLOSE)
+    let wide = serve_over(&vendor, &store, &ask(EquitySession::Extended), night)
         .expect("the vendor answers");
     assert_eq!(wide.dataset_id, rth.dataset_id, "one series");
     assert_eq!(wide.rows.len(), 60);
@@ -3226,7 +3237,7 @@ fn an_extended_read_over_regular_coverage_asks_the_premarket_and_a_settle() {
         ("bars:alpaca:AAPL:1m:split-spinoff", 60)
     );
     assert_eq!(held.held(), &[(premarket, MINUTE - 60 + 3_600)]);
-    let again = serve_over(&vendor, &store, &ask(EquitySession::Regular), AFTER_CLOSE)
+    let again = serve_over(&vendor, &store, &ask(EquitySession::Regular), night)
         .expect("the store answers");
     assert_eq!(vendor.asked().len(), 2, "the store answered");
     assert_eq!(
@@ -7210,7 +7221,7 @@ async fn a_metered_close_buys_nothing_unpriced() {
     assert_eq!(spent(&hub), Decimal::ONE);
 }
 
-/// Alpaca's SIP equity bars answer only to `now - 960 s`, so its closer asks
+/// Alpaca's SIP equity bars on Basic answer only to `now - 960 s`, so its closer asks
 /// no earlier than the session close plus that lag: a read before it would
 /// store a bar cut short of the close.
 #[tokio::test(start_paused = true)]
@@ -7221,8 +7232,9 @@ async fn an_alpaca_close_waits_out_its_ceiling() {
     let close = TODAY + 20 * HOUR;
     let start = tokio::time::Instant::now();
     let hub = closing_hub_on(taji_alpaca::provider(), close + 60, &store, &vendor);
+    hub.seat_grants(taji_alpaca::provider(), taji_alpaca::source::plan(false));
     let mut feed = hub
-        .stream(&daily_wires(&names(2)), &Policy::default())
+        .stream(&daily_wires(&names(2)), &lagged())
         .expect("linked");
 
     let mut rows = Vec::new();
@@ -9225,8 +9237,132 @@ fn a_basic_keys_sip_history_ends_short_of_now() {
     }
 }
 
-/// Alpaca's bars ceiling is SIP's: an equity read stops [`SIP_CLIP_SECS`]
-/// short of now, a crypto pair's runs to now.
+/// Where a fetch holds to ([`returned_through`]): a dense answer at its
+/// newest row's end and its quiet while its tail's session is open; a thin
+/// one, a tail past a session close and a metered provider's at the span's end.
+#[test]
+fn an_intraday_answer_holds_to_its_newest_row_while_dense() {
+    let on = ("AAPL", InstrumentClass::Equity, EquitySession::Regular);
+    let minutes = |keep: &dyn Fn(i64) -> bool, from: i64, n: i64| -> Vec<OHLCV> {
+        (0..n)
+            .filter(|i| keep(*i))
+            .map(|i| daily(from + i * 60, 1.0))
+            .collect()
+    };
+    let close = TIER_OPEN + 23_400;
+    let (alpaca, databento) = (taji_alpaca::provider(), taji_databento::provider());
+    let silent = (TIER_OPEN, TIER_OPEN + 6_000);
+    let past_close = (close - 7_200, close + 1_800);
+    let rows = [
+        (
+            "dense",
+            alpaca,
+            silent,
+            minutes(&|_| true, TIER_OPEN, 90),
+            TIER_OPEN + 5_400,
+        ),
+        (
+            "dense, a 3-minute hole its quiet",
+            alpaca,
+            silent,
+            minutes(&|i| !(40..43).contains(&i), TIER_OPEN, 90),
+            TIER_OPEN + 5_400 + 180,
+        ),
+        (
+            "thin",
+            alpaca,
+            silent,
+            minutes(&|i| i % 3 == 0, TIER_OPEN, 90),
+            silent.1,
+        ),
+        (
+            "past a close",
+            alpaca,
+            past_close,
+            minutes(&|_| true, close - 7_200, 120),
+            past_close.1,
+        ),
+        (
+            "metered",
+            databento,
+            silent,
+            minutes(&|_| true, TIER_OPEN, 90),
+            silent.1,
+        ),
+    ];
+    for (case, provider, span, bars, held) in rows {
+        let at = span.1;
+        let grants = Grants::default();
+        assert_eq!(
+            returned_through(on, Timeframe::OneMinute, provider, &grants, span, &bars, at),
+            held,
+            "{case}"
+        );
+    }
+}
+
+/// A future's history 700 s late against Yahoo's 660 s clip holds only to
+/// its newest row, so the minute not out yet is asked again; one inside the
+/// clip holds to the ceiling.
+#[test]
+fn a_history_later_than_its_clip_holds_only_to_its_newest_row() {
+    let now = MINUTE + 2 * HOUR;
+    let ask = HistoryAsk {
+        item: Subject::of_row(InstrumentClass::Future, "ESZ26").expect("ESZ26"),
+        timeframe: Timeframe::OneMinute,
+        from: now - 2 * HOUR,
+        to: now,
+        adjustment: Adjustment::Raw,
+        session: EquitySession::Regular,
+        limit: None,
+    };
+    for (late, held) in [(700, now - 720), (600, now - 660)] {
+        let (_tmp, store) = store();
+        let tape = |_, from: i64, to: i64| {
+            Ok((from..to)
+                .step_by(60)
+                .filter(|t| t + 60 <= now - late)
+                .map(|t| daily(t, 1.0))
+                .collect())
+        };
+        let (yahoo, paid) = (taji_yahoo::provider(), Paid::default());
+        serve(&ask, yahoo, &store, &paid, now, (None, None), false, &tape).expect("the bars");
+        let taped = HistoryAsk {
+            session: ask.session.tape(InstrumentClass::Future, ask.timeframe),
+            ..ask.clone()
+        };
+        let series = found(&taped, Some(yahoo), &store).expect("the series");
+        assert_eq!(
+            series.held().last().map(|span| span.1),
+            Some(held),
+            "late {late}"
+        );
+    }
+}
+
+/// A plan's lateness sets what a provider holds by now ([`held_through`]):
+/// Alpaca on Basic, its 900 s and a minute bar; on ATP, to now.
+#[test]
+fn a_delayed_plan_holds_its_lateness_and_a_bar_short_of_now() {
+    let alpaca = taji_alpaca::provider();
+    let on = ("AAPL", InstrumentClass::Equity, EquitySession::Regular);
+    for (atp, through) in [(false, MINUTE - 960), (true, MINUTE)] {
+        let grants = Grants::default().with_probed(alpaca, taji_alpaca::source::plan(atp));
+        assert_eq!(
+            held_through(alpaca, on, Interval::OneMinute, &grants, MINUTE),
+            through,
+            "atp {atp}"
+        );
+        assert_eq!(
+            held_from(alpaca, InstrumentClass::Equity, &grants, through),
+            MINUTE,
+            "atp {atp}"
+        );
+    }
+}
+
+/// Alpaca's bars ceiling on Basic is its plan's: an equity read stops
+/// [`SIP_CLIP_SECS`] short of now, a crypto pair's runs to now.
 #[test]
 fn alpacas_bars_ceiling_clips_sip_only() {
     let now = taji_types::clock::now().as_second();
@@ -21131,8 +21267,10 @@ fn a_series_held_in_two_sessions_is_one_held_entry() {
         limit: None,
     };
     let (_tmp, store) = store();
+    // Past the extended close: the tape's silent tail is held ([`returned_through`]).
     for session in [EquitySession::Regular, EquitySession::Extended] {
-        serve_over(&vendor, &store, &ask(session), AFTER_CLOSE).expect("the vendor answers");
+        serve_over(&vendor, &store, &ask(session), AFTER_CLOSE + 4 * HOUR)
+            .expect("the vendor answers");
     }
     let held = get::held_spans(&store.root, Some(DataProduct::Bars), &[]);
     assert_eq!(held.len(), 1, "{held:?}");

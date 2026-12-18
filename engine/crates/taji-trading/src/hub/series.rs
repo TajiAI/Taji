@@ -1301,9 +1301,13 @@ impl Series {
         let symbol = self.ask.symbol.key();
         let on = (symbol.as_str(), class, self.ask.session);
         let interval = Interval::of_item(tf, &self.ask.symbol);
-        let through = super::held_through(provider, on, interval, self.hub.wall());
+        let grants = &self.hub.grants();
+        let through = super::held_through(provider, on, interval, grants, self.hub.wall());
         let boundary = super::tier_ceil(super::tape(on, interval), interval, end);
-        (through >= end, super::held_from(provider, class, boundary))
+        (
+            through >= end,
+            super::held_from(provider, class, grants, boundary),
+        )
     }
 
     /// Whether every provider `gap` of `tf`'s level waits on

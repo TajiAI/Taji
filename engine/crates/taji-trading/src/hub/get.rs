@@ -627,6 +627,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
         reason: "bars take a timeframe".into(),
     })?;
     super::read::sessioned(g, timeframe)?;
+    let grants = &plane.grants();
     let basis = compose::basis(g, policy);
     let members: Vec<Vec<Member>> = (g.symbols.iter())
         .map(|symbol| compose::members(plane, store, g, policy, symbol, (to, now)))
@@ -636,7 +637,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
     let plans = || -> Vec<(&Subject, Plan)> {
         (g.symbols.iter())
             .map(|symbol| {
-                let plan = compose::plan(store, g, policy, symbol, to, &[]);
+                let plan = compose::plan(store, g, policy, symbol, to, &[], grants);
                 (symbol, plan)
             })
             .collect()
@@ -653,7 +654,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
             let (mut parts, mut lost) = (Vec::new(), Vec::new());
             let filled = compose::fill(plane, store, g, policy, symbol, to, members).await?;
             let asking = compose::asking(members, &filled.refused);
-            let plan = compose::plan(store, g, policy, symbol, to, &asking);
+            let plan = compose::plan(store, g, policy, symbol, to, &asking, grants);
             let missing = |error| Missing {
                 product: DataProduct::Bars,
                 symbol: symbol.clone(),
@@ -765,6 +766,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
                                                 provider,
                                                 (&symbol.key(), class, g.session_for(class)),
                                                 Interval::of_item(timeframe, symbol),
+                                                grants,
                                                 series.fetched_at_utc,
                                             )
                                     })
@@ -786,7 +788,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
             };
             let asked = tail.symbol.clone();
             let at = read_at(g, &asked, timeframe, tail.from, to)?;
-            let plan = compose::plan(store, g, policy, &asked, tail.from, &[]);
+            let plan = compose::plan(store, g, policy, &asked, tail.from, &[], grants);
             match read_one(store, &held, policy, &asked, &plan, at) {
                 Ok(part) => answer.parts.push(part),
                 Err(error) => answer.missing.push(Missing {

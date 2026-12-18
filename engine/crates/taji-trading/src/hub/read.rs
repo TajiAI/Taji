@@ -43,7 +43,7 @@ use taji_types::{Adjustment, OHLCV, Timeframe};
 use super::products::{ProductRefusal, Refused, Unit};
 use super::series::Day;
 use super::store::{Paid, Store};
-use super::{History, HistoryAsk, HistoryPlane, Hub, products};
+use super::{History, HistoryAsk, HistoryPlane, Hub, grants, products};
 #[cfg(any(test, feature = "test-support"))]
 use super::{held, lock};
 use super::{plugin, source, stream};
@@ -198,6 +198,7 @@ impl Hub {
                 g,
                 now,
                 cut,
+                self.grants(),
                 move |class, asked: Vec<Subject>, span: Span| async move {
                     self.bars_on(g, policy, paid, class, &asked, &span, now)
                         .await
@@ -497,7 +498,7 @@ impl Hub {
             .and_then(|provider| {
                 Some((
                     provider,
-                    products::uncovered(ask, provider, &self.store, now)?,
+                    products::uncovered(ask, provider, &self.grants(), &self.store, now)?,
                 ))
             });
         match gap {
@@ -939,6 +940,7 @@ impl Hub {
             held.as_ref(),
             interval,
             provider,
+            &self.grants(),
             (&symbol.to_uppercase(), ask.class()?, ask.session),
             (ask.from, ask.to),
             now,
@@ -1592,6 +1594,8 @@ pub(super) struct Span {
     /// The read; each class's session is its [`Get::session_for`].
     ask: Get,
     adjustment: Option<Adjustment>,
+    /// The plans a tail's provider ceiling is read under ([`super::ceiling`]).
+    grants: grants::Grants,
 }
 
 impl Span {
@@ -1632,6 +1636,7 @@ impl Span {
             now,
             ask: g.clone(),
             adjustment: g.adjustment,
+            grants: grants::Grants::default(),
         })
     }
 
@@ -1767,7 +1772,9 @@ impl Span {
         let Some(limit) = self.tail else {
             return (self.from, self.to);
         };
-        let ceiling = provider.map_or(i64::MAX, |p| super::ceiling(p, class, self.now));
+        let ceiling = provider.map_or(i64::MAX, |p| {
+            super::ceiling(p, class, &self.grants, self.now)
+        });
         let clock = self.to.min(self.now).min(ceiling);
         let (tf, session) = (self.timeframe, self.ask.session_for(class));
         // The forming bar is the wall clock's alone: a `to` before now, past
@@ -1822,17 +1829,20 @@ type Grouped = Result<Vec<Result<Part, ReadError>>, ReadError>;
 
 /// A bars read: `g.symbols` grouped by class (and by a vendor's own symbology,
 /// which routes alone), each group through `group`, assembled in the asked
-/// order, each part and miss echoing its item; `cut` drops each running bar.
+/// order, each part and miss echoing its item; `cut` drops each running bar;
+/// a tail's provider ceiling is read under `grants`.
 /// A spread is read as its legs, each an option, and folded by [`net_bars`]:
 /// no provider serves a spread as such. A leg's refusal is the spread's.
 async fn bars<F: Future<Output = Grouped>>(
     g: &Get,
     now: i64,
     cut: bool,
+    grants: grants::Grants,
     mut group: impl FnMut(InstrumentClass, Vec<Subject>, Span) -> F,
 ) -> Result<Answer, ReadError> {
     let span = Span {
         cut,
+        grants,
         ..Span::of(g, now)?
     };
     let leg = |leg: &Leg| Subject::Instrument(leg.instrument.clone());
@@ -2343,33 +2353,39 @@ pub(super) fn held_bars_at(
     }
     fields(g)?;
     // Nothing here waits, so the future is ready on its first poll.
-    bars(g, now, cut, |class, asked: Vec<Subject>, span: Span| {
-        let found: Vec<Result<Part, ReadError>> = asked
-            .iter()
-            .map(|asked| {
-                let symbol = asked.key();
-                span.held(store, asked, class, policy.provider)
-                    .and_then(|found| {
-                        found.ok_or_else(|| ReadError::NotServed {
-                            tried: Vec::new(),
-                            product: DataProduct::Bars,
-                            class: Some(class),
-                            skipped: Vec::new(),
-                            reason: format!("no source for {symbol}"),
+    bars(
+        g,
+        now,
+        cut,
+        grants::Grants::default(),
+        |class, asked: Vec<Subject>, span: Span| {
+            let found: Vec<Result<Part, ReadError>> = asked
+                .iter()
+                .map(|asked| {
+                    let symbol = asked.key();
+                    span.held(store, asked, class, policy.provider)
+                        .and_then(|found| {
+                            found.ok_or_else(|| ReadError::NotServed {
+                                tried: Vec::new(),
+                                product: DataProduct::Bars,
+                                class: Some(class),
+                                skipped: Vec::new(),
+                                reason: format!("no source for {symbol}"),
+                            })
                         })
-                    })
-                    .and_then(|found| {
-                        bars_part(asked, class, policy.provider, &span, found, g.limit, now)
-                    })
+                        .and_then(|found| {
+                            bars_part(asked, class, policy.provider, &span, found, g.limit, now)
+                        })
+                })
+                .collect();
+            std::future::ready(match found.iter().find_map(|f| f.as_ref().err()) {
+                Some(e) if found.iter().all(Result::is_err) => {
+                    Err(first_refusal(&found).unwrap_or_else(|| e.clone()))
+                }
+                _ => Ok(found),
             })
-            .collect();
-        std::future::ready(match found.iter().find_map(|f| f.as_ref().err()) {
-            Some(e) if found.iter().all(Result::is_err) => {
-                Err(first_refusal(&found).unwrap_or_else(|| e.clone()))
-            }
-            _ => Ok(found),
-        })
-    })
+        },
+    )
     .now_or_never()
     .expect("a held read never waits")
 }
@@ -2772,6 +2788,7 @@ pub fn bars_answer(g: &Get, provider: Option<ProviderId>, rows: &[OHLCV]) -> Ans
         now: 0,
         ask: g.clone(),
         adjustment: None,
+        grants: grants::Grants::default(),
     };
     let parts = g
         .symbols
@@ -2905,6 +2922,7 @@ pub async fn read_over(
         g,
         now,
         true,
+        grants::Grants::default(),
         move |class, asked: Vec<Subject>, span: Span| async move {
             let span = &span;
             let provider = policy.provider;
@@ -2953,6 +2971,7 @@ pub async fn read_over(
                                 super::serve(
                                     &history,
                                     p,
+                                    &grants::Grants::default(),
                                     store,
                                     paid,
                                     now,
