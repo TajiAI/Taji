@@ -927,7 +927,6 @@ automation = "No control."
             }),
             again: None,
             record: None,
-            handoff: false,
             opens: Vec::new(),
             hosts: Vec::new(),
         }
@@ -2209,7 +2208,6 @@ fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", h
             }),
             again: None,
             record: None,
-            handoff: false,
             opens: Vec::new(),
             hosts: Vec::new(),
         };

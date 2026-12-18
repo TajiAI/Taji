@@ -20,7 +20,7 @@ export const isFree = (row: string): boolean => provider(row)?.free === true;
 
 /** What only the device Taji runs on can do for `form`: a sign-in that returns to its browser, or pairing a phone. */
 export const deviceOnly = (form: LinkForm): "sign_in" | "pair" | null =>
-  form.post?.route === "remote/link" ? "pair" : form.opens.length > 0 || form.handoff ? "sign_in" : null;
+  form.post?.route === "remote/link" ? "pair" : form.opens.length > 0 ? "sign_in" : null;
 
 /** A board row's door: its plugin's first served form, or null for a row this window cannot link. */
 export const formOf = (row: string, forms: LinkForm[]): Form | null => forms.find((one) => one.plugin === row)?.form ?? null;
@@ -103,9 +103,8 @@ export function linkPost(form: LinkForm, typed: Record<string, string>, again = 
 
 /**
  * The verdict `link.last` holds for the link posted at `since` (epoch ms) that seals `record`, once it is no longer in
- * flight; null before, and for a form with no record (a data key, whose answer is its verdict). A handoff's post only
- * starts `link.ts`, which posts what it captures, so `link.last` is its only verdict; for the others, the verdict of a
- * post whose fetch dropped while the kernel still linked. The kernel stamps to the second, so the post's own second counts.
+ * flight; null before, and for a form with no record (a data key, whose answer is its verdict). It is the
+ * verdict of a post whose fetch dropped while the kernel still linked. The kernel stamps to the second, so the post's own second counts.
  */
 export function settled(
   record: string | null,

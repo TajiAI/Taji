@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use taji_plugin::BoxFuture;
-use taji_plugin::launch::{Refused, Run, Sidecar};
+use taji_plugin::launch::{Refused, Run, Sidecar, Stdin};
 use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::{DownState, Downed};
 use tokio::sync::{Notify, mpsc, watch};
@@ -204,6 +204,8 @@ pub(crate) struct Shared {
     reopen: Notify,
     /// Reopen while signed out: the shown window to the front.
     front: Notify,
+    /// The helpers started and not yet exited: each closes its Chrome before it exits, so none alive is no Chrome.
+    helpers: watch::Sender<usize>,
     /// The running task; `None` while stopped. Held across each write of `down`, so a write by a task being aborted
     /// cannot land after [`Shared::stop`] cleared it.
     task: Mutex<Option<AbortHandle>>,
@@ -238,6 +240,7 @@ impl Shared {
             shown: Mutex::default(),
             reopen: Notify::new(),
             front: Notify::new(),
+            helpers: watch::Sender::new(0),
             task: Mutex::default(),
             moved: Mutex::default(),
             ready: Mutex::default(),
@@ -274,17 +277,16 @@ impl Shared {
         }
     }
 
-    /// Whether the window runs: started and not stopped.
     /// Whether Chrome's profile for the window exists, which holds Robinhood's sign-in.
     pub(crate) fn signed_in(&self) -> bool {
         self.dir.join("profile").exists()
     }
 
-    /// Removes the profile and layout once the window's task has ended, which closes Taji's Chrome; an error,
-    /// removing nothing, if it still runs after 10 s.
+    /// Removes the profile and layout once the window's task has ended and every helper it started has exited, its
+    /// Chrome closed with it; an error, removing nothing, if either still runs after 10 s.
     pub(crate) async fn sign_out(&self) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.running() {
+        while self.running() || *self.helpers.borrow() > 0 {
             if Instant::now() >= deadline {
                 return Err(
                     "Chrome still holds the Legend profile; quit it and sign out again".into(),
@@ -318,6 +320,7 @@ impl Shared {
         }
     }
 
+    /// Whether the window runs: started and not stopped.
     pub(crate) fn running(&self) -> bool {
         locked(&self.task).is_some()
     }
@@ -366,7 +369,7 @@ impl Shared {
         *task = Some(spawn(Box::pin(run(self.clone()))));
     }
 
-    /// The task aborted, so its `Run` drops and the supervisor closes Chrome; not down, the stream lapsed. The
+    /// The task aborted, so its helper is ended and closes Chrome, its exit awaited apart; not down, the stream lapsed. The
     /// profile stays, so the next start needs no sign-in.
     pub(crate) fn stop(&self) {
         let mut task = locked(&self.task);
@@ -466,13 +469,52 @@ impl Shared {
         }
     }
 
-    /// The helper started on the profile and the install's port, or the supervisor's words.
-    async fn launch(&self) -> Result<Run, String> {
+    /// The helper started on the profile and the install's port, counted until it exits, or the supervisor's words.
+    async fn launch(&self) -> Result<(Run, Helper), String> {
         let port = port(&self.dir).map_err(|e| e.to_string())?;
         let profile = self.dir.join("profile").to_string_lossy().into_owned();
-        (self.sidecar.start([profile, port.to_string()]).await).map_err(|refused| match refused {
-            Refused::Off(words) | Refused::Missing(words) => words,
-        })
+        let run =
+            (self.sidecar.start([profile, port.to_string()]).await).map_err(
+                |refused| match refused {
+                    Refused::Off(words) | Refused::Missing(words) => words,
+                },
+            )?;
+        self.helpers.send_modify(|n| *n += 1);
+        Ok((run, Helper(self.helpers.clone())))
+    }
+}
+
+/// One helper counted in [`Shared::helpers`] until dropped, once its exit is read.
+struct Helper(watch::Sender<usize>);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
+}
+
+/// A helper's run as [`io`] holds it: dropped before its exit (the task aborted), it is ended on a task of its own,
+/// as the supervisor ends a dropped run, and counted until that end is read.
+struct Held {
+    run: Option<Run>,
+    stdin: Option<Stdin>,
+    helper: Option<Helper>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let (Some(run), stdin, helper) = (self.run.take(), self.stdin.take(), self.helper.take())
+        else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let ended = run.ending().await;
+                log::info!("robinhood: the window's helper ended ({:?})", ended.status);
+                // After the run, so the end is asked before the helper sees its stdin close.
+                drop((stdin, helper));
+            });
+        }
     }
 }
 
@@ -559,16 +601,16 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
     }
 }
 
-/// The window task: one Chrome life after another, each run again after a wait or by Reopen. A dropped task drops
-/// its `Run`, and the supervisor closes Chrome.
+/// The window task: one Chrome life after another, each run again after a wait or by Reopen. A dropped task ends
+/// its helper, which closes Chrome.
 pub(crate) async fn run(shared: Arc<Shared>) {
     let mut orders = shared.inbox.lock().await;
     let mut rows = Rows::load(&shared.dir);
     let mut tries = 0;
     loop {
         shared.set(Health::Starting);
-        let run = match shared.launch().await {
-            Ok(run) => run,
+        let (run, helper) = match shared.launch().await {
+            Ok(launched) => launched,
             Err(words) => {
                 let health = Health::Closed(Some(words));
                 shared.set(health.clone());
@@ -576,7 +618,7 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 continue;
             }
         };
-        let (life, _tasks) = Life::begin(&shared, run);
+        let (life, _tasks) = Life::begin(&shared, run, helper);
         loop {
             let health = tokio::select! {
                 health = page(&shared, &life, &mut orders, &mut rows) => health,
@@ -634,7 +676,7 @@ struct Life {
 impl Life {
     /// The client over `run`: one task writes its lines to stdin, then feeds stdout's to the client and, at their
     /// end, reads the exit; another pumps the client's events. Both end with the returned set.
-    fn begin(shared: &Arc<Shared>, run: Run) -> (Arc<Life>, JoinSet<()>) {
+    fn begin(shared: &Arc<Shared>, run: Run, helper: Helper) -> (Arc<Life>, JoinSet<()>) {
         let (out, lines) = mpsc::channel(64);
         let (feed, inp) = mpsc::channel(1024);
         let (cdp, events) = Cdp::new(out, inp);
@@ -650,7 +692,7 @@ impl Life {
             parked_at: Mutex::default(),
         });
         let mut tasks = JoinSet::new();
-        tasks.spawn(io(run, lines, feed, life.clone()));
+        tasks.spawn(io(run, helper, lines, feed, life.clone()));
         tasks.spawn(pump(shared.clone(), life.clone(), events));
         (life, tasks)
     }
@@ -876,14 +918,21 @@ fn text(reply: &Value, key: &str) -> Result<String, Health> {
 /// The helper's lines both ways; at stdout's end the client closes and its exit is read.
 async fn io(
     run: Run,
+    helper: Helper,
     mut lines: mpsc::Receiver<String>,
     feed: mpsc::Sender<String>,
     life: Arc<Life>,
 ) {
     let (stdin, run) = run.split();
-    // Declared before `run`, so dropped after it: a stdin closed first ends the helper on its own, counted.
-    let mut stdin = stdin;
-    let mut run = run;
+    // The stdin is dropped after the run: a stdin closed first ends the helper on its own, counted.
+    let mut held = Held {
+        run: Some(run),
+        stdin: Some(stdin),
+        helper: Some(helper),
+    };
+    let (Some(run), Some(stdin)) = (held.run.as_mut(), held.stdin.as_mut()) else {
+        unreachable!("both held above");
+    };
     let write = async {
         while let Some(line) = lines.recv().await {
             if stdin.send(&line).await.is_err() {
@@ -905,6 +954,8 @@ async fn io(
         ended = read => ended,
         () = write => unreachable!("the write loop never ends"),
     };
+    held.run = None;
+    held.helper = None;
     log::info!(
         "robinhood: the window's helper exited ({:?}{})",
         ended.status,
@@ -914,16 +965,25 @@ async fn io(
 }
 
 /// A page Taji did not open, 1 s on (`createTarget`'s reply may trail its `targetCreated`), given to the person's
-/// Chrome by the helper; the client refuses Taji's own.
+/// Chrome by the helper where it is a web page, and closed; the client refuses Taji's own.
 async fn hand_over(life: Arc<Life>, target: String) {
     sleep(Duration::from_secs(1)).await;
     match (life.cdp)
         .call(Method::TajiHandOver, json!({"targetId": target}), None)
         .await
     {
-        Ok(_) => log::info!("robinhood: a page Taji did not open went to your Chrome"),
+        Ok(answer) => log::info!("robinhood: {}", handed_over(&answer)),
         Err(CdpError::Refused(_)) => {}
         Err(e) => log::warn!("robinhood: a page Taji did not open was not handed over: {e:?}"),
+    }
+}
+
+/// What became of a page the helper answered a hand-over for: opened in the person's Chrome, or only closed.
+fn handed_over(answer: &Value) -> &'static str {
+    if answer["opened"] == true {
+        "a page Taji did not open went to your Chrome"
+    } else {
+        "a page Taji did not open was closed"
     }
 }
 
@@ -1688,7 +1748,7 @@ impl Rows {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use taji_plugin::BoxFuture;
@@ -1703,7 +1763,8 @@ mod tests {
     use super::*;
 
     const LOGIN: &str = "https://robinhood.com/login?redirect_to=%2Flegend";
-    const LAYOUT: &str = "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
+    pub(crate) const LAYOUT: &str =
+        "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
     const CLOSED: &str = "Robinhood's window closed";
     const SIGNED_OUT: &str = "Sign in to Robinhood in Taji's Chrome window";
 
@@ -1731,7 +1792,7 @@ mod tests {
     }
 
     /// A message to the fake Chrome: an event line to write, or its end (exit 3, as the helper's on Chrome's).
-    enum Say {
+    pub(crate) enum Say {
         Event(Value),
         Quit,
     }
@@ -1739,7 +1800,7 @@ mod tests {
     /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`, which
     /// a navigation to a layout moves.
     #[derive(Default)]
-    struct Chrome {
+    pub(crate) struct Chrome {
         url: Arc<Mutex<String>>,
         /// The window's `windowState`; a rectangle on one not `normal` is refused, as Chrome does.
         state: Arc<Mutex<String>>,
@@ -1751,7 +1812,7 @@ mod tests {
         asked: AtomicUsize,
         anew: AtomicUsize,
         /// The chart's symbol button on the fake Legend page; none, no chart.
-        symbol: Arc<Mutex<String>>,
+        pub(crate) symbol: Arc<Mutex<String>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
         /// A dialog on the page: whether it survives Escape.
@@ -1760,6 +1821,8 @@ mod tests {
         at: Arc<Mutex<(i64, i64)>>,
         /// `Browser.getVersion`'s `product`.
         product: Arc<Mutex<String>>,
+        /// How long Chrome takes to exit once its stdin closes, as it flushes its profile.
+        linger: Arc<Mutex<Duration>>,
     }
 
     /// Where macOS leaves a window parked off every screen.
@@ -1781,7 +1844,7 @@ mod tests {
             let (stdin, program_in) = duplex(1 << 16);
             let (mut program_out, stdout) = duplex(1 << 16);
             let (exited, exit) = oneshot::channel();
-            let (kill, _) = oneshot::channel();
+            let (kill, mut killed) = oneshot::channel::<Duration>();
             let (say, mut said) = mpsc::unbounded_channel();
             *self.say.lock().unwrap() = Some(say);
             let url = self.url.clone();
@@ -1792,14 +1855,24 @@ mod tests {
             let dialog = self.dialog.clone();
             let at = self.at.clone();
             let product = self.product.clone();
+            let linger = self.linger.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(program_in).lines();
+                let mut asked = false;
                 loop {
                     let reply = tokio::select! {
                         line = lines.next_line() => match line {
                             Ok(Some(line)) => serde_json::from_str::<Value>(&line).unwrap(),
                             _ => break,
                         },
+                        // The supervisor closes the program's stdin itself for a run's end asked by its drop.
+                        wait = &mut killed, if !asked => {
+                            asked = true;
+                            if wait.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         say = said.recv() => match say {
                             Some(Say::Event(ev)) => ev,
                             Some(Say::Quit) | None => break,
@@ -1884,6 +1957,8 @@ mod tests {
                 }
                 drop(program_out);
                 ended.fetch_add(1, Ordering::SeqCst);
+                let linger = *linger.lock().unwrap();
+                sleep(linger).await;
                 let _ = exited.send(Ended {
                     status: Some(3),
                     why: None,
@@ -1899,7 +1974,7 @@ mod tests {
     }
 
     impl Chrome {
-        fn at(url: &str) -> Arc<Self> {
+        pub(crate) fn at(url: &str) -> Arc<Self> {
             Arc::new(Chrome {
                 url: Arc::new(Mutex::new(url.into())),
                 ..Chrome::default()
@@ -1920,7 +1995,7 @@ mod tests {
                 .collect()
         }
 
-        fn say(&self, say: Say) {
+        pub(crate) fn say(&self, say: Say) {
             let _ = self.say.lock().unwrap().as_ref().unwrap().send(say);
         }
     }
@@ -1930,7 +2005,7 @@ mod tests {
     }
 
     /// The window over `chrome`, not started; the directory lives as long as the test.
-    fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
+    pub(crate) fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", chrome.clone());
         let shared = Arc::new(Shared {
@@ -1969,19 +2044,50 @@ mod tests {
         root
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn sign_out_removes_the_profile_and_layout_once_chrome_lets_go() {
-        let (shared, dir) = window(&Arc::default());
+    /// The window on and signed in over a Chrome that takes `linger` to exit, then switched off as the kernel does
+    /// before a sign-out: its task stopped at once, its helper still ending.
+    async fn switched_off(
+        linger: Duration,
+    ) -> (Arc<Chrome>, Arc<Shared>, tempfile::TempDir, PathBuf) {
+        let chrome = Chrome::at(LOGIN);
+        *chrome.linger.lock().unwrap() = linger;
+        let (shared, dir) = window(&chrome);
         let root = locked_profile(&dir);
-        *locked(&shared.task) = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
-        let later = shared.clone();
-        tokio::spawn(async move {
-            sleep(Duration::from_secs(2)).await;
-            later.stop();
+        start(&shared, &Arc::default());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1);
+        shared.stop();
+        assert!(!shared.running());
+        (chrome, shared, dir, root)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sign_out_removes_the_profile_and_layout_once_chrome_has_exited() {
+        let (chrome, shared, _dir, root) = switched_off(Duration::from_secs(3)).await;
+        let signing_out = tokio::spawn({
+            let shared = shared.clone();
+            async move { shared.sign_out().await }
         });
-        shared.sign_out().await.unwrap();
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(chrome.ended.load(Ordering::SeqCst), 1, "its stdin closed");
+        assert!(
+            root.join("profile").exists() && root.join("layout").exists(),
+            "removed while Chrome was still exiting"
+        );
+        signing_out.await.unwrap().unwrap();
         assert!(!root.join("profile").exists() && !root.join("layout").exists());
         assert!(!shared.signed_in());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sign_out_while_chrome_still_runs_at_10_s_removes_nothing() {
+        let (_chrome, shared, _dir, root) = switched_off(Duration::from_secs(30)).await;
+        let err = shared.sign_out().await.unwrap_err();
+        assert_eq!(
+            err,
+            "Chrome still holds the Legend profile; quit it and sign out again"
+        );
+        assert!(root.join("profile").exists() && root.join("layout").exists());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1998,9 +2104,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stale_lock_with_no_window_running_is_removed() {
+    async fn a_stale_lock_with_no_chrome_alive_is_removed() {
         let (shared, dir) = window(&Arc::default());
         let root = locked_profile(&dir);
+        shared.sign_out().await.unwrap();
+        assert!(!root.join("profile").exists() && !root.join("layout").exists());
+
+        let (_chrome, shared, _dir, root) = switched_off(Duration::ZERO).await;
         shared.sign_out().await.unwrap();
         assert!(!root.join("profile").exists() && !root.join("layout").exists());
     }
@@ -2013,7 +2123,7 @@ mod tests {
     }
 
     /// Taji's layout as stored by an earlier build.
-    fn keep_layout(dir: &tempfile::TempDir) {
+    pub(crate) fn keep_layout(dir: &tempfile::TempDir) {
         std::fs::create_dir_all(dir.path().join("robinhood-window")).unwrap();
         std::fs::write(
             dir.path().join("robinhood-window/layout"),
@@ -2035,7 +2145,7 @@ mod tests {
     }
 
     /// A page on Taji's layout read to ready: its layouts listed, then polled.
-    async fn to_ready(chrome: &Chrome) {
+    pub(crate) async fn to_ready(chrome: &Chrome) {
         sleep(Duration::from_secs(1)).await;
         let layouts = json!({"requestId": "L1", "request": {"method": "GET",
             "url": "https://api.robinhood.com/hippo/bw/layouts/"}});
@@ -2338,6 +2448,21 @@ mod tests {
             chrome.of("Taji.handOver"),
             [(json!({"targetId": "T2"}), Value::Null)]
         );
+    }
+
+    #[test]
+    fn a_page_the_helper_did_not_open_is_told_as_closed() {
+        assert_eq!(
+            handed_over(&json!({"opened": true})),
+            "a page Taji did not open went to your Chrome"
+        );
+        for answer in [json!({"opened": false}), json!({})] {
+            assert_eq!(
+                handed_over(&answer),
+                "a page Taji did not open was closed",
+                "{answer}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

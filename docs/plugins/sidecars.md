@@ -380,6 +380,7 @@ Every id the package's own `plugins/` directory holds, the four features include
 - **Memory outside its tree.** Each ceiling counts the physical footprint of the program's process tree: on macOS each process's own, on Linux its proportional share (`Pss`), on Windows its private bytes, so a file each process maps counts once at most. Memory held in a memfd or a file on a tmpfs, `/tmp` and `/dev/shm` included, is not counted.
 - **A key.** A sidecar or a child gets no relay, so a plugin that signs in reaches its hosts from its helpers without its key.
 - **A shut sandbox.** On a host whose sandbox does not hold, no process plugin starts, so none of its helpers. On Windows a child ask answers `503 sandbox` until its sandbox has been probed there.
+- **Bun on Windows.** A process plugin's `runtime = "bun"` row does not start on Windows, whose sandbox runs no Bun ([oven-sh/bun#48581](https://github.com/oven-sh/bun/issues/48581)); its log says so. A native program does.
 
 ## See also
 

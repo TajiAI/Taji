@@ -45,6 +45,8 @@ pub struct Held {
     pub off: Vec<ProviderId>,
     /// `Source::down` of each linked provider.
     pub down: Vec<(ProviderId, String)>,
+    /// [`Hub::downs`] of an option that is on.
+    pub option_down: Vec<Down>,
     /// The hub's [`Ties`].
     pub ties: &'static Ties,
 }
@@ -274,6 +276,9 @@ impl Hub {
             unseated: self.unseated(),
             off: self.off(),
             down,
+            option_down: (self.downs().into_iter())
+                .filter(|down| down.products.is_some())
+                .collect(),
             ties: self.ties,
         }
     }
@@ -906,7 +911,7 @@ fn why_not(
     }
     // The plan gates serve applies (`products` `entitled`), judged here so no
     // refusal names a provider whose fetch would refuse.
-    if let Some(why) = grants::why_not(&held.grants, p, class, g.product, span, policy.lagged) {
+    if let Some(why) = plan_why_not(held, p, class, g.product, span, policy.lagged) {
         return Some(why);
     }
     // Every other product's past is the store's to answer or refuse
@@ -977,6 +982,23 @@ fn why_not(
     None
 }
 
+/// [`grants::why_not`], but a product of an option that is on and down passed over with its down reason.
+fn plan_why_not(
+    held: &Held,
+    p: ProviderId,
+    class: InstrumentClass,
+    product: DataProduct,
+    span: Span,
+    lagged: bool,
+) -> Option<String> {
+    let why = grants::why_not(&held.grants, p, class, product, span, lagged)?;
+    Some(
+        (held.option_down.iter())
+            .find(|down| down.provider == p && down.reaches(class, product))
+            .map_or(why, |down| down.reason.clone()),
+    )
+}
+
 /// Why `p` does not stream `g`, in the order a tick stream has always said it.
 fn why_not_live(
     g: &Get,
@@ -1015,7 +1037,7 @@ fn why_not_live(
             grants::LIVE_ONLY
         ));
     }
-    if let Some(why) = grants::why_not(&held.grants, p, class, product, Span::Live, policy.lagged) {
+    if let Some(why) = plan_why_not(held, p, class, product, Span::Live, policy.lagged) {
         return Some(why);
     }
     // A full provider is passed over for a new symbol, so it overflows to the next ranked one.
@@ -1996,6 +2018,49 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A product only an option serves, refused by the plan, is passed over with the option's down reason while the
+    /// option is on and down; off, with the option named to switch on.
+    #[test]
+    fn an_option_on_but_down_passes_over_with_its_down_reason() {
+        crate::hub::plugin::seeded();
+        let rh = taji_robinhood::provider();
+        let refused = ClassGrant {
+            products: BTreeMap::from([(DataProduct::Bars, Access::Refused)]),
+            ..ClassGrant::default()
+        };
+        let off = Held {
+            grants: seated(Grants::default(), rh, &[(Future, refused)]),
+            ..held(&[rh])
+        };
+        let [window] = crate::hub::plugin::options(rh) else {
+            panic!("one option");
+        };
+        let down = Held {
+            option_down: vec![Down {
+                provider: rh,
+                state: crate::hub::plugin::DownState::Retrying,
+                reason: "Robinhood's window closed".into(),
+                reopen: true,
+                products: Some(window.products),
+            }],
+            ..off.clone()
+        };
+        let mes = Get {
+            timeframe: Some(Timeframe::OneMinute),
+            ..live(DataProduct::Bars, "continuous:@MES")
+        };
+        let why =
+            |held: &Held| reasons(&streamed(&mes, Future, &Policy::default(), held).unwrap_err());
+        assert_eq!(
+            why(&off),
+            [(
+                rh,
+                "Robinhood serves this with Robinhood Legend on".to_string()
+            )]
+        );
+        assert_eq!(why(&down), [(rh, "Robinhood's window closed".to_string())]);
     }
 
     /// A read one provider serves lists a switched-off provider that would

@@ -104,8 +104,8 @@ pub use get::{
     schema as answer_schema,
 };
 pub use plugin::{
-    bars_cap, book_scope, capacity, capped, declared_options, home as plugin_home, offer, opt_in,
-    options, sampled, seat, seats,
+    bars_cap, book_scope, capacity, capped, declared_options, home as plugin_home, offer, options,
+    sampled, seat, seats,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};
@@ -3267,14 +3267,6 @@ impl Hub {
         if hosts.is_empty() && source.facts().seat != plugin::Seat::Venue {
             return;
         }
-        if source.captured() {
-            let records = self.records();
-            let (state_dir, vault) = (&records.state_dir, records.vault.as_ref());
-            // A sign-in that does not read is forgotten there, and only that.
-            let (egress, p) = (&self.egress, p.wire());
-            let _ = crate::creds::admit_captured(egress, p, p, state_dir, vault, &hosts);
-            return;
-        }
         self.egress.flush();
         if let Some(venue) = Venue::from_wire(p.wire()).filter(|_| venue_provider(p)) {
             let records = self.records();
@@ -3997,20 +3989,9 @@ impl Hub {
             _ if venue_provider(*p) => {
                 want.contains(p) && (clients.iter().any(|(q, _)| q == p) || !sealed(p))
             }
-            Some(seat) if seat.anew() => self.record_reads(*p, &records),
+            Some(seat) if seat.anew() => self.data_key(*p, &records).is_ok(),
             _ => self.plugin(*p).is_ok(),
         })
-    }
-
-    /// Whether `p`'s record reads over `records`: a captured sign-in's pair,
-    /// else its data key.
-    fn record_reads(&self, p: ProviderId, records: &Records) -> bool {
-        if self.plugin(p).is_ok_and(|source| source.captured()) {
-            taji_secrets::pair::read(&records.state_dir, p.wire(), None, records.vault.as_deref())
-                .is_some()
-        } else {
-            self.data_key(p, records).is_ok()
-        }
     }
 
     /// [`Hub::source`]'s first for `item`'s live bars that holds a stream
@@ -5541,58 +5522,6 @@ impl Hub {
             Err(_) => (None, None),
         }
     }
-}
-
-/// `p`'s (refresh, device) pair captured off the user's own sign-in, admitted into
-/// `egress` under [`creds::CHECKING`](crate::creds::CHECKING) and proved
-/// ([`plugin::Source::check`]), blocking on `runtime`, through `hub`'s own
-/// source where one runs, else a fresh one off `vendors`; refused unless that
-/// source is [`plugin::Seat::Captured`]. Only a yes is sealed in `vault` and
-/// admitted under its own record, which takes what the check's grant sealed;
-/// the hub then seats it on the proved client, last among the linked
-/// providers.
-#[must_use]
-pub fn captured_link(
-    runtime: &tokio::runtime::Handle,
-    vendors: &Vendors,
-    hub: Option<&Hub>,
-    egress: &Egress,
-    vault: &Arc<UnlockedVault>,
-    p: ProviderId,
-    (refresh, device): (&str, &str),
-) -> KeyVerdict {
-    let refused = || KeyVerdict::Refused(format!("{} takes no captured sign-in", p.wire()));
-    let Some(source) = hub
-        .and_then(|hub| hub.plugin(p).ok())
-        .or_else(|| vendors.make(p))
-        .filter(|source| source.captured())
-    else {
-        return refused();
-    };
-    let hosts = source.hosts();
-    let _checked = Checked::new(egress.clone(), p.wire());
-    let (check, link) = (crate::creds::CHECKING, p.wire());
-    let login = crate::creds::admit_captured_pair(egress, link, check, refresh, device, &hosts);
-    let Some((verdict, _)) = runtime.block_on(source.check(&login)) else {
-        return refused();
-    };
-    if verdict != KeyVerdict::Accepted {
-        return verdict;
-    }
-    if !taji_secrets::pair::store(Some(vault), link, refresh, device) {
-        return KeyVerdict::Refused("the vault would not take the sign-in".into());
-    }
-    crate::creds::admit_captured_pair(egress, link, link, refresh, device, &hosts);
-    if let Some(hub) = hub {
-        *lock(&hub.vault) = Some(vault.clone());
-        hub.reseat(p);
-        let mut wanted = lock(&hub.wanted);
-        if wanted.contains(&p) {
-            wanted.retain(|q| *q != p);
-            wanted.push(p);
-        }
-    }
-    verdict
 }
 
 /// `p`'s check of an unsealed `key` ([`plugin::Source::check`]), blocking on

@@ -367,21 +367,6 @@ pub struct LinkCancelled {
     pub cancelled: String,
 }
 
-/// What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running.
-#[derive(Serialize, JsonSchema)]
-#[serde(untagged)]
-pub enum VenueStart {
-    Signed(VenueLinked),
-    Captured(WebStarted),
-}
-
-/// A captured provider's `taji-link`, running.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct WebStarted {
-    /// The provider's word.
-    pub started: String,
-}
-
 /// What `link/plugin/oauth` answers once a plugin's sign-in is sealed.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PluginSignedIn {
@@ -1086,7 +1071,7 @@ fn data_linked_over(
                         .is_some()
                 })
             }),
-            Seat::Key { .. } | Seat::Captured => data_key::present_at(state_dir, p),
+            Seat::Key { .. } => data_key::present_at(state_dir, p),
             Seat::Keyless | Seat::Asked => {
                 crate::plugin::signs_in(p).is_none() || data_key::present_at(state_dir, p)
             }
@@ -1549,60 +1534,6 @@ ALPACA_API_SECRET=s
         );
     }
 
-    /// A sealed captured sign-in's row has no tier, and is not expired while
-    /// no seated chain was refused as spent.
-    #[test]
-    fn a_captured_sign_in_reads_its_sources_row() {
-        static CAPTURED: Facts = Facts {
-            id: "row-captured",
-            seat: Seat::Captured,
-            ..Facts::NONE
-        };
-        static VENDORS: std::sync::OnceLock<taji_trading::hub::Vendors> =
-            std::sync::OnceLock::new();
-        let vendors = VENDORS.get_or_init(|| {
-            let make: Make = Arc::new(|| Arc::new(Declared(&CAPTURED)) as Arc<dyn Source>);
-            let mut vendors = taji_trading::hub::Vendors::default();
-            vendors
-                .add(vec![make], Vec::new(), Vec::new())
-                .expect("admitted");
-            vendors
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let vault = taji_secrets::VaultHandle::open(dir.path())
-            .and_then(|h| {
-                h.unlock(&taji_secrets::SecretBytes::from_slice(
-                    b"captured-link-test",
-                ))
-            })
-            .unwrap();
-        assert!(taji_secrets::pair::store(
-            Some(&vault),
-            "row-captured",
-            "refresh-FAKE",
-            "device-FAKE"
-        ));
-        let row = overlay(
-            &skeleton_at(dir.path(), &[], vendors, Vec::new),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &std::collections::BTreeSet::new(),
-            vendors,
-            taji_trading::hub::grants::Grants::default,
-            Vec::new,
-            |_| false,
-            |_| false,
-            |_, _| None,
-            |_| Vec::new(),
-        )["data"]["row-captured"]
-            .clone();
-        assert_eq!(
-            row,
-            json!({"enabled": true, "tier": null, "expired": false})
-        );
-    }
-
     /// A source that declares its facts and reads nothing.
     /// A linked provider that declares options is a `link.data` row while its data is on, each
     /// option with its switch and its state; one that declares none is not.
@@ -1753,8 +1684,7 @@ ALPACA_API_SECRET=s
 
     /// Each source is listed on what its seat declares, in `ties`' listed order
     /// and, past it, in `seats`' order: a keyless or asked one always, a venue's
-    /// or session's on a record of its venue, a key's or capture's on a record
-    /// under its id.
+    /// or session's on a record of its venue, a key's on a record under its id.
     #[test]
     fn data_linked_reads_each_sources_seat() {
         use taji_plugin::vendor::VenueFacts;
@@ -1767,11 +1697,6 @@ ALPACA_API_SECRET=s
         static ANEW: Facts = Facts {
             id: "seat-anew",
             seat: Seat::Key { anew: true },
-            ..Facts::NONE
-        };
-        static CAPTURED: Facts = Facts {
-            id: "seat-captured",
-            seat: Seat::Captured,
             ..Facts::NONE
         };
         static VENUE: VenueFacts = VenueFacts {
@@ -1788,7 +1713,7 @@ ALPACA_API_SECRET=s
         };
         // Only the sources a record decides are admitted: a keyless one admitted
         // would be linked on every device in this process's tests.
-        let makers: Vec<Make> = [&KEY, &ANEW, &CAPTURED]
+        let makers: Vec<Make> = [&KEY, &ANEW]
             .into_iter()
             .map(|facts| Arc::new(move || Arc::new(Declared(facts)) as Arc<dyn Source>) as Make)
             .collect();
@@ -1809,12 +1734,11 @@ ALPACA_API_SECRET=s
                 of("seat-session", Seat::Session),
                 of("seat-key", Seat::Key { anew: false }),
                 of("seat-venue", Seat::Venue),
-                of("seat-captured", Seat::Captured),
                 of("seat-keyless", Seat::Keyless),
             ]
         };
         let ties = Ties {
-            listed: &["seat-keyless", "seat-captured", "seat-venue", "seat-key"],
+            listed: &["seat-keyless", "seat-venue", "seat-key"],
             ..Ties::NONE
         };
         let linked = |dir: &Path| {
@@ -1843,7 +1767,7 @@ ALPACA_API_SECRET=s
             "k",
             "s"
         ));
-        for id in ["seat-key", "seat-anew", "seat-captured"] {
+        for id in ["seat-key", "seat-anew"] {
             let id = taji_secrets::ProviderId::new(id).expect("an id");
             vault
                 .store(&id, &taji_secrets::SecretBytes::from_slice(b"k"))
@@ -1853,7 +1777,6 @@ ALPACA_API_SECRET=s
             linked(dir.path()),
             [
                 "seat-keyless",
-                "seat-captured",
                 "seat-venue",
                 "seat-key",
                 "seat-asked",
