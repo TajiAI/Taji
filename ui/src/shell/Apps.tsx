@@ -1,7 +1,7 @@
 // The Plugins sheet, opened by the left bar's Plugins (`side.apps`): a directory of what Taji can add, equal cards under
 // section heads, a section with nothing in it not drawn. A card is its plugin's declared mark (`useMarks`, else a muted glyph of how
 // it came: agent-written, development, installed or offered), its name over a by-line, its state where it has a switch,
-// its one-line description (`card.value`, else its manifest's `about` off `data/panels`), why it is off when not by your
+// its one-line description (`card.value`, else its manifest's `about` off `data/panels`; an offer's `description`), why it is off when not by your
 // switch, one line of what it adds, its helpers, trades grant and data budget, and its acts at its foot.
 // The build's own row (one whose window half is compiled in: `panes` on the wire) is no card: its chart layers join the
 // Taji card's. The page's token cannot post `plugins/*` (the link sheet's alone), so every act closes this and opens it:
@@ -61,6 +61,8 @@ type Offer = {
   name: string;
   version: string;
   publisher: string;
+  /** Its manifest's `about`; `null` without one. */
+  description?: string | null;
   panes: string[];
   layers?: { label: string }[];
   refused: { error: string; reason: string } | null;
@@ -412,6 +414,7 @@ export default function Apps() {
                           name={offer.name}
                           tile={<Tile id={offer.id} glyph={Blocks} />}
                           by={`${offer.publisher} · ${offer.version}`}
+                          say={offer.description}
                           adds={{ panes: offer.panes, layers: labels(offer.layers) }}
                         >
                           <Button

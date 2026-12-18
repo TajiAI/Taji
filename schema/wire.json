@@ -27413,6 +27413,13 @@
             },
             "type": "array"
           },
+          "description": {
+            "description": "Its manifest's `about`, the one line a card shows under its name, control\ncharacters dropped and 200 characters at most; `null` without one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "digest": {
             "description": "`hex(sha256(<lines as a JSON array> + \"\\n\" + <the artifact's sha256>))`, the consent `plugins/install` takes.",
             "type": "string"
@@ -27495,6 +27502,7 @@
         "required": [
           "id",
           "name",
+          "description",
           "version",
           "publisher",
           "panes",

@@ -46,6 +46,7 @@ const TIDE_SKILL = skill(
 const TIDE: Offer = {
   id: "tide",
   name: "Tide",
+  description: "Tide tables for the harbours you watch: the next high and low water, and how far it turns, beside your chart and in your agent's hands.",
   version: "1.2.0",
   publisher: "Harbor Labs",
   panes: [],
@@ -69,6 +70,7 @@ const TIDE: Offer = {
 const PING: Offer = {
   id: "ping",
   name: "Ping",
+  description: "Checks that a host answers, and how fast.",
   version: "0.3.0",
   publisher: "Gate",
   panes: [],
@@ -160,6 +162,7 @@ const OUTSIDER: Offer = {
 const SOLO: Offer = {
   id: "solo",
   name: "Solo",
+  description: null,
   version: "0.1.0",
   publisher: "Gate",
   panes: ["Hello", "Board"],

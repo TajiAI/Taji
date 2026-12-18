@@ -231,6 +231,9 @@ pub struct Offer {
     pub id: String,
     /// Its manifest's name.
     pub name: String,
+    /// Its manifest's `about`, the one line a card shows under its name, control
+    /// characters dropped and 200 characters at most; `null` without one.
+    pub description: Option<String>,
     /// The version its index entry offers.
     pub version: String,
     /// The publisher its index entry names.
@@ -2085,6 +2088,7 @@ impl Installed {
                 let layers = crate::plugin::layers_of(&m, &world);
                 Ok(Offer {
                     id: e.id.clone(),
+                    description: m.about.as_deref().map(said),
                     name: m.name,
                     version: e.version.clone(),
                     publisher: e.publisher.clone(),
@@ -3761,6 +3765,21 @@ scopes = ["local"]
         let dir = rig.dir("tiny", &tiny("0.1.0", ui), &[("ui/index.js", "")]);
         rig.pack(&[dir]);
         assert_eq!(rig.offer("tiny")["panes"], json!(["Levels", "Board"]));
+    }
+
+    #[test]
+    fn an_offer_carries_its_manifests_description() {
+        let rig = Rig::new();
+        let about = tiny("0.1.0", "").replacen(
+            "name = \"Tiny\"\n",
+            "name = \"Tiny\"\nabout = \"Says\\u0007 hi to you.\"\n",
+            1,
+        );
+        let said = rig.dir("tiny", &about, &[]);
+        let none = rig.dir("echo", &tiny("0.1.0", "").replace("tiny", "echo"), &[]);
+        rig.pack(&[said, none]);
+        assert_eq!(rig.offer("tiny")["description"], json!("Says hi to you."));
+        assert_eq!(rig.offer("echo")["description"], Value::Null);
     }
 
     #[test]
