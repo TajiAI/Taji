@@ -102,7 +102,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 ### Removed
 
 - Wire 0.11.0, additive: `robinhood-web` is in no request `enum` (it leaves only the `x-taji.only` provider lists), its link form leaves `GET /read/link/forms`, `link/data/reopen`'s 409 `not_reopenable` also names a provider that is off or not seated.
-- Robinhood Web's link, its stored sign-in, its direct client and its environment switch; `taji link robinhood-web` and the agent's Chrome capture; a Robinhood Web sign-in already in your vault is deleted once, at the next unlock, logging `link: removed robinhood-web's stored sign-in; it now reads through its own window`.
+- Robinhood Web's link, its stored sign-in, its direct client and its environment switch; `taji link robinhood-web` and the agent's Chrome capture; a Robinhood Web sign-in already in your vault is deleted once, at the next unlock, logging `link: removed robinhood-web's stored sign-in; Robinhood now reads through its MCP`.
 - Plugin SDK, unversioned while 0.x: compiled-in plugin pages and forms (`Plugin.forms`, `formOf`, a compiled-in plugin's `pages`, the `window@1` slot), `TAJI_UI_PLUGINS`, `TAJI_UI_SOURCES` and `TAJI_UI_OUT`; a page is an installed plugin's `[[ui.panes]]` row with `page = true`.
 
 ### Fixed
