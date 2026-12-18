@@ -2892,6 +2892,12 @@ mod tests {
             taji_trading::hub::store::Store::temp(),
         );
         taji_trading::hub::fake::reseat(&hub, p);
+        // An option that is off has no state.
+        std::fs::write(
+            hub.state_dir().join("settings.json"),
+            serde_json::json!({"data.option-moves.window": true}).to_string(),
+        )
+        .unwrap();
         let changes = crate::wire::ws::Stamper::booted();
         let small = crate::wire::ws::Carried::default();
         small.lock().unwrap().link = Some((0, serde_json::json!({"stale": true})));
