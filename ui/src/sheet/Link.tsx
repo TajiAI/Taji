@@ -1274,9 +1274,13 @@ const Named = ({ form }: { form: string }) => <input type="text" autoComplete="u
 /** The sheet's pane: every form's, the plugins' too (`Install.tsx`). */
 export function Pane({ children, ...props }: Omit<Dialog.Popup.Props, "className" | "render">) {
   return (
-    <Dialog.Popup finalFocus={pageHost?.focus} {...props} className="lsheet">
-      {children}
-    </Dialog.Popup>
+    <>
+      {/* On a page, its targets (`z-index:1`) stack over Base UI's own backdrop (`z-index:auto`) and stay live beside the sheet. */}
+      {pageHost !== null && <Dialog.Backdrop className="sheet-scrim" />}
+      <Dialog.Popup finalFocus={pageHost?.focus} {...props} className="lsheet">
+        {children}
+      </Dialog.Popup>
+    </>
   );
 }
 
