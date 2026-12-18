@@ -24313,6 +24313,40 @@ fn a_mixed_bars_read_answers_each_kind() {
     assert_eq!(hub.asked(), 0, "held: no vendor read");
 }
 
+/// On a kernel whose sandbox gate refuses, Yahoo's and EDGAR's rows read
+/// off with the gate's reason once their workers are made: every read of
+/// theirs would fail on it, so Connections shows no switch on.
+#[test]
+fn an_in_kernel_plugin_whose_worker_the_sandbox_refuses_is_listed_off() {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let state = tempfile::tempdir().expect("a state dir");
+    let python = tempfile::tempdir().expect("a Python home");
+    let refused = "no sandbox: needs Windows' process isolation";
+    let mut registry = crate::wire::fixture::composed();
+    registry.workers(Arc::new(crate::python::Workers::new(
+        Ok(taji_host::Runtime {
+            home: python.path().to_path_buf(),
+        }),
+        state.path().to_path_buf(),
+        move |_| Err(refused.into()),
+    )));
+    let config = crate::trading::config::for_accounts(&[], state.path().to_path_buf(), None);
+    let hub = taji_trading::hub::Hub::boot(&config, rt.handle().clone(), registry.vendors());
+    hub.seat_asked();
+    let rows = registry.rows(&crate::plugin::readiness::World::default());
+    for id in ["yahoo", "edgar"] {
+        let row = rows.iter().find(|row| row.id == id).expect("its row");
+        assert!(
+            !row.enabled && row.reason.as_deref() == Some(refused),
+            "{id}: {} {:?}",
+            row.enabled,
+            row.reason
+        );
+    }
+    let alpaca = rows.iter().find(|row| row.id == "alpaca").expect("alpaca");
+    assert!(alpaca.enabled, "no worker, no refusal: {:?}", alpaca.reason);
+}
+
 /// A kernel whose Python home is empty seats no Yahoo or EDGAR: a quote
 /// Yahoo would answer, a read naming it and their coverage rows all say why,
 /// never `not linked`.
