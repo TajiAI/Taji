@@ -1,12 +1,12 @@
 //! The ready tick over Taji's lists ([`Rows`]): a fake MCP host answers the list tools, the window stream is the
 //! seated one's, and the page's subscriptions are given; the live set's clock is moved by aging `t0`.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::{DataProduct, Get, Subject};
 use tokio::sync::broadcast::error::TryRecvError;
+use tokio::time::Instant;
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -70,7 +70,7 @@ fn rows(kept: &str, rows: usize) -> (Rows, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("lists"), kept).unwrap();
     let mut r = Rows::drawing(dir.path(), rows);
-    r.loaded([true, false]);
+    r.loaded([true, false], Instant::now());
     (r, dir)
 }
 
@@ -79,13 +79,12 @@ fn age(r: &mut Rows, secs: u64) {
     r.t0 -= Duration::from_secs(secs);
 }
 
-/// The page subscribing each symbol's `Quote` row.
+/// The page subscribing each symbol's `Quote` row, a row arriving as the page loaded.
 fn quoted(symbols: &[&str]) -> Subscribed {
+    let keys = || symbols.iter().map(|s| ((Kind::Quote, (*s).to_string()), 0));
     Subscribed {
-        since: (symbols.iter())
-            .map(|s| ((Kind::Quote, (*s).to_string()), 0))
-            .collect(),
-        last_row: HashMap::new(),
+        since: keys().collect(),
+        last_row: keys().collect(),
     }
 }
 
@@ -161,6 +160,77 @@ async fn a_held_trades_symbol_is_written_observed_and_served() {
     assert!(stream.serves(&aapl), "the page's row serves its quotes");
     r.tick(&at, &quoted(&[]), true, [true, false]).await;
     assert!(!stream.serves(&aapl), "the poll's again once unsubscribed");
+}
+
+#[tokio::test]
+async fn a_served_quote_whose_row_is_quiet_30s_returns_to_the_poll() {
+    let server = MockServer::start().await;
+    let s = session(&server);
+    let stream = stream();
+    let aapl = equity("AAPL");
+    let _quotes = stream.hold_ticks(&aapl, DataProduct::Quotes).unwrap();
+    let at = Facing {
+        session: Some(&s),
+        stream: &stream,
+        refusals: own(),
+    };
+    let (mut r, _d) = rows("list-1\tE:AAPL\n-\n", 2);
+
+    r.tick(&at, &quoted(&["AAPL"]), true, [true, false]).await;
+    assert!(stream.serves(&aapl));
+    r.page -= Duration::from_secs(30);
+    r.tick(&at, &quoted(&["AAPL"]), true, [true, false]).await;
+    assert!(!stream.serves(&aapl), "subscribed, but no row for 30 s");
+    assert!(calls(&server).await.is_empty(), "its row stays listed");
+}
+
+#[tokio::test]
+async fn an_add_the_venue_refuses_is_not_sent_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp/trading"))
+        .and(body_partial_json(
+            json!({"params": {"name": "add_to_watchlist"}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jsonrpc": "2.0", "id": 1,
+            "result": {"isError": true, "content": [{"type": "text", "text": "Instrument not listable"}]}})))
+        .mount(&server)
+        .await;
+    let s = session(&server);
+    let stream = stream();
+    let _quotes = stream
+        .hold_ticks(&equity("AAPL"), DataProduct::Quotes)
+        .unwrap();
+    let at = Facing {
+        session: Some(&s),
+        stream: &stream,
+        refusals: own(),
+    };
+    let (mut r, _d) = rows("list-1\n-\n", 2);
+
+    for _ in 0..3 {
+        r.tick(&at, &quoted(&[]), true, [true, false]).await;
+        age(&mut r, 10);
+    }
+    assert_eq!(sent(&server, "add_to_watchlist").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_quote_only_index_is_never_written() {
+    let server = MockServer::start().await;
+    let s = session(&server);
+    let stream = stream();
+    let spx: Subject = "index:$SPX".parse().unwrap();
+    let _quotes = stream.hold_ticks(&spx, DataProduct::Quotes).unwrap();
+    let at = Facing {
+        session: Some(&s),
+        stream: &stream,
+        refusals: own(),
+    };
+    let (mut r, _d) = rows("list-1\n-\n", 2);
+
+    r.tick(&at, &quoted(&[]), true, [true, false]).await;
+    assert!(calls(&server).await.is_empty(), "no index id read, no add");
 }
 
 #[tokio::test(start_paused = true)]
