@@ -494,8 +494,6 @@ function Body({
     void invalidate("link");
     // A dropped fetch (status 0) leaves the phase `posting`; the effect above settles it.
     if (answer.status === 0) return;
-    // A handoff's 200 is `link.ts` starting, not the link: the effect above settles it.
-    if (answer.status === 200 && provider.handoff) return;
     if (answer.status === 200 && (channel !== null || remote)) {
       setTold(answer.body as Linked);
       // Read after the link, so a row linked before it never reads as this code paired.
@@ -1004,8 +1002,7 @@ function Body({
               {live && <Refusal phase={phase} said={said} />}
               {remote && done && <Said className="ls-err" data-eid="link.sheet.error" said={lapse} />}
               {vaultStep && !typing && phase === "refused" && error}
-              {/* A handoff's sign-in is `link.ts`'s, closed there: no kernel link to cancel. */}
-              {phase === "posting" && step === "provider" && provider!.record !== null && !provider!.handoff && (
+              {phase === "posting" && step === "provider" && provider!.record !== null && (
                 <Button
                   size="small"
                   type="button"

@@ -144,6 +144,8 @@ pub struct SourceCoverage {
     pub fills: BTreeMap<&'static str, Vec<&'static str>>,
     /// The live products of the class it serves as a conflated sample of the tape, never scaled to it, by product word: routed after every whole tape; empty where it samples none.
     pub sampled: Vec<&'static str>,
+    /// Per product only an option serves for the class, by product word, `with <option label> on`; empty where none.
+    pub with_option: BTreeMap<&'static str, String>,
 }
 
 /// What a key's plan grants one class.
@@ -774,6 +776,18 @@ fn data_rows(
                             && hub::sampled(provider, class, *product)
                     })
                     .map(|(_, product, _)| product.wire())
+                    .collect(),
+                with_option: hub::options(provider)
+                    .iter()
+                    .flat_map(|option| {
+                        option
+                            .products
+                            .iter()
+                            .filter(|(c, _)| *c == class)
+                            .map(|(_, product)| {
+                                (product.wire(), format!("with {} on", option.label))
+                            })
+                    })
                     .collect(),
             });
         }
@@ -1926,6 +1940,16 @@ pub fn render_provider(node: &Value, word: &str) -> String {
                     )
                 }),
                 text(&offered["note"]),
+                Some(
+                    row["with_option"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(product, mark)| Some(format!("{product} {}", mark.as_str()?)))
+                        .collect::<Vec<_>>(),
+                )
+                .filter(|marks| !marks.is_empty())
+                .map(|marks| marks.join(", ")),
                 text(&row["cost"]).map(|cost| format!("cost {cost}")),
                 text(&row["rate_per_min"]).map(|rate| format!("rate_per_min {rate}")),
                 depth_fact(&row["depth"]),
@@ -2055,7 +2079,7 @@ pub fn render_data_grid(node: &Value) -> String {
     let mut out = format!(
         "# Data coverage\n\n{GENERATED}\n\n\
          A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offered` (the vendor offers it and Taji does not send or read it) or `—` (the vendor does not offer it); \
-         `nm` alone is not measured. Only the providers with a column here are in the grid; `robinhood-web`, `cboe-daily` and `fred` are in `docs/reference/coverage/<provider>.md`. \
+         `nm` alone is not measured. Only the providers with a column here are in the grid; `cboe-daily` and `fred` are in `docs/reference/coverage/<provider>.md`. \
          Forex is left out and the SEC rows are `docs/reference/coverage/edgar.md`. \
          Under each class, a `<class> <product> fields` grid marks each optional column of the product's rows a provider fills (`filled`) or leaves null (`—`), as its code declares and its tests hold; a provider absent from a grid has not declared its fields yet.\n"
     );
@@ -2888,6 +2912,38 @@ mod tests {
         assert!(
             missed.is_empty(),
             "a WORDS entry its product's takes lacks: {missed:?}"
+        );
+    }
+
+    /// A product only an option serves reads `with <label> on` in the row and on its provider's page.
+    #[test]
+    fn an_options_products_are_marked_with_its_label() {
+        let _vendors = crate::wire::fixture::composed();
+        let node = node();
+        let (provider, option) = hub::declared_options()
+            .into_iter()
+            .find(|(_, option)| !option.products.is_empty())
+            .expect("a source declares an option with products");
+        let (class, product) = option.products[0];
+        let mark = format!("with {} on", option.label);
+        let row = rows(&node, "data")
+            .into_iter()
+            .find(|row| row["provider"] == provider.wire() && row["class"] == class.wire())
+            .expect("the option's class row");
+        assert_eq!(row["with_option"][product.wire()], mark.as_str(), "{row}");
+        let other = rows(&node, "data")
+            .into_iter()
+            .find(|row| row["provider"] != provider.wire())
+            .expect("another provider's row");
+        assert!(
+            other["with_option"]
+                .as_object()
+                .is_some_and(|m| m.is_empty())
+        );
+        let page = render_provider(&node, provider.wire());
+        assert!(
+            page.contains(&format!("{} {mark}", product.wire())),
+            "{page}"
         );
     }
 

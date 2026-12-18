@@ -13,7 +13,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | bars | history | 1h | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | equity | bars | history | 4h | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | equity | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
-| equity | bars | live | — | databento, massive, tradestation, robinhood-web, robinhood-agentic, ibkr, schwab, alpaca |
+| equity | bars | live | — | databento, massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca |
 | equity | trades | history | — | massive, ibkr, alpaca, databento |
 | equity | trades | live | — | massive, tradestation, ibkr, alpaca, yahoo |
 | equity | quotes | history | — | massive, ibkr, alpaca, databento |
@@ -72,7 +72,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | future | bars | history | 1h | schwab, tradestation, massive, ibkr, yahoo, databento |
 | future | bars | history | 4h | schwab, tradestation, massive, ibkr, yahoo, databento |
 | future | bars | history | D | schwab, tradestation, massive, ibkr, yahoo, databento |
-| future | bars | live | — | massive, tradestation, robinhood-web, ibkr, schwab |
+| future | bars | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab |
 | future | trades | history | — | massive, ibkr, databento |
 | future | trades | live | — | massive, tradestation, ibkr, yahoo |
 | future | quotes | history | — | massive, ibkr, databento |
@@ -84,7 +84,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | future | search | history | — | massive, tradovate, ibkr, yahoo |
 | future | statistics | history | — | databento, ibkr, massive, tradestation, yahoo |
 | future | status | now | — | massive |
-| future | instrument | history | — | tradestation, massive, schwab, tradovate, ibkr, yahoo |
+| future | instrument | history | — | tradestation, robinhood-agentic, massive, schwab, tradovate, ibkr, yahoo |
 | future | details.identity | history | — | tradestation, tradovate, ibkr, massive, yahoo, listings |
 | future | details.profile | history | — | listings |
 | future | details.contract | history | — | tradestation, tradovate, ibkr, massive, yahoo |
@@ -120,7 +120,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | crypto | bars | history | 1h | tradestation, massive, ibkr, alpaca, yahoo |
 | crypto | bars | history | 4h | tradestation, massive, ibkr, alpaca, yahoo |
 | crypto | bars | history | D | tradestation, massive, ibkr, alpaca, yahoo |
-| crypto | bars | live | — | massive, tradestation, robinhood-web, ibkr, alpaca |
+| crypto | bars | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca |
 | crypto | trades | history | — | massive, ibkr, coinbase, kraken, alpaca |
 | crypto | trades | live | — | massive, ibkr, coinbase, kraken, bitstamp, alpaca, yahoo |
 | crypto | quotes | history | — | ibkr, alpaca |

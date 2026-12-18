@@ -104,8 +104,8 @@ pub use get::{
     schema as answer_schema,
 };
 pub use plugin::{
-    bars_cap, book_scope, capacity, capped, home as plugin_home, offer, opt_in, sampled, seat,
-    seats,
+    bars_cap, book_scope, capacity, capped, declared_options, home as plugin_home, offer, options,
+    sampled, seat, seats,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};
@@ -2556,6 +2556,8 @@ pub struct Hub {
     /// seated, a venue a row linked since at an
     /// unlock, and less a venue [`Hub::relink_venue`] found no row linking.
     wanted: Mutex<Vec<ProviderId>>,
+    /// The providers whose source holds a seat [`Hub::file`] filed.
+    seats: Mutex<Vec<ProviderId>>,
     /// [`Hub::locked`], taken at boot and at each unlock.
     locked: Mutex<Vec<ProviderId>>,
     /// Each provider whose last worker ask made none, or whose plugin was
@@ -2564,6 +2566,8 @@ pub struct Hub {
     /// The providers whose data the user switched off ([`Hub::data_off`]):
     /// seated, linked and tradable, never read.
     off: Mutex<Vec<ProviderId>>,
+    /// The options the user switched on ([`Hub::options_on`]).
+    options: Mutex<Vec<(ProviderId, &'static str)>>,
     /// This device's store: every read answers from it first.
     store: Store,
     /// Each provider's door to its vendor ([`gate`]).
@@ -2918,9 +2922,11 @@ impl Hub {
             vault: Mutex::default(),
             egress: Egress::new(),
             wanted: Mutex::new(clients.iter().map(|(provider, _)| *provider).collect()),
+            seats: Mutex::new(clients.iter().map(|(provider, _)| *provider).collect()),
             locked: Mutex::default(),
             unseated: Mutex::default(),
             off: Mutex::default(),
+            options: Mutex::default(),
             clients: Mutex::new(clients),
             store,
             gates: RwLock::new(gates),
@@ -3033,9 +3039,11 @@ impl Hub {
             vault: Mutex::new(records.vault),
             egress: config.egress.clone(),
             wanted: Mutex::new(venues),
+            seats: Mutex::default(),
             locked: Mutex::default(),
             unseated: Mutex::new(held.refused.clone()),
             off: Mutex::new(off),
+            options: Mutex::default(),
             store: Store::open(),
             gates: RwLock::new(gates),
             ticks: stream::Streams::default(),
@@ -3077,9 +3085,9 @@ impl Hub {
     /// ([`Hub::file`]) first, so neither a new read nor [`Hub::carries`] finds
     /// `p` wanted while its source goes; then its wires and tick upstreams
     /// lapsed in `why` ([`Hub::lapse`]), its daily closer aborted, its source
-    /// and gate dropped, its grants (`grants.json` included) and behind-read
-    /// ledger forgotten, and its place in `locked` and `off` removed. A read
-    /// in flight keeps the source it took.
+    /// and gate dropped, its grants (`grants.json` and its options' included)
+    /// and behind-read ledger forgotten, and its place in `locked` and `off`
+    /// removed. A read in flight keeps the source it took.
     fn unseat_source(&self, p: ProviderId, why: &str) {
         let _seating = lock(&self.seating);
         self.file(p, None);
@@ -3093,7 +3101,7 @@ impl Hub {
         (self.gates.write())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&p);
-        self.forget_grants(p);
+        grants::forget(&self.grants, &self.state_dir, p, &[]);
         self.behind.forget(p);
         lock(&self.locked).retain(|q| *q != p);
         lock(&self.off).retain(|q| *q != p);
@@ -3259,14 +3267,6 @@ impl Hub {
         if hosts.is_empty() && source.facts().seat != plugin::Seat::Venue {
             return;
         }
-        if source.captured() {
-            let records = self.records();
-            let (state_dir, vault) = (&records.state_dir, records.vault.as_ref());
-            // A sign-in that does not read is forgotten there, and only that.
-            let (egress, p) = (&self.egress, p.wire());
-            let _ = crate::creds::admit_captured(egress, p, p, state_dir, vault, &hosts);
-            return;
-        }
         self.egress.flush();
         if let Some(venue) = Venue::from_wire(p.wire()).filter(|_| venue_provider(p)) {
             let records = self.records();
@@ -3425,6 +3425,7 @@ impl Hub {
     /// [`Hub::file`]'s seat, before its source is told whether it is read.
     fn filed_seat(&self, p: ProviderId, seated: Option<plugin::Seated>) -> Option<bool> {
         let Some(seated) = seated else {
+            lock(&self.seats).retain(|q| *q != p);
             lock(&self.rest).remove(&p);
             lock(&self.clients).retain(|(provider, _)| *provider != p);
             lock(&self.wanted).retain(|provider| *provider != p);
@@ -3444,6 +3445,11 @@ impl Hub {
         clients.retain(|(provider, _)| *provider != p);
         clients.extend(seated.live.map(|live| (p, live)));
         drop(clients);
+        let mut seats = lock(&self.seats);
+        if !seats.contains(&p) {
+            seats.push(p);
+        }
+        drop(seats);
         let mut wanted = lock(&self.wanted);
         if !wanted.contains(&p) {
             // The linked order breaks rank ties (`source::judge`'s live tie).
@@ -3456,10 +3462,17 @@ impl Hub {
         Some(seated.kept)
     }
 
-    /// `p`'s source told whether this hub reads it ([`plugin::Source::switch`]).
+    /// `p`'s source told whether this hub reads it ([`plugin::Source::switch`]),
+    /// then whether each option it declares is on, never while it is not read
+    /// ([`plugin::Source::option`]).
     fn switch(&self, p: ProviderId, on: bool) {
         if let Ok(source) = self.plugin(p) {
-            source.switch(&self.cx(p), on);
+            let cx = self.cx(p);
+            source.switch(&cx, on);
+            let set = lock(&self.options).clone();
+            for option in source.facts().options {
+                source.option(&cx, option.key, on && set.contains(&(p, option.key)));
+            }
         }
     }
 
@@ -3749,13 +3762,21 @@ impl Hub {
         grants::forget_learned(&self.grants, p);
     }
 
-    /// Everything known of `p`'s plan dropped, written under the state dir.
+    /// Everything known of `p`'s key's plan dropped, written under the state
+    /// dir: the grants of the products only its options serve are its
+    /// source's, which seats them as each option fares, so they stay.
     pub fn forget_grants(&self, p: ProviderId) {
-        grants::forget(&self.grants, &self.state_dir, p);
+        grants::forget(
+            &self.grants,
+            &self.state_dir,
+            p,
+            &grants::option_products(p),
+        );
     }
 
-    /// Every provider's grants dropped from memory, nothing written: a
+    /// Every provider's key's grants dropped from memory, nothing written: a
     /// Forget took the file they were in, and the next probe seats them.
+    /// Those its source seats for its options stay ([`Hub::forget_grants`]).
     pub fn forget_every_grant(&self) {
         grants::forget_every(&self.grants);
     }
@@ -3810,18 +3831,44 @@ impl Hub {
             *held = off;
             (newly, again)
         };
-        let wanted = lock(&self.wanted).clone();
+        let (wanted, seats) = (lock(&self.wanted).clone(), lock(&self.seats).clone());
         for (p, on) in
             (newly.iter().map(|p| (*p, false))).chain(again.into_iter().map(|p| (p, true)))
         {
             if wanted.contains(&p) {
-                self.switch(p, on);
+                // A provider its row wants and its seat does not read stays off.
+                self.switch(p, on && seats.contains(&p));
             }
         }
         drop(seating);
         for provider in newly {
             self.lapse(provider, &source::off_words(provider));
         }
+    }
+
+    /// The options switched on now, each `(provider, key)`
+    /// ([`plugin::Facts::options`]): each source one entered or left the list
+    /// of is told its option is on where it is read ([`Hub::file`]'s seat
+    /// filed, its data on), else off.
+    pub fn options_on(&self, on: Vec<(ProviderId, &'static str)>) {
+        let seating = lock(&self.seating);
+        let moved: Vec<_> = {
+            let mut held = lock(&self.options);
+            let moved = (held.iter().chain(&on))
+                .filter(|option| held.contains(option) != on.contains(option))
+                .copied()
+                .collect();
+            held.clone_from(&on);
+            moved
+        };
+        let (seats, off) = (lock(&self.seats).clone(), self.off());
+        for (p, key) in moved {
+            if let Ok(source) = self.plugin(p) {
+                let read = seats.contains(&p) && !off.contains(&p);
+                source.option(&self.cx(p), key, read && on.contains(&(p, key)));
+            }
+        }
+        drop(seating);
     }
 
     /// [`Hub::data_off`]'s providers.
@@ -3942,20 +3989,9 @@ impl Hub {
             _ if venue_provider(*p) => {
                 want.contains(p) && (clients.iter().any(|(q, _)| q == p) || !sealed(p))
             }
-            Some(seat) if seat.anew() => self.record_reads(*p, &records),
+            Some(seat) if seat.anew() => self.data_key(*p, &records).is_ok(),
             _ => self.plugin(*p).is_ok(),
         })
-    }
-
-    /// Whether `p`'s record reads over `records`: a captured sign-in's pair,
-    /// else its data key.
-    fn record_reads(&self, p: ProviderId, records: &Records) -> bool {
-        if self.plugin(p).is_ok_and(|source| source.captured()) {
-            taji_secrets::pair::read(&records.state_dir, p.wire(), None, records.vault.as_deref())
-                .is_some()
-        } else {
-            self.data_key(p, records).is_ok()
-        }
     }
 
     /// [`Hub::source`]'s first for `item`'s live bars that holds a stream
@@ -5488,58 +5524,6 @@ impl Hub {
     }
 }
 
-/// `p`'s (refresh, device) pair captured off the user's own sign-in, admitted into
-/// `egress` under [`creds::CHECKING`](crate::creds::CHECKING) and proved
-/// ([`plugin::Source::check`]), blocking on `runtime`, through `hub`'s own
-/// source where one runs, else a fresh one off `vendors`; refused unless that
-/// source is [`plugin::Seat::Captured`]. Only a yes is sealed in `vault` and
-/// admitted under its own record, which takes what the check's grant sealed;
-/// the hub then seats it on the proved client, last among the linked
-/// providers.
-#[must_use]
-pub fn captured_link(
-    runtime: &tokio::runtime::Handle,
-    vendors: &Vendors,
-    hub: Option<&Hub>,
-    egress: &Egress,
-    vault: &Arc<UnlockedVault>,
-    p: ProviderId,
-    (refresh, device): (&str, &str),
-) -> KeyVerdict {
-    let refused = || KeyVerdict::Refused(format!("{} takes no captured sign-in", p.wire()));
-    let Some(source) = hub
-        .and_then(|hub| hub.plugin(p).ok())
-        .or_else(|| vendors.make(p))
-        .filter(|source| source.captured())
-    else {
-        return refused();
-    };
-    let hosts = source.hosts();
-    let _checked = Checked::new(egress.clone(), p.wire());
-    let (check, link) = (crate::creds::CHECKING, p.wire());
-    let login = crate::creds::admit_captured_pair(egress, link, check, refresh, device, &hosts);
-    let Some((verdict, _)) = runtime.block_on(source.check(&login)) else {
-        return refused();
-    };
-    if verdict != KeyVerdict::Accepted {
-        return verdict;
-    }
-    if !taji_secrets::pair::store(Some(vault), link, refresh, device) {
-        return KeyVerdict::Refused("the vault would not take the sign-in".into());
-    }
-    crate::creds::admit_captured_pair(egress, link, link, refresh, device, &hosts);
-    if let Some(hub) = hub {
-        *lock(&hub.vault) = Some(vault.clone());
-        hub.reseat(p);
-        let mut wanted = lock(&hub.wanted);
-        if wanted.contains(&p) {
-            wanted.retain(|q| *q != p);
-            wanted.push(p);
-        }
-    }
-    verdict
-}
-
 /// `p`'s check of an unsealed `key` ([`plugin::Source::check`]), blocking on
 /// `runtime`, through `hub`'s own source and table where one runs (its stream
 /// may hold the cluster), else a fresh source over a table of its own; `None`
@@ -5773,7 +5757,7 @@ fn spawn_relay(
                 return; // every consumer detached: the ordered stop
             };
             let why = e.to_string();
-            log::warn!("hub: {item} {timeframe} LAPSED and nothing restarts it: {why}");
+            log::warn!("hub: {item} {timeframe} LAPSED; its series re-opens through routing unless refused: {why}");
             // Under the lock `Hub::open` subscribes under: a consumer it is
             // attaching hears the lapse, or finds the wire lapsed and opens anew.
             let held = hub.upgrade();

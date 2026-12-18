@@ -34,8 +34,8 @@ use crate::hub::plugin::{Admission, VenueArm};
 /// functions the link ceremonies mint rows from and the arms bind through, so
 /// there is one place that knows each venue's shape.
 pub use crate::creds::{
-    admit_captured, admit_login_link, admit_oauth_link, keep_captured, kept_check, login_fields,
-    login_record, oauth_check, pair_check,
+    admit_login_link, admit_oauth_link, kept_check, login_fields, login_record, oauth_check,
+    pair_check,
 };
 
 /// Where the rows live under the state dir.

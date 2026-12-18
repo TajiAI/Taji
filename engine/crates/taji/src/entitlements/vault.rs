@@ -67,9 +67,7 @@ static EGRESS: LazyLock<Egress> = LazyLock::new(|| Egress::keeping(Arc::new(Kept
 
 /// The session's vault, handed a sealed login's fields, writes them into the
 /// sign-in sealed under `plugin`, whichever of the login's records (a link's,
-/// a check's, a bound row's) the write is for: a captured sign-in's pair is
-/// rewritten while it holds the same device token
-/// ([`taji_trading::accounts::keep_captured`]); else the OAuth record's
+/// a check's, a bound row's) the write is for: the OAuth record's
 /// `refresh_token` is replaced while it still holds a refresh token this
 /// login replaced, and nothing else is written.
 struct Kept;
@@ -84,16 +82,7 @@ impl Keep for Kept {
     ) -> bool {
         const REFRESH: &str = "refresh_token";
         // Cloned out, so `SESSION` is not held across the vault's own guard.
-        let session = held()
-            .as_ref()
-            .map(|s| (Arc::clone(&s.vault), s.dir.clone()));
-        let (vault, state_dir) = session.unzip();
-        let state_dir = state_dir.unwrap_or_else(dir);
-        let captured =
-            (taji_trading::accounts::keep_captured)(&state_dir, vault.as_ref(), plugin, fields);
-        if let Some(kept) = captured {
-            return kept;
-        }
+        let vault = held().as_ref().map(|s| Arc::clone(&s.vault));
         let Some((_, refresh)) = fields.iter().find(|(name, _)| name == REFRESH) else {
             return true;
         };
@@ -1771,127 +1760,6 @@ esac"#
             refresh_token_at(dir.path()).as_deref(),
             Some("RT-TEST-ROTATED")
         );
-        lock_session();
-    }
-
-    /// The admitted fields `Egress` hands `Keep` for a captured Robinhood web
-    /// sign-in on `DEVICE-TEST`, its refresh token rotated to `refresh`.
-    fn captured(refresh: &str) -> [(String, Zeroizing<String>); 2] {
-        use taji_plugin::vendor::captured::{DEVICE_TOKEN, REFRESH_TOKEN};
-        let field = |name: &str, value: &str| (name.to_string(), Zeroizing::new(value.to_string()));
-        [
-            field(DEVICE_TOKEN, "DEVICE-TEST"),
-            field(REFRESH_TOKEN, refresh),
-        ]
-    }
-
-    /// The `robinhood-web` record as `(key, secret)`.
-    fn web_pair_at(dir: &Path) -> Option<(String, String)> {
-        let pair = taji_secrets::pair::read(dir, WEB, None, session().as_deref())?;
-        Some((pair.key().to_string(), pair.secret().to_string()))
-    }
-
-    const WEB: &str = "robinhood-web";
-
-    /// A captured sign-in's rotation is written into its pair, the device
-    /// token unchanged.
-    #[test]
-    fn keep_writes_a_captured_rotation_into_its_pair_record() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        seal_at(dir.path(), None, None, None).expect("seal");
-        let vault = session();
-        assert!(taji_secrets::pair::store(
-            vault.as_deref(),
-            WEB,
-            "RT-TEST",
-            "DEVICE-TEST"
-        ));
-        assert!(Kept.keep(WEB, WEB, &captured("RT-TEST-ROTATED"), &[]));
-        let rotated = ("RT-TEST-ROTATED".to_string(), "DEVICE-TEST".to_string());
-        assert_eq!(web_pair_at(dir.path()), Some(rotated));
-        lock_session();
-    }
-
-    /// A relink sealed another device's pair under the record: the old
-    /// login's rotation is nothing to keep.
-    #[test]
-    fn keep_leaves_a_pair_of_another_device_unchanged() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        seal_at(dir.path(), None, None, None).expect("seal");
-        let vault = session();
-        assert!(taji_secrets::pair::store(
-            vault.as_deref(),
-            WEB,
-            "RT-OTHER",
-            "DEVICE-OTHER"
-        ));
-        assert!(Kept.keep(WEB, WEB, &captured("RT-TEST-ROTATED"), &[]));
-        let other = ("RT-OTHER".to_string(), "DEVICE-OTHER".to_string());
-        assert_eq!(web_pair_at(dir.path()), Some(other));
-        lock_session();
-    }
-
-    /// A captured sign-in's grant sealed while locked is written by the
-    /// unlock's flush, and only the flush.
-    #[test]
-    fn a_captured_rotation_sealed_while_locked_lands_at_flush() {
-        use taji_brokerage::egress::Grant;
-        use taji_plugin::vendor::captured::{DEVICE_TOKEN, REFRESH_TOKEN};
-        use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        let password = seal_at(dir.path(), None, None, None).expect("seal");
-        let vault = session();
-        assert!(taji_secrets::pair::store(
-            vault.as_deref(),
-            WEB,
-            "RT-TEST",
-            "DEVICE-TEST"
-        ));
-        drop(vault);
-        lock_session();
-        let egress = Egress::keeping(Arc::new(Kept));
-        let value = |v: &str| Zeroizing::new(v.to_string());
-        let login = egress.admit(Grant {
-            plugin: WEB,
-            record: WEB,
-            identity: &[DEVICE_TOKEN, REFRESH_TOKEN],
-            fields: vec![
-                (DEVICE_TOKEN, value("DEVICE-TEST")),
-                (REFRESH_TOKEN, value("RT-TEST")),
-            ],
-            hosts: &["127.0.0.1"],
-            reveal: &[],
-        });
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "access_token": "AT-TEST", "refresh_token": "RT-TEST-ROTATED",
-                })))
-                .expect(1)
-                .mount(&server)
-                .await;
-            let request = reqwest::Client::new().post(server.uri());
-            let answer = login.send(request).await.expect("sent");
-            login
-                .seal(answer, &["/access_token", "/refresh_token"])
-                .await
-                .expect("sealed");
-        });
-        unlock_at(dir.path(), &password).expect("unlocked");
-        let before = ("RT-TEST".to_string(), "DEVICE-TEST".to_string());
-        assert_eq!(web_pair_at(dir.path()), Some(before));
-        egress.flush();
-        let rotated = ("RT-TEST-ROTATED".to_string(), "DEVICE-TEST".to_string());
-        assert_eq!(web_pair_at(dir.path()), Some(rotated));
         lock_session();
     }
 

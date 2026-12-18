@@ -272,7 +272,7 @@ pub fn tool_error(value: &Value, requested: &[String]) -> Option<McpError> {
 
 /// The tool result's `data` object, or the shape refusal naming the tool. A
 /// value that is no frame (neither `result` nor `error`) is Robinhood's REST
-/// body itself, which the tool carries under `data` (robinhood-web's reads).
+/// body itself, which the tool carries under `data` (a web-app read).
 pub fn data_of(tool: &str, value: &Value) -> Result<Value, McpError> {
     if value.get("result").is_none() && value.get("error").is_none() {
         return Ok(value.clone());

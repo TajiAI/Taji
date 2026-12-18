@@ -1,17 +1,8 @@
-//! Robinhood Legend's window as a data source: the [`window`] task drives Taji's own Chrome on Robinhood's site,
-//! and [`RhWebStream`] fans the live 1m `Candle` rows its tap reads out to the hub's bars consumers. Taji holds no
-//! Robinhood token and sends Robinhood no request of its own; the sign-in lives in Chrome's profile.
+//! The window's live bars as a [`LiveStream`]: the [`super::run`] task's rows, fanned out to the hub's bars consumers.
 //!
-//! The stream holds one bars symbol at a time, the one the window's chart is steered to ([`RhWebStream::wanted_bars`]).
+//! The stream holds one bars symbol at a time, the one the window's chart is steered to ([`WindowStream::wanted_bars`]).
 //! A row is the whole bar, so each row goes out forming and a minute's last row goes out closed by the next minute's
 //! first. Nothing replays across a lapse: a minute missed is another provider's history to fill.
-
-#![forbid(unsafe_code)]
-
-mod dxlink;
-mod offer;
-mod source;
-mod window;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -23,31 +14,8 @@ use taji_plugin::vendor::brokerage::{BarEvent, BrokerageError, Instrument, Strea
 use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe};
 use tokio::sync::{broadcast, mpsc};
 
-/// The plugin a binary composes: `taji::Kernel::new().add(taji_robinhood_web::Plugin::default)`.
-#[derive(Default)]
-pub struct Plugin;
-
-impl taji_plugin::Plugin for Plugin {
-    fn manifest(&self) -> taji_plugin::Manifest {
-        taji_plugin::Manifest::parse(include_str!("../taji-plugin.toml"))
-    }
-
-    fn build(&self, b: &mut taji_plugin::Build) {
-        let dir = taji_plugin::state_dir().join("robinhood-window");
-        let window = Arc::new(window::Shared::new(b.sidecar("window"), dir));
-        b.source(move || source::RobinhoodWeb::new(window.clone()));
-        b.mark(include_bytes!("../ui/mark.svg").as_slice());
-    }
-}
-
-/// The id this plugin registers its source under.
-pub const ID: &str = "robinhood-web";
-
-/// The provider [`ID`] names.
-#[must_use]
-pub fn provider() -> taji_plugin::vendor::brokerage::ProviderId {
-    taji_plugin::vendor::brokerage::ProviderId::register(ID).expect("a provider id")
-}
+use super::dxlink;
+use super::refusals::Refusals;
 
 /// Events one fan-out buffers per consumer.
 const DEPTH: usize = 1024;
@@ -68,28 +36,42 @@ struct Held {
     /// The newest minute's last row since the last lapse: a `Candle` row is the whole bar, so this is the close the
     /// next minute's first row sends.
     last: Option<OHLCV>,
+    /// Whether its item is [`windowed`], so it holds the chart.
+    windowed: bool,
 }
 
-/// The window task's end of the stream: where a new symbol wakes it, and why the window is down while it is.
+/// The window task's end of the stream: where a new symbol wakes it, why the window is down while it is, and where
+/// the chart's held symbol is refused to others.
 pub(crate) struct WindowEnd {
     pub orders: mpsc::UnboundedSender<Control>,
     pub down: Arc<Mutex<Option<String>>>,
+    pub refusals: &'static Refusals,
 }
 
 struct Inner {
     end: WindowEnd,
     /// Each held bars symbol, as the window's tap spells it.
     subs: Mutex<HashMap<String, Held>>,
+    /// The windowed symbol last told to the refusals.
+    charted: Mutex<Option<String>>,
     status: broadcast::Sender<StreamStatus>,
-    keepalive: broadcast::Sender<()>,
 }
 
 /// The window's live bars.
-pub(crate) struct RhWebStream(Inner);
+pub(crate) struct WindowStream(Inner);
 
-fn locked<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn locked<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     lock.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the window's stream, not the poll, serves `item`'s bars.
+pub(crate) fn windowed(item: &Subject) -> bool {
+    matches!(
+        item,
+        Subject::Continuous { .. }
+            | Subject::Instrument(Instrument::Future { .. } | Instrument::Crypto { .. })
+    )
 }
 
 /// `item` as the window's tap keys its bars: an equity of 1-5 letters A-Z, a USD pair (`BTC/USD:CXBITS`), or a
@@ -97,10 +79,10 @@ fn locked<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 ///
 /// # Errors
 /// [`BrokerageError::Unsupported`] for any other item.
-fn spell(item: &Subject) -> Result<String, BrokerageError> {
+pub(crate) fn spell(item: &Subject) -> Result<String, BrokerageError> {
     let none = || {
         BrokerageError::Unsupported(format!(
-            "robinhood-web's window streams an equity's, a crypto's or a future's bars, not {item}'s"
+            "Robinhood's window streams an equity's, a crypto's or a future's bars, not {item}'s"
         ))
     };
     match item {
@@ -116,7 +98,7 @@ fn spell(item: &Subject) -> Result<String, BrokerageError> {
             _ => Err(none()),
         },
         Subject::Instrument(Instrument::Future { .. }) => Err(BrokerageError::Unsupported(
-            "robinhood-web's window charts a future's front continuous alone".into(),
+            "Robinhood's window charts a future's front continuous alone".into(),
         )),
         Subject::Continuous { spelling } => {
             if continuous_rank(spelling) != Some(0) {
@@ -130,14 +112,14 @@ fn spell(item: &Subject) -> Result<String, BrokerageError> {
     }
 }
 
-impl RhWebStream {
+impl WindowStream {
     /// The stream the window task at `end` carries.
     pub(crate) fn window(end: WindowEnd) -> Self {
         Self(Inner {
             end,
             subs: Mutex::default(),
+            charted: Mutex::default(),
             status: broadcast::channel(16).0,
-            keepalive: broadcast::channel(16).0,
         })
     }
 
@@ -177,11 +159,6 @@ impl RhWebStream {
         }
     }
 
-    /// The window heard the md socket's keepalive.
-    pub(crate) fn beat(&self) {
-        let _ = self.0.keepalive.send(());
-    }
-
     /// The window is up.
     pub(crate) fn up(&self) {
         let _ = self.0.status.send(StreamStatus::Connected);
@@ -190,14 +167,36 @@ impl RhWebStream {
     /// The symbols no consumer holds let go: a consumer leaves by dropping its receiver, which tells the stream
     /// nothing.
     pub(crate) fn sweep(&self) {
-        locked(&self.0.subs).retain(|_, held| held.tx.receiver_count() > 0);
+        let mut subs = locked(&self.0.subs);
+        subs.retain(|_, held| held.tx.receiver_count() > 0);
+        self.chart(&subs);
     }
 
     /// Every subscription drops, but the stream is not ended: a closed window comes back, and a later subscription
     /// opens.
     pub(crate) fn lapse(&self) {
-        locked(&self.0.subs).clear();
+        let mut subs = locked(&self.0.subs);
+        subs.clear();
+        self.chart(&subs);
+        drop(subs);
         let _ = self.0.status.send(StreamStatus::Disconnected);
+    }
+
+    /// `subs`' windowed symbol as the chart's, which refuses every other; told only of a change.
+    fn chart(&self, subs: &HashMap<String, Held>) {
+        let now = (subs.iter()).find_map(|(symbol, held)| held.windowed.then(|| symbol.clone()));
+        let mut charted = locked(&self.0.charted);
+        if *charted == now {
+            return;
+        }
+        let refusals = self.0.end.refusals;
+        if let Some(was) = charted.take() {
+            refusals.release(&was);
+        }
+        if let Some(symbol) = &now {
+            refusals.hold(symbol);
+        }
+        *charted = now;
     }
 
     /// `symbol`'s receiver, its fan-out new unless held, and the window woken for a new one. Under the lock, so a
@@ -205,14 +204,15 @@ impl RhWebStream {
     fn attach(
         &self,
         symbol: String,
-        key: String,
+        item: &Subject,
     ) -> Result<broadcast::Receiver<BarEvent>, BrokerageError> {
         let mut subs = locked(&self.0.subs);
         // A symbol no consumer holds is not the window's one symbol: let it go first, as a sweep would.
         subs.retain(|held, h| *held == symbol || h.tx.receiver_count() > 0);
+        self.chart(&subs);
         if subs.keys().any(|held| *held != symbol) {
             return Err(BrokerageError::Provider(
-                "robinhood-web's window streams one symbol at a time".into(),
+                "Robinhood's window streams one symbol at a time".into(),
             ));
         }
         if let Some(held) = subs.get(&symbol) {
@@ -222,17 +222,19 @@ impl RhWebStream {
         let rx = tx.subscribe();
         let held = Held {
             tx,
-            key,
+            key: item.key(),
             newest: i64::MIN,
             last: None,
+            windowed: windowed(item),
         };
         subs.insert(symbol, held);
+        self.chart(&subs);
         let _ = self.0.end.orders.send(Control);
         Ok(rx)
     }
 }
 
-impl LiveStream for RhWebStream {
+impl LiveStream for WindowStream {
     fn subscribe_bars(
         &self,
         item: &Subject,
@@ -240,10 +242,10 @@ impl LiveStream for RhWebStream {
         _from_time: Option<i64>,
     ) -> BoxFut<'_, broadcast::Receiver<BarEvent>> {
         let attached = if timeframe == Timeframe::OneMinute {
-            spell(item).and_then(|symbol| self.attach(symbol, item.key()))
+            spell(item).and_then(|symbol| self.attach(symbol, item))
         } else {
             Err(BrokerageError::Provider(format!(
-                "robinhood-web streams 1m bars only, not {timeframe}"
+                "Robinhood's window streams 1m bars only, not {timeframe}"
             )))
         };
         Box::pin(async move { attached })
@@ -251,7 +253,9 @@ impl LiveStream for RhWebStream {
 
     fn unsubscribe(&self, item: &Subject, _timeframe: Timeframe) -> BoxFut<'_, ()> {
         if let Ok(symbol) = spell(item) {
-            locked(&self.0.subs).remove(&symbol);
+            let mut subs = locked(&self.0.subs);
+            subs.remove(&symbol);
+            self.chart(&subs);
         }
         Box::pin(async { Ok(()) })
     }
@@ -264,11 +268,7 @@ impl LiveStream for RhWebStream {
     fn ended(&self, _item: &Subject) -> Option<String> {
         locked(&self.0.end.down).clone()
     }
-
-    fn keepalive_rx(&self) -> Option<broadcast::Receiver<()>> {
-        Some(self.0.keepalive.subscribe())
-    }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

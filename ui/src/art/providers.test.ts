@@ -7,9 +7,9 @@ const ids = readdirSync(root).filter((id) => { try { readFileSync(`${root}/${id}
 const manifests = Object.fromEntries(ids.map((id) => [`${root}/${id}/taji-plugin.toml`, readFileSync(`${root}/${id}/taji-plugin.toml`, "utf8")]));
 const marks = Object.fromEntries(ids.filter((id) => readdirSync(`${root}/${id}`).includes("ui") && readdirSync(`${root}/${id}/ui`).some((f) => /^mark\.(svg|png)$/.test(f))).map((id) => [id, { src: id }]));
 
-test("a vendor with two plugins has one mark on the welcome", () => {
+test("a vendor has one mark on the welcome", () => {
   const names = providers(manifests, marks).map(([name]) => name);
-  expect(names.filter((name) => name.startsWith("Robinhood"))).toEqual(["Robinhood Agentic"]);
+  expect(names.filter((name) => name.startsWith("Robinhood"))).toEqual(["Robinhood"]);
   expect(names).toContain("Alpaca");
   expect(names).toContain("Cboe");
 });

@@ -1570,7 +1570,7 @@ pub struct Sourcing {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pin: Option<Option<&'static str>>,
-    /// A bars stream's: each linked provider reading the class's bars whose feed is down, in the hub's order; absent on a tick stream's.
+    /// Each linked provider whose feed is down that would serve the item, in the hub's order: a bars stream's, those reading the class's bars, an option's only where it alone serves the class's bars; a tick stream's, those streaming the product, an option's likewise, absent while none.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<DownProvider>")]
     down: Option<Vec<DownProvider>>,
@@ -2070,17 +2070,25 @@ enum Pending {
 }
 
 /// A tick stream's statuses by symbol: those not yet sent, each symbol's
-/// newest, and its day's previous close, which every one carries.
+/// newest, and its day's previous close, which every one carries, as each
+/// carries the hub's down providers that would stream its product, while any is.
 #[derive(Default)]
 struct Said {
     due: BTreeMap<Subject, Sourcing>,
     newest: BTreeMap<Subject, Sourcing>,
     prev: BTreeMap<Subject, Option<rust_decimal::Decimal>>,
+    downs: Option<(Arc<taji_trading::hub::Hub>, DataProduct)>,
 }
 
 impl Said {
     fn say(&mut self, symbol: Subject, mut status: Sourcing) {
         status.prev_close = self.prev.get(&symbol).copied().flatten();
+        if let (Some((hub, product)), Some(class)) = (&self.downs, symbol.class()) {
+            let down: Vec<_> = (hub.down_streaming(class, *product).iter())
+                .map(down)
+                .collect();
+            status.down = (!down.is_empty()).then_some(down);
+        }
         self.newest.insert(symbol.clone(), status.clone());
         self.due.insert(symbol, status);
     }
@@ -2240,7 +2248,7 @@ pub(super) fn sourced(
 }
 
 /// `one` as a status names it.
-pub(super) fn down(one: &taji_trading::hub::source::Down) -> DownProvider {
+pub(crate) fn down(one: &taji_trading::hub::source::Down) -> DownProvider {
     DownProvider {
         provider: one.provider.wire(),
         state: one.state.wire(),
@@ -4399,7 +4407,8 @@ pub(super) async fn market(
                                 let request_id = NEXT_TICKS.fetch_add(1, Ordering::Relaxed);
                                 // A symbol refused at the open has no provider; its refusal is its first status.
                                 let providers: BTreeMap<Subject, ProviderId> = symbols.iter().filter_map(|s| Some((s.clone(), feed.provider_of(s)?))).collect();
-                                let mut statuses = providers.iter().fold(Said::default(), |mut said, (s, provider)| {
+                                let downs = Said { downs: views.plane().hub().map(|hub| (hub, product)), ..Said::default() };
+                                let mut statuses = providers.iter().fold(downs, |mut said, (s, provider)| {
                                     said.say(s.clone(), live_status(*provider, feed.delay_of(s), feed.native(s)));
                                     said
                                 });
@@ -9960,6 +9969,7 @@ mod tests {
             state: taji_plugin::vendor::DownState::Retrying,
             reason: "its window closed".into(),
             reopen,
+            products: None,
         };
         let bars = to_wire(sourced(
             status(&Provenance::default()),
@@ -11587,6 +11597,163 @@ mod tests {
     }
 
     /// A down provider on the wire says who acts, as its source's state words it.
+    static WINDOW: [taji_plugin::vendor::SourceOption; 1] = [taji_plugin::vendor::SourceOption {
+        key: "window",
+        label: "The window",
+        caption: "Futures from the window.",
+        products: &[
+            (InstrumentClass::Future, DataProduct::Bars),
+            (InstrumentClass::Future, DataProduct::Trades),
+        ],
+    }];
+    static OPTIONED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "option-down",
+        reads: &[
+            (
+                InstrumentClass::Equity,
+                DataProduct::Bars,
+                taji_plugin::vendor::Span::Live,
+            ),
+            (
+                InstrumentClass::Equity,
+                DataProduct::Trades,
+                taji_plugin::vendor::Span::Live,
+            ),
+        ],
+        options: &WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+
+    /// A source that is up, its option `window` down for the person's sign-in.
+    struct OptionDown;
+
+    #[taji_plugin::async_trait]
+    impl taji_plugin::vendor::Source for OptionDown {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            &OPTIONED
+        }
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
+            Some(taji_plugin::vendor::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Plan> {
+            None
+        }
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<Value, taji_plugin::vendor::VendorError> {
+            Err(taji_plugin::vendor::VendorError::Vendor("unused".into()))
+        }
+        fn reopens(&self) -> bool {
+            true
+        }
+        fn option_state(&self, key: &str) -> Option<taji_plugin::vendor::OptionState> {
+            (key == "window").then(|| {
+                taji_plugin::vendor::OptionState::Down(taji_plugin::vendor::Downed {
+                    state: taji_plugin::vendor::DownState::SignIn,
+                    reason: "Sign in to the window".into(),
+                })
+            })
+        }
+    }
+
+    /// A hub seating [`OptionDown`].
+    fn option_down() -> Arc<taji_trading::hub::Hub> {
+        let p = ProviderId::register(OPTIONED.id).expect("an id");
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![Arc::new(OptionDown)],
+            runtime(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        taji_trading::hub::fake::reseat(&hub, p);
+        hub
+    }
+
+    fn the_window_down() -> Value {
+        json!([{"provider": "option-down", "state": "sign_in", "reason": "Sign in to the window", "reopen": true}])
+    }
+
+    /// An option's down reaches `data/liveness` and a future bars status, which its products
+    /// hold, and `link/data/reopen` takes it; an equity bars status of the same provider does not carry it.
+    #[test]
+    fn an_options_down_reaches_liveness_and_its_products_alone() {
+        let hub = option_down();
+        assert_eq!(
+            to_wire(super::super::data::liveness(&[]).with_down(&hub.downs()))["down"],
+            the_window_down()
+        );
+        let down_of = |item: &str| {
+            let key = SubscriptionKey::new(crate::it(item), Timeframe::OneMinute);
+            to_wire(
+                Sourced {
+                    key,
+                    hub: Some(hub.clone()),
+                }
+                .status(&Provenance::default()),
+            )["down"]
+                .clone()
+        };
+        assert_eq!(down_of("future:ESZ26"), the_window_down());
+        assert_eq!(down_of("equity:AAPL"), json!([]));
+        assert!(hub.reopen(ProviderId::from_wire(OPTIONED.id).expect("an id")));
+    }
+
+    /// A tick status carries an option's down where its products hold the stream's, and no
+    /// `down` where they do not.
+    #[test]
+    fn a_tick_status_carries_an_options_down() {
+        let hub = option_down();
+        let pending = Conflated::default();
+        pending.lock().unwrap().insert(
+            1,
+            Pending::Ticks {
+                id: "t1".into(),
+                product: DataProduct::Trades,
+                providers: BTreeMap::new(),
+                frames: BTreeMap::new(),
+                statuses: Said {
+                    downs: Some((hub, DataProduct::Trades)),
+                    ..Said::default()
+                },
+                quiet: BTreeSet::new(),
+                fold: None,
+                folded: None,
+                failed: None,
+            },
+        );
+        let items = [crate::it("future:ESZ26"), crate::it("equity:AAPL")];
+        let spelled = spelled(&items);
+        for (symbol, class) in [
+            ("ESZ26", InstrumentClass::Future),
+            ("AAPL", InstrumentClass::Equity),
+        ] {
+            let trade = taji_brokerage::TradeTick {
+                symbol: symbol.into(),
+                class,
+                ..print(1)
+            };
+            tick(&pending, 1, Update::Trade(trade), &spelled, &|_| {
+                (None, None)
+            });
+        }
+        let statuses: BTreeMap<String, Value> = (drained(&pending, 0).into_iter())
+            .filter(|(header, _)| header["type"] == "status")
+            .map(|(header, _)| (header["symbol"].as_str().unwrap().to_string(), header))
+            .collect();
+        assert_eq!(
+            statuses["future:ESZ26"]["down"],
+            the_window_down(),
+            "{statuses:?}"
+        );
+        assert_eq!(statuses["equity:AAPL"].get("down"), None, "{statuses:?}");
+    }
+
     #[test]
     fn a_down_provider_carries_its_state() {
         let one = taji_trading::hub::source::Down {
@@ -11594,6 +11761,7 @@ mod tests {
             state: taji_plugin::vendor::DownState::SignIn,
             reason: "Sign in".into(),
             reopen: true,
+            products: None,
         };
         assert_eq!(
             serde_json::to_value(down(&one)).unwrap(),

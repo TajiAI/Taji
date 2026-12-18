@@ -1,7 +1,7 @@
 // The welcome's providers, off the plugin manifests: one per vendor that serves data (`[[sources]]`) and has a mark.
 export type Provider = [name: string, mark: { src: string }, group: "data" | "broker"];
 
-/** `manifests` is each `plugins/<id>/taji-plugin.toml` by path. A vendor with two plugins (`robinhood-agentic`, `robinhood-web`) is one mark: the first, by id. */
+/** `manifests` is each `plugins/<id>/taji-plugin.toml` by path. A vendor with two plugins is one mark: the first, by id. */
 export function providers(manifests: Record<string, string>, marks: Record<string, { src: string }>): Provider[] {
   const vendors = new Set<string>();
   return Object.entries(manifests).sort(([a], [b]) => a.localeCompare(b)).flatMap(([path, toml]): Provider[] => {

@@ -9,8 +9,7 @@
 //! for its chart pipeline, and `taji-secrets` is the only crate both depend on.
 //!
 //! A data key ([`admit_key`]), a venue's pair ([`admit_pair`]), its OAuth
-//! sign-in ([`admit_oauth`]), its typed login ([`admit_login`]) or a
-//! sign-in captured from the user's browser ([`admit_captured`]) is
+//! sign-in ([`admit_oauth`]) or its typed login ([`admit_login`]) is
 //! admitted into the hub's one egress table,
 //! where its source and its arm find it as a login and send it only as
 //! markers.
@@ -362,94 +361,6 @@ pub(crate) fn admit_oauth(
 pub fn admit_oauth_link(egress: &Egress, venue: Venue, record: &OAuthRecord) {
     let hosts: Vec<String> = oauth_hosts(venue).iter().map(|&h| h.to_owned()).collect();
     admit_oauth(egress, venue.wire(), venue.wire(), record, &hosts);
-}
-
-/// `plugin`'s captured sign-in stored under `record` admitted toward
-/// `hosts`, the table flushed first, else the record forgotten.
-///
-/// # Errors
-/// `NoStoredCredentials` when the pair does not read.
-pub fn admit_captured(
-    egress: &Egress,
-    plugin: &str,
-    record: &str,
-    state_dir: &Path,
-    vault: Option<&Arc<UnlockedVault>>,
-    hosts: &[String],
-) -> Result<Login, TradingError> {
-    egress.flush();
-    match taji_secrets::pair::read(state_dir, record, None, vault.map(Arc::as_ref)) {
-        Some(pair) => Ok(admit_captured_pair(
-            egress,
-            plugin,
-            record,
-            pair.key(),
-            pair.secret(),
-            hosts,
-        )),
-        None => {
-            egress.forget(plugin, record);
-            Err(TradingError::NoStoredCredentials)
-        }
-    }
-}
-
-/// A captured sign-in, `refresh` and the `device` it was issued to, admitted
-/// under `plugin`'s `record` toward `hosts`; the device token is its label.
-pub(crate) fn admit_captured_pair(
-    egress: &Egress,
-    plugin: &str,
-    record: &str,
-    refresh: &str,
-    device: &str,
-    hosts: &[String],
-) -> Login {
-    use taji_plugin::vendor::captured::{DEVICE_TOKEN, REFRESH_TOKEN};
-    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
-    egress.admit(Grant {
-        plugin,
-        record,
-        identity: &[DEVICE_TOKEN, REFRESH_TOKEN],
-        fields: vec![
-            (DEVICE_TOKEN, Zeroizing::new(device.to_owned())),
-            (REFRESH_TOKEN, Zeroizing::new(refresh.to_owned())),
-        ],
-        hosts: &hosts,
-        reveal: &[],
-    })
-}
-
-/// A captured sign-in's rotation written into `record`, its pair: `None` for
-/// fields that are not a captured sign-in's. A record the vault does not hold
-/// is nothing to keep, nor one holding another device's pair; `false` while
-/// the vault is locked.
-pub fn keep_captured(
-    state_dir: &Path,
-    vault: Option<&Arc<UnlockedVault>>,
-    record: &str,
-    fields: &[(String, Zeroizing<String>)],
-) -> Option<bool> {
-    use taji_plugin::vendor::captured::{DEVICE_TOKEN, REFRESH_TOKEN};
-    let field = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v);
-    let (device, refresh) = (field(DEVICE_TOKEN)?, field(REFRESH_TOKEN)?);
-    let Some(vault) = vault.map(Arc::as_ref) else {
-        return Some(false);
-    };
-    if taji_secrets::pair::source(state_dir, record, None).is_none() {
-        return Some(true);
-    }
-    let Some(pair) = taji_secrets::pair::read(state_dir, record, None, Some(vault)) else {
-        return Some(false);
-    };
-    if pair.secret() != device.as_str() {
-        return Some(true);
-    }
-    Some(taji_secrets::pair::store(
-        Some(vault),
-        record,
-        refresh,
-        device,
-    ))
 }
 
 /// Whether `venue`'s OAuth client is public, holding no secret.

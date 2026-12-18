@@ -59,7 +59,7 @@ test("two panels of the carded vendors in the step's order, each row its card's 
   expect(find("first.accounts.title")!.textContent).toBe("Link your accounts");
   expect(find("first.accounts.lede")!.textContent).toBe("Each one is optional. Taji walks you through it.");
   expect(rows("first.brokerages")).toEqual(["alpaca", "ibkr", "schwab", "robinhood-agentic", "tradestation", "tradovate"]);
-  expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred", "robinhood-web"]);
+  expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred"]);
   const alpaca = find("first.account.alpaca")!;
   expect(alpaca.querySelector(".cx-sub")!.textContent).toBe("Free paper trading, stocks to crypto");
   expect([...alpaca.querySelectorAll(".acc-chip")].map((chip) => chip.textContent)).toEqual(["Free", "Email signup", "Paper", "Live", "Real-time IEX"]);
@@ -74,12 +74,13 @@ test("two panels of the carded vendors in the step's order, each row its card's 
 });
 
 test("a carded vendor the step does not name follows the named ones; one with no card is not listed", async () => {
-  await draw(reads());
-  expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred", "robinhood-web"]);
+  const yahoo = { value: "Free quotes and bars", cost: null, needs: null, feed: null };
+  await draw(reads({ plugins: withCards().map((row) => (row.id === "yahoo" ? { ...row, card: yahoo } : row)) }));
+  expect(rows("first.data")).toEqual(["databento", "unusual-whales", "massive", "fred", "yahoo"]);
   await act(async () => mounted!.unmount());
   mounted = null;
-  await draw(reads({ plugins: withCards().map((row) => (row.id === "robinhood-web" ? { ...row, card: null } : row)) }));
-  expect(rows("first.data")).not.toContain("robinhood-web");
+  await draw(reads());
+  expect(rows("first.data")).not.toContain("yahoo");
 });
 
 const app = (id: string, name: string, current: boolean) => ({ id, name, config: "~", registered: current, command: null, current });
