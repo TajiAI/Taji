@@ -1436,7 +1436,7 @@ async fn a_first_provider_that_cannot_stream_falls_to_the_rank() {
 /// is refused with why.
 #[tokio::test]
 async fn a_full_capped_stream_overflows_per_symbol() {
-    use taji_robinhood::mcp::{MAX_SYMBOLS_PER_CALL, MAX_SYMBOLS_PER_QUOTE};
+    use taji_robinhood::mcp::{MAX_QUOTE_HOLDS, MAX_SYMBOLS_PER_CALL};
     type Open = fn(&Arc<Hub>, &str) -> Result<Feed, ReadError>;
     let bars: Open = |hub, symbol| attach(hub, symbol, Policy::default());
     let quotes: Open = |hub, symbol| {
@@ -1447,10 +1447,7 @@ async fn a_full_capped_stream_overflows_per_symbol() {
     };
     let letter = |n: usize| char::from(b'A' + u8::try_from(n % 26).expect("a letter"));
     let symbol = |i: usize| format!("X{}{}", letter(i / 26), letter(i));
-    for (cap, open) in [
-        (MAX_SYMBOLS_PER_CALL, bars),
-        (MAX_SYMBOLS_PER_QUOTE, quotes),
-    ] {
+    for (cap, open) in [(MAX_SYMBOLS_PER_CALL, bars), (MAX_QUOTE_HOLDS, quotes)] {
         let dir = tempfile::tempdir().expect("a state dir");
         let hub = tiered(
             dir.path(),

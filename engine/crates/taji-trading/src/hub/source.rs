@@ -3097,7 +3097,7 @@ mod tests {
     /// Robinhood has left passes it over; joining held ones is free.
     #[test]
     fn a_capped_stream_counts_each_new_symbol_of_an_ask() {
-        let cap = taji_robinhood::mcp::MAX_SYMBOLS_PER_QUOTE;
+        let cap = taji_robinhood::mcp::MAX_QUOTE_HOLDS;
         let held_symbols: BTreeSet<String> = (0..cap - 1).map(|i| format!("H{i}")).collect();
         let held = Held {
             streaming: HashMap::from([(taji_robinhood::provider(), held_symbols)]),
