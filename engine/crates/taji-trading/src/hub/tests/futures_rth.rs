@@ -566,7 +566,7 @@ fn a_refused_side_keeps_the_rth_fold() {
     assert_eq!(rth, eth);
 }
 
-/// At 10:12 ET Tuesday ES's 10:00 30m RTH bar runs: a span to now keeps it
+/// At 10:10 ET Tuesday ES's 10:00 30m RTH bar runs: a span to now keeps it
 /// forming, its `through_utc` now; one cut at `at` or off the store cut drops
 /// it. A span's `limit` clamps.
 #[test]
@@ -577,7 +577,7 @@ fn a_running_rth_bar_is_kept_uncut_alone() {
         Timeframe::ThirtyMinute,
         Some(EquitySession::Regular),
     );
-    let t = et("2026-09-15", 10, 12);
+    let t = et("2026-09-15", 10, 10);
     let g = span(es, tf, regular, (et("2026-09-15", 9, 30), t));
     let (_tmp, hub, _) = week_hub(&runtime);
     at(&hub, t);

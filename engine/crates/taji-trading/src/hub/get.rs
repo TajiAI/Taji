@@ -636,7 +636,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
     let plans = || -> Vec<(&Subject, Plan)> {
         (g.symbols.iter())
             .map(|symbol| {
-                let plan = compose::plan(store, g, policy, symbol, to, &[]);
+                let plan = compose::plan(store, g, policy, symbol, (to, now), &[]);
                 (symbol, plan)
             })
             .collect()
@@ -651,9 +651,9 @@ async fn bars<P: HistoryPlane + ?Sized>(
         let ask = &ask;
         let fills = (g.symbols.iter().zip(&members)).map(|(symbol, members)| async move {
             let (mut parts, mut lost) = (Vec::new(), Vec::new());
-            let filled = compose::fill(plane, store, g, policy, symbol, to, members).await?;
+            let filled = compose::fill(plane, store, g, policy, symbol, (to, now), members).await?;
             let asking = compose::asking(members, &filled.refused);
-            let plan = compose::plan(store, g, policy, symbol, to, &asking);
+            let plan = compose::plan(store, g, policy, symbol, (to, now), &asking);
             let missing = |error| Missing {
                 product: DataProduct::Bars,
                 symbol: symbol.clone(),
@@ -786,7 +786,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
             };
             let asked = tail.symbol.clone();
             let at = read_at(g, &asked, timeframe, tail.from, to)?;
-            let plan = compose::plan(store, g, policy, &asked, tail.from, &[]);
+            let plan = compose::plan(store, g, policy, &asked, (tail.from, now), &[]);
             match read_one(store, &held, policy, &asked, &plan, at) {
                 Ok(part) => answer.parts.push(part),
                 Err(error) => answer.missing.push(Missing {

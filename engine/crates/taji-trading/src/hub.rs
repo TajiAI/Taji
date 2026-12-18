@@ -2520,9 +2520,6 @@ pub struct Hub {
     /// read at, so a paused runtime moves it. `None` is the wall clock.
     #[cfg(any(test, feature = "test-support"))]
     clock: Mutex<Option<(i64, tokio::time::Instant)>>,
-    /// Whether a fetch stores at the held clock too ([`Hub::fetch_on_clock`]).
-    #[cfg(test)]
-    fetch_on_clock: AtomicBool,
     /// The REST client per provider, built on its first ask. A build that
     /// FAILED is not kept, so a credential linked mid-session answers the next
     /// ask — the latched-empty-read bug is what that guards.
@@ -2917,8 +2914,6 @@ impl Hub {
             warms: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             clock: Mutex::default(),
-            #[cfg(test)]
-            fetch_on_clock: AtomicBool::new(false),
             rest: Mutex::new(HashMap::new()),
             sources: RwLock::new(sources),
             seating: Mutex::default(),
@@ -3035,8 +3030,6 @@ impl Hub {
             warms: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             clock: Mutex::default(),
-            #[cfg(test)]
-            fetch_on_clock: AtomicBool::new(false),
             rest: Mutex::new(HashMap::new()),
             sources: RwLock::new(seats),
             seating: Mutex::default(),
@@ -4305,23 +4298,6 @@ impl Hub {
         taji_types::clock::now().as_second()
     }
 
-    /// The instant a fetch stores at: the wall clock.
-    fn fetch_now(&self) -> i64 {
-        #[cfg(test)]
-        if self.fetch_on_clock.load(Ordering::Relaxed) {
-            return self.wall();
-        }
-        taji_types::clock::now().as_second()
-    }
-
-    /// A fetch stores at the held clock from now on, as a kernel's does at
-    /// its own: without it a test's vendor is asked, and its answer held, as
-    /// of the real now, past any clip.
-    #[cfg(test)]
-    pub(crate) fn fetch_on_clock(&self) {
-        self.fetch_on_clock.store(true, Ordering::Relaxed);
-    }
-
     /// How long until [`Self::wall`] reads `at`; nothing once it has.
     pub(crate) fn until(&self, at: i64) -> Duration {
         #[cfg(any(test, feature = "test-support"))]
@@ -5250,7 +5226,7 @@ impl Hub {
             .collect();
         let asks = asks.as_slice();
         let store = &self.store.landing_of(paid);
-        let now = self.fetch_now();
+        let now = self.wall();
         let batch = client.batch();
         // A refusal keeps its words and, for a rate limit, its wait.
         type Bought = Result<Vec<OHLCV>, (String, Option<u64>)>;
@@ -5813,7 +5789,7 @@ fn spawn_relay(
             // Refused for good: a series stops at it rather than re-opening.
             if let TradingError::NoContinuous(_) = e {
                 let class = item.class();
-                let refused = read::refusal(DataProduct::Bars, wire.provider, class, e, &[], &[]);
+                let refused = read::refusal(DataProduct::Bars, wire.provider, class, e, &[], &[], now());
                 let _ = tx.send(FeedEvent::Refused(refused));
             }
             let _ = tx.send(FeedEvent::Lapsed(why));

@@ -223,13 +223,9 @@ pub(super) fn held(
     interval: Interval,
     (basis, from): (Adjustment, i64),
     session: EquitySession,
+    now: i64,
 ) -> Vec<(i64, i64)> {
-    let bases = Bases::new(
-        store,
-        symbol,
-        basis,
-        (from, taji_types::clock::now().as_second()),
-    );
+    let bases = Bases::new(store, symbol, basis, (from, now));
     (capped().into_iter())
         .filter(|(_, cap)| cap.classes.contains(&class))
         .filter_map(|(p, _)| {
@@ -562,7 +558,7 @@ fn without(spans: &[(i64, i64)], cut: &[(i64, i64)]) -> Vec<(i64, i64)> {
 /// ([`rowless`]) where no member that fetches and reaches it is yet to be
 /// asked. The rest of such an answer holds for no one, so it is lacking and [`fill`] passes it
 /// down: a closed night is nothing to ask another vendor for.
-fn answering(held: &Held, members: &[Member]) -> Vec<(ProviderId, Vec<(i64, i64)>)> {
+fn answering(held: &Held, members: &[Member], now: i64) -> Vec<(ProviderId, Vec<(i64, i64)>)> {
     let (key, class) = (held.symbol.key(), held.class());
     let interval = Interval::of_item(held.timeframe, held.symbol);
     let in_session = |&(a, b): &(i64, i64)| {
@@ -584,7 +580,6 @@ fn answering(held: &Held, members: &[Member]) -> Vec<(ProviderId, Vec<(i64, i64)
             (*m, spans, empty)
         })
         .collect();
-    let now = taji_types::clock::now().as_second();
     let unasked = |(a, b): (i64, i64)| -> Vec<(i64, i64)> {
         (series.iter())
             .filter(|(m, ..)| m.fetches)
@@ -614,7 +609,7 @@ pub(super) fn plan(
     g: &Get,
     policy: &Policy,
     symbol: &Subject,
-    to: i64,
+    (to, now): (i64, i64),
     members: &[Member],
 ) -> Plan {
     let from = from(g);
@@ -626,7 +621,7 @@ pub(super) fn plan(
     }
     let held = Held::of(store, g, policy, symbol, members);
     if !members.is_empty() {
-        let mut plan = sweep(&answering(&held, members), from, to, &held);
+        let mut plan = sweep(&answering(&held, members, now), from, to, &held);
         plan.provider = members.iter().find(|m| m.fetches).map(|m| m.provider);
         return plan;
     }
@@ -783,7 +778,7 @@ pub(super) async fn fill<P: HistoryPlane + ?Sized>(
     g: &Get,
     policy: &Policy,
     symbol: &Subject,
-    to: i64,
+    (to, now): (i64, i64),
     members: &[Member],
 ) -> Result<Filled, ReadError> {
     let mut filled = Filled::default();
@@ -796,7 +791,7 @@ pub(super) async fn fill<P: HistoryPlane + ?Sized>(
             vec![(from(g), to)]
         } else {
             let asking = asking(members, &filled.refused);
-            plan(store, g, policy, symbol, to, &asking).lacking
+            plan(store, g, policy, symbol, (to, now), &asking).lacking
         };
         let round: Vec<((i64, i64), Member, Option<Member>)> = (lacking.iter().rev())
             .filter_map(|&gap| {
@@ -1102,7 +1097,7 @@ pub(super) async fn answer<P: HistoryPlane + ?Sized>(
     let mut reclaimed: Vec<(ProviderId, (i64, i64))> = Vec::new();
     'read: loop {
         let asking = asking(members, &filled.refused);
-        let plan = plan(store, g, policy, symbol, g.to, &asking);
+        let plan = plan(store, g, policy, symbol, (g.to, now), &asking);
         let (runs, clamped) = read_runs(&held, &plan, now)?;
         let end = (runs.last()).and_then(|run| run.part.through_utc.filter(|_| clamped));
         let hi = end.map_or(hi, |end| hi.min(end - 1));
@@ -2093,15 +2088,20 @@ mod tests {
     /// TradeStation, ranked first, holding the first week and silent from
     /// the start: a series' first paint over three weeks of sessions, past
     /// TradeStation's 5,000-bar first request so read in chunks at once and
-    /// then whole across the join, waits one first page in all.
+    /// then whole across the join, waits one first page in all. Schwab is the
+    /// member beside it: its bars reach the hub's now, as Alpaca's do not.
     #[tokio::test(start_paused = true)]
     async fn a_first_paint_waits_one_first_page_on_a_silent_member() {
         let held: Vec<i64> = (0..19)
             .filter(|n| n % 7 < 5)
             .flat_map(|n| minutes(n..n + 1))
             .collect();
-        let (ts, alpaca) = (Tape::of(&held, 100), Tape::of(&held, 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
+        let (ts, schwab) = (Tape::of(&held, 100), Tape::of(&held, 100));
+        let (_tmp, store) = store();
+        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
+        hub.seat(taji_tradestation::provider(), ts.clone());
+        hub.seat(taji_schwab::provider(), schwab.clone());
+        *lock(&hub.wanted) = vec![taji_tradestation::provider(), taji_schwab::provider()];
         stored(
             &hub,
             taji_tradestation::provider(),
@@ -2118,9 +2118,9 @@ mod tests {
         };
         let took = start.elapsed();
         eprintln!(
-            "first paint {took:?}: TradeStation asked {:?}, Alpaca {:?}",
+            "first paint {took:?}: TradeStation asked {:?}, Schwab {:?}",
             ts.asked(),
-            alpaca.asked()
+            schwab.asked()
         );
         assert_eq!(bars.len(), held.len());
         assert!(took <= Duration::from_secs(5), "{took:?}");
@@ -2332,6 +2332,48 @@ mod tests {
             .await
             .expect("no miss");
         assert_eq!(part.count, 0);
+    }
+
+    /// The same at a held clock: Alpaca's ceiling stands before the hub's now,
+    /// not the real one, so it is asked nothing.
+    #[tokio::test]
+    async fn an_empty_read_to_a_held_now_misses_nothing_past_a_ceiling() {
+        let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
+        let (hub, _tmp) = rig(&ts, &alpaca);
+        hub.clock_at(day(1) + 3_600);
+        let now = hub.wall();
+        let part = read_at(&hub, &ask(now - 600, now, None), now)
+            .await
+            .expect("no miss");
+        assert_eq!(part.count, 0);
+        assert_eq!(alpaca.asked(), []);
+    }
+
+    /// A read its vendor rate limits whole may be asked again its wait after
+    /// the hub's now, a held clock's too.
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limited_read_rests_from_the_hubs_clock() {
+        let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
+        ts.limited.store(true, Ordering::Relaxed);
+        let (hub, _tmp) = rig(&ts, &alpaca);
+        hub.clock_at(day(1) + 3_600);
+        let now = hub.wall();
+        let policy = Policy {
+            provider: Some(taji_tradestation::provider()),
+            ..Policy::default()
+        };
+        let g = ask(day(0), day(0) + SESSION, None);
+        let refused = (hub.fetch(&g, &policy, &super::super::Paid::default())).await;
+        let rest = match &refused {
+            Err(ReadError::RateLimited { rest_after, .. }) => *rest_after,
+            Ok(answer) => match answer.missing.first().map(|missing| &missing.error) {
+                Some(ReadError::RateLimited { rest_after, .. }) => *rest_after,
+                _ => panic!("{refused:?}"),
+            },
+            Err(_) => panic!("{refused:?}"),
+        };
+        assert_eq!(rest, Some(now + 1));
+        assert_eq!(hub.until(now + 1), Duration::from_secs(1));
     }
 
     /// Alpaca able, TradeStation answering empty past the first page: the race
@@ -3403,19 +3445,20 @@ mod tests {
         assert_eq!((last.time, last.volume), (day(1), Decimal::from(60_000)));
     }
 
-    /// An unpinned daily read at 11:30 ET on day 4 keeps the forming day both
-    /// members serve, as a read pinned to Alpaca does. TradeStation answers a
-    /// second late, and each read is at the hub's clock, past what the one
-    /// before it stored.
+    /// A daily read at 11:30 ET on day 4: pinned to Alpaca it keeps the
+    /// forming day, answered and never stored; unpinned it reads the members'
+    /// stores, so it answers the closed days and the forming one is its
+    /// `fetch_first`. TradeStation answers a second late, and each read is at
+    /// the hub's clock, past what the one before it stored.
     #[tokio::test(start_paused = true)]
-    async fn a_live_daily_read_keeps_its_forming_day() {
+    async fn a_live_daily_read_composed_lacks_the_forming_day_a_pin_keeps() {
         let midnight = |n: i64| day(n) - day(n).rem_euclid(DAY);
         let days: Vec<i64> = (0..5).map(midnight).collect();
         let (ts, alpaca) = (Tape::of(&days, 100), Tape::of(&days, 100));
         *lock(&ts.delay) = Some(Duration::from_secs(1));
         let (hub, _tmp) = rig(&ts, &alpaca);
         hub.clock_at(day(4) + 2 * 3_600);
-        for provider in [None, Some(taji_alpaca::provider())] {
+        for (provider, closed) in [(None, 4), (Some(taji_alpaca::provider()), 5)] {
             let now = hub.wall();
             let g = Get {
                 timeframe: Some(Timeframe::Daily),
@@ -3431,7 +3474,19 @@ mod tests {
             let [part] = answer.parts.as_slice() else {
                 panic!("{answer:?}");
             };
-            assert_eq!(times(part), days, "pinned {provider:?}");
+            assert_eq!(times(part), days[..closed], "pinned {provider:?}");
+            let lacked: Vec<(i64, i64)> = (answer.missing.iter())
+                .map(|missing| match &missing.error {
+                    ReadError::FetchFirst { from, to, .. } => (*from, *to),
+                    e => panic!("{e:?}"),
+                })
+                .collect();
+            let forming: &[(i64, i64)] = if provider.is_none() {
+                &[(midnight(4), now)]
+            } else {
+                &[]
+            };
+            assert_eq!(lacked, forming, "pinned {provider:?}");
         }
     }
 

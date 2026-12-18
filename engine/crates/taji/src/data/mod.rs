@@ -4691,9 +4691,7 @@ pub(crate) mod static_pipeline_tests {
             self.warmed(symbol, 0)
         }
 
-        /// [`Self::socket`], its first paint over `warm` sessions. One
-        /// starting within a day of the rig's clock has its reach's overlap
-        /// held past that clock: `hub::serve` caps a piece at the real clock.
+        /// [`Self::socket`], its first paint over `warm` sessions.
         fn warmed(&self, symbol: &str, warm: u32) -> Socket {
             let (sink, rx) = tokio::sync::mpsc::unbounded_channel();
             let key = SubscriptionKey::new(crate::it(symbol), Timeframe::OneMinute)
@@ -4786,7 +4784,8 @@ pub(crate) mod static_pipeline_tests {
     /// bars are in the chart's.
     #[test]
     fn a_redials_lost_minutes_show_as_a_gap_until_filled() {
-        let rig = Rig::new();
+        // TradeStation's bars reach the hub's now: Alpaca's stop 960 s short of the fill.
+        let rig = Rig::on(Tape::default(), None, taji_tradestation::provider());
         // The hub's clock moves with real time from each pin, and the stream's
         // span opens at its second, rounded up to the minute: pinned a minute
         // early, a slow setup still opens it at T0, where the first close is

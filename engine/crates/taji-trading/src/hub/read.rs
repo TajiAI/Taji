@@ -139,6 +139,7 @@ impl Hub {
                         e,
                         &[],
                         &self.unseated(),
+                        now,
                     ));
                 }
             }
@@ -392,7 +393,9 @@ impl Hub {
             refused,
             &self.withheld(),
             &self.unseated(),
-            native_refusal,
+            |product, p, class, symbol, e| {
+                native_refusal(product, p, class, symbol, e, self.wall())
+            },
         );
         // `TradingError::FetchFirst`'s words are a restatement's.
         if let (
@@ -834,7 +837,9 @@ impl Hub {
                 refused,
                 &locked,
                 &unseated,
-                |product, p, class, _, e| refusal(product, p, Some(class), e, &locked, &unseated),
+                |product, p, class, _, e| {
+                    refusal(product, p, Some(class), e, &locked, &unseated, now)
+                },
             )
         };
         if policy.dry_run {
@@ -1034,6 +1039,7 @@ impl Hub {
                 e,
                 &self.withheld(),
                 &self.unseated(),
+                self.wall(),
             )
         };
         let rows = match self.plugin(provider) {
@@ -1065,7 +1071,8 @@ fn batch(provider: ProviderId) -> usize {
     plugin::facts(provider).map_or(1, |facts| facts.quote_batch)
 }
 
-/// `e` off `provider` as the read contract words it.
+/// `e` off `provider` as the read contract words it, a rate limit's wait
+/// from `now`, the hub's ([`Hub::wall`]).
 pub(super) fn refusal(
     product: DataProduct,
     provider: ProviderId,
@@ -1073,6 +1080,7 @@ pub(super) fn refusal(
     e: TradingError,
     locked: &[ProviderId],
     unseated: &[(ProviderId, String)],
+    now: i64,
 ) -> ReadError {
     let reason = e.to_string();
     match e {
@@ -1093,23 +1101,12 @@ pub(super) fn refusal(
             symbol: symbol.clone(),
             reason: e.to_string(),
         },
-        TradingError::FetchFirst { provider, from, to } => ReadError::FetchFirst {
-            provider,
-            from,
-            to,
-            gaps: Vec::new(),
-            quote_usd: None,
-            reason,
-        },
+        TradingError::FetchFirst { provider, from, to } => fetch_first(provider, from, to),
         TradingError::RateLimited { retry_after_ms }
         | TradingError::RateLimitedPart { retry_after_ms, .. } => ReadError::RateLimited {
             tried: Vec::new(),
             provider,
-            rest_after: Some(
-                taji_types::clock::now()
-                    .as_second()
-                    .saturating_add(retry_after_ms.div_ceil(1000) as i64),
-            ),
+            rest_after: Some(now.saturating_add(retry_after_ms.div_ceil(1000) as i64)),
             reason,
         },
         // The vendor's words, and the order, account and config errors a read
@@ -1119,6 +1116,18 @@ pub(super) fn refusal(
             provider,
             reason,
         },
+    }
+}
+
+/// `[from, to)` to fetch from `provider` first, as the read contract words it.
+fn fetch_first(provider: ProviderId, from: i64, to: i64) -> ReadError {
+    ReadError::FetchFirst {
+        provider,
+        from,
+        to,
+        gaps: Vec::new(),
+        quote_usd: None,
+        reason: TradingError::FetchFirst { provider, from, to }.to_string(),
     }
 }
 
@@ -1146,14 +1155,7 @@ fn walk_refusal(
                 None => source::not_linked(provider, locked),
             }
         }
-        ProductRefusal::FetchFirst { provider, from, to } => refusal(
-            product,
-            provider,
-            Some(class),
-            TradingError::FetchFirst { provider, from, to },
-            locked,
-            unseated,
-        ),
+        ProductRefusal::FetchFirst { provider, from, to } => fetch_first(provider, from, to),
         ProductRefusal::Vendor(TradingError::Ask(reason)) => ReadError::BadAsk { reason },
         ProductRefusal::Vendor(e) => match provider {
             Some(provider) => vendor(product, provider, class, symbol, e),
@@ -1194,10 +1196,11 @@ fn native_refusal(
     class: InstrumentClass,
     symbol: &str,
     e: TradingError,
+    now: i64,
 ) -> ReadError {
     let reason = match e {
         TradingError::Vendor(_) | TradingError::RateLimited { .. } => {
-            return refusal(product, provider, Some(class), e, &[], &[]);
+            return refusal(product, provider, Some(class), e, &[], &[], now);
         }
         TradingError::NoStoredCredentials if symbol.is_empty() => "no source for this ask".into(),
         TradingError::NoStoredCredentials => format!("no source for {symbol}"),
@@ -2627,14 +2630,7 @@ pub(super) fn unlinked(g: &Get, policy: &Policy) -> ReadError {
             skipped: Vec::new(),
             reason: "no provider prices option legs here".into(),
         },
-        (None, Some(provider)) => refusal(
-            g.product,
-            provider,
-            class_of(g),
-            TradingError::NoStoredCredentials,
-            &[],
-            &[],
-        ),
+        (None, Some(provider)) => source::not_linked(provider, &[]),
         (None, None) => source::unlinked(g.product, class_of(g)),
     }
 }
@@ -2938,8 +2934,9 @@ pub async fn read_over(
                                 return Ok(part);
                             }
                             Some(p) if !policy.store_only => {
-                                let refused =
-                                    |e| refusal(DataProduct::Bars, p, Some(class), e, &[], &[]);
+                                let refused = |e| {
+                                    refusal(DataProduct::Bars, p, Some(class), e, &[], &[], now)
+                                };
                                 let pulls = super::SeriesPulls::new(
                                     &history,
                                     p,
@@ -3203,7 +3200,7 @@ mod tests {
             (Some(alpaca), refused),
             &[],
             &[],
-            native_refusal,
+            |product, p, class, symbol, e| native_refusal(product, p, class, symbol, e, 0),
         );
         assert!(
             matches!(&e, ReadError::Vendor { provider, tried: named, .. } if *provider == alpaca && *named == tried),

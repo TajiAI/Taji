@@ -596,7 +596,9 @@ impl Series {
             let level = self.upper.as_mut().unwrap_or(&mut self.minutes);
             level.from = from;
             level.segments = segments;
-            level.refresh(&self.landing, &symbol, session).await;
+            level
+                .refresh(&self.landing, &symbol, session, self.hub.wall())
+                .await;
         }
         self.recompute();
         last
@@ -872,7 +874,12 @@ impl Series {
             (level.segments, level.basis) = (read.segments, read.basis);
         }
         level
-            .refresh(&self.landing, &self.ask.symbol, self.ask.session)
+            .refresh(
+                &self.landing,
+                &self.ask.symbol,
+                self.ask.session,
+                self.hub.wall(),
+            )
             .await;
         self.basis = self.basis.or(level.basis);
         if base_tier(&self.ask.symbol, tf) {
@@ -1067,7 +1074,12 @@ impl Series {
                 level.provider = read.provider.or(provider);
                 level.dataset = read.dataset;
                 level
-                    .refresh(&self.landing, &self.ask.symbol, self.ask.session)
+                    .refresh(
+                        &self.landing,
+                        &self.ask.symbol,
+                        self.ask.session,
+                        self.hub.wall(),
+                    )
                     .await;
                 read.bars
             }
@@ -1429,7 +1441,12 @@ impl Series {
             self.minutes.tip = None;
         }
         (self.minutes)
-            .refresh(&self.landing, &self.ask.symbol, self.ask.session)
+            .refresh(
+                &self.landing,
+                &self.ask.symbol,
+                self.ask.session,
+                self.hub.wall(),
+            )
             .await;
         let provider = (self.upper.as_ref().and_then(Level::pin)).or(self.policy.provider);
         let mut landed = false;
@@ -1794,10 +1811,10 @@ impl Level {
             .collect()
     }
 
-    /// `held` and the basis as `store` holds its series now, in `session`;
+    /// `held` and the basis as `store` holds its series at `now`, in `session`;
     /// composed, only `held`: every member's of `symbol` together on the
     /// level's basis ([`compose::held`]).
-    async fn refresh(&mut self, store: &Store, symbol: &Subject, session: EquitySession) {
+    async fn refresh(&mut self, store: &Store, symbol: &Subject, session: EquitySession, now: i64) {
         if !self.segments.is_empty() {
             let (store, interval, class, symbol) = (
                 store.clone(),
@@ -1810,7 +1827,15 @@ impl Level {
             let basis = self.basis.unwrap_or(Adjustment::SplitSpinoff);
             let from = (self.segments.iter().map(|s| s.from_utc)).fold(self.from, i64::min);
             let held = tokio::task::spawn_blocking(move || {
-                compose::held(&store, &symbol, class, interval, (basis, from), session)
+                compose::held(
+                    &store,
+                    &symbol,
+                    class,
+                    interval,
+                    (basis, from),
+                    session,
+                    now,
+                )
             });
             if let Ok(held) = held.await {
                 self.held = held;
@@ -2541,8 +2566,9 @@ mod tests {
     }
 
     /// A 30m series off TradeStation, which serves the tier native, opened at
-    /// 10:31: its history ends at the forming 10:30 bar, and the first close
-    /// fills minutes from that bar's start, not from the series' own.
+    /// 10:31: its history ends at the 10:00 bar, the forming 10:30 one never
+    /// stored, and the first close fills minutes from that bar's start, not
+    /// from the series' own.
     #[tokio::test(start_paused = true)]
     async fn a_coarse_series_fills_its_last_bar_from_minutes() {
         let open = T0 - 3_660;
@@ -2561,8 +2587,8 @@ mod tests {
         let SeriesEvent::History { bars, .. } = next(&mut series).await else {
             panic!("no history first");
         };
-        let last = open + 3_600;
-        assert_eq!(times(&bars), [open, open + 1_800, last]);
+        let last = open + 1_800;
+        assert_eq!(times(&bars), [open, last]);
         subscribed(&vendor).await;
         at(&hub, T0 + 61);
         vendor.publish(FakeStream::closed_bar(T0, 1.0));
@@ -2616,7 +2642,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
 
@@ -2647,7 +2673,7 @@ mod tests {
     async fn a_lag_is_one_gap_until_filled() {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
 
@@ -2684,7 +2710,7 @@ mod tests {
     async fn a_vendor_channel_lag_is_one_gap_until_filled() {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
 
@@ -2725,15 +2751,45 @@ mod tests {
     }
 
     /// A refused fill is asked again at the first close once the provider
-    /// holds through its end (Alpaca SIP's 960 s behind), and not before.
+    /// holds through its end (Alpaca SIP's 960 s behind), and not before; the
+    /// seam that clip leaves at the open fills with it.
     #[tokio::test]
     async fn a_refused_fill_is_asked_again_once_its_end_is_complete() {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
         let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
-        let mut series = opened(&hub, T0).await;
-        live_at_t0(&hub, &vendor, &mut series).await;
-        refused_fill(&hub, &vendor, &tape, &mut series).await;
+        at(&hub, T0);
+        let ask = SeriesAsk {
+            symbol: "equity:AAPL".parse().expect("an item"),
+            timeframe: Timeframe::OneMinute,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from: T0 - 3_600,
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let seam = (T0 - 900, T0);
+        match next(&mut series).await {
+            SeriesEvent::History { gaps, .. } => assert_eq!(gaps, [], "{gaps:?}"),
+            other => panic!("{other:?}"),
+        }
+        hub.store.settled().expect("landed");
+        subscribed(&vendor).await;
+        at(&hub, T0 + 61);
+        vendor.publish(FakeStream::closed_bar(T0, 1.0));
+        let first = until(&mut series, closed_at(T0)).await;
+        assert_eq!(gaps_of(&first), [vec![seam]], "{first:?}");
+        vendor.announce(StreamStatus::Reconnecting);
+        vendor.announce(StreamStatus::Connected);
+        at(&hub, T0 + 200);
+        vendor.publish(FakeStream::closed_bar(T0 + 180, 1.0));
+        let landed = until(&mut series, closed_at(T0 + 180)).await;
+        tape.refuse.store(true, Ordering::Relaxed);
+        at(&hub, T0 + 301);
+        vendor.publish(FakeStream::closed_bar(T0 + 240, 1.0));
+        let refused = [landed, until(&mut series, closed_at(T0 + 240)).await].concat();
+        tape.refuse.store(false, Ordering::Relaxed);
+        let fill = (T0 + 60, T0 + 240);
+        assert_eq!(gaps_of(&refused), [vec![seam, fill]], "{refused:?}");
 
         at(&hub, T0 + 361);
         vendor.publish(FakeStream::closed_bar(T0 + 300, 1.0));
@@ -2746,8 +2802,13 @@ mod tests {
         at(&hub, T0 + 1_261);
         vendor.publish(FakeStream::closed_bar(T0 + 1_200, 1.0));
         let healed = until(&mut series, closed_at(T0 + 1_200)).await;
-        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
-        assert_eq!(closes(&healed), [T0 + 60, T0 + 120, T0 + 180, T0 + 1_200]);
+        assert_eq!(gaps_of(&healed).last(), Some(&vec![]), "{healed:?}");
+        let filled: Vec<i64> = (seam.0..seam.1)
+            .chain(fill.0..fill.1)
+            .step_by(60)
+            .chain([T0 + 1_200])
+            .collect();
+        assert_eq!(closes(&healed), filled);
     }
 
     /// A refused fill is asked again at the next span break.
@@ -2755,7 +2816,7 @@ mod tests {
     async fn a_refused_fill_is_asked_again_at_the_next_break() {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
         refused_fill(&hub, &vendor, &tape, &mut series).await;
@@ -2778,11 +2839,11 @@ mod tests {
     async fn a_refused_reopen_waits_without_holding_the_caller() {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
 
-        hub.data_off(vec![taji_alpaca::provider()]);
+        hub.data_off(vec![taji_tradestation::provider()]);
         loop {
             let asked = series.recv_or(std::future::ready(()));
             match tokio::time::timeout(crate::hub::fake::HANG, asked).await {
@@ -2874,7 +2935,7 @@ mod tests {
     async fn a_series_chunks_land_newest_first_though_the_stored_oldest_answers_first() {
         let now = T0 + 3 * 3_600;
         let tape = Tape::of((now - 4 * 3_600..now).step_by(60));
-        let (hub, _tmp) = rig(taji_alpaca::provider(), FakeStream::new(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), FakeStream::new(), &tape);
         let starts = [now - 2 * 3_600, now - 3 * 3_600, now - 4 * 3_600];
         opened(&hub, starts[1]).await;
         let mut series = opened(&hub, now).await;
@@ -2988,7 +3049,8 @@ mod tests {
         let open = T0 - 3_660;
         let tape = Tape::of((open..T0 + 600).step_by(60));
         let (hub, _tmp) = rig(taji_alpaca::provider(), FakeStream::new(), &tape);
-        at(&hub, T0);
+        // Alpaca holds the 09:30 hour once its 960 s clip is past 10:30.
+        at(&hub, T0 + 960);
         let ask = SeriesAsk {
             symbol: "equity:AAPL".parse().expect("an item"),
             timeframe: Timeframe::from_word("1h").expect("1h"),
@@ -2997,8 +3059,9 @@ mod tests {
             from: open,
         };
         let mut series = hub.series(&ask, &Policy::default());
-        let SeriesEvent::History { .. } = next(&mut series).await else {
-            panic!("no history first");
+        let first = next(&mut series).await;
+        let SeriesEvent::History { .. } = first else {
+            panic!("no history first: {first:?}");
         };
         let session = |t: i64| {
             super::super::chart_session("AAPL", InstrumentClass::Equity, ask.session, t).is_some()
@@ -3068,7 +3131,7 @@ mod tests {
     /// far back it was asked.
     #[tokio::test]
     async fn a_folded_tiers_first_read_is_a_thousand_minutes() {
-        let tape = Tape::of(hour());
+        let tape = Tape::of((T0 - 2 * DAY..T0).step_by(60));
         let (hub, _tmp) = rig(taji_ibkr::provider(), FakeStream::new(), &tape);
         at(&hub, T0);
         let ask = SeriesAsk {
@@ -3079,8 +3142,9 @@ mod tests {
             from: T0 - 90 * DAY,
         };
         let mut series = hub.series(&ask, &Policy::default());
-        let SeriesEvent::History { .. } = next(&mut series).await else {
-            panic!("no history first");
+        let first = next(&mut series).await;
+        let SeriesEvent::History { .. } = first else {
+            panic!("no history first: {first:?}");
         };
         let one = Timeframe::OneMinute;
         let floor = super::super::tail_start(
@@ -3303,7 +3367,7 @@ mod tests {
     async fn a_minute_formed_and_never_closed_is_one_gap_until_filled() {
         let vendor = FakeStream::closing_every_bar();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
         let mut wire = hub
@@ -3360,7 +3424,7 @@ mod tests {
     async fn a_minute_closed_unconfirmed_then_by_its_vendor_is_the_vendors_bar() {
         let vendor = FakeStream::closing_every_bar();
         let tape = Tape::of(hour());
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
         let mut wire = hub
@@ -3495,7 +3559,7 @@ mod tests {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
         tape.out_before.store(T0 - 60, Ordering::Relaxed);
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         tape.out_before.store(i64::MAX, Ordering::Relaxed);
         subscribed(&vendor).await;
@@ -3725,7 +3789,6 @@ mod tests {
         hub.seat(yahoo, tape.clone());
         super::super::lock(&hub.wanted).push(yahoo);
         hub.clock_at(T0);
-        hub.fetch_on_clock();
         (hub, tmp, tape)
     }
 
@@ -3995,7 +4058,7 @@ mod tests {
     async fn a_thin_names_quiet_minutes_are_no_gap_after_one_fill() {
         let vendor = FakeStream::new();
         let tape = Tape::of([T0 - 3_000, T0, T0 + 600]);
-        let (hub, _tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, _tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         subscribed(&vendor).await;
         at(&hub, T0 + 61);
@@ -4009,12 +4072,12 @@ mod tests {
         assert_eq!(closes(&events), [T0, T0 + 600]);
     }
 
-    /// A series with history off Alpaca, whose stream, off `stream`, has
+    /// A series with history off TradeStation, whose stream, off `stream`, has
     /// closed `T0` and `T0 + 60`: its events from the last close, and it.
     async fn streamed(stream: ProviderId) -> (Vec<SeriesEvent>, Series, tempfile::TempDir) {
         let vendor = FakeStream::new();
         let tape = Tape::of(hour());
-        let (hub, tmp) = rig(taji_alpaca::provider(), vendor.clone(), &tape);
+        let (hub, tmp) = rig(taji_tradestation::provider(), vendor.clone(), &tape);
         let mut series = opened(&hub, T0).await;
         live_at_t0(&hub, &vendor, &mut series).await;
         // The rig's one client streams too: the hold is named as `stream`'s.
@@ -4030,7 +4093,7 @@ mod tests {
     /// history's own provider it is the one segment.
     #[tokio::test(start_paused = true)]
     async fn a_stream_is_named_after_the_history_it_continues() {
-        let (alpaca, schwab) = (taji_alpaca::provider(), taji_schwab::provider());
+        let (ts, schwab) = (taji_tradestation::provider(), taji_schwab::provider());
         let segment = |provider, from_utc, to_utc| Segment {
             provider,
             from_utc,
@@ -4038,11 +4101,11 @@ mod tests {
         };
         let from = T0 - 3_600;
         let (seen, series, _tmp) = streamed(schwab).await;
-        let two = [segment(alpaca, from, T0), segment(schwab, T0, T0 + 120)];
+        let two = [segment(ts, from, T0), segment(schwab, T0, T0 + 120)];
         assert_eq!(series.segments(), two);
         assert!(matches!(seen.last(), Some(SeriesEvent::Segments(s)) if *s == two));
-        let (_, series, _tmp) = streamed(alpaca).await;
-        assert_eq!(series.segments(), [segment(alpaca, from, T0 + 120)]);
+        let (_, series, _tmp) = streamed(ts).await;
+        assert_eq!(series.segments(), [segment(ts, from, T0 + 120)]);
     }
 
     /// A provider's segments either side of a close are one.
