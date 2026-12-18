@@ -83,6 +83,7 @@ You see 64 hex digits. The whole answer:
   {
     "id": "pyecho",
     "name": "Python echo",
+    "description": null,
     "version": "0.1.0",
     "publisher": "Me",
     "panes": [],
@@ -92,6 +93,7 @@ You see 64 hex digits. The whole answer:
       "Runs its own Python script, pyecho.py, on Taji's Python, confined to its own folder.",
       "Has no network access.",
       "Adds the verb pyecho/say, your agent's tool pyecho_say for local, agent and page; it says: “Tell the pyecho plugin, a Python process, some text: it answers `{said}` (with `packaging`'s version where its lock carries it) and keeps it as its node `pyecho`.”",
+      "Can ask for data purchases while its verbs run, up to a budget you set for it, which starts at $0.",
       "Adds the node pyecho; it says: “the last text the pyecho plugin was told”"
     ],
     "added": [
@@ -100,9 +102,10 @@ You see 64 hex digits. The whole answer:
       "Runs its own Python script, pyecho.py, on Taji's Python, confined to its own folder.",
       "Has no network access.",
       "Adds the verb pyecho/say, your agent's tool pyecho_say for local, agent and page; it says: “Tell the pyecho plugin, a Python process, some text: it answers `{said}` (with `packaging`'s version where its lock carries it) and keeps it as its node `pyecho`.”",
+      "Can ask for data purchases while its verbs run, up to a budget you set for it, which starts at $0.",
       "Adds the node pyecho; it says: “the last text the pyecho plugin was told”"
     ],
-    "digest": "4490765c27f70441785591823b0cead85b51d77fdc7a885d5b9ee18d3657af18",
+    "digest": "214ef44c5f8108ca5d779287f614ceaa763173cfac2be8965322f93f74f2e634",
     "refused": null,
     "installed": null,
     "layers": []
@@ -131,6 +134,7 @@ The install answers pyecho's `GET /read/plugins` row, with `"source":"installed"
   {
     "id": "pyecho",
     "name": "Python echo",
+    "description": null,
     "version": "0.1.0",
     "publisher": "Me",
     "panes": [],
@@ -140,10 +144,11 @@ The install answers pyecho's `GET /read/plugins` row, with `"source":"installed"
       "Runs its own Python script, pyecho.py, on Taji's Python, confined to its own folder.",
       "Has no network access.",
       "Adds the verb pyecho/say, your agent's tool pyecho_say for local, agent and page; it says: “Tell the pyecho plugin, a Python process, some text: it answers `{said}` (with `packaging`'s version where its lock carries it) and keeps it as its node `pyecho`.”",
+      "Can ask for data purchases while its verbs run, up to a budget you set for it, which starts at $0.",
       "Adds the node pyecho; it says: “the last text the pyecho plugin was told”"
     ],
     "added": [],
-    "digest": "4490765c27f70441785591823b0cead85b51d77fdc7a885d5b9ee18d3657af18",
+    "digest": "214ef44c5f8108ca5d779287f614ceaa763173cfac2be8965322f93f74f2e634",
     "refused": {
       "error": "installed",
       "reason": "Python echo 0.1.0 is installed"

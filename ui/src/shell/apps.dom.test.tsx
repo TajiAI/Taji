@@ -182,6 +182,19 @@ test("a card says its plugin's own description, else its manifest's about; one w
   expect(find("apps.taji.say")!.textContent).toBe("The panes and chart layers that ship with Taji.");
 });
 
+test("an Available card says its offer's description under its by-line; one with none says nothing", async () => {
+  reads = {
+    plugins: [],
+    "plugins/index": [offer("tide", { description: "Tide tables beside your chart." }), offer("ping", { description: null })],
+  };
+  await show();
+  const say = find("apps.offer.tide.say")!;
+  expect(say.textContent).toBe("Tide tables beside your chart.");
+  expect(say.className).toBe("pl-say");
+  expect(find("apps.offer.tide")!.querySelector(".pl-by")!.compareDocumentPosition(say) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(find("apps.offer.ping.say")).toBeNull();
+});
+
 test("a card's tile is the mark its plugin declares, drawn when the plugin rows arrive, else a glyph of how it came; the Taji card's is Taji's mark", async () => {
   try {
     reads = { ...MIXED, plugins: [...MIXED.plugins, row("levels", "written", true, { written: { head: 1, seated: 1, hosts: [] } })] };
