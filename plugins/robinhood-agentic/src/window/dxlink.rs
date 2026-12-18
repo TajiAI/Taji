@@ -5,6 +5,7 @@
 //! `Configuration`, `Underlying` and `Series` in the 2026-12-03 one. Data is `FULL` (an object per row, keyed by
 //! field). A number the vendor has none for is the string `"NaN"`, read as absent.
 
+use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::types::{OHLCV, px};
 
@@ -171,6 +172,20 @@ pub fn candle(row: &Value) -> Option<(&str, Option<OHLCV>)> {
         symbol,
         (!Flags::of(row).sentinel()).then(|| bar(row)).flatten(),
     ))
+}
+
+/// The day's volume so far off a `Trade` or `TradeETH` row's `dayVolume`, the vendor's own tally;
+/// `None` where it is `NaN`, absent or negative.
+#[must_use]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "T5b routes Trade rows into quote ticks")
+)]
+pub fn day_volume(row: &Value) -> Option<Decimal> {
+    let (Kind::Trade | Kind::TradeEth, _) = keyed(row)? else {
+        return None;
+    };
+    px::from_json(&row["dayVolume"]).filter(|volume| !volume.is_sign_negative())
 }
 
 /// A candle's bar. A mark candle's or an index's volume is `NaN`, read as 0

@@ -76,3 +76,20 @@ fn snapshot_flags_read_as_measured() {
     assert!(!flags(0).begins() && !flags(0).ends() && !flags(0).sentinel());
     assert_eq!(Flags::of(&json!({})), flags(0));
 }
+
+#[test]
+fn a_trades_day_volume_is_the_vendors_tally_and_nan_or_another_kind_is_none() {
+    let trade = |kind: &str, volume: Value| json!({"eventType": kind, "eventSymbol": "BE", "price": 100.05, "dayVolume": volume});
+    assert_eq!(
+        day_volume(&trade("Trade", json!(1000.0))),
+        Some(1000.into())
+    );
+    assert_eq!(day_volume(&trade("TradeETH", json!(7.0))), Some(7.into()));
+    assert_eq!(day_volume(&trade("Trade", json!("NaN"))), None);
+    assert_eq!(day_volume(&trade("Trade", json!(-1.0))), None);
+    assert_eq!(day_volume(&trade("Summary", json!(5.0))), None);
+    assert_eq!(
+        day_volume(&json!({"eventType": "Trade", "eventSymbol": "BE", "price": 1.0})),
+        None
+    );
+}
