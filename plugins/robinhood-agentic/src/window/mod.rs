@@ -2,7 +2,8 @@
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, adds the layout's two watchlist widgets after the
-//! chart, each on one of Taji's lists, steers that chart to the bars symbol the seated
+//! chart, each on one of Taji's lists, puts Level 2 on that chart through the MCP and reloads once (twice at most, then
+//! a health note, depth off the window), steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
 //! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
@@ -48,7 +49,8 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::mcp::McpSession;
 use crate::mcp::calls::{
-    AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError, data_of, rows_of,
+    AddLegendIndicator, AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError,
+    data_of, rows_of,
 };
 use crate::mcp::session::Lane;
 use cdp::{Cdp, CdpError, Event, Method};
@@ -72,6 +74,13 @@ const READY_TICK: Duration = Duration::from_secs(5);
 const STEER_GAP: Duration = Duration::from_secs(3);
 const CONFIRM: Duration = Duration::from_secs(6);
 const MISSES: u32 = 3;
+/// Level 2's add and reload confirmed within this, its `Order` subscribed.
+const LEVEL_TWO_CONFIRM: Duration = Duration::from_secs(30);
+/// A busy lane, a chart not listed yet or an `Order` not yet subscribed is looked at again after this.
+const LEVEL_TWO_POLL: Duration = Duration::from_secs(1);
+/// Legend's built-in order-book indicator.
+const LEVEL_TWO: &str = "Level 2";
+const NO_LEVEL_TWO: &str = "Legend's chart has no Level 2";
 /// No md frame this long while ready reloads the page once; this much more is not ready.
 const SILENCE: Duration = Duration::from_secs(120);
 const SILENCE_AFTER_RELOAD: Duration = Duration::from_secs(60);
@@ -233,6 +242,8 @@ pub(crate) struct Shared {
     legend: Mutex<Weak<dyn LegendMcp>>,
     /// The ready window's health sentence: what keeps Taji's lists from carrying every held symbol.
     note: Mutex<Option<String>>,
+    /// This life's build found no Level 2 on Taji's chart after its retry: depth stays off the window.
+    no_level_two: AtomicBool,
 }
 
 impl Shared {
@@ -259,6 +270,7 @@ impl Shared {
             mcp: Mutex::default(),
             legend: Mutex::new(Weak::<McpSession>::new()),
             note: Mutex::default(),
+            no_level_two: AtomicBool::new(false),
         }
     }
 
@@ -664,6 +676,10 @@ trait LegendMcp: Send + Sync {
     fn layouts(&self) -> BoxFuture<'_, Result<Vec<Layout>, McpError>>;
     /// The chart `chart` set to 1 minute through the lane, which never waits.
     fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>>;
+    /// Whether `get_legend_indicators` lists [`LEVEL_TWO`] on the chart `chart`, on the data budget.
+    fn level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<bool, McpError>>;
+    /// [`LEVEL_TWO`] added to the chart `chart` through the lane, which never waits.
+    fn add_level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>>;
 }
 
 impl LegendMcp for McpSession {
@@ -683,12 +699,44 @@ impl LegendMcp for McpSession {
             self.background(call).await.map(drop)
         })
     }
+
+    fn level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<bool, McpError>> {
+        Box::pin(
+            async move { lists_level_two(&self.read(DataCall::LegendIndicators).await?, chart) },
+        )
+    }
+
+    fn add_level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
+        Box::pin(async move {
+            let add = AddLegendIndicator::new(chart, LEVEL_TWO)
+                .map_err(|e| Lane::Mcp(McpError::Shape(e)))?;
+            self.background(AgentCall::AddLegendIndicator(add))
+                .await
+                .map(drop)
+        })
+    }
 }
 
-/// Taji's chart set to 1 minute: its id read off the layouts, which list a chart just added a little later. Whether
-/// it was set.
-async fn one_minute(mcp: &dyn LegendMcp, taji: &str) -> bool {
-    let chart = match mcp.layouts().await {
+/// Whether `get_legend_indicators` lists [`LEVEL_TWO`] on the chart `chart`: `charts[]`, each a `chart_id` and its
+/// `indicators[]` by `name`.
+fn lists_level_two(frame: &Value, chart: &str) -> Result<bool, McpError> {
+    let data = data_of("get_legend_indicators", frame)?;
+    let charts = (data.get("charts").and_then(Value::as_array))
+        .ok_or_else(|| McpError::Shape("get_legend_indicators: no charts".into()))?;
+    Ok((charts.iter())
+        .filter(|c| c.get("chart_id").and_then(Value::as_str) == Some(chart))
+        .flat_map(|c| {
+            c.get("indicators")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .any(|i| i.get("name").and_then(Value::as_str) == Some(LEVEL_TWO)))
+}
+
+/// Taji's chart's id, read off the layouts; `None` while they do not list it.
+async fn chart_of(mcp: &dyn LegendMcp, taji: &str) -> Option<String> {
+    match mcp.layouts().await {
         Ok(layouts) => (layouts.into_iter())
             .find(|l| l.id == taji)
             .and_then(|l| l.chart().map(str::to_string)),
@@ -696,8 +744,131 @@ async fn one_minute(mcp: &dyn LegendMcp, taji: &str) -> bool {
             log::info!("robinhood: Legend's layouts were not read: {e:?}");
             None
         }
+    }
+}
+
+/// What [`level_two`] does to the page: reload it, and read whether it subscribes an `Order` row.
+trait Reloads {
+    /// The page reloaded, one steer spent.
+    async fn reload(&self) -> Result<(), Health>;
+    fn orders(&self) -> bool;
+}
+
+/// Level 2 on Taji's chart: none added when listed; else added (a busy or paused lane waited out), the page reloaded,
+/// and confirmed listed with an `Order` subscribed within [`LEVEL_TWO_CONFIRM`]; a miss is tried once more. Whether
+/// the chart has it.
+async fn level_two(mcp: &dyn LegendMcp, page: &impl Reloads, taji: &str) -> Result<bool, Health> {
+    let listed_by = Instant::now() + LEVEL_TWO_CONFIRM;
+    let chart = loop {
+        if let Some(chart) = chart_of(mcp, taji).await {
+            break chart;
+        }
+        if Instant::now() >= listed_by {
+            log::warn!("robinhood: Taji's chart is not listed, so Level 2 was not read");
+            return Ok(false);
+        }
+        sleep(LEVEL_TWO_POLL).await;
     };
-    let Some(chart) = chart else {
+    // An unread list may hold Level 2 already, and a second add would duplicate it: unread ends the step.
+    let read = async |mcp: &dyn LegendMcp| {
+        (mcp.level_two(&chart).await)
+            .inspect_err(|e| {
+                log::warn!("robinhood: Taji's chart's indicators were not read: {e:?}")
+            })
+            .ok()
+    };
+    let Some(mut listed) = read(mcp).await else {
+        return Ok(false);
+    };
+    if listed {
+        return Ok(true);
+    }
+    for _ in 0..2 {
+        if !listed {
+            let added = loop {
+                match mcp.add_level_two(&chart).await {
+                    Ok(()) => break true,
+                    Err(Lane::Busy) => sleep(LEVEL_TWO_POLL).await,
+                    Err(Lane::Paused(until)) => tokio::time::sleep_until(until).await,
+                    Err(Lane::Mcp(e)) => {
+                        log::warn!("robinhood: Level 2 was not added to Taji's chart: {e:?}");
+                        break false;
+                    }
+                }
+            };
+            if !added {
+                continue;
+            }
+        }
+        page.reload().await?;
+        let by = Instant::now() + LEVEL_TWO_CONFIRM;
+        while !page.orders() && Instant::now() < by {
+            sleep(LEVEL_TWO_POLL).await;
+        }
+        let Some(now) = read(mcp).await else {
+            return Ok(false);
+        };
+        listed = now;
+        if listed && page.orders() {
+            log::info!("robinhood: Taji's chart has Level 2");
+            return Ok(true);
+        }
+        log::warn!("robinhood: Level 2 on Taji's chart was not confirmed");
+    }
+    Ok(false)
+}
+
+/// `note`, after [`NO_LEVEL_TWO`] where the chart has no Level 2.
+fn with_level_two(no_level_two: bool, note: Option<String>) -> Option<String> {
+    (no_level_two.then(|| NO_LEVEL_TWO.to_string()).into_iter())
+        .chain(note)
+        .reduce(|said, more| format!("{said}; {more}"))
+}
+
+/// Taji's page as [`level_two`] reloads it.
+struct Reload<'a> {
+    shared: &'a Shared,
+    life: &'a Life,
+    ids: &'a Ids,
+    p: &'a Page<'a>,
+}
+
+impl Reloads for Reload<'_> {
+    async fn reload(&self) -> Result<(), Health> {
+        loop {
+            let spent = locked(&self.shared.budget).spend(Instant::now());
+            match spent {
+                Ok(()) => break,
+                Err(Blocked::Capped { until, .. }) => tokio::time::sleep_until(until).await,
+                Err(Blocked::Hidden) => return Err(Health::Hidden),
+            }
+        }
+        let session = Some(self.ids.session.as_str());
+        self.life
+            .call(Method::PageReload, json!({}), session)
+            .await?;
+        if self
+            .life
+            .layout(self.ids, SIGN_IN, |_| true)
+            .await?
+            .is_none()
+        {
+            return Err(Health::Drift("the page left Legend on its reload".into()));
+        }
+        self.life.bounds(self.ids, PARKED).await?;
+        self.p.settled().await?;
+        Ok(())
+    }
+
+    fn orders(&self) -> bool {
+        (locked(&self.life.tap).subscribed().since.keys()).any(|(kind, _)| *kind == Kind::Order)
+    }
+}
+
+/// Taji's chart set to 1 minute: its id read off the layouts, which list a chart just added a little later. Whether
+/// it was set.
+async fn one_minute(mcp: &dyn LegendMcp, taji: &str) -> bool {
+    let Some(chart) = chart_of(mcp, taji).await else {
         return false;
     };
     match mcp.one_minute(&chart).await {
@@ -1308,6 +1479,19 @@ async fn flow(
             Err(m) => log::warn!("robinhood: Taji's layout was not renamed {TAJI}: {m:?}"),
         }
     }
+    // Level 2 before any steer, comparison or ready tick: depth stays off the window without it.
+    let Some(mcp) = locked(&shared.legend).upgrade() else {
+        return Err(Health::Starting);
+    };
+    let page = Reload {
+        shared,
+        life,
+        ids: &ids,
+        p: &p,
+    };
+    let has = level_two(&*mcp, &page, &taji).await?;
+    drop(mcp);
+    shared.no_level_two.store(!has, Ordering::SeqCst);
     let held = (layouts.iter())
         .find(|l| l.id == taji)
         .map_or(0, Layout::watchlists);
@@ -1398,7 +1582,10 @@ async fn flow(
                 refusals: shared.refusals,
             };
             let note = rows.tick(&at, &subs, life.visible_now(), shown).await;
-            shared.noted(note);
+            shared.noted(with_level_two(
+                shared.no_level_two.load(Ordering::SeqCst),
+                note,
+            ));
         }
         let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
             continue;
@@ -2309,6 +2496,14 @@ pub(crate) mod tests {
 
         fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
             self.minutes.lock().unwrap().push(chart.to_string());
+            Box::pin(async { Ok(()) })
+        }
+
+        fn level_two<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<bool, McpError>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn add_level_two<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
             Box::pin(async { Ok(()) })
         }
     }
