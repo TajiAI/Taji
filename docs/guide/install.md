@@ -173,7 +173,7 @@ Unless `TAJI_STATE_DIR`, `TAJI_STORE_DIR` and `TAJI_HOME` name them, they are:
 
 On Linux an absolute `$XDG_DATA_HOME` replaces `~/.local/share`.
 
-Compiled scripts are cached in `indicators/cache/` under the state folder. Deleting it costs the next boot a compile per script.
+Compiled scripts are cached in `indicators/cache/` under the state folder. Deleting it costs the next boot a compile per script, but none for the bundled plugins' scripts: the package carries them compiled, in its own `indicators/`.
 
 ## Windows
 

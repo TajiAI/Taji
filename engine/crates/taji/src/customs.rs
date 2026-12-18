@@ -324,10 +324,16 @@ pub fn held(source: &str) -> Option<Manifest> {
 }
 
 /// `<state>/indicators/cache/` as the process's cache of compiled indicators (M7i decision 17), its native
-/// code sealed by the open vault: set at boot before anything compiles.
+/// code sealed by the open vault, and the package's `indicators/`, the bundled plugins' modules `stage.sh`
+/// compiled, read after it: set at boot before anything compiles.
 pub fn cache(state: &Path) {
     let seal = |bytes: &[u8]| seal(crate::entitlements::vault::session().as_deref()?, bytes);
-    taji_script::set_cache(state.join("indicators").join("cache"), Box::new(seal));
+    let packaged = crate::paths::packaged("indicators").filter(|dir| dir.is_dir());
+    taji_script::set_cache(
+        state.join("indicators").join("cache"),
+        packaged,
+        Box::new(seal),
+    );
 }
 
 /// `vault`'s MAC of a cache file's name and bytes; `None` where it is locked.
