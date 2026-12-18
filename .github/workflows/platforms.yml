@@ -259,6 +259,8 @@ jobs:
       # Each gate runs whatever an earlier one said: one run names every failure.
       # No rustc, cargo, cc or bun on the kernel's PATH.
       - if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        env:
+          RUST_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/rust_gate.sh "$RUNNER_TEMP/stage"
       # It lays the checkers and the backends' packages from PyPI and npm. Seatbelt admits it here, so the sandbox
       # gate's refusal is a failure.
@@ -301,7 +303,9 @@ jobs:
       - run: cargo install --locked --features cli cargo-about@0.9.3
       - run: bash engine/crates/taji/scripts/stage.sh linux "$RUNNER_TEMP/stage"
       # The packaged kernel writes a Rust indicator with no rustc, cargo, cc or bun on PATH.
-      - run: bash engine/crates/taji/scripts/rust_gate.sh "$RUNNER_TEMP/stage"
+      - env:
+          RUST_GATE_SANDBOX: required
+        run: bash engine/crates/taji/scripts/rust_gate.sh "$RUNNER_TEMP/stage"
       # Bubblewrap admits it here, so the sandbox gate's refusal is a failure.
       - env:
           WRITTEN_GATE_SANDBOX: required
@@ -520,7 +524,10 @@ jobs:
           cd "$RUNNER_TEMP" && tar -xf stage-windows.tar
           echo "STAGE=$(cygpath -m "$RUNNER_TEMP")/stage" >> "$GITHUB_ENV"
       # Each gate runs whatever an earlier one said: one run names every failure.
-      - run: bash engine/crates/taji/scripts/rust_gate.sh "$STAGE"
+      # No process plugin runs without PSEC, so samplefeed's bars never come; the compile and its refusal still hold.
+      - env:
+          RUST_GATE_SANDBOX: refused
+        run: bash engine/crates/taji/scripts/rust_gate.sh "$STAGE"
       # Windows Server lacks the process security environment, so the kernel's sandbox gate refuses each write, and the
       # gate holds that refusal, as release.yml's windows-smoke does.
       - if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
