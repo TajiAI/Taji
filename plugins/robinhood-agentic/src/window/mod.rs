@@ -3731,6 +3731,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", id),
                         node("button", "AAPL", id + 1),
                         node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
                     ],
                 ));
             }
@@ -3817,6 +3818,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", 100),
                         node("button", "AAPL", 101),
                         node("button", list, 102),
+                        node("button", "Add symbol", 103),
                     ],
                 ));
             }
@@ -3885,6 +3887,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", id),
                         node("button", "AAPL", id + 1),
                         node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
                     ],
                 ));
             }
@@ -3938,6 +3941,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", id),
                         node("button", "AAPL", id + 1),
                         node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
                     ],
                 ));
             }
