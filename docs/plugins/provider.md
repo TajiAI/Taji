@@ -37,7 +37,6 @@ The kernel reads what your provider is from statics and never probes it (`engine
 | `tiers`, `gated` | the plan a key holds on each tier marker (`atp`, `basic`); the classes a plan decides |
 | `permits`, `quote_batch`, `now_only`, `delayed_feeds` | the gate's shared permits; symbols per quote call; products answered only as they stand now; feeds that serve late |
 | `offer` | `Some(&OFFER)` |
-| `opt_in` | `true` for a keyless source that stays off until its `data.<id>` setting is `true`; `false` otherwise |
 
 **`VenueFacts`** (`venue.rs`): `name` and `handle` (`"Alpaca"` and `"alpaca"`; a row id spells the handle), `records` (the vault record for each `Env`: paper `alpaca`, live `alpaca-live`, no fallback between them), `fee` per class with its source and date, `levies` (the regulatory charges its fee page says it passes through, `Levy::Sec31`; cite the page in the README's fees), `declared` (the arm's capability and protection matrices), `env_pair` (the `.env` names of a paper pair), `link` (`LinkFacts::of(LinkMethod::Key)`) and `offer`.
 

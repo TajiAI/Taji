@@ -212,9 +212,8 @@ jobs:
           path: target/nextest/ci/junit.xml
           retention-days: 14
           if-no-files-found: ignore
-      # taji-host's armed children (tests/armed.rs) under bubblewrap, in one shard so one log holds the suite. Its tests
-      # pass on a shut sandbox's refusal, so it runs only where the system packages laid bubblewrap; it runs whatever the
-      # shards said.
+      # taji-host's armed children (tests/armed.rs) under bubblewrap, in one shard so one log holds the suite. On Linux it
+      # fails without bubblewrap, so it runs only where the system packages laid it; it runs whatever the shards said.
       - name: armed
         if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn -E "binary_id(taji-host::heavy_armed)${FILTER:+ & ($FILTER)}"

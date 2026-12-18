@@ -1316,7 +1316,7 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use taji_plugin::BoxFuture;
@@ -1331,7 +1331,8 @@ mod tests {
     use super::*;
 
     const LOGIN: &str = "https://robinhood.com/login?redirect_to=%2Flegend";
-    const LAYOUT: &str = "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
+    pub(crate) const LAYOUT: &str =
+        "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
     const CLOSED: &str = "Robinhood's window closed";
     const SIGNED_OUT: &str = "Sign in to Robinhood in Taji's Chrome window";
 
@@ -1355,7 +1356,7 @@ mod tests {
     }
 
     /// A message to the fake Chrome: an event line to write, or its end (exit 3, as the helper's on Chrome's).
-    enum Say {
+    pub(crate) enum Say {
         Event(Value),
         Quit,
     }
@@ -1363,7 +1364,7 @@ mod tests {
     /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`, which
     /// a navigation to a layout moves.
     #[derive(Default)]
-    struct Chrome {
+    pub(crate) struct Chrome {
         url: Arc<Mutex<String>>,
         /// The window's `windowState`; a rectangle on one not `normal` is refused, as Chrome does.
         state: Arc<Mutex<String>>,
@@ -1375,7 +1376,7 @@ mod tests {
         asked: AtomicUsize,
         anew: AtomicUsize,
         /// The chart's symbol button on the fake Legend page; none, no chart.
-        symbol: Arc<Mutex<String>>,
+        pub(crate) symbol: Arc<Mutex<String>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
         /// A dialog on the page: whether it survives Escape.
@@ -1537,7 +1538,7 @@ mod tests {
     }
 
     impl Chrome {
-        fn at(url: &str) -> Arc<Self> {
+        pub(crate) fn at(url: &str) -> Arc<Self> {
             Arc::new(Chrome {
                 url: Arc::new(Mutex::new(url.into())),
                 ..Chrome::default()
@@ -1558,7 +1559,7 @@ mod tests {
                 .collect()
         }
 
-        fn say(&self, say: Say) {
+        pub(crate) fn say(&self, say: Say) {
             let _ = self.say.lock().unwrap().as_ref().unwrap().send(say);
         }
     }
@@ -1568,7 +1569,7 @@ mod tests {
     }
 
     /// The window over `chrome`, not started; the directory lives as long as the test.
-    fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
+    pub(crate) fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", chrome.clone());
         let shared = Arc::new(Shared {
@@ -1686,7 +1687,7 @@ mod tests {
     }
 
     /// Taji's layout as stored by an earlier build.
-    fn keep_layout(dir: &tempfile::TempDir) {
+    pub(crate) fn keep_layout(dir: &tempfile::TempDir) {
         std::fs::create_dir_all(dir.path().join("robinhood-window")).unwrap();
         std::fs::write(
             dir.path().join("robinhood-window/layout"),
@@ -1708,7 +1709,7 @@ mod tests {
     }
 
     /// A page on Taji's layout read to ready: its layouts listed, then polled.
-    async fn to_ready(chrome: &Chrome) {
+    pub(crate) async fn to_ready(chrome: &Chrome) {
         sleep(Duration::from_secs(1)).await;
         let layouts = json!({"requestId": "L1", "request": {"method": "GET",
             "url": "https://api.robinhood.com/hippo/bw/layouts/"}});

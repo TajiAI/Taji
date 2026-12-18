@@ -1771,12 +1771,41 @@ impl Installed {
         let files = self.stored(id, n).map_err(stale)?;
         let m = rules(id, &files).map_err(|why| Held::Stale { version: n, why })?;
         (self.host.gate)(m.reaches()).map_err(Held::Refused)?;
+        self.hosted(&m, &files).map_err(Held::Refused)?;
         self.runnable(&m).map_err(Held::Refused)?;
         let (dir, made) = self.loaded(id, n, m).map_err(stale)?;
         let added = r.written.as_ref().map_or_else(Vec::new, |w| w.added(n));
         (self.seat(&dir, r, made, added))
             .map(drop)
             .map_err(|reply| Held::Refused(reason(&reply)))
+    }
+
+    /// Whether this host's sandbox runs what `m` and `files` declare: one that runs no Bun
+    /// ([`taji_host::sandbox::NO_BUN`]) takes no TypeScript backend and no npm package.
+    ///
+    /// # Errors
+    /// A sentence naming what to change.
+    fn hosted(&self, m: &Manifest, files: &Files) -> Result<(), String> {
+        let Ok(backend) = (self.host.gate)(false) else {
+            return Ok(());
+        };
+        if backend.runs_bun().is_ok() {
+            return Ok(());
+        }
+        if m.process.as_ref().is_some_and(|p| p.bun.is_some()) {
+            return Err("[process.bun]: Windows' process isolation runs no TypeScript backend (oven-sh/bun#48581), so write it on Python: `run = [\"main.py\"]` and `[process.python]`".into());
+        }
+        let package = (files.0.get("package.json"))
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let declared = (package.as_ref())
+            .and_then(|p| p["dependencies"].as_object())
+            .and_then(|d| d.keys().next());
+        match declared {
+            Some(name) => Err(format!(
+                "`package.json` declares `{name}`: Windows' process isolation lays no npm package (oven-sh/bun#48581), so drop its `dependencies`; a pane imports `react` and `@taji/plugin` without them"
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Whether this host has the runtime `m`'s `[process]` runs on: Taji's
@@ -1910,6 +1939,8 @@ impl Installed {
         let files = Files::parse(files).map_err(|why| Reply::refusal(Code::BadArgs, why))?;
         let m =
             admit(id, &files, &self.registry).map_err(|why| Reply::refusal(Code::Manifest, why))?;
+        self.hosted(&m, &files)
+            .map_err(|why| Reply::refusal(Code::Manifest, why))?;
         Ok((files, m))
     }
 
@@ -3905,6 +3936,49 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             } else {
                 Ok(taji_host::Backend::Unsandboxed)
             }
+        }
+
+        /// Windows' sandbox gate.
+        fn container(_: bool) -> taji_host::Gate {
+            Ok(taji_host::Backend::ProcessContainer)
+        }
+
+        #[test]
+        fn windows_container_refuses_a_typescript_backend_and_an_npm_package_at_the_write() {
+            let mut rig = Rig::new();
+            rig.reboot_on(Arc::new(container));
+            let (status, error, body) = refused(write(&rig, "mine", None, described("one")));
+            assert_eq!((status, error.as_str()), (409, "manifest"));
+            assert_eq!(
+                body["reason"],
+                "[process.bun]: Windows' process isolation runs no TypeScript backend (oven-sh/bun#48581), so write it on Python: `run = [\"main.py\"]` and `[process.python]`"
+            );
+            let pane = "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n";
+            let files = vec![
+                file(MANIFEST, pane),
+                file("ui/plugin.tsx", ""),
+                file(
+                    "package.json",
+                    r#"{"dependencies": {"left-pad": "^1.3.0"}}"#,
+                ),
+            ];
+            let (status, error, body) = refused(write(&rig, "mine", None, files));
+            assert_eq!((status, error.as_str()), (409, "manifest"));
+            assert_eq!(
+                body["reason"],
+                "`package.json` declares `left-pad`: Windows' process isolation lays no npm package (oven-sh/bun#48581), so drop its `dependencies`; a pane imports `react` and `@taji/plugin` without them"
+            );
+            assert!(rig.row("mine").is_none());
+        }
+
+        #[test]
+        fn a_typescript_backend_written_before_is_refused_at_boot_under_windows_container() {
+            let mut rig = Rig::new();
+            stored(&rig, "mine", described("one"));
+            rig.reboot_on(Arc::new(container));
+            assert_eq!(serving(&rig, "mine"), None);
+            assert!(refused_at_boot(&rig).starts_with("[process.bun]: Windows'"));
+            assert_eq!(versions(&rig, "mine")["seated"], 1);
         }
 
         #[test]

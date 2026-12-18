@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 use taji_brokerage::ProviderId;
 use taji_plugin::vendor::{Env, LinkMethod, Seat};
-use taji_plugin::{LinkDecl, LinkEnv, LinkKind, SignInDecl, SignInKind};
+use taji_plugin::{LinkDecl, LinkEnv, SignInDecl, SignInKind};
 use taji_types::Venue;
 
 /// A link verb's route and the fixed arguments the typed fields join; a
@@ -72,9 +72,6 @@ pub struct Form {
     /// The vault record `link.linking` and `link.last` name for it; none for
     /// a pasted data key, whose answer is its verdict.
     pub record: Option<String>,
-    /// Its post only hands the sign-in to `taji-link`: the 200 is no verdict
-    /// (`link.last` is), and no kernel link waits to be cancelled.
-    pub handoff: bool,
     /// The hosts its sign-in sends the browser to (the window may open them);
     /// none for a form that types a key.
     pub opens: Vec<String>,
@@ -127,7 +124,7 @@ pub fn forms(registry: &crate::plugin::Registry) -> Vec<Form> {
     let voices: Vec<&str> = voices.iter().map(|arm| arm.id()).collect();
     all.into_iter()
         .map(|(plugin, decl)| {
-            let (post, again, record, handoff) = seat(
+            let (post, again, record) = seat(
                 &plugin,
                 &decl,
                 &channels,
@@ -145,7 +142,6 @@ pub fn forms(registry: &crate::plugin::Registry) -> Vec<Form> {
                 post,
                 again,
                 record,
-                handoff,
                 opens,
                 hosts: sign_in.map(|decl| decl.hosts).unwrap_or_default(),
             }
@@ -160,8 +156,7 @@ fn sign_in(registry: &crate::plugin::Registry, plugin: &str) -> Option<SignInDec
     declared.or_else(|| ProviderId::from_wire(plugin).and_then(crate::plugin::sign_in))
 }
 
-/// What `decl` posts, its sealed re-link, its vault record, and whether its
-/// post only hands off: a channel's, a voice provider's or the remote-access arm's form by its arm, a venue's by its declared
+/// What `decl` posts, its sealed re-link and its vault record: a channel's, a voice provider's or the remote-access arm's form by its arm, a venue's by its declared
 /// facts, else a data provider's by what its source is seated on and the kind
 /// it declares; a process plugin's form, by how its `[sign_in]` links.
 fn seat(
@@ -170,7 +165,7 @@ fn seat(
     channels: &[&str],
     voices: &[&str],
     remote: Option<&str>,
-) -> (Option<Post>, Option<Post>, Option<String>, bool) {
+) -> (Option<Post>, Option<Post>, Option<String>) {
     let post = |route: &str, body: PostBody| {
         Some(Post {
             route: route.into(),
@@ -192,7 +187,6 @@ fn seat(
             ),
             None,
             None,
-            false,
         );
     }
     if voices.contains(&plugin) {
@@ -200,10 +194,10 @@ fn seat(
             provider: Some(plugin.into()),
             ..PostBody::default()
         };
-        return (post("voice/link", body), None, None, false);
+        return (post("voice/link", body), None, None);
     }
     if remote == Some(plugin) {
-        return (post("remote/link", PostBody::default()), None, None, false);
+        return (post("remote/link", PostBody::default()), None, None);
     }
     if let Some(venue) = Venue::from_wire(plugin)
         && let Some(link) = taji_trading::venues::facts(venue).link
@@ -215,7 +209,7 @@ fn seat(
         let Some((env, record)) = env.and_then(|env| {
             taji_trading::config::key_record(env, venue).map(|record| (env, record))
         }) else {
-            return (None, None, None, false);
+            return (None, None, None);
         };
         let id = venue.wire();
         let facts = taji_trading::venues::facts(venue);
@@ -227,38 +221,23 @@ fn seat(
                     live: (link.method == LinkMethod::Gateway && env == Env::Live).then_some(true),
                     ..to(id)
                 };
-                (
-                    post("link/venue/link", body),
-                    None,
-                    Some(record.into()),
-                    false,
-                )
+                (post("link/venue/link", body), None, Some(record.into()))
             }
-            LinkMethod::Oauth if facts.public_client => (
-                post("link/venue/start", to(id)),
-                None,
-                Some(id.into()),
-                false,
-            ),
+            LinkMethod::Oauth if facts.public_client => {
+                (post("link/venue/start", to(id)), None, Some(id.into()))
+            }
             LinkMethod::Oauth => {
                 let oauth = || post("link/venue/oauth", to(id));
                 let again = link.lapses_s.and_then(|_| oauth());
-                (oauth(), again, Some(record.into()), false)
+                (oauth(), again, Some(record.into()))
             }
         };
     }
     let provider = ProviderId::from_wire(plugin);
     let seated = provider.and_then(taji_trading::hub::seat);
     let signs_in = provider.and_then(crate::plugin::signs_in);
-    match (decl.kind, seated, signs_in) {
-        // `taji link <id>` opens the browser and posts the pair it captures as a data link.
-        (LinkKind::Start, Some(Seat::Captured), _) => (
-            post("link/venue/start", to(plugin)),
-            None,
-            Some(plugin.to_string()),
-            true,
-        ),
-        (_, Some(Seat::Key { .. }), _) | (_, _, Some(SignInKind::Key)) => (
+    match (seated, signs_in) {
+        (Some(Seat::Key { .. }), _) | (_, Some(SignInKind::Key)) => (
             post(
                 "link/data/link",
                 PostBody {
@@ -268,9 +247,8 @@ fn seat(
             ),
             None,
             None,
-            false,
         ),
-        (_, _, Some(SignInKind::Oauth)) => (
+        (_, Some(SignInKind::Oauth)) => (
             post(
                 "link/plugin/oauth",
                 PostBody {
@@ -280,9 +258,8 @@ fn seat(
             ),
             None,
             Some(plugin.to_string()),
-            false,
         ),
-        _ => (None, None, None, false),
+        _ => (None, None, None),
     }
 }
 
@@ -291,7 +268,7 @@ mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
-    use taji_plugin::{Build, FieldKind, Manifest, Plugin};
+    use taji_plugin::{Build, FieldKind, LinkKind, Manifest, Plugin};
 
     use super::*;
     use crate::plugin::Registry;
@@ -474,7 +451,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             id: &'static str,
             facts: &'static VenueFacts,
             env: &str,
-        ) -> (Option<Post>, Option<Post>, Option<String>, bool) {
+        ) -> (Option<Post>, Option<Post>, Option<String>) {
             let _registered = venue(id, facts);
             seat(id, &declared(id, env), &[], &[], None)
         }
@@ -500,7 +477,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             link: Some(&LinkFacts::of(LinkMethod::Key)),
             ..VenueFacts::NONE
         };
-        let (post, again, record, handoff) = seated("form-key", &KEY, "live");
+        let (post, again, record) = seated("form-key", &KEY, "live");
         assert_eq!(
             body(&post),
             (
@@ -508,7 +485,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
                 named(&[("venue", json!("form-key")), ("env", json!("live"))])
             )
         );
-        assert!(again.is_none() && !handoff);
+        assert!(again.is_none());
         assert_eq!(record.as_deref(), Some("form-key-live"));
 
         static LOGIN: VenueFacts = VenueFacts {
@@ -517,7 +494,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             link: Some(&LinkFacts::of(LinkMethod::Login)),
             ..VenueFacts::NONE
         };
-        let (post, _, record, _) = seated("form-login", &LOGIN, "paper");
+        let (post, _, record) = seated("form-login", &LOGIN, "paper");
         assert_eq!(
             body(&post),
             (
@@ -540,8 +517,8 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             link: Some(&LinkFacts::of(LinkMethod::Gateway)),
             ..VenueFacts::NONE
         };
-        let (paper, _, _, _) = seated("form-gateway", &GATEWAY, "paper");
-        let (live, _, record, _) = seated("form-gateway", &GATEWAY, "live");
+        let (paper, _, _) = seated("form-gateway", &GATEWAY, "paper");
+        let (live, _, record) = seated("form-gateway", &GATEWAY, "live");
         assert_eq!(
             body(&paper).1,
             named(&[("venue", json!("form-gateway")), ("env", json!("paper"))])
@@ -565,7 +542,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             }),
             ..VenueFacts::NONE
         };
-        let (post, again, record, _) = seated("form-lapses", &LAPSES, "live");
+        let (post, again, record) = seated("form-lapses", &LAPSES, "live");
         let oauth = (
             "link/venue/oauth",
             named(&[("venue", json!("form-lapses"))]),
@@ -580,7 +557,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             link: Some(&LinkFacts::of(LinkMethod::Oauth)),
             ..VenueFacts::NONE
         };
-        let (post, again, record, _) = seated("form-fixed", &FIXED, "paper");
+        let (post, again, record) = seated("form-fixed", &FIXED, "paper");
         assert_eq!(body(&post).0, "link/venue/oauth");
         assert!(
             again.is_none(),
@@ -595,7 +572,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             link: Some(&LinkFacts::of(LinkMethod::Oauth)),
             ..VenueFacts::NONE
         };
-        let (post, again, record, handoff) = seated("form-public", &PUBLIC, "live");
+        let (post, again, record) = seated("form-public", &PUBLIC, "live");
         assert_eq!(
             body(&post),
             (
@@ -603,7 +580,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
                 named(&[("venue", json!("form-public"))])
             )
         );
-        assert!(again.is_none() && !handoff);
+        assert!(again.is_none());
         assert_eq!(record.as_deref(), Some("form-public"));
     }
 
@@ -681,7 +658,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             serde_json::to_value(&post.body).unwrap(),
             json!({"channel": "discord"})
         );
-        assert!(form.again.is_none() && form.record.is_none() && !form.handoff);
+        assert!(form.again.is_none() && form.record.is_none());
         let names: Vec<_> = form.decl.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["token"]);
     }
@@ -748,7 +725,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             serde_json::to_value(&post.body).unwrap(),
             json!({"provider": "openai"})
         );
-        assert!(form.again.is_none() && form.record.is_none() && !form.handoff);
+        assert!(form.again.is_none() && form.record.is_none());
     }
 
     /// Tailscale's real manifest over a stub remote-access arm, its
@@ -805,7 +782,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         let post = form.post.as_ref().expect("a post");
         assert_eq!(post.route, "remote/link");
         assert_eq!(serde_json::to_value(&post.body).unwrap(), json!({}));
-        assert!(form.again.is_none() && form.record.is_none() && !form.handoff);
+        assert!(form.again.is_none() && form.record.is_none());
         assert!(form.opens.is_empty());
         let open = form.decl.after_open.as_ref().expect("after_open");
         assert_eq!(
