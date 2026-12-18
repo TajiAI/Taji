@@ -46,7 +46,7 @@
 .pl-shot img[hidden]{display:none}
 .pl-shot figcaption{margin-top:var(--sp-8);font-size:var(--fs-ui);color:var(--ink-2)}
 .pl-part-name{margin:0 0 var(--sp-8);font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
-.pl-para{max-width:72ch;margin:0 0 var(--sp-8);font-size:var(--fs-ui);color:var(--ink-2)}
+.pl-para{max-width:72ch;margin:0 0 var(--sp-8);font-size:var(--fs-ui);color:var(--ink)}
 .pl-items{display:flex;flex-direction:column;gap:var(--sp-8);margin:0;padding:0;list-style:none}
 .pl-item{display:flex;flex-direction:column;gap:var(--sp-2);font-size:var(--fs-ui)}
 .pl-item-head{color:var(--ink)}
