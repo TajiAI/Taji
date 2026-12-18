@@ -453,6 +453,10 @@ fn shapes() -> BTreeMap<&'static str, Value> {
     let shapes = BTreeMap::from([
         ("root", root.root(Some(&Tree::new(id).with_meta(meta(id))))),
         (
+            "plugins",
+            super::to_wire(crate::install::listing(&plugins, &installed)),
+        ),
+        (
             "catalog",
             super::to_wire(crate::catalog::CatalogRows {
                 rows: crate::catalog::Parts {

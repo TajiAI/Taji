@@ -23,6 +23,7 @@ import type { components } from "@taji/wire";
 import wireCoverage from "../../../engine/crates/taji/tests/fixtures/wire/data-coverage.json";
 import datasets from "../../../engine/crates/taji/tests/fixtures/wire/data-datasets.json";
 import panels from "../../../engine/crates/taji/tests/fixtures/wire/data-panels.json";
+import pluginRows from "../../../engine/crates/taji/tests/fixtures/wire/plugins.json";
 import panelsMassive from "../../../engine/crates/taji/tests/fixtures/wire/data-panels-massive.json";
 import desk from "../../../engine/crates/taji/tests/fixtures/wire/desk.json";
 import deskStudy from "../../../engine/crates/taji/tests/fixtures/wire/desk-study.json";
@@ -300,6 +301,7 @@ export const FIXTURES: Tree = {
   "data/coverage": coverage,
   "data/panels": panels,
   "data/datasets": datasets,
+  plugins: pluginRows,
   "ui/point": { desk: null, pane: null, time: null, price: null, label: null, at_utc: null },
   "ui/sources": SOURCES_UNSET,
 };
