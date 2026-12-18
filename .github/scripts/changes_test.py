@@ -193,6 +193,8 @@ class Suites(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 laid.update(re.findall(r'lay_built\("([\w-]+)"', f.read()))
         self.assertTrue(laid)
+        with open(os.path.join(root, "Makefile"), encoding="utf-8") as f:
+            target = f.read().split("\nbuild-plugin-workspaces:", 1)[1].split("\n\n", 1)[0]
         for workflow in glob.glob(os.path.join(root, ".github/workflows/*.yml")):
             with open(workflow, encoding="utf-8") as f:
                 lines = f.read().splitlines()
@@ -217,7 +219,7 @@ class Suites(unittest.TestCase):
             for job, body in jobs.items():
                 if not any("--profile heavy" in line for line in body):
                     continue
-                built = {plugin for line in body if "cargo build --locked" in line for plugin in laid if f"plugins/{plugin}" in line}
+                built = {plugin for line in body if "make build-plugin-workspaces" in line for plugin in laid if f"plugins/{plugin}" in target}
                 with self.subTest(workflow=os.path.basename(workflow), job=job):
                     self.assertEqual(built, laid)
 
