@@ -3,7 +3,6 @@ import { registerDom, until } from "@taji/kit/test/dom";
 import { expect, test } from "bun:test";
 
 registerDom("http://localhost/app/");
-window.matchMedia = ((media: string) => ({ media, matches: media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { Card } = await import("./Agent");
