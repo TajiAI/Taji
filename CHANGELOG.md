@@ -14,6 +14,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `DownProvider`, and a chart's bars state carries `down`.
 - Robinhood's Legend window is the "Robinhood Legend" switch on the Robinhood card in Connections (or `ui/settings/set data.robinhood-agentic.window`): off on a new install; on, Taji opens its own Chrome for your Robinhood sign-in, parks it in a screen corner and keeps it running, and the switch off closes Chrome. It serves live 1m bars for crypto pairs and a future's front contract, one symbol at a time; everything else Robinhood serves comes through its official MCP. Not officially supported by Robinhood; it can stop without notice.
 - Wire 0.11.0, additive: `data/liveness` carries `down` (`DownProvider`: provider, reason, `reopen` and `state`, one of `starting`, `sign_in`, `retrying` or `stopped`, who acts) for each linked provider whose feed is down, and a bars `status` frame's `down` carries `state`; Connections shows a provider's reason under its row with Reopen, and the chart's card is titled by `state`.
+- Wire 0.11.0, breaking: `robinhood-web` leaves the provider word (`x-taji` words `provider`); additive: `link.data` rows carry `options` (`LinkedOption`: key, label, caption, on, `state` as `LinkedOptionState`), a provider with options is always a row, a tick stream's `status` names `down` for an option's products, and a coverage row carries `with_option`.
 - Plugin SDK, unversioned while 0.x: `Facts::opt_in` (the provider's data is off until its setting is `true`), `Source::switch` (the hub tells a source whether it is read now) and `Cx::moved` (a source tells the hub its `down` changed).
 - A `24h` stock chart no provider has overnight history for shows its extended hours, the overnight as a gap, and streams.
 - Wire 0.10.0, additive: each class of a `readiness` carries `short`, the sentence in a list's few words (`Ready · Yahoo Finance`, `Needs a source · Alpaca, Databento +2`, `Not available`); the Catalog shows it, the sentence in its tip.
@@ -100,7 +101,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Removed
 
-- Wire 0.11.0, additive: `robinhood-web` is in no request `enum` (it leaves only the `x-taji.only` provider lists), its link form leaves `GET /read/link/forms`, and `link.data."robinhood-web"` is listed only while it is off. `link/data/reopen`'s 409 `not_reopenable` also names a provider that is off or not seated.
+- Wire 0.11.0, additive: `robinhood-web` is in no request `enum` (it leaves only the `x-taji.only` provider lists), its link form leaves `GET /read/link/forms`, `link/data/reopen`'s 409 `not_reopenable` also names a provider that is off or not seated.
 - Robinhood Web's link, its stored sign-in, its direct client and its environment switch; `taji link robinhood-web` and the agent's Chrome capture; a Robinhood Web sign-in already in your vault is deleted once, at the next unlock, logging `link: removed robinhood-web's stored sign-in; it now reads through its own window`.
 - Plugin SDK, unversioned while 0.x: compiled-in plugin pages and forms (`Plugin.forms`, `formOf`, a compiled-in plugin's `pages`, the `window@1` slot), `TAJI_UI_PLUGINS`, `TAJI_UI_SOURCES` and `TAJI_UI_OUT`; a page is an installed plugin's `[[ui.panes]]` row with `page = true`.
 
@@ -145,8 +146,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Known limits
 
-- If you linked Robinhood Web before, it is now off: its token is gone from the vault, your charts read the next provider (Yahoo Finance keyless, or another you linked) and a `prefer` entry naming it is kept and skipped while it is off. Switch it on in Connections and sign in once in the Chrome window. Taji's removal of the token does not end that session at Robinhood: Robinhood's own device list does.
-- A `data.robinhood-web` of `true` saved from switching the old provider's data off and on turns the window on at the first start after upgrading: that value is your own on.
+- If you linked Robinhood Web before, it is gone: its sign-in leaves the vault at the next unlock, and Robinhood's data comes through the Robinhood card (its MCP), its Legend window the card's Robinhood Legend switch. Taji's removal of the sign-in does not end that session at Robinhood: Robinhood's own device list does.
 - A fresh chart's order-flow history walks Coinbase's trades five minutes at a time, one piece after another at 4 to 12 s each: the newest minutes draw first, the last hour fills in about 3 minutes and a day in about 15. A span already recorded reads in seconds. A session study over it (Cumulative delta from the session start) shows no value until its whole span has landed.
 - A written indicator reading `taji-orderflow.delta` draws on a fresh chart only once that history has filled to its first bar, about 11 minutes for BTC-USD.
 
