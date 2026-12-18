@@ -1,7 +1,8 @@
 //! The Robinhood plugin's Legend window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
-//! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
+//! on, brings Taji's Legend layout and its one 1m chart to the front, adds the layout's two watchlist widgets after the
+//! chart, each on one of Taji's lists, steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
 //! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
@@ -38,8 +39,11 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::mcp::McpSession;
 use cdp::{Cdp, CdpError, Event, Method};
 use legend::{Miss, Page};
+use lists::Lists;
+use live_set::Write;
 use refusals::Blocked;
 use stream::{Control, WindowEnd, WindowStream, locked};
 use tap::{At, Out, Tap, at};
@@ -204,6 +208,8 @@ pub(crate) struct Shared {
     budget: Mutex<steer::Budget>,
     /// The steer-backs since the last Reopen.
     backs: Mutex<steer::Backs>,
+    /// The seated login's session, which writes Taji's lists.
+    mcp: Mutex<Weak<McpSession>>,
 }
 
 impl Shared {
@@ -226,7 +232,13 @@ impl Shared {
             refusals: &refusals::REFUSALS,
             budget: Mutex::default(),
             backs: Mutex::default(),
+            mcp: Mutex::default(),
         }
+    }
+
+    /// The session Taji's lists are written through, the seat's own.
+    pub(crate) fn mcp(&self, session: &Arc<McpSession>) {
+        *locked(&self.mcp) = Arc::downgrade(session);
     }
 
     /// A window stream's end of the task.
@@ -1081,6 +1093,7 @@ async fn flow(
         life.visible().await?;
         p.unlinked().await?;
     }
+    watchlists(shared, life, &p, &body, &taji).await?;
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
@@ -1197,6 +1210,122 @@ async fn flow(
     }
 }
 
+/// The watchlist widgets of the layout `id` in a layouts `body`, whatever its shape: those whose `widgetType` names a
+/// watchlist.
+fn layout_watchlists(body: &str, id: &str) -> usize {
+    fn find<'v>(v: &'v Value, id: &str) -> Option<&'v Vec<Value>> {
+        match v {
+            Value::Object(o) if o.get("id").and_then(Value::as_str) == Some(id) => {
+                o.get("widgets").and_then(Value::as_array)
+            }
+            Value::Object(o) => o.values().find_map(|v| find(v, id)),
+            Value::Array(a) => a.iter().find_map(|v| find(v, id)),
+            _ => None,
+        }
+    }
+    let body = serde_json::from_str(body).unwrap_or(Value::Null);
+    (find(&body, id).into_iter().flatten())
+        .filter_map(|w| w["widgetType"].as_str())
+        .filter(|t| t.to_ascii_lowercase().contains("watchlist"))
+        .count()
+}
+
+/// Taji's two watchlist widgets after the chart, in E19's order, while its layout holds fewer than 2; a miss, a list
+/// not made or no session yet leaves them to the next run, the chart streaming meanwhile.
+async fn watchlists(
+    shared: &Shared,
+    life: &Life,
+    p: &Page<'_>,
+    body: &str,
+    taji: &str,
+) -> Result<(), Health> {
+    let in_body = layout_watchlists(body, taji);
+    let nodes = p.nodes().await?;
+    let shown = (lists::NAMES.iter())
+        .filter(|list| legend::shows_list(&nodes, list))
+        .count();
+    if in_body.max(shown) >= 2 {
+        return Ok(());
+    }
+    let Some(session) = locked(&shared.mcp).upgrade() else {
+        log::info!("robinhood: no session yet; Taji's watchlists wait for the next run");
+        return Ok(());
+    };
+    life.visible().await?;
+    let mut made = Made {
+        lists: Lists::load(&shared.dir),
+        session: &session,
+    };
+    match add_watchlists(p, in_body, &mut made).await {
+        Ok(_) => Ok(()),
+        Err(Miss::Cdp(e)) => Err(e.into()),
+        Err(m) => {
+            log::warn!("robinhood: Taji's watchlists were not added: {m:?}");
+            Ok(())
+        }
+    }
+}
+
+/// Where a slot's list is made before its widget is added.
+trait MakeList: Send {
+    /// Whether the slot's list exists now.
+    fn make(&mut self, slot: usize) -> BoxFuture<'_, bool>;
+}
+
+/// Taji's lists on the account: a slot's kept list, else one `Write::Create` makes.
+struct Made<'a> {
+    lists: Lists,
+    session: &'a McpSession,
+}
+
+impl MakeList for Made<'_> {
+    fn make(&mut self, slot: usize) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            if self.lists.kept()[slot].id.is_some() {
+                return true;
+            }
+            match (self.lists)
+                .write(self.session, &Write::Create { slot })
+                .await
+            {
+                Ok(_) => true,
+                Err(e) => {
+                    log::warn!("robinhood: {} was not made: {e:?}", lists::NAMES[slot]);
+                    false
+                }
+            }
+        })
+    }
+}
+
+/// Adds the watchlist widget of each slot whose list no widget shows, in slot order, until the layout holds 2 (its
+/// body counted `in_body`): `make` first makes the slot's list, so the new widget opens on it (E13), and the widget is
+/// counted once it shows it. Which slots' lists a widget shows.
+async fn add_watchlists(
+    p: &Page<'_>,
+    in_body: usize,
+    make: &mut dyn MakeList,
+) -> Result<[bool; 2], Miss> {
+    let nodes = p.nodes().await?;
+    let mut bound = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
+    let mut held = in_body.max(bound.iter().filter(|b| **b).count());
+    for (slot, list) in lists::NAMES.iter().enumerate() {
+        if held >= 2 {
+            break;
+        }
+        if bound[slot] {
+            continue;
+        }
+        if !make.make(slot).await {
+            break;
+        }
+        p.add_watchlist(list).await?;
+        bound[slot] = true;
+        held += 1;
+    }
+    Ok(bound)
+}
+
 /// Taji's layout built from scratch, its id kept the moment the URL shows it.
 async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<String, Health> {
     let before = match at(&life.url(ids).await?) {
@@ -1288,7 +1417,11 @@ mod tests {
         if symbol.is_empty() {
             return json!({"nodes": []});
         }
-        let mut nodes = vec![node(10, "Secondary Foreground"), node(11, symbol)];
+        let mut nodes = vec![
+            node(10, "Secondary Foreground"),
+            node(11, symbol),
+            node(12, "Select an Interval"),
+        ];
         if dialog {
             nodes.push(json!({"nodeId": "12", "ignored": false, "backendDOMNodeId": 12,
                 "role": {"type": "role", "value": "dialog"}, "name": {"type": "computedString", "value": ""}}));
@@ -2703,5 +2836,147 @@ mod tests {
         assert!(shared.ready(), "{:?}", shared.down());
         sleep(READY_TICK * 3).await;
         assert_eq!(set().len(), parks + 1, "parked once");
+    }
+
+    /// Lists made by a test: each slot's name as it is made, with the presses sent by then.
+    struct Making {
+        made: Arc<Mutex<Vec<String>>>,
+        log: legend::tests::Log,
+        at: Vec<usize>,
+        ok: bool,
+    }
+
+    impl MakeList for Making {
+        fn make(&mut self, slot: usize) -> BoxFuture<'_, bool> {
+            Box::pin(async move {
+                if self.ok {
+                    let presses = (legend::tests::of(&self.log, "Input.dispatchMouseEvent").iter())
+                        .filter(|p| p["type"] == "mousePressed")
+                        .count();
+                    self.at.push(presses);
+                    self.made
+                        .lock()
+                        .unwrap()
+                        .push(lists::NAMES[slot].to_string());
+                }
+                self.ok
+            })
+        }
+    }
+
+    /// Taji's layout: the chart, Add Widgets, its watchlist entry while the menu is open, and a watchlist widget on
+    /// each list in `shown`, then one more each time the entry is pressed, on the newest list made (E13).
+    fn legend_page(made: Arc<Mutex<Vec<String>>>, shown: &[&str]) -> legend::tests::Look {
+        use legend::tests::{chart, node, within};
+        let first = shown.len();
+        let mounted = Mutex::new(shown.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        legend::tests::Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut mounted = mounted.lock().unwrap();
+            while mounted.len() - first < presses / 2 {
+                let newest = made.lock().unwrap().last().cloned();
+                mounted.push(newest.unwrap_or_else(|| "My First List".into()));
+            }
+            let mut ns = within(&["root", "chart"], chart("Secondary Foreground", "SPY"));
+            ns.push(node("button", "Add Widgets", 5));
+            if presses % 2 == 1 {
+                ns.push(node("button", "Add watchlist table", 6));
+            }
+            for (k, list) in (0..).zip(mounted.iter()) {
+                let id = 100 + 10 * k;
+                ns.extend(within(
+                    &["root", &format!("watchlist {k}")],
+                    vec![
+                        node("button", "Secondary Foreground", id),
+                        node("button", "AAPL", id + 1),
+                        node("button", list, id + 2),
+                    ],
+                ));
+            }
+            ns
+        })
+    }
+
+    /// `add_watchlists` on a page showing `shown`, its body counting `in_body`: what it bound, the lists made with
+    /// the presses sent before each, and the controls pressed.
+    async fn add_on(
+        shown: &[&str],
+        in_body: usize,
+        ok: bool,
+    ) -> ([bool; 2], Vec<String>, Vec<usize>, Vec<Value>) {
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let (cdp, log) = legend::tests::rig(legend_page(made.clone(), shown)).await;
+        let p = legend::tests::page(&cdp);
+        let mut making = Making {
+            made: made.clone(),
+            log: log.clone(),
+            at: Vec::new(),
+            ok,
+        };
+        let bound = add_watchlists(&p, in_body, &mut making).await.unwrap();
+        let nodes = p.nodes().await.unwrap();
+        assert_eq!(legend::symbol_button(&nodes).unwrap().1.name, "SPY");
+        assert_eq!(
+            legend::check(&nodes),
+            Ok(()),
+            "the watchlists' rows are not charts"
+        );
+        let pressed = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        let made = made.lock().unwrap().clone();
+        (bound, made, making.at, pressed)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_build_adds_two_watchlist_widgets_in_order_each_on_its_list() {
+        let (bound, made, at, pressed) = add_on(&[], 0, true).await;
+        assert_eq!(bound, [true, true]);
+        assert_eq!(made, ["Taji", "Taji 2"]);
+        assert_eq!(at, [0, 2], "each list made before its widget's first press");
+        assert_eq!(pressed, [json!(5), json!(6), json!(5), json!(6)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_layout_that_already_has_them_adds_nothing() {
+        // Both lists shown, whatever the body reads.
+        let (bound, made, _, pressed) = add_on(&["Taji", "Taji 2"], 0, true).await;
+        assert_eq!(bound, [true, true]);
+        assert!(made.is_empty() && pressed.is_empty());
+        // Two watchlist widgets in the body.
+        let (bound, made, _, pressed) = add_on(&[], 2, true).await;
+        assert_eq!(bound, [false, false]);
+        assert!(made.is_empty() && pressed.is_empty());
+        // One on Taji's first list: only the second is added.
+        let (bound, made, _, pressed) = add_on(&["Taji"], 1, true).await;
+        assert_eq!(bound, [true, true]);
+        assert_eq!(made, ["Taji 2"]);
+        assert_eq!(pressed, [json!(5), json!(6)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_widget_is_added_unless_its_list_is_made() {
+        let (bound, made, _, pressed) = add_on(&[], 0, false).await;
+        assert_eq!(bound, [false, false]);
+        assert!(made.is_empty() && pressed.is_empty());
+    }
+
+    #[test]
+    fn the_body_counts_the_watchlists_of_tajis_layout_alone() {
+        let body = json!({"layouts": [
+            {"id": "other", "widgets": [{"widgetType": "WATCHLIST"}, {"widgetType": "WATCHLIST"}]},
+            {"id": LAYOUT_ID, "widgets": [{"widgetType": "CHART"}, {"widgetType": "WATCHLIST"}]},
+        ]});
+        assert_eq!(layout_watchlists(&body.to_string(), LAYOUT_ID), 1);
+        let one =
+            json!({"layout": {"id": LAYOUT_ID, "widgets": [{"widgetType": "watchlist_table"}]}});
+        assert_eq!(layout_watchlists(&one.to_string(), LAYOUT_ID), 1);
+        assert_eq!(
+            layout_watchlists(&format!("[{{\"id\":\"{LAYOUT_ID}\"}}]"), LAYOUT_ID),
+            0
+        );
+        assert_eq!(layout_watchlists("not json", LAYOUT_ID), 0);
     }
 }

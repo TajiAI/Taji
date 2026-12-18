@@ -639,6 +639,9 @@ impl Source for RobinhoodAgentic {
             }
         });
         *seated = Some((Arc::downgrade(&poll), Arc::downgrade(&session)));
+        if let Some(window) = &self.window {
+            window.mcp(&session);
+        }
         let live: Arc<dyn LiveStream> = match &self.window {
             Some(shared) => {
                 let window = Arc::new(WindowStream::window(shared.end()));
