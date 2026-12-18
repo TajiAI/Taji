@@ -15954,6 +15954,48 @@
       "summary": "`Reopening`"
     },
     {
+      "doc": "`SigningOut`; switches the provider's option off (`data.<provider>.<option>` set `false` as `ui/settings/set` sets it, so the source stops it), then the source forgets the sign-in the option keeps (Robinhood's window: its Chrome profile). 200 `DataSignedOut` `{provider, option}`; 400 `bad_ask` for no provider's word or an option it does not declare; 409 `not_signed_in` where the option keeps no sign-in (`link.data`'s `options[].signed_in` false), nothing changed. The `agent` token's call parks for the user's approval (any verb, below)",
+      "effect": "asks",
+      "method": "POST",
+      "refusals": [
+        {
+          "code": "bad_ask",
+          "status": 400
+        },
+        {
+          "code": "not_signed_in",
+          "status": 409
+        }
+      ],
+      "route": "/verb/link/data/sign_out",
+      "schema": {
+        "additionalProperties": false,
+        "description": "The option whose kept sign-in is forgotten.",
+        "properties": {
+          "option": {
+            "description": "The option's key, as `link.data.<provider>.options[].key` names it.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider's wire word.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "option"
+        ],
+        "type": "object"
+      },
+      "scopes": [
+        "local",
+        "agent",
+        "page",
+        "sheet"
+      ],
+      "summary": "`SigningOut`"
+    },
+    {
       "doc": "`PluginSignIn` — signed in as `venue/oauth` signs in, on the user's own app: the kernel opens the manifest's `authorize` page (`link.linking.url` carries it), holds the declared callback's loopback (an `https://127.0.0.1` one on the state dir's loopback leaf), exchanges the code at its `token` url by Basic or the form as `client_auth` says, with PKCE where `pkce`, and BLOCKS for the sign-in, five minutes at most: 200 `PluginSignedIn` once the sign-in is sealed under the plugin's id and its process greeted with it (no account rows: a sign-in reads data), or 409 `denied`/`exchange`/`cancelled`, `port`/`callback` before the page opens, 504 `timeout`; `changed link`/`failed link` frame the same. 409 `vault` while the vault is not open; 400 `bad_ask` for a plugin that does not sign in by OAuth or a missing `client_id`/`client_secret`. The client id and secret cross in the request only; a refresh its token url refuses marks `data.<plugin>.expired` until it signs in again",
       "effect": "write",
       "method": "POST",

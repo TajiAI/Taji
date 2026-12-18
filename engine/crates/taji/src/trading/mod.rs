@@ -2900,9 +2900,7 @@ mod tests {
         plane.frame(changes.clone(), small.clone());
         let mut heard = changes.subscribe();
         let state = || {
-            crate::entitlements::link::options_at(hub.state_dir(), p, |option| {
-                hub.option_fares(p, option)
-            })[0]
+            crate::entitlements::link::options_at(hub.state_dir(), p, Some(&hub))[0]
                 .state
                 .clone()
         };

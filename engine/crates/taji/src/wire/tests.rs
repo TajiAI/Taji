@@ -12046,6 +12046,12 @@ impl TestApp {
                     LinkVerb::DataReopen { provider } => super::to_wire(link::DataReopened {
                         reopened: provider.wire().to_string(),
                     }),
+                    LinkVerb::DataSignOut { provider, option } => {
+                        super::to_wire(link::DataSignedOut {
+                            provider: provider.wire().to_string(),
+                            option,
+                        })
+                    }
                     LinkVerb::DataBudget { usd } => {
                         crate::data::budget::set_device_at(self.dir.path(), usd)
                             .map_err(|_| link_word(Code::DataBudget))?;

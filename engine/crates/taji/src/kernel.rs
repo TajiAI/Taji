@@ -2635,7 +2635,8 @@ impl App {
             | LinkVerb::VenueStart { .. }
             | LinkVerb::VenueRedetect
             | LinkVerb::VenueCancel
-            | LinkVerb::DataLink { .. }) => unreachable!("AppVerb::Link answers {other:?}"),
+            | LinkVerb::DataLink { .. }
+            | LinkVerb::DataSignOut { .. }) => unreachable!("AppVerb::Link answers {other:?}"),
             // The child has no terminal to unlock on, so the vault is open
             // first; the pair comes back as a `DataLink`, answered by itself.
             LinkVerb::WebStart { provider } => {
@@ -2803,9 +2804,7 @@ impl App {
             },
             |p| {
                 let hub = self.trading.plane().held();
-                crate::entitlements::link::options_at(&taji_persist::state_dir(), p, |option| {
-                    hub.as_ref().and_then(|hub| hub.option_fares(p, option))
-                })
+                crate::entitlements::link::options_at(&taji_persist::state_dir(), p, hub.as_deref())
             },
         )
     }
@@ -9864,6 +9863,53 @@ impl App {
                     changed: crate::wire::Changed::at("link"),
                     tier: None,
                 }))
+            }
+            // The option goes off first, so its source stops what the sign-in serves; the sign-out
+            // can wait on that stop, so it answers off the loop.
+            AppVerb::Link(LinkVerb::DataSignOut { provider, option }) => {
+                let hub = (self.trading.plane().held())
+                    .filter(|hub| hub.option_signed_in(provider, option))
+                    .ok_or_else(|| link_refusal(Code::NotSignedIn))?;
+                let settings = self.settings.ok_or_else(|| {
+                    Reply::refusal(Code::Io, "no settings to switch the option off in")
+                })?;
+                let key = format!("data.{}.{option}", provider.wire());
+                if !settings.keep(&key, serde_json::Value::Bool(false), &self.changes) {
+                    return Err(Reply::refusal(Code::Io, format!("{key} was not kept")));
+                }
+                hub.options_on(settings.options_on());
+                self.changed("link");
+                self.resubscribe_chart_panes();
+                self.frame_readiness();
+                let (answer, pending) = mpsc::sync_channel(1);
+                let changes = self.changes.clone();
+                let small = self.small.clone();
+                self.tokio_handle.spawn(async move {
+                    let reply = match hub.option_sign_out(provider, option).await {
+                        Ok(()) => {
+                            if let Some(small) = small {
+                                let mut held = small
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                held.link = None;
+                                held.generation += 1;
+                            }
+                            changes.send(taji_trading::ModelEvent::Changed {
+                                path: "link".into(),
+                            });
+                            Reply::of(
+                                200,
+                                &link::DataSignedOut {
+                                    provider: provider.wire().to_string(),
+                                    option,
+                                },
+                            )
+                        }
+                        Err(e) => Reply::refusal(Code::Vendor, e),
+                    };
+                    let _ = answer.send(reply);
+                });
+                Err(Reply::later(pending))
             }
             // The refusal in one word, as a status (`link_refusal`).
             AppVerb::Link(verb) => self.link_verb(verb).map_err(link_refusal),
@@ -18547,6 +18593,182 @@ schema = { type = "object" }
             "{answer}"
         );
         assert_eq!(reopened.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    static SIGN_WINDOW: [taji_plugin::vendor::SourceOption; 1] =
+        [taji_plugin::vendor::SourceOption {
+            key: "window",
+            label: "The window",
+            caption: "Bars from the window.",
+            products: &[],
+        }];
+    static SIGNS_OUT: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "signs-out-src",
+        options: &SIGN_WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+    static KEEPS_NONE: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "keeps-none-src",
+        options: &SIGN_WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+    static ASKED_WRONG: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "asked-wrong-src",
+        options: &SIGN_WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+
+    /// A seated source whose option `window` keeps a sign-in while `kept`; `heard` records each
+    /// switch of the option and each sign-out, in order.
+    struct SignsOut {
+        facts: &'static taji_plugin::vendor::Facts,
+        kept: std::sync::atomic::AtomicBool,
+        heard: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[taji_plugin::async_trait]
+    impl taji_plugin::vendor::Source for SignsOut {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            self.facts
+        }
+
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
+            Some(taji_plugin::vendor::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<Value, taji_plugin::vendor::VendorError> {
+            Err(taji_plugin::vendor::VendorError::Vendor("unused".into()))
+        }
+
+        fn option(&self, _: &taji_plugin::Cx, key: &str, on: bool) {
+            let word = if on { "on" } else { "off" };
+            self.heard.lock().unwrap().push(format!("{key} {word}"));
+        }
+
+        fn option_signed_in(&self, key: &str) -> bool {
+            key == "window" && self.kept.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        async fn option_sign_out(&self, key: &str) -> Result<(), taji_plugin::vendor::VendorError> {
+            self.heard.lock().unwrap().push(format!("{key} signed out"));
+            self.kept.store(false, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// A rig holding a hub over a `SignsOut` of `facts`, seated, its option `window` switched on
+    /// in the settings and the hub; what the source hears from then.
+    fn signing_out(
+        facts: &'static taji_plugin::vendor::Facts,
+        kept: bool,
+    ) -> (
+        app_fixture::Rig,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let rig = app_fixture::app(desks);
+        let heard = std::sync::Arc::default();
+        let source = SignsOut {
+            facts,
+            kept: kept.into(),
+            heard: std::sync::Arc::clone(&heard),
+        };
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![std::sync::Arc::new(source)],
+            rig.app.tokio_handle.clone(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        let p = taji_brokerage::ProviderId::from_wire(facts.id).expect("registered");
+        taji_trading::hub::fake::reseat(&hub, p);
+        rig.app.trading.hold(hub.clone());
+        let settings = rig.app.settings.expect("the rig's settings");
+        assert!(settings.put(&format!("data.{}.window", facts.id), json!(true)));
+        hub.options_on(settings.options_on());
+        heard.lock().unwrap().clear();
+        (rig, heard)
+    }
+
+    fn sign_out(rig: &mut app_fixture::Rig, body: &Value) -> (u16, Value) {
+        let reply = rig
+            .app
+            .answer_wire(&ask("POST", "/verb/link/data/sign_out", body))
+            .settled();
+        let answer: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
+        (reply.status, answer)
+    }
+
+    fn window_on(rig: &app_fixture::Rig, facts: &'static taji_plugin::vendor::Facts) -> bool {
+        let p = taji_brokerage::ProviderId::from_wire(facts.id).expect("registered");
+        (rig.app.settings.expect("the rig's settings").options_on()).contains(&(p, "window"))
+    }
+
+    /// `link/data/sign_out` switches the option off, so its source stops it, and only then has the
+    /// source forget the sign-in: 200 `DataSignedOut`.
+    #[test]
+    fn sign_out_turns_the_option_off_then_signs_out() {
+        let (mut rig, heard) = signing_out(&SIGNS_OUT, true);
+        assert_eq!(
+            sign_out(
+                &mut rig,
+                &json!({"provider": "signs-out-src", "option": "window"})
+            ),
+            (
+                200,
+                json!({"provider": "signs-out-src", "option": "window"})
+            )
+        );
+        assert_eq!(*heard.lock().unwrap(), ["window off", "window signed out"]);
+        assert!(!window_on(&rig, &SIGNS_OUT), "the switch is off");
+    }
+
+    /// An option whose source keeps no sign-in is 409 `not_signed_in`, its switch left on.
+    #[test]
+    fn sign_out_with_nothing_kept_is_409_not_signed_in() {
+        let (mut rig, heard) = signing_out(&KEEPS_NONE, false);
+        let (status, answer) = sign_out(
+            &mut rig,
+            &json!({"provider": "keeps-none-src", "option": "window"}),
+        );
+        assert_eq!(
+            (status, &answer["error"]),
+            (409, &json!("not_signed_in")),
+            "{answer}"
+        );
+        assert!(heard.lock().unwrap().is_empty());
+        assert!(window_on(&rig, &KEEPS_NONE), "the switch stays on");
+    }
+
+    /// An option the provider does not declare, or a word no provider holds, is 400 `bad_ask`,
+    /// nothing changed.
+    #[test]
+    fn sign_out_names_no_option_is_bad_ask() {
+        let (mut rig, heard) = signing_out(&ASKED_WRONG, true);
+        for body in [
+            json!({"provider": "asked-wrong-src", "option": "nope"}),
+            json!({"provider": "no-such-src", "option": "window"}),
+        ] {
+            let (status, answer) = sign_out(&mut rig, &body);
+            assert_eq!(
+                (status, &answer["error"]),
+                (400, &json!("bad_ask")),
+                "{body}: {answer}"
+            );
+        }
+        assert!(heard.lock().unwrap().is_empty());
+        assert!(window_on(&rig, &ASKED_WRONG), "the switch stays on");
     }
 
     /// A settings switch off the loop and the loop's own changes share the
