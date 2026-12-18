@@ -90,7 +90,7 @@ const contrast = (ink: string, fill: string) => ratio(hexOf(ink), hexOf(fill));
 const pairs: [string, string][] = [
   ...["--ground", "--surface-1", "--surface-2", "--surface-3", "--surface-card", "--menu-bg", "--composer"].map((fill): [string, string] => ["--ink", fill]),
   ...["--ground", "--surface-1", "--surface-2", "--surface-3", "--surface-card", "--menu-bg", "--glass-tint", "--composer"].map((fill): [string, string] => ["--ink-2", fill]),
-  ...["--ground", "--gutter", "--surface-1", "--surface-card", "--composer", "--glass-tint"].map((fill): [string, string] => ["--ink-3", fill]),
+  ...["--ground", "--gutter", "--surface-1", "--surface-2", "--surface-3", "--surface-card", "--menu-bg", "--composer", "--glass-tint"].map((fill): [string, string] => ["--ink-3", fill]),
   ["--up", "--surface-1"],
   ["--down", "--surface-1"],
   ...["--surface-1", "--menu-bg", "--glass-tint"].map((fill): [string, string] => ["--money", fill]),
