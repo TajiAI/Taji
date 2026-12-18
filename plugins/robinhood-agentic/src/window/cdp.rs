@@ -43,6 +43,7 @@ methods! {
     BrowserGetWindowForTarget => "Browser.getWindowForTarget",
     BrowserGetWindowBounds => "Browser.getWindowBounds",
     BrowserSetWindowBounds => "Browser.setWindowBounds",
+    BrowserGetVersion => "Browser.getVersion",
     #[allow(dead_code)]
     BrowserClose => "Browser.close",
     AccessibilityGetFullAxTree => "Accessibility.getFullAXTree",
@@ -340,6 +341,9 @@ impl Cdp {
             {
                 return refuse("only browser-level discovery, unfiltered");
             }
+            if m == Method::BrowserGetVersion && (session.is_some() || params != json!({})) {
+                return refuse("only browser-level, with no params");
+            }
             if m == Method::TajiHandOver
                 && !params["targetId"]
                     .as_str()
@@ -559,6 +563,10 @@ mod tests {
                 .await,
         );
         refused(
+            cdp.call(Method::BrowserGetVersion, json!({"x": 1}), None)
+                .await,
+        );
+        refused(
             cdp.call(Method::PageNavigate, json!({}), Some("nope"))
                 .await,
         );
@@ -649,6 +657,27 @@ mod tests {
             .call(Method::TajiHandOver, json!({"targetId": "T2"}), None)
             .await;
         assert!(matches!(again, Err(CdpError::Refused(_))), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn browser_get_version_is_browser_level_only() {
+        let (cdp, _ev, mut peer) = rig();
+        with_session(&cdp, &mut peer).await;
+        let refused = cdp
+            .call(Method::BrowserGetVersion, json!({}), Some("S1"))
+            .await;
+        assert!(matches!(refused, Err(CdpError::Refused(_))), "{refused:?}");
+        assert!(peer.rx.try_recv().is_err());
+        let call = cdp.call(Method::BrowserGetVersion, json!({}), None);
+        let answer = async {
+            let m = peer.read().await;
+            assert!(m.get("sessionId").is_none());
+            peer.reply(&m["id"], json!({"product": "Chrome/131"})).await;
+        };
+        assert_eq!(
+            tokio::join!(call, answer).0.unwrap()["product"],
+            "Chrome/131"
+        );
     }
 
     #[tokio::test]
