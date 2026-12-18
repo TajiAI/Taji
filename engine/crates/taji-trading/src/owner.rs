@@ -286,6 +286,7 @@ mod tests {
     use taji_brokerage::EquitySession;
     use taji_brokerage::FillSource;
     use taji_brokerage::intent::{Exec, Instrument, OrderIntent, OrderKind, Side, Tif};
+    use taji_types::testing::until_async;
 
     use super::*;
     use crate::config::{AccountConfig, Arm, Carry, TradingConfig};
@@ -722,6 +723,12 @@ mod tests {
     async fn a_lagged_feed_misses_no_row() {
         let dir = tempfile::tempdir().unwrap();
         let root = rows_root(dir.path(), vec![breakout()]).await;
+        // The boot pass ended before any fill: one landing among them journals
+        // the sim's missing position between two, and the marks skip it.
+        until_async("the boot pass seated", || {
+            root.read_model().venue_held().as_of(ACCOUNT).is_some()
+        })
+        .await;
         let mut feed = feed(&root, Mark::START).await;
         next(&mut feed).await;
         let (id, rows) = placed(&ours(), "AMD", Side::Buy, 300);

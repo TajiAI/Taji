@@ -5128,11 +5128,10 @@ pub(crate) mod static_pipeline_tests {
             "{:?}",
             sweep.elapsed()
         );
-        assert!(
-            (rig.vendor.asked().iter()).any(|(symbol, _)| symbol == "AAPL"),
-            "{:?}",
-            rig.vendor.asked()
-        );
+        // Live is the hub's hold; its relay task asks the vendor after.
+        until("the vendor asked for AAPL", || {
+            (rig.vendor.asked().iter()).any(|(symbol, _)| symbol == "AAPL")
+        });
     }
 
     /// Past [`LINGER_S`] an idle subscription is let go, and coming back

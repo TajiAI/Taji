@@ -5,7 +5,7 @@
 // vault password never passes through a coding agent. A wire client like the
 // bridge; it holds nothing.
 //
-//   taji link [alpaca-paper | tradestation-sim | databento | massive | alpaca-live
+//   taji link [alpaca-paper | tradestation-sim | databento | massive | alpaca-live | tradestation-live
 //             | robinhood-agentic | ibkr-paper | ibkr-live | schwab
 //             | tradovate-demo | tradovate-live | remote | openai | gemini | alias | approve <handle> on|off]
 //
@@ -14,7 +14,7 @@
 // one, then offers the forms as a numbered menu until the user picks `0`.
 // Every form boots Taji first the same way. Nothing goes out until what answers
 // proves it holds `wire-token` (`Wire.prove`), asked again before each secret.
-// A form that signs in (tradestation-sim) takes the user's own API key and
+// A form that signs in (tradestation-sim, tradestation-live) takes the user's own API key and
 // secret, hidden, then prints a URL, opens the browser, and the venue redirects
 // the code straight into Taji.
 // `robinhood-agentic` is Robinhood's official agent account and takes no
@@ -27,7 +27,7 @@
 // `ibkr-paper` and `ibkr-live` take no field: Taji finds the IB Gateway running
 // on this machine, whose login lists the accounts, and a paper form on a funded
 // login is refused `env`. Running `ibkr-live` is the user's yes to a live link.
-// `schwab` signs in as tradestation-sim does, on the user's own Trader API app:
+// `schwab` signs in as the TradeStation forms do, on the user's own Trader API app:
 // its key and secret hidden, then the callback registered with the app,
 // visible; every account is live, and the sign-in lasts 7 days, so the same
 // form runs again before then, offering the sealed key, secret and callback so
@@ -79,6 +79,7 @@ export const FORMS: Record<string, Credential> = {
   databento: { provider: "databento", method: "data", fields: ["API key"] },
   massive: { provider: "massive", method: "data", fields: ["API key"] },
   "alpaca-live": { venue: "alpaca", env: "live", fields: ["API key", "API secret"] },
+  "tradestation-live": { venue: "tradestation", method: "oauth", fields: ["API key", "API secret"], live: true },
   // Live only: the venue has no paper account.
   "robinhood-agentic": { venue: "robinhood-agentic", method: "agentic", env: "live", fields: [] },
   "ibkr-paper": { venue: "ibkr", env: "paper", method: "gateway", fields: [] },
@@ -423,7 +424,7 @@ function summary(link: Link): string {
 }
 
 /** The state beside a form in the menu: what `link` says about that credential. */
-function formState(link: Link, credential: Credential): string {
+export function formState(link: Link, credential: Credential): string {
   if ("provider" in credential) return holds(link, credential) ? "linked" : "not linked";
   if (!holds(link, credential)) return "";
   // The accounts that form's record brought in, so two envs of one venue read apart.

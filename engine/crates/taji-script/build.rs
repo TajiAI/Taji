@@ -1,8 +1,8 @@
 //! Builds `substrate/taji-sdk` for wasm32 and lays the compiler bundle `<profile>/taji-rustc/` from the pinned
-//! toolchain (M7i decision 5): `bin/rustc` and its host `bin` linked to the toolchain's, its std-less sysroot,
-//! and the SDK's rlibs and `shim.rs` under `taji/`, for every profile, so `Toolchain::find` finds it beside the
-//! binary as an install's is found. Builds the SDK for the host too, its rlibs in `<profile>/taji-native/`,
-//! which `tests/native.rs` builds each source natively against (M7i decision 14).
+//! toolchain (M7i decision 5): `bin/rustc` (on Windows, `bin`) and its host `bin` linked to the toolchain's, its
+//! std-less sysroot, and the SDK's rlibs and `shim.rs` under `taji/`, for every profile, so `Toolchain::find` finds
+//! it beside the binary as an install's is found. Builds the SDK for the host too, its rlibs in
+//! `<profile>/taji-native/`, which `tests/native.rs` builds each source natively against (M7i decision 14).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -152,12 +152,16 @@ fn build_bundle(out: &Path) {
         std::fs::create_dir_all(&taji).unwrap();
         copy_rlibs(&built, &taji);
         std::fs::copy(format!("{SDK}/shim.rs"), taji.join("shim.rs")).unwrap();
-        let rustc = toolchain
-            .join("bin")
-            .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
         // Found beside a test or kernel binary of any profile, as an install's is: no build has another way to it.
-        std::fs::create_dir_all(laying.join("bin")).unwrap();
-        link(&rustc, &laying.join("bin").join(rustc.file_name().unwrap()));
+        // Windows loads an exe's DLLs from the directory it was started through, so there `bin` links the
+        // toolchain's whole `bin`, where rustc_driver's and std's DLLs lie beside rustc.exe.
+        #[cfg(windows)]
+        link(&toolchain.join("bin"), &laying.join("bin"));
+        #[cfg(not(windows))]
+        {
+            std::fs::create_dir_all(laying.join("bin")).unwrap();
+            link(&toolchain.join("bin/rustc"), &laying.join("bin/rustc"));
+        }
     });
 }
 
