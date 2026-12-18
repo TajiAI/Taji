@@ -341,7 +341,7 @@ pub const TYPED: &[Typed] = &[
     typed::<super::approvals::Awaiting>("POST /verb/link/venue/redetect", 202),
     typed::<crate::entitlements::link::RedirectHanded>("POST /verb/link/venue/redirect", 200),
     typed::<super::approvals::Awaiting>("POST /verb/link/venue/redirect", 202),
-    typed::<crate::entitlements::link::VenueStart>("POST /verb/link/venue/start", 200),
+    typed::<crate::entitlements::link::VenueLinked>("POST /verb/link/venue/start", 200),
     typed::<super::approvals::Awaiting>("POST /verb/link/venue/start", 202),
     typed::<crate::entitlements::link::VenueUnlinked>("POST /verb/link/venue/unlink", 200),
     typed::<super::approvals::Awaiting>("POST /verb/link/venue/unlink", 202),

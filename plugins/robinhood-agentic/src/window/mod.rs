@@ -1,15 +1,21 @@
-//! Robinhood's window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
+//! The Robinhood plugin's Legend window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
-//! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the hub reads
-//! to pass the provider over, and lapses the stream. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
+//! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
+//! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; a layout cap waits for Reopen alone, and Reopen while signed out brings the
 //! shown window to the front.
 
 pub(crate) mod cdp;
+pub(crate) mod dxlink;
 pub(crate) mod legend;
+pub(crate) mod refusals;
+pub(crate) mod stream;
 pub(crate) mod tap;
+
+#[cfg(test)]
+mod live_tests;
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -25,9 +31,9 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::{Control, RhWebStream, WindowEnd, locked};
 use cdp::{Cdp, CdpError, Event, Method};
 use legend::{Miss, Page};
+use stream::{Control, WindowEnd, WindowStream, locked};
 use tap::{At, Out, Tap, at};
 
 const LEGEND: &str = "https://robinhood.com/legend";
@@ -139,6 +145,9 @@ impl From<Miss> for Health {
     }
 }
 
+/// What [`Shared`] tells of each change of ready.
+type Ready = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// What the source, the window task and the Reopen verb share, built once in `Plugin::build`.
 pub(crate) struct Shared {
     sidecar: Sidecar,
@@ -148,7 +157,9 @@ pub(crate) struct Shared {
     orders: mpsc::UnboundedSender<Control>,
     /// The orders' reader, held by the running task for its life, so the next task reads the orders sent since.
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Control>>,
-    stream: Mutex<Weak<RhWebStream>>,
+    stream: Mutex<Weak<WindowStream>>,
+    /// The symbol the chart was last read showing as held, and its button's text (`/MES`, `/MESH27`).
+    shown: Mutex<Option<(String, String)>>,
     reopen: Notify,
     /// Reopen while signed out: the shown window to the front.
     front: Notify,
@@ -157,6 +168,8 @@ pub(crate) struct Shared {
     task: Mutex<Option<AbortHandle>>,
     /// Told that `down` changed.
     moved: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Told whether the window is ready, at each change.
+    ready: Mutex<Option<Ready>>,
     /// The state last set and since when, so each change is logged once.
     health: Mutex<Option<(Health, Instant)>>,
 }
@@ -171,10 +184,12 @@ impl Shared {
             orders,
             inbox: tokio::sync::Mutex::new(inbox),
             stream: Mutex::default(),
+            shown: Mutex::default(),
             reopen: Notify::new(),
             front: Notify::new(),
             task: Mutex::default(),
             moved: Mutex::default(),
+            ready: Mutex::default(),
             health: Mutex::default(),
         }
     }
@@ -184,17 +199,23 @@ impl Shared {
         WindowEnd {
             orders: self.orders.clone(),
             down: self.down.clone(),
+            refusals: &refusals::REFUSALS,
         }
     }
 
     /// `stream` is the one the task feeds; the one it replaces lapses.
-    pub(crate) fn seat(&self, stream: &Arc<RhWebStream>) {
+    pub(crate) fn seat(&self, stream: &Arc<WindowStream>) {
         let old = std::mem::replace(&mut *locked(&self.stream), Arc::downgrade(stream));
         if let Some(old) = old.upgrade()
             && !Arc::ptr_eq(&old, stream)
         {
             old.lapse();
         }
+    }
+
+    /// Whether the window runs: started and not stopped.
+    pub(crate) fn running(&self) -> bool {
+        locked(&self.task).is_some()
     }
 
     /// Why the window is down and who acts; `None` while ready, and always with the switch off.
@@ -209,31 +230,33 @@ impl Shared {
     }
 
     /// While signed out, the shown window to the front; otherwise an off sidecar may start again, and the task runs
-    /// the page again, or a new Chrome if it is gone.
+    /// the page again, or a new Chrome if it is gone. Only a task waiting now is woken: none is left a stored permit.
     pub(crate) fn reopen(&self) {
         let signed_out = locked(&self.health)
             .as_ref()
             .is_some_and(|(health, _)| *health == Health::SignedOut);
         if signed_out {
-            self.front.notify_one();
+            self.front.notify_waiters();
             return;
         }
         self.sidecar.anew();
-        self.reopen.notify_one();
+        self.reopen.notify_waiters();
     }
 
-    /// Down as starting at once, then [`run`] through `spawn`, `moved` told each later change of `down`; nothing while
-    /// a task runs.
+    /// Down as starting at once, then [`run`] through `spawn`, `moved` told each later change of `down` and `ready`
+    /// each change of [`Shared::ready`], before the stream lapses; nothing while a task runs.
     pub(crate) fn start(
         self: &Arc<Self>,
         spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortHandle,
         moved: impl Fn() + Send + Sync + 'static,
+        ready: impl Fn(bool) + Send + Sync + 'static,
     ) {
         let mut task = locked(&self.task);
         if task.is_some() {
             return;
         }
         *locked(&self.moved) = Some(Arc::new(moved));
+        *locked(&self.ready) = Some(Arc::new(ready));
         *locked(&self.down) = Health::Starting.down();
         *task = Some(spawn(Box::pin(run(self.clone()))));
     }
@@ -246,21 +269,46 @@ impl Shared {
             return;
         };
         running.abort();
-        *locked(&self.down) = None;
+        let was = locked(&self.down).take().is_none();
         *locked(&self.health) = None;
+        *locked(&self.shown) = None;
         drop(task);
+        if was {
+            self.told_ready(false);
+        }
         if let Some(stream) = self.stream() {
             stream.lapse();
         }
-        log::info!("robinhood-web: window off");
+        log::info!("robinhood: window off");
     }
 
-    fn stream(&self) -> Option<Arc<RhWebStream>> {
+    fn stream(&self) -> Option<Arc<WindowStream>> {
         locked(&self.stream).upgrade()
     }
 
-    fn ready(&self) -> bool {
-        locked(&self.down).is_none()
+    /// Whether the window streams: running and not down.
+    pub(crate) fn ready(&self) -> bool {
+        let task = locked(&self.task);
+        task.is_some() && locked(&self.down).is_none()
+    }
+
+    /// The dated contract (`/MESH27`) the chart's button shows for the continuous it holds, spelled `root` (`/MES`);
+    /// `None` for any other symbol, or while not ready.
+    pub(crate) fn front_contract(&self, root: &str) -> Option<String> {
+        let held = self.stream()?.wanted_bars()?;
+        let shown = locked(&self.shown).clone()?;
+        (self.ready()
+            && root.starts_with('/')
+            && held == root
+            && shown.0 == root
+            && shown.1 != root)
+            .then_some(shown.1)
+    }
+
+    fn told_ready(&self, ready: bool) {
+        if let Some(told) = locked(&self.ready).clone() {
+            told(ready);
+        }
     }
 
     /// Ready for [`STEADY`] or longer.
@@ -276,14 +324,19 @@ impl Shared {
         if task.is_none() {
             return;
         }
+        let was = locked(&self.down).is_none();
         *locked(&self.down) = health.down();
         let mut last = locked(&self.health);
         let changed = last.as_ref().is_none_or(|(was, _)| *was != health);
         if changed {
             *last = Some((health.clone(), Instant::now()));
-            log::info!("robinhood-web: window {}", health.name());
+            log::info!("robinhood: window {}", health.name());
         }
         drop((last, task));
+        let ready = health == Health::Ready;
+        if was != ready {
+            self.told_ready(ready);
+        }
         if changed && let Some(moved) = locked(&self.moved).clone() {
             moved();
         }
@@ -343,6 +396,13 @@ fn stored_layout(dir: &Path) -> Option<String> {
     .then(|| id.to_string())
 }
 
+/// Taji's layout in the account's `body` of layouts: the id stored at build, whatever the layout is named now; `None`
+/// where it was never built or is deleted, so it is built anew. A layout named alike, another install's or the
+/// person's, is never found by its name.
+fn taji_layout(dir: &Path, body: &str) -> Option<String> {
+    stored_layout(dir).filter(|id| body.contains(id.as_str()))
+}
+
 /// Until Reopen, or the next of [`WAITS`] unless `health` waits for the user: a layout cap, or a sign-in `page`
 /// already waits for.
 async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
@@ -352,7 +412,7 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
     let wait = WAITS[(*tries).min(WAITS.len() - 1)];
     *tries += 1;
     log::info!(
-        "robinhood-web: window {}; retry in {} s",
+        "robinhood: window {}; retry in {} s",
         health.name(),
         wait.as_secs()
     );
@@ -677,7 +737,7 @@ async fn io(
         () = write => unreachable!("the write loop never ends"),
     };
     log::info!(
-        "robinhood-web: the window's helper exited ({:?}{})",
+        "robinhood: the window's helper exited ({:?}{})",
         ended.status,
         ended.why.map(|why| format!(", {why}")).unwrap_or_default()
     );
@@ -718,11 +778,6 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         stream.deliver(rows);
                     }
                 }
-                Out::Keepalive if shared.ready() => {
-                    if let Some(stream) = shared.stream() {
-                        stream.beat();
-                    }
-                }
                 Out::Added { symbol, period } => {
                     if let Some(seen) = locked(&life.steering).as_mut() {
                         seen.push((symbol, period));
@@ -748,7 +803,7 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         }
                     });
                 }
-                Out::Bars(_) | Out::Keepalive => {}
+                Out::Bars(_) => {}
             }
         }
     }
@@ -841,7 +896,7 @@ async fn flow(
         cdp: &life.cdp,
         session: &ids.session,
     };
-    let taji = match stored_layout(&shared.dir).filter(|id| body.contains(id.as_str())) {
+    let taji = match taji_layout(&shared.dir, &body) {
         Some(id) => {
             if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == id) {
                 let url = format!("{LEGEND}/layout/{id}");
@@ -891,7 +946,9 @@ async fn flow(
         };
         // Read off the page: a chart someone else switched is steered back like any other miss.
         let nodes = p.nodes().await?;
-        if legend::shows(&legend::symbol_button(&nodes)?.1.name, &want) {
+        let button = &legend::symbol_button(&nodes)?.1.name;
+        if legend::shows(button, &want) {
+            *locked(&shared.shown) = Some((want, button.clone()));
             continue;
         }
         if let Some(last) = last {
@@ -977,7 +1034,7 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use taji_plugin::BoxFuture;
@@ -991,7 +1048,8 @@ mod tests {
     use super::*;
 
     const LOGIN: &str = "https://robinhood.com/login?redirect_to=%2Flegend";
-    const LAYOUT: &str = "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
+    pub(crate) const LAYOUT: &str =
+        "https://robinhood.com/legend/layout/0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
     const CLOSED: &str = "Robinhood's window closed";
     const SIGNED_OUT: &str = "Sign in to Robinhood in Taji's Chrome window";
 
@@ -1010,14 +1068,14 @@ mod tests {
     }
 
     /// A message to the fake Chrome: an event line to write, or its end (exit 3, as the helper's on Chrome's).
-    enum Say {
+    pub(crate) enum Say {
         Event(Value),
         Quit,
     }
 
     /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`.
     #[derive(Default)]
-    struct Chrome {
+    pub(crate) struct Chrome {
         url: Mutex<String>,
         /// The window's `windowState`; a rectangle on one not `normal` is refused, as Chrome does.
         state: Arc<Mutex<String>>,
@@ -1029,7 +1087,7 @@ mod tests {
         asked: AtomicUsize,
         anew: AtomicUsize,
         /// The chart's symbol button on the fake Legend page; none, no chart.
-        symbol: Arc<Mutex<String>>,
+        pub(crate) symbol: Arc<Mutex<String>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
     }
@@ -1138,7 +1196,7 @@ mod tests {
     }
 
     impl Chrome {
-        fn at(url: &str) -> Arc<Self> {
+        pub(crate) fn at(url: &str) -> Arc<Self> {
             Arc::new(Chrome {
                 url: Mutex::new(url.into()),
                 ..Chrome::default()
@@ -1159,7 +1217,7 @@ mod tests {
                 .collect()
         }
 
-        fn say(&self, say: Say) {
+        pub(crate) fn say(&self, say: Say) {
             let _ = self.say.lock().unwrap().as_ref().unwrap().send(say);
         }
     }
@@ -1169,7 +1227,7 @@ mod tests {
     }
 
     /// The window over `chrome`, not started; the directory lives as long as the test.
-    fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
+    pub(crate) fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", chrome.clone());
         let shared = Arc::new(Shared::new(sidecar, dir.path().join("robinhood-window")));
@@ -1184,6 +1242,7 @@ mod tests {
             move || {
                 moved.fetch_add(1, Ordering::SeqCst);
             },
+            |_| {},
         );
     }
 
@@ -1195,7 +1254,7 @@ mod tests {
     }
 
     /// Taji's layout as stored by an earlier build.
-    fn keep_layout(dir: &tempfile::TempDir) {
+    pub(crate) fn keep_layout(dir: &tempfile::TempDir) {
         std::fs::create_dir_all(dir.path().join("robinhood-window")).unwrap();
         std::fs::write(
             dir.path().join("robinhood-window/layout"),
@@ -1217,7 +1276,7 @@ mod tests {
     }
 
     /// A page on Taji's layout read to ready: its layouts listed, then polled.
-    async fn to_ready(chrome: &Chrome) {
+    pub(crate) async fn to_ready(chrome: &Chrome) {
         sleep(Duration::from_secs(1)).await;
         let layouts = json!({"requestId": "L1", "request": {"method": "GET",
             "url": "https://api.robinhood.com/hippo/bw/layouts/"}});
@@ -1239,8 +1298,8 @@ mod tests {
     }
 
     /// A window stream seated on `shared`, holding AAPL's bars.
-    async fn seated(shared: &Shared) -> (Arc<RhWebStream>, broadcast::Receiver<BarEvent>) {
-        let stream = Arc::new(RhWebStream::window(shared.end()));
+    async fn seated(shared: &Shared) -> (Arc<WindowStream>, broadcast::Receiver<BarEvent>) {
+        let stream = Arc::new(WindowStream::window(shared.end()));
         shared.seat(&stream);
         let rx = (stream
             .subscribe_bars(&aapl(), Timeframe::OneMinute, None)
@@ -1596,6 +1655,29 @@ mod tests {
         drop(listener);
     }
 
+    #[test]
+    fn taji_layout_is_found_by_its_stored_id_never_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = "1a2b3c4d-0000-4000-8000-000000000001";
+        let body = |id: &str, name: &str| format!("[{{\"id\":\"{id}\",\"name\":\"{name}\"}}]");
+        assert_eq!(
+            taji_layout(dir.path(), &body(LAYOUT_ID, "taji")),
+            None,
+            "none built"
+        );
+        std::fs::write(dir.path().join("layout"), format!("{LAYOUT_ID}\n")).unwrap();
+        assert_eq!(
+            taji_layout(dir.path(), &body(LAYOUT_ID, "my own name")).as_deref(),
+            Some(LAYOUT_ID),
+            "a renamed layout is still Taji's"
+        );
+        assert_eq!(
+            taji_layout(dir.path(), &body(other, "taji")),
+            None,
+            "a deleted layout is built anew, not one named alike"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_chart_someone_else_switched_is_steered_back_within_a_tick() {
         let chrome = Chrome::at(LAYOUT);
@@ -1680,6 +1762,133 @@ mod tests {
             clicks(&chrome) > before,
             "steered within a second, before the ready tick: the order was read"
         );
+    }
+
+    /// The source's plan, seated not ready, is seated again at each change of ready: Refused, Realtime, Refused.
+    #[tokio::test(start_paused = true)]
+    async fn ready_reseats_the_plan() {
+        use taji_plugin::vendor::Source;
+        use taji_plugin::vendor::brokerage::data_request::Access;
+        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = window(&chrome);
+        keep_layout(&dir);
+        let source = Arc::new(crate::source::RobinhoodAgentic::with_window(shared.clone()));
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![source.clone()],
+            tokio::runtime::Handle::current(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        let p = crate::provider();
+        let cx = taji_trading::hub::fake::cx(&hub, p);
+        let access = || {
+            [InstrumentClass::Future, InstrumentClass::Crypto]
+                .map(|class| hub.grants().access(p, class, Some(DataProduct::Bars)))
+        };
+        let _ = source.seat(&cx);
+        assert_eq!(access(), [Some(Access::Refused); 2], "seated not ready");
+        source.option(&cx, "window", true);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(access(), [Some(Access::Realtime); 2], "ready");
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(access(), [Some(Access::Refused); 2], "closed");
+    }
+
+    /// A continuous future's `instrument` row trades as the dated contract the chart's button shows, through no stated
+    /// date, while the window is ready and holds it; before it holds it, another future, or the window off, refused.
+    #[tokio::test(start_paused = true)]
+    async fn the_window_states_the_front_contract_a_continuous_trades_as() {
+        use taji_plugin::vendor::Unit;
+        use taji_plugin::vendor::brokerage::reference::instrument::Row;
+        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let source = Arc::new(crate::source::RobinhoodAgentic::with_window(shared.clone()));
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![source.clone()],
+            tokio::runtime::Handle::current(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        let cx = taji_trading::hub::fake::cx(&hub, crate::provider());
+        let instrument = |item: &str| Unit {
+            product: DataProduct::Instrument,
+            class: InstrumentClass::Future,
+            asked: Some(item.parse().unwrap()),
+            from: None,
+            to: None,
+            limit: None,
+            words: std::collections::BTreeMap::new(),
+            refresh: false,
+        };
+        let (mes, es) = (instrument("continuous:@MES"), instrument("continuous:@ES"));
+        let read = |ask| crate::source::read(&source, &cx, ask);
+        assert!(read(&mes).await.is_err(), "not held");
+
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let _rx = (stream.subscribe_bars(
+            &"continuous:@MES".parse().unwrap(),
+            Timeframe::OneMinute,
+            None,
+        ))
+        .await
+        .unwrap();
+        poll(&chrome, 5).await;
+        let body = read(&mes).await.expect("stated");
+        let stated = &body["rows"][0];
+        assert_eq!(
+            (&stated["trades_as"], &stated["until"]),
+            (&json!("future:MESH27"), &Value::Null)
+        );
+        let facts = &crate::source::FACTS;
+        let rows: Vec<Row> = ((facts.inputs)(DataProduct::Instrument, &body).iter())
+            .flat_map(|raw| match (facts.rows)(DataProduct::Instrument, raw, 7) {
+                taji_plugin::vendor::Rows::Instrument(rows) => rows,
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (&row.symbol, &row.item))
+                .collect::<Vec<_>>(),
+            [(
+                &stated["symbol"].as_str().unwrap().to_string(),
+                &"continuous:@MES".to_string()
+            )]
+        );
+        crate::source::tests::holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
+        assert!(read(&es).await.is_err(), "another future");
+        shared.stop();
+        assert!(read(&mes).await.is_err(), "the window off");
+    }
+
+    /// With its option off the window does not reopen, and an asked reopen leaves no permit: the first start's wait
+    /// runs whole.
+    #[tokio::test(start_paused = true)]
+    async fn reopen_is_refused_while_the_window_is_off() {
+        use taji_plugin::vendor::Source;
+
+        let chrome = refusing();
+        let (shared, _dir) = window(&chrome);
+        let source = crate::source::RobinhoodAgentic::with_window(shared.clone());
+        assert!(!source.reopens(), "off");
+        source.reopen();
+        shared.reopen();
+        start(&shared, &Arc::default());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "in the 5 s wait");
+        assert!(source.reopens(), "on and down");
     }
 
     #[tokio::test(start_paused = true)]

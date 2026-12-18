@@ -8,7 +8,7 @@ An OpenAI API key with billing, from OpenAI's [API keys](https://platform.openai
 
 ## Link
 
-Link `openai` in Settings › Voice, or run `taji link openai`; headless, `POST /verb/voice/link` (`provider: "openai"`, field `key`). Taji verifies the key with one models read and seals it in your vault.
+Link `openai` from **Link OpenAI** under Settings › Voice mode › Manage (or Link, while no voice provider is linked), or run `taji link openai`; headless, `POST /verb/voice/link` (`provider: "openai"`, field `key`). Taji verifies the key with one models read and seals it in your vault.
 
 ## Use
 
@@ -25,7 +25,7 @@ No exchange with OpenAI's endpoint is recorded here, so none of this is measured
 
 ## Unlink
 
-Unlink OpenAI from its row under Settings › Voice (or `POST /verb/voice/unlink` with `{"provider": "openai"}`) while your vault is open. Taji deletes the sealed API key from the vault and removes the link from its state.
+Pick **Unlink OpenAI…** under Settings › Voice mode › Manage and confirm, while your vault is open: Taji deletes the sealed API key from the vault and removes the link from its state. Setting Provider to Off only stops voice; the key stays linked.
 
 Taji does not revoke the key at OpenAI. Delete or revoke it on OpenAI's [API keys](https://platform.openai.com/api-keys) page if you no longer need it.
 

@@ -660,7 +660,7 @@ mod tests {
         (now_ms() / MINUTE_MS + 2) * MINUTE_MS
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_task_seals_each_minute_and_the_run_at_its_end() {
         let writer = writer(DataProduct::Depth);
         let (tx, feed) = Feed::fed(DataProduct::Depth, &spy(), EquitySession::H24, alpaca());

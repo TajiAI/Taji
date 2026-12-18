@@ -11,13 +11,17 @@ use crate::mcp::calls::{
 };
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
+use crate::window::Shared;
+use crate::window::stream::WindowStream;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::EquitySession;
 use taji_plugin::vendor::brokerage::chain::ChainRow;
-use taji_plugin::vendor::brokerage::data_request::{CostClass, Depth, Interval, ProviderCap};
+use taji_plugin::vendor::brokerage::data_request::{
+    Access, CostClass, Depth, Interval, ProviderCap,
+};
 use taji_plugin::vendor::brokerage::reference::{self, FundamentalKind};
-use taji_plugin::vendor::brokerage::traits::Raw;
+use taji_plugin::vendor::brokerage::traits::{LiveStream, Raw};
 use taji_plugin::vendor::brokerage::{DataProduct, HistoricalData, InstrumentClass, Subject};
 use taji_robinhood_reads::chain::{chain_answer, chains_raw};
 use taji_robinhood_reads::{
@@ -33,6 +37,7 @@ use taji_plugin::vendor::{
 };
 
 mod chain;
+mod live;
 
 /// Every product `read` answers, each off the tool's `inputSchema` and decoded
 /// against its frame.
@@ -67,6 +72,14 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Search, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::Live),
+    // The Legend window's, with its option on: a future's instrument is the front contract its chart shows.
+    (InstrumentClass::Future, DataProduct::Bars, Span::Live),
+    (InstrumentClass::Crypto, DataProduct::Bars, Span::Live),
+    (
+        InstrumentClass::Future,
+        DataProduct::Instrument,
+        Span::History,
+    ),
     (InstrumentClass::Index, DataProduct::Search, Span::History),
     (InstrumentClass::Crypto, DataProduct::Search, Span::History),
     (InstrumentClass::Option, DataProduct::Bars, Span::History),
@@ -94,10 +107,20 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
 
 /// The optional columns its decoders fill, per class and product; the tests
 /// hold each to its decoder ([`taji_plugin::vendor::assert_fills`]). Each field
-/// is one a tool's `outputSchema` states (`mcp::market`'s module doc). Bars fill
-/// none (no vwap or count), nor does a scan: its columns are the user's own, so
+/// is one a tool's `outputSchema` states (`mcp::market`'s module doc). Its bars fill
+/// none (no vwap or count), the window's candles do; nor does a scan: its columns are the user's own, so
 /// every `screener` figure stays null.
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
+    (
+        InstrumentClass::Crypto,
+        DataProduct::Bars,
+        &["vwap", "trade_count"],
+    ),
+    (
+        InstrumentClass::Future,
+        DataProduct::Bars,
+        &["vwap", "trade_count"],
+    ),
     (
         InstrumentClass::Equity,
         DataProduct::Quotes,
@@ -179,6 +202,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Instrument,
         &["class", "tradable", "shortable", "fractionable", "halted"],
     ),
+    (InstrumentClass::Future, DataProduct::Instrument, &["class"]),
     (
         InstrumentClass::Crypto,
         DataProduct::Instrument,
@@ -253,7 +277,8 @@ const BOOK_LAG_SECS: i64 = 60;
 /// Robinhood agentic's bars row.
 static CAP: ProviderCap = ProviderCap {
     // `get_equity_historicals`, `get_index_historicals` on a `$` index and
-    // `get_option_historicals` on an OCC contract; the last two unmeasured.
+    // `get_option_historicals` on an OCC contract; the last two unmeasured. The window's crypto and future bars are
+    // live alone, its `READS` rows.
     classes: &[
         InstrumentClass::Equity,
         InstrumentClass::Index,
@@ -263,7 +288,11 @@ static CAP: ProviderCap = ProviderCap {
     // per `get_index_historicals`' schema, unmeasured.
     intervals: &Interval::FROM_MINUTE,
     first: &[],
-    narrowed: &[],
+    // The window's live candles are 1m alone.
+    narrowed: &[
+        (InstrumentClass::Crypto, &[Interval::OneMinute]),
+        (InstrumentClass::Future, &[Interval::OneMinute]),
+    ],
     // Probed 2026-10-26: equity and index
     // day bars from 2000-01-03; equity minute bars real for about 41 days,
     // older ones `interpolated` flat fakes. Index and option minute and
@@ -325,6 +354,39 @@ static CAP: ProviderCap = ProviderCap {
     forms_day: true,
 };
 
+/// The Legend window, and the products only it serves.
+const WINDOW: plugin::SourceOption = plugin::SourceOption {
+    key: "window",
+    label: "Robinhood Legend",
+    caption: "Faster quotes, futures, depth, a live option chain and news from Robinhood Legend. You sign in once.\nAdds a Taji layout (1 of your 8) and two \"Taji\" watchlists to your account, which stay if you remove Taji.",
+    products: &[
+        (InstrumentClass::Future, DataProduct::Bars),
+        (InstrumentClass::Future, DataProduct::Instrument),
+        (InstrumentClass::Crypto, DataProduct::Bars),
+    ],
+};
+
+/// The window's products, `Realtime` while it is ready, else `Refused`, which routing passes over unasked. Each class
+/// names all it governs, since a seat replaces a class's grant whole; the class's other products keep its default.
+fn plan(window_ready: bool) -> Plan {
+    let access = if window_ready {
+        Access::Realtime
+    } else {
+        Access::Refused
+    };
+    let mut plan = Plan::new();
+    for &(class, product) in WINDOW.products {
+        let grant = plan
+            .entry(class)
+            .or_insert_with(|| Some(plugin::ClassGrant::default()));
+        grant
+            .get_or_insert_default()
+            .products
+            .insert(product, access);
+    }
+    plan
+}
+
 /// What Robinhood agentic declares.
 pub static FACTS: plugin::Facts = plugin::Facts {
     id: "robinhood-agentic",
@@ -366,6 +428,16 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (DataProduct::Quotes, crate::mcp::MAX_SYMBOLS_PER_QUOTE),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
+    // The window's chart holds one future's or one pair's bars; the poller's own limits for the rest.
+    class_capacity: &[
+        (InstrumentClass::Future, DataProduct::Bars, 1),
+        (InstrumentClass::Crypto, DataProduct::Bars, 1),
+        (InstrumentClass::Option, DataProduct::Quotes, 20),
+        (InstrumentClass::Index, DataProduct::Quotes, 10),
+        (InstrumentClass::Index, DataProduct::Bars, 10),
+        (InstrumentClass::Option, DataProduct::Bars, 10),
+    ],
+    options: &[WINDOW],
     overnight_live: true,
     now_only: &[
         DataProduct::Search,
@@ -397,6 +469,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
             venues: None,
         },
     )],
+    refuses: crate::window::refusals::refuses,
     ..plugin::Facts::NONE
 };
 
@@ -406,7 +479,11 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         depth_rows, earnings_rows, fundamentals_rows, instrument_rows, screener_rows, search_rows,
     };
     match product {
-        DataProduct::Instrument => plugin::Rows::Instrument(instrument_rows(raw, seen)),
+        DataProduct::Instrument => {
+            let mut rows = instrument_rows(raw, seen);
+            rows.extend(front_rows(raw, seen));
+            plugin::Rows::Instrument(rows)
+        }
         DataProduct::Search => plugin::Rows::Search(search_rows(raw, seen, crate::provider())),
         DataProduct::Fundamentals => plugin::Rows::Fundamentals(fundamentals_rows(raw, seen)),
         DataProduct::Earnings => plugin::Rows::Earnings(earnings_rows(raw, seen)),
@@ -443,9 +520,19 @@ pub struct RobinhoodAgentic {
     /// The poll a test seats, which every tick open and `shut` take.
     #[cfg(any(test, feature = "test-endpoint"))]
     polled: Option<Arc<RhPoller>>,
+    /// The Legend window, which its option `window` runs; none under tests that seat no plugin.
+    window: Option<Arc<Shared>>,
 }
 
 impl RobinhoodAgentic {
+    /// A Robinhood agentic whose option `window` runs `window`.
+    pub(crate) fn with_window(window: Arc<Shared>) -> Self {
+        Self {
+            window: Some(window),
+            ..Self::default()
+        }
+    }
+
     /// A Robinhood agentic whose every read goes through `session`. Tests only.
     #[cfg(any(test, feature = "test-endpoint"))]
     pub fn on(session: McpSession) -> Self {
@@ -531,8 +618,9 @@ impl Source for RobinhoodAgentic {
 
     /// The poll on the login's one session, built anew at each seat, the
     /// host behind it kept warm while it lives: its one host serves the
-    /// orders too. No grant, nothing.
+    /// orders too. No grant, nothing. The window's plan is seated first, its products refused until it is ready.
     fn seat(&self, cx: &Cx) -> Option<Seated> {
+        cx.seat_grants(plan(self.window.as_ref().is_some_and(|w| w.ready())));
         let mut seated = lock(&self.seated);
         let Some(login) = cx.login(Some(Env::Live)) else {
             log::warn!("hub: robinhood-agentic streams nothing (no grant)");
@@ -551,11 +639,53 @@ impl Source for RobinhoodAgentic {
             }
         });
         *seated = Some((Arc::downgrade(&poll), Arc::downgrade(&session)));
+        let live: Arc<dyn LiveStream> = match &self.window {
+            Some(shared) => {
+                let window = Arc::new(WindowStream::window(shared.end()));
+                shared.seat(&window);
+                Arc::new(live::Live { poll, window })
+            }
+            None => poll,
+        };
         Some(Seated {
             history: None,
-            live: Some(poll),
+            live: Some(live),
             kept: false,
         })
+    }
+
+    /// While the window is on and down: its sidecar may start again, and its task runs the page again, or a new
+    /// Chrome.
+    fn reopens(&self) -> bool {
+        (self.window.as_ref()).is_some_and(|window| window.running() && window.down().is_some())
+    }
+
+    fn reopen(&self) {
+        if let Some(window) = self.window.as_ref().filter(|_| self.reopens()) {
+            window.reopen();
+        }
+    }
+
+    /// The window runs while its option is on; its Chrome closes when it stops. Each change of ready seats its plan.
+    fn option(&self, cx: &Cx, key: &str, on: bool) {
+        let (Some(window), "window") = (&self.window, key) else {
+            return;
+        };
+        if on {
+            let (moved, seat) = (cx.clone(), cx.clone());
+            window.start(
+                |task| cx.spawn(task),
+                move || moved.moved(),
+                move |ready| seat.seat_grants(plan(ready)),
+            );
+        } else {
+            window.stop();
+        }
+    }
+
+    fn option_state(&self, key: &str) -> Option<plugin::OptionState> {
+        let window = self.window.as_ref().filter(|_| key == "window")?;
+        window.down().map(plugin::OptionState::Down)
     }
 
     /// The seated session's budgets, under its login's label: none while
@@ -725,6 +855,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     let now = taji_plugin::clock::now().as_second();
     let symbol = &ask.asked.as_ref().and_then(spell).unwrap_or_default();
     match (ask.product, ask.class) {
+        (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
         (Quotes, Equity | Opt | Index | Crypto) if ask.from.is_none() => {}
         (Depth | Earnings, Equity) => {}
         _ => return Err(VendorError::NoSource(ask.product.wire().to_string())),
@@ -770,6 +901,50 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     }
     body["vendor"] = frames.into();
     Ok(body)
+}
+
+/// The `instrument` row of the continuous future the window's chart holds: it trades as the dated contract the chart's
+/// symbol button shows, through no stated date. Any other future, or the window not ready, is refused.
+fn front_contract(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, VendorError> {
+    let item = ask
+        .asked
+        .as_ref()
+        .filter(|item| matches!(item, Subject::Continuous { .. }));
+    let refused = || {
+        VendorError::NoSource(format!(
+            "Robinhood's window states the front contract of the continuous future its chart holds alone, not {}",
+            item.map_or_else(|| "this ask".to_string(), Subject::to_string)
+        ))
+    };
+    let item = item.ok_or_else(refused)?;
+    let shown = (crate::window::stream::spell(item).ok())
+        .zip(rh.window.as_ref())
+        .and_then(|(root, window)| window.front_contract(&root))
+        .ok_or_else(refused)?;
+    let contract = Subject::of_row(InstrumentClass::Future, shown.trim_start_matches('/'))
+        .map_err(|why| VendorError::Vendor(format!("Robinhood Legend's {shown}: {why}")))?;
+    Ok(json!({ "rows": [{
+        "symbol": item.key(),
+        "knowable_utc": now,
+        "trades_as": contract.to_string(),
+        "until": null,
+        "raw": { "continuous": item.to_string(), "button": shown },
+    }] }))
+}
+
+/// The window's `instrument` rows in `raw` ([`front_contract`]'s), each the continuous it names; the hub states what
+/// each trades as off its native row.
+fn front_rows(raw: &Value, seen: i64) -> Vec<reference::instrument::Row> {
+    (raw["results"].as_array().into_iter().flatten())
+        .filter_map(|r| r["continuous"].as_str()?.parse::<Subject>().ok())
+        .map(|item| reference::instrument::Row {
+            symbol: item.key(),
+            item: item.to_string(),
+            knowable_utc: reference::knowable(None, None, seen),
+            class: Some(InstrumentClass::Future.wire().into()),
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// [`Raw::format`]s [`parse`] reads: every product [`raw_read`] keeps.

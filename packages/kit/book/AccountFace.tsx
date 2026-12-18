@@ -1,20 +1,24 @@
-// An account as the window names it wherever one is named: its brokerage's mark (`setBrokerageMarks`, by the row's
-// `brokerage` word, each mark at its own height scaled to the size), then its name and the number's tail. The sim row has
-// no brokerage: it wears Taji's own mark. A brokerage with no mark here shows its initial, never another's mark.
+// An account as the window names it wherever one is named: its brokerage's mark (the mark its plugin declares, by the
+// row's `brokerage` word, scaled to the size by the mark's `optical`), then its name and the number's tail. The sim row has
+// no brokerage: it wears Taji's own mark. A brokerage whose plugin declares no mark shows its initial, never another's mark.
 import { Route } from "lucide-react";
 import type React from "react";
+import { provider, useProviders } from "../link/forms";
 import Mark from "../shell/Mark";
 import "./account.css";
 
-let LOGO: Record<string, { src: string; height: number }> = {};
-
-/** The app's marks by wire key (`ui/src/marks.ts`), set at boot; until then a brokerage shows its initial. */
-export function setBrokerageMarks(marks: Record<string, { src: string; height: number }>): void {
-  LOGO = marks;
+/** The mark a provider or brokerage row wears, by its wire key: its plugin row's declared mark at a 20px row's height
+ *  times its `optical`; none where its plugin declares none, or until the `plugins` node arrives. */
+function markOf(key: string): { src: string; height: number } | undefined {
+  const mark = provider(key)?.mark;
+  return mark ? { src: mark.src, height: 20 * (mark.optical ?? 1) } : undefined;
 }
 
-/** The mark a provider or brokerage row wears, by its wire key; none for a key with no mark. */
-export const markOf = (key: string) => LOGO[key];
+/** `markOf`, its component drawn again when the plugin rows arrive. */
+export function useMarks(): typeof markOf {
+  useProviders();
+  return markOf;
+}
 
 /** What a face needs of a link row or the book's account row. */
 export type Named = { brokerage: string; alias: string; tail: string };
@@ -67,7 +71,7 @@ export function StageTag({ live, sim = false }: { live: boolean; sim?: boolean }
 
 /** The brokerage's mark at `size` px (16 in rows, 20 in heads and cards). */
 export function AccountMark({ brokerage, size = 16 }: { brokerage: string; size?: 16 | 20 }) {
-  const logo = markOf(brokerage);
+  const logo = useMarks()(brokerage);
   return (
     <span className="acct-mk" style={{ width: size, height: size }} data-brokerage={brokerage}>
       {brokerage === "sim" ? (

@@ -32,7 +32,7 @@ import {
 import type { Form } from "@taji/kit/link/forms";
 import { FieldRow, Refusal, type Phase } from "../link/FieldRow";
 import Ask, { useAgents, type AgentRow } from "../link/Ask";
-import { markOf } from "@taji/kit/book/AccountFace";
+import { useMarks } from "@taji/kit/book/AccountFace";
 import { CLASSES, aboutOf, addsLine, type CoverageNode, type PanelsNode, type PluginKind } from "../connections/model";
 import type { ChannelRow } from "../connections/Channels";
 import type { RemoteNode } from "../connections/Remote";
@@ -241,6 +241,7 @@ function Body({
   onForm: (form: Form) => void;
 }) {
   const form = provider?.form ?? "vault";
+  const logo = useMarks()(provider?.plugin ?? "");
   // The forms of one plugin, each on its own stage.
   const tabs = forms.filter((one) => provider !== null && one.plugin === provider.plugin && one.env !== null);
   const vault = vaultOf(link);
@@ -494,8 +495,6 @@ function Body({
     void invalidate("link");
     // A dropped fetch (status 0) leaves the phase `posting`; the effect above settles it.
     if (answer.status === 0) return;
-    // A handoff's 200 is `link.ts` starting, not the link: the effect above settles it.
-    if (answer.status === 200 && provider.handoff) return;
     if (answer.status === 200 && (channel !== null || remote)) {
       setTold(answer.body as Linked);
       // Read after the link, so a row linked before it never reads as this code paired.
@@ -525,9 +524,9 @@ function Body({
   // While the standing step is the agent's, the body is its title and the strip; the user's acts come back with Take over.
   const driving = hand !== null && stand !== null && !yoursOf(stand) && !done;
   // A live form ends on what turning live means, ticked before its press. The kernel asks the device itself before a
-  // live `venue/link` or `venue/start` dials anything, so the press names it there.
+  // live `venue/{link,oauth,start}` dials anything, so the press names it there.
   const live = provider?.env === "live" && step === "provider" && !brief && !done && !driving;
-  const proves = live && device !== null && link?.vault?.device?.enrolled === true && ["link/venue/link", "link/venue/start"].includes(provider!.post?.route ?? "");
+  const proves = live && device !== null && link?.vault?.device?.enrolled === true && ["link/venue/link", "link/venue/oauth", "link/venue/start"].includes(provider!.post?.route ?? "");
   const ready = ack && own.every((one) => carried.includes(one.name) || one.default !== null || (typed[one.name] ?? "").trim() !== "");
   const liveAct = proves ? `Turn on live with ${device}` : "Turn on live trading";
   const maker = hand?.name ?? null;
@@ -831,11 +830,11 @@ function Body({
           <div>
             {provider && <div className="ls-label">{provider.group}</div>}
             <Dialog.Title className="t-title ls-title">
-              {provider && markOf(provider.plugin) && (
+              {logo && (
                 <img
                   className="ls-logo"
-                  src={markOf(provider.plugin)!.src}
-                  style={{ height: markOf(provider.plugin)!.height }}
+                  src={logo.src}
+                  style={{ height: logo.height }}
                   alt=""
                   data-eid="link.sheet.logo"
                 />
@@ -1004,8 +1003,7 @@ function Body({
               {live && <Refusal phase={phase} said={said} />}
               {remote && done && <Said className="ls-err" data-eid="link.sheet.error" said={lapse} />}
               {vaultStep && !typing && phase === "refused" && error}
-              {/* A handoff's sign-in is `link.ts`'s, closed there: no kernel link to cancel. */}
-              {phase === "posting" && step === "provider" && provider!.record !== null && !provider!.handoff && (
+              {phase === "posting" && step === "provider" && provider!.record !== null && (
                 <Button
                   size="small"
                   type="button"

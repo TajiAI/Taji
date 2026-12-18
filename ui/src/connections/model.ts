@@ -60,6 +60,7 @@ export type Mark = "yes" | "no" | "unmeasured" | "absent";
 
 /** `data/liveness`'s `down` entry: a linked provider whose source is down, in the kernel's words. */
 export type DownProvider = Schemas["DownProvider"];
+export type LinkedOption = Schemas["LinkedOption"];
 
 export type ProviderRow = {
   key: string;
@@ -159,6 +160,9 @@ function keysOf(node: CoverageNode): string[] {
 
 /** Whether Taji reads `key`'s data: `link.data.<key>.enabled`, absent is on. Off leaves its accounts linked and tradable. */
 export const dataOn = (link: LinkNode | undefined, key: string): boolean => link?.data?.[key]?.enabled !== false;
+
+/** `key`'s settings below the provider, off its `link.data` row; empty where it declares none. */
+export const optionsOf = (link: LinkNode | undefined, key: string): LinkedOption[] => link?.data?.[key]?.options ?? [];
 
 /** `key`'s entry in `data/liveness`'s `down` while Taji reads it; null while ready or off. */
 export function downOf(down: DownProvider[], link: LinkNode | undefined, key: string): ProviderRow["down"] {

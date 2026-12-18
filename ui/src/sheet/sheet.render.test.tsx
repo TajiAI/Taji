@@ -1471,6 +1471,15 @@ test("with Touch ID enrolled the press names it; its cancel and unavailability s
   }
 });
 
+test("a live OAuth sign-in names Windows Hello on its press, as the kernel asks it before the sign-in", async () => {
+  const hello = { ...linked, vault: { ...linked.vault, device: { kind: "hello", enrolled: true, bound: false } } };
+  const signIn = kernelStep("sign_in", "Sign in", "Sign in to Schwab in your browser.");
+  await mounted("schwab", flowOf("schwab", [kernelStep("type", at("schwab").next, at("schwab").lede), signIn]), hello);
+  const go = find("link.sheet.live")!;
+  expect(go.textContent).toBe("Turn on live with Windows Hello");
+  expect(go.querySelector("svg")).not.toBeNull();
+});
+
 test("a live key an agent made draws masked, from that agent, and the press waits for the tick alone", async () => {
   const made = { "alpaca-live": { ...LIVE_KEY["alpaca-live"]!, carried: ["key", "secret"], hand: HAND_WORKING } };
   await mounted("alpaca-live", made);

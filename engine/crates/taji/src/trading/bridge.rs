@@ -443,17 +443,9 @@ mod tests {
 
         // The tasks are aborted on the runtime, which needs a turn to drop
         // what they held.
-        for _ in 0..200 {
-            if root.upgrade().is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(
-            root.strong_count(),
-            0,
-            "the replaced root is still owned by something",
-        );
+        taji_types::testing::until("the replaced root is still owned by something", || {
+            root.strong_count() == 0
+        });
         drop(carry);
     }
 

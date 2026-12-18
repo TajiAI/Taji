@@ -37,7 +37,7 @@ const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
 const { default: Apps, openApps, closeApps } = await import("./Apps");
 const { KINDS } = await import("./layout");
-const { setBrokerageMarks } = await import("@taji/kit/book/AccountFace");
+const { setProviders } = await import("@taji/kit/link/forms");
 
 const row = (id: string, source: string, enabled = true, more: object = {}) => ({
   id,
@@ -182,14 +182,28 @@ test("a card says its plugin's own description, else its manifest's about; one w
   expect(find("apps.taji.say")!.textContent).toBe("The panes and chart layers that ship with Taji.");
 });
 
-test("a card's tile is its plugin's mark, else a glyph of how it came; the Taji card's is Taji's mark", async () => {
-  setBrokerageMarks({ brief: { src: "/marks/brief.svg", height: 20 } });
+test("an Available card says its offer's description under its by-line; one with none says nothing", async () => {
+  reads = {
+    plugins: [],
+    "plugins/index": [offer("tide", { description: "Tide tables beside your chart." }), offer("ping", { description: null })],
+  };
+  await show();
+  const say = find("apps.offer.tide.say")!;
+  expect(say.textContent).toBe("Tide tables beside your chart.");
+  expect(say.className).toBe("pl-say");
+  expect(find("apps.offer.tide")!.querySelector(".pl-by")!.compareDocumentPosition(say) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(find("apps.offer.ping.say")).toBeNull();
+});
+
+test("a card's tile is the mark its plugin declares, drawn when the plugin rows arrive, else a glyph of how it came; the Taji card's is Taji's mark", async () => {
   try {
     reads = { ...MIXED, plugins: [...MIXED.plugins, row("levels", "written", true, { written: { head: 1, seated: 1, hosts: [] } })] };
     await show();
     const tile = (eid: string) => find(eid)!.querySelector(".pl-mark")!;
     const glyph = (eid: string) => tile(eid).querySelector("svg")?.getAttribute("class");
-    expect(tile("apps.brief").querySelector("img")!.getAttribute("src")).toBe("/marks/brief.svg");
+    expect(tile("apps.brief").querySelector("img")).toBeNull();
+    await act(async () => setProviders([{ id: "brief", mark: { src: "/plugin/brief/mark", optical: null } }]));
+    expect(tile("apps.brief").querySelector("img")!.getAttribute("src")).toBe("/plugin/brief/mark");
     expect(tile("apps.echo").querySelector("img")).toBeNull();
     expect(glyph("apps.echo")).toContain("lucide-blocks");
     expect(glyph("apps.offer.tide")).toContain("lucide-blocks");
@@ -199,7 +213,7 @@ test("a card's tile is its plugin's mark, else a glyph of how it came; the Taji 
     expect(tile("apps.taji").querySelector("svg.tb-mark")).not.toBeNull();
     expect(tile("apps.taji").textContent).toBe("");
   } finally {
-    setBrokerageMarks({});
+    await act(async () => setProviders([]));
   }
 });
 
@@ -301,15 +315,15 @@ test("a built-in card names its helpers, one outside the sandbox said so; one sh
   await show();
   expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill"]);
   expect(find("apps.mill.turn")!.textContent).toBe("Turn off");
-  expect(find("apps.tailscale.helpers")!.textContent).toBe("Runs a helper program with your access, outside Taji's sandbox: tailscale.");
+  expect(find("apps.tailscale.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: tailscale");
   expect(find("apps.tailscale.turn")).toBeNull();
   expect(find("apps.scan.state")!.textContent).toBe("Off");
   expect(find("apps.scan.why")!.textContent).toBe("Waits for your consent");
-  expect(find("apps.scan.helpers")!.textContent).toBe("Runs a helper program: fetch.");
+  expect(find("apps.scan.helpers")!.textContent).toBe("Sandboxed helper: fetch");
   expect(find("apps.scan.turn")!.textContent).toBe("Turn on");
   expect(find("apps.tape.turn")!.textContent).toBe("Turn off");
   expect(find("apps.tape.helpers")).toBeNull();
-  expect(find("apps.pair.helpers")!.textContent).toBe("Runs a helper program with your access, outside Taji's sandbox: window. Runs helper programs: fetch, parse.");
+  expect(find("apps.pair.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: window · Sandboxed helpers: fetch, parse");
 
   await press(find("apps.tape.turn")!);
   expect(opened).toEqual([["plugins", undefined]]);

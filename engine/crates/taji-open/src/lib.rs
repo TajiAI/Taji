@@ -20,7 +20,6 @@ pub fn kernel() -> taji::Kernel {
         .add(taji_fred::Plugin::default)
         .add(taji_unusual_whales::Plugin::default)
         .add(taji_databento::Plugin::default)
-        .add(taji_robinhood_web::Plugin::default)
         .add(taji_schwab::Plugin::default)
         .add(taji_robinhood::Plugin::default)
         .add(taji_yahoo::Plugin::default)

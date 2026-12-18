@@ -80,7 +80,7 @@ The same jobs, with two differences. A first-time contributor's workflows wait u
 
 ## What runs on the nightly?
 
-`platforms.yml` tests macOS (`macos-latest`) and Windows (`windows-latest`), and the packaged write on Linux, at 07:23 UTC, on dispatch, and when `release.yml` calls it. It exists so a platform break shows before a release finds it.
+`platforms.yml` tests macOS (`macos-latest`) and Windows (`windows-latest`), and the packaged write and walk on Linux, at 07:23 UTC, on dispatch, and when `release.yml` calls it. It exists so a platform break shows before a release finds it.
 
 ```mermaid
 flowchart LR
@@ -91,15 +91,17 @@ flowchart LR
     ts[ts-OS]
     sandbox[sandbox-windows: arm64]
     stagelinux[stage-linux]
+    stagewinbuild[stage-windows-build] --> stagewin[stage-windows]
 ```
 
 Per OS, one job builds the root workspace into a nextest archive and uploads it; three jobs download it and run a hash-assigned shard each. Clippy, the TypeScript suite and, on macOS, the gates and the staged package's run beside them, not after:
 
 - `clippy-macos` and `clippy-windows` lint the platform's own code, then run `substrate/`'s nextest suite and doc tests, which the root archive does not hold.
-- `gates-macos` runs `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh` and `ui_gate.sh` against a built kernel. `stage-macos` stages the package (`stage.sh mac`) and runs `written_gate.sh` on its kernel, which writes a Python and a TypeScript backend with none of their tools on `PATH`; `rust_gate.sh` runs on Linux alone. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
+- `gates-macos` runs `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh` and `ui_gate.sh` against a built kernel. `stage-macos` stages the package (`stage.sh mac`) and runs `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on its kernel; `written_gate.sh` writes a Python and a TypeScript backend with none of their tools on `PATH`. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
 - `ts-macos` and `ts-windows` run `make test` and `make type-check`; `ts-windows` and `build-windows` then check the tree is clean.
 - `test-windows` leaves out `taji-host`'s sandbox, Python and Bun suites and `plugin_check`'s two runs of a Bun plugin: Windows Server lacks the process security environment they confine with; it runs the supervise, sidecar and child suites on that shut gate. `sandbox-windows` runs the supervise and sidecar suites confined, with the sandbox suite, on `windows-11-arm`, first requiring that environment, so there they fail and never skip. Its step `bun refused` runs the Bun suite, which on Windows holds only the refusals: the process container starts no `[process.bun]` plugin and lays nothing from npm, so CI proves no Bun plugin confined there. It runs the child suite too, which on Windows holds only its refusal (503 `sandbox`): no child starts on Windows until its sandbox is probed, so CI proves no child confined there. Beside them it lays `.python` and runs the tests that lay from PyPI (the Python suite's `network::`), and, as the step `registry and pane build`, the lib's `registry::`, `npm::` and `pane::heavy_transform::`, which reach no registry: `registry::` runs Python against a faked resolver, `npm::` holds the `node_modules` junction, and `pane::heavy_transform::` bundles a pane's files, the one run of Bun under the process container. With the Python suite's `network::` go its two other environment tests, which reach no registry either: the checkers' lay ending `Unreached` on a faked resolver, and a start whose lay the network gate refuses.
-- `stage-linux` stages the Linux package (`stage.sh linux`) and runs `rust_gate.sh` on its kernel, then `written_gate.sh` under bubblewrap. It and `stage-macos` set `WRITTEN_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes fails the gate rather than passing on the refusal. `written_gate.sh` lays from PyPI and npm, so an outage of either fails it.
+- `stage-linux` stages the Linux package (`stage.sh linux`) and runs `rust_gate.sh` on its kernel, then `written_gate.sh` and `package_gate.sh` under bubblewrap. It and `stage-macos` set `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails the gate rather than passing on the refusal. `written_gate.sh` lays from PyPI and npm, so an outage of either fails it.
+- `stage-windows-build` calls `windows-package.yml`, which cross-builds the unsigned Windows package on Linux once. `stage-windows` downloads it on `windows-latest` and runs `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on its kernel. `windows-latest` lacks the process security environment, so the kernel's sandbox gate refuses each write and every network plugin: the job sets `WRITTEN_GATE_SANDBOX=refused` and `PACKAGE_GATE_SANDBOX=refused`, and the gates run their `refused` legs. Their confined legs run on no Windows runner.
 
 The build jobs save their rust-cache entry on `main` (the nightly runs there); the other jobs only read it.
 

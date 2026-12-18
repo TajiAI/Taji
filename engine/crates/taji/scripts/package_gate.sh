@@ -15,11 +15,12 @@
 #   yahoo      `get/bars` of QQQ daily (no chart holds it), pinned to `yahoo`, answers rows read from the vendor, not the store.
 #   sim        a buy of 1 SPY limit 1.00 on `taji_sim` rests in the working set, then is cancelled and leaves it (the
 #              sim alone: no account at a vendor is linked here). `agent_walk.py`'s order helpers place and wait.
-# Where this host's sandbox admits no network plugin (Windows without its process security environment), `agent` runs
-# as above and each other row's plugin (`yahoo`, which serves `indicator`'s, `yahoo`'s and `sim`'s quotes and bars, and
-# `taji-orderflow`) is off with the sandbox gate's reason, which a Yahoo read's error carries. A CI job names the leg its
-# runner must take, as `written_gate.sh`'s: `PACKAGE_GATE_SANDBOX=required` fails the refusal leg, `refused` the walking
-# one; unset, either passes. The kernel is stopped by its PID.
+# Where this host's sandbox admits no process (Windows without its process security environment), `agent` runs as
+# above, `taji-orderflow` is off with the sandbox gate's reason, and a Yahoo read answers 502 `vendor` carrying it
+# (Yahoo's Python worker is refused, and its plugin row reads off with that reason). The other rows SKIP: Yahoo
+# serves `indicator`'s, `yahoo`'s and `sim`'s quotes and bars, and `orderflow` is `taji-orderflow`'s. A CI job names
+# the leg its runner must take, as `rust_gate.sh`'s: `PACKAGE_GATE_SANDBOX=required` fails the refusal leg, `refused`
+# the walking one; unset, either passes. The kernel is stopped by its PID.
 #   bash engine/crates/taji/scripts/package_gate.sh <staged dir or Taji.app>
 # Exit code = FAIL count.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
@@ -62,7 +63,7 @@ trap stop EXIT
 packaged_path "$R/path"
 mkdir -p "$R/state" "$R/store" "$R/home" "$R/user"
 taji_boot "$R/state" "$R/boot.log" env -u TAJI_PYTHON PATH="$KPATH" HOME="$R/user" USERPROFILE="$R/user" \
-  XDG_CONFIG_HOME="$R/user/.config" APPDATA="$R/user/AppData/Roaming" LOCALAPPDATA="$R/user/AppData/Local" \
+  XDG_CONFIG_HOME="$R/user/.config" APPDATA="$R/user/AppData/Roaming" \
   TAJI_STORE_DIR="$R/store" TAJI_HOME="$R/home" TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 \
   "$BIN/taji$EXE"
 check $? "the kernel boots headless"
@@ -176,37 +177,33 @@ def sim():
     return id in working and left == 0, f"{id} working {id in working}, cancelled, {left} left working"
 
 
-def shut(id):
-    """The plugin's state, and the sandbox gate's reason it is off for, or None."""
-    plugin = next((p for p in wire.get("read/plugins") if p["id"] == id), {})
+def orderflow_off():
+    """`taji-orderflow`'s row, and the sandbox gate's reason it is off for, or None."""
+    plugin = next((p for p in wire.get("read/plugins") if p["id"] == "taji-orderflow"), {})
     reason = plugin.get("reason") or ""
     return plugin, (reason if not plugin.get("enabled") and "no sandbox: " in reason else None)
 
 
-def refused_row(id):
-    def fn():
-        plugin, reason = shut(id)
-        return reason is not None, f"off: {reason or plugin}"
-    return fn
-
-
 def yahoo_refused():
-    _, reason = shut("yahoo")
     status, raw = wire.raw("GET", "get/bars?symbols=equity:QQQ&timeframe=D&limit=20&provider=yahoo")
     body = raw.decode(errors="replace") if status != 200 else ""
-    return bool(reason) and reason in body, f"get/bars {status} {body[:300]}"
+    return status == 502 and '"error":"vendor"' in body and "no sandbox: " in body, f"get/bars {status} {body[:300]}"
 
 
 row("agent", agent)
-refused = shut("yahoo")[1] is not None
+plugin, reason = orderflow_off()
+refused = reason is not None
 want = os.environ.get("PACKAGE_GATE_SANDBOX", "")
 if want:
     row("sandbox", lambda: (refused == (want == "refused"),
-                            f"this runner's sandbox is {want} (PACKAGE_GATE_SANDBOX): yahoo {shut('yahoo')[0]}"))
+                            f"this runner's sandbox is {want} (PACKAGE_GATE_SANDBOX): taji-orderflow {plugin}"))
 if refused:
-    for name, fn in [("yahoo", refused_row("yahoo")), ("taji-orderflow", refused_row("taji-orderflow")),
-                     ("yahoo read", yahoo_refused)]:
-        row(f"{name} refused by the sandbox", fn)
+    print(f"   taji-orderflow is off: {reason}", flush=True)
+    row("a Yahoo read refused by the sandbox", yahoo_refused)
+    for name, why in [("indicator", "its SPY bars are Yahoo's"), ("orderflow", "taji-orderflow is off"),
+                      ("yahoo", "Yahoo's reads are refused"), ("sim", "its SPY quote is Yahoo's")]:
+        said["n"] += 1
+        print(f"{said['n']:2d} SKIP  {name}: {why}, refused by the sandbox", flush=True)
     sys.exit(said["failed"])
 for name, fn in [("indicator", indicator), ("orderflow", orderflow), ("yahoo", yahoo), ("sim", sim)]:
     row(name, fn)

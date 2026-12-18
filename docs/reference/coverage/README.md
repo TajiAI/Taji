@@ -17,7 +17,6 @@ Every provider against every class and data product in one grid: `docs/reference
 | schwab | built | no | yes | `docs/reference/coverage/schwab.md` | `plugins/schwab/README.md` |
 | tradovate | built | yes | yes | `docs/reference/coverage/tradovate.md` | `plugins/tradovate/README.md` |
 | databento | built | — | — | `docs/reference/coverage/databento.md` | `plugins/databento/README.md` |
-| robinhood-web | built | — | — | `docs/reference/coverage/robinhood-web.md` | `plugins/robinhood-web/README.md` |
 | massive | built | — | — | `docs/reference/coverage/massive.md` | `plugins/massive/README.md` |
 | unusual-whales | built | — | — | `docs/reference/coverage/unusual-whales.md` | `plugins/unusual-whales/README.md` |
 | edgar | built | — | — | `docs/reference/coverage/edgar.md` | `plugins/edgar/README.md` |
@@ -47,8 +46,7 @@ Every provider against every class and data product in one grid: `docs/reference
 | alpaca | sent | — | — | sent | sent | — | — |
 | tradestation | sent | sent | sent | sent | sent | sent | sent |
 | databento | sent | sent | sent | sent | — | sent | not measured |
-| robinhood-agentic | sent | sent | — | sent | sent | — | — |
-| robinhood-web | sent | offered | sent | offered | sent | not measured | not measured |
+| robinhood-agentic | sent | sent | sent | sent | sent | — | — |
 | massive | sent | sent | sent | sent | sent | — | sent |
 | unusual-whales | sent | offered | offered | sent | not measured | not measured | not measured |
 | ibkr | sent | sent | sent | sent | sent | sent | sent |

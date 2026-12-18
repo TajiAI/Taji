@@ -1,4 +1,4 @@
-# Robinhood Agentic
+# Robinhood
 
 Your Robinhood account, reached through the tools Robinhood gives agents: market data, account reads and orders.
 
@@ -39,6 +39,26 @@ Your Agentic account's balance, positions and orders, and placing them: every or
 
 Measured 2026-08-21 to 2026-11-19; each entry carries its own date.
 
+### The Robinhood Legend window
+
+An option on this plugin, off until you turn it on in Connections: live 1-minute bars of a future (its front contract) and a crypto pair, read from Robinhood's Legend page in a Chrome window Taji keeps for you, one symbol at a time: the symbol your chart shows. It places no order and Taji sends Robinhood no request of its own through it. It is not officially supported by Robinhood and can stop without notice ([0009](../../docs/decisions/0009-robinhood-window-ships-unofficial.md)); the MCP serves everything else, and every future or crypto ask it cannot serve goes to your other providers.
+
+To turn it on you need Google Chrome and a Robinhood login:
+
+1. Switch Robinhood Legend on in Connections, or have your agent set `data.robinhood-agentic.window` to `true` (`ui/settings/set`).
+2. Taji opens its own Chrome window on Robinhood's sign-in within a few seconds. Sign in there once: the row reads "Sign in to Robinhood in Taji's Chrome window" until you do.
+3. Taji parks the window off every screen and keeps it running. Do not close it; Taji reopens it if it ends.
+
+The window's profile is `<state dir>/robinhood-window/profile`, so the next start needs no sign-in. Taji holds no Robinhood password, cookie or token for it: the session is Chrome's, in that profile ([Security](../../docs/architecture/security.md)). Switch it off and Taji closes its Chrome; the session stays in the profile, and Robinhood's own device list ends it.
+
+- The window shows the sign-in at 80, 80 and 1280 by 900 while you are signed out, and parks at 100000, 100000 once a layout loads. It is never minimized.
+- Its words, on `data/liveness` `down` with a `state` that says who acts (`starting`, `sign_in`, `retrying`, `stopped`): "Robinhood's window is starting", "Sign in to Robinhood in Taji's Chrome window", "Robinhood's window is hidden, so Taji cannot switch symbols", "Taji's Robinhood Legend layout is not in front", "Robinhood Legend changed: <why>" and "Robinhood's window closed".
+- Taji retries a closed or drifted window after 5 s, 15 s, 60 s, then every 300 s; a window ready for 600 s starts the waits over. Reopen, or `link/data/reopen`, retries at once; while you are signed out it brings the window forward.
+- Legend holds 8 layouts and Taji needs one of its own, found by the id Taji kept when it built it, never by name: rename it and it is still Taji's, delete it and Taji builds another. A full account stops at "Robinhood Legend holds 8 layouts: delete one, then reopen".
+- Taji clicks only a named layout or chart control and sends no key with Shift or Option, which every Legend trading hotkey needs.
+- Measured 2026-11-06: a live candle updates every 330 ms to 1 s, each the whole recomputed bar; the page spells a crypto pair `BTC/USD:CXBITS` (USD pairs only) and a future's front continuous `/MNQ:XCME{=m,tho=false,a=m,cfmc=category}`, the root's unadjusted series, rolled on CME's roll date.
+- If no Chrome window appears: install Google Chrome, then switch the option off and on. Taji uses Chrome alone.
+
 ### Order handling
 
 An order names its session in `market_hours`: `regular_hours`, `extended_hours` (07:00–20:00 ET) or `all_day_hours` (the 24 Hour Market). Only a plain limit executes outside regular hours; a market or stop tagged to another session is rejected.
@@ -57,7 +77,7 @@ An option order's session is `market_hours` `regular_hours` or `regular_curb_ove
 
 ### The credential
 
-Hosted MCP endpoint `https://agent.robinhood.com/mcp/trading` alone (`plugins/robinhood-web/README.md` is a separate credential). Refresh tokens are **single-use**, rotated on every grant (one holder at a time). Live only, no paper account.
+Hosted MCP endpoint `https://agent.robinhood.com/mcp/trading` alone; the Legend window below holds no token. Refresh tokens are **single-use**, rotated on every grant (one holder at a time). Live only, no paper account.
 
 Access-token lifetime: a grant answered `expires_in` 502,819 s (5.8 days, 2026-08-21), and two grants five minutes apart answered values 4.1 hours apart. Robinhood states no lifetime. The 5.0 days Taji takes when a grant carries no positive `expires_in` is **assumed**, a floor under those readings; the `expires_in` of every refresh grant over weeks would measure it.
 

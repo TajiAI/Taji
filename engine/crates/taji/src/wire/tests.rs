@@ -4134,12 +4134,7 @@ async fn stop_sim(
         });
         assert!(sent, "the upstream opened");
         let item = crate::it("equity:RKLB");
-        for _ in 0..200 {
-            if hub.live_quote(&item).is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        until_async("RKLB's quote live", || hub.live_quote(&item).is_some()).await;
     }
     let id = desk_id();
     let changes = Stamper::booted();
@@ -4946,14 +4941,12 @@ async fn an_arm_after_a_plan_rewrite_names_the_plan_it_read() {
 
     let (status, body) = arm(json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": read }));
     assert_eq!(status, 202, "{body}");
-    let deadline = std::time::Instant::now() + HANG;
-    let armed = loop {
-        let armed = json(&get(addr, &plan).1);
-        if armed["armed"] == true || std::time::Instant::now() > deadline {
-            break armed;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    };
+    let mut armed = Value::Null;
+    until_async("the plan armed", || {
+        armed = json(&get(addr, &plan).1);
+        armed["armed"] == true
+    })
+    .await;
     let mut prices: Vec<&str> = armed["legs"]
         .as_array()
         .expect("the plan's legs")
@@ -5818,18 +5811,14 @@ async fn a_placed_bracket_frames_each_entrys_node() {
 async fn a_place_naming_an_actor_is_the_hands() {
     let (_dir, addr, _events, node) = placed_bracket("{}").await;
     refuses_actor(addr, &format!("/verb/{node}/draft/place"), "{}");
-    let deadline = std::time::Instant::now() + HANG;
-    let listed = loop {
-        let listed = json(&get(addr, &format!("/read/{node}/orders?working=1")).1);
-        if listed["rows"]
+    let mut listed = Value::Null;
+    until_async("one order working", || {
+        listed = json(&get(addr, &format!("/read/{node}/orders?working=1")).1);
+        listed["rows"]
             .as_array()
             .is_some_and(|rows| rows.len() == 1)
-            || std::time::Instant::now() > deadline
-        {
-            break listed;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
+    })
+    .await;
     let rows = listed["rows"].as_array().expect("the orders");
     assert_eq!(rows.len(), 1, "{listed}");
     for row in rows {
@@ -6867,15 +6856,10 @@ async fn a_venue_id_of_ours_answers_as_its_intent() {
     let (status, body) = post(addr, &format!("/verb/{by_venue}/cancel"), "");
     assert_eq!(status, 202, "{body}");
     assert_eq!(json(&body)["node"], ours, "{body}");
-    let deadline = std::time::Instant::now() + HANG;
-    loop {
-        let read = json(&get(addr, &format!("/read/{by_venue}")).1);
-        if read["state"] == "Canceled" {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "{read}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    until_async("the adopted order canceled", || {
+        json(&get(addr, &format!("/read/{by_venue}")).1)["state"] == "Canceled"
+    })
+    .await;
 }
 
 /// `draft/stage {replaces}` names a working order the place will cancel
@@ -6984,16 +6968,12 @@ async fn a_filled_brackets_held_exit_reprices() {
         &format!("trading/{ACCOUNT}/orders/"),
     );
     let read = || json(&get(addr, &format!("/read/{node}")).1);
-    let deadline = std::time::Instant::now() + HANG;
-    let filled = loop {
-        let order = read();
-        if order["held"].is_array() && order["line_state"].is_null()
-            || std::time::Instant::now() > deadline
-        {
-            break order;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
+    let mut filled = Value::Null;
+    until_async("the entry filled", || {
+        filled = read();
+        filled["held"].is_array() && filled["line_state"].is_null()
+    })
+    .await;
     assert!(filled["held"].is_array(), "the exits are held: {filled}");
     assert!(filled["line_state"].is_null(), "the entry filled: {filled}");
 
@@ -7011,14 +6991,12 @@ async fn a_filled_brackets_held_exit_reprices() {
         r#"{"price":"13.40","leg":"take"}"#,
     );
     assert_eq!(status, 202, "{body}");
-    let deadline = std::time::Instant::now() + HANG;
-    let moved = loop {
-        let order = read();
-        if order["held"].to_string().contains("13.4") || std::time::Instant::now() > deadline {
-            break order;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
+    let mut moved = Value::Null;
+    until_async("the take moved", || {
+        moved = read();
+        moved["held"].to_string().contains("13.4")
+    })
+    .await;
     assert!(
         moved["held"].to_string().contains("13.4"),
         "the take moved: {moved}"
@@ -7070,14 +7048,12 @@ async fn a_multibrackets_repriced_exits_read_on_held() {
             .collect()
     };
     let settle = |done: &dyn Fn(&Value) -> bool| {
-        let deadline = std::time::Instant::now() + HANG;
-        loop {
-            let order = read();
-            if done(&order) || std::time::Instant::now() > deadline {
-                return order;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
+        let mut order = Value::Null;
+        taji_types::testing::until("the order settled", || {
+            order = read();
+            done(&order)
+        });
+        order
     };
     let filled = settle(&|o| o["held"].is_array() && o["line_state"].is_null());
     assert!(filled["line_state"].is_null(), "the entry filled: {filled}");
@@ -7497,10 +7473,10 @@ async fn cancel_all_and_close_are_one_call_each() {
 
     // The close frames its fills before its latch drops; the drop would clear
     // the seat set below.
-    while matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing")
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until_async("the close's latch dropped", || {
+        !matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing")
+    })
+    .await;
     model.set_closing("AMD", true);
     let (status, body) = post(addr, &format!("{verb}/positions/AMD/close"), "");
     assert_eq!(status, 409, "{body}");
@@ -7565,16 +7541,13 @@ async fn reverse_turns_long_ten_into_short_ten() {
         json(&body)["node"],
         format!("trading/{ACCOUNT}/positions/AMD")
     );
-    let deadline = std::time::Instant::now() + HANG;
-    let net = loop {
+    let mut net = None;
+    until_async("AMD's net -10", || {
         let (status, body) = get(addr, &position);
-        let net =
-            (status == 200).then(|| json(&body)["net"].as_str().unwrap_or_default().to_string());
-        if net.as_deref() == Some("-10") || std::time::Instant::now() > deadline {
-            break net;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+        net = (status == 200).then(|| json(&body)["net"].as_str().unwrap_or_default().to_string());
+        net.as_deref() == Some("-10")
+    })
+    .await;
     assert_eq!(net.as_deref(), Some("-10"));
     let closing = json(&body)["intent_id"].as_str().unwrap().to_string();
     let (status, row) = get(addr, &format!("/read/trading/{ACCOUNT}/orders/{closing}"));
@@ -7620,19 +7593,16 @@ async fn long_ten_amd() -> (tempfile::TempDir, TradingModel, SocketAddr) {
     (dir, model, addr)
 }
 
-/// AMD's net on [`ACCOUNT`] once it reads `want`, else as it reads after 10 s.
+/// AMD's net on [`ACCOUNT`] once it reads `want`.
 fn amd_net(addr: SocketAddr, want: &str) -> Option<String> {
     let position = format!("/read/trading/{ACCOUNT}/account/positions/AMD");
-    let deadline = std::time::Instant::now() + HANG;
-    loop {
+    let mut net = None;
+    taji_types::testing::until(&format!("AMD's net {want}"), || {
         let (status, body) = get(addr, &position);
-        let net =
-            (status == 200).then(|| json(&body)["net"].as_str().unwrap_or_default().to_string());
-        if net.as_deref() == Some(want) || std::time::Instant::now() > deadline {
-            return net;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        net = (status == 200).then(|| json(&body)["net"].as_str().unwrap_or_default().to_string());
+        net.as_deref() == Some(want)
+    });
+    net
 }
 
 /// A reverse names the net its sender showed: the same body again once Long
@@ -7644,10 +7614,10 @@ async fn a_repeated_reverse_is_refused_moved() {
     let (status, body) = post(addr, &path, r#"{"expect":10}"#);
     assert_eq!(status, 202, "{body}");
     assert_eq!(amd_net(addr, "-10").as_deref(), Some("-10"));
-    while matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing")
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until_async("the reverse's latch dropped", || {
+        !matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing")
+    })
+    .await;
     let (status, body) = post(addr, &path, r#"{"expect":10}"#);
     assert_eq!(
         (status, json(&body)),
@@ -8818,13 +8788,11 @@ async fn an_on_stop_past_the_live_price_is_refused_at_arm_and_at_a_move() {
     let (status, answer) = arm();
     assert_eq!(status, 202, "{answer}");
     let mut row = Value::Null;
-    for _ in 0..300 {
+    until_async("the exit's leg feed live", || {
         row = json(&get(addr, "/read/trading/exits").1)["rows"][0].clone();
-        if row["owners"][0]["legs"][0]["feed"]["state"] == "live" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+        row["owners"][0]["legs"][0]["feed"]["state"] == "live"
+    })
+    .await;
     assert_eq!(row["symbol"], "RKLB", "{row}");
     assert_eq!(row["feed"], Value::Null, "no 1m bars: {row}");
     assert_eq!(
@@ -12008,9 +11976,6 @@ impl TestApp {
                     LinkVerb::PluginOauth { .. } => super::to_wire(link::PluginSignedIn {
                         record: "hello".into(),
                         provider: "hello".into(),
-                    }),
-                    LinkVerb::WebStart { provider } => super::to_wire(link::WebStarted {
-                        started: provider.wire().into(),
                     }),
                     LinkVerb::VenueCancel => super::to_wire(link::LinkCancelled {
                         cancelled: "tradestation".into(),
@@ -17024,14 +16989,6 @@ fn the_venue_sign_ins_name_their_venue() {
         r#"{"venue":"robinhood-agentic"}"#,
     );
     assert_eq!(status, 200, "{answered}");
-    let captured = crate::wire::fixture::captured();
-    let (status, answered) = post(
-        addr,
-        "/verb/link/venue/start",
-        &json!({ "venue": captured.wire() }).to_string(),
-    );
-    assert_eq!(status, 200, "{answered}");
-    assert_eq!(json(&answered)["started"], captured.wire());
     assert_eq!(
         app.lock().expect("the app").linked,
         vec![
@@ -17055,7 +17012,6 @@ fn the_venue_sign_ins_name_their_venue() {
             LinkVerb::VenueStart {
                 venue: taji_robinhood::venue(),
             },
-            LinkVerb::WebStart { provider: captured },
         ],
     );
 }
@@ -17064,7 +17020,6 @@ fn the_venue_sign_ins_name_their_venue() {
 /// that takes no key is refused before anything reaches the app.
 #[test]
 fn the_data_link_seals_a_provider_key() {
-    crate::wire::fixture::captured();
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
@@ -17086,12 +17041,6 @@ fn the_data_link_seals_a_provider_key() {
         ),
         (r#"{"provider":"databento"}"#, 400, "key"),
         (r#"{"provider":"massive"}"#, 400, "key"),
-        (r#"{"provider":"captured-web","key":"r"}"#, 400, "secret"),
-        (
-            r#"{"provider":"captured-web","key":"r","secret":""}"#,
-            400,
-            "secret",
-        ),
         (
             r#"{"provider":"databento","key":"db-FAKE-0000","secret":"s"}"#,
             400,
@@ -19111,8 +19060,8 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     );
     let data = body["data"].as_array().expect("source rows");
     let execution = body["execution"].as_array().expect("venue rows");
-    // Eighteen data providers and six venues, each over the seven classes.
-    assert_eq!((data.len(), execution.len()), (126, 42), "{body}");
+    // Seventeen data providers and six venues, each over the seven classes.
+    assert_eq!((data.len(), execution.len()), (119, 42), "{body}");
     assert!(
         data.iter()
             .chain(execution)
@@ -19239,7 +19188,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     // TradeStation's index bars are measured on `$SPX.X`;
     // databento's by resolve, counts and cost;
     // schwab's by `pricehistory` on `$SPX`;
-    // robinhood-agentic, robinhood-web, massive, ibkr and yahoo serve them
+    // robinhood-agentic, massive, ibkr and yahoo serve them
     // unmeasured, and no other source claims any.
     let index_bars = row(data, "provider", "tradestation", "index");
     assert_eq!(index_bars["serves"], true, "{index_bars}");
@@ -19254,7 +19203,6 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
                 && row["provider"] != "tradestation"
                 && row["provider"] != "databento"
                 && row["provider"] != "robinhood-agentic"
-                && row["provider"] != "robinhood-web"
                 && row["provider"] != "massive"
                 && row["provider"] != "ibkr"
                 && row["provider"] != "schwab"
@@ -20715,18 +20663,17 @@ async fn a_spread_with_exits_places_and_its_tranche_is_supervised() {
     }
     let orders = format!("trading/{ACCOUNT}/orders");
     let mut row = Value::Null;
-    for _ in 0..200 {
-        if let Some(id) = model
+    until_async("the tranche supervised", || {
+        let Some(id) = model
             .read(&orders)
             .and_then(|rows| rows[0]["intent_id"].as_str().map(String::from))
-        {
-            row = model.read(&format!("{orders}/{id}")).expect("the row");
-            if row["exits"][0]["state"] == "supervised" {
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+        else {
+            return false;
+        };
+        row = model.read(&format!("{orders}/{id}")).expect("the row");
+        row["exits"][0]["state"] == "supervised"
+    })
+    .await;
     assert_eq!(
         row["intent"]["kind"]["Spread"]["exits"][0]["stop"]["price"], "1.00",
         "{row}"
@@ -24366,6 +24313,40 @@ fn a_mixed_bars_read_answers_each_kind() {
     assert_eq!(hub.asked(), 0, "held: no vendor read");
 }
 
+/// On a kernel whose sandbox gate refuses, Yahoo's and EDGAR's rows read
+/// off with the gate's reason once their workers are made: every read of
+/// theirs would fail on it, so Connections shows no switch on.
+#[test]
+fn an_in_kernel_plugin_whose_worker_the_sandbox_refuses_is_listed_off() {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let state = tempfile::tempdir().expect("a state dir");
+    let python = tempfile::tempdir().expect("a Python home");
+    let refused = "no sandbox: needs Windows' process isolation";
+    let mut registry = crate::wire::fixture::composed();
+    registry.workers(Arc::new(crate::python::Workers::new(
+        Ok(taji_host::Runtime {
+            home: python.path().to_path_buf(),
+        }),
+        state.path().to_path_buf(),
+        move |_| Err(refused.into()),
+    )));
+    let config = crate::trading::config::for_accounts(&[], state.path().to_path_buf(), None);
+    let hub = taji_trading::hub::Hub::boot(&config, rt.handle().clone(), registry.vendors());
+    hub.seat_asked();
+    let rows = registry.rows(&crate::plugin::readiness::World::default());
+    for id in ["yahoo", "edgar"] {
+        let row = rows.iter().find(|row| row.id == id).expect("its row");
+        assert!(
+            !row.enabled && row.reason.as_deref() == Some(refused),
+            "{id}: {} {:?}",
+            row.enabled,
+            row.reason
+        );
+    }
+    let alpaca = rows.iter().find(|row| row.id == "alpaca").expect("alpaca");
+    assert!(alpaca.enabled, "no worker, no refusal: {:?}", alpaca.reason);
+}
+
 /// A kernel whose Python home is empty seats no Yahoo or EDGAR: a quote
 /// Yahoo would answer, a read naming it and their coverage rows all say why,
 /// never `not linked`.
@@ -25849,42 +25830,26 @@ async fn a_close_naming_an_actor_is_the_hands() {
     refuses_actor(addr, &path, "{}");
     let (status, body) = post(addr, &path, "{}");
     assert_eq!(status, 202, "{body}");
-    let deadline = std::time::Instant::now() + HANG;
-    let sells = loop {
-        let all = json(&get(addr, &format!("/read/{node}/orders")).1);
-        let sells: Vec<Value> = all["rows"]
-            .as_array()
-            .expect("the rows")
-            .iter()
-            .filter(|row| row["intent"]["kind"].to_string().contains("Sell"))
-            .cloned()
-            .collect();
-        if !sells.is_empty() || std::time::Instant::now() > deadline {
-            break sells;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
+    let sells = sells_of(addr, &node, 1);
     assert_eq!(sells.len(), 1, "the closing sell: {sells:?}");
     assert_eq!(sells[0]["intent"]["source"], "Human", "{}", sells[0]);
 }
 
 /// The sell rows of `node`'s orders, polled until `count` have landed.
 fn sells_of(addr: SocketAddr, node: &str, count: usize) -> Vec<Value> {
-    let deadline = std::time::Instant::now() + HANG;
-    loop {
+    let mut sells = Vec::new();
+    taji_types::testing::until(&format!("{count} sells"), || {
         let all = json(&get(addr, &format!("/read/{node}/orders")).1);
-        let sells: Vec<Value> = all["rows"]
+        sells = all["rows"]
             .as_array()
             .expect("the rows")
             .iter()
             .filter(|row| row["intent"]["kind"].to_string().contains("Sell"))
             .cloned()
             .collect();
-        if sells.len() >= count || std::time::Instant::now() > deadline {
-            return sells;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        sells.len() >= count
+    });
+    sells
 }
 
 /// A reverse naming an `actor` is refused, and one without is the hand's,
@@ -25959,20 +25924,18 @@ async fn an_arm_naming_an_actor_is_the_hands() {
     refuses_actor(addr, &path, &arm);
     let (status, body) = post(addr, &path, &arm);
     assert_eq!(status, 202, "{body}");
-    let deadline = std::time::Instant::now() + HANG;
-    let sources = loop {
+    let mut sources: Vec<Value> = Vec::new();
+    until_async("two orders", || {
         let all = json(&get(addr, &format!("/read/{node}/orders")).1);
-        let sources: Vec<Value> = all["rows"]
+        sources = all["rows"]
             .as_array()
             .expect("the rows")
             .iter()
             .map(|row| row["intent"]["source"].clone())
             .collect();
-        if sources.len() >= 2 || std::time::Instant::now() > deadline {
-            break sources;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
+        sources.len() >= 2
+    })
+    .await;
     assert!(
         sources.len() >= 2 && sources.iter().all(|source| *source == json!("Human")),
         "the buy and the seated pair are the hand's: {sources:?}"
@@ -26040,23 +26003,19 @@ async fn a_refused_market_order_is_named_and_listed_rejected() {
         let intent_id = answer["intent_id"]
             .as_str()
             .expect("the 202 names the intent");
-        let deadline = std::time::Instant::now() + HANG;
-        let row = loop {
+        let mut row = None;
+        until_async(&format!("{intent_id} listed"), || {
             let all = json(&get(addr, &format!("/read/{node}/orders")).1);
-            let row = all["rows"]
+            row = all["rows"]
                 .as_array()
                 .expect("the rows")
                 .iter()
                 .find(|row| row["intent_id"] == intent_id)
                 .cloned();
-            match row {
-                Some(row) => break row,
-                None if std::time::Instant::now() > deadline => {
-                    panic!("{intent_id} unlisted: {all}")
-                }
-                None => std::thread::sleep(std::time::Duration::from_millis(25)),
-            }
-        };
+            row.is_some()
+        })
+        .await;
+        let row = row.expect("listed");
         assert_eq!(row["state"], "Rejected", "{row}");
         assert!(
             row["why"].as_str().is_some_and(|w| w.contains(why)),
@@ -26199,19 +26158,13 @@ async fn a_sim_order_no_source_prices_is_listed_rejected() {
             _ => staged(addr, json!([{"take": "13.00", "stop": "12.00"}])),
         };
         assert_eq!(status, 202, "{door}: {answer}");
-        let deadline = std::time::Instant::now() + HANG;
-        let (row, all) = loop {
-            let all = json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders")).1);
-            match all["rows"]
-                .as_array()
-                .and_then(|rows| rows.first())
-                .cloned()
-            {
-                Some(row) => break (row, all),
-                None if std::time::Instant::now() > deadline => panic!("{door} unlisted: {all}"),
-                None => std::thread::sleep(std::time::Duration::from_millis(25)),
-            }
-        };
+        let mut all = Value::Null;
+        until_async(&format!("{door} listed"), || {
+            all = json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders")).1);
+            all["rows"].as_array().is_some_and(|rows| !rows.is_empty())
+        })
+        .await;
+        let row = all["rows"][0].clone();
         assert_eq!(all["rows_total"], 1, "{door}: nothing else rests: {all}");
         assert_eq!(row["state"], "Rejected", "{door}: {row}");
         assert!(
@@ -26243,30 +26196,27 @@ async fn a_position_an_order_and_a_fill_each_carry_their_item() {
         r#"{"symbol":"equity:AMD","side":"buy","qty":"3"}"#,
     );
     assert_eq!(status, 202, "{answer}");
-    let deadline = std::time::Instant::now() + HANG;
-    let (order, fill, position) = loop {
+    let mut read = (None, None, None);
+    until_async("an order, a fill and a position", || {
         let orders = json(&get(addr, &format!("/read/{node}/orders")).1);
         let fills = json(&get(addr, &format!("/read/{node}/fills")).1);
         let account = json(&get(addr, &format!("/read/{node}/account")).1);
-        let position = account["positions"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["symbol"] == "AMD"))
-            .cloned();
-        if let (Some(order), Some(fill), Some(position)) = (
+        read = (
             orders["rows"]
                 .as_array()
                 .and_then(|rows| rows.first())
                 .cloned(),
             fills.as_array().and_then(|rows| rows.last()).cloned(),
-            position,
-        ) {
-            break (order, fill, position);
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{orders} {fills} {account}"
+            account["positions"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["symbol"] == "AMD"))
+                .cloned(),
         );
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        matches!(read, (Some(_), Some(_), Some(_)))
+    })
+    .await;
+    let (Some(order), Some(fill), Some(position)) = read else {
+        unreachable!("until held")
     };
     assert_eq!(order["item"], "equity:AMD", "{order}");
     assert_eq!(fill["item"], "equity:AMD", "{fill}");
@@ -26943,17 +26893,14 @@ async fn the_book_merges_a_symbol_across_two_rows() {
         );
         assert_eq!(status, 202, "{answer}");
     }
-    let deadline = std::time::Instant::now() + HANG;
-    let book = loop {
+    let mut book = Value::Null;
+    until_async("AMD's net 600 on the book", || {
         let (status, body) = get(addr, "/read/trading/book?stage=paper");
         assert_eq!(status, 200, "{body}");
-        let book = json(&body);
-        if book["positions"][0]["net"] == "600" {
-            break book;
-        }
-        assert!(std::time::Instant::now() < deadline, "{book}");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
+        book = json(&body);
+        book["positions"][0]["net"] == "600"
+    })
+    .await;
     let amd = &book["positions"][0];
     assert_eq!(
         (&amd["item"], &amd["accounts"], &amd["basis"]),
@@ -27460,6 +27407,13 @@ fn the_agent_cannot_set_open_at_login() {
 #[test]
 fn wakes_agent_the_agents_set_of_its_wakes_parks() {
     the_agent_cannot_set("taji.agent.wakes");
+}
+
+/// A provider's option is the user's to switch: the agent may not switch it
+/// unapproved.
+#[test]
+fn an_agents_option_set_parks() {
+    the_agent_cannot_set("data.option-parked.window");
 }
 
 const W1: &str = "00000000-0000-0000-0000-0000000000a1";
@@ -27996,14 +27950,13 @@ async fn an_agents_withdrawal_of_a_protective_exit_waits_for_approval() {
             plans[0]["armed"] == true,
         )
     };
-    let deadline = std::time::Instant::now() + HANG;
-    let rows = loop {
-        let (rows, armed) = working();
-        if rows.len() == 3 && armed || std::time::Instant::now() > deadline {
-            break rows;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let mut rows = Vec::new();
+    until_async("three working and the plan armed", || {
+        let armed;
+        (rows, armed) = working();
+        rows.len() == 3 && armed
+    })
+    .await;
     let id_on = |item: &str| {
         let row = rows.iter().find(|row| row["item"] == item);
         row.and_then(|row| row["intent_id"].as_str())
@@ -28378,14 +28331,12 @@ const DOOR: &str = "/verb/trading/orders/equity/place";
 /// [`ACCOUNT`]'s order rows once `n` are on the book, or as they stand after
 /// a second when fewer arrive: a send is spawned, so it is read off the book.
 fn book_orders(addr: SocketAddr, n: usize) -> Vec<Value> {
-    let deadline = std::time::Instant::now() + HANG;
-    loop {
-        let rows = book_rows(addr);
-        if rows.len() >= n || std::time::Instant::now() > deadline {
-            return rows;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let mut rows = Vec::new();
+    taji_types::testing::until(&format!("{n} orders on the book"), || {
+        rows = book_rows(addr);
+        rows.len() >= n
+    });
+    rows
 }
 
 /// [`book_orders`] over a 1 s window, for a test that holds no more than `n`
@@ -30788,14 +30739,12 @@ async fn a_replace_refused_after_its_cancel_keeps_the_draft_with_replaces_cleare
     let (status, body) = place_shown(addr, json!({ "held": true }));
     assert_eq!(status, 202, "{body}");
 
-    let deadline = std::time::Instant::now() + HANG;
-    let kept = loop {
-        let kept = read();
-        if kept["replaces"].is_null() || std::time::Instant::now() > deadline {
-            break kept;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    };
+    let mut kept = Value::Null;
+    until_async("the draft's replaces cleared", || {
+        kept = read();
+        kept["replaces"].is_null()
+    })
+    .await;
     assert_eq!(kept["replaces"], Value::Null, "{kept}");
     assert_eq!(kept["rev"], staged["rev"], "same rev: {kept}");
     assert_eq!(kept["price"], "12.30", "the draft is kept: {kept}");
@@ -30853,14 +30802,12 @@ async fn a_modify_naming_no_tif_keeps_a_gtc_orders() {
     assert_eq!(json(&get(addr, &format!("/read/{draft}")).1)["tif"], "Gtc");
     let (status, body) = place_shown(addr, json!({}));
     assert_eq!(status, 202, "{body}");
-    let deadline = std::time::Instant::now() + HANG;
-    let moved = loop {
-        let moved = order(&working);
-        if moved["limit_now"] == "12.40" || std::time::Instant::now() > deadline {
-            break moved;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    };
+    let mut moved = Value::Null;
+    until_async("repriced to 12.40", || {
+        moved = order(&working);
+        moved["limit_now"] == "12.40"
+    })
+    .await;
     assert_eq!(moved["limit_now"], "12.40", "repriced in place: {moved}");
     assert_eq!(moved["intent"]["kind"]["Order"]["tif"], "Gtc", "{moved}");
     assert_ne!(moved["state"], "Canceled", "{moved}");

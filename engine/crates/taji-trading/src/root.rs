@@ -4162,16 +4162,10 @@ pub(crate) mod tests {
             .await;
         assert!(appended.is_err(), "a drained journal refuses: {appended:?}");
         assert_eq!(std::fs::read(&path).unwrap(), written, "nothing written");
-        for _ in 0..200 {
-            if root.tasks.iter().all(AbortHandle::is_finished) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(
-            root.tasks.iter().all(AbortHandle::is_finished),
-            "every loop of the quiet root ended"
-        );
+        until_async("every loop of the quiet root ended", || {
+            root.tasks.iter().all(AbortHandle::is_finished)
+        })
+        .await;
     }
 
     /// A root over `ACCOUNT` as a stand-in's paper row with no vault, a venue
@@ -5902,18 +5896,31 @@ pub(crate) mod tests {
         );
     }
 
-    /// A sim root on [`ACCOUNT`] over a quiet hub, booted with `rows`.
+    /// A sim root on [`ACCOUNT`] over a quiet hub, booted with `rows`, past
+    /// its first pass.
     pub(crate) async fn rows_root(
         dir: &std::path::Path,
         rows: Vec<crate::config::SeatGate>,
     ) -> Arc<TradingRoot> {
-        TradingRoot::boot(&TradingConfig {
+        let root = TradingRoot::boot(&TradingConfig {
             carry: Some(Carry::hub(Hub::quiet(tokio::runtime::Handle::current()))),
             seat_gates: rows,
             ..sim_config(dir, ACCOUNT)
         })
         .await
-        .expect("the sim arm boots")
+        .expect("the sim arm boots");
+        first_pass(&root).await;
+        root
+    }
+
+    /// Waits out the reconcile driver's first pass on [`ACCOUNT`]: it runs on
+    /// its own task after boot, and one landing among a test's seeded rows
+    /// journals the sim's missing position between them.
+    pub(crate) async fn first_pass(root: &TradingRoot) {
+        until_async("the first pass seated", || {
+            root.read_model().venue_held().as_of(ACCOUNT).is_some()
+        })
+        .await;
     }
 
     /// `desk/breakout`'s resting buy of one AMD at 100 on [`ACCOUNT`], stamped now.
@@ -8306,6 +8313,12 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        let held = root.read_model().venue_held();
+        settle("the boot's pass seated", || {
+            held.as_of("taji_sim").is_some()
+        })
+        .await;
+        let begun = held.begun("taji_sim");
         let intent = future_limit();
         let id = intent.intent_id;
         let outcome = root
@@ -8320,7 +8333,10 @@ pub(crate) mod tests {
         );
         settle("the future subscribed", || !vendor.asked().is_empty()).await;
         // Past the write's own refresh pass, so only the bar can answer.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        settle("the write's pass seated", || {
+            held.seated_after("taji_sim", begun)
+        })
+        .await;
 
         // The next minute: the one it was placed in opened before it.
         let minute = clock.now().as_second() / 60 * 60 + 60;

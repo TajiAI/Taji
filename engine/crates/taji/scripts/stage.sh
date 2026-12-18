@@ -407,7 +407,7 @@ for d in "$DIR"/plugins/*/; do
     [[ ! -f plugins/$id/Cargo.toml ]] ||
         cargo about generate --format json -c about.toml -m "plugins/$id/Cargo.toml" --locked --fail -o "$META/plugin-$id.json"
 done
-cargo about generate --format json -c about.toml -m plugins/robinhood-web/window-helper/Cargo.toml --locked --fail -o "$META/window-helper.json"
+cargo about generate --format json -c about.toml -m plugins/robinhood-agentic/window-helper/Cargo.toml --locked --fail -o "$META/window-helper.json"
 # uv's own crates: python.sh left its source in $META.
 cargo about generate --format json -c about.toml -m "$META"/uv-*/crates/uv/Cargo.toml --locked --fail -o "$META/uv.json"
 # The checkers' crates, off their release sources (PyPI's sdists trim the workspace, which --locked refuses): each laid in

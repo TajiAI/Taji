@@ -10,12 +10,16 @@ const { renderToStaticMarkup } = await import("react-dom/server");
 const { Toolbar } = await import("@base-ui/react/toolbar");
 const { fixture } = await import("@taji/plugin/test");
 const { chooseBook } = await import("@taji/plugin/window");
-const { AccountFace, AccountMark, AccountShort, fullName, setBrokerageMarks, short, stateWords } = await import("@taji/kit/book/AccountFace");
+const { AccountFace, AccountMark, AccountShort, fullName, short, stateWords } = await import("@taji/kit/book/AccountFace");
+const { setProviders } = await import("@taji/kit/link/forms");
 const { default: BookChip, spendWords } = await import("./BookChip");
 const { default: SymbolScope } = await import("./SymbolScope");
 const { TODAY_TIP } = await import("@taji/kit/book/rows");
 
-setBrokerageMarks({ schwab: { src: "schwab.svg", height: 20 }, "robinhood-agentic": { src: "feather.svg", height: 22 } });
+setProviders([
+  { id: "schwab", mark: { src: "schwab.svg", optical: null } },
+  { id: "robinhood-agentic", mark: { src: "feather.svg", optical: 1.1 } },
+]);
 
 const book = fixture<{ accounts: (AccountRow & Pick<BookAccount, "buying_power" | "margin_used_pct">)[] }>("wire/trading-book.json");
 const rows = book.accounts.map((row) => ({ ...row, record: row.brokerage, linked_at: "" })) as unknown as AccountRow[];
@@ -42,11 +46,11 @@ function shown(node: React.ReactNode, answers: Record<string, unknown>) {
   );
 }
 
-test("an account wears its brokerage's mark at its own height; the sim Taji's mark; an unknown brokerage its initial, never another's", () => {
+test("an account wears the mark its brokerage's plugin declares, at its optical height; the sim Taji's mark; an unknown brokerage its initial, never another's", () => {
   const schwab = renderToStaticMarkup(<AccountMark brokerage="schwab" size={20} />);
   expect(schwab).toContain("<img");
   expect(schwab).toContain("height:20px");
-  // The feather stands taller: 22 at 20, so 17.6 at 16.
+  // The feather stands taller, `optical = 1.1`: 22 at 20, so 17.6 at 16.
   expect(renderToStaticMarkup(<AccountMark brokerage="robinhood-agentic" />)).toContain("height:17.6px");
   expect(renderToStaticMarkup(<AccountMark brokerage="sim" />)).toContain('class="tb-mark"');
   const unknown = renderToStaticMarkup(<AccountMark brokerage="acme" />);

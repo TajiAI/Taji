@@ -766,11 +766,10 @@ mod tests {
         let kind = resting(root, symbol, Way::Buy).kind;
         let placed = door.place(&decision, id, kind).await.expect("placed");
         assert_eq!(placed.outcome, SubmitOutcome::Accepted { intent_id: id });
-        let end = std::time::Instant::now() + taji_types::testing::HANG;
-        while root.read_model().order(ACCOUNT, id).is_none() {
-            assert!(std::time::Instant::now() < end, "never folded");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        taji_types::testing::until_async("the order folded", || {
+            root.read_model().order(ACCOUNT, id).is_some()
+        })
+        .await;
         id
     }
 
@@ -974,7 +973,7 @@ mod tests {
     #[tokio::test]
     async fn a_decide_twice_answers_the_first_stamp() {
         let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
+        let (root, clock, _) = sight_root(dir.path()).await;
         let row = armed();
         let door = root.door(&row);
         let (a, b) = (
@@ -984,7 +983,7 @@ mod tests {
         let first = (door.decide("buy", &[a, b], "buy", serde_json::json!({})))
             .await
             .expect("decided");
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        clock.advance(1);
         let again = (door.decide("buy", &[b, a], "buy", serde_json::json!({})))
             .await
             .expect("the same decision");
@@ -1328,7 +1327,7 @@ mod tests {
     /// subscribed for it; a row declaring them is served.
     #[tokio::test]
     async fn an_undeclared_bars_read_is_refused_and_fetches_nothing() {
-        use crate::hub::fake::{FakeStream, hub_over};
+        use crate::hub::fake::{FakeStream, hub_over, settle};
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
         let root = hub_root(dir.path(), hub_over(vendor.clone())).await;
@@ -1339,11 +1338,7 @@ mod tests {
             ..armed()
         };
         let _served = root.door(&row).bars(minutes("AAPL", None)).expect("served");
-        let end = std::time::Instant::now() + taji_types::testing::HANG;
-        while vendor.asked().is_empty() {
-            assert!(std::time::Instant::now() < end, "never subscribed");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        settle("the relay subscribed", || !vendor.asked().is_empty()).await;
         assert_eq!(vendor.asked(), [("AAPL".to_string(), Timeframe::OneMinute)]);
     }
 

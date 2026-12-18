@@ -110,7 +110,7 @@ pub struct Runs {
 }
 
 /// What a run left: its exit, whether its owner asked for its end, its
-/// ceiling's sentence where a breach ended it, its stdout and its stderr's last line.
+/// ceiling's sentence where a breach ended it, its stdout and its stderr's last lines.
 pub(crate) struct Ran {
     pub status: Status,
     pub asked: bool,
@@ -453,10 +453,11 @@ async fn confined(
     if ran.cut() {
         return Err(Fail::Tool(format!("no exit in {} s", wait.as_secs())));
     }
-    let last = if ran.last.trim().is_empty() {
+    let last = ran.last.lines().last().unwrap_or_default();
+    let last = if last.trim().is_empty() {
         &ran.status.said
     } else {
-        &ran.last
+        last
     };
     Err(Fail::Tool(clip(last.trim())))
 }

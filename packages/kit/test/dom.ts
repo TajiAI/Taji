@@ -32,17 +32,33 @@ async function unmountAll(): Promise<void> {
   }
 }
 
-/** A DOM for a test that mounts a React root: call it before React is imported (`await import("react")`). Roots `mountIn` made unmount after each test. */
-export function registerDom(url?: string, settings?: NonNullable<Parameters<typeof GlobalRegistrator.register>[0]>["settings"]): void {
+type Settings = NonNullable<NonNullable<Parameters<typeof GlobalRegistrator.register>[0]>["settings"]>;
+type Motion = NonNullable<NonNullable<Settings["device"]>["prefersReducedMotion"]>;
+let registered: Motion = "reduce";
+
+/** A DOM for a test that mounts a React root: call it before React is imported (`await import("react")`). Roots `mountIn` made unmount after each test.
+ * It prefers reduced motion unless `settings` says otherwise: an animation's real timers land after the test's last `act`
+ * on a slow runner. A test asserting motion calls `reduceMotion(false)`. */
+export function registerDom(url?: string, settings?: Settings): void {
   if (GlobalRegistrator.isRegistered)
     throw new Error("Happy DOM is already registered: test files are sharing one global. Run the package's `pnpm test`, or `bun test --isolate`.");
-  GlobalRegistrator.register(url || settings ? { url, settings } : undefined);
+  registered = settings?.device?.prefersReducedMotion ?? "reduce";
+  GlobalRegistrator.register({ url, settings: { ...settings, device: { ...settings?.device, prefersReducedMotion: registered } } });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, WebSocket: HeldSocket });
   // happy-dom has no `FontFaceSet`: every font reads as loaded and none loads later.
   Object.assign(document, { fonts: Object.assign(new EventTarget(), { check: () => true }) });
   answerSettings();
-  if (!hooked) afterEach(unmountAll);
+  if (!hooked)
+    afterEach(async () => {
+      await unmountAll();
+      reduceMotion(registered === "reduce");
+    });
   hooked = true;
+}
+
+/** Whether `matchMedia("(prefers-reduced-motion: reduce)")` matches, until the test ends: then it is `registerDom`'s again. */
+export function reduceMotion(on: boolean): void {
+  (window as unknown as { happyDOM: { settings: Settings } }).happyDOM.settings.device!.prefersReducedMotion = on ? "reduce" : "no-preference";
 }
 
 /** Until `client` has no read in flight and React Query has handed the last answer to its observers, which it does on a

@@ -22,8 +22,7 @@ pub struct Kernel {
 
 /// The sources the hub seats on no key (`Seat::keyless`), each reading the
 /// network; `routes`' `the_harness_switches_off_every_keyless_source` holds it.
-pub const KEYLESS: [&str; 8] = [
-    "robinhood-web",
+pub const KEYLESS: [&str; 7] = [
     "yahoo",
     "edgar",
     "cboe-daily",

@@ -562,11 +562,11 @@ mod tests {
         let whole = frame(framed(head(1), tape("coinbase", false)).unwrap());
         assert_eq!(whole["provider"], "coinbase");
         assert!(whole.get("sampled").is_none(), "absent, not false");
-        let part = framed(head(2), tape("robinhood-web", true)).unwrap();
+        let part = framed(head(2), tape("robinhood-agentic", true)).unwrap();
         let part = frame(part);
         assert_eq!(
             (&part["provider"], &part["sampled"]),
-            (&json!("robinhood-web"), &json!(true))
+            (&json!("robinhood-agentic"), &json!(true))
         );
     }
 

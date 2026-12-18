@@ -1732,7 +1732,6 @@ pub mod kept {
     mod tests {
         use std::path::Path;
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
 
         use serde_json::json;
         use taji_brokerage::{Answer, Get, Miss, Policy, ReadError};
@@ -1786,14 +1785,9 @@ pub mod kept {
 
         /// `id` as stored once it was computed at `now`.
         fn computed_at(dir: &Path, id: &str, now: i64) {
-            let start = Instant::now();
-            while runs::stored(dir, id.parse().unwrap()).is_none_or(|t| t.computed_utc != now) {
-                assert!(
-                    start.elapsed() < Duration::from_secs(30),
-                    "computed at {now}"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            taji_types::testing::until(&format!("computed at {now}"), || {
+                runs::stored(dir, id.parse().unwrap()).is_some_and(|t| t.computed_utc == now)
+            });
         }
 
         #[test]

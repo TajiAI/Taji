@@ -177,7 +177,7 @@ pub fn candle(row: &Value) -> Option<(&str, Option<OHLCV>)> {
 /// as Massive's index bars are; a negative one is no bar.
 fn bar(row: &Value) -> Option<OHLCV> {
     let volume = px::from_json(&row["volume"]).unwrap_or_default();
-    let volume = px::count("robinhood-web", volume, false)
+    let volume = px::count("robinhood", volume, false)
         .map_err(|e| log::warn!("{e}"))
         .ok()?;
     Some(OHLCV {
