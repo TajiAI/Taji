@@ -292,7 +292,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       >
         <div
           className={cn(
-            "tw:mx-auto tw:flex tw:w-full tw:max-w-(--thread-max-width) tw:flex-1 tw:flex-col tw:px-4 tw:pt-4",
+            "tw:mx-auto tw:flex tw:w-full tw:max-w-(--thread-max-width) tw:flex-1 tw:flex-col tw:px-[19px] tw:pt-4",
             isEmpty && "tw:justify-center",
           )}
         >

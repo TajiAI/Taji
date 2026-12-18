@@ -13,7 +13,6 @@ HTMLElement.prototype.togglePopover = function (this: HTMLElement) {
   this.dataset.shown = "";
   return true;
 };
-window.matchMedia = ((media: string) => ({ media, matches: media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 const host = await import("@taji/plugin/host");
 type Frames = (event: string, data: unknown) => void;

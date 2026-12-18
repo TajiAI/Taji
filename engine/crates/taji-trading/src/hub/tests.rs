@@ -7005,21 +7005,28 @@ fn daily_wires(symbols: &[String]) -> StreamAsk {
 /// The symbols `feed` closed [`TODAY`]'s bar on, once `want` have. A paused
 /// clock is moved by hand: a read on the blocking pool holds it still.
 async fn closed_on(feed: &mut Feed, want: usize, paused: bool) -> BTreeSet<String> {
+    let today = |update: Update| match update {
+        Update::Closed { symbol, bar, .. } if bar.t == TODAY => Some(symbol.key()),
+        _ => None,
+    };
     let mut closed = BTreeSet::new();
+    if !paused {
+        while closed.len() < want {
+            let update = tokio::time::timeout(fake::HANG, feed.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{} of {want} wires closed", closed.len()))
+                .expect("the feed ended");
+            closed.extend(today(update));
+        }
+        return closed;
+    }
     for _ in 0..2_000 {
-        closed.extend(feed.drain().into_iter().filter_map(|update| match update {
-            Update::Closed { symbol, bar, .. } if bar.t == TODAY => Some(symbol.key()),
-            _ => None,
-        }));
+        closed.extend(feed.drain().into_iter().filter_map(today));
         if closed.len() >= want {
             return closed;
         }
-        if paused {
-            tokio::time::advance(Duration::from_millis(500)).await;
-            std::thread::sleep(Duration::from_millis(1));
-        } else {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::time::advance(Duration::from_millis(500)).await;
+        std::thread::sleep(Duration::from_millis(1));
     }
     panic!("{} of {want} wires closed", closed.len());
 }
@@ -9623,15 +9630,12 @@ async fn a_sim_future_limit_fills_off_the_live_feed() {
     );
 
     vendor.publish(future_bar(minute + 60, 6799.0, true));
-    let mut snap = status().await;
-    for _ in 0..fake::HANG.as_millis() / 10 {
-        if snap.state == "filled" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        snap = status().await;
-    }
-    assert_eq!(snap.state, "filled");
+    let at = jiff::Timestamp::from_second(minute + 60).expect("a stamp");
+    settle("the second bar folded", || {
+        !marks.since("ESZ26", at).is_empty()
+    })
+    .await;
+    assert_eq!(status().await.state, "filled");
 }
 
 /// An equity's resting limit on the sim fills off the hub's live quote with
@@ -15320,7 +15324,7 @@ async fn a_reseat_keeps_the_history_client_it_dialled() {
 /// A relink on the Gateway IBKR was seated on keeps its stream client and the
 /// warm timer built around it. The hub registers no timer under test, so one
 /// stands in for the first seat's.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_relink_on_the_same_gateway_keeps_its_warm_timer() {
     let dir = tempfile::tempdir().expect("a state dir");
     let (hub, pass, _store) = faked_gateway_hub(dir.path(), realtime_gateway());
@@ -15333,6 +15337,7 @@ async fn a_relink_on_the_same_gateway_keeps_its_warm_timer() {
     hub.relink_venue(taji_ibkr::venue(), Some(&pass));
     let relinked = hub.seated_stream(p).expect("still seated");
     assert!(Arc::ptr_eq(&seated, &relinked), "the same client");
+    // The clock is paused: the sleep ends once every task here is idle.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(lock(&hub.warms).iter().any(|(q, _)| *q == p), "still filed");
     assert!(!timer.is_finished(), "still warming");

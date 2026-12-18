@@ -2,7 +2,7 @@
 # on wire port 7790 so it never attaches to a kernel already on 7780.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup deps dev bundled check unlock sidecar test test-unit test-heavy test-changed type-check lint docs docs-dev docs-capture docs-capture-check reset down clean
+.PHONY: help setup deps dev bundled build-plugin-workspaces check unlock sidecar test test-unit test-heavy test-changed type-check lint docs docs-dev docs-capture docs-capture-check reset down clean
 
 BUNDLED := $(CURDIR)/target/bundled
 FRESH_ENV := TAJI_STATE_DIR=$(CURDIR)/target/fresh/state TAJI_STORE_DIR=$(CURDIR)/target/fresh/store TAJI_HOME=$(CURDIR)/target/fresh/home TAJI_WIRE=7790
@@ -44,6 +44,10 @@ endif
 bundled:
 	rm -rf $(BUNDLED)
 	CARGO_TARGET_DIR=$(abspath $(OUT)/..) bash engine/crates/taji/scripts/bundle.sh $(BUNDLED) $(OUT) cargo build --locked
+
+## Build the plugin workspaces taji-open's heavy tests build offline (taji-gex, taji-orderflow)
+build-plugin-workspaces:
+	for dir in plugins/taji-gex plugins/taji-orderflow; do (cd "$$dir" && cargo build --locked); done
 
 # Where cargo puts the kernel: CARGO_TARGET_DIR, build.target-dir and the default all answer here. JSON escapes Windows'
 # backslashes, which the shell would then strip, so they become slashes.

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { loadSettings } from "../state/settings";
 import { heard } from "../state/store";
-import { until } from "@taji/kit/test/until";
+import { turn, until } from "@taji/kit/test/until";
 import { held, previewTrading, TRADING, tradingSettings } from "./settings";
 
 let served: Record<string, unknown> = {};
@@ -37,7 +37,7 @@ const framed = async (next: Record<string, unknown>) => {
   heard("changed", { path: "ui/settings" });
   await until(() => parsed >= read);
   // The turn after the body is parsed runs the continuation that applies it.
-  await Bun.sleep(1);
+  await turn();
 };
 
 test("one-click is on only for a saved true; a wrong-typed field falls back to its default", async () => {

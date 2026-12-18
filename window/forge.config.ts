@@ -1,5 +1,5 @@
 // `Taji.app` and the Windows package: this window's build, with `stage.sh`'s tree in its resources (`bin/`, `skills/`,
-// `digest`, `python/`, `bun/`, the notices, `commit`), at `TAJI_VERSION`; `engine/crates/taji/scripts/package.sh`
+// `digest`, `python/`, `bun/`, `plugins/`, `indicators/`, the notices, `commit`), at `TAJI_VERSION`; `engine/crates/taji/scripts/package.sh`
 // stages, runs and images it. Forge leaves it unsigned: `package.sh <os> sign` signs it in a step that runs no package's code.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -26,7 +26,7 @@ export default {
     asar: { unpack: "*.node" },
     // Copied by basename into `Contents/Resources/`, where `taji::resources` finds the digest above `bin/`.
     extraResource: [
-      ...["bin", "resources/skills", "resources/digest", "python", "bun", "plugins"],
+      ...["bin", "resources/skills", "resources/digest", "python", "bun", "plugins", "indicators"],
       ...["NOTICE", "LICENSE-APACHE", "THIRD_PARTY_NOTICES", "commit"],
       // Electron's, staged by `package.sh`; Windows' package holds them beside `Taji.exe` already.
       ...["LICENSE-ELECTRON", "LICENSES.chromium.html"],

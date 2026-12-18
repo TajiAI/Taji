@@ -18,6 +18,8 @@ globalThis.fetch = ((url: string, init?: RequestInit) => {
   return new Promise<Response>(() => {});
 }) as unknown as typeof fetch;
 mock.module("../agent/voiceSamples", () => ({ samples: () => [] }));
+// Chimes need an audio device.
+mock.module("../agent/chimes", () => ({ chime: () => {} }));
 
 type Device = { deviceId: string; kind: string; label: string };
 const INPUTS: Device[] = [
@@ -48,6 +50,7 @@ const { hold } = await import("@taji/plugin/state/settings");
 const { default: Voice } = await import("./Voice");
 const { seat } = await import("../agent/voiceState");
 const { useVoice, VoiceLayer } = await import("../agent/VoiceLayer");
+const { VoiceBar } = await import("../agent/VoiceBar");
 const { closeLink, useLinkOpen } = await import("../link/Sheet");
 
 const OPENAI = {
@@ -99,6 +102,7 @@ async function shown(rows: object[], settings: Record<string, unknown> = {}) {
       <QueryClientProvider client={client}>
         <VoiceLayer desk="d1">
           <Call />
+          <VoiceBar />
         </VoiceLayer>
         <Voice />
         <Sheet />
@@ -216,6 +220,41 @@ test("Speed keeps Slower, Normal and Faster as 0.75, 1 and 1.25", async () => {
   await pick("Normal");
   expect(kept.at(-1)).toEqual({ key: "voice.speed", value: 1 });
   expect(find("voice.set.speed.pick")!.querySelector('[aria-checked="true"]')!.textContent).toBe("Normal");
+});
+
+test("the call bar's speed and Settings' Speed are one kept setting, with the same three stops: a pick in either shows in the other and reaches playback", async () => {
+  let hears: import("../agent/voiceState").Hears | null = null;
+  const played: number[] = [];
+  seat((_desk, heard) => {
+    hears = heard;
+    return { rebind() {}, mute() {}, muteVoice() {}, speed: (speed) => void played.push(speed), close() {} };
+  });
+  try {
+    await shown([OPENAI], { "voice.openai.voice": "marin", "voice.speed": 0.75 });
+    await press(find("call")!);
+    await act(async () => hears!.ready({ provider: "openai", name: "OpenAI", voice: "marin", desk: "d1", session: "v1" }));
+    const pill = () => find("agent.voice.speed")!.textContent;
+    const picked = () => find("voice.set.speed.pick")!.querySelector('[aria-checked="true"]')?.textContent;
+    expect(pill()).toContain("0.75x");
+    expect(played.at(-1)).toBe(0.75);
+    await press(find("agent.voice.speed")!);
+    const range = find("agent.voice.speed.range") as HTMLInputElement;
+    expect([range.min, range.max, range.value]).toEqual(["0", "2", "0"]);
+    expect(find("agent.voice.speed.pop")!.querySelector(".vb-stops")!.textContent).toBe("0.75x1x1.25x");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "2");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(kept.at(-1)).toEqual({ key: "voice.speed", value: 1.25 });
+    expect(picked()).toBe("Faster");
+    expect(played.at(-1)).toBe(1.25);
+    await press([...find("voice.set.speed.pick")!.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === "Normal")!);
+    expect(pill()).toContain("1x");
+    expect(range.value).toBe("1");
+    expect(played.at(-1)).toBe(1);
+  } finally {
+    seat(null);
+  }
 });
 
 test("Provider lists Off, then each provider, an unlinked one disabled; the one in use is picked", async () => {

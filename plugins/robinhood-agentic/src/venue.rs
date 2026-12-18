@@ -9,7 +9,7 @@ use taji_plugin::vendor::brokerage::egress::Login;
 use taji_plugin::vendor::venue::{Owns, assert_broker_id};
 use taji_plugin::vendor::{
     Admission, Bind, BindError, Bound, Env, Fee, Levy, LinkFacts, LinkMethod, VendorError,
-    VenueArm, VenueFacts,
+    VenueArm, VenueFacts, vendor_error,
 };
 
 /// Robinhood agentic's facts. The credential is one per customer, official,
@@ -135,18 +135,45 @@ async fn arm(
 /// holds, so a hash that matches a read-only one is still not an arm.
 ///
 /// # Errors
-/// `Config` when the venue lists no accounts or none the row names.
+/// `Config` when the venue lists none the row names; a failed listing is a
+/// rate limit with its wait, else its own class in its words.
 pub async fn account(
     session: &crate::mcp::McpSession,
     owns: Owns<'_>,
     tail: &str,
 ) -> Result<crate::mcp::AgenticAccount, VendorError> {
-    session
-        .accounts()
-        .await
-        .map_err(|_| VendorError::Config("the venue listed no accounts".into()))?
+    let listed = session.accounts().await.map_err(|e| {
+        e.rate_limited().map_or_else(
+            || VendorError::Vendor(format!("the account listing failed: {e}")),
+            vendor_error,
+        )
+    })?;
+    if listed.is_empty() {
+        return Err(VendorError::Config("the venue listed no accounts".into()));
+    }
+    listed
         .into_iter()
         .filter(|account| account.agentic_allowed)
         .find(|account| owns(&account.number))
         .ok_or_else(|| VendorError::Config(format!("account {tail} not listed")))
+}
+
+#[cfg(test)]
+mod tests {
+    /// A listing that fails on the sign-in says so; it is not an empty one.
+    #[tokio::test]
+    async fn a_refused_sign_in_is_not_an_empty_listing() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let session = crate::mcp::session::tests::session_at(&server);
+        let why = super::account(&session, &|_| true, "0001")
+            .await
+            .expect_err("the sign-in is refused")
+            .to_string();
+        assert!(why.contains("auth: "), "{why}");
+        assert!(!why.contains("listed no accounts"), "{why}");
+    }
 }

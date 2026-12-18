@@ -482,6 +482,14 @@ fn a_rebuild_answers_every_ibkr_product_from_the_log() {
     let tmp = tempfile::tempdir().expect("a root");
     let root = tmp.path().join("store");
     let read = tmp.path().join("read");
+    // The first life's clock runs a minute behind this one's: an ask off the
+    // clock is another key.
+    let now = taji_types::clock::now();
+    let behind = format!(
+        "{}@{}",
+        now - jiff::SignedDuration::from_mins(1),
+        now.as_second()
+    );
     let first = std::process::Command::new(std::env::current_exe().expect("this test"))
         .args([
             "--exact",
@@ -490,11 +498,10 @@ fn a_rebuild_answers_every_ibkr_product_from_the_log() {
         ])
         .env("TAJI_STORE_CRASH_ROOT", &root)
         .env("TAJI_STORE_CRASH_READ", &read)
+        .env("TAJI_CLOCK", behind)
         .output()
         .expect("the child");
     assert!(first.status.success(), "{first:?}");
-    // A second always passes between the lives: an ask off the clock is another key.
-    std::thread::sleep(std::time::Duration::from_millis(1_100));
     for file in ["catalog.db", "taji.duckdb"] {
         for suffix in ["", "-wal", "-shm", ".wal"] {
             let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));

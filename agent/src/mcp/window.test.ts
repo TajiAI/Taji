@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stub, unstub } from "./stub";
@@ -7,11 +7,13 @@ import { openWindow, type Wire } from "./wire";
 
 // A first window whose `taji ui` keeps running, on a state dir of its own.
 const dir = mkdtempSync(join(tmpdir(), "taji-window-"));
-const taji = stub(dir, "taji", "await Bun.sleep(3000);\n");
+// It stays up until `afterAll` kills it by the pid it wrote.
+const taji = stub(dir, "taji", 'await Bun.write(`${process.env.TAJI_STATE_DIR}/ui-${process.pid}.pid`, String(process.pid));\nsetInterval(() => {}, 2 ** 30);\n');
 const held = { bin: process.env.TAJI_BIN, state: process.env.TAJI_STATE_DIR };
 process.env.TAJI_BIN = taji;
 process.env.TAJI_STATE_DIR = dir;
 afterAll(() => {
+  for (const file of readdirSync(dir).filter((name) => /^ui-\d+\.pid$/.test(name))) process.kill(Number(readFileSync(join(dir, file), "utf8")));
   for (const [key, value] of [["TAJI_BIN", held.bin], ["TAJI_STATE_DIR", held.state]] as const) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;

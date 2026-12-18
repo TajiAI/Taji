@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { chromium, type Browser } from "playwright-core";
 import { loaded } from "./play";
 import { serveProd } from "./prod";
@@ -27,8 +27,9 @@ test("a float a second document opens on the film's clock is drawn", async () =>
     await page.locator('[data-eid="agent"]').waitFor();
   };
   await open();
+  // The case itself, not a settle: the second document starts its timeline seconds after the clock's install.
   await page.waitForTimeout(3000);
   await open();
-  await page.waitForTimeout(1000);
-  expect(await page.locator('[data-eid="agent"]').evaluate((el) => getComputedStyle(el.closest(".float")!).opacity)).toBe("1");
+  // The fade ends drawn, else the hang guard refuses it.
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-eid="agent"]')!.closest(".float")!).opacity === "1");
 }, 120_000);

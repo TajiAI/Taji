@@ -1,8 +1,8 @@
 // The table's acts: a head's click posts the pane's whole props with the new sort and draws it before the answer; a
 // row's symbol sets the followed chart's; a cell takes focus and carries its stamps; a stored table is read off its route;
 // a column a Desk custom computed says "yours"; a column head's menu adds it to the watchlist.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
+import { afterAll, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { answered, mountIn, press, quiet, registerDom, until } from "@taji/kit/test/dom";
 import type { StoredTable } from "@taji/kit/state/study";
 import type { TableProps } from "./Table";
 
@@ -232,8 +232,6 @@ const TAPE: TableProps = { source: { product: "taji-orderflow.prints", words: { 
 const BODY = { rows: [{ ts_utc: NOW, ts_ms: 0, symbol: "future:NQZ26", price: "101.5", size: 3, side: 1 }], provider: null, lapsed: null, lost: 0 };
 const gets = (product: string) => sent.filter((one) => one.type === "get" && (one as { product?: string }).product === product);
 const streams = () => sent.filter((one) => one.type === "stream");
-/** `ms` of real time, the renders the frames cause inside an act. */
-const wait = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
 const frame = (header: object, arrow?: Uint8Array) => act(async () => live().frame(header, arrow));
 
 /** The table over `props` on a real-looking socket: its first read answered with `BODY`; `hide` unmounts it. */
@@ -263,19 +261,24 @@ async function shown(props: TableProps, body: object = BODY) {
 
 test("a table of a live tape asks its stream once, rereads after a push at most once a second, and stops the stream when unmounted", async () => {
   const host = await shown(TAPE);
-  await wait(200);
+  await quiet(() => String(streams().length));
   expect(streams().map((one) => [one.product, one.symbols])).toEqual([["taji-orderflow.prints", ["future:NQZ26"]]]);
   const id = streams()[0]!.id;
   const push = () => frame({ type: "rows", id, history: false }, ROW_ARROWS["get/trades"]({ rows: [{ symbol: "NQZ26", price: "101.5", size: "1" }] }));
   expect(gets("taji-orderflow.prints")).toHaveLength(1);
-  await push();
-  await until(() => gets("taji-orderflow.prints").length === 2);
-  for (let i = 0; i < 5; i++) await push();
-  await wait(300);
-  expect(gets("taji-orderflow.prints")).toHaveLength(2);
-  await until(() => gets("taji-orderflow.prints").length === 3);
-  await wait(300);
-  expect(gets("taji-orderflow.prints")).toHaveLength(3);
+  // The once-a-second throttle runs on the test's clock.
+  jest.useFakeTimers({ now: NOW * 1000 });
+  try {
+    await push();
+    expect(gets("taji-orderflow.prints")).toHaveLength(2);
+    for (let i = 0; i < 5; i++) await push();
+    await act(async () => void jest.advanceTimersByTime(999));
+    expect(gets("taji-orderflow.prints")).toHaveLength(2);
+    await act(async () => void jest.advanceTimersByTime(1));
+    expect(gets("taji-orderflow.prints")).toHaveLength(3);
+  } finally {
+    jest.useRealTimers();
+  }
   await press(host.querySelector('[data-eid="hide"]')!);
   await until(() => sent.some((one) => one.type === "unsubscribe" && one.id === id));
 });
@@ -296,6 +299,6 @@ test("three rows of one symbol, two in one second, are asked about under three p
 
 test("a table of a product with history asks no stream", async () => {
   await shown({ source: { product: "taji.sessions", words: { symbols: "future:NQZ26" } }, columns: [], sort: null });
-  await wait(200);
+  await quiet(() => String(streams().length));
   expect(streams()).toEqual([]);
 });

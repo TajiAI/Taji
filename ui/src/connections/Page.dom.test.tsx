@@ -9,9 +9,6 @@ import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 import type { LinkNode } from "@taji/plugin";
 
 registerDom();
-const reducedMotion = (media: string) => ({ media, matches: media.includes("reduced-motion"), addEventListener() {}, removeEventListener() {} });
-Object.assign(globalThis, { matchMedia: reducedMotion });
-window.matchMedia = reducedMotion as unknown as typeof window.matchMedia;
 globalThis.fetch = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
 
 const { act } = await import("react");

@@ -1,6 +1,6 @@
 // What a frame pushes of its declared state, and what the next frame of the pane is handed: each test binds as a frame's
 // boot does, with a `send` that records, and draws the hooks in a DOM with no layout (a region's `scrollTop` is clamped here).
-import { expect, test } from "bun:test";
+import { afterAll, expect, jest, test } from "bun:test";
 import type { ReactNode } from "react";
 import { registerDom } from "@taji/kit/test/dom";
 
@@ -10,8 +10,11 @@ const { createRoot } = await import("react-dom/client");
 const { Refused } = await import("./wire");
 const { bindPaneState, dropPaneState, scrollRestored, STATE_MAX, STATE_MS, usePaneState, useScrollRegion } = await import("./paneState");
 
-const wait = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
-const pushed = () => wait(STATE_MS + 50);
+// The push is a timer of STATE_MS: the clock is the test's, so a push is a step of it.
+jest.useFakeTimers();
+afterAll(() => jest.useRealTimers());
+const wait = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+const pushed = () => wait(STATE_MS);
 
 async function draw(node: ReactNode) {
   const host = document.body.appendChild(document.createElement("div"));

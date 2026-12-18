@@ -362,7 +362,7 @@ fn serve() -> ! {
 /// A socket `s` bound in its working directory by a grandchild, which hands
 /// it to a great-grandchild and exits, `reaped` written there once it is
 /// reaped. The great-grandchild, where `relisten`, calls `listen` on it
-/// again; then it writes `held`, and once `go` is there it says `hello` to
+/// again; then it makes `go` and writes `held`, and once `go` is written it says `hello` to
 /// its first connection.
 #[cfg(unix)]
 fn fork_serve(relisten: bool) -> ! {
@@ -377,10 +377,9 @@ fn fork_serve(relisten: bool) -> ! {
             if relisten && unsafe { libc::listen(listener.as_raw_fd(), 128) } != 0 {
                 std::process::exit(9);
             }
+            let go = made_go();
             std::fs::write("held", "").unwrap();
-            while !Path::new("go").exists() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            go();
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.write_all(b"hello");
         }
@@ -393,14 +392,22 @@ fn fork_serve(relisten: bool) -> ! {
     wait()
 }
 
+/// A pipe `go` made in its working directory, and what blocks until the
+/// test opens it to write.
+#[cfg(unix)]
+fn made_go() -> impl FnOnce() {
+    // SAFETY: mkfifo(2) on a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c"go".as_ptr(), 0o600) }, 0);
+    || drop(std::fs::read("go").unwrap())
+}
+
 /// A socket `s` bound in its working directory, swapped for a link to `to`
-/// once `go` is there, then `swapped` written.
+/// once `go` is written, then `swapped` written.
 #[cfg(target_os = "macos")]
 fn swap(to: &Path) -> ! {
+    let go = made_go();
     let _listener = std::os::unix::net::UnixListener::bind("s").unwrap();
-    while !Path::new("go").exists() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    go();
     std::fs::remove_file("s").unwrap();
     std::os::unix::fs::symlink(to, "s").unwrap();
     std::fs::write("swapped", "").unwrap();
@@ -615,6 +622,28 @@ fn listener() -> (SocketAddr, Arc<AtomicUsize>) {
 /// process reaching `network`, and `test` run on it; on a shut sandbox,
 /// the refusal of its load.
 fn hosted(code: &Path, state: &Path, kind: Kind, network: bool, test: impl AsyncFnOnce(&Hosted)) {
+    hosted_on(code, state, kind, network, test, |test| block_on(test));
+}
+
+/// [`hosted`] on one thread, whose clock [`advance`] moves.
+fn hosted_clocked(code: &Path, state: &Path, test: impl AsyncFnOnce(&Hosted)) {
+    hosted_on(code, state, Kind::Installed, false, test, |test| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(test);
+    });
+}
+
+fn hosted_on<T: AsyncFnOnce(&Hosted)>(
+    code: &Path,
+    state: &Path,
+    kind: Kind,
+    network: bool,
+    test: T,
+    on: impl FnOnce(std::pin::Pin<Box<dyn Future<Output = ()> + '_>>),
+) {
     let gate = taji_host::sandbox::probe(network);
     let hosted = load(code, state, kind);
     if gate.is_err() {
@@ -622,10 +651,26 @@ fn hosted(code: &Path, state: &Path, kind: Kind, network: bool, test: impl Async
         return;
     }
     let hosted = hosted.unwrap();
-    block_on(async {
+    on(Box::pin(async {
         test(&hosted).await;
         hosted.process().stop().await;
-    });
+    }));
+}
+
+/// Moves the paused clock by `by`.
+async fn advance(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
+/// `process`'s first exit counted, and the delay its restart owes passed.
+async fn first_exit_waited(process: &Process) {
+    until_async("its exit counted", || {
+        process.phase() == taji_host::Phase::Exited
+    })
+    .await;
+    advance(Duration::from_secs(1)).await;
 }
 
 fn a_child_reaches_only_its_parents_hosts() {
@@ -856,7 +901,7 @@ async fn forked(state: &Path, process: &Process, args: &[&str]) -> String {
 /// reaped, held by another of its group: on Linux reached; on macOS
 /// refused, as the relay's peer check reads the pid that last bound or
 /// listened on it, the binder's, which is in no group. The holder accepts
-/// only once `go` is there, so its accept never comes before the check.
+/// only once `go` is written, so its accept never comes before the check.
 #[cfg(not(windows))]
 fn a_socket_whose_binder_left_is_reached_on_linux_and_refused_on_macos() {
     let (root, state) = (tempfile::tempdir().unwrap(), short());
@@ -1198,7 +1243,7 @@ fn a_parents_exit_ends_its_children() {
     let (root, state) = (tempfile::tempdir().unwrap(), short());
     let state = common::real(state.path());
     let code = package(root.path(), &acme(&[], 1));
-    hosted(&code, &state, Kind::Installed, false, async |hosted| {
+    hosted_clocked(&code, &state, async |hosted| {
         let process = hosted.process();
         started(
             process,
@@ -1219,18 +1264,9 @@ fn a_parents_exit_ends_its_children() {
         })
         .await;
         // The restarted parent's own child: the last run's holds no place.
-        let body = json!({ "child": { "argv": ["code/child", "wait"], "net": "none" } });
-        let answer = tokio::time::timeout(HANG, async {
-            loop {
-                // Refused `plugin_exited` while its restart's delay is owed.
-                if let Ok(answer) = process.call("child", body["child"].clone()).await {
-                    break answer;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .unwrap();
+        first_exit_waited(process).await;
+        let body = json!({ "argv": ["code/child", "wait"], "net": "none" });
+        let answer = process.call("child", body).await.unwrap();
         assert_eq!(answer["ok"]["child"], "2", "{answer}");
         assert!(
             ended(&state).is_empty(),
@@ -1281,24 +1317,15 @@ fn a_child_ending_with_its_parent_holds_its_place() {
     let (root, state) = (tempfile::tempdir().unwrap(), short());
     let state = common::real(state.path());
     let code = package(root.path(), &acme(&[], 1));
-    hosted(&code, &state, Kind::Installed, false, async |hosted| {
+    hosted_clocked(&code, &state, async |hosted| {
         let process = hosted.process();
         let body = json!({ "argv": ["code/child", "linger"], "net": "none" });
         started(process, body.clone()).await;
         let pid = home(&state, "run/child-1.pid");
         until_async("the child runs", || running(&pid)).await;
         assert!(process.call("die", json!({})).await.is_err());
-        let answer = tokio::time::timeout(HANG, async {
-            loop {
-                // Refused `plugin_exited` while its restart's delay is owed.
-                if let Ok(answer) = process.call("child", body.clone()).await {
-                    break answer;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .unwrap();
+        first_exit_waited(process).await;
+        let answer = process.call("child", body.clone()).await.unwrap();
         assert!(running(&pid), "the first still ends through its grace");
         assert_eq!(
             (&answer["refusal"]["status"], &answer["refusal"]["error"]),
@@ -1607,18 +1634,15 @@ fn a_child_asked_as_its_parent_exits_never_starts() {
     let state = common::real(state.path());
     let code = package(root.path(), &acme(&[], 2));
     let open = taji_host::sandbox::probe(false);
-    let parent: Arc<std::sync::OnceLock<Process>> = Arc::default();
-    let (held, armed) = (parent.clone(), Arc::new(AtomicBool::new(false)));
+    let (exited, exits) = std::sync::mpsc::channel();
+    let exits = Mutex::new(exits);
+    let armed = Arc::new(AtomicBool::new(false));
     let arms = armed.clone();
     // Its gate, asked by the child ask, answers once the run that asked has ended.
     let gate = move |network| {
         if arms.swap(false, Ordering::SeqCst) {
-            let process = held.get().unwrap();
-            let until = std::time::Instant::now() + HANG;
-            while process.up() {
-                assert!(std::time::Instant::now() < until, "its parent never exited");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            let exits = exits.lock().unwrap();
+            exits.recv_timeout(HANG).expect("its parent never exited");
         }
         taji_host::sandbox::probe(network)
     };
@@ -1628,7 +1652,11 @@ fn a_child_asked_as_its_parent_exits_never_starts() {
         return;
     }
     let hosted = hosted.unwrap();
-    let _ = parent.set(hosted.process().clone());
+    hosted.process().on_life(move |life| {
+        if *life == taji_host::process::Life::Exited {
+            let _ = exited.send(());
+        }
+    });
     block_on(async {
         let process = hosted.process();
         process.start().await.unwrap();

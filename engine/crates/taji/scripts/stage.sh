@@ -23,6 +23,9 @@ set -euo pipefail
 #                     the TypeScript checkers (tsc, Biome, React's types), that lock's packages for the OS laid flat:
 #                     carried with python/'s, a write declaring no package lays nothing
 #   <dir>/plugins/    the bundled feature plugins, laid by bundle.sh, read in place by the kernel: outside the digest
+#   <dir>/indicators/ the bundled plugins' indicator modules, as a headless boot of the staged kernel on a fresh state
+#                     wrote them to its cache, read by the kernel after its own (`taji_script::set_cache`), so a new
+#                     install or update runs no rustc for them; empty where the stage cross-builds and cannot run it
 #   <dir>/NOTICE, LICENSE-APACHE  the root's; THIRD_PARTY_NOTICES, which names every file in bin/ (every TypeScript
 #                     plugin reads all of bin/, so it holds only what the release ships publicly: `check` refuses any other)
 #                     and plugins/ and the window's bundle, written by notices.py
@@ -217,8 +220,8 @@ kernel
 DONE=""
 NOTICES=(NOTICE LICENSE-APACHE THIRD_PARTY_NOTICES)
 META=$(mktemp -d)
-trap 'rm -rf "$META"; [[ -n "$DONE" ]] || { rm -rf "$DIR/bin" "$DIR/resources" "$DIR/python" "$DIR/bun" "$DIR/plugins" "$DIR/commit" "${NOTICES[@]/#/$DIR/}"; echo "stage.sh: failed, nothing staged in $DIR" >&2; }' EXIT
-mkdir -p "$DIR/bin" "$DIR/resources/skills"
+trap 'rm -rf "$META"; [[ -n "$DONE" ]] || { rm -rf "$DIR/bin" "$DIR/resources" "$DIR/python" "$DIR/bun" "$DIR/plugins" "$DIR/indicators" "$DIR/commit" "${NOTICES[@]/#/$DIR/}"; echo "stage.sh: failed, nothing staged in $DIR" >&2; }' EXIT
+mkdir -p "$DIR/bin" "$DIR/resources/skills" "$DIR/indicators"
 
 # The web UI's bundle is embedded in the kernel, so the page is built first.
 # A box with bun and no node runs vite through bun.
@@ -395,6 +398,23 @@ if [[ $OS == mac ]]; then
     done
 fi
 
+# The bundled plugins' indicators, compiled by the staged kernel itself so their names are the ones it looks up.
+if [[ $OS == mac || ($OS == linux && $(uname -s) == Linux) ]]; then
+    source engine/crates/taji/scripts/boot.sh
+    BOOT=$(mktemp -d)
+    mkdir -p "$BOOT/state" "$BOOT/store" "$BOOT/home" "$BOOT/user"
+    taji_boot "$BOOT/state" "$BOOT/boot.log" env HOME="$BOOT/user" USERPROFILE="$BOOT/user" TAJI_STORE_DIR="$BOOT/store" \
+        TAJI_HOME="$BOOT/home" TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 "$DIR/bin/taji" ||
+        { echo "stage.sh: the staged kernel did not boot" >&2; exit 1; }
+    kill "$PID"
+    wait "$PID" || true
+    cp "$BOOT"/state/indicators/cache/*.wasm "$DIR/indicators/" ||
+        { echo "stage.sh: the staged kernel compiled no bundled indicator" >&2; exit 1; }
+    rm -rf "$BOOT"
+else
+    echo "stage.sh: $OS's kernel does not run on $(uname -s): indicators/ left empty, its first boot compiles them"
+fi
+
 # A release build sets TAJI_COMMIT to the tagged commit.
 printf '%s\n' "${TAJI_COMMIT:-$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)}" > "$DIR/commit"
 
@@ -442,7 +462,7 @@ bash engine/crates/taji/scripts/secret_scan.sh "$DIR"
 
 echo "manifest:"
 # `wc -c`, not GNU find's -printf, so a Mac prints it too.
-(cd "$DIR" && find "${NOTICES[@]}" commit bin resources python bun plugins -type f | LC_ALL=C sort | while IFS= read -r f; do
+(cd "$DIR" && find "${NOTICES[@]}" commit bin resources python bun plugins indicators -type f | LC_ALL=C sort | while IFS= read -r f; do
     printf '%10s  %s\n' "$(wc -c < "$f" | tr -d ' ')" "$f"
 done)
 DONE=1

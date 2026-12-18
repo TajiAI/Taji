@@ -14,6 +14,13 @@ use taji_plugin::{Manifest, Refusal};
 #[path = "common/logs.rs"]
 mod logs;
 
+/// Moves the paused clock by `by`: past a first exit's owed delay.
+async fn advance(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
 fn runtime() -> Runtime {
     let home = std::env::var_os("TAJI_PYTHON").map_or_else(
         || PathBuf::from(env!("TAJI_CHECKOUT")).join(".python"),
@@ -421,14 +428,8 @@ fn a_restarted_worker_answers_no_module() {
         let gone = process.call("call", unloaded.clone()).await.unwrap_err();
         assert_eq!((gone.status, gone.error.as_str()), (502, "plugin_exited"));
 
-        let end = tokio::time::Instant::now() + HANG;
-        let refused = loop {
-            let refused = process.call("call", unloaded.clone()).await.unwrap_err();
-            if refused.error != "plugin_exited" || tokio::time::Instant::now() > end {
-                break refused;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
+        advance(Duration::from_secs(1)).await;
+        let refused = process.call("call", unloaded.clone()).await.unwrap_err();
         assert_eq!((refused.status, refused.error.as_str()), (404, "no_module"));
         let sum: i64 = w.call(&LANES, "add", json!([1, 2]), HANG).await.unwrap();
         assert_eq!(sum, 3);
@@ -478,13 +479,19 @@ def bars(ask):
     return []
 
 
+ended = asyncio.Event()
+
+
 @p.stream
 async def stream(sub):
     if sub["sub"] == "bad":
+        # Its waiters wake past this step, which sends its end.
+        ended.set()
         raise ValueError("boom")
-    while True:
+    await ended.wait()
+    for _ in range(3):
         p.push(sub["sub"], [])
-        await asyncio.sleep(0.1)
+    await asyncio.Event().wait()
 
 
 p.run()

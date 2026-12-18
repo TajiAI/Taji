@@ -2934,13 +2934,13 @@ mod tests {
     }
 
     /// The app's desks, `d1` Main and `d2` Options, as [`desks_of`].
-    fn desks(switch: Duration) -> Answer {
-        desks_of(&["Main", "Options"], switch)
+    fn desks() -> Answer {
+        desks_of(&["Main", "Options"])
     }
 
     /// The app's desks `d1`, `d2`, … named `names`, `d1` shown; `?q=` finds a
-    /// name whole, and a switch takes `switch`, then shows its desk.
-    fn desks_of(names: &[&str], switch: Duration) -> Answer {
+    /// name whole, and a switch shows its desk.
+    fn desks_of(names: &[&str]) -> Answer {
         let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
         let shown = Mutex::new("d1".to_string());
         Arc::new(move |request: Request| {
@@ -2972,7 +2972,6 @@ mod tests {
                 .filter(|id| rows.iter().any(|row| row["id"] == *id));
             match switched {
                 Some(id) => {
-                    std::thread::sleep(switch);
                     *shown.lock().unwrap() = id.to_string();
                     Reply::of(200, &json!({ "desk": id }))
                 }
@@ -2981,10 +2980,10 @@ mod tests {
         })
     }
 
-    /// [`desks`] at once, answering `GET /read/approvals` with `rows`.
+    /// [`desks`], answering `GET /read/approvals` with `rows`.
     #[cfg(unix)]
     fn approving(rows: Arc<Mutex<Value>>) -> Answer {
-        let desks = desks(Duration::ZERO);
+        let desks = desks();
         Arc::new(move |request: Request| match request.path.as_str() {
             "/read/approvals" => Reply::of(200, &*rows.lock().unwrap()),
             _ => desks(request),
@@ -3008,7 +3007,7 @@ mod tests {
     }
 
     fn serve(voices: &Arc<Voices>, agent: &Arc<Agent>) -> SocketAddr {
-        serve_with(voices, agent, desks(Duration::ZERO))
+        serve_with(voices, agent, desks())
     }
 
     /// The scripted adapter holding a chat on each of `desks`, and their sessions.
@@ -3089,7 +3088,7 @@ mod tests {
         );
         let rig = linked(&arm);
         let clock = frozen();
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, clock.clone()));
         ready(&mut socket);
         utter(&mut socket);
@@ -3169,7 +3168,7 @@ mod tests {
             ],
         );
         let rig = linked(&arm);
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, frozen()));
         ready(&mut socket);
         utter(&mut socket);
@@ -3209,7 +3208,7 @@ mod tests {
             ],
         );
         let rig = linked(&arm);
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, frozen()));
         ready(&mut socket);
         utter(&mut socket);
@@ -4355,7 +4354,7 @@ mod tests {
         );
         let rig = linked(&arm);
         let clock = frozen();
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, clock.clone()));
         ready(&mut socket);
         utter(&mut socket);
@@ -4502,19 +4501,22 @@ mod tests {
             ],
         );
         let rig = linked(&arm);
-        let addr = serve_with(&rig.voices, &agent, desks(Duration::from_millis(800)));
-        let mut socket = started(addr);
+        let (entered, switching) = std::sync::mpsc::channel();
+        let (free, freed) = std::sync::mpsc::channel::<()>();
+        let mut socket = started(serve_with(&rig.voices, &agent, held(entered, freed)));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 1);
+        switching.recv_timeout(HANG).unwrap();
         says(&mut socket, &json!({ "type": "start", "desk": "d1" }));
+        assert_eq!(next_of(&mut socket, "ready")["desk"], "d1");
+        free.send(()).unwrap();
         assert_eq!(inputs(&arm, 2)[1], result("c1", "Opened Options."));
         utter(&mut socket);
         let desks: Vec<Value> = (until_cut(&mut socket).into_iter())
             .filter(|header| header["type"] == "ready")
             .map(|header| header["desk"].clone())
             .collect();
-        assert_eq!(desks, ["d1"]);
+        assert_eq!(desks, [] as [Value; 0], "the late switch binds nothing");
     }
 
     #[cfg(unix)]
@@ -4742,12 +4744,7 @@ mod tests {
         );
         let rig = linked(&arm);
         let clock = frozen();
-        let mut socket = started(serve_on(
-            &rig.voices,
-            &agent,
-            desks(Duration::ZERO),
-            clock.clone(),
-        ));
+        let mut socket = started(serve_on(&rig.voices, &agent, desks(), clock.clone()));
         ready(&mut socket);
         utter(&mut socket);
         assert_eq!(closes(&mut socket).1, 1000);
@@ -4817,12 +4814,7 @@ mod tests {
         let mut builder = tokio::runtime::Builder::new_current_thread();
         builder.max_blocking_threads(2);
         let clock = frozen_on(builder);
-        let mut socket = started(serve_on(
-            &rig.voices,
-            &agent,
-            desks(Duration::ZERO),
-            clock.clone(),
-        ));
+        let mut socket = started(serve_on(&rig.voices, &agent, desks(), clock.clone()));
         ready(&mut socket);
         let (free, freed) = std::sync::mpsc::channel::<()>();
         clock.spawn_blocking(move || freed.recv());
@@ -4878,12 +4870,7 @@ mod tests {
         let mut builder = tokio::runtime::Builder::new_current_thread();
         builder.max_blocking_threads(2);
         let clock = frozen_on(builder);
-        let mut socket = started(serve_on(
-            &rig.voices,
-            &agent,
-            desks(Duration::ZERO),
-            clock.clone(),
-        ));
+        let mut socket = started(serve_on(&rig.voices, &agent, desks(), clock.clone()));
         ready(&mut socket);
         let (free, freed) = std::sync::mpsc::channel::<()>();
         clock.spawn_blocking(move || freed.recv());
@@ -5113,7 +5100,7 @@ mod tests {
     /// (a conversation slow to open); `entered` sends once it holds.
     #[cfg(unix)]
     fn held(entered: std::sync::mpsc::Sender<()>, freed: std::sync::mpsc::Receiver<()>) -> Answer {
-        let (desks, freed) = (desks(Duration::ZERO), Mutex::new(freed));
+        let (desks, freed) = (desks(), Mutex::new(freed));
         Arc::new(move |request: Request| {
             let reply = desks(request.clone());
             if request.path == "/verb/desk/d2/switch" {
@@ -5247,7 +5234,7 @@ mod tests {
         );
         let rig = linked(&arm);
         let clock = frozen();
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, clock.clone()));
         ready(&mut socket);
         utter(&mut socket);
@@ -5269,7 +5256,7 @@ mod tests {
         );
         let rig = linked(&arm);
         let clock = frozen();
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, clock.clone()));
         ready(&mut socket);
         utter(&mut socket);
@@ -5360,7 +5347,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_step_is_told_30_s_after_the_hand_off_and_the_same_step_30_s_after_that() {
-        let s = stepping(true, desks(Duration::ZERO), finishing());
+        let s = stepping(true, desks(), finishing());
         s.step("read");
         s.advance(PROGRESS_EVERY - Duration::from_secs(1));
         only(&s.arm, 3);
@@ -5373,7 +5360,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_changed_step_is_told_as_the_new_step() {
-        let s = stepping(true, desks(Duration::ZERO), finishing());
+        let s = stepping(true, desks(), finishing());
         s.step("read");
         s.advance(PROGRESS_EVERY);
         assert_eq!(inputs(&s.arm, 4)[3], progress("reading"));
@@ -5409,7 +5396,7 @@ mod tests {
     fn an_answer_drops_a_progress_cue_still_waiting() {
         let mut s = stepping(
             true,
-            desks(Duration::ZERO),
+            desks(),
             vec![
                 ("result", Vec::new()),
                 ("audio", vec![Output::Spoke("Still on it.".into())]),
@@ -5438,7 +5425,7 @@ mod tests {
     fn a_progress_cue_due_while_one_waits_replaces_it() {
         let mut s = stepping(
             true,
-            desks(Duration::ZERO),
+            desks(),
             vec![
                 ("result", Vec::new()),
                 ("audio", vec![Output::Done]),
@@ -5462,7 +5449,7 @@ mod tests {
     fn progress_turned_off_stops_the_cues() {
         let mut s = stepping(
             true,
-            desks(Duration::ZERO),
+            desks(),
             vec![
                 ("result", vec![Output::Done]),
                 (
@@ -5489,7 +5476,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_cue_is_told_while_progress_is_off() {
-        let s = stepping(false, desks(Duration::ZERO), finishing());
+        let s = stepping(false, desks(), finishing());
         s.step("read");
         s.advance(PROGRESS_EVERY * 2);
         only(&s.arm, 3);
@@ -5502,7 +5489,7 @@ mod tests {
         let arm = played("alpha", "Alpha", script);
         let rig = linked(&arm);
         let clock = frozen();
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, clock.clone()));
         ready(&mut socket);
         Stepping {
@@ -5577,7 +5564,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_check_is_told_while_a_hand_offs_chat_works_and_it_comes_a_quiet_minute_after() {
-        let s = stepping(false, desks(Duration::ZERO), finishing());
+        let s = stepping(false, desks(), finishing());
         s.advance(IDLE_CHECK * 2);
         only(&s.arm, 3);
         crate::agent::tests::turn(&s.agent, &s.session, "end");
@@ -5770,7 +5757,7 @@ mod tests {
             ],
         );
         let rig = linked(&arm);
-        let app = desks(Duration::ZERO);
+        let app = desks();
         let mut socket = started(serve_on(&rig.voices, &agent, app, frozen()));
         ready(&mut socket);
         crate::agent::tests::turn(&agent, &sessions[0], "is AAPL up");
@@ -5808,7 +5795,7 @@ mod tests {
         script.push(("result", vec![Output::Done]));
         let arm = played("alpha", "Alpha", script);
         let rig = linked(&arm);
-        let app = desks_of(&names, Duration::ZERO);
+        let app = desks_of(&names);
         let mut socket = started(serve_with(&rig.voices, &agent, app));
         ready(&mut socket);
         utter(&mut socket);
@@ -5872,12 +5859,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let addr = serve_on(
-            &rig.voices,
-            &agent,
-            desks(Duration::ZERO),
-            rt.handle().clone(),
-        );
+        let addr = serve_on(&rig.voices, &agent, desks(), rt.handle().clone());
 
         rt.block_on(async {
             async fn next_header(
