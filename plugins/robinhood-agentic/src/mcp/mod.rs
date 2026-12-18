@@ -145,6 +145,11 @@ pub const CLIENT_ID: &str = "client_id";
 pub const REFRESH_TOKEN: &str = "refresh_token";
 pub const ACCESS_TOKEN: &str = "access_token";
 
+/// Quote holds a class keeps (equities, crypto pairs): three chunks of
+/// [`MAX_SYMBOLS_PER_QUOTE`], rotated a chunk a tick so each symbol is asked
+/// every 1.5 s at 2 calls a second.
+pub const MAX_QUOTE_HOLDS: usize = 60;
+
 /// The vendor's own cap on symbols per `get_equity_quotes` call. Above it the
 /// venue omits `closes` from every row (measured 2026-08-21), which is a silent
 /// degradation rather than a refusal, so the chunking is ours.
