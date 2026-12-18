@@ -247,6 +247,33 @@ impl Shared {
     }
 
     /// Whether the window runs: started and not stopped.
+    /// Whether Chrome's profile for the window exists, which holds Robinhood's sign-in.
+    pub(crate) fn signed_in(&self) -> bool {
+        self.dir.join("profile").exists()
+    }
+
+    /// Removes the profile and layout once the window's task has ended, which closes Taji's Chrome; an error,
+    /// removing nothing, if it still runs after 10 s.
+    pub(crate) async fn sign_out(&self) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.running() {
+            if Instant::now() >= deadline {
+                return Err(
+                    "Chrome still holds the Legend profile; quit it and sign out again".into(),
+                );
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+        let gone = |path: PathBuf| match std::fs::remove_dir_all(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => std::fs::remove_file(&path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        };
+        gone(self.dir.join("profile"))
+            .and_then(|()| gone(self.dir.join("layout")))
+            .map_err(|e| format!("could not remove the Legend profile: {e}"))
+    }
+
     pub(crate) fn running(&self) -> bool {
         locked(&self.task).is_some()
     }
@@ -1487,6 +1514,59 @@ mod tests {
             },
             |_| {},
         );
+    }
+
+    #[test]
+    fn signed_in_is_whether_the_window_profile_exists() {
+        let (shared, dir) = window(&Arc::default());
+        assert!(!shared.signed_in());
+        std::fs::create_dir_all(dir.path().join("robinhood-window/profile")).unwrap();
+        assert!(shared.signed_in());
+    }
+
+    /// A profile holding Chrome's `SingletonLock`, and a layout.
+    fn locked_profile(dir: &tempfile::TempDir) -> PathBuf {
+        keep_layout(dir);
+        let root = dir.path().join("robinhood-window");
+        std::fs::create_dir_all(root.join("profile")).unwrap();
+        std::fs::write(root.join("profile/SingletonLock"), "").unwrap();
+        root
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sign_out_removes_the_profile_and_layout_once_chrome_lets_go() {
+        let (shared, dir) = window(&Arc::default());
+        let root = locked_profile(&dir);
+        *locked(&shared.task) = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
+        let later = shared.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_secs(2)).await;
+            later.stop();
+        });
+        shared.sign_out().await.unwrap();
+        assert!(!root.join("profile").exists() && !root.join("layout").exists());
+        assert!(!shared.signed_in());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sign_out_while_the_window_still_runs_removes_nothing() {
+        let (shared, dir) = window(&Arc::default());
+        let root = locked_profile(&dir);
+        *locked(&shared.task) = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
+        let err = shared.sign_out().await.unwrap_err();
+        assert_eq!(
+            err,
+            "Chrome still holds the Legend profile; quit it and sign out again"
+        );
+        assert!(root.join("profile").exists() && root.join("layout").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_lock_with_no_window_running_is_removed() {
+        let (shared, dir) = window(&Arc::default());
+        let root = locked_profile(&dir);
+        shared.sign_out().await.unwrap();
+        assert!(!root.join("profile").exists() && !root.join("layout").exists());
     }
 
     /// The window on, over `chrome`, its task running.

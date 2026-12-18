@@ -688,6 +688,21 @@ impl Source for RobinhoodAgentic {
         window.down().map(plugin::OptionState::Down)
     }
 
+    fn option_signed_in(&self, key: &str) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| key == "window" && window.signed_in())
+    }
+
+    async fn option_sign_out(&self, key: &str) -> Result<(), VendorError> {
+        let (Some(window), "window") = (&self.window, key) else {
+            return Err(VendorError::NoSource(
+                "robinhood-agentic does not sign out".into(),
+            ));
+        };
+        window.sign_out().await.map_err(VendorError::Vendor)
+    }
+
     /// The seated session's budgets, under its login's label: none while
     /// unseated. The hub's stream slots are added by the caller.
     fn rate_limits(&self) -> Vec<(String, Vec<taji_plugin::vendor::brokerage::queue::Spend>)> {
