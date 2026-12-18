@@ -23,7 +23,7 @@ The rules a change to `ui/`, `window/`, `packages/` or `plugins/*/ui` works to: 
 
 | Subject | Rule | Held by |
 |---|---|---|
-| Theme | One dark theme, `:root` (neutral grey grounds, `--up`/`--down` performance). The accent, Buy's colour, is gold, sky, iris or graphite (`data-accent`); `.warm` (the gate, the welcome) keeps its own palette | `ui/src/tokens.test.ts` |
+| Theme | One dark theme, `:root` (neutral grey grounds, `--up`/`--down` performance). The accent, Buy's colour, is gold; `.warm` (the gate, the welcome) keeps its own palette | `ui/src/tokens.test.ts` |
 | Literals | Colour, type, radius, duration and shadow are `tokens.css` tokens, never literals; structural sizes are literal | `ui/src/patterns.test.ts` |
 | Fonts | Geist (`--sans`) and, for code and keys, Geist Mono (`--mono`), self-hosted in `packages/kit/fonts.css`; every number tabular; base 14px | `packages/kit/fonts.test.ts` (tabular) |
 | Type | `--fs-page-*` for a surface read at arm's length (the welcome, Connections, any full-window page), `--fs-micro` to `--fs-figure` (11px floor) in the shell's chrome | review |

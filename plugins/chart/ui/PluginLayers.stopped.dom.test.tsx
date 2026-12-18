@@ -38,7 +38,7 @@ const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { useLayers } = await import("./PluginLayers");
 const { signal } = await import("./frames");
-const { paletteAt } = await import("./palette");
+const { documentPalette } = await import("./palette");
 const [leased, hidden, camera, canvas, foot] = [[] as Leased[], new Set<string>(), signal(), { current: null }, { bands: new Map(), total: 0 }];
 
 const real = globalThis.fetch;
@@ -63,7 +63,7 @@ test("a stopped custom layer names its plugin's row to its builder, says the sto
   const view = { view: { x0: OPEN * 1000, x1: (OPEN + 900) * 1000, y0: 90, y1: 110 }, lod: { msPerPx: 1000, pricePerPx: 0.01 } };
   let drawn: Drawn[] = [];
   function Probe() {
-    drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: BOUND, leased, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: paletteAt(""), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot });
+    drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: BOUND, leased, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot });
     return null;
   }
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });

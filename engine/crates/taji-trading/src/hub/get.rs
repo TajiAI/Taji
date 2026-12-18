@@ -627,6 +627,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
         reason: "bars take a timeframe".into(),
     })?;
     super::read::sessioned(g, timeframe)?;
+    let grants = &plane.grants();
     let basis = compose::basis(g, policy);
     let members: Vec<Vec<Member>> = (g.symbols.iter())
         .map(|symbol| compose::members(plane, store, g, policy, symbol, (to, now)))
@@ -636,7 +637,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
     let plans = || -> Vec<(&Subject, Plan)> {
         (g.symbols.iter())
             .map(|symbol| {
-                let plan = compose::plan(store, g, policy, symbol, (to, now), &[]);
+                let plan = compose::plan(store, g, policy, symbol, (to, now), &[], grants);
                 (symbol, plan)
             })
             .collect()
@@ -653,7 +654,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
             let (mut parts, mut lost) = (Vec::new(), Vec::new());
             let filled = compose::fill(plane, store, g, policy, symbol, (to, now), members).await?;
             let asking = compose::asking(members, &filled.refused);
-            let plan = compose::plan(store, g, policy, symbol, (to, now), &asking);
+            let plan = compose::plan(store, g, policy, symbol, (to, now), &asking, grants);
             let missing = |error| Missing {
                 product: DataProduct::Bars,
                 symbol: symbol.clone(),
@@ -765,6 +766,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
                                                 provider,
                                                 (&symbol.key(), class, g.session_for(class)),
                                                 Interval::of_item(timeframe, symbol),
+                                                grants,
                                                 series.fetched_at_utc,
                                             )
                                     })
@@ -786,8 +788,8 @@ async fn bars<P: HistoryPlane + ?Sized>(
             };
             let asked = tail.symbol.clone();
             let at = read_at(g, &asked, timeframe, tail.from, to)?;
-            let plan = compose::plan(store, g, policy, &asked, (tail.from, now), &[]);
-            match read_one(store, &held, policy, &asked, &plan, at) {
+            let plan = compose::plan(store, g, policy, &asked, (tail.from, now), &[], grants);
+            match read_one(store, &held, policy, &asked, &plan, (grants, at)) {
                 Ok(part) => answer.parts.push(part),
                 Err(error) => answer.missing.push(Missing {
                     product: DataProduct::Bars,
@@ -918,7 +920,7 @@ fn read_one(
     policy: &Policy,
     symbol: &Subject,
     plan: &Plan,
-    now: i64,
+    (grants, now): (&super::grants::Grants, i64),
 ) -> Result<Part, ReadError> {
     let provider = plan.runs.first().and_then(|(provider, ..)| *provider);
     let one = one(ask, symbol, Some(compose::basis(ask, policy)));
@@ -927,7 +929,9 @@ fn read_one(
         store_only: true,
         ..*policy
     };
-    super::read::sole_part(super::read::held_bars_at(store, &one, &pinned, false, now))
+    super::read::sole_part(super::read::held_bars_at(
+        store, &one, &pinned, false, grants, now,
+    ))
 }
 
 /// The instant a read ending at a live tail starting `from_utc` is read as

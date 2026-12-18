@@ -139,16 +139,8 @@ async fn stream() {
     let _quotes = stream
         .subscribe(Service::LevelOneEquities, &aapl)
         .expect("subscribed");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     // The GET, the handshake, `LOGIN` and `SUBS`.
-    while up.sent().await.len() < 4 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the streamer logs in and subscribes"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    golden(&golden_at("stream"), &up.sent().await);
+    golden(&golden_at("stream"), &up.heard(4).await);
 }
 
 /// A streamer URL on a host the login was not granted: the socket opens, but

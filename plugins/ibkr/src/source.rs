@@ -3748,7 +3748,8 @@ mod tests {
     /// A FakeTws print that `Last` excludes (unreported or zero-price halt
     /// marker) is `Some(false)` and never judged by a `Judge::Tick` stop; a
     /// regular print is `Some(true)` and reaches the stop.
-    #[tokio::test]
+    // Paused, so the wait for the stream's subscribe takes no real time.
+    #[tokio::test(start_paused = true)]
     async fn a_fake_tws_excluded_print_never_reaches_a_tick_stop() {
         use crate::fake::FakeTws;
         use taji_brokerage::Update;

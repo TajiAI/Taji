@@ -72,7 +72,7 @@ The `main` ruleset is a GitHub setting, not a file in the tree: it takes squash 
 
 ## What scans the code?
 
-`codeql.yml` runs GitHub's CodeQL. A pull request scans the workflows, Go, JavaScript and TypeScript, and Python, a few minutes each; Rust, about 40 minutes on a standard runner, is scanned on each push to `main` and weekly. A newer push to a pull request cancels its scan. Its alerts are no merge gate.
+`codeql.yml` runs GitHub's CodeQL. A pull request scans the workflows, Go, JavaScript and TypeScript, and Python, a few minutes each; Rust, about 40 minutes on a standard runner, is scanned on each push to `main` and weekly. A newer push to a pull request or to `main` cancels the scan before it. Its alerts are no merge gate.
 
 ## What runs on a fork's pull request?
 

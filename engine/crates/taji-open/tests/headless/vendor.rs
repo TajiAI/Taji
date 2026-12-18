@@ -13,8 +13,8 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{
@@ -64,7 +64,7 @@ pub struct Vendor {
     /// `127.0.0.1:<port>`, as a manifest names it.
     pub at: String,
     answers: Arc<Mutex<HashMap<String, Value>>>,
-    heard: Arc<Mutex<Vec<Request>>>,
+    heard: Arc<(Mutex<Vec<Request>>, Condvar)>,
 }
 
 impl Vendor {
@@ -92,7 +92,18 @@ impl Vendor {
 
     /// Each connection's request, as far as it arrived.
     pub fn heard(&self) -> Vec<Request> {
-        self.heard.lock().unwrap().clone()
+        self.heard.0.lock().unwrap().clone()
+    }
+
+    /// [`Vendor::heard`] once it holds `n` requests, within [`kernel::HANG`].
+    pub fn heard_at_least(&self, n: usize) -> Vec<Request> {
+        let (heard, more) = &*self.heard;
+        let (heard, _) = more
+            .wait_timeout_while(heard.lock().unwrap(), super::kernel::HANG, |heard| {
+                heard.len() < n
+            })
+            .unwrap();
+        heard.clone()
     }
 
     fn answer(&self, stream: TcpStream) {
@@ -101,7 +112,8 @@ impl Vendor {
         };
         let (request, whole) = read(&mut reader);
         if !request.head.is_empty() {
-            self.heard.lock().unwrap().push(request.clone());
+            self.heard.0.lock().unwrap().push(request.clone());
+            self.heard.1.notify_all();
         }
         if !whole {
             return;
@@ -194,11 +206,7 @@ fn a_request_cut_short_is_heard_as_far_as_it_arrived() {
         let mut stream = TcpStream::connect(&vendor.at).unwrap();
         stream.write_all(cut.as_bytes()).unwrap();
     }
-    let until = Instant::now() + Duration::from_secs(5);
-    while vendor.heard().len() < 2 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let heard = vendor.heard();
+    let heard = vendor.heard_at_least(2);
     let body = (heard.iter()).find(|r| r.holds("cut-in-body"));
     assert_eq!(body.map(|r| r.body.as_str()), Some("abc"), "{heard:?}");
     assert!(heard.iter().any(|r| r.holds("cut-in-head")), "{heard:?}");

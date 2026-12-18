@@ -1028,6 +1028,7 @@ fn history_ask(ask: &Unit, provider: Option<ProviderId>) -> Result<HistoryAsk, T
 pub(crate) fn uncovered(
     ask: &Unit,
     provider: ProviderId,
+    grants: &grants::Grants,
     store: &Store,
     now: i64,
 ) -> Option<(i64, i64)> {
@@ -1052,6 +1053,7 @@ pub(crate) fn uncovered(
             held.as_ref(),
             interval,
             provider,
+            grants,
             (&symbol, history.class().ok()?, history.session),
             (history.from, history.to),
             now,
@@ -1088,7 +1090,13 @@ pub(crate) fn gap(held: Option<(i64, i64)>, from: i64, to: i64) -> Option<(i64, 
 /// ask with no reusable stored answer the day a metered provider sells, or a
 /// contract listing's range.
 #[must_use]
-fn unpaid(ask: &Unit, provider: ProviderId, store: &Store, now: i64) -> Option<(i64, i64)> {
+fn unpaid(
+    ask: &Unit,
+    provider: ProviderId,
+    grants: &grants::Grants,
+    store: &Store,
+    now: i64,
+) -> Option<(i64, i64)> {
     let listing = match ask.product {
         DataProduct::Instrument => matches!(ask.asked, Some(Subject::Parent { .. })),
         DataProduct::Search => lists(ask) && ask.class == InstrumentClass::Future,
@@ -1100,7 +1108,7 @@ fn unpaid(ask: &Unit, provider: ProviderId, store: &Store, now: i64) -> Option<(
     }
     let day = || taji_plugin::vendor::read::point_span(ask, now);
     match kept(ask, provider) {
-        Kept::Range => uncovered(ask, provider, store, now),
+        Kept::Range => uncovered(ask, provider, grants, store, now),
         Kept::Through => Some(ask.from.zip(ask.to).unwrap_or_else(day)),
         Kept::Now if stored_at(ask, provider, now).is_some() => None,
         Kept::Now if vendor_past(ask, provider, now) => Some(range.unwrap_or_else(day)),
@@ -1125,10 +1133,16 @@ fn vendor_past(ask: &Unit, provider: ProviderId, now: i64) -> bool {
 /// Where `provider` would answer `ask` from: the store for a range it holds
 /// whole, a now-only provider's past, or a reusable now answer; else the
 /// vendor.
-fn would_serve(ask: &Unit, provider: ProviderId, store: &Store, now: i64) -> Source {
+fn would_serve(
+    ask: &Unit,
+    provider: ProviderId,
+    grants: &grants::Grants,
+    store: &Store,
+    now: i64,
+) -> Source {
     match kept(ask, provider) {
         Kept::Range if ask.from.is_some() && ask.to.is_some() => {
-            match uncovered(ask, provider, store, now) {
+            match uncovered(ask, provider, grants, store, now) {
                 None => Source::Store,
                 Some(_) => Source::Vendor,
             }
@@ -2392,6 +2406,7 @@ impl Hub {
         empty: impl Fn(&T) -> bool,
     ) -> Vec<Walked<T>> {
         let now = taji_types::clock::now().as_second();
+        let grants = &self.grants();
         let (product, class) = (asks[0].product, asks[0].class);
         let mut out: Vec<Option<Walked<T>>> = asks.iter().map(|_| None).collect();
         let mut trail: Vec<Vec<Tried>> = (asks.iter())
@@ -2437,7 +2452,7 @@ impl Hub {
                 }
                 if !buy
                     && metered(provider)
-                    && let Some((from, to)) = unpaid(ask, provider, store, now)
+                    && let Some((from, to)) = unpaid(ask, provider, grants, store, now)
                 {
                     if named.is_some() {
                         let refusal = ProductRefusal::FetchFirst { provider, from, to };
@@ -2587,6 +2602,7 @@ impl Hub {
         store: &Store,
     ) -> Result<(ProviderId, Decimal, Source), Refused> {
         let now = taji_types::clock::now().as_second();
+        let grants = &self.grants();
         let mut skipped = Vec::new();
         let policy = Policy {
             provider: named,
@@ -2604,8 +2620,8 @@ impl Hub {
                 skipped.push((provider, now_only_why(ask.product, provider, at)));
                 continue;
             }
-            let source = would_serve(&scan_of(provider, ask), provider, store, now);
-            if !metered(provider) || unpaid(ask, provider, store, now).is_none() {
+            let source = would_serve(&scan_of(provider, ask), provider, grants, store, now);
+            if !metered(provider) || unpaid(ask, provider, grants, store, now).is_none() {
                 return Ok((provider, Decimal::ZERO, source));
             }
             let windows: Vec<Unit> = match (kept(ask, provider), ask.from, ask.to) {
@@ -2799,7 +2815,7 @@ async fn source_quote(
     ask: &Unit,
     now: i64,
 ) -> Result<Decimal, TradingError> {
-    if !metered(provider) || unpaid(ask, provider, &hub.store, now).is_none() {
+    if !metered(provider) || unpaid(ask, provider, &hub.grants(), &hub.store, now).is_none() {
         return Ok(Decimal::ZERO);
     }
     match hub.plugin(provider) {
@@ -4763,7 +4779,13 @@ mod tests {
         let head = ask(DataProduct::Earnings, Some(quarter(5)), Some(quarter(3)));
         assert!(held_range(&head, Some(taji_robinhood::provider()), &store).is_none());
         assert_eq!(
-            uncovered(&head, taji_robinhood::provider(), &store, SATURDAY),
+            uncovered(
+                &head,
+                taji_robinhood::provider(),
+                &grants::Grants::default(),
+                &store,
+                SATURDAY
+            ),
             Some((quarter(5), quarter(3)))
         );
     }
@@ -4809,7 +4831,13 @@ mod tests {
             "the gap is held"
         );
         assert_eq!(
-            uncovered(&gap, taji_robinhood::provider(), &store, SATURDAY),
+            uncovered(
+                &gap,
+                taji_robinhood::provider(),
+                &grants::Grants::default(),
+                &store,
+                SATURDAY
+            ),
             Some((quarter(7) + DAY, quarter(3)))
         );
         assert_eq!(
@@ -5009,7 +5037,13 @@ mod tests {
         );
         assert_eq!(log.borrow().len(), 2, "no whole-span refetch");
         assert_eq!(
-            uncovered(&wider, taji_databento::provider(), &store, i64::MAX),
+            uncovered(
+                &wider,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                i64::MAX
+            ),
             Some((start, start + 6 * DAY))
         );
     }
@@ -5639,7 +5673,13 @@ mod tests {
         let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
         let news = ask(DataProduct::News, Some(start), Some(start + 5 * DAY));
         assert_eq!(
-            uncovered(&news, taji_databento::provider(), &store, i64::MAX),
+            uncovered(
+                &news,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                i64::MAX
+            ),
             Some((start, start + 5 * DAY))
         );
         serve_range(
@@ -5651,12 +5691,24 @@ mod tests {
         )
         .expect("bought");
         assert_eq!(
-            uncovered(&news, taji_databento::provider(), &store, i64::MAX),
+            uncovered(
+                &news,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                i64::MAX
+            ),
             None
         );
         let wider = ask(DataProduct::News, Some(start), Some(start + 7 * DAY));
         assert_eq!(
-            uncovered(&wider, taji_databento::provider(), &store, i64::MAX),
+            uncovered(
+                &wider,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                i64::MAX
+            ),
             Some((start + 5 * DAY, start + 7 * DAY))
         );
         assert!(metered(taji_databento::provider()) && !metered(taji_alpaca::provider()));
@@ -5674,6 +5726,7 @@ mod tests {
             uncovered(
                 &ask(DataProduct::Quotes, None, None),
                 taji_databento::provider(),
+                &grants::Grants::default(),
                 &store,
                 i64::MAX
             ),
@@ -5694,7 +5747,13 @@ mod tests {
         };
         let now = TUESDAY_RTH;
         assert_eq!(
-            unpaid(&chains, taji_databento::provider(), &store, now),
+            unpaid(
+                &chains,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                now
+            ),
             Some(taji_plugin::vendor::read::point_span(&chains, now))
         );
         let calls = std::cell::Cell::new(0);
@@ -5705,23 +5764,51 @@ mod tests {
         serve_now(&chains, taji_databento::provider(), &store, now, &fetch).expect("bought");
         let hours = now + 5 * 3_600;
         assert_eq!(
-            unpaid(&chains, taji_databento::provider(), &store, hours),
+            unpaid(
+                &chains,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                hours
+            ),
             None
         );
         let forced = Unit {
             refresh: true,
             ..chains.clone()
         };
-        assert!(unpaid(&forced, taji_databento::provider(), &store, hours).is_some());
+        assert!(
+            unpaid(
+                &forced,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                hours
+            )
+            .is_some()
+        );
         let held =
             serve_now(&chains, taji_databento::provider(), &store, hours, &fetch).expect("held");
         assert_eq!(held["source"], "cache");
         assert_eq!(
-            would_serve(&chains, taji_databento::provider(), &store, hours),
+            would_serve(
+                &chains,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                hours
+            ),
             Source::Store
         );
         assert!(
-            unpaid(&chains, taji_databento::provider(), &store, now + DAY).is_some(),
+            unpaid(
+                &chains,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                now + DAY
+            )
+            .is_some(),
             "a session opened since"
         );
         let next = serve_now(
@@ -5763,7 +5850,13 @@ mod tests {
             )
         };
         assert_eq!(
-            unpaid(&month, taji_databento::provider(), &store, SATURDAY),
+            unpaid(
+                &month,
+                taji_databento::provider(),
+                &grants::Grants::default(),
+                &store,
+                SATURDAY
+            ),
             None
         );
         let week = Unit {
@@ -5851,7 +5944,10 @@ mod tests {
                 .contains(&now_only_why(DataProduct::CorporateActions, ibkr, end)),
             "{refused}"
         );
-        assert_eq!(unpaid(&span, ibkr, &store, SATURDAY), None);
+        assert_eq!(
+            unpaid(&span, ibkr, &grants::Grants::default(), &store, SATURDAY),
+            None
+        );
         store
             .append(&key(&span, ibkr), end - 10, &json!({ "rows": [] }))
             .expect("stored");
@@ -5861,7 +5957,10 @@ mod tests {
             (body["source"].clone(), body["fetched_at_utc"].clone()),
             (json!("cache"), json!(end - 10))
         );
-        assert_eq!(would_serve(&span, ibkr, &store, SATURDAY), Source::Store);
+        assert_eq!(
+            would_serve(&span, ibkr, &grants::Grants::default(), &store, SATURDAY),
+            Source::Store
+        );
     }
 
     /// A Databento `statistics` span stays a stored range.

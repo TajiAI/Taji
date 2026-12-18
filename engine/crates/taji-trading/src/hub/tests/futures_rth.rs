@@ -424,7 +424,8 @@ fn every_entry_reads_the_rth_view() {
         tuesday(),
     );
     let fetched = bars(&hub, &g);
-    let held = super::read::held_bars_at(&hub.store, &g, &store_only(), true, now()).expect("held");
+    let held = super::read::held_bars_at(&hub.store, &g, &store_only(), true, &hub.grants(), now())
+        .expect("held");
     assert_eq!(bars_of(&held.parts[0]), fetched);
     assert_eq!(
         fetched.last().map(|bar| bar.time),
@@ -514,7 +515,8 @@ fn a_cut_rth_tail_keeps_its_short_last_bar() {
         let (_tmp, hub, _) = week_hub(&runtime);
         assert_eq!(stamps(&bars(&hub, &g)), want, "get to {}", g.to);
         let held =
-            super::read::held_bars_at(&hub.store, &g, &store_only(), true, now()).expect("held");
+            super::read::held_bars_at(&hub.store, &g, &store_only(), true, &hub.grants(), now())
+                .expect("held");
         assert_eq!(stamps(&bars_of(&held.parts[0])), want, "held to {}", g.to);
     }
 }
@@ -538,7 +540,14 @@ fn a_refused_side_keeps_the_rth_fold() {
         let got =
             (fresh.get(&g, &Policy::default(), now()).block()).map(|got| got.expect("no miss"));
         fresh.store.settled().expect("landed");
-        let held = super::read::held_bars_at(&fresh.store, &g, &store_only(), true, now());
+        let held = super::read::held_bars_at(
+            &fresh.store,
+            &g,
+            &store_only(),
+            true,
+            &fresh.grants(),
+            now(),
+        );
         let (_tmp, fresh, vendor) = week_hub(&runtime);
         *lock(&vendor.refused) = Some(it("equity:AAPL"));
         let fetched = (fresh.fetch_at(&g, &Policy::default(), &Paid::default(), now())).block();
@@ -591,7 +600,8 @@ fn a_running_rth_bar_is_kept_uncut_alone() {
     let (open, running) = (et("2026-09-15", 9, 30), et("2026-09-15", 10, 0));
     assert_eq!(stamps(&bars_of(part)), [open, running]);
     assert_eq!(part.through_utc, Some(t));
-    let held = super::read::held_bars_at(&hub.store, &g, &store_only(), true, t).expect("held");
+    let held = super::read::held_bars_at(&hub.store, &g, &store_only(), true, &hub.grants(), t)
+        .expect("held");
     assert_eq!(stamps(&bars_of(&held.parts[0])), [open]);
     let (_tmp, fetcher, _) = week_hub(&runtime);
     at(&fetcher, t);

@@ -54,8 +54,7 @@ pub fn gaps(
 /// The runs of `on`'s `tf` bars its session calendar expects inside `vouched`
 /// between the first and last of `shown` (bar starts) that `shown` lacks:
 /// three bars or more below 5m, one at 5m and above, one session at D/W/M.
-/// A thin series (under [`DENSE_PCT`] of its expected bars shown, or fewer
-/// than [`JUDGED`] expected) has none: its silence is quiet trading.
+/// A thin series ([`dense`]) has none: its silence is quiet trading.
 #[must_use]
 pub fn suspect(
     shown: &[i64],
@@ -83,7 +82,7 @@ pub fn suspect(
         .iter()
         .filter(|(start, _)| shown.contains(start))
         .count();
-    if expected.len() < JUDGED || present * 100 < expected.len() * DENSE_PCT {
+    if !dense(expected.len(), present) {
         return Vec::new();
     }
     let least = if tf.is_intraday() && tf.seconds() < 300 {
@@ -115,11 +114,22 @@ pub fn suspect(
     runs
 }
 
+/// Whether a series showing `present` of its `expected` bars is dense: at
+/// least [`DENSE_PCT`] of them, of [`JUDGED`] expected or more.
+pub(crate) fn dense(expected: usize, present: usize) -> bool {
+    expected >= JUDGED && present * 100 >= expected * DENSE_PCT
+}
+
 /// Each `[start, end)` of the `tf` bars `on`'s calendar expects starting in
 /// `[lo, hi]`: an intraday one inside its [`super::chart_session`], counted from
 /// its open and cut at its close; a D/W/M one per bucket of session days,
 /// ending after its last; none for a class with no calendar but crypto's.
-fn expected((symbol, class, session): On<'_>, tf: Timeframe, lo: i64, hi: i64) -> Vec<(i64, i64)> {
+pub(crate) fn expected(
+    (symbol, class, session): On<'_>,
+    tf: Timeframe,
+    lo: i64,
+    hi: i64,
+) -> Vec<(i64, i64)> {
     let mut bars = Vec::new();
     if tf.is_intraday() {
         let step = tf.seconds();

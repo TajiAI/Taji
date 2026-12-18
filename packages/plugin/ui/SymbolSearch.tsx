@@ -10,6 +10,7 @@
 // the last picks show. A future's row opens on its contracts
 // (`get/search?contracts=<root>`); under Futures a root so listed shows open. Picking a root
 // charts its continuous row from that same read, else opens its contracts.
+// Its foot credits the logos' source, whose terms want a visible link where its logos show.
 import { Combobox } from "@base-ui/react/combobox";
 import { Dialog } from "@base-ui/react/dialog";
 import { Check, ChevronDown, Crosshair, Plus, Search, Trash2, X } from "lucide-react";
@@ -620,19 +621,24 @@ export default function SymbolSearch({
             {/* The combobox's own hidden text input makes two fields, which blocks Enter's implicit submit without a default button. */}
             <button type="submit" hidden />
           </form>
-          {add && closers.length > 0 && (
-            <div className="sr-foot">
-              {closers.map((chord, at) => (
-                <Fragment key={chord}>
-                  {at > 0 && " or "}
-                  {keyChips(chord).map((chip) => (
-                    <kbd key={chip}>{chip}</kbd>
-                  ))}
-                </Fragment>
-              ))}{" "}
-              to add symbol and close dialog
-            </div>
-          )}
+          <div className="sr-foot" data-add={(add && closers.length > 0) || undefined}>
+            {add && closers.length > 0 && (
+              <span>
+                {closers.map((chord, at) => (
+                  <Fragment key={chord}>
+                    {at > 0 && " or "}
+                    {keyChips(chord).map((chip) => (
+                      <kbd key={chip}>{chip}</kbd>
+                    ))}
+                  </Fragment>
+                ))}{" "}
+                to add symbol and close dialog
+              </span>
+            )}
+            <a className="sr-credit" data-eid="search.logos" href="https://www.allinvestview.com/tools/ticker-logos/" target="_blank">
+              Logos by AllInvestView
+            </a>
+          </div>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

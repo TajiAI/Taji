@@ -4,11 +4,9 @@
 //! `account`, `trades`, `analytics`, `plans` and the book. A resting order sits far from the fake's last (101.15), so no
 //! session and no wall clock decides whether it fills.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{Value, json};
 
-use super::kernel::{HANG, Kernel};
+use super::kernel::Kernel;
 use super::{boot, boot_at, boot_in, boot_with};
 
 pub const COVERS: &[(&str, fn())] = &[
@@ -56,17 +54,9 @@ impl Kernel {
         said
     }
 
-    /// `read(path)` once `done` holds of it, within `HANG`.
+    /// `read(path)` once `done` holds of it, read again on each change.
     pub(super) fn until(&self, path: &str, done: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + HANG;
-        loop {
-            let said = self.read(path);
-            if done(&said) {
-                return said;
-            }
-            assert!(Instant::now() < deadline, "{path} never settled: {said}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        self.settled(path, || Some(self.read(path)).filter(&done))
     }
 
     /// The `orders` row (`?working=1`'s with `working`) of intent `id`, once

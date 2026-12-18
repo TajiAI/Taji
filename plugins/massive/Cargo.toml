@@ -29,7 +29,7 @@ taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-su
 taji-types = { workspace = true }
 rusqlite = { workspace = true }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "test-util"] }
 wiremock.workspace = true
 # `Grant`'s values in the live suite, which admits the user's own key.
 zeroize = "1.9"

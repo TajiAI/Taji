@@ -4,7 +4,6 @@
 //! few ms before the boot's flight lands): that is how the wire behaves.
 
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
 
 const KERNEL: &str = env!("CARGO_BIN_EXE_taji");
 const BOOTS: usize = 3;
@@ -33,16 +32,13 @@ fn first_place(root: tempfile::TempDir) -> (u16, String, u16) {
         },
     );
     let (status, body) = first.into_inner().expect("the first place answered");
-    let deadline = Instant::now() + kernel::HANG;
-    loop {
-        if let Some((200, link)) = kernel.ask("GET", "/read/link", "")
-            && String::from_utf8_lossy(&link).contains(r#""bound":true"#)
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "taji_sim never bound");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    kernel.settled("taji_sim bound", || {
+        kernel
+            .ask("GET", "/read/link", "")
+            .filter(|(status, link)| {
+                *status == 200 && String::from_utf8_lossy(link).contains(r#""bound":true"#)
+            })
+    });
     let (placed, _) = kernel
         .ask("POST", ROUTE, PLACE)
         .expect("a place after the bind answers");

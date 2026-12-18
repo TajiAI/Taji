@@ -117,14 +117,14 @@ test("Not now goes on without posting", async () => {
   expect(connects()).toEqual([]);
 });
 
-test("each row is the app's mark, its name over its state, then its tick; one Taji has no mark for gets the generic", async () => {
+test("each row is the app's mark, its name over its state, then its tick; one Taji has no mark for gets its initial", async () => {
   await draw([app("claude-code", "Claude Code"), app("goose", "Goose")]);
   const row = find("first.agent.claude-code")!;
   expect(row.querySelector(".fa-mark img")).not.toBeNull();
   expect(row.querySelector(".fa-words")!.textContent).toBe("Claude CodeFound on this Mac");
   expect(row.lastElementChild!.getAttribute("type")).toBe("checkbox");
   expect(find("first.agent.goose")!.querySelector(".fa-mark img")).toBeNull();
-  expect(find("first.agent.goose")!.querySelector(".fa-mark svg")).not.toBeNull();
+  expect(find("first.agent.goose")!.querySelector(".fa-mark .app-mono")!.textContent).toBe("G");
 });
 
 const caption = () => find("first.agents.preview")!.querySelector("figcaption span")!.textContent;

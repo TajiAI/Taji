@@ -100,6 +100,7 @@ test("the other glass surfaces hold the overlay floor; --ink-3 stays on a disabl
     ".connections .glyph.unmeasured{border:1px dotted var(--ink-3)}",
     ":is(.connections,.first-accounts,.brokerage-pick) .cx-chev{color:var(--ink-3)}",
     ".acc-chip{display:inline-flex;align-items:center;min-height:19px;padding:0 6px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500}",
+    ".app-mono{display:grid;place-items:center;width:100%;height:100%;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font:600 var(--fs-micro)/1 var(--sans)}",
     ".tk-box:focus-within{border-color:var(--ink-3)}",
     ".tk-box[data-disabled]{color:var(--ink-3)}",
     ".nt-head .dot{background:var(--ink-3)}",

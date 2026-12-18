@@ -385,6 +385,8 @@ fn read_actions_behind<P: HistoryPlane + ?Sized>(
 #[derive(Clone, Copy)]
 struct Held<'a> {
     store: &'a Store,
+    /// The plans a member's lateness is read under ([`super::held_through`]).
+    grants: &'a super::grants::Grants,
     g: &'a Get,
     policy: &'a Policy,
     symbol: &'a Subject,
@@ -395,6 +397,7 @@ struct Held<'a> {
 impl<'a> Held<'a> {
     fn of(
         store: &'a Store,
+        grants: &'a super::grants::Grants,
         g: &'a Get,
         policy: &'a Policy,
         symbol: &'a Subject,
@@ -402,6 +405,7 @@ impl<'a> Held<'a> {
     ) -> Self {
         Self {
             store,
+            grants,
             g,
             policy,
             symbol,
@@ -585,7 +589,7 @@ fn answering(held: &Held, members: &[Member], now: i64) -> Vec<(ProviderId, Vec<
             .filter(|(m, ..)| m.fetches)
             .flat_map(|(m, spans, _)| {
                 let on = (key.as_str(), class, m.session);
-                let reach = super::held_through(m.provider, on, interval, now);
+                let reach = super::held_through(m.provider, on, interval, held.grants, now);
                 pieces(spans, a.max(m.floor), b.min(reach), 0, i64::MAX)
             })
             .fold(Vec::new(), |open, piece| union(&open, piece))
@@ -611,6 +615,7 @@ pub(super) fn plan(
     symbol: &Subject,
     (to, now): (i64, i64),
     members: &[Member],
+    grants: &super::grants::Grants,
 ) -> Plan {
     let from = from(g);
     if matches!(symbol, Subject::Spread(_)) {
@@ -619,7 +624,7 @@ pub(super) fn plan(
             ..Plan::default()
         };
     }
-    let held = Held::of(store, g, policy, symbol, members);
+    let held = Held::of(store, grants, g, policy, symbol, members);
     if !members.is_empty() {
         let mut plan = sweep(&answering(&held, members, now), from, to, &held);
         plan.provider = members.iter().find(|m| m.fetches).map(|m| m.provider);
@@ -785,13 +790,14 @@ pub(super) async fn fill<P: HistoryPlane + ?Sized>(
     let mut tried: BTreeSet<((i64, i64), ProviderId)> = BTreeSet::new();
     let mut refresh = policy.refresh;
     let rank = |p: ProviderId| members.iter().position(|m| m.provider == p);
-    let holder = Held::of(store, g, policy, symbol, members);
+    let grants = &plane.grants();
+    let holder = Held::of(store, grants, g, policy, symbol, members);
     loop {
         let lacking = if refresh {
             vec![(from(g), to)]
         } else {
             let asking = asking(members, &filled.refused);
-            plan(store, g, policy, symbol, (to, now), &asking).lacking
+            plan(store, g, policy, symbol, (to, now), &asking, grants).lacking
         };
         let round: Vec<((i64, i64), Member, Option<Member>)> = (lacking.iter().rev())
             .filter_map(|&gap| {
@@ -1088,7 +1094,8 @@ pub(super) async fn answer<P: HistoryPlane + ?Sized>(
     filled: &Filled,
     now: i64,
 ) -> Result<Part, ReadError> {
-    let held = Held::of(store, g, policy, symbol, members);
+    let grants = &plane.grants();
+    let held = Held::of(store, grants, g, policy, symbol, members);
     let span = (from(g), g.to);
     let (lo, hi) = (policy.joins).unwrap_or((span.0.saturating_add(1), span.1.saturating_sub(1)));
     let mut refused = filled.refused.clone();
@@ -1097,7 +1104,7 @@ pub(super) async fn answer<P: HistoryPlane + ?Sized>(
     let mut reclaimed: Vec<(ProviderId, (i64, i64))> = Vec::new();
     'read: loop {
         let asking = asking(members, &filled.refused);
-        let plan = plan(store, g, policy, symbol, (g.to, now), &asking);
+        let plan = plan(store, g, policy, symbol, (g.to, now), &asking, grants);
         let (runs, clamped) = read_runs(&held, &plan, now)?;
         let end = (runs.last()).and_then(|run| run.part.through_utc.filter(|_| clamped));
         let hi = end.map_or(hi, |end| hi.min(end - 1));
@@ -1160,7 +1167,12 @@ fn read_runs(held: &Held, plan: &Plan, now: i64) -> Result<(Vec<Run>, bool), Rea
             ..*held.policy
         };
         super::read::sole_part(super::read::held_bars_at(
-            held.store, &run, &pinned, false, now,
+            held.store,
+            &run,
+            &pinned,
+            false,
+            held.grants,
+            now,
         ))
     };
     let runs: Vec<(ProviderId, (i64, i64))> = (plan.runs.iter())

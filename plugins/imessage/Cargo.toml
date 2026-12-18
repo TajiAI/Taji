@@ -12,5 +12,9 @@ taji-plugin = { path = "../../engine/crates/taji-plugin" }
 rusqlite.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+# `test-util`: the run's 1 s tick on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

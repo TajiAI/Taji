@@ -514,7 +514,8 @@ mod tests {
     /// A dropped receiver ends the task and lets its session go, so an
     /// unlinked arm's login can leave the table. The login dials only the
     /// loopback's discard port, which refuses.
-    #[tokio::test]
+    // Paused, so each look waits on no real time.
+    #[tokio::test(start_paused = true)]
     async fn a_dropped_wake_lets_its_session_go() {
         let base = "http://127.0.0.1:9/v1";
         let session = Session::shared(base, crate::session::tests::login("wake", "pw"), None);

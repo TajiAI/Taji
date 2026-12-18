@@ -1,15 +1,17 @@
-// A provider's page. Linked: its accounts, stages, sign-in, plan, routing, what it covers, its Coverage and Unlink.
-// Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
+// A provider's page, top-down: what it is and how it stands (the summary line), then, linked, its Accounts, its Settings
+// (the data and option switches, routing, data) and its Connection (stages, sign-in, plan, Unlink); then, behind one closed
+// disclosure, what it covers and its Coverage. Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
 // `data/coverage`; every act a verb the wire lists, or the link sheet for anything that takes a secret.
 import { createColumnHelper } from "@tanstack/react-table";
 import { Fragment, useRef, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { isFree, refusal, type FormsNode } from "../link/forms";
 import type { FlowsNode } from "../link/flows";
 import { named } from "@taji/kit/link/forms";
 import Mark from "@taji/kit/shell/Mark";
 import { openLink, unlockAgain } from "../link/Sheet";
 import { type AccountRow, type LinkNode, act, invalidate, useDisplayTz, useNode, verb } from "@taji/plugin";
-import { hold } from "@taji/plugin/window";
+import { hold, rowsState } from "@taji/plugin/window";
 import Table, { features } from "@taji/kit/table/Table";
 import { Popover } from "@base-ui/react/popover";
 import { Tabs } from "@base-ui/react/tabs";
@@ -23,8 +25,8 @@ import Switch from "@taji/kit/ui/Switch";
 import { useWakeOptIn } from "../agent/wakeOptIn";
 import LiveMark from "@taji/kit/ui/LiveMark";
 import SaidLine, { type SaidValue, useSaid } from "@taji/kit/ui/Said";
-import { useMarks } from "@taji/kit/book/AccountFace";
-import Pick from "./Pick";
+import { StageTag, useMarks } from "@taji/kit/book/AccountFace";
+import Pick, { type Option } from "./Pick";
 import { Back } from "./Back";
 import RowConfirm from "./Confirm";
 import RowState, { HandRow } from "./RowState";
@@ -57,7 +59,7 @@ import Act, { actClass } from "@taji/kit/ui/Act";
 
 const TIER: Record<string, string> = { basic: "Basic", atp: "Algo Trader Plus", plan: "Monthly plan", usage: "Pay as you go" };
 const PLANS = ["realtime", "delayed", "history", "refused"];
-/** The kernel's fixed tail on a failed row's reason: `<why>; retries after <UTC second>`, or `rebinds after` once rate limited. */
+/** The kernel's fixed tail on a failed or unbound row's reason: `<why>; retries after <UTC second>`, or `rebinds after` once rate limited. */
 const AFTER = /; (retries|rebinds) after (\S+)$/;
 /** Routing shows this many accounts as faces; the rest are a count. */
 const FACES = 3;
@@ -106,21 +108,17 @@ function OptionRow({ provider, option, off }: { provider: string; option: Linked
   const { state } = option;
   const down = state !== null && typeof state === "object" ? state : null;
   return (
-    <div className="ppage-opt" data-eid={`prov.page.opt.${option.key}`}>
-      <Switch
-        on={option.on}
-        label={option.label}
-        caption
-        eid={`prov.page.opt.${option.key}.switch`}
-        disabled={off ? "Data off" : undefined}
-        onValueChange={(next) => void switchOption(provider, option.key, next)}
-      />
-      <p className="ppage-cap ppage-opt-cap">{option.caption}</p>
-      {option.on && state !== null && (
-        <SaidLine className="ppage-cap" data-eid={`prov.page.opt.${option.key}.state`}>
-          {typeof state === "string" ? state : state.reason}
-        </SaidLine>
-      )}
+    <div className="vr" data-eid={`prov.page.opt.${option.key}`}>
+      <span className="two ppage-opt">
+        <span className="ls-label">{option.label}</span>
+        <span className="ppage-opt-cap">{option.caption}</span>
+        {option.on && state !== null && (
+          <SaidLine className="ppage-opt-cap" data-eid={`prov.page.opt.${option.key}.state`}>
+            {typeof state === "string" ? state : state.reason}
+          </SaidLine>
+        )}
+      </span>
+      <Said words={said} eid={`prov.page.opt.${option.key}.reopen.said`} />
       {option.on && down?.reopen && (
         <Button
           variant="glass"
@@ -136,7 +134,13 @@ function OptionRow({ provider, option, off }: { provider: string; option: Linked
           Reopen
         </Button>
       )}
-      <Said words={said} eid={`prov.page.opt.${option.key}.reopen.said`} />
+      <Switch
+        on={option.on}
+        label={option.label}
+        eid={`prov.page.opt.${option.key}.switch`}
+        disabled={off ? "Data off" : undefined}
+        onValueChange={(next) => void switchOption(provider, option.key, next)}
+      />
     </div>
   );
 }
@@ -146,12 +150,67 @@ function Said({ words, eid }: { words: SaidValue | null; eid: string }) {
   return <SaidLine className="vr-said" data-eid={eid} said={words} />;
 }
 
-function Section({ label, eid, children }: { label: string; eid: string; children: ReactNode }) {
+/** With no `label`, its heading is the disclosure's it sits in. */
+function Section({ label, eid, children }: { label?: string; eid: string; children: ReactNode }) {
   return (
     <section className="psec" data-eid={eid}>
-      <h3 className="psec-label">{label}</h3>
+      {label && <h3 className="psec-label">{label}</h3>}
       {children}
     </section>
+  );
+}
+
+/**
+ * One setting per class as one read-only line, "All classes: <value>" while every class agrees, opening to today's
+ * pick per class when asked or when they differ; once open it stays open until hidden, so a pick never folds the rows
+ * under the pointer.
+ */
+function PerClass(props: {
+  eid: "routing" | "data";
+  label: string;
+  caption: string;
+  classes: { cls: string; name: string }[];
+  options: Option<string>[];
+  valueOf: (cls: string) => string;
+  pickLabel: (name: string) => string;
+  rowEid: (cls: string) => string;
+  saidOf: (cls: string) => SaidValue | null;
+  onPick: (cls: string, to: string) => void;
+}) {
+  const { eid, label, caption, classes, options, valueOf, pickLabel, rowEid, saidOf, onPick } = props;
+  const first = valueOf(classes[0]!.cls);
+  const uniform = classes.every((one) => valueOf(one.cls) === first);
+  const [open, setOpen] = useState(!uniform);
+  if (!uniform && !open) setOpen(true);
+  return (
+    <>
+      <div className="vr" data-eid={`prov.page.${eid}`}>
+        <span className="ls-label">{label}</span>
+        <span className="vr-val" data-eid={`prov.page.${eid}.all`}>
+          {uniform ? `All classes: ${options.find((one) => one.id === first)?.label ?? first}` : "By class"}
+        </span>
+        {uniform && (
+          <>
+            <span className="vr-said" />
+            <button type="button" className="cx-show" data-eid={`prov.page.${eid}.show`} aria-expanded={open} onClick={() => setOpen((was) => !was)}>
+              {open ? "Hide" : "By class"}
+            </button>
+          </>
+        )}
+      </div>
+      {open && (
+        <div className="ppage-classes">
+          {classes.map((one) => (
+            <div className="vr" key={one.cls} data-eid={rowEid(one.cls)}>
+              <span className="ls-label">{one.name}</span>
+              <Said words={saidOf(one.cls)} eid={`${rowEid(one.cls)}.said`} />
+              <Pick options={options} value={valueOf(one.cls)} label={pickLabel(one.name)} eid={`${rowEid(one.cls)}.pick`} onPick={(to) => onPick(one.cls, to)} />
+            </div>
+          ))}
+          <p className="psec-cap">{caption}</p>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -203,10 +262,12 @@ export default function ProviderPage({
   const down = keyless(key, forms) ? row.down : null;
   const rawTier = venue?.tier ?? link?.data?.[key]?.tier;
   const tier = typeof rawTier === "string" ? (TIER[rawTier] ?? rawTier) : undefined;
+  const accountsState = rowsState(accounts);
   const [saidRow, setSaidRow] = useState<string | null>(null);
   const [said, say] = useSaid();
   const [busy, setBusy] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
+  const [more, setMore] = useState(false);
   const saidOf = (row: string) => (saidRow === row ? said : null);
 
   const post = async (row: string, path: string, body: unknown): Promise<boolean> => {
@@ -234,6 +295,39 @@ export default function ProviderPage({
     else setUnlinking(false);
   };
 
+  // Linked, what it gives and its Coverage sit behind one closed disclosure, so the page ends at the Connection group.
+  const facts = (
+    <>
+      {covers.length > 0 && (
+      <Section label={linked ? undefined : `What ${name} gives you`} eid="prov.page.coverage">
+        <div className="vrows">
+          {covers.map((one) => (
+            <div className="vr" key={one.panel} data-eid={`prov.page.covers.${one.panel}`}>
+              <span className="ls-label">{one.title}</span>
+              <span className="vr-val">
+                {one.products.map((product, k) => (
+                  <Fragment key={product.word}>
+                    {k > 0 && " · "}
+                    {product.word}
+                    {product.after && <span className="vr-after">{product.after}</span>}
+                  </Fragment>
+                ))}
+                {one.scope && ` · ${one.scope}`}
+                {one.after && <span className="vr-after">{one.after}</span>}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Section>
+      )}
+      {classes.length > 0 && (
+        <Section label="Coverage" eid="prov.page.classes">
+          <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
+        </Section>
+      )}
+    </>
+  );
+
   const routed = classes.filter((one) => one.trades && link?.prefer?.orders[one.cls] !== undefined);
   const served = classes.filter((one) => one.serves && link?.prefer?.data[one.cls] !== undefined);
   const sources = [{ id: "intelligent", label: "Intelligent" }, { id: key, label: name }];
@@ -241,7 +335,14 @@ export default function ProviderPage({
     const now = link?.prefer?.data[cls]?.[0];
     return now === key || accounts.some((row) => row.id === now) ? key : "intelligent";
   };
+  const twoStages = !data && stages.length === 2;
+  const venuePlan = !data && tier !== undefined;
+  const unlinkable = !env && !keyless(key, forms);
   const faces = [{ id: "intelligent", label: "Intelligent" }, ...accounts.slice(0, FACES).map((row) => ({ id: row.id, label: row.alias }))];
+  const routeOf = (cls: string) => {
+    const now = link?.prefer?.orders[cls];
+    return faces.some((face) => face.id === now) ? now! : "intelligent";
+  };
 
   return (
     <div className="ppage" data-eid={`prov.page.${key}`}>
@@ -253,36 +354,38 @@ export default function ProviderPage({
             {name}
             {isFree(key) && <span className="tier">(Free)</span>}
           </h2>
-          {tier && <span className="tier">{tier}</span>}
         </div>
         {about && (
           <p className="ppage-about" data-eid="prov.page.about">
             {about}
           </p>
         )}
-        <SaidLine className="ppage-cap" data-eid="prov.page.status">
-          {linking ? `Linking ${linking.record}…` : (down?.reason ?? (linked ? status : "Not linked"))}
-        </SaidLine>
+        <div className="ppage-sum" data-eid="prov.page.summary">
+          <SaidLine className="ppage-cap" data-eid="prov.page.status">
+            {linking ? `Linking ${linking.record}…` : (down?.reason ?? (linked ? status : "Not linked"))}
+          </SaidLine>
+          {!data &&
+            linked &&
+            stages
+              .filter((one) => one.sealed)
+              .map(({ env: stage }) => (
+                <span key={stage} className={stage === "live" ? "acc-chip live" : "acc-chip"} data-eid={`prov.page.summary.stage.${stage}`}>
+                  {stage === "live" ? "Live" : "Paper"}
+                </span>
+              ))}
+          {!data && linked && accountsState !== null && (
+            <span className="ppage-sum-accounts" data-eid="prov.page.summary.accounts">
+              {accounts.length === 1 ? "1 account" : `${accounts.length} accounts`}
+              {accountsState !== "bound" && <RowState state={accountsState} />}
+            </span>
+          )}
+          {tier && <span data-eid="prov.page.summary.plan">{tier}</span>}
+          {venue?.relink && typeof venue.refresh_by_utc === "number" && (
+            <span className="stale" data-eid="prov.page.summary.signin">{`${relink} due ${when(venue.refresh_by_utc)}: sign in again`}</span>
+          )}
+        </div>
         {env && <span className="ppage-cap">Set in the environment; Taji cannot change it here</span>}
         {!linked && <LinkActs row={row} forms={forms} flows={flows} />}
-        {linked && (
-        <div className="ppage-use">
-          <Switch
-            on={on}
-            label={`Use ${name}'s data`}
-            caption
-            eid="prov.page.use"
-            disabled={linking ? `Linking ${linking.record}…` : undefined}
-            onValueChange={(next) => {
-              void switchData(key, next, true);
-            }}
-          />
-          <SaidLine className="ppage-cap" data-eid="prov.page.use.said">
-            {on ? null : `Off. Taji reads nothing from ${name}${data ? "." : "; your account stays linked."}`}
-          </SaidLine>
-        </div>
-        )}
-        {linked && options.map((option) => <OptionRow key={option.key} provider={key} option={option} off={!on} />)}
       </div>
       {/* Outside the fieldset: a scroll region inside a disabled one is no tab stop, so the table holds its own acts. */}
       {!data && linked && (
@@ -296,65 +399,122 @@ export default function ProviderPage({
             <p className="psec-cap">{adds}</p>
           </Section>
         )}
-        {!data && linked && stages.length === 2 && (
-          <Section label="Stages" eid="prov.page.stages">
+        {linked && (
+          <Section label="Settings" eid="prov.page.settings">
             <div className="vrows">
-              {stages.map(({ env: stage, sealed }) => {
-                const form = formFor(key, stage, forms);
-                const flow = flows?.[form];
-                return (
-                  <div className="vr" key={stage} data-eid={`prov.page.stage.${stage}`}>
-                    <span className="ls-label">{stage === "paper" ? "Paper" : "Live"}</span>
-                    <span className="vr-val">{sealed ? "Linked" : "Not linked"}</span>
-                    <span className="vr-said" />
-                    {flow?.hand ? (
-                      <HandRow flow={flow} />
-                    ) : (
-                      !(sealed && env) && (
-                        <Act className="vr-act" onClick={() => openLink(form)}>
-                          {sealed ? redoOf(form) : "Link"}
-                        </Act>
-                      )
-                    )}
-                  </div>
-                );
-              })}
+              <div className="vr">
+                <span className="ls-label">{`Use ${name}'s data`}</span>
+                <SaidLine className="vr-said" data-eid="prov.page.use.said">
+                  {on ? null : `Off. Taji reads nothing from ${name}${data ? "." : "; your account stays linked."}`}
+                </SaidLine>
+                <Switch
+                  on={on}
+                  label={`Use ${name}'s data`}
+                  eid="prov.page.use"
+                  disabled={linking ? `Linking ${linking.record}…` : undefined}
+                  onValueChange={(next) => {
+                    void switchData(key, next, true);
+                  }}
+                />
+              </div>
+              {options.map((option) => (
+                <OptionRow key={option.key} provider={key} option={option} off={!on} />
+              ))}
+              {!data && accounts.length > 0 && routed.length > 0 && (
+                <PerClass
+                  eid="routing"
+                  label="Order routing"
+                  caption={`Which account an order with no account named goes to.${accounts.length > FACES ? ` And ${accounts.length - FACES} more accounts.` : ""}`}
+                  classes={routed}
+                  options={faces}
+                  valueOf={routeOf}
+                  pickLabel={(name) => `${name} orders go to`}
+                  rowEid={(cls) => `prov.page.route.${cls}`}
+                  saidOf={(cls) => saidOf(`route.${cls}`)}
+                  onPick={(cls, to) => void post(`route.${cls}`, "link/prefer", { kind: "orders", class: cls, value: to })}
+                />
+              )}
+              {served.length > 0 && (
+                <PerClass
+                  eid="data"
+                  label="Chart data"
+                  caption="Which provider a chart reads this class from."
+                  classes={served}
+                  options={sources}
+                  valueOf={pinned}
+                  pickLabel={(name) => `${name} data from`}
+                  rowEid={(cls) => `prov.page.data.${cls}`}
+                  saidOf={(cls) => saidOf(`data.${cls}`)}
+                  onPick={(cls, to) => void post(`data.${cls}`, "link/prefer", { kind: "data", class: cls, value: to === "intelligent" ? [] : [to] })}
+                />
+              )}
             </div>
           </Section>
         )}
-        {oauth && (
-          <Section label="Sign-in" eid="prov.page.signin">
+        {linked && (twoStages || oauth || venuePlan || unlinkable) && (
+          <Section label="Connection" eid="prov.page.connection">
             <div className="vrows">
-              <div className="vr">
-                {typeof venue?.refresh_by_utc === "number" ? (
-                  venue.relink ? (
-                    <span className="vr-val stale">{`${relink} due ${when(venue.refresh_by_utc)}: sign in again`}</span>
-                  ) : (
-                    <span className="vr-val">{`${relink} due ${when(venue.refresh_by_utc)}`}</span>
-                  )
-                ) : null}
-                <span className="vr-said" />
-                <Act className="vr-act" onClick={() => openLink(formFor(key, stages[0]?.env ?? "live", forms))}>
-                  Sign in again
-                </Act>
-              </div>
-            </div>
-          </Section>
-        )}
-        {linked && (typeof rawTier === "string" || (!data && !rawTier)) && (
-          <Section label="Plan" eid="prov.page.plan">
-            <div className="vrows">
-              <div className="vr">
-                <span className="vr-val">{tier ?? "Unknown"}</span>
-                {!data && (
-                  <>
-                    <Said words={saidOf("plan")} eid="prov.page.plan.said" />
-                    <Act className="vr-act" disabled={busy === "plan"} onClick={() => void post("plan", "link/venue/redetect", {})}>
-                      {busy === "plan" ? "Checking…" : "Check again"}
-                    </Act>
-                  </>
-                )}
-              </div>
+              {twoStages &&
+                stages.map(({ env: stage, sealed }) => {
+                  const form = formFor(key, stage, forms);
+                  const flow = flows?.[form];
+                  return (
+                    <div className="vr" key={stage} data-eid={`prov.page.stage.${stage}`}>
+                      <span className="ls-label">{stage === "paper" ? "Paper" : "Live"}</span>
+                      <span className="vr-val">{sealed ? "Linked" : "Not linked"}</span>
+                      <span className="vr-said" />
+                      {flow?.hand ? (
+                        <HandRow flow={flow} />
+                      ) : (
+                        !(sealed && env) && (
+                          <Act className="vr-act" onClick={() => openLink(form)}>
+                            {sealed ? redoOf(form) : "Link"}
+                          </Act>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              {oauth && (
+                <div className="vr" data-eid="prov.page.signin">
+                  <span className="ls-label">Sign-in</span>
+                  {typeof venue?.refresh_by_utc === "number" && (
+                    <span className={venue.relink ? "vr-val stale" : "vr-val"}>{`Due ${when(venue.refresh_by_utc)}`}</span>
+                  )}
+                  <span className="vr-said" />
+                  <Act className="vr-act" onClick={() => openLink(formFor(key, stages[0]?.env ?? "live", forms))}>
+                    Sign in again
+                  </Act>
+                </div>
+              )}
+              {venuePlan && (
+                <div className="vr" data-eid="prov.page.plan">
+                  <span className="ls-label">Plan</span>
+                  <span className="vr-val">{tier}</span>
+                  <Said words={saidOf("plan")} eid="prov.page.plan.said" />
+                  <Act className="vr-act" disabled={busy === "plan"} onClick={() => void post("plan", "link/venue/redetect", {})}>
+                    {busy === "plan" ? "Checking…" : "Check again"}
+                  </Act>
+                </div>
+              )}
+              {unlinkable && (
+                <div className="vr">
+                  <Popover.Root open={unlinking} onOpenChange={setUnlinking}>
+                    <Popover.Trigger className={actClass("danger", "vr-act")} data-eid="prov.page.unlink">
+                      {`Unlink ${name}`}
+                    </Popover.Trigger>
+                    <RowConfirm
+                      title={`Unlink ${name}?`}
+                      words={data ? "The key leaves your vault." : "The key leaves your vault. Orders already working stay at the venue."}
+                      act="Unlink"
+                      eid="prov.page.unlink"
+                      busy={busy === "unlink"}
+                      onAct={() => void unlink()}
+                    />
+                  </Popover.Root>
+                  <Said words={saidOf("unlink")} eid="prov.page.unlink.said" />
+                </div>
+              )}
             </div>
           </Section>
         )}
@@ -363,95 +523,18 @@ export default function ProviderPage({
             <PlanTable tiers={rawTier} />
           </Section>
         )}
-        {!data && accounts.length > 0 && routed.length > 0 && (
-          <Section label="Routing" eid="prov.page.routing">
-            <div className="vrows">
-              {routed.map((one) => {
-                const now = link?.prefer?.orders[one.cls];
-                const value = faces.some((face) => face.id === now) ? now! : "intelligent";
-                return (
-                  <div className="vr" key={one.cls} data-eid={`prov.page.route.${one.cls}`}>
-                    <span className="ls-label">{one.name}</span>
-                    <Said words={saidOf(`route.${one.cls}`)} eid={`prov.page.route.${one.cls}.said`} />
-                    <Pick
-                      options={faces}
-                      value={value}
-                      label={`${one.name} orders go to`}
-                      eid={`prov.page.route.${one.cls}.pick`}
-                      onPick={(to) => void post(`route.${one.cls}`, "link/prefer", { kind: "orders", class: one.cls, value: to })}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-            <p className="psec-cap">
-              Which account an order with no account named goes to.
-              {accounts.length > FACES && ` And ${accounts.length - FACES} more accounts.`}
-            </p>
-          </Section>
-        )}
-        {linked && served.length > 0 && (
-          <Section label="Data" eid="prov.page.data">
-            <div className="vrows">
-              {served.map((one) => (
-                <div className="vr" key={one.cls} data-eid={`prov.page.data.${one.cls}`}>
-                  <span className="ls-label">{one.name}</span>
-                  <Said words={saidOf(`data.${one.cls}`)} eid={`prov.page.data.${one.cls}.said`} />
-                  <Pick
-                    options={sources}
-                    value={pinned(one.cls)}
-                    label={`${one.name} data from`}
-                    eid={`prov.page.data.${one.cls}.pick`}
-                    onPick={(to) => void post(`data.${one.cls}`, "link/prefer", { kind: "data", class: one.cls, value: to === "intelligent" ? [] : [to] })}
-                  />
-                </div>
-              ))}
-            </div>
-            <p className="psec-cap">Which provider a chart reads this class from.</p>
-          </Section>
-        )}
-        <Section label={`What ${name} gives you`} eid="prov.page.coverage">
-          <div className="vrows">
-            {covers.map((one) => (
-              <div className="vr" key={one.panel} data-eid={`prov.page.covers.${one.panel}`}>
-                <span className="ls-label">{one.title}</span>
-                <span className="vr-val">
-                  {one.products.map((product, k) => (
-                    <Fragment key={product.word}>
-                      {k > 0 && " · "}
-                      {product.word}
-                      {product.after && <span className="vr-after">{product.after}</span>}
-                    </Fragment>
-                  ))}
-                  {one.scope && ` · ${one.scope}`}
-                  {one.after && <span className="vr-after">{one.after}</span>}
-                </span>
-              </div>
-            ))}
+        {linked && (covers.length > 0 || classes.length > 0) ? (
+          <div className="ppage-more" data-eid="prov.page.more">
+            <h3 className="psec-label">
+              <button type="button" className="ppage-fold" data-eid="prov.page.more.show" aria-expanded={more} onClick={() => setMore((was) => !was)}>
+                <ChevronRight className="ppage-fold-chev" size={16} strokeWidth={1.75} aria-hidden />
+                {`What ${name} gives you`}
+              </button>
+            </h3>
+            {more && facts}
           </div>
-        </Section>
-        {classes.length > 0 && (
-          <Section label="Coverage" eid="prov.page.classes">
-            <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
-          </Section>
-        )}
-        {linked && !env && !keyless(key, forms) && (
-          <div className="punlink">
-            <Popover.Root open={unlinking} onOpenChange={setUnlinking}>
-              <Popover.Trigger className={actClass("danger", "vr-act")} data-eid="prov.page.unlink">
-                {`Unlink ${name}`}
-              </Popover.Trigger>
-              <RowConfirm
-                title={`Unlink ${name}?`}
-                words={data ? "The key leaves your vault." : "The key leaves your vault. Orders already working stay at the venue."}
-                act="Unlink"
-                eid="prov.page.unlink"
-                busy={busy === "unlink"}
-                onAct={() => void unlink()}
-              />
-            </Popover.Root>
-            <Said words={saidOf("unlink")} eid="prov.page.unlink.said" />
-          </div>
+        ) : (
+          facts
         )}
       </fieldset>
       <p className="ppage-cap" data-eid="prov.page.licence">
@@ -592,21 +675,39 @@ function Accounts({ rows, held }: { rows: AccountRow[]; held?: string }) {
     col.display({
       id: "account",
       header: "Account",
-      cell: (c) => (
-        <span className="two">
-          {field(c.row.original, c.row.original.alias, "prov.page.alias")}
-          <span className="handle">{c.row.original.id}</span>
-        </span>
-      ),
+      cell: (c) => {
+        const { id, kind, live, state, reason } = c.row.original;
+        const tail = reason ? AFTER.exec(reason) : null;
+        return (
+          <span className="two">
+            <span className="acct-line">
+              {field(c.row.original, c.row.original.alias, "prov.page.alias")}
+              <StageTag live={live} />
+            </span>
+            <span className="t3">
+              {kind && `${kind} · `}
+              <span className="handle">{id}</span>
+            </span>
+            {reason && (state === "failed" || state === "unbound") && (
+              <span className="acct-reason" data-eid="prov.page.reason">
+                {tail ? reason.slice(0, tail.index) : reason}
+                {tail && (
+                  <span className="vr-after">
+                    {tail[1] === "retries" ? "Retries" : "Rebinds"} at {new Date(tail[2]!).toLocaleTimeString(undefined, { timeZone: zone })}
+                  </span>
+                )}
+              </span>
+            )}
+          </span>
+        );
+      },
     }),
-    col.display({ id: "stage", header: "Stage", cell: (c) => (c.row.original.live ? "Live" : "Paper"), meta: { width: "72px" } }),
-    col.display({ id: "kind", header: "Kind", cell: (c) => c.row.original.kind || "—", meta: { width: "84px" } }),
     col.display({
       id: "status",
       header: "Status",
       meta: { width: "120px" },
       cell: (c) => {
-        const { state, reason } = c.row.original;
+        const { state } = c.row.original;
         if (state === "locked")
           return (
             <span className="two">
@@ -616,16 +717,7 @@ function Accounts({ rows, held }: { rows: AccountRow[]; held?: string }) {
               </Act>
             </span>
           );
-        // A failed row's why runs under the row, the table's width.
-        if (state !== "unbound" || !reason) return <RowState state={state} />;
-        return (
-          <span className="two">
-            <RowState state={state} />
-            <span className="t3" data-tip={reason}>
-              {reason}
-            </span>
-          </span>
-        );
+        return <RowState state={state} />;
       },
     }),
     col.display({
@@ -699,7 +791,6 @@ function Accounts({ rows, held }: { rows: AccountRow[]; held?: string }) {
       rowProps={(row) => ({ "data-eid": `prov.page.account.${row.id}` })}
       after={(row) => (
         <>
-          {row.state === "failed" && row.reason && <Failed reason={row.reason} zone={zone} />}
           {row.strategies.length > 0 && (
             <tr className="detail" data-eid={`prov.page.autos.${row.id}`}>
               <td colSpan={columns.length}>
@@ -709,7 +800,7 @@ function Accounts({ rows, held }: { rows: AccountRow[]; held?: string }) {
           )}
           {said?.id === row.id && (
             <tr className="said">
-              <td colSpan={6} className="problem" aria-live="polite">
+              <td colSpan={columns.length} className="problem" aria-live="polite">
                 {said.words}
               </td>
             </tr>
@@ -717,23 +808,6 @@ function Accounts({ rows, held }: { rows: AccountRow[]; held?: string }) {
         </>
       )}
     />
-  );
-}
-
-/** A failed row's detail line: the kernel's why, then when it tries again in the user's clock. */
-function Failed({ reason, zone }: { reason: string; zone: string }) {
-  const tail = AFTER.exec(reason);
-  return (
-    <tr className="detail" data-eid="prov.page.failed">
-      <td colSpan={6}>
-        {tail ? reason.slice(0, tail.index) : reason}
-        {tail && (
-          <span className="vr-after">
-            {tail[1] === "retries" ? "Retries" : "Rebinds"} at {new Date(tail[2]!).toLocaleTimeString(undefined, { timeZone: zone })}
-          </span>
-        )}
-      </td>
-    </tr>
   );
 }
 

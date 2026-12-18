@@ -176,8 +176,8 @@ test("a provider's Coverage opens on the address's class where the provider has 
         <ProviderPage {...pageProps(key, linked)} cls={cls} onBack={() => {}} />
       </QueryClientProvider>,
     );
-  expect(on("alpaca", "option")).toContain('data-eid="prov.page.cov.option"');
-  expect(on("alpaca", "nonesuch")).toContain('data-eid="prov.page.cov.equity"');
+  expect(on("schwab", "option")).toContain('data-eid="prov.page.cov.option"');
+  expect(on("schwab", "nonesuch")).toContain('data-eid="prov.page.cov.equity"');
 });
 
 test("a provider's page ends on the licence, the no-warranty notice and the source link", () => {
@@ -197,21 +197,121 @@ test("the Allocated column draws only while some account has capital allocated",
   expect(pageOf("alpaca", withUsd("10000"))).toContain("Allocated");
 });
 
-test("a string tier draws as a label, with Check again on a venue and not on a data provider", () => {
+/** `markup`'s element whose `data-eid` is `eid`, from its tag to the end of the markup. */
+const from = (markup: string, eid: string) => markup.slice(markup.lastIndexOf("<", markup.indexOf(`data-eid="${eid}"`)));
+
+test("a string tier is the summary's plan word; a Plan row with Check again on a venue only", () => {
   const venue = pageOf("alpaca", linked);
-  expect(venue).toContain("Basic");
+  expect(venue).toMatch(/data-eid="prov.page.summary.plan">Basic</);
+  expect(venue).toContain('data-eid="prov.page.plan"');
   expect(venue).toContain("Check again");
   const data = pageOf("databento", linked);
-  expect(data).toContain("Monthly plan");
+  expect(data).toMatch(/data-eid="prov.page.summary.plan">Monthly plan</);
+  expect(data).not.toContain('data-eid="prov.page.plan"');
   expect(data).not.toContain("Check again");
 });
 
-test("a venue whose plan was never detected draws Unknown with Check again; a data provider with no tier draws no plan", () => {
+test("a venue whose plan was never detected draws no plan and no Unknown; nor does a data provider with no tier", () => {
   const undetected = { ...linked, venues: { alpaca: { ...linked.venues.alpaca, tier: null } } };
   const venue = pageOf("alpaca", undetected);
-  expect(venue).toContain("Unknown");
-  expect(venue).toContain("Check again");
+  for (const gone of ["prov.page.plan", "prov.page.summary.plan"]) expect(venue).not.toContain(`data-eid="${gone}"`);
+  expect(venue).not.toContain("Unknown");
   expect(pageOf("fred", linked)).not.toContain('data-eid="prov.page.plan"');
+});
+
+/** Robinhood linked by sign-in, its one live margin account patched by `over`, as the `connections-robinhood` scenes hold it. */
+function robinhood(over: object = {}) {
+  const link = {
+    ...linked,
+    venues: { ...linked.venues, "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null } },
+    accounts: [
+      ...linked.accounts,
+      { ...linked.accounts[1]!, id: "robinhood_live_00002", brokerage: "robinhood-agentic", alias: "Robinhood ····00002", live: true, tail: "00002", record: "robinhood-agentic", kind: "margin", state: "bound", bound: true, reason: null, ...over },
+    ],
+  };
+  const props = pageProps("robinhood-agentic", link);
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  client.setQueryData(["read", "link/forms"], forms);
+  client.setQueryData(["read", "plugins"], root.plugins);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <ProviderPage {...props} row={{ ...props.row, linked: true }} onBack={() => {}} />
+    </QueryClientProvider>,
+  );
+}
+
+test("Robinhood's page: the summary's Live chip and 1 account, a Sign-in row under Connection, Unlink that group's last", () => {
+  const markup = robinhood();
+  expect(markup).toContain('data-eid="prov.page.summary.stage.live"');
+  expect(markup).not.toContain('data-eid="prov.page.summary.stage.paper"');
+  expect(markup).toMatch(/data-eid="prov.page.summary.accounts">1 account</);
+  const connection = from(markup, "prov.page.connection");
+  expect(connection.indexOf('data-eid="prov.page.signin"')).toBeGreaterThan(-1);
+  expect(from(markup, "prov.page.signin")).toMatch(/^<div[^>]*><span class="ls-label">Sign-in<\/span>/);
+  expect(connection.indexOf('data-eid="prov.page.unlink"')).toBeGreaterThan(connection.indexOf('data-eid="prov.page.signin"'));
+  expect(connection.indexOf('data-eid="prov.page.unlink"')).toBeLessThan(markup.length);
+  expect(markup.indexOf('data-eid="prov.page.settings"')).toBeLessThan(markup.indexOf('data-eid="prov.page.connection"'));
+});
+
+test("a linked provider's page ends at Connection: what it gives and its Coverage sit behind one closed disclosure", () => {
+  const markup = robinhood();
+  expect(markup.indexOf('data-eid="prov.page.more"')).toBeGreaterThan(markup.indexOf('data-eid="prov.page.unlink"'));
+  expect(from(markup, "prov.page.more.show")).toMatch(new RegExp(`^<button[^>]*aria-expanded="false"[^>]*><svg[\\s\\S]*?</svg>What ${named("robinhood-agentic")} gives you</button>`));
+  for (const gone of ["prov.page.coverage", "prov.page.classes"]) expect(markup).not.toContain(`data-eid="${gone}"`);
+  const unlinked = pageOf("schwab", linked);
+  expect(unlinked).not.toContain('data-eid="prov.page.more"');
+  expect(unlinked).toContain(`>What ${named("schwab")} gives you<`);
+});
+
+test("a failed account's summary reads 1 account and Failed", () => {
+  const markup = robinhood({ state: "failed", bound: false, kind: "", approvals: true, reason: "bind: the venue listed no accounts; retries after 2026-09-30T17:05:25Z" });
+  const summary = from(markup, "prov.page.summary.accounts");
+  expect(summary.slice(0, summary.indexOf("</span></span>"))).toMatch(/1 account[\s\S]*Failed/);
+});
+
+/** The accounts table's head cells' words, and the row `id`'s first cell. */
+const table = (markup: string, id: string) => {
+  const section = from(markup, "prov.page.accounts");
+  const head = section.slice(section.indexOf("<thead"), section.indexOf("</thead>"));
+  const row = from(markup, `prov.page.account.${id}`);
+  return { heads: [...head.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((one) => one[1]!.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()), first: row.slice(0, row.indexOf("</td>")), section };
+};
+
+test("the accounts table: Account, Status, Auto-route, Agent approvals; the stage a tag by the alias, the kind before the handle, no dash", () => {
+  const margin = robinhood();
+  const { heads, first, section } = table(margin, "robinhood_live_00002");
+  expect(heads).toEqual(["Account", "Status", "Auto-route", "Agent approvals"]);
+  expect(first).toContain('class="acct-stage live">Live<');
+  expect(first).toMatch(/margin · <span class="handle">robinhood_live_00002<\/span>/);
+  expect(section.slice(0, section.indexOf("</table>"))).not.toMatch(/>\s*—\s*</);
+  expect(table(robinhood({ kind: "" }), "robinhood_live_00002").first).toMatch(/<span class="t3"><span class="handle">robinhood_live_00002<\/span>/);
+});
+
+test("a failed row's why and when it retries sit in its account cell; an unbound row's why too; no detail row", () => {
+  const failed = robinhood({ state: "failed", bound: false, kind: "", approvals: true, reason: "bind: the venue listed no accounts; retries after 2026-09-30T17:05:25Z" });
+  const cell = table(failed, "robinhood_live_00002").first;
+  const reason = from(cell, "prov.page.reason");
+  expect(reason).toContain("bind: the venue listed no accounts");
+  expect(reason).not.toContain("retries after");
+  expect(reason).toContain("Retries at");
+  expect(failed).not.toContain('data-eid="prov.page.failed"');
+  const unbound = robinhood({ state: "unbound", bound: false, reason: "bind: 401 unauthorized" });
+  expect(from(table(unbound, "robinhood_live_00002").first, "prov.page.reason")).toMatch(/^<span[^>]*>bind: 401 unauthorized<\/span>/);
+  expect(unbound).not.toContain("Retries at");
+});
+
+test("a keyless provider's page has its data switch under Settings and no Connection", () => {
+  const markup = pageOf("yahoo", linked);
+  expect(from(markup, "prov.page.settings")).toContain('data-eid="prov.page.use"');
+  expect(markup).not.toContain('data-eid="prov.page.connection"');
+  expect(markup).not.toContain('data-eid="prov.page.unlink"');
+});
+
+test("Unlink is inside Connection", () => {
+  const own = { ...linked, venues: { alpaca: { ...linked.venues.alpaca, source: "vault" } } };
+  const markup = pageOf("alpaca", own);
+  const connection = from(markup, "prov.page.connection");
+  expect(connection.slice(0, connection.indexOf("</section>"))).toContain('data-eid="prov.page.unlink"');
 });
 
 test("an object tier draws the per-class table, one row per class", () => {
@@ -226,7 +326,7 @@ test("an object tier draws the per-class table, one row per class", () => {
 test("a re-link button reads the form's redo; a sign-in due shows from refresh_by_utc, whichever the plugin", () => {
   const own = (over: object) => ({ ...linked, venues: { alpaca: { ...linked.venues.alpaca, source: "vault", ...over } } });
   expect(pageOf("alpaca", own({}))).toContain("Replace key");
-  expect(pageOf("alpaca", own({ method: "oauth", refresh_by_utc: 1788000000, relink: true }))).toContain("sign in again");
+  expect(pageOf("alpaca", own({ method: "oauth", refresh_by_utc: 1788000000, relink: true }))).toMatch(/data-eid="prov.page.summary.signin">[^<]* due [^<]*: sign in again</);
 });
 
 /** The cards over `link/forms` narrowed to `keep`, nothing linked, and `flows` and `agent/adapters` when given. */
@@ -286,6 +386,16 @@ test("with nothing linked every brokerage and data row with a form says Link, on
   expect(fresh).not.toContain(`aria-label="Link ${named("yahoo")}"`);
 });
 
+test("an unlinked provider row is one line: its cost the one chip, what linking needs and the feed in the sub line, all of it the row's tip", () => {
+  const row = rowOf(board(), "ibkr");
+  expect([...row.matchAll(/class="acc-chip">([^<]*)</g)].map((one) => one[1])).toEqual(["Funded IBKR Pro account"]);
+  expect(row).toMatch(/class="cx-sub"[^>]*>Global stocks, options, futures · IB Gateway · Your data plan</);
+  expect(row).toContain('data-tip="Funded IBKR Pro account · Global stocks, options, futures · IB Gateway · Your data plan"');
+  const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
+  expect(css).toContain(".connections .cx-line{flex-wrap:nowrap}");
+  expect(css).toContain(".connections .cx-chips{flex-wrap:nowrap;");
+});
+
 test("a linked brokerage row says Linked with its sealed stages, opens its page, and a refused link/forms read says why in each card", () => {
   const markup = shown({ "data/coverage": { data: coverage }, "data/coverage/equity": { data: equity } }, true, false);
   const alpaca = rowOf(markup, "alpaca");
@@ -294,6 +404,7 @@ test("a linked brokerage row says Linked with its sealed stages, opens its page,
   expect(alpaca).toContain('<span class="acc-chip">Paper</span>');
   expect(alpaca).not.toContain(">Live<");
   expect(alpaca).not.toContain('data-eid="prov.alpaca.link"');
+  expect(alpaca).not.toContain("data-tip=");
   const refused = shown({ "data/coverage": { data: coverage }, "link/forms": { error: new Error("403 forbidden") } }, false, false);
   expect(refused.match(/Taji could not read its link forms: 403 forbidden/g)).toHaveLength(2);
   expect(refused).not.toMatch(/data-eid="prov\.(?!compare")/);
