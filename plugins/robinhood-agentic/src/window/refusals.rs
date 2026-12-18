@@ -23,17 +23,11 @@ pub(crate) enum Cause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Blocked {
     Hidden,
-    // Set by the steer budget, which spends a steer at a time.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Capped {
-        cap: Cap,
-        until: Instant,
-    },
+    Capped { cap: Cap, until: Instant },
 }
 
 /// A steer budget's limit: so many steers per rolling span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Cap {
     Minute,
     Day,

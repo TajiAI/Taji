@@ -5,13 +5,15 @@
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
 //! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
-//! the page again, or a new Chrome; a layout cap waits for Reopen alone, and Reopen while signed out brings the
-//! shown window to the front.
+//! the page again, or a new Chrome; a layout cap, or ten steer-backs within 30 minutes, waits for Reopen alone, and
+//! Reopen while signed out brings the shown window to the front. Steers past 20 a minute or 1000 a day are refused,
+//! as hidden is, until the first counted ages out.
 
 pub(crate) mod cdp;
 pub(crate) mod dxlink;
 pub(crate) mod legend;
 pub(crate) mod refusals;
+mod steer;
 pub(crate) mod stream;
 pub(crate) mod tap;
 
@@ -71,6 +73,7 @@ enum Health {
     Hidden,
     LayoutMissing,
     LayoutCap,
+    SteeredBack,
     Drift(String),
     /// With the supervisor's words when it refused the start.
     Closed(Option<String>),
@@ -85,6 +88,7 @@ impl Health {
             Health::Hidden => "hidden",
             Health::LayoutMissing => "layout missing",
             Health::LayoutCap => "layout cap",
+            Health::SteeredBack => "steered back",
             Health::Drift(_) => "drift",
             Health::Closed(_) => "closed",
             Health::Ready => "ready",
@@ -98,6 +102,10 @@ impl Health {
             Health::Hidden => "Robinhood's window is hidden, so Taji cannot switch symbols".into(),
             Health::LayoutMissing => "Taji's Robinhood Legend layout is not in front".into(),
             Health::LayoutCap => "Robinhood Legend holds 8 layouts: delete one, then reopen".into(),
+            Health::SteeredBack => {
+                "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again"
+                    .into()
+            }
             Health::Drift(why) => format!("Robinhood Legend changed: {why}"),
             Health::Closed(None) => "Robinhood's window closed".into(),
             Health::Closed(Some(words)) => format!("Robinhood's window closed: {words}"),
@@ -110,7 +118,7 @@ impl Health {
         let state = match self {
             Health::Starting => DownState::Starting,
             Health::SignedOut => DownState::SignIn,
-            Health::LayoutCap => DownState::Stopped,
+            Health::LayoutCap | Health::SteeredBack => DownState::Stopped,
             _ => DownState::Retrying,
         };
         Some(Downed {
@@ -176,6 +184,10 @@ pub(crate) struct Shared {
     health: Mutex<Option<(Health, Instant)>>,
     /// Where the stream's holds and what blocks a steer are written: [`refusals::REFUSALS`], a test's own.
     refusals: &'static refusals::Refusals,
+    /// The steers spent, over every life.
+    budget: Mutex<steer::Budget>,
+    /// The steer-backs since the last Reopen.
+    backs: Mutex<steer::Backs>,
 }
 
 impl Shared {
@@ -196,6 +208,8 @@ impl Shared {
             ready: Mutex::default(),
             health: Mutex::default(),
             refusals: &refusals::REFUSALS,
+            budget: Mutex::default(),
+            backs: Mutex::default(),
         }
     }
 
@@ -237,6 +251,7 @@ impl Shared {
     /// While signed out, the shown window to the front; otherwise an off sidecar may start again, and the task runs
     /// the page again, or a new Chrome if it is gone. Only a task waiting now is woken: none is left a stored permit.
     pub(crate) fn reopen(&self) {
+        locked(&self.backs).clear();
         let signed_out = locked(&self.health)
             .as_ref()
             .is_some_and(|(health, _)| *health == Health::SignedOut);
@@ -321,6 +336,14 @@ impl Shared {
         locked(&self.health)
             .as_ref()
             .is_some_and(|(health, since)| *health == Health::Ready && since.elapsed() >= STEADY)
+    }
+
+    /// One steer-back now; the tenth within 30 minutes stops steering.
+    fn steer_back(&self) -> Result<(), Health> {
+        if locked(&self.backs).back(Instant::now()) {
+            return Err(Health::SteeredBack);
+        }
+        Ok(())
     }
 
     /// `health` as the window's, "moved" told when it changed; nothing once stopped.
@@ -408,10 +431,13 @@ fn taji_layout(dir: &Path, body: &str) -> Option<String> {
     stored_layout(dir).filter(|id| body.contains(id.as_str()))
 }
 
-/// Until Reopen, or the next of [`WAITS`] unless `health` waits for the user: a layout cap, or a sign-in `page`
-/// already waits for.
+/// Until Reopen, or the next of [`WAITS`] unless `health` waits for the user: a layout cap, steering stopped, or a
+/// sign-in `page` already waits for.
 async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
-    if matches!(health, Health::LayoutCap | Health::SignedOut) {
+    if matches!(
+        health,
+        Health::LayoutCap | Health::SteeredBack | Health::SignedOut
+    ) {
         return shared.reopen.notified().await;
     }
     let wait = WAITS[(*tries).min(WAITS.len() - 1)];
@@ -967,6 +993,8 @@ async fn flow(
 
     let mut last: Option<Instant> = None;
     let mut misses: (String, u32) = (String::new(), 0);
+    // The symbol the chart's button last showed as wanted, so steering to it again is a steer-back.
+    let mut confirmed: Option<String> = None;
     loop {
         let _ = timeout(READY_TICK, orders.recv()).await;
         while orders.try_recv().is_ok() {}
@@ -976,9 +1004,10 @@ async fn flow(
         }
         // Check 1.
         if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == taji) {
+            shared.steer_back()?;
             return Err(Health::LayoutMissing);
         }
-        let blocked = life.blocked();
+        let blocked = (life.blocked()).or_else(|| locked(&shared.budget).capped(Instant::now()));
         shared.refusals.block(blocked);
         let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
             continue;
@@ -987,6 +1016,7 @@ async fn flow(
         let nodes = p.nodes().await?;
         let button = &legend::symbol_button(&nodes)?.1.name;
         if legend::shows(button, &want) {
+            confirmed = Some(want.clone());
             *locked(&shared.shown) = Some((want, button.clone()));
             continue;
         }
@@ -999,6 +1029,14 @@ async fn flow(
         // Hidden while ready blocks the steer, not the stream.
         let steered = match life.visible().await {
             Ok(()) => {
+                // Missed steers spend too.
+                if let Err(capped) = locked(&shared.budget).spend(Instant::now()) {
+                    shared.refusals.block(Some(capped));
+                    continue;
+                }
+                if confirmed.as_ref() == Some(&want) {
+                    shared.steer_back()?;
+                }
                 last = Some(Instant::now());
                 steer(life, &p, &want).await
             }
@@ -1006,6 +1044,7 @@ async fn flow(
         };
         match steered {
             Ok(true) => {
+                confirmed = Some(want);
                 misses = (String::new(), 0);
                 continue;
             }
@@ -1128,10 +1167,11 @@ mod tests {
         Quit,
     }
 
-    /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`.
+    /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`, which
+    /// a navigation to a layout moves.
     #[derive(Default)]
     struct Chrome {
-        url: Mutex<String>,
+        url: Arc<Mutex<String>>,
         /// The window's `windowState`; a rectangle on one not `normal` is refused, as Chrome does.
         state: Arc<Mutex<String>>,
         refuse: Option<String>,
@@ -1166,7 +1206,7 @@ mod tests {
             let (kill, _) = oneshot::channel();
             let (say, mut said) = mpsc::unbounded_channel();
             *self.say.lock().unwrap() = Some(say);
-            let url = self.url.lock().unwrap().clone();
+            let url = self.url.clone();
             let sent = self.sent.clone();
             let state = self.state.clone();
             let symbol = self.symbol.clone();
@@ -1211,7 +1251,15 @@ mod tests {
                                     json!({"windowId": 7, "bounds": {}})
                                 }
                                 "Target.getTargetInfo" => {
+                                    let url = url.lock().unwrap().clone();
                                     json!({"targetInfo": {"targetId": "T1", "type": "page", "url": url}})
+                                }
+                                "Page.navigate" => {
+                                    let to = m["params"]["url"].as_str().unwrap();
+                                    if to.contains("/layout/") {
+                                        *url.lock().unwrap() = to.to_string();
+                                    }
+                                    json!({})
                                 }
                                 "Network.getResponseBody" => {
                                     json!({"body": format!("[{{\"id\":\"{LAYOUT_ID}\"}}]"), "base64Encoded": false})
@@ -1253,7 +1301,7 @@ mod tests {
     impl Chrome {
         fn at(url: &str) -> Arc<Self> {
             Arc::new(Chrome {
-                url: Mutex::new(url.into()),
+                url: Arc::new(Mutex::new(url.into())),
                 ..Chrome::default()
             })
         }
@@ -1398,6 +1446,7 @@ mod tests {
         assert_eq!(state(Health::Starting), Some(DownState::Starting));
         assert_eq!(state(Health::SignedOut), Some(DownState::SignIn));
         assert_eq!(state(Health::LayoutCap), Some(DownState::Stopped));
+        assert_eq!(state(Health::SteeredBack), Some(DownState::Stopped));
         for health in [
             Health::Hidden,
             Health::LayoutMissing,
@@ -1777,6 +1826,96 @@ mod tests {
         poll(&chrome, 6).await;
         sleep(Duration::from_secs(1)).await;
         assert!(clicks(&chrome) > 0, "the switched chart was steered back");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_window_sends_no_click_and_refuses_with_the_reset_time() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "MSFT".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let spent = Instant::now();
+        for _ in 0..20 {
+            locked(&shared.budget).spend(spent).unwrap();
+        }
+        let (_stream, _rx) = seated(&shared).await;
+        for n in 5..10 {
+            poll(&chrome, n).await;
+        }
+        assert_eq!(clicks(&chrome), 0, "capped");
+        assert!(shared.ready(), "streams on");
+        let left = (spent + Duration::from_secs(60)).saturating_duration_since(Instant::now());
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        assert_eq!(
+            shared.refusals.why(DataProduct::Bars, "/MES"),
+            Some(format!(
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; it can switch again in {secs} s"
+            ))
+        );
+        for n in 10..18 {
+            poll(&chrome, n).await;
+        }
+        assert!(clicks(&chrome) > 0, "steered once the first aged out");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ten_steer_backs_in_30_minutes_stop_until_reopen() {
+        const OTHER: &str =
+            "https://robinhood.com/legend/layout/1a2b3c4d-0000-4000-8000-000000000001";
+        const STOPPED: &str = "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again";
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let leave = || *chrome.url.lock().unwrap() = OTHER.into();
+
+        locked(&shared.backs).back(Instant::now());
+        sleep(Duration::from_secs(31 * 60)).await;
+        for _ in 0..8 {
+            locked(&shared.backs).back(Instant::now());
+        }
+        leave();
+        sleep(READY_TICK).await;
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some("Taji's Robinhood Legend layout is not in front"),
+            "the tenth 31 min after the first"
+        );
+        sleep(WAITS[0]).await;
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "returned: {:?}", shared.down());
+        leave();
+        sleep(READY_TICK).await;
+        let down = shared.down().unwrap();
+        assert_eq!(
+            (down.state, down.reason.as_str()),
+            (DownState::Stopped, STOPPED)
+        );
+        let navigated = chrome.of("Page.navigate").len();
+        sleep(Duration::from_secs(3600)).await;
+        assert_eq!(
+            chrome.of("Page.navigate").len(),
+            navigated,
+            "no retry in an hour"
+        );
+        assert_eq!(reason(&shared).as_deref(), Some(STOPPED));
+
+        shared.reopen();
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "reopened: {:?}", shared.down());
+        leave();
+        sleep(READY_TICK).await;
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some("Taji's Robinhood Legend layout is not in front"),
+            "Reopen cleared the ring"
+        );
     }
 
     /// Legend's md socket with `symbol`'s deep 1m series live: opened, added, its snapshot ended.
