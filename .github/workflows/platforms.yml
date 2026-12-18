@@ -511,7 +511,7 @@ jobs:
         env:
           WRITTEN_GATE_SANDBOX: refused
         run: bash engine/crates/taji/scripts/written_gate.sh "$STAGE"
-      # The same refusal shuts Yahoo's and the crypto venues' plugins, and the gate holds it.
+      # The same refusal shuts taji-orderflow and Yahoo's worker, and the gate holds it.
       - if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
         env:
           PACKAGE_GATE_SANDBOX: refused
