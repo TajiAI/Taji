@@ -252,11 +252,23 @@ impl Plane {
     /// frames `data/hub` and `data/liveness` on `changes` as it moves, under
     /// the hub's lock ([`taji_trading::hub::Hub::on_moved`]), and so does a
     /// seat that changes the upstreams read: a wire verb answered after the
-    /// move counts it in its `seq`.
-    pub fn frame(&self, changes: crate::wire::ws::Stamper) {
+    /// move counts it in its `seq`. While a source declares an option, `link`
+    /// too, whose `data.<provider>.options[].state` the move can have changed;
+    /// the `link` in `small` composed before it goes stale.
+    pub fn frame(&self, changes: crate::wire::ws::Stamper, small: crate::wire::ws::Carried) {
         let moved: taji_trading::hub::Moved = Arc::new(move || {
             for path in ["data/hub", "data/liveness"] {
                 changes.send(taji_trading::ModelEvent::Changed { path: path.into() });
+            }
+            // The hook names no provider, so any declared option counts.
+            if !taji_trading::hub::declared_options().is_empty() {
+                small
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .generation += 1;
+                changes.send(taji_trading::ModelEvent::Changed {
+                    path: "link".into(),
+                });
             }
         });
         *self
@@ -277,9 +289,10 @@ impl Plane {
 }
 
 /// `hub`'s providers off where its state dir's `data.<provider>` setting is
-/// `false`.
-fn switch_data(hub: &taji_trading::hub::Hub) {
+/// `false`, and their options on where `data.<provider>.<key>` is `true`.
+pub(crate) fn switch_data(hub: &taji_trading::hub::Hub) {
     hub.data_off(crate::wire::settings::data_off(hub.state_dir()));
+    hub.options_on(crate::wire::settings::options_on(hub.state_dir()));
 }
 
 #[async_trait::async_trait]
@@ -2725,9 +2738,10 @@ mod tests {
         TradingState::inert()
     }
 
-    /// A feed opening is framed on `data/hub` and `data/liveness` before the
-    /// open returns, and its close before the drop does: a wire verb answered
-    /// after either counts it in its `seq`, whenever it comes.
+    /// A feed opening is framed on `data/hub`, `data/liveness` and `link`
+    /// (the composed sources declare an option) before the open returns, and
+    /// its close before the drop does: a wire verb answered after either
+    /// counts it in its `seq`, whenever it comes.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_feed_opening_and_closing_is_framed_before_either_returns() {
         let _vendors = crate::wire::fixture::composed();
@@ -2735,7 +2749,7 @@ mod tests {
         let plane = Arc::new(Plane::default());
         let hub = taji_trading::hub::Hub::quiet(Handle::current());
         plane.seat(Some(hub.clone()), Vec::new());
-        plane.frame(changes.clone());
+        plane.frame(changes.clone(), Default::default());
         let mut heard = changes.subscribe();
         let mut framed = || {
             std::iter::from_fn(|| heard.try_recv().ok())
@@ -2762,22 +2776,22 @@ mod tests {
         assert_eq!(hub.rows().len(), 1, "the upstream opened");
         assert_eq!(
             framed(),
-            ["data/hub", "data/liveness"],
+            ["data/hub", "data/liveness", "link"],
             "framed as it opened"
         );
         drop(feed);
         assert!(hub.rows().is_empty(), "the upstream closed");
         assert_eq!(
             framed(),
-            ["data/hub", "data/liveness"],
+            ["data/hub", "data/liveness", "link"],
             "framed as it closed"
         );
     }
 
-    /// A re-seat that changes the upstreams read is framed on `data/hub` and
-    /// `data/liveness` as it seats: an uncarried one, which seats no hub until
-    /// the new root lands, as a carried one's moves are. Carried, the same hub
-    /// again, it moves nothing and frames nothing.
+    /// A re-seat that changes the upstreams read is framed on `data/hub`,
+    /// `data/liveness` and `link` as it seats: an uncarried one, which seats
+    /// no hub until the new root lands, as a carried one's moves are.
+    /// Carried, the same hub again, it moves nothing and frames nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_re_seat_that_drops_the_upstreams_is_framed_as_it_seats() {
         let _vendors = crate::wire::fixture::composed();
@@ -2785,7 +2799,7 @@ mod tests {
         let plane = Arc::new(Plane::default());
         let hub = taji_trading::hub::Hub::quiet(Handle::current());
         plane.seat(Some(hub.clone()), Vec::new());
-        plane.frame(changes.clone());
+        plane.frame(changes.clone(), Default::default());
         let mut heard = changes.subscribe();
         let mut framed = || {
             std::iter::from_fn(|| heard.try_recv().ok())
@@ -2809,7 +2823,7 @@ mod tests {
             &taji_brokerage::Policy::default(),
         )
         .expect("SPY's minutes stream");
-        assert_eq!(framed(), ["data/hub", "data/liveness"], "the open");
+        assert_eq!(framed(), ["data/hub", "data/liveness", "link"], "the open");
 
         plane.seat(Some(hub), Vec::new());
         assert_eq!(framed(), Vec::<String>::new(), "carried: nothing moved");
@@ -2817,8 +2831,101 @@ mod tests {
         assert!(plane.rows().is_empty(), "no upstream is read");
         assert_eq!(
             framed(),
-            ["data/hub", "data/liveness"],
+            ["data/hub", "data/liveness", "link"],
             "framed as it seated"
+        );
+    }
+
+    static WINDOW: [taji_plugin::vendor::SourceOption; 1] = [taji_plugin::vendor::SourceOption {
+        key: "window",
+        label: "The window",
+        caption: "Futures from the window.",
+        products: &[],
+    }];
+    static OPTIONED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "option-moves",
+        options: &WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+
+    /// A seated source whose option `window` notes the word it holds.
+    struct OptionMoves(std::sync::Mutex<&'static str>);
+
+    #[taji_plugin::async_trait]
+    impl taji_plugin::vendor::Source for OptionMoves {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            &OPTIONED
+        }
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
+            Some(taji_plugin::vendor::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Plan> {
+            None
+        }
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<serde_json::Value, taji_plugin::vendor::VendorError> {
+            Err(taji_plugin::vendor::VendorError::Vendor("unused".into()))
+        }
+        fn option_state(&self, key: &str) -> Option<taji_plugin::vendor::OptionState> {
+            (key == "window")
+                .then(|| taji_plugin::vendor::OptionState::Note((*self.0.lock().unwrap()).into()))
+        }
+    }
+
+    /// A source's option moving its state frames `link` after `data/hub` and `data/liveness`,
+    /// the `link` carried before it stale, and `link` then reads the new state.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_options_state_change_reframes_link() {
+        let p = taji_brokerage::ProviderId::register(OPTIONED.id).expect("an id");
+        let source = Arc::new(OptionMoves(std::sync::Mutex::new("Starting")));
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![source.clone()],
+            Handle::current(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        taji_trading::hub::fake::reseat(&hub, p);
+        let changes = crate::wire::ws::Stamper::booted();
+        let small = crate::wire::ws::Carried::default();
+        small.lock().unwrap().link = Some((0, serde_json::json!({"stale": true})));
+        let plane = Arc::new(Plane::default());
+        plane.seat(Some(hub.clone()), Vec::new());
+        plane.frame(changes.clone(), small.clone());
+        let mut heard = changes.subscribe();
+        let state = || {
+            crate::entitlements::link::options_at(hub.state_dir(), p, |option| {
+                hub.option_fares(p, option)
+            })[0]
+                .state
+                .clone()
+        };
+        assert!(
+            matches!(state(), Some(crate::entitlements::link::LinkedOptionState::Note(n)) if n == "Starting")
+        );
+
+        *source.0.lock().unwrap() = "Ready";
+        taji_trading::hub::fake::cx(&hub, p).moved();
+        let framed: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+            .map(|crate::wire::ws::Stamped(_, event)| match event {
+                ModelEvent::Changed { path } => path,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(framed, ["data/hub", "data/liveness", "link"]);
+        assert_ne!(
+            small.lock().unwrap().generation,
+            0,
+            "the carried link is stale"
+        );
+        assert!(
+            matches!(state(), Some(crate::entitlements::link::LinkedOptionState::Note(n)) if n == "Ready")
         );
     }
 

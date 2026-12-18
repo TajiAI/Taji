@@ -10,7 +10,7 @@ afterEach(() => {
 });
 setProviders([
   { id: "ibkr", name: "Interactive Brokers" },
-  { id: "robinhood-web", name: "Robinhood Web" },
+  { id: "robinhood-agentic", name: "Robinhood" },
   { id: "schwab", name: "Schwab" },
   { id: "massive", name: "Massive" },
   { id: "alpaca", name: "Alpaca" },
@@ -33,7 +33,7 @@ const ROWS = [
 const source = (provider: string, fills: string[]): StatSource => ({ provider, fills });
 const SOURCES = [
   source("ibkr", ["iv", "hv", "iv_high_52w", "iv_low_52w", "iv_rank", "call_volume", "put_volume", "call_oi", "put_oi"]),
-  source("robinhood-web", ["iv", "hv", "iv_percentile"]),
+  source("robinhood-agentic", ["iv", "hv", "iv_percentile"]),
   source("schwab", ["iv", "iv_percentile", "call_oi", "put_oi"]),
 ];
 const READY: StatReady = { state: "ready", missing: [], sentence: "Ready: option statistics from Interactive Brokers" };
@@ -65,15 +65,15 @@ test("a figure not served is a dash, never 0, its tip naming who serves it; a to
   const { cell, value, tip } = strip(ROWS);
   expect(value("iv_percentile")).toBe("—");
   expect(cell("iv_percentile").dataset.none).toBe("true");
-  expect(tip("iv_percentile")).toEndWith("\nRobinhood Web and Schwab serve IV percentile");
+  expect(tip("iv_percentile")).toEndWith("\nRobinhood and Schwab serve IV percentile");
   // `put_oi` is missing: no partial OI.
   expect(value("call_oi put_oi")).toBe("—");
   expect(tip("call_oi put_oi")).toEndWith("\nSchwab serves open interest");
 });
 
 test("a short catalog row draws the kernel's sentence and its Link", () => {
-  strip(null, SOURCES, short("link", ["robinhood-web", "schwab"], "Needs option statistics on equities: link Robinhood Web or Schwab"));
-  expect(document.querySelector('[data-eid="options.stats.need"]')!.textContent).toBe("Needs option statistics on equities: link Robinhood Web or SchwabLink");
+  strip(null, SOURCES, short("link", ["robinhood-agentic", "schwab"], "Needs option statistics on equities: link Robinhood or Schwab"));
+  expect(document.querySelector('[data-eid="options.stats.need"]')!.textContent).toBe("Needs option statistics on equities: link Robinhood or SchwabLink");
   expect(document.querySelector('[data-eid="options.stats"]')).toBeNull();
   expect(document.querySelector('[data-eid="options.stats.link"]')!.textContent).toBe("Link");
 });

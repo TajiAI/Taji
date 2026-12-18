@@ -267,10 +267,13 @@ pub fn rate_limits(hub: Option<&crate::hub::Hub>) -> Vec<LoginLimits> {
         let slots = hub.slots(provider);
         for row in &mut rows {
             row.limits
-                .extend(slots.iter().map(|&(product, used, cap)| Spend {
+                .extend(slots.iter().map(|&(product, class, used, cap)| Spend {
                     draws: product_draws(product),
                     ..Spend::cap(
-                        format!("{}_streams", product.wire()),
+                        match class {
+                            Some(class) => format!("{}_{}_streams", class.wire(), product.wire()),
+                            None => format!("{}_streams", product.wire()),
+                        },
                         count(used),
                         count(cap),
                     )

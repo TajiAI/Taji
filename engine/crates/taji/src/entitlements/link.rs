@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use taji_brokerage::ProviderId;
 use taji_brokerage::data_request::Ties;
-use taji_plugin::vendor::{LinkMethod, Seat};
+use taji_plugin::vendor::{LinkMethod, Seat, SourceOption};
 use taji_trading::Env;
+use taji_trading::hub::source::Fares;
 use taji_types::Venue;
 
 use super::ceremony::{self, state_dir};
@@ -167,9 +168,36 @@ pub struct LinkedSource {
     pub tier: Option<Tier>,
     /// Whether its sign-in was refused as spent, which only a new link repairs; `false` for a key.
     pub expired: bool,
+    /// Its settings below the provider; absent where it declares none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<LinkedOption>,
 }
 
-/// Each provider that links a record of its own, `null` with none held; any other linked provider is here only while its data is switched off.
+/// A setting below a provider, as `link.data` lists it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LinkedOption {
+    /// Its key: `data.<provider>.<key>` switches it (`ui/settings/set`).
+    pub key: &'static str,
+    /// Its name to the person.
+    pub label: &'static str,
+    /// What it adds.
+    pub caption: &'static str,
+    /// Whether `data.<provider>.<key>` is `true`.
+    pub on: bool,
+    /// How it fares while on: down as `data/liveness` names a provider, or its health sentence; `null` where it says nothing.
+    pub state: Option<LinkedOptionState>,
+}
+
+/// How an option that is on fares.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LinkedOptionState {
+    Down(crate::wire::ws::DownProvider),
+    /// Its health sentence.
+    Note(String),
+}
+
+/// Each provider that links a record of its own, `null` with none held; any other linked provider is here while its data is switched off or while it declares options.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Sources(pub BTreeMap<String, Option<LinkedSource>>);
 
@@ -326,21 +354,6 @@ pub struct RedirectHanded {
 pub struct LinkCancelled {
     /// The record the link in flight was for.
     pub cancelled: String,
-}
-
-/// What `link/venue/start` answers: a public client's sign-in sealed as `link/venue/link` seals a record, or a captured provider's `taji-link` running.
-#[derive(Serialize, JsonSchema)]
-#[serde(untagged)]
-pub enum VenueStart {
-    Signed(VenueLinked),
-    Captured(WebStarted),
-}
-
-/// A captured provider's `taji-link`, running.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct WebStarted {
-    /// The provider's word.
-    pub started: String,
 }
 
 /// What `link/plugin/oauth` answers once a plugin's sign-in is sealed.
@@ -606,6 +619,7 @@ pub fn linked_at(
         |_| false,
         |_| false,
         |_, _| None,
+        |p| options_at(state_dir, p, |_| None),
     )
 }
 
@@ -824,6 +838,7 @@ pub fn overlay(
     expired: impl Fn(ProviderId) -> bool,
     rotated: impl Fn(ProviderId) -> bool,
     tier: impl Fn(ProviderId, &taji_trading::hub::grants::Grants) -> Option<&'static str>,
+    options: impl Fn(ProviderId) -> Vec<LinkedOption>,
 ) -> Value {
     let grants = span(Slot::Grants, grants);
     let mut node = skeleton.node.clone();
@@ -885,8 +900,8 @@ pub fn overlay(
     }
     node["accounts"] = to_wire(accounts);
     // A provider's own record, which links no venue: `null` where none is
-    // held, else its row. Any linked provider whose data is switched off is
-    // a row too.
+    // held, else its row. Any linked provider whose data is switched off, or
+    // that declares options, is a row too.
     let off = span(Slot::Settings, data_off);
     let source = |p: ProviderId| LinkedSource {
         enabled: !off.contains(&p),
@@ -896,15 +911,52 @@ pub fn overlay(
                 taji_trading::hub::grants::gated(p).then(|| Tier::Classes(classes(&grants, p)))
             }),
         expired: expired(p),
+        options: options(p),
     };
     let mut data: BTreeMap<_, _> = (skeleton.keyed.iter())
         .map(|&(p, held)| (p.wire().to_string(), held.then(|| source(p))))
         .collect();
-    for &p in skeleton.data_linked.iter().filter(|p| off.contains(p)) {
-        data.insert(p.wire().to_string(), Some(source(p)));
+    for &p in &skeleton.data_linked {
+        let row = source(p);
+        if !row.enabled || !row.options.is_empty() {
+            data.insert(p.wire().to_string(), Some(row));
+        }
     }
     node["data"] = to_wire(Sources(data));
     node
+}
+
+/// `options` as `link.data` lists them: each `on` where `on` says its key is, and how it `fares`.
+#[must_use]
+pub fn linked_options(
+    options: &'static [SourceOption],
+    on: impl Fn(&str) -> bool,
+    fares: impl Fn(&'static SourceOption) -> Option<Fares>,
+) -> Vec<LinkedOption> {
+    (options.iter())
+        .map(|option| LinkedOption {
+            key: option.key,
+            label: option.label,
+            caption: option.caption,
+            on: on(option.key),
+            state: fares(option).map(|fares| match fares {
+                Fares::Down(down) => LinkedOptionState::Down(crate::wire::ws::down(&down)),
+                Fares::Note(note) => LinkedOptionState::Note(note),
+            }),
+        })
+        .collect()
+}
+
+/// `p`'s options ([`taji_trading::hub::options`]) with their switches in the settings in `state`.
+#[must_use]
+pub fn options_at(
+    state: &Path,
+    p: ProviderId,
+    fares: impl Fn(&'static SourceOption) -> Option<Fares>,
+) -> Vec<LinkedOption> {
+    let set = crate::wire::settings::options_on(state);
+    let on = |key: &str| set.iter().any(|&(q, k)| q == p && k == key);
+    linked_options(taji_trading::hub::options(p), on, fares)
 }
 
 /// [`timed`] for a caller that fills a [`Skeleton`] or overlays one.
@@ -996,7 +1048,7 @@ fn data_linked_over(
                         .is_some()
                 })
             }),
-            Seat::Key { .. } | Seat::Captured => data_key::present_at(state_dir, p),
+            Seat::Key { .. } => data_key::present_at(state_dir, p),
             Seat::Keyless | Seat::Asked => {
                 crate::plugin::signs_in(p).is_none() || data_key::present_at(state_dir, p)
             }
@@ -1208,7 +1260,6 @@ mod tests {
                 "databento": null,
                 "fred": null,
                 "massive": null,
-                "robinhood-web": {"enabled": false, "expired": false, "tier": null},
                 "unusual-whales": null
             }),
             "{link}"
@@ -1412,7 +1463,6 @@ ALPACA_API_SECRET=s
             data_linked_at(dir.path()),
             [
                 taji_alpaca::provider(),
-                taji_robinhood_web::provider(),
                 taji_edgar::provider(),
                 cboe_daily::provider(),
                 ssga::provider(),
@@ -1461,60 +1511,73 @@ ALPACA_API_SECRET=s
         );
     }
 
-    /// A sealed captured sign-in's row has no tier, and is not expired while
-    /// no seated chain was refused as spent.
+    /// A source that declares its facts and reads nothing.
+    /// A linked provider that declares options is a `link.data` row while its data is on, each
+    /// option with its switch and its state; one that declares none is not.
     #[test]
-    fn a_captured_sign_in_reads_its_sources_row() {
-        static CAPTURED: Facts = Facts {
-            id: "row-captured",
-            seat: Seat::Captured,
-            ..Facts::NONE
-        };
-        static VENDORS: std::sync::OnceLock<taji_trading::hub::Vendors> =
-            std::sync::OnceLock::new();
-        let vendors = VENDORS.get_or_init(|| {
-            let make: Make = Arc::new(|| Arc::new(Declared(&CAPTURED)) as Arc<dyn Source>);
-            let mut vendors = taji_trading::hub::Vendors::default();
-            vendors
-                .add(vec![make], Vec::new(), Vec::new())
-                .expect("admitted");
-            vendors
-        });
+    fn a_provider_with_options_is_always_a_link_row() {
+        static WINDOW: [taji_plugin::vendor::SourceOption; 1] =
+            [taji_plugin::vendor::SourceOption {
+                key: "window",
+                label: "The window",
+                caption: "Futures bars from the window.",
+                products: &[(
+                    taji_brokerage::InstrumentClass::Future,
+                    taji_brokerage::DataProduct::Bars,
+                )],
+            }];
+        let optioned = ProviderId::register("row-optioned").unwrap();
+        let plain = ProviderId::register("row-plain").unwrap();
+        let vendors = taji_trading::hub::Vendors::default();
         let dir = tempfile::tempdir().unwrap();
-        let vault = taji_secrets::VaultHandle::open(dir.path())
-            .and_then(|h| {
-                h.unlock(&taji_secrets::SecretBytes::from_slice(
-                    b"captured-link-test",
-                ))
-            })
-            .unwrap();
-        assert!(taji_secrets::pair::store(
-            Some(&vault),
-            "row-captured",
-            "refresh-FAKE",
-            "device-FAKE"
-        ));
-        let row = overlay(
-            &skeleton_at(dir.path(), &[], vendors, Vec::new),
+        let mut skeleton = skeleton_at(dir.path(), &[], &vendors, Vec::new);
+        skeleton.data_linked = vec![optioned, plain];
+        let data = overlay(
+            &skeleton,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             &std::collections::BTreeSet::new(),
-            vendors,
+            &vendors,
             taji_trading::hub::grants::Grants::default,
             Vec::new,
             |_| false,
             |_| false,
             |_, _| None,
-        )["data"]["row-captured"]
+            |p| {
+                if p != optioned {
+                    return Vec::new();
+                }
+                linked_options(
+                    &WINDOW,
+                    |key| key == "window",
+                    |option| {
+                        Some(Fares::Down(taji_trading::hub::source::Down {
+                            provider: p,
+                            state: taji_plugin::vendor::DownState::SignIn,
+                            reason: "Sign in to the window".into(),
+                            reopen: true,
+                            products: Some(option.products),
+                        }))
+                    },
+                )
+            },
+        )["data"]
             .clone();
         assert_eq!(
-            row,
-            json!({"enabled": true, "tier": null, "expired": false})
+            data["row-optioned"],
+            json!({"enabled": true, "tier": null, "expired": false, "options": [{
+                "key": "window",
+                "label": "The window",
+                "caption": "Futures bars from the window.",
+                "on": true,
+                "state": {"provider": "row-optioned", "state": "sign_in", "reason": "Sign in to the window", "reopen": true},
+            }]}),
+            "{data}"
         );
+        assert_eq!(data.get("row-plain"), None, "{data}");
     }
 
-    /// A source that declares its facts and reads nothing.
     struct Declared(&'static Facts);
 
     #[async_trait::async_trait]
@@ -1566,8 +1629,7 @@ ALPACA_API_SECRET=s
 
     /// Each source is listed on what its seat declares, in `ties`' listed order
     /// and, past it, in `seats`' order: a keyless or asked one always, a venue's
-    /// or session's on a record of its venue, a key's or capture's on a record
-    /// under its id.
+    /// or session's on a record of its venue, a key's on a record under its id.
     #[test]
     fn data_linked_reads_each_sources_seat() {
         use taji_plugin::vendor::VenueFacts;
@@ -1580,11 +1642,6 @@ ALPACA_API_SECRET=s
         static ANEW: Facts = Facts {
             id: "seat-anew",
             seat: Seat::Key { anew: true },
-            ..Facts::NONE
-        };
-        static CAPTURED: Facts = Facts {
-            id: "seat-captured",
-            seat: Seat::Captured,
             ..Facts::NONE
         };
         static VENUE: VenueFacts = VenueFacts {
@@ -1601,7 +1658,7 @@ ALPACA_API_SECRET=s
         };
         // Only the sources a record decides are admitted: a keyless one admitted
         // would be linked on every device in this process's tests.
-        let makers: Vec<Make> = [&KEY, &ANEW, &CAPTURED]
+        let makers: Vec<Make> = [&KEY, &ANEW]
             .into_iter()
             .map(|facts| Arc::new(move || Arc::new(Declared(facts)) as Arc<dyn Source>) as Make)
             .collect();
@@ -1622,12 +1679,11 @@ ALPACA_API_SECRET=s
                 of("seat-session", Seat::Session),
                 of("seat-key", Seat::Key { anew: false }),
                 of("seat-venue", Seat::Venue),
-                of("seat-captured", Seat::Captured),
                 of("seat-keyless", Seat::Keyless),
             ]
         };
         let ties = Ties {
-            listed: &["seat-keyless", "seat-captured", "seat-venue", "seat-key"],
+            listed: &["seat-keyless", "seat-venue", "seat-key"],
             ..Ties::NONE
         };
         let linked = |dir: &Path| {
@@ -1656,7 +1712,7 @@ ALPACA_API_SECRET=s
             "k",
             "s"
         ));
-        for id in ["seat-key", "seat-anew", "seat-captured"] {
+        for id in ["seat-key", "seat-anew"] {
             let id = taji_secrets::ProviderId::new(id).expect("an id");
             vault
                 .store(&id, &taji_secrets::SecretBytes::from_slice(b"k"))
@@ -1666,7 +1722,6 @@ ALPACA_API_SECRET=s
             linked(dir.path()),
             [
                 "seat-keyless",
-                "seat-captured",
                 "seat-venue",
                 "seat-key",
                 "seat-asked",
@@ -1706,6 +1761,7 @@ ALPACA_API_SECRET=s
                 |_| false,
                 |_| false,
                 |_, _| word,
+                |_| Vec::new(),
             )["data"]["databento"]
                 .clone()
         };

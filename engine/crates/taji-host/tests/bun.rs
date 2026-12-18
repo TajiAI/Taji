@@ -3,6 +3,9 @@
 //! imports, and what its environment holds; and a written one's own
 //! environment, resolved and laid by `npm` from the registry.
 
+// Windows' container runs no Bun (`sandbox::NO_BUN`), so most of this file's tests and what they share are off there.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -304,6 +307,7 @@ fn link(dir: &Path, env: &Path) {
     npm::link(dir, env).unwrap();
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_typescript_plugin_says_hello_and_answers_a_read() {
     let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -327,6 +331,50 @@ fn a_typescript_plugin_says_hello_and_answers_a_read() {
 }
 
 /// A package's `bin/` in `root`: Taji's Bun beside `taji-process.js` bundled as `stage.sh` bundles it.
+/// Windows' container starts no `[process.bun]` plugin, and says why.
+#[cfg(windows)]
+#[test]
+fn windows_container_starts_no_typescript_plugin() {
+    let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let code = plugin(root.path(), &[]);
+    let started = block_on(started(&code, state.path(), Vec::new()).start());
+    let why = taji_host::sandbox::NO_BUN;
+    assert_eq!(started, Err(format!("not started: {why}")));
+}
+
+/// Windows' container resolves and lays no npm package, and runs nothing to say so.
+#[cfg(windows)]
+#[test]
+fn windows_container_resolves_and_lays_no_npm_package() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runs = Runs::new(
+        Arc::new(Log::new(scratch.path().join("log"))),
+        scratch.path().join("run"),
+    );
+    let refused = Err(Fail::Gate(taji_host::sandbox::NO_BUN.into()));
+    let resolved = block_on(npm::resolve(
+        &slugify(),
+        scratch.path(),
+        offline,
+        backend(),
+        &runs,
+    ));
+    assert_eq!(resolved, refused);
+    let lock = scratch.path().join("bun.lock");
+    std::fs::write(&lock, taji_host::lint::TYPESCRIPT_CHECKERS).unwrap();
+    let state = scratch.path().join("state");
+    let laid = block_on(npm::environment(
+        &lock,
+        &state,
+        offline,
+        || Ok(backend()),
+        &runs,
+    ));
+    assert_eq!(laid.map(drop), refused.map(drop));
+    assert_eq!(OFFLINE.load(Ordering::SeqCst), 0, "nothing ran");
+    assert!(!state.join("bun").exists());
+}
+
 fn staged_bin(root: &Path) -> taji_host::Bun {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -351,6 +399,7 @@ fn staged_bin(root: &Path) -> taji_host::Bun {
 
 /// The packaged layout, which a checkout's `boot.ts` never meets: Bun lists its program's directory, which seatbelt
 /// refuses to a grant of the program alone.
+#[cfg(not(windows))]
 #[test]
 fn a_typescript_plugin_on_a_packages_bin_says_hello_and_answers_a_read() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -367,6 +416,7 @@ fn a_typescript_plugin_on_a_packages_bin_says_hello_and_answers_a_read() {
     });
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_throw_reaches_the_caller_with_its_place() {
     let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -394,6 +444,7 @@ fn a_throw_reaches_the_caller_with_its_place() {
 
 /// A thrown string has no stack to place: the refusal carries no `at`,
 /// and the throw is still told to its health (Fault1).
+#[cfg(not(windows))]
 #[test]
 fn a_thrown_string_is_told_as_a_throw_with_no_place() {
     let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -439,6 +490,7 @@ fn a_plugins_argv_is_taji_bun_programs_with_the_script_appended() {
     assert_eq!(between, flags.as_slice(), "{:?}", spec.argv);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn fetch_reaches_a_declared_host_and_the_proxy_refuses_another() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -462,6 +514,7 @@ fn fetch_reaches_a_declared_host_and_the_proxy_refuses_another() {
     });
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_socket_to_a_declared_host_echoes() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -477,6 +530,7 @@ fn a_socket_to_a_declared_host_echoes() {
 
 /// P8: the link beside the script resolves only where the read grant holds
 /// what it names.
+#[cfg(not(windows))]
 #[test]
 fn a_node_modules_link_imports_its_package_only_inside_the_read_grant() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -500,6 +554,7 @@ fn a_node_modules_link_imports_its_package_only_inside_the_read_grant() {
     });
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_node_modules_above_the_plugin_is_not_importable() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -514,6 +569,7 @@ fn a_node_modules_above_the_plugin_is_not_importable() {
     });
 }
 
+#[cfg(not(windows))]
 #[test]
 fn the_childs_environment_holds_no_path() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -566,6 +622,7 @@ fn ceiled(words: Value) -> (Refusal, String) {
     (refused, log)
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_process_allocating_without_end_is_killed_at_its_ceiling() {
     let (r, log) = ceiled(json!({ "do": "allocate" }));
@@ -577,6 +634,7 @@ fn a_process_allocating_without_end_is_killed_at_its_ceiling() {
     assert!(common::unmeasured(&log).contains(said), "{log}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_spinning_process_is_killed_at_its_ceiling() {
     let (r, log) = ceiled(json!({ "do": "spin" }));
@@ -588,6 +646,7 @@ fn a_spinning_process_is_killed_at_its_ceiling() {
     assert!(log.contains(said), "{log}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_process_breaching_before_its_hello_is_not_started_for_its_ceiling() {
     let root = tempfile::tempdir().unwrap();
@@ -682,6 +741,7 @@ fn slugified() -> Value {
     json!({ "do": "call", "name": "@sindresorhus/slugify", "arg": "Hello World" })
 }
 
+#[cfg(not(windows))]
 #[test]
 #[ignore = "lays from a registry: needs the network"]
 fn a_written_plugin_imports_its_declared_package_and_not_what_that_one_depends_on() {
@@ -701,6 +761,7 @@ fn a_written_plugin_imports_its_declared_package_and_not_what_that_one_depends_o
     });
 }
 
+#[cfg(not(windows))]
 #[test]
 #[ignore = "lays from a registry: needs the network"]
 fn two_plugins_declaring_the_same_dependencies_lay_one_directory() {
@@ -727,6 +788,7 @@ fn two_plugins_declaring_the_same_dependencies_lay_one_directory() {
     assert_eq!(envs.len(), 1, "{envs:?}");
 }
 
+#[cfg(not(windows))]
 #[test]
 #[ignore = "lays from a registry: needs the network"]
 fn a_lay_from_a_stored_bun_lock_alone_succeeds() {
@@ -746,6 +808,7 @@ fn a_lay_from_a_stored_bun_lock_alone_succeeds() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 #[ignore = "lays from a registry: needs the network"]
 fn a_version_whose_link_names_a_missing_folder_imports_its_package_after_a_start() {
@@ -772,6 +835,7 @@ const SHUT: &str = "a plugin with network access: no sandbox: needs `slirp4netns
 /// A backend whose environment is not laid asks the network gate before its
 /// start's lay, which runs behind a proxy: refused there, it reads that
 /// gate's sentence and runs nothing.
+#[cfg(not(windows))]
 #[test]
 fn a_start_that_must_lay_on_a_host_without_the_network_sandbox_reads_its_sentence() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -820,6 +884,7 @@ fn held(_: &str, _: u16) -> std::io::Result<Vec<SocketAddr>> {
 /// The trader's stop while a start lays its environment returns without
 /// waiting on the lay, and the start it cut short starts nothing: no child
 /// runs once the lay ends, and the stop's sentence stands.
+#[cfg(not(windows))]
 #[test]
 fn a_stop_during_a_starts_lay_returns_at_once_and_nothing_starts_after() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -885,6 +950,7 @@ fn asked(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
 /// Scratch directories this test binary makes at most, so a run's own, `run-<pid>-<n>` under the folder it resolves in, is among the planted.
 const RUNS: usize = 256;
 
+#[cfg(not(windows))]
 #[test]
 #[ignore = "lays from a registry: needs the network"]
 fn the_configs_a_runs_home_holds_are_not_read() {
@@ -939,6 +1005,7 @@ fn offline(_: &str, _: u16) -> std::io::Result<Vec<SocketAddr>> {
     Err(std::io::Error::other("no network"))
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_resolve_that_cannot_resolve_npm_is_unreached_after_one_connect() {
     let scratch = tempfile::tempdir().unwrap();
@@ -1031,6 +1098,7 @@ fn checked(root: &Path, files: &[(&str, &str)]) -> PathBuf {
 }
 
 /// The tests that lay the TypeScript checkers and a version's packages from npm.
+#[cfg(not(windows))]
 mod checkers {
     use std::sync::OnceLock;
 

@@ -157,6 +157,15 @@ impl Runs {
         }
     }
 
+    /// An empty directory of the kernel's own among its pid files, removed when dropped.
+    ///
+    /// # Errors
+    /// Why it could not be made, naming it.
+    pub(crate) fn scratch(&self, prefix: &str) -> Result<Scratch, String> {
+        private_dir(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        Scratch::beside(&self.dir.join(prefix), prefix)
+    }
+
     /// The log its runs reach.
     #[must_use]
     pub fn log(&self) -> &Arc<Log> {

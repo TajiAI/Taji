@@ -20,7 +20,7 @@ export type Order = { class: "future" | "equity" | "option"; micro?: boolean; un
 export type Route = { chosen: Account; rule: "named" | "auto"; why: string; fee: string | null; rows: Verdict[] };
 
 /** What each brokerage trades, where the fixture's link row declares none. */
-const TRADES: Record<string, string[]> = { tradestation: ["future"], alpaca: ["equity", "option"], "robinhood-web": [] };
+const TRADES: Record<string, string[]> = { tradestation: ["future"], alpaca: ["equity", "option"], "robinhood-agentic": [] };
 /** Declared fee per contract (a share for an equity), by brokerage and class (`micro` a future's own). */
 const FEES: Record<string, Record<string, number>> = {
   tradestation: { future: 1.75, micro: 0.5 },

@@ -18,8 +18,7 @@ members = [
     "plugins/databento",
     "plugins/robinhood-agentic",
     "plugins/robinhood-reads",
-    "plugins/robinhood-web",
-    "plugins/robinhood-web/window-helper",
+    "plugins/robinhood-agentic/window-helper",
     "plugins/yahoo",
     "plugins/edgar",
     "plugins/ibkr",
@@ -138,7 +137,6 @@ taji-schwab = { path = "plugins/schwab" }
 taji-tradovate = { path = "plugins/tradovate" }
 taji-robinhood = { path = "plugins/robinhood-agentic" }
 taji-robinhood-reads = { path = "plugins/robinhood-reads" }
-taji-robinhood-web = { path = "plugins/robinhood-web" }
 stadium = { path = "substrate/stadium" }
 taji-discord = { path = "plugins/discord" }
 taji-imessage = { path = "plugins/imessage" }

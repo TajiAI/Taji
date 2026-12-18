@@ -1168,7 +1168,7 @@ impl LiveStream for RhPoller {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     fn it(text: &str) -> Subject {
         text.parse().expect("an item")
@@ -1321,7 +1321,7 @@ mod tests {
 
     /// The fetches, faked: every bars and quotes call's symbols, and what each
     /// answers.
-    struct Fake {
+    pub(crate) struct Fake {
         calls: Mutex<Vec<Vec<String>>>,
         answer: Mutex<Answer>,
         quote_calls: Mutex<Vec<Vec<String>>>,
@@ -1343,14 +1343,14 @@ mod tests {
         bounds: Mutex<Vec<Bounds>>,
     }
 
-    fn poller(
+    pub(crate) fn poller(
         answer: impl FnMut(usize) -> Result<Vec<RawSeries>, BrokerageError> + Send + 'static,
         open: bool,
     ) -> (Arc<RhPoller>, Arc<Fake>) {
         quoting(answer, |_| Vec::new(), open)
     }
 
-    fn quoting(
+    pub(crate) fn quoting(
         answer: impl FnMut(usize) -> Result<Vec<RawSeries>, BrokerageError> + Send + 'static,
         quote_answer: impl FnMut(usize) -> Vec<Value> + Send + 'static,
         open: bool,
@@ -1558,7 +1558,7 @@ mod tests {
         fake.index_calls.lock().expect("calls").clone()
     }
 
-    fn calls(fake: &Fake) -> Vec<Vec<String>> {
+    pub(crate) fn calls(fake: &Fake) -> Vec<Vec<String>> {
         fake.calls.lock().expect("calls").clone()
     }
 
@@ -1571,7 +1571,7 @@ mod tests {
         quote_of("AAPL", bid_at)
     }
 
-    fn quote_of(symbol: &str, bid_at: &str) -> Value {
+    pub(crate) fn quote_of(symbol: &str, bid_at: &str) -> Value {
         serde_json::json!({
             "symbol": symbol,
             "last_trade_price": "100",

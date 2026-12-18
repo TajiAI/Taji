@@ -5,6 +5,7 @@ use std::time::Duration;
 use rust_decimal::Decimal;
 use serde_json::json;
 
+use super::super::Shared;
 use super::*;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -28,23 +29,18 @@ fn candle(time_ms: i64, flags: u64, close: f64) -> Value {
     json!({"close": close, "eventFlags": flags, "eventSymbol": "AAPL{=m,tho=false,a=m}", "eventType": "Candle", "eventTime": 0, "high": close, "impVolatility": "NaN", "low": close, "open": close, "openInterest": "NaN", "time": time_ms, "volume": 100.0, "vwap": close, "sequence": 0, "count": 3})
 }
 
-/// The manifest and the plugin page both say the route is unofficial, in words that say so plainly.
+/// The plugin's page says the window is unofficial, in words that say so plainly.
 #[test]
-fn the_manifest_and_the_page_say_it_is_unofficial() {
-    for (name, text) in [
-        ("taji-plugin.toml", include_str!("../taji-plugin.toml")),
-        ("README.md", include_str!("../README.md")),
-    ] {
-        assert!(
-            text.contains("not officially supported by Robinhood"),
-            "{name} does not say it is unofficial"
-        );
-    }
+fn the_readme_says_the_window_is_unofficial() {
+    assert!(
+        include_str!("../../../README.md").contains("not officially supported by Robinhood"),
+        "README.md does not say the window is unofficial"
+    );
 }
 
 /// A window stream and the window's side of it: its wakes and its `down`.
 fn window() -> (
-    RhWebStream,
+    WindowStream,
     mpsc::UnboundedReceiver<Control>,
     Arc<Mutex<Option<String>>>,
 ) {
@@ -53,11 +49,12 @@ fn window() -> (
     let end = WindowEnd {
         orders,
         down: down.clone(),
+        refusals: Box::leak(Box::default()),
     };
-    (RhWebStream::window(end), rx, down)
+    (WindowStream::window(end), rx, down)
 }
 
-async fn window_bars(stream: &RhWebStream, text: &str) -> broadcast::Receiver<BarEvent> {
+async fn window_bars(stream: &WindowStream, text: &str) -> broadcast::Receiver<BarEvent> {
     (stream.subscribe_bars(&subject(text), Timeframe::OneMinute, None))
         .await
         .unwrap()
@@ -148,7 +145,7 @@ async fn a_window_stream_holds_one_symbol() {
         .subscribe_bars(&subject("equity:MSFT"), Timeframe::OneMinute, None)
         .await;
     assert!(
-        matches!(&msft, Err(BrokerageError::Provider(why)) if why == "robinhood-web's window streams one symbol at a time"),
+        matches!(&msft, Err(BrokerageError::Provider(why)) if why == "Robinhood's window streams one symbol at a time"),
         "{msft:?}"
     );
     assert_eq!(stream.wanted_bars().as_deref(), Some("AAPL"));
@@ -253,7 +250,7 @@ impl taji_plugin::launch::Launch for Unanswered {
 }
 
 /// `launch`'s window under `dir`, not started.
-pub(crate) fn shared(launch: &Arc<Unanswered>, dir: &std::path::Path) -> Arc<window::Shared> {
+pub(crate) fn shared(launch: &Arc<Unanswered>, dir: &std::path::Path) -> Arc<Shared> {
     let sidecar = taji_plugin::launch::Sidecar::new("window", launch.clone());
-    Arc::new(window::Shared::new(sidecar, dir.join("robinhood-window")))
+    Arc::new(Shared::new(sidecar, dir.join("robinhood-window")))
 }

@@ -16,8 +16,8 @@ use taji_brokerage::egress::Login;
 use taji_brokerage::{DataProduct, InstrumentClass, Lane, ProviderId};
 pub use taji_plugin::Cx;
 pub use taji_plugin::vendor::{
-    Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, Plan, Row, Seat,
-    Seated, Source, VenueArm,
+    Admission, Auth, Bind, BindError, BookScope, Bound, DownState, Facts, Make, OptionState, Plan,
+    Row, Seat, Seated, Source, SourceOption, VenueArm,
 };
 use taji_plugin::vendor::{BarsParse, Buyer, Gate, Host, VendorError, Warm, WorkerAsk};
 #[cfg(test)]
@@ -148,12 +148,19 @@ pub fn bars_cap(p: ProviderId) -> Option<&'static ProviderCap> {
     facts(p)?.bars_cap
 }
 
-/// How many symbols `p` streams `product` of at once ([`Facts::capacity`]), `None` uncapped.
+/// How many symbols of `class` `p` streams `product` of at once: its
+/// [`Facts::class_capacity`] row, else its [`Facts::capacity`] one; `None` uncapped.
 #[must_use]
-pub fn capacity(p: ProviderId, product: DataProduct) -> Option<usize> {
-    (facts(p)?.capacity.iter())
-        .find(|(q, _)| *q == product)
-        .map(|(_, n)| *n)
+pub fn capacity(p: ProviderId, class: InstrumentClass, product: DataProduct) -> Option<usize> {
+    let facts = facts(p)?;
+    (facts.class_capacity.iter())
+        .find(|(c, q, _)| *c == class && *q == product)
+        .map(|(_, _, n)| *n)
+        .or_else(|| {
+            (facts.capacity.iter())
+                .find(|(q, _)| *q == product)
+                .map(|(_, n)| *n)
+        })
 }
 
 /// What `p`'s vendor offers ([`Facts::offer`]); `None` for a provider whose source declares none.
@@ -179,10 +186,19 @@ pub fn seat(p: ProviderId) -> Option<Seat> {
     facts(p).map(|f| f.seat)
 }
 
-/// Whether `p`'s data is off until its setting is `true` ([`Facts::opt_in`]); `false` for a provider no source declares.
+/// Every option an admitted source declares ([`Facts::options`]), with its provider.
 #[must_use]
-pub fn opt_in(p: ProviderId) -> bool {
-    facts(p).is_some_and(|f| f.opt_in)
+pub fn declared_options() -> Vec<(ProviderId, &'static SourceOption)> {
+    (admitted().iter())
+        .filter_map(|facts| Some((ProviderId::from_wire(facts.id)?, facts.options)))
+        .flat_map(|(p, options)| options.iter().map(move |option| (p, option)))
+        .collect()
+}
+
+/// `p`'s options ([`Facts::options`]); none for a provider no source declares.
+#[must_use]
+pub fn options(p: ProviderId) -> &'static [SourceOption] {
+    facts(p).map_or(&[], |f| f.options)
 }
 
 /// Every provider with a source and what it is seated on, in table order.
