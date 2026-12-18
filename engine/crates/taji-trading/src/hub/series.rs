@@ -2,8 +2,9 @@
 //! series with its gaps ([`coverage`]). Its base is the minute (a seconds
 //! series' the second, [`super::feed::base`]), named minutes below. A gap is found on an event (a read
 //! landing, a stream span breaking, a span's first close) and asked once per
-//! span, and again at the first close once its provider holds through its
-//! end; never on a timer. What stays unfilled is reported.
+//! span, and again the second its provider holds through its end
+//! ([`super::held_from`]), a deadline on the hub's clock that needs no live
+//! close; never polled. What stays unfilled is reported.
 //!
 //! The stream vouches spans for this series alone, in memory. A span opens at
 //! the base after each break, a delayed feed's delay before it: the hold
@@ -145,6 +146,9 @@ pub struct Series {
     /// until a read of them answers: a refused read may still have stored
     /// its bars, so the store would vouch them.
     refused: Refusals,
+    /// The wall second the next gap still to ask turns complete
+    /// ([`Self::due`]), as of the last [`Self::recompute`].
+    due: Option<i64>,
     sent: Vec<(i64, i64)>,
     /// The wall second of the last forming-day read.
     day_at: Option<i64>,
@@ -223,6 +227,7 @@ impl Hub {
             seam: None,
             tried: BTreeMap::new(),
             refused: (Vec::new(), Vec::new()),
+            due: None,
             sent: Vec::new(),
             day_at: None,
             held: None,
@@ -257,18 +262,24 @@ impl Series {
                 self.load().await;
                 continue;
             }
+            let due = (self.due).map(|at| tokio::time::Instant::now() + self.hub.until(at));
             let Some(events) = self.events.as_mut() else {
-                let Some(at) = self.retry else {
+                if self.retry.is_none() && due.is_none() {
                     return Err(other.await);
-                };
+                }
                 tokio::select! {
-                    () = tokio::time::sleep_until(at) => self.retried().await,
+                    () = sleep_to(self.retry) => self.retried().await,
+                    () = sleep_to(due) => self.ripened().await,
                     out = &mut other => return Err(out),
                 }
                 continue;
             };
             let got = tokio::select! {
                 got = events.recv() => got,
+                () = sleep_to(due) => {
+                    self.ripened().await;
+                    continue;
+                }
                 out = &mut other => return Err(out),
             };
             match got {
@@ -1240,6 +1251,36 @@ impl Series {
             || upper.iter().any(|gap| ripe(gap, self.ask.timeframe))
     }
 
+    /// The wall second the first intraday gap not asked since its provider
+    /// held through its end turns complete ([`super::held_from`]).
+    fn due(&self) -> Option<i64> {
+        let class = self.ask.symbol.class()?;
+        let (upper, minutes) = self.levels();
+        let now = self.hub.wall();
+        let at = |gap: &(i64, i64), tf: Timeframe, level: &Level| {
+            let asked = self.tried.get(gap) == Some(&true);
+            let waits = tf.is_intraday() && !asked && !self.complete(gap.1, tf);
+            let at = super::held_from(level.provider.filter(|_| waits)?, class, gap.1);
+            // Past already and incomplete, the gap ends off its tier's grid: left to the next close.
+            (at > now).then_some(at)
+        };
+        let tf = self.ask.timeframe;
+        let upper = (upper.iter()).filter_map(|gap| at(gap, tf, self.upper.as_ref()?));
+        (minutes
+            .iter()
+            .filter_map(|gap| at(gap, self.base(), &self.minutes)))
+        .chain(upper)
+        .min()
+    }
+
+    /// [`Self::due`] has come: what turned complete is filled.
+    async fn ripened(&mut self) {
+        if self.ripe() {
+            self.fill().await;
+        }
+        self.recompute();
+    }
+
     /// Each gap [`Self::asks`], once, read checking the joins at both its
     /// edges and between them: a minute one's bars sent as closes, an upper
     /// one's as the history sent again. A refused one, a seam's too, sends no
@@ -1339,12 +1380,14 @@ impl Series {
         gaps
     }
 
+    /// The gaps sent where they changed, and the next deadline set.
     fn recompute(&mut self) {
         let gaps = self.gaps();
         if gaps != self.sent {
             self.sent = gaps.clone();
             self.out.push_back(SeriesEvent::Gaps(gaps));
         }
+        self.due = self.due();
     }
 
     /// [`Self::read`] of `[from, to)` under the series' policy, in
@@ -1463,6 +1506,14 @@ impl Series {
             })
         });
         read.await.ok().flatten()
+    }
+}
+
+/// Sleeps until `at`; forever where there is none.
+async fn sleep_to(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1856,6 +1907,9 @@ mod tests {
         refuse: AtomicBool,
         refused_at: AtomicI64,
         slow_from: AtomicI64,
+        /// A hub and the seconds after a bar's close it is out, on that hub's
+        /// clock; a tier's bars are then the minutes on its grid.
+        late: std::sync::OnceLock<(std::sync::Weak<Hub>, i64)>,
         slow_after: AtomicUsize,
         begun: tokio::sync::Notify,
         answered: std::sync::Mutex<Vec<i64>>,
@@ -1880,6 +1934,7 @@ mod tests {
                 refuse: AtomicBool::new(false),
                 refused_at: AtomicI64::new(i64::MIN),
                 slow_from: AtomicI64::new(i64::MAX),
+                late: std::sync::OnceLock::new(),
                 slow_after: AtomicUsize::new(0),
                 begun: tokio::sync::Notify::new(),
                 answered: std::sync::Mutex::new(Vec::new()),
@@ -1903,7 +1958,11 @@ mod tests {
             {
                 return Box::pin(async { Err(BrokerageError::Provider("refused".into())) });
             }
-            let out = self.out_before.load(Ordering::Relaxed);
+            let width = tf.seconds();
+            let late = (self.late.get())
+                .and_then(|(hub, late)| Some(hub.upgrade()?.wall() - late - width + 1))
+                .unwrap_or(i64::MAX);
+            let out = self.out_before.load(Ordering::Relaxed).min(late);
             let held = if tf == Timeframe::Daily {
                 &self.days
             } else {
@@ -1912,6 +1971,7 @@ mod tests {
             let bars: Vec<OHLCV> = (held.range(start..end))
                 .map(|(_, bar)| *bar)
                 .filter(|bar| bar.time < out)
+                .filter(|bar| self.late.get().is_none() || bar.time.rem_euclid(width) == 0)
                 .collect();
             let span = (start, end, bars.len());
             let slow = start >= self.slow_from.load(Ordering::Relaxed);
@@ -3398,6 +3458,171 @@ mod tests {
             closed.contains(&(T0 + 1_020)) && closed.contains(&(T0 + 1_080)),
             "{healed:?}"
         );
+    }
+
+    const MES: &str = "MESZ26";
+
+    /// Yahoo's clip of a future's bars: how long after a minute the hub holds it.
+    const LATE: i64 = 660;
+
+    fn mes_closed(time: i64) -> BarEvent {
+        BarEvent::Live(BarSnapshot {
+            symbol: MES.into(),
+            timeframe: Timeframe::OneMinute,
+            bar: bar(time),
+            is_closed: true,
+        })
+    }
+
+    /// The owner's chart of 2026-12-18: a future's `timeframe` series from an
+    /// hour before `T0`, its history off Yahoo, whose CME bars are out 600 s
+    /// after they close, its stream the Robinhood window's off `live`, which
+    /// serves no history of a future. The hub's clock runs with tokio's from
+    /// `T0`. With the history's last bar, and the events of the window's
+    /// first close, `T0`'s, a minute later.
+    async fn late_history_live_stream(
+        live: &Arc<FakeStream>,
+        timeframe: Timeframe,
+    ) -> (Arc<Hub>, tempfile::TempDir, Series, i64, Vec<SeriesEvent>) {
+        let (window, yahoo) = (taji_robinhood::provider(), taji_yahoo::provider());
+        let (tmp, store) = store();
+        let hub = Hub::stored(
+            vec![(window, live.clone() as Arc<dyn LiveStream>)],
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        let bars = crate::hub::grants::ClassGrant {
+            products: [(DataProduct::Bars, Access::Realtime)].into(),
+            ..Default::default()
+        };
+        hub.seat_grants(window, [(InstrumentClass::Future, Some(bars))].into());
+        let tape = Tape::of((T0 - 3_660..T0 + 1_800).step_by(60));
+        let _ = tape.late.set((Arc::downgrade(&hub), 600));
+        hub.seat(yahoo, tape);
+        super::super::lock(&hub.wanted).push(yahoo);
+        hub.clock_at(T0);
+        hub.fetch_on_clock();
+        let ask = SeriesAsk {
+            symbol: format!("future:{MES}").parse().expect("an item"),
+            timeframe,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from: T0 - 3_660,
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let SeriesEvent::History { bars, gaps, .. } = next(&mut series).await else {
+            panic!("no history first");
+        };
+        assert_eq!(gaps, [], "{gaps:?}");
+        assert_eq!(series.provider(), Some(yahoo));
+        assert_eq!(series.feed().map(Feed::provider), Some(window));
+        subscribed(live).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        live.publish(mes_closed(T0));
+        let seam = until(&mut series, closed_at(T0)).await;
+        let last = bars.last().expect("a history").time;
+        (hub, tmp, series, last, seam)
+    }
+
+    /// Every event through the half second after the hub's clock reads `at`.
+    async fn events_to(hub: &Hub, series: &mut Series, at: i64) -> Vec<SeriesEvent> {
+        let wait = hub.until(at) + Duration::from_millis(500);
+        let mut end = std::pin::pin!(tokio::time::sleep(wait));
+        let mut seen = Vec::new();
+        while let Ok(event) = series.recv_or(end.as_mut()).await {
+            seen.push(event);
+        }
+        seen
+    }
+
+    fn minutes(from: i64, to: i64) -> Vec<i64> {
+        (from..to).step_by(60).collect()
+    }
+
+    /// A seam fill a late history answers short is asked again the second
+    /// that provider holds through its end, with no live close: the stream
+    /// lapsed and its re-open is refused meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_historys_seam_is_filled_once_it_holds_it_though_the_stream_lapsed() {
+        let live = FakeStream::new();
+        let (hub, _tmp, mut series, last, seam) =
+            late_history_live_stream(&live, Timeframe::OneMinute).await;
+        assert_eq!(last, T0 - LATE - 60);
+        // The minute at Yahoo's ceiling is answered, and held a minute on.
+        assert_eq!(closes(&seam), [T0 - LATE, T0 - LATE + 60, T0], "{seam:?}");
+
+        hub.data_off(vec![taji_robinhood::provider()]);
+        let early = events_to(&hub, &mut series, T0 + LATE - 1).await;
+        assert!(series.feed().is_none(), "{early:?}");
+        assert_eq!(closes(&early), Vec::<i64>::new(), "asked early");
+        let healed = events_to(&hub, &mut series, T0 + LATE).await;
+        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// A hold re-opened after a lapse asks every gap again at its first
+    /// close, the seam's too, and keeps each one's deadline: both fill once
+    /// the late history holds them, with no later close.
+    #[tokio::test(start_paused = true)]
+    async fn a_reopened_hold_asks_a_late_historys_gaps_again_and_keeps_their_deadlines() {
+        let live = FakeStream::new();
+        let (hub, _tmp, mut series, _, _) =
+            late_history_live_stream(&live, Timeframe::OneMinute).await;
+        let window = taji_robinhood::provider();
+        hub.data_off(vec![window]);
+        events_to(&hub, &mut series, T0 + 120).await;
+        assert!(series.feed().is_none());
+        hub.data_off(Vec::new());
+        events_to(&hub, &mut series, T0 + 180).await;
+        assert_eq!(series.feed().map(Feed::provider), Some(window));
+        while live.asked().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+
+        tokio::time::advance(Duration::from_secs(121)).await;
+        live.publish(mes_closed(T0 + 240));
+        let reopened = until(&mut series, closed_at(T0 + 240)).await;
+        // At T0 + 301 Yahoo holds through T0 - 360, and answers that minute.
+        assert_eq!(
+            closes(&reopened),
+            [minutes(T0 - LATE + 60, T0 - 300), vec![T0 + 240]].concat(),
+            "{reopened:?}"
+        );
+        let lapse = (T0 + 60, T0 + 180);
+        assert_eq!(
+            gaps_of(&reopened).last(),
+            Some(&vec![(T0 - 360, T0), lapse]),
+            "{reopened:?}"
+        );
+        let seam = events_to(&hub, &mut series, T0 + LATE).await;
+        assert_eq!(closes(&seam), minutes(T0 - 360, T0), "{seam:?}");
+        assert_eq!(gaps_of(&seam), [vec![lapse]], "{seam:?}");
+        let healed = events_to(&hub, &mut series, lapse.1 + LATE).await;
+        assert_eq!(closes(&healed), minutes(lapse.0, lapse.1), "{healed:?}");
+        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// The owner's 5m chart: the minutes a late history does not hold yet at
+    /// the seam are a gap the series reports, the chart's status line, until
+    /// they fill.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_historys_unfilled_seam_is_reported_until_it_fills() {
+        let live = FakeStream::new();
+        let (hub, _tmp, mut series, last, seam) =
+            late_history_live_stream(&live, Timeframe::FiveMinute).await;
+        // 10:15, the last 5m bar closed 600 s before 10:31; its minutes are asked again.
+        assert_eq!(last, T0 - 960);
+        assert_eq!(
+            closes(&seam),
+            [minutes(last, T0 - LATE + 120), vec![T0]].concat(),
+            "{seam:?}"
+        );
+        let unfilled = [(T0 - LATE + 60, T0)];
+        assert_eq!(gaps_of(&seam), [unfilled], "{seam:?}");
+        assert_eq!(series.gaps(), unfilled);
+        let healed = events_to(&hub, &mut series, T0 + LATE).await;
+        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
 
     /// Two re-dials within the delay: the spans meet, no minute vouched twice.

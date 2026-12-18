@@ -245,7 +245,7 @@ Where two members meet, the join is checked against stored bars: the median OHLC
 
 ## How does a chart keep its series whole?
 
-A chart reads through a `Series` (`engine/crates/taji-trading/src/hub/series.rs`): the held spans plus an in-memory span of the live 1m stream. It finds gaps on events (a read landing, a stream break, the first close), never on a timer, and asks for each gap once, and again at the first close once the provider holds through its end. A gap it cannot fill is reported as `SeriesEvent::Gaps`. The window's chart corpus is separate from the store and never feeds a hub read.
+A chart reads through a `Series` (`engine/crates/taji-trading/src/hub/series.rs`): the held spans plus an in-memory span of the live 1m stream. It finds gaps on events (a read landing, a stream break, the first close), never by polling, and asks for each gap once, and again the second its provider holds through its end: a deadline on the hub's clock, which a lapsed stream does not hold up. A gap it cannot fill is reported as `SeriesEvent::Gaps`. The window's chart corpus is separate from the store and never feeds a hub read.
 
 ## How are news, earnings and search joined?
 
