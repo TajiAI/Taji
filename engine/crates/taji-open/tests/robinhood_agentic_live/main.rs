@@ -19,6 +19,7 @@ use std::time::Instant;
 use taji_brokerage::{EquitySession, HistoricalData, Subject};
 use taji_robinhood::mcp::calls::{WatchlistChange, WatchlistCreate, WatchlistItems};
 use taji_robinhood::mcp::history::RhAgenticBars;
+use taji_robinhood::mcp::session::Lane;
 use taji_robinhood::mcp::{AgentCall, DataCall, HistoricalsRequest, Interval, McpError, One};
 use taji_types::{Adjustment, Timeframe};
 
@@ -264,6 +265,15 @@ async fn a_live_batch_accounts_for_every_symbol_it_asked_about() {
     taji_live::cell("robinhood", "equity", "batch_accounts", "PASS");
 }
 
+/// [`report`] of a write on the lane, which may also turn it away unsent.
+fn report_lane(step: &str, took: std::time::Duration, answer: &Result<Value, Lane>) {
+    match answer {
+        Ok(v) => report(step, took, Ok(v)),
+        Err(Lane::Mcp(e)) => report(step, took, Err(e)),
+        Err(e) => taji_live::note(&format!("X1 {step} LANE {}ms {e:?}", took.as_millis())),
+    }
+}
+
 /// Field names of `v`, objects joined by `.` and arrays entered at their first element: no values.
 fn shape(v: &Value, at: &str, out: &mut Vec<String>) {
     match v {
@@ -305,7 +315,7 @@ fn first_len(v: &Value) -> Option<usize> {
 
 /// One timed call, written as a line a person pastes into `research/`: shape and
 /// latency only, and on a refusal its class and the vendor's throttle text.
-fn report(step: &str, took: std::time::Duration, answer: &Result<Value, McpError>) {
+fn report(step: &str, took: std::time::Duration, answer: Result<&Value, &McpError>) {
     let ms = took.as_millis();
     match answer {
         Ok(v) => {
@@ -340,9 +350,11 @@ fn spend_line(label: &str, session: &taji_robinhood::mcp::McpSession) {
     }
 }
 
-/// Experiment 1: what one list write costs. Creates one watchlist named "Taji" and
+/// Experiment 1: what one list write costs, on the lane Taji's list writes take,
+/// with every budget, `rh-agentic-lists` among them, after each step. Creates one watchlist named "Taji" and
 /// adds three equities to it; no MCP tool deletes it, so the new list's id is
-/// printed to be adopted by the Legend window's first build, or removed by hand.
+/// printed to be adopted by the Legend window's first build, or removed by hand;
+/// hence no `vendor_live.sh` leg.
 /// Run once: `TAJI_LIVE_SIGNIN=1 cargo test -p taji-open --test
 /// robinhood_agentic_live x1_list_write -- --ignored --test-threads=1`.
 #[tokio::test]
@@ -361,11 +373,11 @@ async fn x1_list_write() {
 
     let t = Instant::now();
     let created = session
-        .agent(AgentCall::WatchlistCreate(
+        .background(AgentCall::WatchlistCreate(
             WatchlistCreate::new("Taji").expect("a name"),
         ))
         .await;
-    report("create_watchlist", t.elapsed(), &created);
+    report_lane("create_watchlist", t.elapsed(), &created);
     let id = created.as_ref().ok().and_then(list_id);
     taji_live::note(&format!("X1 list id {id:?}"));
     spend_line("after_create", &session);
@@ -374,13 +386,13 @@ async fn x1_list_write() {
         let symbols = ["AAPL", "MSFT", "SPY"].map(str::to_string).to_vec();
         let change = WatchlistChange::new(&id, WatchlistItems::Symbols(symbols)).expect("items");
         let t = Instant::now();
-        let added = session.agent(AgentCall::WatchlistAdd(change)).await;
-        report("add_to_watchlist", t.elapsed(), &added);
+        let added = session.background(AgentCall::WatchlistAdd(change)).await;
+        report_lane("add_to_watchlist", t.elapsed(), &added);
         spend_line("after_add", &session);
 
         let t = Instant::now();
         let items = session.read(DataCall::WatchlistItems(One::list(&id))).await;
-        report("get_watchlist_items", t.elapsed(), &items);
+        report("get_watchlist_items", t.elapsed(), items.as_ref());
         if let Ok(v) = &items {
             taji_live::note(&format!("X1 items count {:?}", first_len(v)));
         }

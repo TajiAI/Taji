@@ -113,11 +113,12 @@ pub struct McpSession {
     pub(super) grants: AtomicU64,
     /// `rh-agentic-data` and `rh-agentic-account`: every tool call is admitted
     /// on its [`Bucket`]'s before it leaves, so the poller's bars and quotes
-    /// cannot spend the reconcile's reads, and a throttle holds both
-    /// [`RATE_LIMIT_HOLD`]. One session per login, so one pair per login.
+    /// cannot spend the reconcile's reads, and a throttle off the lane holds
+    /// both [`RATE_LIMIT_HOLD`]. One session per login, so one pair per login.
     pub(super) data: Arc<Budget>,
     pub(super) account: Arc<Budget>,
-    /// `rh-agentic-lists`: a [`Self::background`] write spends it with `account`.
+    /// `rh-agentic-lists`: a [`Self::background`] write spends it with `account`,
+    /// and its throttle holds it alone.
     pub(super) lists: Arc<Budget>,
     /// The background lane's state: orders in flight, the last one's end, a throttle's pause.
     lane: Mutex<LaneState>,
@@ -672,29 +673,47 @@ impl McpSession {
     ///
     /// [`McpError`], refusals classified as for [`Self::historicals`].
     pub async fn agent(&self, call: AgentCall) -> Result<Value, McpError> {
-        let value = self.dispatch_agent(&call, &[&self.account], true).await?;
+        let value = self.dispatch_agent(&call).await?;
         tool_error(&value, &[]).map_or(Ok(value), Err)
     }
 
     /// [`Self::agent`] yielding to orders: admitted only when no order, cancel or
     /// order read-back is in flight, none ended under [`LANE_QUIET`] ago, no
     /// throttle paused the lane in the last [`LANE_PAUSE`], and `rh-agentic-lists`
-    /// and `rh-agentic-account` both admit it now. Never waits: [`Lane::Busy`],
-    /// and the caller retries.
+    /// and `rh-agentic-account` both admit it now. The token, the handshake and a
+    /// re-initialize come first and the lane is checked again with no await
+    /// before the send, so an order that starts meanwhile turns the write away
+    /// unsent. Never waits: [`Lane::Busy`], and the caller retries. A throttle
+    /// holds `rh-agentic-lists` alone and pauses the lane [`LANE_PAUSE`].
     ///
     /// # Errors
     ///
     /// [`Lane`].
     pub async fn background(&self, call: AgentCall) -> Result<Value, Lane> {
         self.lane_open()?;
-        match self
-            .dispatch_agent(&call, &[&self.lists, &self.account], false)
-            .await
-        {
-            Err(McpError::Budget(_)) => Err(Lane::Busy),
-            Err(e) => Err(Lane::Mcp(e)),
-            Ok(value) => tool_error(&value, &[]).map_or(Ok(value), |e| Err(Lane::Mcp(e))),
+        let body = self.tools_call(agent_tool(&call), &call.arguments());
+        self.access_token().await.map_err(Lane::Mcp)?;
+        let session = self.session().await.map_err(Lane::Mcp)?;
+        self.lane_open()?;
+        queue::admit(
+            Kind::Read,
+            vec![Charge::one(&self.lists), Charge::one(&self.account)],
+        )
+        .map_err(|_| Lane::Busy)?;
+        let mut answer = self.post(Some(&session), &body).await;
+        if let Ok((400 | 404, _)) = answer {
+            let fresh = self.reinitialize().await.map_err(Lane::Mcp)?;
+            self.lane_open()?;
+            answer = self.post(Some(&fresh), &body).await;
         }
+        let answer = throttle(answer.map(|(_, value)| value));
+        if matches!(answer, Err(McpError::RateLimited(_))) {
+            let until = Instant::now() + LANE_PAUSE;
+            self.lists.hold(until);
+            self.lane().paused_until = Some(until);
+        }
+        let value = answer.map_err(Lane::Mcp)?;
+        tool_error(&value, &[]).map_or(Ok(value), |e| Err(Lane::Mcp(e)))
     }
 
     /// Open or hold the connection to the MCP host: one JSON-RPC `ping`, which
@@ -762,30 +781,25 @@ impl McpSession {
             .await
     }
 
-    /// THE agent dispatch. Private, with its own release-mode assert against its
-    /// own list, so neither of the other two can name a watchlist, alert or scan
-    /// write and this one can name nothing else.
-    async fn dispatch_agent(
-        &self,
-        call: &AgentCall,
-        budgets: &[&Arc<Budget>],
-        wait: bool,
-    ) -> Result<Value, McpError> {
-        let tool = call.tool_name();
-        assert!(
-            AGENT_TOOLS.contains(&tool),
-            "REFUSING to dispatch {tool:?} on the AGENT path: it may only ever call \
-             {AGENT_TOOLS:?}."
-        );
-        self.send(tool, Kind::Read, budgets, wait, call.arguments(), false)
-            .await
+    /// THE agent dispatch. Private, and with [`Self::background`] the only
+    /// callers of [`agent_tool`], so neither of the other two can name a
+    /// watchlist, alert or scan write and these can name nothing else.
+    async fn dispatch_agent(&self, call: &AgentCall) -> Result<Value, McpError> {
+        let tool = agent_tool(call);
+        self.send(
+            tool,
+            Kind::Read,
+            &[&self.account],
+            true,
+            call.arguments(),
+            false,
+        )
+        .await
     }
 
-    /// The `tools/call` body, built in ONE place so the three dispatches cannot
-    /// frame a request differently, admitted on all of `budgets` at once, and
-    /// sent. A read refused there under `wait` waits until it frees and asks once
-    /// more, so a reconcile pass completes; a market-data call and a lane write
-    /// never wait (the poller's tick is its clock; the lane retries). A
+    /// A call admitted on all of `budgets` at once, and sent. A read refused there under `wait` waits until it frees and asks once
+    /// more, so a reconcile pass completes; a market-data call never waits (the
+    /// poller's tick is its clock). A
     /// `RATE_LIMITED` answer or an HTTP 429 holds the data and account budgets
     /// [`RATE_LIMIT_HOLD`], pauses the lane [`LANE_PAUSE`], and is the error.
     async fn send(
@@ -807,13 +821,7 @@ impl McpSession {
                 admitted.map_err(McpError::Budget)?;
             }
         }
-        let answer = self
-            .exchange(tool, &arguments, retry_on_401)
-            .await
-            .and_then(|value| match tool_error(&value, &[]) {
-                Some(e @ McpError::RateLimited(_)) => Err(e),
-                _ => Ok(value),
-            });
+        let answer = throttle(self.exchange(tool, &arguments, retry_on_401).await);
         if matches!(answer, Err(McpError::RateLimited(_))) {
             let now = Instant::now();
             self.data.hold(now + RATE_LIMIT_HOLD);
@@ -829,14 +837,7 @@ impl McpSession {
         arguments: &Value,
         retry_on_401: bool,
     ) -> Result<Value, McpError> {
-        let id = self.next_id.fetch_add(1, atomic::Ordering::Relaxed);
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments},
-        });
-
+        let body = self.tools_call(tool, arguments);
         self.access_token().await?;
         let grants_seen = self.grants.load(atomic::Ordering::Acquire);
         match self.post_with_session(&body).await {
@@ -848,6 +849,17 @@ impl McpSession {
             }
             other => other,
         }
+    }
+
+    /// A `tools/call` body, built in this one place so no two paths frame a
+    /// request differently.
+    fn tools_call(&self, tool: &str, arguments: &Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": self.next_id.fetch_add(1, atomic::Ordering::Relaxed),
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        })
     }
 
     async fn post_with_session(&self, body: &Value) -> Result<Value, McpError> {
@@ -1154,6 +1166,25 @@ fn expires_in(body: &Value) -> u64 {
         .and_then(Value::as_i64)
         .filter(|s| *s > 0)
         .map_or(5 * 86_400, |s| s as u64)
+}
+
+/// `call`'s tool, with the release-mode assert against [`AGENT_TOOLS`].
+fn agent_tool(call: &AgentCall) -> &'static str {
+    let tool = call.tool_name();
+    assert!(
+        AGENT_TOOLS.contains(&tool),
+        "REFUSING to dispatch {tool:?} on the AGENT path: it may only ever call \
+         {AGENT_TOOLS:?}."
+    );
+    tool
+}
+
+/// A `RATE_LIMITED` tool answer as the error an HTTP 429 already is.
+fn throttle(answer: Result<Value, McpError>) -> Result<Value, McpError> {
+    answer.and_then(|value| match tool_error(&value, &[]) {
+        Some(e @ McpError::RateLimited(_)) => Err(e),
+        _ => Ok(value),
+    })
 }
 
 /// Is an access token expiring at `expires_at_unix` still usable at `now_unix`?
@@ -2325,6 +2356,82 @@ pub(crate) mod tests {
             );
             assert_eq!(calls_seen(&server).await.len(), 1);
         }
+    }
+
+    /// A throttle on a lane write holds `rh-agentic-lists` alone: a place right
+    /// after it is admitted and sent.
+    #[tokio::test]
+    async fn a_lane_throttle_never_holds_an_order() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        let server = wiremock::MockServer::start().await;
+        mount_grant(&server, "refresh-2").await;
+        mount_handshake(&server).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(
+                json!({"params": {"name": "add_to_watchlist"}}),
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        mount_calls(
+            &server,
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0", "id": 2,
+                "result": {"structuredContent": {"data": {"order": {
+                    "id": "ord-1", "state": "confirmed",
+                }}}},
+            })),
+        )
+        .await;
+        let session = session_at(&server);
+        assert!(matches!(
+            session.background(a_list_add()).await,
+            Err(Lane::Mcp(McpError::RateLimited(_)))
+        ));
+        let order = EquityOrder::new(
+            AccountRef::new("RH1EXAMPLE01").expect("a fake number"),
+            Uuid::nil(),
+            "AAPL",
+            EquitySide::Buy,
+            EquitySize::Shares(rust_decimal::Decimal::from(1)),
+            EquityKind::Limit(rust_decimal::Decimal::from(10)),
+            EquityTif::Gfd,
+            EquityHours::Regular,
+        )
+        .expect("a plain limit");
+        let ack = (session.order(OrderCall::PlaceEquity(order)).await).expect("the place goes");
+        assert_eq!(ack.order_id, "ord-1");
+        assert!(session.lists.spend().held_until.is_some());
+        assert_eq!(session.hold_release(), None, "data and account run");
+    }
+
+    /// An order that starts while the lane refreshes the token turns the lane's
+    /// write away unsent: the lane checks again at the send.
+    #[tokio::test]
+    async fn an_order_during_the_lanes_refresh_turns_its_write_away_unsent() {
+        use wiremock::matchers::{method, path};
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/oauth2/token/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(grant("refresh-2"))
+                    .set_delay(std::time::Duration::from_millis(300)),
+            )
+            .mount(&server)
+            .await;
+        mount_handshake(&server).await;
+        mount_calls(&server, ok_frame()).await;
+        let session = Arc::new(session_at(&server));
+        let lane = tokio::spawn({
+            let session = Arc::clone(&session);
+            async move { session.background(a_list_add()).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _order = session.ordering();
+        assert_eq!(lane.await.expect("the lane ran"), Err(Lane::Busy));
+        assert!(calls_seen(&server).await.is_empty());
     }
 
     /// A place the venue TOOK answers the ack and is sent once.
