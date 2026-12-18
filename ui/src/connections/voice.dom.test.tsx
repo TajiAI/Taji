@@ -1,13 +1,18 @@
-// Connections' Voice card once a provider is linked: the Voice, Microphone and Volume rows, and what each keeps.
+// Settings' Voice mode: its rows in order, the Provider select and its confirms, and what each control keeps.
 import { afterEach, expect, mock, test } from "bun:test";
 import { press, registerDom, until } from "@taji/kit/test/dom";
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
 
 registerDom();
 const kept: { key: string; value: unknown }[] = [];
+const unlinked: string[] = [];
 globalThis.fetch = ((url: string, init?: RequestInit) => {
   if (String(url).endsWith("/verb/ui/settings/set")) {
     kept.push(JSON.parse(String(init!.body)));
+    return Promise.resolve(Response.json({}));
+  }
+  if (String(url).endsWith("/verb/voice/unlink")) {
+    unlinked.push(JSON.parse(String(init!.body)).provider);
     return Promise.resolve(Response.json({}));
   }
   return new Promise<Response>(() => {});
@@ -43,6 +48,7 @@ const { hold } = await import("@taji/plugin/state/settings");
 const { default: Voice } = await import("./Voice");
 const { seat } = await import("../agent/voiceState");
 const { useVoice, VoiceLayer } = await import("../agent/VoiceLayer");
+const { closeLink, useLinkOpen } = await import("../link/Sheet");
 
 const OPENAI = {
   id: "openai",
@@ -56,13 +62,15 @@ const OPENAI = {
   ],
 };
 const GEMINI = { ...OPENAI, id: "gemini", name: "Gemini", state: "unlinked", voices: [{ id: "Kore", name: "Kore", tone: "Firm" }] };
-const KEYS = ["voice.openai.voice", "voice.microphone", "voice.volume"];
+const KEYS = ["voice.openai.voice", "voice.microphone", "voice.volume", "voice.speed", "voice.provider"];
 
 let unmount = async () => {};
 afterEach(async () => {
   await unmount();
   for (const key of KEYS) hold(key, null);
   kept.length = 0;
+  unlinked.length = 0;
+  closeLink();
   Object.assign(media, { devices: INPUTS, asked: 0, stopped: 0 });
 });
 
@@ -73,13 +81,18 @@ function Call() {
   return <button data-eid="call" onClick={useVoice().toggle} />;
 }
 
+/** Stands for the link sheet: drawn while a form is open. */
+function Sheet() {
+  return useLinkOpen() ? <i data-eid="sheet.open" /> : null;
+}
+
 async function shown(rows: object[], settings: Record<string, unknown> = {}) {
   for (const [key, value] of Object.entries(settings)) hold(key, value);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", "voice"], rows);
   client.setQueryData(["read", "link/forms"], forms);
   const host = document.body.appendChild(document.createElement("div"));
-  host.className = "connections";
+  host.className = "settings";
   const root = createRoot(host);
   await act(async () =>
     root.render(
@@ -88,6 +101,7 @@ async function shown(rows: object[], settings: Record<string, unknown> = {}) {
           <Call />
         </VoiceLayer>
         <Voice />
+        <Sheet />
       </QueryClientProvider>,
     ),
   );
@@ -99,18 +113,40 @@ async function shown(rows: object[], settings: Record<string, unknown> = {}) {
   return host;
 }
 
-test("with no provider linked there are no Voice, Microphone or Volume rows", async () => {
+const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+const listed = async (eid: string) => {
+  await press(find(eid)!);
+  await until(() => options().length > 1);
+  return options();
+};
+
+test("with no provider linked the section is the one Provider row saying so, its Link listing each provider", async () => {
   await shown([{ ...OPENAI, state: "unlinked" }, GEMINI]);
-  expect(find("voice.list")).not.toBeNull();
-  for (const eid of ["voice.set.voice", "voice.set.microphone", "voice.set.volume"]) expect(find(eid)).toBeNull();
+  const rows = [...document.querySelectorAll(".vc-row")].map((one) => one.getAttribute("data-eid"));
+  expect(rows).toEqual(["voice.set.provider"]);
+  expect(find("voice.set.provider")!.textContent).toContain("No voice provider is linked.");
+  expect(find("voice.set.provider.link")!.textContent).toBe("Link");
+  expect((await listed("voice.set.provider.link")).map((one) => one.textContent)).toEqual(["OpenAI", "Gemini"]);
 });
 
-test("once a provider is linked: Voice reads the kept voice with Change and help naming the provider, Microphone the kept device, Volume its percentage", async () => {
+test("with the vault locked the one Provider row asks to unlock it", async () => {
+  await shown([{ ...OPENAI, state: "locked" }, GEMINI]);
+  expect(find("voice.set.provider")!.textContent).toContain("Unlock your vault");
+  expect(find("voice.set.provider.unlock")!.textContent).toBe("Unlock");
+});
+
+test("once a provider is linked: Voice, Provider, Speed, Microphone and Volume, each over its line; Voice reads the kept voice, Microphone the kept device, Volume its percentage", async () => {
   await shown([OPENAI, GEMINI], { "voice.openai.voice": "cedar", "voice.volume": 40, "voice.microphone": { id: "mic-usb-b", label: "USB Microphone 2" } });
   await until(() => find("voice.set.microphone.pick")!.textContent!.includes("USB"));
-  const voice = find("voice.set.voice")!;
+  const lines = [...document.querySelectorAll(".vc-row")].map((one) => [one.querySelector(".prov-name")!.textContent, one.querySelector(".prov-cap")!.textContent]);
+  expect(lines).toEqual([
+    ["Voice", "The voice Taji speaks in. AI-generated, powered by OpenAI."],
+    ["Provider", "Hears you and answers while voice is on."],
+    ["Speed", "How fast Taji speaks."],
+    ["Microphone", "Input device for voice mode."],
+    ["Volume", "How loud Taji's voice is."],
+  ]);
   expect(find("voice.set.voice.name")!.textContent).toBe("Cedar");
-  expect(voice.textContent).toContain("The voice Taji speaks in. AI-generated, from OpenAI.");
   expect(find("voice.set.voice.change")!.textContent).toBe("Change");
   expect(find("voice.set.microphone.pick")!.textContent).toBe("USB Microphone 2");
   const range = find("voice.set.volume.range") as HTMLInputElement;
@@ -118,9 +154,10 @@ test("once a provider is linked: Voice reads the kept voice with Change and help
   expect(find("voice.set.volume")!.textContent).toContain("40%");
 });
 
-test("with no voice kept the Voice row reads Not set, and with no device kept Microphone reads System default and Volume 100%", async () => {
+test("with no voice kept the Voice row reads the provider's default, its first; with nothing else kept Speed is Normal, Microphone System default and Volume 100%", async () => {
   await shown([OPENAI]);
-  expect(find("voice.set.voice.name")!.textContent).toBe("Not set");
+  expect(find("voice.set.voice.name")!.textContent).toBe("Marin");
+  expect(find("voice.set.speed.pick")!.querySelector('[aria-checked="true"]')!.textContent).toBe("Normal");
   expect(find("voice.set.microphone.pick")!.textContent).toBe("System default");
   expect(find("voice.set.volume")!.textContent).toContain("100%");
 });
@@ -138,8 +175,7 @@ test("a kept device is found by its id, else by its label, else the system defau
 test("the Microphone list is System default then each input, a repeated label numbered; a pick keeps it, System default clears it", async () => {
   await shown([OPENAI]);
   await press(find("voice.set.microphone.pick")!);
-  await until(() => document.querySelectorAll('[role="option"]').length > 1);
-  const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  await until(() => options().length > 1);
   expect(options().map((one) => one.textContent)).toEqual(["System default", "MacBook Pro Microphone", "USB Microphone 1", "USB Microphone 2"]);
   expect(media.asked).toBe(0);
   await press(options()[3]!);
@@ -170,11 +206,91 @@ test("the volume keeps each move", async () => {
   expect(find("voice.set.volume")!.textContent).toContain("25%");
 });
 
-test("Change opens the picker on the kept voice, no subtitle; Use keeps the voice and closes it", async () => {
+test("Speed keeps Slower, Normal and Faster as 0.75, 1 and 1.25", async () => {
+  await shown([OPENAI]);
+  const pick = (word: string) => press([...find("voice.set.speed.pick")!.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === word)!);
+  await pick("Faster");
+  expect(kept.at(-1)).toEqual({ key: "voice.speed", value: 1.25 });
+  await pick("Slower");
+  expect(kept.at(-1)).toEqual({ key: "voice.speed", value: 0.75 });
+  await pick("Normal");
+  expect(kept.at(-1)).toEqual({ key: "voice.speed", value: 1 });
+  expect(find("voice.set.speed.pick")!.querySelector('[aria-checked="true"]')!.textContent).toBe("Normal");
+});
+
+test("Provider lists Off, then each provider, an unlinked one disabled; the one in use is picked", async () => {
+  await shown([OPENAI, GEMINI]);
+  expect(find("voice.set.provider.pick")!.textContent).toBe("OpenAI");
+  const list = await listed("voice.set.provider.pick");
+  expect(list.map((one) => [one.textContent, one.hasAttribute("data-disabled")])).toEqual([
+    ["Off", false],
+    ["OpenAI", false],
+    ["Gemini · Not linked", true],
+  ]);
+});
+
+test("Off keeps voice.provider off and unlinks nothing; the Voice row stays the first linked provider's", async () => {
+  await shown([OPENAI, GEMINI]);
+  await press((await listed("voice.set.provider.pick"))[0]!);
+  expect(kept.at(-1)).toEqual({ key: "voice.provider", value: "off" });
+  await until(() => find("voice.set.provider.pick")!.textContent === "Off");
+  expect(find("voice.unlink.confirm")).toBeNull();
+  expect(unlinked).toEqual([]);
+  expect(find("voice.set.voice")!.textContent).toContain("powered by OpenAI.");
+});
+
+test("with two linked, picking the second keeps its id and unlinks nothing; the Voice row follows it", async () => {
+  await shown([OPENAI, { ...GEMINI, state: "linked" }]);
+  await press((await listed("voice.set.provider.pick"))[2]!);
+  expect(kept.at(-1)).toEqual({ key: "voice.provider", value: "gemini" });
+  await until(() => find("voice.set.provider.pick")!.textContent === "Gemini");
+  expect(unlinked).toEqual([]);
+  expect(find("voice.set.voice.name")!.textContent).toBe("Kore");
+  expect(find("voice.set.voice")!.textContent).toContain("powered by Gemini.");
+});
+
+test("Manage lists Unlink for each linked provider and Link for each unlinked one", async () => {
+  await shown([OPENAI, GEMINI]);
+  expect(find("voice.set.provider.manage")!.textContent).toBe("Manage");
+  expect((await listed("voice.set.provider.manage")).map((one) => one.textContent)).toEqual(["Unlink OpenAI…", "Link Gemini"]);
+});
+
+test("Unlink asks first, saying the key leaves the vault; Keep unlinks nothing, Unlink posts voice/unlink and leaves voice.provider", async () => {
+  await shown([OPENAI, { ...GEMINI, state: "linked" }], { "voice.provider": "openai" });
+  await press((await listed("voice.set.provider.manage"))[0]!);
+  await until(() => find("voice.unlink.confirm") !== null);
+  expect(find("voice.unlink.confirm")!.textContent).toContain("Unlink OpenAI?");
+  expect(find("voice.unlink.confirm")!.textContent).toContain("Its key leaves your vault.");
+  expect(unlinked).toEqual([]);
+  await press([...find("voice.unlink.confirm")!.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === "Keep")!);
+  await until(() => find("voice.unlink.confirm") === null);
+  expect(unlinked).toEqual([]);
+  await press((await listed("voice.set.provider.manage"))[0]!);
+  await until(() => find("voice.unlink.go") !== null);
+  await press(find("voice.unlink.go")!);
+  await until(() => unlinked.length > 0);
+  expect(unlinked).toEqual(["openai"]);
+  expect(kept.some((one) => one.key === "voice.provider")).toBe(false);
+});
+
+test("Link <Name> opens its link sheet in place and unlinks nothing", async () => {
+  await shown([OPENAI, GEMINI]);
+  expect(find("sheet.open")).toBeNull();
+  await press((await listed("voice.set.provider.manage"))[1]!);
+  await until(() => find("sheet.open") !== null);
+  expect(find("voice.unlink.confirm")).toBeNull();
+  expect(unlinked).toEqual([]);
+});
+
+test("Provider Off with no provider linked is still the one Link row", async () => {
+  await shown([{ ...OPENAI, state: "unlinked" }, GEMINI], { "voice.provider": "off" });
+  expect([...document.querySelectorAll(".vc-row")].map((one) => one.getAttribute("data-eid"))).toEqual(["voice.set.provider"]);
+});
+
+test("Change opens the picker on the kept voice; Use keeps the voice and closes it", async () => {
   await shown([OPENAI], { "voice.openai.voice": "marin" });
   await press(find("voice.set.voice.change")!);
   expect(find("voice.picker.name")!.textContent).toBe("Marin");
-  expect(find("voice.picker.sub")).toBeNull();
   await press(find("voice.picker.next")!);
   await press(find("voice.picker.use")!);
   expect(kept.at(-1)).toEqual({ key: "voice.openai.voice", value: "cedar" });

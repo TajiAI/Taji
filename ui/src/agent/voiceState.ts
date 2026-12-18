@@ -5,8 +5,9 @@ import type { components } from "@taji/wire";
 
 type Schemas = components["schemas"];
 
-/** How a session ended: the kernel's `ended` reasons, and the page's own `microphone` (refused or unplugged) and `closed` (the socket lost). */
-export type Ended = { reason: Schemas["VoiceEnded"]["reason"] | "microphone" | "closed"; say: string };
+/** How a session ended: the kernel's `ended` reasons, and the page's own `microphone` (refused or unplugged), `closed` (the
+ *  socket lost) and `off` (Settings' Provider is Off, so none opened). */
+export type Ended = { reason: Schemas["VoiceEnded"]["reason"] | "microphone" | "closed" | "off"; say: string };
 export type Ready = { provider: string; name: string; voice: string; desk: string; session: string };
 export type Role = Schemas["VoiceCaption"]["role"];
 export type Hears = {
