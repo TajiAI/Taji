@@ -1465,11 +1465,14 @@ mod tests {
             )
             .mount(&server)
             .await;
+        let heard = Arc::new(tokio::sync::Notify::new());
+        let (release, held) = std::sync::mpsc::channel();
         Mock::given(method("GET"))
             .and(path("/trader/v1/accounts/accountNumbers"))
-            .respond_with(
-                ResponseTemplate::new(500).set_delay(std::time::Duration::from_millis(300)),
-            )
+            .respond_with(Held {
+                heard: heard.clone(),
+                held: std::sync::Mutex::new(held),
+            })
             .mount(&server)
             .await;
         let base = server.uri();
@@ -1521,17 +1524,10 @@ mod tests {
             )
         };
         let during = async {
-            let listing = |r: &wiremock::Request| r.url.path().ends_with("accountNumbers");
-            while !server
-                .received_requests()
-                .await
-                .unwrap()
-                .iter()
-                .any(listing)
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            read()
+            heard.notified().await;
+            let during = read();
+            release.send(()).expect("the listing waits");
+            during
         };
         let link = super::super::ceremony::link(
             taji_schwab::venue(),
@@ -1546,6 +1542,26 @@ mod tests {
         );
         assert_eq!(during, seated_read(), "while the link runs");
         assert_eq!(read(), seated_read(), "after it failed");
+    }
+
+    /// Answers 500 once the test lets it go, so the link is mid-listing until
+    /// then; `heard` hears it asked.
+    struct Held {
+        heard: Arc<tokio::sync::Notify>,
+        held: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl wiremock::Respond for Held {
+        fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
+            self.heard.notify_one();
+            let held = self
+                .held
+                .lock()
+                .unwrap()
+                .recv_timeout(taji_types::testing::HANG);
+            held.expect("the test lets the listing go");
+            wiremock::ResponseTemplate::new(500)
+        }
     }
 
     /// The Agentic grant seals into the vault, so a run that does not hold the

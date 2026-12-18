@@ -1431,24 +1431,18 @@ async fn the_book_reads_within_the_read_budget() {
         })
         .expect("the book")
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let book = loop {
-        let book = read_book();
-        let legs = book["positions"].as_array().map_or(0, |rows| {
+    let legs = |book: &Value| {
+        book["positions"].as_array().map_or(0, |rows| {
             rows.iter()
                 .map(|row| row["legs"].as_array().map_or(0, Vec::len))
                 .sum::<usize>()
-        });
-        if legs == ACCOUNTS * POSITIONS {
-            break book;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{legs} legs: {}",
-            book["totals"]
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        })
     };
+    taji_types::testing::until_async("every leg in the book", || {
+        legs(&read_book()) == ACCOUNTS * POSITIONS
+    })
+    .await;
+    let book = read_book();
     assert_eq!(book["positions"].as_array().map(Vec::len), Some(POSITIONS));
     let bytes = serde_json::to_vec(&book).expect("its JSON").len();
     let timed = |f: &dyn Fn()| {
