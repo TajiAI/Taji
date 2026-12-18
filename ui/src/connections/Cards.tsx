@@ -23,7 +23,7 @@ import Channels, { useChannels } from "./Channels";
 import Remote, { type RemoteNode } from "./Remote";
 import { Alert, Feeds, PhonePicture, Positions } from "./Pictures";
 import { aboutOf, accountsOf, brokerages, CLASSES, doorOf, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
-import RowState, { HandRow } from "./RowState";
+import RowState, { HandRow, Unseated } from "./RowState";
 import Row, { ProviderLogo, RowList } from "./Row";
 import { refusedLine } from "./Matrix";
 import { switchData } from "./Provider";
@@ -163,7 +163,7 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
 
   const form = doorOf(link, row, forms);
   const trailing = row.unseated ? (
-    <RowState state="not_running" />
+    <Unseated off={row.off} />
   ) : hand ? (
     <HandRow flow={hand} />
   ) : inFlight || state === "connecting" ? (

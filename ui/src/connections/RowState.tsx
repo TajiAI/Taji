@@ -1,4 +1,4 @@
-// An account row's `state` in the user's words (`RowState`), and a running agent hand-off on a flow (`HandRow`).
+// An account row's `state` in the user's words (`RowState`), a provider's that did not seat (`Unseated`), and a running agent hand-off on a flow (`HandRow`).
 import { CircleAlert, Lock } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { durOf } from "@taji/kit/shell/motion";
@@ -23,6 +23,17 @@ export function HandRow({ flow, onPress }: { flow: Flow; onPress?: () => void })
     >
       <HandStrip hand={flow.hand!} size="row" />
     </Act>
+  );
+}
+
+/** A provider whose source did not seat: Off where its plugin is turned off, else Not running. */
+export function Unseated({ off }: { off: boolean }) {
+  if (!off) return <RowState state="not_running" />;
+  return (
+    <span className="mark">
+      <span className="glyph ring" />
+      Off
+    </span>
   );
 }
 
