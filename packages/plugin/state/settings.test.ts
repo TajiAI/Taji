@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { hold, keep, keepPane, keepPaneOwn, loadSettings, paneKey, paneSetting, setting } from "./settings";
 import { keysOf } from "@taji/kit/shell/keymap";
-import { until } from "@taji/kit/test/until";
+import { turn, until } from "@taji/kit/test/until";
 import { heard } from "./store";
 
 // A kernel behind `fetch`: `served` is what `ui/settings` reads, `held` may hold a read, a post may never answer or be
@@ -47,7 +47,7 @@ afterAll(() => {
 /** A read of `ui/settings` landed: its body parsed, then a turn for the continuation that applies it. */
 const landed = async (count: number) => {
   await until(() => parsed >= count);
-  await Bun.sleep(1);
+  await turn();
 };
 const frame = async (event = "changed") => {
   const next = begun + 1;

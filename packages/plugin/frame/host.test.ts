@@ -716,12 +716,19 @@ test("an ask that reaches the host before its click's focus does drafts once the
   const { asked, unbind } = asking();
   try {
     focused = false;
-    const pending = frame.call("ask", { text: "hi" });
-    setTimeout(() => {
-      focused = true;
-      dispatchEvent(new Event("blur"));
-    }, 20);
-    expect(await pending).toBe("drafted");
+    // The click's focus lands when the host starts to wait for it: the blur is fired from its listener's registration.
+    const listen = globalThis.addEventListener;
+    globalThis.addEventListener = ((type: string, ...rest: unknown[]) => {
+      (listen as (...args: unknown[]) => void).call(globalThis, type, ...rest);
+      if (type === "blur") {
+        globalThis.addEventListener = listen;
+        queueMicrotask(() => {
+          focused = true;
+          dispatchEvent(new Event("blur"));
+        });
+      }
+    }) as typeof addEventListener;
+    expect(await frame.call("ask", { text: "hi" })).toBe("drafted");
   } finally {
     unbind();
   }

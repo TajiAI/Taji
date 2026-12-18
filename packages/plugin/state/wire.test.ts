@@ -118,8 +118,7 @@ test("two verbs refused together share one ask, and both are sent again", async 
   const ok = { status: 200, body: {} };
   const posted = kernel({ a: [{ status: 401, body: STEP_UP }, ok], b: [{ status: 401, body: STEP_UP }, ok] });
   const both = Promise.all([verb("a", {}), verb("b", {})]);
-  while (posted.length < 2) await Bun.sleep(1);
-  await Bun.sleep(1);
+  await until(() => posted.length >= 2 && asked > 0);
   answer(true);
   expect(await both).toEqual([ok, ok]);
   expect(asked).toBe(1);
@@ -145,8 +144,7 @@ test("the ask is never under the answer budget: Face ID after the budget is rese
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => ((budget ??= init?.signal ?? undefined), inner(input, init))) as typeof fetch;
   askPasskey(async () => {
     if (!budget!.aborted) await new Promise((lapsed) => budget!.addEventListener("abort", lapsed, { once: true }));
-    // Latency of the fake Face ID, past the lapse; no assertion rests on its length.
-    await Bun.sleep(10);
+    await Promise.resolve();
     holdToken("new");
     return true;
   });
