@@ -2465,9 +2465,11 @@ impl App {
             Ok(()) => None,
         };
         if let Some(code) = refused {
+            log::info!("link {record}: the device refused ({})", code.as_str());
             held.answer(link_refusal(code));
             return;
         }
+        log::info!("link {record}: the device proved");
         let verb = held.verb;
         // No link begins while the proof holds the vault slot.
         self.linking
@@ -12069,7 +12071,6 @@ mod link_venue_tests {
 
         /// Sealed with a device slot too: credential `id`, salt `[7; 32]`,
         /// secret `[9; 32]`.
-        #[cfg(target_os = "macos")]
         fn with_device() -> Self {
             Self::sealed(Some(vault::DeviceSlot {
                 credential_id: b"id".to_vec(),
@@ -12295,14 +12296,51 @@ mod link_venue_tests {
         assert!(vault.read(&id).expect("read").is_none(), "nothing sealed");
     }
 
+    /// The device faked in-process, its prompt answering `proved`, each
+    /// prompt counted, and its key always [`Open::with_device`]'s secret; the
+    /// OS's again when dropped. Made under [`Open`]'s session lock.
+    struct Device(Arc<crate::entitlements::device::Fake>);
+
+    impl Device {
+        fn proving(proved: Result<(), crate::entitlements::device::DeviceError>) -> Self {
+            use crate::entitlements::device;
+            let fake = Arc::new(device::Fake {
+                proved,
+                derived: Ok([9; 32]),
+                proves: 0.into(),
+            });
+            device::set_fake(Some(fake.clone()));
+            Self(fake)
+        }
+
+        fn touched() -> Self {
+            Self::proving(Ok(()))
+        }
+
+        fn cancelled() -> Self {
+            Self::proving(Err(crate::entitlements::device::DeviceError::Cancelled))
+        }
+
+        /// Prompts shown.
+        fn asks(&self) -> usize {
+            self.0.proves.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Device {
+        fn drop(&mut self) {
+            crate::entitlements::device::set_fake(None);
+        }
+    }
+
     /// The device as a stub `taji-unlock` running `answer` on every ask, each
     /// ask counted; the binary's own helper again when dropped. Made under
     /// [`Open`]'s session lock.
     #[cfg(target_os = "macos")]
-    struct Device(tempfile::TempDir);
+    struct Helper(tempfile::TempDir);
 
     #[cfg(target_os = "macos")]
-    impl Device {
+    impl Helper {
         /// [`Open::with_device`]'s secret.
         const TOUCH: &str =
             "printf '%s\\n' 0909090909090909090909090909090909090909090909090909090909090909";
@@ -12323,7 +12361,7 @@ mod link_venue_tests {
     }
 
     #[cfg(target_os = "macos")]
-    impl Drop for Device {
+    impl Drop for Helper {
         fn drop(&mut self) {
             use crate::entitlements::device;
             device::set_test_helper(None, device::ASK);
@@ -12331,7 +12369,6 @@ mod link_venue_tests {
     }
 
     /// `link/venue/<verb>` of `body`, settled while the loop passes.
-    #[cfg(target_os = "macos")]
     fn linked(rig: &mut app_fixture::Rig, verb: &str, body: &Value) -> (u16, Value) {
         let ask = app_fixture::ask("POST", &format!("/verb/link/venue/{verb}"), body);
         let reply = rig.app.answer_wire(&ask);
@@ -12344,23 +12381,20 @@ mod link_venue_tests {
     }
 
     /// Whether `record` holds a sealed credential.
-    #[cfg(target_os = "macos")]
     fn sealed(record: &str) -> bool {
         let id = taji_secrets::ProviderId::new(record).expect("an id");
         let vault = vault::session().expect("open");
         vault.read(&id).expect("read").is_some()
     }
 
-    #[cfg(target_os = "macos")]
     const LIVE: &str = "toy-key-live";
 
     /// A live link on a vault with a device slot asks the device once, then
     /// links and seals the live record.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_live_venue_link_asks_the_device_once_then_links() {
         let _vault = Open::with_device();
-        let device = Device::answering(Device::TOUCH);
+        let device = Device::touched();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12372,12 +12406,12 @@ mod link_venue_tests {
     }
 
     /// A dismissed ask answers 409 `cancelled`: no ceremony ran, so nothing
-    /// was dialed, and nothing is sealed.
-    #[cfg(target_os = "macos")]
+    /// was dialed, and nothing is sealed. The slot's key still answers, as
+    /// Windows Hello's signed with no prompt shown (I-223): the prompt proves.
     #[test]
     fn a_live_venue_link_the_device_cancels_dials_and_seals_nothing() {
         let _vault = Open::with_device();
-        let device = Device::answering("exit 2");
+        let device = Device::cancelled();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12397,11 +12431,10 @@ mod link_venue_tests {
     }
 
     /// A paper link never asks the device.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_paper_venue_link_never_asks_the_device() {
         let _vault = Open::with_device();
-        let device = Device::answering(Device::TOUCH);
+        let device = Device::touched();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12410,11 +12443,10 @@ mod link_venue_tests {
     }
 
     /// With no device slot a live link asks nothing and links.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_live_venue_link_with_no_device_slot_asks_nothing() {
         let _vault = Open::new();
-        let device = Device::answering(Device::TOUCH);
+        let device = Device::touched();
         let mut rig = stand_in_rig();
         let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
         let (status, answered) = linked(&mut rig, "link", &body);
@@ -12431,9 +12463,9 @@ mod link_venue_tests {
     fn a_cancel_while_the_device_asks_ends_the_live_link() {
         use crate::entitlements::device;
         let _vault = Open::with_device();
-        let device = Device::answering(&format!(
+        let device = Helper::answering(&format!(
             "echo $$ > \"${{0%/*}}/pid\"\nwhile [ ! -e \"${{0%/*}}/touched\" ]; do /bin/sleep 0.05; done\n{}",
-            Device::TOUCH
+            Helper::TOUCH
         ));
         // Past the hang guard, so only the cancel can end the helper in time.
         device::set_test_helper(
@@ -12445,7 +12477,12 @@ mod link_venue_tests {
         let reply = rig
             .app
             .answer_wire(&app_fixture::ask("POST", "/verb/link/venue/link", &body));
-        taji_types::testing::until("the device asks", || device.asks() == 1);
+        // The pid's whole line, not the ask's: a cancel between the two kills
+        // the helper before it names itself.
+        let pid = device.0.path().join("pid");
+        taji_types::testing::until("the device asks", || {
+            std::fs::read_to_string(&pid).is_ok_and(|pid| pid.ends_with('\n'))
+        });
         let cancelled = rig.app.answer_wire(&app_fixture::ask(
             "POST",
             "/verb/link/venue/cancel",
@@ -12477,7 +12514,8 @@ mod link_venue_tests {
         );
         assert!(!sealed(LIVE));
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-        let pid: libc::pid_t = std::fs::read_to_string(device.0.path().join("pid"))
+        assert_eq!(device.asks(), 1);
+        let pid: libc::pid_t = std::fs::read_to_string(pid)
             .expect("the helper's pid")
             .trim()
             .parse()
@@ -12488,10 +12526,9 @@ mod link_venue_tests {
 
     /// `link/venue/oauth` on `id`'s stand-in, the device dismissing its ask:
     /// 409 `cancelled`, one ask, nothing exchanged or sealed, the slot free.
-    #[cfg(target_os = "macos")]
     fn an_oauth_sign_in_the_device_cancels(id: &'static str, facts: &'static VenueFacts) {
         let _vault = Open::with_device();
-        let device = Device::answering("exit 2");
+        let device = Device::cancelled();
         let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let mut rig = app_fixture::app(desks);
         let mut registry = crate::plugin::Registry::default();
@@ -12511,7 +12548,6 @@ mod link_venue_tests {
     }
 
     /// A live OAuth sign-in asks the device as a live pair does.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_live_oauth_sign_in_asks_the_device_first() {
         an_oauth_sign_in_the_device_cancels("toy-given", &TOY_GIVEN);
@@ -12519,7 +12555,6 @@ mod link_venue_tests {
 
     /// A sign-in whose one record also holds paper asks the device too: it
     /// can mint live rows.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_sign_in_whose_record_holds_live_asks_the_device_first() {
         an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
@@ -12608,12 +12643,10 @@ mod link_venue_tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     static GIVEN: LinkFacts = LinkFacts {
         refresh_given: true,
         ..LinkFacts::of(LinkMethod::Oauth)
     };
-    #[cfg(target_os = "macos")]
     static TOY_GIVEN: VenueFacts = VenueFacts {
         name: "Toy given",
         handle: "toygiven",
@@ -12623,7 +12656,6 @@ mod link_venue_tests {
     };
 
     /// One sign-in that lists paper and live accounts alike, so one record.
-    #[cfg(target_os = "macos")]
     static TOY_BOTH: VenueFacts = VenueFacts {
         name: "Toy both",
         handle: "toyboth",
@@ -12634,10 +12666,8 @@ mod link_venue_tests {
 
     /// The plugin a build registers an OAuth venue through, which takes a
     /// refresh token given and so opens no sign-in page.
-    #[cfg(target_os = "macos")]
     struct Given(&'static str, &'static VenueFacts);
 
-    #[cfg(target_os = "macos")]
     impl taji_plugin::Plugin for Given {
         fn manifest(&self) -> taji_plugin::Manifest {
             taji_plugin::Manifest::parse("id = \"given\"\nname = \"Given\"\nversion = \"0.1.0\"\n")
