@@ -258,18 +258,26 @@
 :is(.connections,.settings) .pback:hover{color:var(--ink)}
 :is(.connections,.settings) .ppage-title{display:flex;align-items:baseline;gap:var(--sp-12)}
 :is(.connections,.settings) .ppage-title h2{display:inline-flex;align-items:center;gap:var(--sp-8);margin:0;font-size:var(--fs-figure);font-weight:500;letter-spacing:-0.03em;line-height:1.2}
-:is(.connections,.settings) .ppage-about{margin:0;max-width:62ch;color:var(--ink-2)}
+:is(.connections,.settings) .ppage-about{margin:0;max-width:62ch;font-size:var(--fs-page-caption);color:var(--ink-2)}
+/* the summary line: status, stage chips, accounts and their worst state, plan, a sign-in due */
+:is(.connections,.settings) .ppage-sum{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-4) var(--sp-12);font-size:var(--fs-page-caption);color:var(--ink-2)}
+:is(.connections,.settings) .ppage-sum-accounts{display:inline-flex;align-items:center;gap:var(--sp-8)}
+:is(.connections,.settings) .ppage-sum .stale{color:var(--stale)}
 :is(.connections,.settings) .ppage-cap{font-size:var(--fs-page-caption);color:var(--ink-2)}
-:is(.connections,.settings) .ppage-use{display:flex;flex-direction:column;align-items:flex-start;margin-top:var(--sp-12)}
-:is(.connections,.settings) .ppage-use .ppage-cap:not(:empty){margin-top:var(--sp-6)}
-:is(.connections,.settings) .ppage-opt{display:flex;flex-direction:column;align-items:flex-start;margin-top:var(--sp-12)}
-:is(.connections,.settings) .ppage-opt .ppage-cap{margin:var(--sp-6) 0 0;white-space:pre-line}
+:is(.connections,.settings) .ppage-opt{flex:1 1 auto;gap:var(--sp-4);padding-block:var(--sp-12)}
+:is(.connections,.settings) .vr .cx-show{font-size:var(--fs-table-2)}
+:is(.connections,.settings) .ppage-classes{padding-left:var(--sp-16)}
+:is(.connections,.settings) .ppage-classes .psec-cap{padding-block:var(--sp-8) var(--sp-12)}
+:is(.connections,.settings) .ppage-opt-cap{font-size:var(--fs-table-2);color:var(--ink-2);white-space:pre-line}
 .connections .ppage-link{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin-top:var(--sp-12)}
 .connections .pcov-head{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-12);margin-bottom:var(--sp-8)}
 :is(.connections,.settings) .psec{display:flex;flex-direction:column;gap:var(--sp-8)}
 :is(.connections,.settings) .psec-label{margin:0;font-size:var(--fs-table-3);font-weight:500;color:var(--ink-2)}
 :is(.connections,.settings) .psec-cap{margin:0;font-size:var(--fs-table-3);color:var(--ink-2)}
 :is(.connections,.settings) .psec-act{align-self:flex-start}
+/* a provider's groups: wider apart, each label the cards' h2 weight */
+.connections :is(.ppage,.ppage-acts){gap:var(--sp-32)}
+.connections .ppage .psec-label{font-size:var(--fs-page-line);font-weight:600;color:var(--ink)}
 /* flat rows on the page tier: the sheet's `vr` rows, a label then the value, a said line, the act */
 :is(.connections,.settings) .vrows{border-top:1px solid var(--line)}
 :is(.connections,.settings) .vrows .vault-rows{margin:0;border:0}
@@ -292,8 +300,10 @@
 :is(.connections,.settings) .cell-edit{padding:0;font:inherit;color:inherit;text-align:left;border-bottom:1px dotted var(--line-strong)}
 :is(.connections,.settings) .cell-edit:hover{border-bottom-color:var(--ink-2)}
 :is(.connections,.settings) .cell-field{width:100%;height:28px;padding:0 var(--sp-12);font:inherit;color:var(--ink)}
-/* the accounts table keeps readable columns and scrolls inside its card when the right column is narrower than its seven columns */
-:is(.connections,.settings) [data-eid="prov.page.accounts"] .tbl table{min-width:780px}
+/* the accounts table keeps readable columns and scrolls inside its card when the page is narrower than its four columns */
+:is(.connections,.settings) [data-eid="prov.page.accounts"] .tbl table{min-width:560px}
+:is(.connections,.settings) .acct-line{display:inline-flex;align-items:center;gap:var(--sp-8)}
+:is(.connections,.settings) .two > .acct-reason{font-size:var(--fs-table-2);color:var(--ink-2);white-space:normal}
 /* the destructive act last, under a rule, in two steps */
 :is(.connections,.settings) .punlink{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-8);padding-top:var(--sp-16);border-top:1px solid var(--line)}
 :is(.connections,.settings) .punlink .vr-said{text-align:left}
