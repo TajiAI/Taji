@@ -19,6 +19,8 @@ use super::stream::{spell, spell_row, windowed};
 pub(crate) enum Cause {
     /// The chart shows this symbol for a pane, so it refuses every other one; the first held wins.
     Held,
+    /// The chart carries this symbol with room for another of its product, so it refuses none.
+    Carried,
     /// Taji's watchlists have no row for this symbol.
     NoRoom,
     /// Robinhood refused to add this symbol to Taji's watchlists.
@@ -31,7 +33,7 @@ impl Cause {
     /// Its refusal of its own symbol; `None` for one it holds.
     fn sentence(self) -> Option<&'static str> {
         match self {
-            Cause::Held => None,
+            Cause::Held | Cause::Carried => None,
             Cause::NoRoom => Some("Taji's Robinhood watchlists are full"),
             Cause::Refused => Some("Robinhood refused to add this symbol to Taji's watchlists"),
             Cause::Unrendered => {

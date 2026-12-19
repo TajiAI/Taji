@@ -635,7 +635,6 @@ mod tests {
             crate::window::stream::WindowStream::window(crate::window::stream::WindowEnd {
                 orders,
                 down: std::sync::Arc::default(),
-                refusals: Box::leak(Box::default()),
             });
         let mes: Subject = "continuous:@MES".parse().unwrap();
         let mut rx = stream

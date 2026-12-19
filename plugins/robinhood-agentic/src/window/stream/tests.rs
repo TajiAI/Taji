@@ -43,7 +43,6 @@ pub(crate) fn end() -> WindowEnd {
     WindowEnd {
         orders: mpsc::unbounded_channel().0,
         down: Arc::default(),
-        refusals: Box::leak(Box::default()),
     }
 }
 
@@ -58,7 +57,6 @@ fn window() -> (
     let end = WindowEnd {
         orders,
         down: down.clone(),
-        refusals: Box::leak(Box::default()),
     };
     (WindowStream::window(end), rx, down)
 }
@@ -80,7 +78,7 @@ async fn a_window_stream_wakes_the_window_and_fans_live_rows() {
     let (stream, mut orders, _) = window();
     let mut rx = window_bars(&stream, "equity:AAPL").await;
     woken(&mut orders);
-    assert_eq!(stream.wanted_bars().as_deref(), Some("AAPL"));
+    assert_eq!(bars(&stream), ["AAPL"]);
 
     let minute = 1_700_000_040_000;
     stream.deliver(vec![candle(minute, 0, 1.0)]);
@@ -129,7 +127,7 @@ async fn a_window_lapse_closes_bars_names_why_and_takes_a_new_subscription() {
         stream.ended(&aapl).as_deref(),
         Some("the Robinhood window closed")
     );
-    assert_eq!(stream.wanted_bars(), None);
+    assert!(bars(&stream).is_empty());
 
     let mut msft = window_bars(&stream, "equity:MSFT").await;
     woken(&mut orders);
@@ -142,51 +140,56 @@ async fn a_window_lapse_closes_bars_names_why_and_takes_a_new_subscription() {
     );
 }
 
+/// The bars symbols the chart holds.
+fn bars(stream: &WindowStream) -> Vec<String> {
+    stream.chart_holds().bars.into_iter().collect()
+}
+
 #[tokio::test]
-async fn a_window_stream_holds_one_symbol() {
+async fn a_window_stream_holds_every_bars_symbol_asked_each_new_one_woken() {
     let (stream, mut orders, _) = window();
     let _aapl = window_bars(&stream, "equity:AAPL").await;
     woken(&mut orders);
     let _again = window_bars(&stream, "equity:AAPL").await;
     assert!(orders.try_recv().is_err(), "a held symbol wakes nothing");
-
-    let msft = stream
-        .subscribe_bars(&subject("equity:MSFT"), Timeframe::OneMinute, None)
-        .await;
-    assert!(
-        matches!(&msft, Err(BrokerageError::Provider(why)) if why == "Robinhood's window streams one symbol at a time"),
-        "{msft:?}"
-    );
-    assert_eq!(stream.wanted_bars().as_deref(), Some("AAPL"));
+    let _msft = window_bars(&stream, "equity:MSFT").await;
+    woken(&mut orders);
+    assert_eq!(bars(&stream), ["AAPL", "MSFT"]);
 
     (stream.unsubscribe(&subject("equity:AAPL"), Timeframe::OneMinute))
         .await
         .unwrap();
-    let _msft = window_bars(&stream, "equity:MSFT").await;
-    assert_eq!(stream.wanted_bars().as_deref(), Some("MSFT"));
+    assert_eq!(bars(&stream), ["MSFT"]);
 }
 
 #[tokio::test]
-async fn a_bars_symbol_after_the_others_receivers_dropped_is_accepted() {
-    let (stream, mut orders, _) = window();
-    let aapl = window_bars(&stream, "equity:AAPL").await;
-    woken(&mut orders);
-    drop(aapl);
-
-    let _msft = window_bars(&stream, "equity:MSFT").await;
-    woken(&mut orders);
-    assert_eq!(stream.wanted_bars().as_deref(), Some("MSFT"));
-}
-
-#[tokio::test]
-async fn a_sweep_lets_go_of_a_symbol_no_consumer_holds() {
+async fn a_symbol_no_consumer_holds_is_not_the_charts_and_a_sweep_lets_it_go() {
     let (stream, _orders, _) = window();
     let aapl = window_bars(&stream, "equity:AAPL").await;
     stream.sweep();
-    assert_eq!(stream.wanted_bars().as_deref(), Some("AAPL"));
+    assert_eq!(bars(&stream), ["AAPL"]);
     drop(aapl);
+    assert!(bars(&stream).is_empty(), "before the sweep");
     stream.sweep();
-    assert_eq!(stream.wanted_bars(), None);
+    assert!(locked(&stream.0.subs).is_empty());
+}
+
+#[tokio::test]
+async fn the_charts_holds_are_each_class_and_product_as_the_page_spells_them() {
+    let (stream, _orders, _) = window();
+    let _q = (stream.hold_ticks(&subject("future:MESH27"), DataProduct::Quotes)).unwrap();
+    let _t = (stream.hold_ticks(&subject("future:MNQH27"), DataProduct::Trades)).unwrap();
+    let _row = (stream.hold_ticks(&subject("equity:AAPL"), DataProduct::Trades)).unwrap();
+    let _fd = stream.hold_depth(&subject("continuous:@MES")).unwrap();
+    let _cd = stream.hold_depth(&subject("crypto:BTC/USD")).unwrap();
+    let _ed = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+    let holds = stream.chart_holds();
+    let set = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(holds.future_quotes, set(&["/MESH27"]));
+    assert_eq!(holds.future_trades, set(&["/MNQH27"]), "no equity row");
+    assert_eq!(holds.future_depth, set(&["/MES"]));
+    assert_eq!(holds.crypto_depth, set(&["BTC/USD:CXBITS"]));
+    assert_eq!(holds.equity_depth, set(&["AAPL"]));
 }
 
 #[tokio::test]
@@ -221,7 +224,7 @@ async fn a_window_stream_serves_crypto_and_a_front_future_keyed_by_root() {
     let (stream, mut orders, _) = window();
     let btc = window_bars(&stream, "crypto:BTC/USD").await;
     woken(&mut orders);
-    assert_eq!(stream.wanted_bars().as_deref(), Some("BTC/USD:CXBITS"));
+    assert_eq!(bars(&stream), ["BTC/USD:CXBITS"]);
     drop(btc);
     (stream.unsubscribe(&subject("crypto:BTC/USD"), Timeframe::OneMinute))
         .await
@@ -229,7 +232,7 @@ async fn a_window_stream_serves_crypto_and_a_front_future_keyed_by_root() {
 
     let _mes = window_bars(&stream, "continuous:@MES").await;
     woken(&mut orders);
-    assert_eq!(stream.wanted_bars().as_deref(), Some("/MES"));
+    assert_eq!(bars(&stream), ["/MES"]);
 }
 
 /// The supervisor faked: a start never answers; each start and `anew` is counted.

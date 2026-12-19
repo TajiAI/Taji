@@ -3,9 +3,9 @@
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, adds the layout's two watchlist widgets after the
 //! chart, each on one of Taji's lists, puts Level 2 on that chart through the MCP and reloads once (twice at most, then
-//! a health note, depth off the window), steers that chart to the bars symbol the seated
-//! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
-//! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
+//! a health note, depth off the window), steers that chart's main and comparisons as [`chart::Chart`] chooses off
+//! what the seated stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`,
+//! which the option's state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
@@ -54,6 +54,7 @@ use crate::mcp::calls::{
 };
 use crate::mcp::session::Lane;
 use cdp::{Cdp, CdpError, Event, Method};
+use chart::{Chart, ChartHolds, Steer};
 use dxlink::Kind;
 use legend::{Miss, Page};
 use lists::{Applied, Lists};
@@ -214,7 +215,7 @@ pub(crate) struct Shared {
     /// The orders' reader, held by the running task for its life, so the next task reads the orders sent since.
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Control>>,
     stream: Mutex<Weak<WindowStream>>,
-    /// The symbol the chart was last read showing as held, and its button's text (`/MES`, `/MESH27`).
+    /// The chart's main as last read, and its button's text then (`/MES`, `/MESH27`).
     shown: Mutex<Option<(String, String)>>,
     reopen: Notify,
     /// Reopen while signed out: the shown window to the front.
@@ -230,7 +231,7 @@ pub(crate) struct Shared {
     ready: Mutex<Option<Ready>>,
     /// The state last set and since when, so each change is logged once.
     health: Mutex<Option<(Health, Instant)>>,
-    /// Where the stream's holds and what blocks a steer are written: [`refusals::REFUSALS`], a test's own.
+    /// Where what the chart holds and what blocks a steer are written: [`refusals::REFUSALS`], a test's own.
     refusals: &'static refusals::Refusals,
     /// The steers spent, over every life.
     budget: Mutex<steer::Budget>,
@@ -286,7 +287,6 @@ impl Shared {
         WindowEnd {
             orders: self.orders.clone(),
             down: self.down.clone(),
-            refusals: self.refusals,
         }
     }
 
@@ -428,14 +428,13 @@ impl Shared {
     /// The dated contract (`/MESH27`) the chart's button shows for the continuous it holds, spelled `root` (`/MES`);
     /// `None` for any other symbol, or while not ready.
     pub(crate) fn front_contract(&self, root: &str) -> Option<String> {
-        let held = self.stream()?.wanted_bars()?;
         let shown = locked(&self.shown).clone()?;
         (self.ready()
             && root.starts_with('/')
-            && held == root
             && shown.0 == root
-            && shown.1 != root)
-            .then_some(shown.1)
+            && shown.1 != root
+            && legend::shows(&shown.1, root))
+        .then_some(shown.1)
     }
 
     fn told_ready(&self, ready: bool) {
@@ -1500,7 +1499,9 @@ async fn flow(
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
-    let mut misses: (String, u32) = (String::new(), 0);
+    let mut misses: (Option<Steer>, u32) = (None, 0);
+    // Which symbols the chart shows as its main and its comparisons.
+    let mut chart = Chart::default();
     // The symbol the chart's button last showed as wanted, so steering to it again is a steer-back.
     let mut confirmed: Option<String> = None;
     let ready_ms = life.now_ms();
@@ -1593,17 +1594,35 @@ async fn flow(
                 note,
             ));
         }
-        let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
+        let Some(stream) = stream else {
             continue;
         };
-        // Read off the page: a chart someone else switched is steered back like any other miss.
-        let button = &legend::symbol_button(&nodes)?.1.name;
-        if legend::shows(button, &want) {
-            confirmed = Some(want.clone());
-            *locked(&shared.shown) = Some((want, button.clone()));
+        let button = legend::symbol_button(&nodes)
+            .ok()
+            .map(|(_, b)| b.name.clone());
+        let holds = ChartHolds {
+            front_contract: button.clone().filter(|b| dated(b)),
+            ..stream.chart_holds()
+        };
+        let step = match chart.want(&holds, now) {
+            Some(Steer::Main(_)) | None => chart.main().map(|main| Steer::Main(main.to_string())),
+            step => step,
+        };
+        shared.refusals.chart(chart.refused());
+        *locked(&shared.shown) = chart.main().map(str::to_string).zip(button);
+        let Some(step) = step else {
             continue;
+        };
+        if let Steer::Main(want) = &step {
+            // Read off the page: a chart someone else switched is steered back like any other miss.
+            let button = &legend::symbol_button(&nodes)?.1.name;
+            if legend::shows(button, want) {
+                confirmed = Some(want.clone());
+                continue;
+            }
         }
         if blocked.is_some() {
+            chart.missed(&step);
             continue;
         }
         if let Some(last) = last {
@@ -1615,40 +1634,60 @@ async fn flow(
                 // Missed steers spend too.
                 if let Err(capped) = locked(&shared.budget).spend(Instant::now()) {
                     shared.refusals.block(Some(capped));
+                    chart.missed(&step);
                     continue;
                 }
-                if confirmed.as_ref() == Some(&want) {
-                    shared.steer_back()?;
-                }
                 last = Some(Instant::now());
-                steer(life, &p, &want).await
+                match &step {
+                    Steer::Main(want) => {
+                        if confirmed.as_ref() == Some(want) {
+                            shared.steer_back()?;
+                        }
+                        steer(life, &p, want).await
+                    }
+                    Steer::Compare(symbol) => compare(life, &p, symbol).await,
+                    Steer::Uncompare(symbol) => uncompare(&p, symbol).await,
+                }
             }
             Err(hidden) => Err(hidden),
         };
         match steered {
             Ok(true) => {
-                confirmed = Some(want);
-                misses = (String::new(), 0);
+                if let Steer::Main(want) = &step {
+                    confirmed = Some(want.clone());
+                }
+                misses = (None, 0);
                 continue;
             }
-            Ok(false) => {}
+            Ok(false) => chart.missed(&step),
             Err(Health::Hidden) => {
                 shared.refusals.block(Some(Blocked::Hidden));
+                chart.missed(&step);
                 continue;
             }
             Err(health) => return Err(health),
         }
-        if misses.0 == want {
+        if misses.0.as_ref() == Some(&step) {
             misses.1 += 1;
         } else {
-            misses = (want.clone(), 1);
+            misses = (Some(step.clone()), 1);
         }
         if misses.1 >= MISSES {
-            return Err(Health::Drift(format!(
-                "Taji's chart did not switch to {want}"
-            )));
+            return Err(Health::Drift(match step {
+                Steer::Main(want) => format!("Taji's chart did not switch to {want}"),
+                Steer::Compare(symbol) => format!("Taji's chart did not compare {symbol}"),
+                Steer::Uncompare(symbol) => {
+                    format!("Taji's chart did not remove its comparison {symbol}")
+                }
+            }));
         }
     }
+}
+
+/// Whether a chart button's `name` is a dated future (`/MESH27`), the front contract it shows for its root.
+fn dated(name: &str) -> bool {
+    name.strip_prefix('/')
+        .is_some_and(taji_plugin::vendor::brokerage::data_request::is_dated_future)
 }
 
 /// The slots whose list a widget shows by name: a slot a widget of another list stands in for (both opened on the
@@ -1893,6 +1932,15 @@ async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<
     Ok(id)
 }
 
+/// Whether the tap saw a deep add of `want` since steering began: on 1 minute, or on another period; `None` before.
+fn added(life: &Life, want: &str) -> Option<bool> {
+    locked(&life.steering)
+        .iter()
+        .flatten()
+        .find(|(symbol, _)| symbol == want)
+        .map(|(_, period)| period == "m")
+}
+
 /// One steer to `want`: whether Legend confirmed it within 6 s. No row listed, or no confirmation, is a miss; a
 /// deep add of `want` on another period is drift.
 async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
@@ -1905,12 +1953,7 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            let added = locked(&life.steering)
-                .iter()
-                .flatten()
-                .find(|(symbol, _)| symbol == want)
-                .map(|(_, period)| period == "m");
-            match added {
+            match added(life, want) {
                 Some(true) => return Ok(true),
                 Some(false) => return Err(Health::Drift("Taji's chart is not on 1 minute".into())),
                 None => {}
@@ -1929,6 +1972,40 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
     let r = steered.await;
     *locked(&life.steering) = None;
     r
+}
+
+/// `symbol` added to the chart's comparisons: whether the tap saw its 1m add within 6 s. A control or row not
+/// there, or no add, is a miss; an add on another period is drift.
+async fn compare(life: &Life, p: &Page<'_>, symbol: &str) -> Result<bool, Health> {
+    *locked(&life.steering) = Some(Vec::new());
+    let compared = async {
+        match p.compare(symbol, || life.visible_now()).await {
+            Ok(()) => {}
+            Err(Miss::NotThere(what)) if what != legend::VISIBLE => return Ok(false),
+            Err(m) => return Err(m.into()),
+        }
+        let end = Instant::now() + CONFIRM;
+        loop {
+            match added(life, symbol) {
+                Some(true) => return Ok(true),
+                Some(false) => return Err(Health::Drift("Taji's chart is not on 1 minute".into())),
+                None if Instant::now() >= end => return Ok(false),
+                None => sleep(Duration::from_millis(500)).await,
+            }
+        }
+    };
+    let r = compared.await;
+    *locked(&life.steering) = None;
+    r
+}
+
+/// `symbol` removed from the chart's comparisons: whether its entry left the chart. A control not there is a miss.
+async fn uncompare(p: &Page<'_>, symbol: &str) -> Result<bool, Health> {
+    match p.uncompare(symbol).await {
+        Ok(()) => Ok(true),
+        Err(Miss::NotThere(what)) if what != legend::VISIBLE => Ok(false),
+        Err(m) => Err(m.into()),
+    }
 }
 
 /// What a ready tick writes to and reads from: the seated login's session (none yet: nothing is written or read), the
@@ -2254,11 +2331,12 @@ pub(crate) mod tests {
     const LAYOUT_ID: &str = "0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
 
     /// Legend's tree with one unlinked chart on `symbol`, and a dialog when `dialog`; no tree for an empty one.
-    fn ax(symbol: &str, dialog: bool) -> Value {
-        let node = |id: i64, name: &str| {
+    fn ax(symbol: &str, dialog: bool, row: Option<&str>) -> Value {
+        let of = |id: i64, role: &str, name: &str| {
             json!({"nodeId": id.to_string(), "ignored": false, "backendDOMNodeId": id,
-                "role": {"type": "role", "value": "button"}, "name": {"type": "computedString", "value": name}})
+                "role": {"type": "role", "value": role}, "name": {"type": "computedString", "value": name}})
         };
+        let node = |id: i64, name: &str| of(id, "button", name);
         if symbol.is_empty() {
             return json!({"nodes": []});
         }
@@ -2267,6 +2345,14 @@ pub(crate) mod tests {
             node(11, symbol),
             node(12, "Select an Interval"),
         ];
+        if let Some(row) = row {
+            nodes.extend([
+                node(13, "Comparisons Menu"),
+                of(14, "menuitem", "Add symbol"),
+                of(15, "textbox", "Search symbols"),
+                of(16, "menuitem", row),
+            ]);
+        }
         if dialog {
             nodes.push(json!({"nodeId": "12", "ignored": false, "backendDOMNodeId": 12,
                 "role": {"type": "role", "value": "dialog"}, "name": {"type": "computedString", "value": ""}}));
@@ -2296,6 +2382,8 @@ pub(crate) mod tests {
         anew: AtomicUsize,
         /// The chart's symbol button on the fake Legend page; none, no chart.
         pub(crate) symbol: Arc<Mutex<String>>,
+        /// The search row its comparisons menu lists, open at once; none, no menu.
+        row: Arc<Mutex<Option<String>>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
         /// A dialog on the page: whether it survives Escape.
@@ -2336,6 +2424,7 @@ pub(crate) mod tests {
             let sent = self.sent.clone();
             let state = self.state.clone();
             let symbol = self.symbol.clone();
+            let row = self.row.clone();
             let ended = self.ended.clone();
             let dialog = self.dialog.clone();
             let at = self.at.clone();
@@ -2418,9 +2507,11 @@ pub(crate) mod tests {
                                     }
                                     json!({})
                                 }
-                                "Accessibility.getFullAXTree" => {
-                                    ax(&symbol.lock().unwrap(), dialog.is_some())
-                                }
+                                "Accessibility.getFullAXTree" => ax(
+                                    &symbol.lock().unwrap(),
+                                    dialog.is_some(),
+                                    row.lock().unwrap().as_deref(),
+                                ),
                                 "DOM.getBoxModel" => {
                                     json!({"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10]}})
                                 }
@@ -2835,7 +2926,7 @@ pub(crate) mod tests {
             Err(broadcast::error::RecvError::Closed)
         ));
         assert_eq!(stream.ended(&aapl()).as_deref(), Some(CLOSED));
-        assert_eq!(stream.wanted_bars(), None);
+        assert!(stream.chart_holds().bars.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -3162,6 +3253,91 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_second_bars_symbol_rides_a_comparison_confirmed_by_its_1m_add() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        *chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let bars = |text: &str| {
+            let item: Subject = text.parse().unwrap();
+            let stream = stream.clone();
+            async move {
+                (stream
+                    .subscribe_bars(&item, Timeframe::OneMinute, None)
+                    .await)
+                    .unwrap()
+            }
+        };
+        let _mes = bars("continuous:@MES").await;
+        poll(&chrome, 5).await;
+        assert_eq!(clicks(&chrome), 0, "the chart shows /MES's front contract");
+        assert_eq!(shared.front_contract("/MES").as_deref(), Some("/MESH27"));
+
+        let _btc = bars("crypto:BTC/USD").await;
+        md_open(&chrome);
+        poll(&chrome, 6).await;
+        assert_eq!(
+            clicks(&chrome),
+            3,
+            "Comparisons Menu, Add symbol, the search row"
+        );
+        md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
+        poll(&chrome, 7).await;
+        poll(&chrome, 8).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(clicks(&chrome), 3, "confirmed: compared once");
+        let why = |symbol: &str| shared.refusals.why(DataProduct::Bars, symbol);
+        assert_eq!(why("/MES"), None);
+        assert_eq!(why("BTC/USD:CXBITS"), None);
+        shared.refusals.block(Some(Blocked::Hidden));
+        assert_eq!(
+            why("BTC/USD:CXBITS"),
+            None,
+            "a comparison streams on hidden"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_comparison_never_added_is_drift_after_three_tries() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        *chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let mut held = Vec::new();
+        for text in ["continuous:@MES", "crypto:BTC/USD"] {
+            let item: Subject = text.parse().unwrap();
+            held.push(
+                (stream
+                    .subscribe_bars(&item, Timeframe::OneMinute, None)
+                    .await)
+                    .unwrap(),
+            );
+        }
+        md_open(&chrome);
+        let mut n = 5;
+        while reason(&shared).is_none() && n < 30 {
+            poll(&chrome, n).await;
+            n += 1;
+        }
+        assert_eq!(clicks(&chrome), 9, "three tries of three clicks");
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some("Robinhood Legend changed: Taji's chart did not compare BTC/USD:CXBITS")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_capped_window_sends_no_click_and_refuses_with_the_reset_time() {
         use taji_plugin::vendor::brokerage::DataProduct;
 
@@ -3391,6 +3567,15 @@ pub(crate) mod tests {
         md_row(chrome, symbol, 0, 0x04 | 0x08);
     }
 
+    /// The page's deep add of `symbol`'s candle, as a comparison's pick sends.
+    fn md_add(chrome: &Chrome, symbol: &str) {
+        let add = json!({"type": "FEED_SUBSCRIPTION", "channel": 2,
+            "add": [{"type": "Candle", "symbol": symbol, "fromTime": 10_000_000_000_i64}]});
+        let sent =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": add.to_string()}});
+        event(chrome, "Network.webSocketFrameSent", sent);
+    }
+
     /// One md frame of `symbol`'s candle at `time_ms`.
     fn md_row(chrome: &Chrome, symbol: &str, time_ms: i64, flags: u64) {
         let row = json!({"eventType": "Candle", "eventSymbol": symbol, "eventFlags": flags, "time": time_ms,
@@ -3447,11 +3632,7 @@ pub(crate) mod tests {
         for n in 6..12 {
             poll(&chrome, n).await;
         }
-        assert_eq!(
-            why("/MES").as_deref(),
-            Some("Robinhood Legend's chart is showing BTC/USD for another pane"),
-            "visible again"
-        );
+        assert_eq!(why("/MES"), None, "visible again: it rides a comparison");
     }
 
     #[tokio::test(start_paused = true)]

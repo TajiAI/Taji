@@ -1,7 +1,8 @@
 //! The window's live bars as a [`LiveStream`], and its quotes and prints: the [`super::run`] task's rows, fanned out
 //! to the hub's consumers.
 //!
-//! The stream holds one bars symbol at a time, the one the window's chart is steered to ([`WindowStream::wanted_bars`]).
+//! Its bars holds are the chart's main and comparisons, which [`super::chart::Chart`] chooses off
+//! [`WindowStream::chart_holds`]; a row goes out only to a held symbol's consumers, as a removed comparison streams on.
 //! A row is the whole bar, so each row goes out forming and a minute's last row goes out closed by the next minute's
 //! first. Nothing replays across a lapse: a minute missed is another provider's history to fill.
 //!
@@ -33,8 +34,8 @@ use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe};
 use taji_plugin::vendor::{TickEvent, ticks};
 use tokio::sync::{broadcast, mpsc};
 
+use super::chart::ChartHolds;
 use super::dxlink::{self, Book, OrderRow, Print, book};
-use super::refusals::{Cause, Refusals};
 use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
@@ -56,8 +57,6 @@ struct Held {
     /// The newest minute's last row since the last lapse: a `Candle` row is the whole bar, so this is the close the
     /// next minute's first row sends.
     last: Option<OHLCV>,
-    /// Whether its item is [`windowed`], so it holds the chart.
-    windowed: bool,
 }
 
 /// One symbol's quotes and prints.
@@ -158,20 +157,16 @@ fn spell_book(item: &Subject) -> Result<(String, &'static str, bool), BrokerageE
     }
 }
 
-/// The window task's end of the stream: where a new symbol wakes it, why the window is down while it is, and where
-/// the chart's held symbol is refused to others.
+/// The window task's end of the stream: where a new symbol wakes it, and why the window is down while it is.
 pub(crate) struct WindowEnd {
     pub orders: mpsc::UnboundedSender<Control>,
     pub down: Arc<Mutex<Option<String>>>,
-    pub refusals: &'static Refusals,
 }
 
 struct Inner {
     end: WindowEnd,
     /// Each held bars symbol, as the window's tap spells it.
     subs: Mutex<HashMap<String, Held>>,
-    /// The windowed symbol last told to the refusals.
-    charted: Mutex<Option<String>>,
     status: broadcast::Sender<StreamStatus>,
     /// Each tick hold, by its item's key.
     ticks: Mutex<HashMap<String, Ticked>>,
@@ -275,7 +270,6 @@ impl WindowStream {
         Self(Inner {
             end,
             subs: Mutex::default(),
-            charted: Mutex::default(),
             status: broadcast::channel(16).0,
             ticks: Mutex::default(),
             serving: Mutex::default(),
@@ -488,9 +482,32 @@ impl WindowStream {
         }
     }
 
-    /// The one bars symbol held, which the window's chart should show.
-    pub(crate) fn wanted_bars(&self) -> Option<String> {
-        locked(&self.0.subs).keys().next().cloned()
+    /// Every symbol, as the page spells it, a consumer holds of what the chart carries.
+    pub(crate) fn chart_holds(&self) -> ChartHolds {
+        let mut holds = ChartHolds {
+            bars: (locked(&self.0.subs).iter())
+                .filter(|(_, h)| h.tx.receiver_count() > 0)
+                .map(|(symbol, _)| symbol.clone())
+                .collect(),
+            ..ChartHolds::default()
+        };
+        for t in (locked(&self.0.ticks).values()).filter(|t| t.class == InstrumentClass::Future) {
+            if t.quotes.receiver_count() > 0 {
+                holds.future_quotes.insert(t.spelled.clone());
+            }
+            if t.trades.receiver_count() > 0 {
+                holds.future_trades.insert(t.spelled.clone());
+            }
+        }
+        for d in (locked(&self.0.depth).values()).filter(|d| d.tx.receiver_count() > 0) {
+            let into = match d.source {
+                "GLBX" => &mut holds.future_depth,
+                "AGGREGATE" => &mut holds.crypto_depth,
+                _ => &mut holds.equity_depth,
+            };
+            into.insert(d.spelled.clone());
+        }
+        holds
     }
 
     /// The trades holds of `spelled`, as the page spells them, end: each consumer's one `Lapsed`, the others held on.
@@ -542,7 +559,6 @@ impl WindowStream {
     pub(crate) fn sweep(&self) {
         let mut subs = locked(&self.0.subs);
         subs.retain(|_, held| held.tx.receiver_count() > 0);
-        self.chart(&subs);
         drop(subs);
         locked(&self.0.ticks).retain(|_, t| t.held());
         locked(&self.0.depth).retain(|_, d| d.tx.receiver_count() > 0);
@@ -551,10 +567,7 @@ impl WindowStream {
     /// Every bars subscription, trades hold, future quote hold and depth hold drops and no row's quote or book is
     /// served, but the stream is not ended: a closed window comes back, and a later subscription opens.
     pub(crate) fn lapse(&self) {
-        let mut subs = locked(&self.0.subs);
-        subs.clear();
-        self.chart(&subs);
-        drop(subs);
+        locked(&self.0.subs).clear();
         self.serve(BTreeSet::new());
         self.serve_books(BTreeSet::new());
         for ticked in locked(&self.0.ticks).values_mut() {
@@ -568,21 +581,6 @@ impl WindowStream {
         let _ = self.0.status.send(StreamStatus::Disconnected);
     }
 
-    /// `subs`' windowed symbol as the chart's, which refuses every other; told only of a change.
-    fn chart(&self, subs: &HashMap<String, Held>) {
-        let now = (subs.iter()).find_map(|(symbol, held)| held.windowed.then(|| symbol.clone()));
-        let mut charted = locked(&self.0.charted);
-        if *charted == now {
-            return;
-        }
-        self.0.end.refusals.chart(
-            now.iter()
-                .map(|symbol| (DataProduct::Bars, symbol.clone(), Cause::Held))
-                .collect(),
-        );
-        *charted = now;
-    }
-
     /// `symbol`'s receiver, its fan-out new unless held, and the window woken for a new one. Under the lock, so a
     /// sweep never takes a fan-out before its consumer holds it.
     fn attach(
@@ -591,14 +589,6 @@ impl WindowStream {
         item: &Subject,
     ) -> Result<broadcast::Receiver<BarEvent>, BrokerageError> {
         let mut subs = locked(&self.0.subs);
-        // A symbol no consumer holds is not the window's one symbol: let it go first, as a sweep would.
-        subs.retain(|held, h| *held == symbol || h.tx.receiver_count() > 0);
-        self.chart(&subs);
-        if subs.keys().any(|held| *held != symbol) {
-            return Err(BrokerageError::Provider(
-                "Robinhood's window streams one symbol at a time".into(),
-            ));
-        }
         if let Some(held) = subs.get(&symbol) {
             return Ok(held.tx.subscribe());
         }
@@ -609,10 +599,8 @@ impl WindowStream {
             key: item.key(),
             newest: i64::MIN,
             last: None,
-            windowed: windowed(item),
         };
         subs.insert(symbol, held);
-        self.chart(&subs);
         let _ = self.0.end.orders.send(Control);
         Ok(rx)
     }
@@ -637,9 +625,7 @@ impl LiveStream for WindowStream {
 
     fn unsubscribe(&self, item: &Subject, _timeframe: Timeframe) -> BoxFut<'_, ()> {
         if let Ok(symbol) = spell(item) {
-            let mut subs = locked(&self.0.subs);
-            subs.remove(&symbol);
-            self.chart(&subs);
+            locked(&self.0.subs).remove(&symbol);
         }
         Box::pin(async { Ok(()) })
     }

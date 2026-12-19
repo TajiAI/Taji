@@ -75,7 +75,7 @@ Paths below are under `plugins/robinhood-agentic/`.
 | `src/window/cdp.rs` | The only way the plugin talks to Chrome: `Method`, a closed list of DevTools calls, and the checks each passes (`reduce`, `body_allowed`, `url_ok`, `key_ok`, `text_ok`) | `Method` |
 | `src/window/legend.rs` | Steering Legend by role and accessible name, each click against a closed list (`NEVER`, `clickable`) and hit-tested first | `clickable`, `check` |
 | `src/window/tap.rs` | What the page's own traffic says: its live `=m` rows, its `Quote`, `Trade` and `TradeETH` rows, every row it subscribes, whether the page is visible, the scripts it loaded | `Tap`, `Tap::subscribed` |
-| `src/window/stream.rs` | `WindowStream`, the window's live 1m bars as a `LiveStream` (one symbol at a time), and its quote and trades holds off the watchlists' rows; the quotes it serves leave the poll's rotation | `attach`, `deliver`, `serve` |
+| `src/window/stream.rs` | `WindowStream`, the window's live 1m bars as a `LiveStream` (the chart's main and comparisons), and its quote and trades holds off the watchlists' rows; the quotes it serves leave the poll's rotation | `attach`, `deliver`, `serve` |
 | `src/window/refusals.rs` | `REFUSALS`, the process-wide set `FACTS.refuses` reads: why an ask the plan grants is passed over (hidden, a steer cap, the chart held, or a trades symbol Taji's lists have no room for or the page does not draw) | `refuses` |
 | `src/window/dxlink.rs` | The dxLink frame and candle row decoders the tap reads | `frame`, `candle` |
 | `window-helper/` | `taji-robinhood-window <profile dir> <port>`: starts your Chrome on a fixed DevTools port, checks the listener is that Chrome and relays one WebSocket as lines on stdin and stdout | `main` |
