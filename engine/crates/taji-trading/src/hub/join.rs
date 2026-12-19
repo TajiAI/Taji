@@ -1372,6 +1372,9 @@ fn rows_of(batch: &RecordBatch) -> Vec<Row> {
             revenue_actual_provider: word("revenue_actual_provider", i),
             name: None,
             primary: None,
+            call_utc: number("call_utc", i),
+            call_url: word("call_url", i),
+            report_time: word("report_time", i),
         })
         .collect()
 }

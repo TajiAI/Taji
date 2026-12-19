@@ -54399,6 +54399,30 @@
           "nullable": true,
           "type": "Utf8",
           "watch": false
+        },
+        {
+          "name": "category",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "kind",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "popularity",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "reactions",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
         }
       ],
       "id": "news",
@@ -55039,6 +55063,24 @@
           "name": "primary",
           "nullable": true,
           "type": "Boolean",
+          "watch": false
+        },
+        {
+          "name": "call_utc",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "call_url",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "report_time",
+          "nullable": true,
+          "type": "Utf8",
           "watch": false
         }
       ],

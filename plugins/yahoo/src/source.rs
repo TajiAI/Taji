@@ -1779,6 +1779,10 @@ pub(crate) fn news_rows(raw: &Value, _first_seen: i64) -> Vec<reference::news::R
                 source: text("publisher"),
                 image_url: text("image_url"),
                 provider: None,
+                category: None,
+                kind: None,
+                popularity: None,
+                reactions: None,
             })
         })
         .collect()

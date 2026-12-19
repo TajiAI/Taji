@@ -2358,6 +2358,10 @@ mod reference_rows {
                     source: read::text(&row["publisher"]["name"]),
                     image_url: text("image_url"),
                     provider: None,
+                    category: None,
+                    kind: None,
+                    popularity: None,
+                    reactions: None,
                 })
             })
             .collect()

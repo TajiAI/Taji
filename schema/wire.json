@@ -53739,7 +53739,7 @@
     },
     "/get/earnings": {
       "get": {
-        "description": "earnings dates and results, by symbol or the market's. The typed row (`symbol, knowable_utc, report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, eps_surprise, eps_surprise_pct, revenue_estimate, revenue_actual, revenue_surprise, revenue_surprise_pct, verified, provider, revenue_estimate_provider, revenue_actual_provider, name, primary`; `timing` `bmo`\\|`amc`, `fiscal_period` `Q<quarter>`; `name` and `primary` off `listings` (the embedded FinanceDatabase table of US-listed equities and ETFs): a listed symbol's name and `true`, else both null; none at a past `at`; `provider` the row's, each `revenue_*_provider` its figure's: unpinned, the union of every linked provider's rows on (symbol, `report_date` within 2 days), a key the walk's first stating it, a symbol the walk refused or left pending asked of every one, and each revenue figure the first in its own order to state that report's (`revenue_estimate` the realtime-socket source's then the keyless source's; `revenue_actual` the former's row of the date, else the filings source's then the keyless source's quarterly statement revenue on the first report after its quarter's end within 95 days, an actual only on a report dated by the read's instant; each provider's rows cut at it; a `revenue_surprise` only off one provider's pair; at now, off what the store holds, a provider holding none `pending` while it is read behind, unless `wait`), its last 8 quarters, dated ones only, a `from` before the first answered from it, the span before held by none, and without `symbols` the market's calendar over `[from, to)`, one call per 31-day window, no reach claimed, joined so beside the keyless source's market calendar alone (no statement is read: a week is hundreds of symbols)\nColumns: symbol Utf8, item Utf8, knowable_utc Int64, report_date Date32?, timing Utf8?, fiscal_year Int64?, fiscal_period Utf8?, eps_estimate Decimal128(38, 10)?, eps_actual Decimal128(38, 10)?, eps_surprise Decimal128(38, 10)?, eps_surprise_pct Decimal128(38, 10)?, revenue_estimate Decimal128(38, 10)?, revenue_actual Decimal128(38, 10)?, revenue_surprise Decimal128(38, 10)?, revenue_surprise_pct Decimal128(38, 10)?, verified Boolean?, provider Utf8?, revenue_estimate_provider Utf8?, revenue_actual_provider Utf8?, name Utf8?, primary Boolean?",
+        "description": "earnings dates and results, by symbol or the market's. The typed row (`symbol, knowable_utc, report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, eps_surprise, eps_surprise_pct, revenue_estimate, revenue_actual, revenue_surprise, revenue_surprise_pct, verified, provider, revenue_estimate_provider, revenue_actual_provider, name, primary`; `timing` `bmo`\\|`amc`, `fiscal_period` `Q<quarter>`; `name` and `primary` off `listings` (the embedded FinanceDatabase table of US-listed equities and ETFs): a listed symbol's name and `true`, else both null; none at a past `at`; `provider` the row's, each `revenue_*_provider` its figure's: unpinned, the union of every linked provider's rows on (symbol, `report_date` within 2 days), a key the walk's first stating it, a symbol the walk refused or left pending asked of every one, and each revenue figure the first in its own order to state that report's (`revenue_estimate` the realtime-socket source's then the keyless source's; `revenue_actual` the former's row of the date, else the filings source's then the keyless source's quarterly statement revenue on the first report after its quarter's end within 95 days, an actual only on a report dated by the read's instant; each provider's rows cut at it; a `revenue_surprise` only off one provider's pair; at now, off what the store holds, a provider holding none `pending` while it is read behind, unless `wait`), its last 8 quarters, dated ones only, a `from` before the first answered from it, the span before held by none, and without `symbols` the market's calendar over `[from, to)`, one call per 31-day window, no reach claimed, joined so beside the keyless source's market calendar alone (no statement is read: a week is hundreds of symbols)\nColumns: symbol Utf8, item Utf8, knowable_utc Int64, report_date Date32?, timing Utf8?, fiscal_year Int64?, fiscal_period Utf8?, eps_estimate Decimal128(38, 10)?, eps_actual Decimal128(38, 10)?, eps_surprise Decimal128(38, 10)?, eps_surprise_pct Decimal128(38, 10)?, revenue_estimate Decimal128(38, 10)?, revenue_actual Decimal128(38, 10)?, revenue_surprise Decimal128(38, 10)?, revenue_surprise_pct Decimal128(38, 10)?, verified Boolean?, provider Utf8?, revenue_estimate_provider Utf8?, revenue_actual_provider Utf8?, name Utf8?, primary Boolean?, call_utc Int64?, call_url Utf8?, report_time Utf8?",
         "operationId": "get.earnings",
         "parameters": [
           {
@@ -54095,6 +54095,21 @@
               "name": "primary",
               "nullable": true,
               "type": "Boolean"
+            },
+            {
+              "name": "call_utc",
+              "nullable": true,
+              "type": "Int64"
+            },
+            {
+              "name": "call_url",
+              "nullable": true,
+              "type": "Utf8"
+            },
+            {
+              "name": "report_time",
+              "nullable": true,
+              "type": "Utf8"
             }
           ],
           "effect": "read",
@@ -57632,7 +57647,7 @@
     },
     "/get/news": {
       "get": {
-        "description": "news stories, by symbol or the market's. `news` asks the linked providers in rank, an unpinned read the union of every linked one's stories, one row per story (one canonical `url`, or one headline folded to lower-case words on one UTC date of `published_utc`, the walk's first keeping its row whole), each naming its `provider` (`source` the publisher), newest first, cut to `limit` after the union (a clamped page takes only stories inside its span and keeps its oldest), `news` without `symbols` the market's feed (two providers' alone). The key-and-secret venue's (`equity`): a row per story, `knowable_utc` its `updated_at`\nColumns: id Utf8, symbols List(Utf8), knowable_utc Int64, published_utc Int64, updated_utc Int64?, headline Utf8, summary Utf8?, body Utf8?, url Utf8?, author Utf8?, source Utf8?, image_url Utf8?, provider Utf8?",
+        "description": "news stories, by symbol or the market's. `news` asks the linked providers in rank, an unpinned read the union of every linked one's stories, one row per story (one canonical `url`, or one headline folded to lower-case words on one UTC date of `published_utc`, the walk's first keeping its row whole), each naming its `provider` (`source` the publisher), newest first, cut to `limit` after the union (a clamped page takes only stories inside its span and keeps its oldest), `news` without `symbols` the market's feed (two providers' alone). The key-and-secret venue's (`equity`): a row per story, `knowable_utc` its `updated_at`\nColumns: id Utf8, symbols List(Utf8), knowable_utc Int64, published_utc Int64, updated_utc Int64?, headline Utf8, summary Utf8?, body Utf8?, url Utf8?, author Utf8?, source Utf8?, image_url Utf8?, provider Utf8?, category Utf8?, kind Utf8?, popularity Decimal128(38, 10)?, reactions Int64?",
         "operationId": "get.news",
         "parameters": [
           {
@@ -57948,6 +57963,26 @@
               "name": "provider",
               "nullable": true,
               "type": "Utf8"
+            },
+            {
+              "name": "category",
+              "nullable": true,
+              "type": "Utf8"
+            },
+            {
+              "name": "kind",
+              "nullable": true,
+              "type": "Utf8"
+            },
+            {
+              "name": "popularity",
+              "nullable": true,
+              "type": "Decimal128(38, 10)"
+            },
+            {
+              "name": "reactions",
+              "nullable": true,
+              "type": "Int64"
             }
           ],
           "effect": "read",
