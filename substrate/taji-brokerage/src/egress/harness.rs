@@ -23,6 +23,12 @@ use zeroize::Zeroizing;
 
 use super::{Egress, Grant, Login};
 
+/// A base URL nothing answers at: port 1 is never an ephemeral port, so no
+/// test's `bind(:0)` is handed it, and every connect is refused. (A freed
+/// port can be re-bound by a parallel test; a bound, never-listening socket
+/// hangs the connect on macOS.)
+pub const REFUSED: &str = "http://127.0.0.1:1";
+
 /// What arrived upstream. No `Debug`: it holds the values sent.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Sent {
@@ -367,4 +373,19 @@ fn hex(bytes: &[u8]) -> String {
         write!(out, "{b:02x}").expect("a String takes any write");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_refused_address_refuses_and_cannot_be_taken() {
+        let addr = REFUSED.trim_start_matches("http://");
+        let err = TcpStream::connect(addr).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+        // Unix keeps ports below 1024 from a test; Windows has no such ports.
+        #[cfg(unix)]
+        assert!(std::net::TcpListener::bind(addr).is_err());
+    }
 }

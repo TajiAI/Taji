@@ -1846,15 +1846,11 @@ mod tests {
         }
     }
 
-    /// A broker whose base_url points at a definitely-closed port (bind, capture
-    /// the addr, drop the listener). Every request gets connection-refused
+    /// A broker whose base_url points at a port nothing can bind. Every request gets connection-refused
     /// (`e.is_connect()`), driving the http.rs network-error retry arm.
     async fn broker_on_closed_port() -> AlpacaEquityBroker {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
         let http = AlpacaHttpClient::new(
-            format!("http://{addr}"),
+            taji_brokerage::egress::harness::REFUSED.to_string(),
             crate::test_login(),
             30,
             Arc::new(RateLimits::new()),
