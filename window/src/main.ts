@@ -45,6 +45,7 @@ import { quitAsk, quitVerdict, seats, stopNow, suspensions, tail, type ExitsRow 
 import { heldRefusal, quitSaid } from "../../ui/src/shell/running";
 import { asked, IDLE, rectOf, scaleRect, sheets, snapshotAsk } from "./sheet";
 import { unthrottledWhileAudible } from "./throttle";
+import { inTurn } from "./turn";
 
 const USAGE = "usage: taji ui [--background] [--gl] [--form <form>] [--target <desk_id>/<name>]";
 
@@ -139,6 +140,8 @@ const APP = `http://127.0.0.1:${port}/app/`;
 const ORIGIN = `http://127.0.0.1:${port}`;
 const taji = wire(port, wireToken);
 let win: BrowserWindow | null = null;
+/** The window's starting page, then its own: a running kernel answers before the first has loaded. */
+let load: ((url: string) => Promise<unknown>) | null = null;
 /** The link sheet over the main page's pane (`sheet.ts`), made with the window. */
 let sheet: ReturnType<typeof sheets> | null = null;
 /** The Agent's own window (`?view=agent`), and whether its closing docks the Agent back, else hides it (the chat runs on). */
@@ -377,6 +380,7 @@ function open() {
   });
   made.on("closed", () => {
     win = null;
+    load = null;
     sheet = null;
     // A closed window takes its agent with it, the popped-out Agent's too: no dock.
     if (agentWin) {
@@ -391,7 +395,8 @@ function open() {
   win = made;
   // A window made while the Dock tile is hidden opens behind the frontmost app.
   void app.dock?.show().then(() => front(made));
-  made.loadURL(STARTING);
+  load = inTurn((url) => made.loadURL(url));
+  void load(STARTING).catch(() => {});
   return true;
 }
 
@@ -508,7 +513,7 @@ async function mint(form?: string, target?: string, gl = flags.gl) {
   pageGl = gl;
   if (pending) ({ form, target } = pending);
   pending = null;
-  await win?.loadURL(
+  await load?.(
     url + (form ? `&form=${form}` : "") + (target ? `&target=${target.replaceAll("/", "%2F")}` : ""),
   );
 }
