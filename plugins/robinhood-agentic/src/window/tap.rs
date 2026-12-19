@@ -1,5 +1,5 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
+//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, its `Order` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
 //! and the robinhood.com scripts the page loaded (Legend's build).
 //! No I/O and no clock: the caller passes the time.
 
@@ -24,6 +24,8 @@ pub(crate) enum Out {
     Bars(Vec<Value>),
     /// One frame's `Quote`, `Trade` and `TradeETH` rows.
     Ticks(Vec<Value>),
+    /// One frame's `Order` rows.
+    Book(Vec<Value>),
     /// A deep `Candle` add: the bare symbol and its period.
     Added { symbol: String, period: String },
 }
@@ -255,17 +257,27 @@ impl Tap {
             Frame::Other => return Vec::new(),
         };
         self.heard = Some(now_ms);
-        let (mut live, mut ticks) = (Vec::new(), Vec::new());
+        let (mut live, mut ticks, mut orders) = (Vec::new(), Vec::new(), Vec::new());
         for mut row in rows {
             let Some((kind, symbol)) = dxlink::keyed(&row) else {
                 continue;
             };
             let key = (kind, symbol.to_string());
             if self.held(&key) {
-                self.last_row.insert(key, now_ms);
+                self.last_row.insert(key.clone(), now_ms);
             }
-            if matches!(kind, Kind::Quote | Kind::Trade | Kind::TradeEth) {
-                ticks.push(row);
+            if matches!(
+                kind,
+                Kind::Quote | Kind::Trade | Kind::TradeEth | Kind::Order
+            ) {
+                if keyed(&key.1) != key.1 {
+                    row["eventSymbol"] = keyed(&key.1).into();
+                }
+                if kind == Kind::Order {
+                    orders.push(row);
+                } else {
+                    ticks.push(row);
+                }
                 continue;
             }
             if kind != Kind::Candle {
@@ -308,12 +320,15 @@ impl Tap {
         if !ticks.is_empty() {
             out.push(Out::Ticks(ticks));
         }
+        if !orders.is_empty() {
+            out.push(Out::Book(orders));
+        }
         out
     }
 }
 
-/// A bare candle symbol as the window keys it: a future's `/ROOT:EXCH` by its root, `/ROOT`, as its spelling has
-/// no exchange to read; any other as it is.
+/// A bare symbol as the window keys it: a future's `/ROOT:EXCH` or `/ROOTMYY:EXCH` without its exchange, as its
+/// spelling has none to read; any other as it is.
 fn keyed(bare: &str) -> &str {
     match bare.split_once(':') {
         Some((root, _)) if root.starts_with('/') => root,
@@ -502,6 +517,30 @@ mod tests {
         );
         assert_eq!(bars(&out), [60_000]);
         assert_eq!(out.last(), Some(&Out::Ticks(vec![quote, trade, eth])));
+    }
+
+    /// A frame's `Order` rows go out together as its book; a future's rows, dated, are keyed without the exchange.
+    #[test]
+    fn order_rows_go_out_as_a_book_and_a_futures_rows_lose_the_exchange() {
+        let mut tap = opened();
+        let order = |symbol: &str, index: i64| json!({"eventType": "Order", "eventSymbol": symbol, "eventFlags": 0, "index": index, "orderSide": "BUY", "price": 1.0, "size": 1.0, "source": "GLBX"});
+        let quote = json!({"askPrice": 1.25, "bidPrice": 1.0, "eventSymbol": "/MESH27:XCME", "eventType": "Quote"});
+        let out = received(
+            &mut tap,
+            vec![order("/MESH27:XCME", 1), quote, order("AAPL", 2)],
+        );
+        let keyed = |rows: &[Value]| -> Vec<String> {
+            rows.iter()
+                .map(|r| r["eventSymbol"].as_str().unwrap().to_string())
+                .collect()
+        };
+        match &out[..] {
+            [Out::Ticks(ticks), Out::Book(book)] => {
+                assert_eq!(keyed(ticks), ["/MESH27"]);
+                assert_eq!(keyed(book), ["/MESH27", "AAPL"]);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

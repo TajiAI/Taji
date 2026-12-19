@@ -451,3 +451,130 @@ async fn a_lapse_ends_the_trades_holds_and_serves_no_quote() {
     );
     assert_eq!(stream.held(DataProduct::Quotes).len(), 1);
 }
+
+/// A future's quote and trades holds take its dated contract's rows, which the tap keys without the exchange; its
+/// quotes go out unserved, as no poll quotes it, it is no watchlist's row, and a lapse ends both holds.
+#[tokio::test]
+async fn a_dated_futures_quotes_and_prints_go_out_unserved_and_end_on_a_lapse() {
+    let (stream, mut orders, _) = window();
+    let mes = subject("future:MESH27");
+    let mut quotes = (stream.hold_ticks(&mes, DataProduct::Quotes)).unwrap();
+    woken(&mut orders);
+    let mut tape = (stream.hold_ticks(&mes, DataProduct::Trades)).unwrap();
+    let ms = 1_800_000_000_000_i64;
+    stream.deliver_ticks(vec![
+        book("/MESH27", 6000.0, 6000.25, ms),
+        trade("Trade", "/MESH27", ms + 100, 6000.25, 10.0),
+        book("/MESM27", 6050.0, 6050.25, ms),
+    ]);
+    let events = drained(&mut quotes);
+    assert!(
+        matches!(&events[0], TickEvent::Quote(q) if q.symbol == "MESH27" && q.bid_price == Some(Decimal::from(6000))),
+        "{events:?}"
+    );
+    assert_eq!(
+        events.len(),
+        3,
+        "the book, the print, the book with its day volume"
+    );
+    assert_eq!(printed(&drained(&mut tape)).len(), 1);
+    assert!(stream.held(DataProduct::Quotes).is_empty());
+    assert!(stream.held(DataProduct::Trades).is_empty());
+
+    stream.lapse();
+    assert_eq!(
+        quotes.try_recv(),
+        Err(broadcast::error::TryRecvError::Closed)
+    );
+    assert_eq!(tape.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+}
+
+fn order(symbol: &str, source: &str, index: i64, flags: u64, side: &str, price: f64) -> Value {
+    json!({"eventType": "Order", "eventSymbol": symbol, "eventFlags": flags, "index": index, "orderSide": side, "price": price, "size": 5.0, "source": source, "time": 1_800_000_000_000_i64 + index, "sequence": 0})
+}
+
+/// A snapshot of `symbol`'s book from `source`: a bid and an ask.
+fn snapshot(symbol: &str, source: &str) -> Vec<Value> {
+    vec![
+        order(symbol, source, 1, 0x04, "BUY", 100.0),
+        order(symbol, source, 2, 0x08, "SELL", 100.5),
+    ]
+}
+
+/// Each frame `rx` holds now: its rows and their symbol.
+fn frames(rx: &mut broadcast::Receiver<TickEvent>) -> Vec<(usize, String)> {
+    (drained(rx).into_iter())
+        .map(|event| match event {
+            TickEvent::Batch(batch) => (
+                batch.num_rows(),
+                format!("{:?}", batch.column_by_name("symbol").unwrap()),
+            ),
+            other => panic!("a depth hold takes batches alone: {other:?}"),
+        })
+        .collect()
+}
+
+/// Each class's hold takes its own source's book of its own symbol, a continuous its front contract's, each row
+/// named for the item; a book of no hold's symbol or source goes nowhere, and a lapse ends every hold.
+#[tokio::test]
+async fn each_depth_hold_takes_its_symbols_book_from_its_classs_source() {
+    let (stream, mut orders, _) = window();
+    let mut aapl = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+    woken(&mut orders);
+    let mut btc = stream.hold_depth(&subject("crypto:BTC/USD")).unwrap();
+    let mut mes = stream.hold_depth(&subject("continuous:@MES")).unwrap();
+    let mut dated = stream.hold_depth(&subject("future:MESH27")).unwrap();
+    let mut back = stream.hold_depth(&subject("future:MESM27")).unwrap();
+
+    stream.deliver_book(&[snapshot("AAPL", "NTV"), snapshot("AAPL", "AGGREGATE")].concat());
+    stream.deliver_book(&snapshot("BTC/USD:CXBITS", "AGGREGATE"));
+    stream.deliver_book(&[snapshot("/MESH27", "GLBX"), snapshot("MSFT", "NTV")].concat());
+    let one = |rx: &mut broadcast::Receiver<TickEvent>, symbol: &str| {
+        let frames = frames(rx);
+        assert!(
+            matches!(&frames[..], [(2, column)] if column.matches(&format!("\"{symbol}\"")).count() == 2),
+            "{symbol}: {frames:?}"
+        );
+    };
+    one(&mut aapl, "AAPL");
+    one(&mut btc, "BTC/USD");
+    one(&mut mes, "@MES");
+    one(&mut dated, "MESH27");
+    assert!(
+        frames(&mut back).is_empty(),
+        "a back month's book is never sent"
+    );
+
+    stream.deliver_book(&[order("AAPL", "NTV", 1, 0x02, "BUY", 100.0)]);
+    assert!(
+        matches!(&frames(&mut aapl)[..], [(1, _)]),
+        "the whole book, the removed order gone"
+    );
+
+    for item in [
+        "index:$SPX",
+        "continuous:MES2!",
+        "option:AAPL261218C00100000",
+    ] {
+        let refused = stream.hold_depth(&subject(item)).map(drop);
+        assert!(
+            matches!(refused, Err(BrokerageError::Unsupported(_))),
+            "{item}: {refused:?}"
+        );
+    }
+
+    stream.lapse();
+    assert_eq!(aapl.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+    assert_eq!(mes.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+}
+
+/// A book is folded before its hold, as a quiet book sends no snapshot again: a later hold takes its next change.
+#[tokio::test]
+async fn a_depth_hold_after_the_snapshot_takes_the_next_change() {
+    let (stream, _orders, _) = window();
+    stream.deliver_book(&snapshot("AAPL", "NTV"));
+    let mut aapl = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+    assert!(frames(&mut aapl).is_empty());
+    stream.deliver_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)]);
+    assert_eq!(frames(&mut aapl).len(), 1);
+}

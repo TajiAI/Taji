@@ -138,7 +138,7 @@ pub mod read {
 
     /// As `taji_brokerage::read::meta`.
     pub mod meta {
-        pub use taji_brokerage::read::meta::{SUMMARY, of};
+        pub use taji_brokerage::read::meta::{SCOPE, SUMMARY, of};
     }
 }
 

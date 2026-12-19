@@ -3,6 +3,8 @@
 use rust_decimal::Decimal;
 use serde_json::json;
 
+use taji_plugin::vendor::brokerage::reference::depth;
+
 use super::*;
 
 fn d(text: &str) -> Decimal {
@@ -164,4 +166,146 @@ fn trade_and_trade_eth_rows_are_size_less_prints_the_trade_rows_with_the_day_vol
     );
     let quote_row = json!({"bidPrice": 1.0, "eventSymbol": "SPX", "eventType": "Quote"});
     assert_eq!(print(&quote_row), None);
+}
+
+fn order_row(index: i64, side: &str, price: Value, size: f64, flags: u64) -> Value {
+    json!({"eventType": "Order", "eventSymbol": "/MESH27:XCME", "eventFlags": flags, "index": index, "orderSide": side, "price": price, "size": size, "source": "GLBX", "time": 1_800_000_000_000_i64 + index, "sequence": 0})
+}
+
+fn orders(rows: &[Value]) -> Vec<OrderRow> {
+    rows.iter().map(|row| order(row).unwrap().1).collect()
+}
+
+/// `(side, level, price, size)` of each row.
+fn levels(rows: &[depth::Row]) -> Vec<(&str, i64, Decimal, Decimal)> {
+    rows.iter()
+        .map(|r| {
+            (
+                r.side.as_deref().unwrap(),
+                r.level,
+                r.price.unwrap(),
+                r.size.unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_order_row_is_its_index_side_price_size_source_and_flags() {
+    let row = order_row(7, "BUY", json!(6100.25), 3.0, 4);
+    assert_eq!(
+        order(&row),
+        Some((
+            "/MESH27:XCME",
+            OrderRow {
+                index: 7,
+                side: Some(BookSide::Bid),
+                price: Some(d("6100.25")),
+                size: Some(d("3")),
+                source: "GLBX".into(),
+                at_ms: Some(1_800_000_000_007),
+                flags: Flags::of(&json!({"eventFlags": 4})),
+            }
+        ))
+    );
+    let (_, sell) = order(&order_row(8, "SELL", json!(6100.5), 1.0, 0)).unwrap();
+    assert_eq!(sell.side, Some(BookSide::Ask));
+    assert!(sell.rests());
+    let (_, end) = order(&order_row(0, "UNDEFINED", json!("NaN"), 0.0, 14)).unwrap();
+    assert_eq!((end.side, end.price), (None, None));
+    assert!(!end.rests(), "an empty snapshot's marker");
+    let mut no_index = order_row(1, "BUY", json!(1.0), 1.0, 0);
+    no_index["index"] = Value::Null;
+    assert_eq!(order(&no_index), None);
+    assert_eq!(
+        order(&json!({"eventType": "Quote", "eventSymbol": "AAPL", "index": 1})),
+        None
+    );
+}
+
+#[test]
+fn a_book_serves_nothing_until_its_snapshot_ends_across_frames() {
+    let mut book = book::Book::new("/MESH27:XCME");
+    assert_eq!(
+        book.frame(&orders(&[order_row(9, "BUY", json!(6099.0), 1.0, 0)])),
+        None,
+        "before a snapshot"
+    );
+    let begun = orders(&[
+        order_row(1, "BUY", json!(6100.0), 2.0, 4),
+        order_row(2, "BUY", json!(6100.0), 3.0, 0),
+    ]);
+    assert_eq!(book.frame(&begun), None, "a snapshot not yet ended");
+    let ended = orders(&[
+        order_row(3, "BUY", json!(6099.75), 1.0, 0),
+        order_row(4, "SELL", json!(6100.5), 4.0, 0),
+        order_row(5, "SELL", json!(6100.25), 6.0, 8),
+    ]);
+    let rows = book.frame(&ended).unwrap();
+    assert_eq!(
+        levels(&rows),
+        [
+            ("bid", 0, d("6100"), d("5")),
+            ("bid", 1, d("6099.75"), d("1")),
+            ("ask", 0, d("6100.25"), d("6")),
+            ("ask", 1, d("6100.5"), d("4")),
+        ],
+        "orders at one price are one level; the row before the snapshot is gone"
+    );
+    assert!(
+        rows.iter()
+            .all(|r| r.symbol == "/MESH27:XCME" && r.ts_event == 1_800_000_000_009_000_000)
+    );
+}
+
+#[test]
+fn after_its_snapshot_a_book_folds_each_frame_once() {
+    let mut book = book::Book::new("/MESH27:XCME");
+    let snapshot = orders(&[
+        order_row(1, "BUY", json!(6100.0), 2.0, 4),
+        order_row(2, "SELL", json!(6100.25), 3.0, 0),
+        order_row(3, "SELL", json!(6100.5), 1.0, 8),
+    ]);
+    assert_eq!(book.frame(&snapshot).map(|rows| rows.len()), Some(3));
+    let update = orders(&[
+        order_row(1, "BUY", json!(6100.0), 7.0, 0),
+        order_row(2, "UNDEFINED", json!("NaN"), 0.0, 2),
+        order_row(3, "SELL", json!(6100.5), 0.0, 0),
+        order_row(4, "BUY", json!(6099.75), 1.0, 0),
+    ]);
+    assert_eq!(
+        levels(&book.frame(&update).unwrap()),
+        [
+            ("bid", 0, d("6100"), d("7")),
+            ("bid", 1, d("6099.75"), d("1"))
+        ],
+        "a removal and a zero size delete by index; a set replaces"
+    );
+    assert_eq!(book.frame(&[]), None, "a frame with no row");
+    let again = orders(&[order_row(5, "SELL", json!(6101.0), 2.0, 4 | 8)]);
+    assert_eq!(
+        levels(&book.frame(&again).unwrap()),
+        [("ask", 0, d("6101"), d("2"))],
+        "a new snapshot replaces the book"
+    );
+    let empty = orders(&[order_row(0, "UNDEFINED", json!("NaN"), 0.0, 4 | 8 | 2)]);
+    assert_eq!(book.frame(&empty), Some(vec![]), "an empty snapshot");
+}
+
+#[test]
+fn a_snapshot_closed_while_pending_ends_with_its_transaction() {
+    let mut book = book::Book::new("/MESH27:XCME");
+    let closed = orders(&[
+        order_row(1, "BUY", json!(6100.0), 2.0, 4),
+        order_row(2, "SELL", json!(6100.25), 3.0, 8 | 1),
+    ]);
+    assert_eq!(book.frame(&closed), None, "its transaction pending");
+    let done = orders(&[order_row(2, "SELL", json!(6100.25), 5.0, 0)]);
+    assert_eq!(
+        levels(&book.frame(&done).unwrap()),
+        [
+            ("bid", 0, d("6100"), d("2")),
+            ("ask", 0, d("6100.25"), d("5"))
+        ]
+    );
 }

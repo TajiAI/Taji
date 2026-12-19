@@ -6,18 +6,25 @@
 //! first. Nothing replays across a lapse: a minute missed is another provider's history to fill.
 //!
 //! Its tick holds ([`WindowStream::hold_ticks`]) are an equity's, an index's or a pair's `Quote`, `Trade` and
-//! `TradeETH` rows, which the page receives for the rows Taji's watchlists draw. A print goes out once and in order:
-//! one no newer than the last sent, or the same, as a reconnect's snapshot resends, is dropped. A quote carries the
-//! newest `Trade` row's day volume. Quotes go out only for the symbols the window serves ([`WindowStream::serve`]), which
-//! the poll's rotation leaves out; a lapse serves none, so every quote hold is the poll's again, and ends each trades
-//! hold, which has no other upstream here.
+//! `TradeETH` rows, which the page receives for the rows Taji's watchlists draw, and a dated future's, which it
+//! receives for the chart's front contract. A print goes out once and in order: one no newer than the last sent, or
+//! the same, as a reconnect's snapshot resends, is dropped. A quote carries the newest `Trade` row's day volume. A
+//! row's quotes go out only for the symbols the window serves ([`WindowStream::serve`]), which the poll's rotation
+//! leaves out; a future's always, as no poll quotes it. A lapse serves none, so every row's quote hold is the poll's
+//! again, and ends each trades hold and future quote hold, which have no other upstream here.
+//!
+//! Its depth holds ([`WindowStream::hold_depth`]) are an equity's `NTV`, a future's `GLBX` and a pair's `AGGREGATE`
+//! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]) and sent whole to the holds of
+//! its symbol alone; a continuous holds its front contract's book. A lapse ends them. An equity's book is served
+//! while the page subscribes its `Order` rows ([`WindowStream::serve_books`]), the poll's otherwise.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
 use rust_decimal::Decimal;
 use serde_json::Value;
-use taji_plugin::vendor::brokerage::data_request::{continuous_rank, future_root};
+use taji_plugin::vendor::brokerage::data_request::{continuous_rank, future_root, is_dated_future};
+use taji_plugin::vendor::brokerage::reference::depth;
 use taji_plugin::vendor::brokerage::traits::LiveStream;
 use taji_plugin::vendor::brokerage::{
     BarEvent, BrokerageError, DataProduct, Instrument, InstrumentClass, StreamStatus, Subject,
@@ -26,8 +33,8 @@ use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe};
 use taji_plugin::vendor::{TickEvent, ticks};
 use tokio::sync::{broadcast, mpsc};
 
-use super::dxlink::{self, Book, Print};
-use super::refusals::Refusals;
+use super::dxlink::{self, Book, OrderRow, Print, book};
+use super::refusals::{Cause, Refusals};
 use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
@@ -107,6 +114,50 @@ impl Ticked {
     }
 }
 
+/// One symbol's depth.
+struct Deep {
+    /// The item's [`Subject::key`], each row's symbol.
+    key: String,
+    /// As the page spells it; a continuous as its root (`/MES`).
+    spelled: String,
+    /// The book's `source`.
+    source: &'static str,
+    /// A continuous, which takes its front contract's book: any dated contract of its root the chart shows.
+    front: bool,
+    tx: broadcast::Sender<TickEvent>,
+}
+
+impl Deep {
+    /// Whether the book of `symbol`, as the page spells it, from `source` is this hold's.
+    fn takes(&self, symbol: &str, source: &str) -> bool {
+        self.source == source
+            && (self.spelled == symbol
+                || self.front
+                    && (symbol.strip_prefix('/'))
+                        .filter(|dated| is_dated_future(dated))
+                        .and_then(future_root)
+                        .is_some_and(|root| self.spelled.strip_prefix('/') == Some(root)))
+    }
+}
+
+/// The Level 2 source the window folds for each class: Nasdaq TotalView, CME Globex, the pairs' aggregate.
+const SOURCES: [&str; 3] = ["NTV", "GLBX", "AGGREGATE"];
+
+/// `item` as the page spells its book, the book's source, and whether it is a continuous ([`Deep::front`]).
+fn spell_book(item: &Subject) -> Result<(String, &'static str, bool), BrokerageError> {
+    match item {
+        Subject::Instrument(Instrument::Future { .. }) => {
+            Ok((format!("/{}", item.key()), SOURCES[1], false))
+        }
+        Subject::Continuous { .. } => Ok((spell(item)?, SOURCES[1], true)),
+        Subject::Instrument(Instrument::Equity { .. }) => Ok((spell(item)?, SOURCES[0], false)),
+        Subject::Instrument(Instrument::Crypto { .. }) => Ok((spell(item)?, SOURCES[2], false)),
+        _ => Err(BrokerageError::Unsupported(format!(
+            "Robinhood's window streams an equity's, a future's or a pair's depth, not {item}'s"
+        ))),
+    }
+}
+
 /// The window task's end of the stream: where a new symbol wakes it, why the window is down while it is, and where
 /// the chart's held symbol is refused to others.
 pub(crate) struct WindowEnd {
@@ -128,6 +179,12 @@ struct Inner {
     serving: Mutex<BTreeSet<String>>,
     /// The poll whose rotation leaves out what the window serves.
     poll: Mutex<Weak<RhPoller>>,
+    /// Each depth hold, by its item's key.
+    depth: Mutex<HashMap<String, Deep>>,
+    /// Each book the page receives, by its symbol as the page spells it and its source.
+    books: Mutex<HashMap<(String, String), book::Book>>,
+    /// The symbols, as the page spells them, whose `Order` rows the page subscribes.
+    ordered: Mutex<BTreeSet<String>>,
 }
 
 /// The window's live bars.
@@ -223,6 +280,9 @@ impl WindowStream {
             ticks: Mutex::default(),
             serving: Mutex::default(),
             poll: Mutex::default(),
+            depth: Mutex::default(),
+            books: Mutex::default(),
+            ordered: Mutex::default(),
         })
     }
 
@@ -245,9 +305,23 @@ impl WindowStream {
         spell_row(item).is_ok_and(|spelled| locked(&self.0.serving).contains(&spelled))
     }
 
-    /// Each symbol a consumer holds `product` of, its class and as the page spells it: what Taji's watchlists carry.
+    /// The symbols, as the page spells them, whose `Order` rows the page subscribes now: an equity's book is the
+    /// window's while it is among them, the poll's otherwise.
+    pub(crate) fn serve_books(&self, spelled: BTreeSet<String>) {
+        *locked(&self.0.ordered) = spelled;
+    }
+
+    /// Whether the window serves `item`'s book: an equity's `NTV` while the page subscribes its `Order` rows.
+    pub(crate) fn serves_book(&self, item: &Subject) -> bool {
+        matches!(item, Subject::Instrument(Instrument::Equity { .. }))
+            && spell(item).is_ok_and(|spelled| locked(&self.0.ordered).contains(&spelled))
+    }
+
+    /// Each symbol a consumer holds `product` of, its class and as the page spells it: what Taji's watchlists carry,
+    /// so no future.
     pub(crate) fn held(&self, product: DataProduct) -> BTreeSet<(InstrumentClass, String)> {
         (locked(&self.0.ticks).values())
+            .filter(|t| t.class != InstrumentClass::Future)
             .filter(|t| match product {
                 DataProduct::Quotes => t.quotes.receiver_count() > 0,
                 DataProduct::Trades => t.trades.receiver_count() > 0,
@@ -261,13 +335,17 @@ impl WindowStream {
     /// prints ([`TickEvent::Trade`]), its hold new unless held, and the window woken for a new one.
     ///
     /// # Errors
-    /// [`BrokerageError::Unsupported`] for an item the page draws no row of, or another product.
+    /// [`BrokerageError::Unsupported`] for an item neither a dated future nor one the page draws a row of, or another
+    /// product.
     pub(crate) fn hold_ticks(
         &self,
         item: &Subject,
         product: DataProduct,
     ) -> Result<broadcast::Receiver<TickEvent>, BrokerageError> {
-        let spelled = spell_row(item)?;
+        let spelled = match item {
+            Subject::Instrument(Instrument::Future { .. }) => format!("/{}", item.key()),
+            _ => spell_row(item)?,
+        };
         let class = item.class().ok_or_else(|| {
             BrokerageError::Unsupported(format!("Robinhood's window draws no row for {item}"))
         })?;
@@ -304,7 +382,7 @@ impl WindowStream {
 
     /// The page's `Quote`, `Trade` and `TradeETH` rows to their holds: a print to its trades and quotes consumers
     /// once ([`Ticked::print`]), the book re-sent when the print moved the day volume; a book to its quotes
-    /// consumers. Quotes only while the window serves the symbol.
+    /// consumers. A row's quotes only while the window serves the symbol.
     pub(crate) fn deliver_ticks(&self, rows: Vec<Value>) {
         let serving = locked(&self.0.serving).clone();
         let mut held = locked(&self.0.ticks);
@@ -313,8 +391,8 @@ impl WindowStream {
             let Some(symbol) = book.map(|(s, _)| s).or(print.map(|(s, _)| s)) else {
                 continue;
             };
-            let served = serving.contains(symbol);
             for ticked in held.values_mut().filter(|t| t.spelled == symbol) {
+                let served = ticked.class == InstrumentClass::Future || serving.contains(symbol);
                 if let Some((_, book)) = book {
                     ticked.book = Some(book);
                     if served && let Some(quote) = ticked.quote(book) {
@@ -336,6 +414,75 @@ impl WindowStream {
                     {
                         let _ = ticked.quotes.send(quote);
                     }
+                }
+            }
+        }
+    }
+
+    /// A receiver of `item`'s book, each frame a [`TickEvent::Batch`] of `depth` rows, its hold new unless held, and
+    /// the window woken for a new one.
+    ///
+    /// # Errors
+    /// [`BrokerageError::Unsupported`] for an item not an equity, a pair, a dated future or a front continuous.
+    pub(crate) fn hold_depth(
+        &self,
+        item: &Subject,
+    ) -> Result<broadcast::Receiver<TickEvent>, BrokerageError> {
+        let (spelled, source, front) = spell_book(item)?;
+        let key = item.key();
+        let mut held = locked(&self.0.depth);
+        held.retain(|k, d| *k == key || d.tx.receiver_count() > 0);
+        let new = !held.contains_key(&key);
+        let rx = (held.entry(key.clone()))
+            .or_insert_with(|| Deep {
+                key,
+                spelled,
+                source,
+                front,
+                tx: broadcast::channel(DEPTH).0,
+            })
+            .tx
+            .subscribe();
+        drop(held);
+        if new {
+            let _ = self.0.end.orders.send(Control);
+        }
+        Ok(rx)
+    }
+
+    /// One frame's `Order` rows folded into each book of a [`SOURCES`] source, held or not, as a quiet book sends
+    /// no rows a later hold could wait on; a book the frame changed goes out whole to its holds.
+    pub(crate) fn deliver_book(&self, rows: &[Value]) {
+        let mut frames: Vec<((String, String), Vec<OrderRow>)> = Vec::new();
+        for (symbol, order) in rows.iter().filter_map(dxlink::order) {
+            if !SOURCES.contains(&order.source.as_str()) {
+                continue;
+            }
+            let at = (symbol.to_string(), order.source.clone());
+            match frames.iter_mut().find(|(key, _)| *key == at) {
+                Some((_, orders)) => orders.push(order),
+                None => frames.push((at, vec![order])),
+            }
+        }
+        let mut books = locked(&self.0.books);
+        let held = locked(&self.0.depth);
+        for ((symbol, source), orders) in frames {
+            let book = (books.entry((symbol.clone(), source.clone())))
+                .or_insert_with(|| book::Book::new(&symbol));
+            let Some(levels) = book.frame(&orders) else {
+                continue;
+            };
+            for deep in held.values().filter(|d| d.takes(&symbol, &source)) {
+                let rows: Vec<depth::Row> = (levels.iter().cloned())
+                    .map(|row| depth::Row {
+                        symbol: deep.key.clone(),
+                        ..row
+                    })
+                    .collect();
+                if let Some(event) =
+                    ticks::batched("robinhood-agentic window book", depth::to_batch(&rows))
+                {
+                    let _ = deep.tx.send(event);
                 }
             }
         }
@@ -398,19 +545,26 @@ impl WindowStream {
         self.chart(&subs);
         drop(subs);
         locked(&self.0.ticks).retain(|_, t| t.held());
+        locked(&self.0.depth).retain(|_, d| d.tx.receiver_count() > 0);
     }
 
-    /// Every bars subscription and trades hold drops and no quote is served, but the stream is not ended: a closed
-    /// window comes back, and a later subscription opens.
+    /// Every bars subscription, trades hold, future quote hold and depth hold drops and no row's quote or book is
+    /// served, but the stream is not ended: a closed window comes back, and a later subscription opens.
     pub(crate) fn lapse(&self) {
         let mut subs = locked(&self.0.subs);
         subs.clear();
         self.chart(&subs);
         drop(subs);
         self.serve(BTreeSet::new());
+        self.serve_books(BTreeSet::new());
         for ticked in locked(&self.0.ticks).values_mut() {
             ticked.trades = broadcast::channel(DEPTH).0;
+            if ticked.class == InstrumentClass::Future {
+                ticked.quotes = broadcast::channel(DEPTH).0;
+            }
         }
+        locked(&self.0.depth).clear();
+        locked(&self.0.books).clear();
         let _ = self.0.status.send(StreamStatus::Disconnected);
     }
 
@@ -421,13 +575,11 @@ impl WindowStream {
         if *charted == now {
             return;
         }
-        let refusals = self.0.end.refusals;
-        if let Some(was) = charted.take() {
-            refusals.release(&was);
-        }
-        if let Some(symbol) = &now {
-            refusals.hold(symbol);
-        }
+        self.0.end.refusals.chart(
+            now.iter()
+                .map(|symbol| (DataProduct::Bars, symbol.clone(), Cause::Held))
+                .collect(),
+        );
         *charted = now;
     }
 

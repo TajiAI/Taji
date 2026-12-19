@@ -327,3 +327,19 @@ test("the ladder's depth stream message carries no composite: it reads one provi
   expect(depth.every((one) => !JSON.stringify(one).includes("composite"))).toBe(true);
   await act(async () => root.unmount());
 });
+
+test("the header names the one venue a book's scope states, and none otherwise", async () => {
+  const untall = tall();
+  await mounted();
+  await act(async () => (print("100.00"), quote("100.00")));
+  const depth = () => sent.findLast((one) => one.type === "stream" && one.product === "depth")!;
+  const rows = () => ROW_ARROWS["get/depth"]({ rows: [{ symbol: "AAPL", side: "bid", level: 0, price: "99.99", size: "5", step: "0.01" }] });
+  const venue = () => document.querySelector('[data-eid="ladder.venue"]')?.textContent ?? null;
+  await act(async () => live().frame({ type: "rows", id: depth().id, history: false }, rows()));
+  expect(venue()).toBeNull();
+  await act(async () => live().frame({ type: "rows", id: depth().id, history: false, scope: { levels: null, venues: ["XNAS"] } } as never, rows()));
+  expect(venue()).toBe("1 venue · XNAS");
+  await act(async () => live().frame({ type: "rows", id: depth().id, history: false, scope: { levels: null, venues: ["XNAS", "ARCX"] } } as never, rows()));
+  expect(venue()).toBeNull();
+  untall();
+});

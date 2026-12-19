@@ -1,5 +1,6 @@
 //! dxLink's server frames as Legend's page receives them on its md socket, which the window's tap reads: a frame,
-//! a row's kind and symbol, its flags, a candle's bar, a `Quote` row's book and a `Trade` or `TradeETH` row's print.
+//! a row's kind and symbol, its flags, a candle's bar, a `Quote` row's book, a `Trade` or `TradeETH` row's print and
+//! an `Order` row, which [`book::Book`] folds into a symbol's depth.
 //!
 //! The protocol is dxFeed's; every row here is one the web app received in the 2026-11-04 HAR, `Greeks`, `Summary`,
 //! `Configuration`, `Underlying` and `Series` in the 2026-12-03 one. Data is `FULL` (an object per row, keyed by
@@ -7,7 +8,10 @@
 
 use rust_decimal::Decimal;
 use serde_json::Value;
+use taji_plugin::vendor::book::BookSide;
 use taji_plugin::vendor::types::{OHLCV, px};
+
+pub mod book;
 
 /// The event kinds Legend's page receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,6 +236,57 @@ pub fn day_volume(row: &Value) -> Option<Decimal> {
         return None;
     };
     px::from_json(&row["dayVolume"]).filter(|volume| !volume.is_sign_negative())
+}
+
+/// An `Order` row of Legend's Level 2: one order, or one price level of an aggregate source, keyed by `index`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderRow {
+    /// Unique within its symbol and source.
+    pub index: i64,
+    /// `None` where `orderSide` is neither `BUY` nor `SELL`.
+    pub side: Option<BookSide>,
+    /// `None` where `NaN`, absent or not positive.
+    pub price: Option<Decimal>,
+    /// `None` where `NaN`, absent or negative.
+    pub size: Option<Decimal>,
+    /// The book it belongs to: `NTV`, `GLBX`, `AGGREGATE`, ….
+    pub source: String,
+    /// UTC ms; `None` where 0 or absent.
+    pub at_ms: Option<i64>,
+    pub flags: Flags,
+}
+
+impl OrderRow {
+    /// A resting order: not a removal, on a side, at a price, of a size.
+    #[must_use]
+    pub fn rests(&self) -> bool {
+        !self.flags.sentinel()
+            && self.side.is_some()
+            && self.price.is_some()
+            && self.size.is_some_and(|size| !size.is_zero())
+    }
+}
+
+/// An `Order` row's symbol and order; `None` for another kind or a row with no `index`.
+#[must_use]
+pub fn order(row: &Value) -> Option<(&str, OrderRow)> {
+    let (Kind::Order, symbol) = keyed(row)? else {
+        return None;
+    };
+    let order = OrderRow {
+        index: row["index"].as_i64()?,
+        side: match row["orderSide"].as_str() {
+            Some("BUY") => Some(BookSide::Bid),
+            Some("SELL") => Some(BookSide::Ask),
+            _ => None,
+        },
+        price: px::from_json(&row["price"]).filter(|p| p.is_sign_positive() && !p.is_zero()),
+        size: px::from_json(&row["size"]).filter(|s| !s.is_sign_negative()),
+        source: row["source"].as_str().unwrap_or_default().to_string(),
+        at_ms: row["time"].as_i64().filter(|ms| *ms > 0),
+        flags: Flags::of(row),
+    };
+    Some((symbol, order))
 }
 
 /// A candle's bar. A mark candle's or an index's volume is `NaN`, read as 0
