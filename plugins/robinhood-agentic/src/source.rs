@@ -301,10 +301,10 @@ static CAP: ProviderCap = ProviderCap {
     // per `get_index_historicals`' schema, unmeasured.
     intervals: &Interval::FROM_MINUTE,
     first: &[],
-    // The window's live candles are 1m alone.
+    // The window's chart is written to every hub interval (RH7 X1); its live hold rides 1m alone.
     narrowed: &[
-        (InstrumentClass::Crypto, &[Interval::OneMinute]),
-        (InstrumentClass::Future, &[Interval::OneMinute]),
+        (InstrumentClass::Crypto, &Interval::ALL),
+        (InstrumentClass::Future, &Interval::ALL),
     ],
     // Probed 2026-10-26: equity and index
     // day bars from 2000-01-03; equity minute bars real for about 41 days,
@@ -1621,6 +1621,17 @@ pub(crate) mod tests {
     /// `rows`, what a fixture decodes of `class` and `product`, fill what [`FACTS`] declares.
     pub(crate) fn holds<R: Filled>(class: InstrumentClass, product: DataProduct, rows: &[R]) {
         plugin::assert_fills(&FACTS, class, product, rows.iter().flat_map(R::filled));
+    }
+
+    #[test]
+    fn bars_intervals() {
+        for class in [InstrumentClass::Crypto, InstrumentClass::Future] {
+            assert_eq!(CAP.intervals_of(class), &Interval::ALL, "{class:?}");
+        }
+        assert_eq!(
+            CAP.intervals_of(InstrumentClass::Equity),
+            &Interval::FROM_MINUTE
+        );
     }
 
     #[test]
