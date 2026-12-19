@@ -578,3 +578,20 @@ async fn a_depth_hold_after_the_snapshot_takes_the_next_change() {
     stream.deliver_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)]);
     assert_eq!(frames(&mut aapl).len(), 1);
 }
+
+#[tokio::test]
+async fn an_option_is_spelled_as_dxlink_does_and_has_no_bars_or_book() {
+    let call = subject("option:SPY261224C00500000");
+    assert_eq!(spell(&call).unwrap(), ".SPY261224C500");
+    assert_eq!(spell_row(&call).unwrap(), ".SPY261224C500");
+    let put = subject("option:SPXW261104P07690500");
+    assert_eq!(spell(&put).unwrap(), ".SPXW261104P7690.5");
+    assert!(spell_book(&call).is_err());
+    let (stream, _orders, _) = window();
+    assert!(matches!(
+        stream
+            .subscribe_bars(&call, Timeframe::OneMinute, None)
+            .await,
+        Err(BrokerageError::Unsupported(_))
+    ));
+}
