@@ -3,6 +3,7 @@
     "id": "pyecho",
     "name": "Python echo",
     "description": null,
+    "details_text": null,
     "version": "0.1.0",
     "publisher": "Me",
     "panes": [],

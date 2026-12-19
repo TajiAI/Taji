@@ -6,6 +6,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Added
 
+- Plugin API 0.4.0 and wire 0.11.0, additive: a manifest's `[details]` (`Details`, `Shot` in taji.json) carries a plugin's longer description, 1 to 2,000 characters of plain text, and at most 6 screenshots, each `ui/<name>.png` of at most 1 MiB with a caption. A `GET /read/plugins` row carries it as `details` (`PluginDetails`: `text`, `shots` of `PluginShot`: `src`, `caption`), an offer carries `details_text`, and `GET /plugin/<id>/shot/<n>` serves a seated plugin's `<n>`th screenshot, enabled or not. GEX declares one.
 - TradeStation live: a funded TradeStation account links from its own form in Connections or `taji link tradestation-live`, and your agent's link picker offers it, opening the form only after your yes. It is TradeStation sim's sign-in, so one sign-in links both.
 - Link a brokerage, the empty desk's starter, opens a picker of the brokerages Connections lists, each opening its link form.
 - Wire 0.10.0, additive: `data/freshness` carries `delays` (`ClassDelay`: `class`, `lag_s`), each linked source's classes a minute or more late; Connections' Delayed chip reads it and names the late classes of a provider late on only some (Yahoo `D · Futures 10m`, Alpaca `D · Equities 15m`, its crypto being real-time).
