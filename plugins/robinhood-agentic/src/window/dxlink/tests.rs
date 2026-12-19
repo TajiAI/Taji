@@ -309,3 +309,97 @@ fn a_snapshot_closed_while_pending_ends_with_its_transaction() {
         ]
     );
 }
+
+#[test]
+fn an_options_quote_and_size_less_trade_read_as_any_symbols() {
+    let quote_row = json!({"askPrice": 1.25, "askSize": "NaN", "askTime": 0, "bidPrice": 1.2, "bidSize": "NaN", "bidTime": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Quote"});
+    let (symbol, book) = quote(&quote_row).unwrap();
+    assert_eq!(symbol, ".SPY261224C500");
+    assert_eq!((book.bid, book.ask), (Some(d("1.2")), Some(d("1.25"))));
+    let trade_row = json!({"price": 1.22, "dayVolume": 40.0, "eventSymbol": ".SPY261224C500", "eventType": "Trade", "time": 1800000000500_i64});
+    let (_, print) = print(&trade_row).unwrap();
+    assert_eq!(print.price, d("1.22"));
+    assert_eq!(print.day_volume, Some(d("40")));
+}
+
+#[test]
+fn greeks_and_a_summary_are_read_by_field_and_nan_is_absent() {
+    let row = json!({"delta": 0.52, "gamma": 0.01, "rho": "NaN", "theta": -0.04, "vega": 0.2, "volatility": 0.31, "time": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Greeks"});
+    let (symbol, g) = greeks(&row).unwrap();
+    assert_eq!(symbol, ".SPY261224C500");
+    assert_eq!(
+        (g.iv, g.delta, g.theta, g.rho),
+        (Some(d("0.31")), Some(d("0.52")), Some(d("-0.04")), None)
+    );
+    assert_eq!(g.at_ms, Some(1_800_000_000_000));
+    let none = json!({"delta": "NaN", "eventSymbol": ".X", "eventType": "Greeks"});
+    assert_eq!(greeks(&none), None);
+
+    let row = json!({"dayClosePrice": "NaN", "dayHighPrice": 1.5, "dayLowPrice": 1.0, "dayOpenPrice": 1.1, "openInterest": 812.0, "prevDayClosePrice": 1.2, "prevDayVolume": 30.0, "eventSymbol": ".SPY261224C500", "eventType": "Summary"});
+    let (_, day) = summary(&row).unwrap();
+    assert_eq!(
+        (
+            day.open,
+            day.high,
+            day.low,
+            day.close,
+            day.prev_close,
+            day.prev_volume,
+            day.open_interest
+        ),
+        (
+            Some(d("1.1")),
+            Some(d("1.5")),
+            Some(d("1")),
+            None,
+            Some(d("1.2")),
+            Some(d("30")),
+            Some(d("812"))
+        )
+    );
+}
+
+#[test]
+fn an_underlyings_statistics_are_its_underlying_configuration_and_series_rows() {
+    let row = json!({"callVolume": 1000.0, "putVolume": 900.0, "volatility": 0.22, "time": 1800000000000_i64, "eventSymbol": "SPY", "eventType": "Underlying"});
+    let (symbol, stats) = underlying(&row).unwrap();
+    assert_eq!(symbol, "SPY");
+    assert_eq!(
+        (stats.iv, stats.call_volume, stats.put_volume),
+        (Some(d("0.22")), Some(d("1000")), Some(d("900")))
+    );
+
+    let delta: Vec<f64> = (1..=10).map(f64::from).collect();
+    let row = json!({"eventSymbol": "SPY{type=optstat}", "eventType": "Configuration", "attachment": {
+        "iv": 0.2, "hv": 0.18, "52wIVHigh": 0.4, "52wIVLow": 0.1, "52wHVHigh": 0.35, "52wHVLow": "NaN", "ivPercentile": 55.0,
+        "callVolume": 1000.0, "putVolume": 900.0, "putCallRatio": 0.9, "vwap": 500.5,
+        "callBelowBidFrac": 0.1, "callBetweenMarketFrac": 0.6, "callOverAskFrac": 0.3,
+        "putBelowBidFrac": 0.2, "putBetweenMarketFrac": 0.5, "putOverAskFrac": 0.3,
+        "totalBelowBidFrac": 0.15, "totalBetweenMarketFrac": 0.55, "totalOverAskFrac": 0.3,
+        "perDeltaCall": delta, "perDeltaPut": ["NaN", 2.0]}});
+    let (symbol, stat) = optstat(&row).unwrap();
+    assert_eq!(symbol, "SPY");
+    assert_eq!(
+        (stat.iv, stat.hv, stat.iv_high_52w, stat.hv_low_52w),
+        (Some(d("0.2")), Some(d("0.18")), Some(d("0.4")), None)
+    );
+    assert_eq!(
+        (stat.put_call_ratio, stat.vwap, stat.total_over_ask),
+        (Some(d("0.9")), Some(d("500.5")), Some(d("0.3")))
+    );
+    assert_eq!(stat.per_delta_call.len(), 10);
+    assert_eq!(stat.per_delta_put, [None, Some(d("2"))]);
+    let other =
+        json!({"eventSymbol": "SPY{type=other}", "eventType": "Configuration", "attachment": {}});
+    assert_eq!(optstat(&other), None);
+
+    let row = json!({"expiration": 20_450, "volatility": 0.27, "eventSymbol": "SPY", "eventType": "Series"});
+    let (_, expiry) = series(&row).unwrap();
+    assert_eq!((expiry.expiration, expiry.iv), (20_450, d("0.27")));
+    assert_eq!(
+        series(
+            &json!({"expiration": 20_450, "volatility": "NaN", "eventSymbol": "SPY", "eventType": "Series"})
+        ),
+        None
+    );
+}

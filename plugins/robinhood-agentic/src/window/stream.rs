@@ -26,7 +26,8 @@ use taji_plugin::vendor::brokerage::data_request::{continuous_rank, future_root,
 use taji_plugin::vendor::brokerage::reference::depth;
 use taji_plugin::vendor::brokerage::traits::LiveStream;
 use taji_plugin::vendor::brokerage::{
-    BarEvent, BrokerageError, DataProduct, Instrument, InstrumentClass, StreamStatus, Subject,
+    BarEvent, BrokerageError, DataProduct, Instrument, InstrumentClass, OptionRight, StreamStatus,
+    Subject,
 };
 use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe};
 use taji_plugin::vendor::{TickEvent, ticks};
@@ -214,9 +215,11 @@ pub(crate) fn spell_row(item: &Subject) -> Result<String, BrokerageError> {
             .ok_or_else(|| {
                 BrokerageError::Unsupported(format!("Robinhood's window draws no row for {item}"))
             }),
-        Subject::Instrument(Instrument::Equity { .. } | Instrument::Crypto { .. }) => spell(item),
+        Subject::Instrument(
+            Instrument::Equity { .. } | Instrument::Crypto { .. } | Instrument::Option { .. },
+        ) => spell(item),
         _ => Err(BrokerageError::Unsupported(format!(
-            "Robinhood's window draws an equity's, an index's or a pair's row, not {item}'s"
+            "Robinhood's window draws an equity's, an option's, an index's or a pair's row, not {item}'s"
         ))),
     }
 }
@@ -228,8 +231,9 @@ fn polled(spelled: &str) -> String {
         .map_or_else(|| spelled.to_string(), |(pair, _)| pair.replace('/', "-"))
 }
 
-/// `item` as the window's tap keys its bars: an equity of 1-5 letters A-Z, a USD pair (`BTC/USD:CXBITS`), or a
-/// future's front continuous as its root (`/MNQ`), since Legend charts no dated contract.
+/// `item` as the window's tap keys it: an equity of 1-5 letters A-Z, an option as dxLink spells it
+/// (`.SPY261224C500`: the root, `yymmdd`, `C` or `P`, the strike without trailing zeros), a USD pair
+/// (`BTC/USD:CXBITS`), or a future's front continuous as its root (`/MNQ`), since Legend charts no dated contract.
 ///
 /// # Errors
 /// [`BrokerageError::Unsupported`] for any other item.
@@ -246,6 +250,22 @@ pub(crate) fn spell(item: &Subject) -> Result<String, BrokerageError> {
         {
             Ok(symbol.clone())
         }
+        Subject::Instrument(Instrument::Option {
+            root,
+            expiry,
+            strike,
+            right,
+        }) => Ok(format!(
+            ".{root}{:02}{:02}{:02}{}{}",
+            expiry.year() % 100,
+            expiry.month(),
+            expiry.day(),
+            match right {
+                OptionRight::Call => 'C',
+                OptionRight::Put => 'P',
+            },
+            strike.normalize()
+        )),
         Subject::Instrument(Instrument::Crypto { pair }) => match pair.split_once('/') {
             // Every pair Robinhood lists is in USD; `CXBITS` is measured on BTC.
             Some((base, "USD")) => Ok(format!("{base}/USD:CXBITS")),
@@ -610,7 +630,11 @@ impl LiveStream for WindowStream {
         timeframe: Timeframe,
         _from_time: Option<i64>,
     ) -> BoxFut<'_, broadcast::Receiver<BarEvent>> {
-        let attached = if timeframe == Timeframe::OneMinute {
+        let attached = if matches!(item, Subject::Instrument(Instrument::Option { .. })) {
+            Err(BrokerageError::Unsupported(format!(
+                "Robinhood's window streams no bars of {item}"
+            )))
+        } else if timeframe == Timeframe::OneMinute {
             spell(item).and_then(|symbol| self.attach(symbol, item))
         } else {
             Err(BrokerageError::Provider(format!(
