@@ -10213,9 +10213,9 @@ export interface components {
         /** How a plugin came to be seated. */
         PluginSource: ("build" | "dev" | "installed" | "written");
         /**
-         * A row of `GET /`'s `plugins`: its plugin row less each pane kind's
-         * `props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an
-         * index the agent can read whole.
+         * A row of `GET /`'s `plugins`: its plugin row less its `details` and each
+         * pane kind's `props`, the JSON Schemas `GET /read/plugins` serves, so the
+         * root stays an index the agent can read whole.
          */
         PluginSummary: {
             /** Its manifest's `[card]`; `null` without one. */
@@ -11872,7 +11872,7 @@ export interface components {
             desks: components["schemas"]["Desks"];
             /** What is linked. */
             link: components["schemas"]["Link"];
-            /** As `GET /read/plugins` reads it, less each pane kind's `props`. */
+            /** As `GET /read/plugins` reads it, less its `details` and each pane kind's `props`. */
             plugins: components["schemas"]["PluginSummary"][];
             /**
              * One node per bound account keyed by handle (`taji_sim` among them), each

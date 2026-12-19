@@ -33298,7 +33298,7 @@
         ]
       },
       "PluginSummary": {
-        "description": "A row of `GET /`'s `plugins`: its plugin row less each pane kind's\n`props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an\nindex the agent can read whole.",
+        "description": "A row of `GET /`'s `plugins`: its plugin row less its `details` and each\npane kind's `props`, the JSON Schemas `GET /read/plugins` serves, so the\nroot stays an index the agent can read whole.",
         "properties": {
           "card": {
             "anyOf": [
@@ -38466,7 +38466,7 @@
             "description": "What is linked."
           },
           "plugins": {
-            "description": "As `GET /read/plugins` reads it, less each pane kind's `props`.",
+            "description": "As `GET /read/plugins` reads it, less its `details` and each pane kind's `props`.",
             "items": {
               "$ref": "#/components/schemas/PluginSummary"
             },

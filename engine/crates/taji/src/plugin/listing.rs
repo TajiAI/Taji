@@ -165,9 +165,9 @@ pub struct Plugin {
     pub ui: Option<PluginUi>,
 }
 
-/// A row of `GET /`'s `plugins`: its plugin row less each pane kind's
-/// `props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an
-/// index the agent can read whole.
+/// A row of `GET /`'s `plugins`: its plugin row less its `details` and each
+/// pane kind's `props`, the JSON Schemas `GET /read/plugins` serves, so the
+/// root stays an index the agent can read whole.
 #[derive(Serialize, JsonSchema)]
 pub struct PluginSummary<'a> {
     /// Its manifest's id.

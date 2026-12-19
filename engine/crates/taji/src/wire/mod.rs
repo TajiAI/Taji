@@ -1808,7 +1808,7 @@ pub struct Root {
     pub update: Option<crate::update::Release>,
     /// As `GET /read/busy` reads it.
     pub busy: Running,
-    /// As `GET /read/plugins` reads it, less each pane kind's `props`.
+    /// As `GET /read/plugins` reads it, less its `details` and each pane kind's `props`.
     pub plugins: Vec<crate::plugin::listing::PluginSummary<'static>>,
     /// The keys this build's plugins add (`taji_plugin::Build::field`), never
     /// over a core key.
