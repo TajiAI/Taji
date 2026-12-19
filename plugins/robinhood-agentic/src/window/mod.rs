@@ -1569,6 +1569,12 @@ async fn flow(
         if let Some(stream) = &stream {
             let mut shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
             let subs = locked(&life.tap).subscribed();
+            stream.serve_books(
+                (subs.since.keys())
+                    .filter(|(kind, _)| *kind == Kind::Order)
+                    .map(|(_, symbol)| symbol.clone())
+                    .collect(),
+            );
             let session = locked(&shared.mcp).upgrade();
             if let Some(s) = &session
                 && blocked.is_none()

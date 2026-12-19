@@ -15,7 +15,8 @@
 //!
 //! Its depth holds ([`WindowStream::hold_depth`]) are an equity's `NTV`, a future's `GLBX` and a pair's `AGGREGATE`
 //! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]) and sent whole to the holds of
-//! its symbol alone; a continuous holds its front contract's book. A lapse ends them.
+//! its symbol alone; a continuous holds its front contract's book. A lapse ends them. An equity's book is served
+//! while the page subscribes its `Order` rows ([`WindowStream::serve_books`]), the poll's otherwise.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
@@ -182,6 +183,8 @@ struct Inner {
     depth: Mutex<HashMap<String, Deep>>,
     /// Each book the page receives, by its symbol as the page spells it and its source.
     books: Mutex<HashMap<(String, String), book::Book>>,
+    /// The symbols, as the page spells them, whose `Order` rows the page subscribes.
+    ordered: Mutex<BTreeSet<String>>,
 }
 
 /// The window's live bars.
@@ -279,6 +282,7 @@ impl WindowStream {
             poll: Mutex::default(),
             depth: Mutex::default(),
             books: Mutex::default(),
+            ordered: Mutex::default(),
         })
     }
 
@@ -299,6 +303,18 @@ impl WindowStream {
     /// Whether the window serves `item`'s quotes.
     pub(crate) fn serves(&self, item: &Subject) -> bool {
         spell_row(item).is_ok_and(|spelled| locked(&self.0.serving).contains(&spelled))
+    }
+
+    /// The symbols, as the page spells them, whose `Order` rows the page subscribes now: an equity's book is the
+    /// window's while it is among them, the poll's otherwise.
+    pub(crate) fn serve_books(&self, spelled: BTreeSet<String>) {
+        *locked(&self.0.ordered) = spelled;
+    }
+
+    /// Whether the window serves `item`'s book: an equity's `NTV` while the page subscribes its `Order` rows.
+    pub(crate) fn serves_book(&self, item: &Subject) -> bool {
+        matches!(item, Subject::Instrument(Instrument::Equity { .. }))
+            && spell(item).is_ok_and(|spelled| locked(&self.0.ordered).contains(&spelled))
     }
 
     /// Each symbol a consumer holds `product` of, its class and as the page spells it: what Taji's watchlists carry,
@@ -408,8 +424,6 @@ impl WindowStream {
     ///
     /// # Errors
     /// [`BrokerageError::Unsupported`] for an item not an equity, a pair, a dated future or a front continuous.
-    // T8's `open_ticks` is its first caller.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn hold_depth(
         &self,
         item: &Subject,
@@ -534,14 +548,15 @@ impl WindowStream {
         locked(&self.0.depth).retain(|_, d| d.tx.receiver_count() > 0);
     }
 
-    /// Every bars subscription, trades hold, future quote hold and depth hold drops and no row's quote is served,
-    /// but the stream is not ended: a closed window comes back, and a later subscription opens.
+    /// Every bars subscription, trades hold, future quote hold and depth hold drops and no row's quote or book is
+    /// served, but the stream is not ended: a closed window comes back, and a later subscription opens.
     pub(crate) fn lapse(&self) {
         let mut subs = locked(&self.0.subs);
         subs.clear();
         self.chart(&subs);
         drop(subs);
         self.serve(BTreeSet::new());
+        self.serve_books(BTreeSet::new());
         for ticked in locked(&self.0.ticks).values_mut() {
             ticked.trades = broadcast::channel(DEPTH).0;
             if ticked.class == InstrumentClass::Future {
