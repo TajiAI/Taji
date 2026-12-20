@@ -33,8 +33,6 @@ methods! {
     TargetCloseTarget => "Target.closeTarget",
     TargetGetTargetInfo => "Target.getTargetInfo",
     NetworkEnable => "Network.enable",
-    // On the closed list, refusal rules and all, though no flow reads a body.
-    #[allow(dead_code)]
     NetworkGetResponseBody => "Network.getResponseBody",
     PageNavigate => "Page.navigate",
     PageReload => "Page.reload",
@@ -239,7 +237,12 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
             json!({"requestId": p["requestId"], "request": {"url": visible(url), "method": p["request"]["method"]}, "type": p["type"]})
         }
         "Network.responseReceived" => {
-            json!({"requestId": p["requestId"], "response": pick(&p["response"], &["status", "mimeType"])})
+            let mut response = pick(&p["response"], &["status", "mimeType"]);
+            // A URL outside the body allowlist is not passed on: its path can name an account.
+            if let Some(url) = p["response"]["url"].as_str().filter(|u| body_allowed(u)) {
+                response["url"] = url.into();
+            }
+            json!({"requestId": p["requestId"], "type": p["type"], "response": response})
         }
         "Network.loadingFinished" => pick(p, &["requestId"]),
         "Network.loadingFailed" => {
@@ -948,6 +951,27 @@ mod tests {
             reduce(&mut s, ws).unwrap().params["url"],
             "wss://x.robinhood.com/s"
         );
+        let answered = |url: &str| Event {
+            method: "Network.responseReceived".into(),
+            params: json!({"requestId": "r", "type": "Fetch", "response": {"url": url, "status": 200, "headers": {"set-cookie": "SECRET"}}}),
+            session: None,
+        };
+        let seen = reduce(
+            &mut s,
+            answered("https://api.robinhood.com/marketdata/earnings/?instrument=1"),
+        )
+        .unwrap();
+        assert_eq!(
+            seen.params,
+            json!({"requestId": "r", "type": "Fetch", "response": {"status": 200,
+                "url": "https://api.robinhood.com/marketdata/earnings/?instrument=1"}})
+        );
+        let seen = reduce(
+            &mut s,
+            answered("https://api.robinhood.com/accounts/100000001/positions/?token=SECRET"),
+        )
+        .unwrap();
+        assert_eq!(seen.params["response"].get("url"), None, "an account path");
         let att = Event {
             method: "Target.attachedToTarget".into(),
             params: json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page", "url": "https://robinhood.com/x?a=SECRET#h"}}),

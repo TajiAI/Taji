@@ -1364,6 +1364,30 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         seen.push((symbol, period));
                     }
                 }
+                Out::WantBody {
+                    request_id,
+                    session,
+                    prefix,
+                    key,
+                } => {
+                    let life = life.clone();
+                    tokio::spawn(async move {
+                        let read = json!({"requestId": request_id});
+                        let body = (life.cdp)
+                            .call(Method::NetworkGetResponseBody, read, session.as_deref())
+                            .await;
+                        match body {
+                            Ok(body) if body["base64Encoded"] != true => {
+                                if let Some(text) = body["body"].as_str() {
+                                    let now = life.now_ms();
+                                    locked(&life.tap).body(prefix, key, text.to_string(), now);
+                                }
+                            }
+                            Ok(_) => log::info!("robinhood: a {prefix} body came base64-encoded"),
+                            Err(e) => log::info!("robinhood: a {prefix} body was not read: {e:?}"),
+                        }
+                    });
+                }
                 Out::Ticks(_) | Out::Book(_) => {}
             }
         }
