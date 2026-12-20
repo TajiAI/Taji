@@ -22,7 +22,8 @@
 //! `Underlying`, `Series` and `Summary` rows, and a future's or an option contract's `Summary` rows, a continuous its
 //! front contract's ([`live_statistics`]), each frame's sent as one batch. A new hold is first sent the newest such rows
 //! already come ([`WindowStream::keep_stated`]), so a quiet symbol's pane is not empty until its next row. A lapse ends
-//! them and forgets those rows.
+//! them and forgets those rows; a future's also ends once chart 1's main moves off it
+//! ([`WindowStream::lapse_statistics`]).
 //!
 //! Its depth holds ([`WindowStream::hold_depth`]) are an equity's `NTV`, a future's `GLBX` and a pair's `AGGREGATE`
 //! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]) and sent whole to the holds of
@@ -575,7 +576,7 @@ impl WindowStream {
     }
 
     /// The option contracts in view, as the page spells them; those out of it forgotten.
-    fn in_view(&self) -> BTreeSet<String> {
+    pub(crate) fn in_view(&self) -> BTreeSet<String> {
         let now = Instant::now();
         let mut pushed = locked(&self.0.pushed);
         pushed.retain(|_, at| now < *at + IN_VIEW);
@@ -963,6 +964,11 @@ impl WindowStream {
         {
             ticked.trades = broadcast::channel(DEPTH).0;
         }
+    }
+
+    /// Each future's statistics hold `refused` names, as the page spells it, ends: chart 1's main moved off it.
+    pub(crate) fn lapse_statistics(&self, refused: impl Fn(&str) -> bool) {
+        locked(&self.0.stats).retain(|spelled, _| !(spelled.starts_with('/') && refused(spelled)));
     }
 
     /// The quote and trades holds of the futures `spelled` (`/MNQH27`) end, as a future's quote has no poll behind it.

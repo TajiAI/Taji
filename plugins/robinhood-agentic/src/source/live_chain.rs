@@ -5,8 +5,8 @@
 //! A contract in the window's view pushes its quote, prints, greeks and open
 //! interest and leaves the rotation; the rest are polled (Decision 8). Each
 //! update is folded into its contract's row ([`fold`]) and relayed
-//! ([`ticks::chain_relay`]); a poll row stamped before the contract's last
-//! pushed quote is dropped, so a contract leaving view never steps back.
+//! ([`ticks::chain_relay`]); a poll row stamped in or before the second of the
+//! contract's last pushed quote is dropped, so a contract leaving view never steps back.
 
 use std::sync::Arc;
 
@@ -125,8 +125,8 @@ pub(super) enum Update {
     Pushed(Pushed),
 }
 
-/// `update` folded into `line`'s row at `now` (UTC seconds): the row to send, or `None` for a poll row stamped in a
-/// second before the last pushed quote's, or a contract its listing does not read. A poll row is the whole quote; a
+/// `update` folded into `line`'s row at `now` (UTC seconds): the row to send, or `None` for a poll row stamped in or
+/// before the last pushed quote's second, or a contract its listing does not read. A poll row is the whole quote; a
 /// push moves its own fields on the last row sent.
 pub(super) fn fold(
     underlying: &str,
@@ -139,7 +139,7 @@ pub(super) fn fold(
             let joined = market::join_chain(vec![line.listing.clone()], &[quote], now);
             let row = contract_row(underlying, joined.first()?)?;
             if let (Some(pushed), Some(ts)) = (line.pushed, row.ts)
-                && ts.as_second() < pushed.as_second()
+                && ts.as_second() <= pushed.as_second()
             {
                 return None;
             }
@@ -384,7 +384,7 @@ mod tests {
     }
 
     /// A contract moving into view and out: the poll's row, then the window's quote and greeks folded onto it, a
-    /// poll row stamped before the last pushed quote dropped, and a later poll row taken whole. Each fold is a row
+    /// poll row stamped in or before the last pushed quote's second dropped, and a later poll row taken whole. Each fold is a row
     /// or none, never an end.
     #[test]
     fn a_contract_switching_view_never_steps_back() {
@@ -441,6 +441,7 @@ mod tests {
         assert_eq!((row.last, row.volume), (d("1.30"), Some(42)));
 
         assert!(fold(polled(T + 1, "1.10")).is_none(), "older than the push");
+        assert!(fold(polled(T + 2, "1.10")).is_none(), "the push's second");
         let row = fold(polled(T + 4, "1.15")).expect("newer than the push");
         assert_eq!((row.bid, row.delta), (d("1.15"), d("0.50")));
     }
