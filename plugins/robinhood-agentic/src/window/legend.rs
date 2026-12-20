@@ -42,6 +42,11 @@ const BUTTONS: &[&str] = &[
     COMPARISONS_MENU,
     REMOVE_COMPARISON,
 ];
+/// The search's class buttons (RH6 Exp 2), clickable while the search is open; the others (All, Indexes) are never pressed.
+const EQUITIES: &str = "Equities";
+const FUTURES: &str = "Futures";
+const CRYPTO: &str = "Crypto";
+const CLASSES: &[&str] = &[EQUITIES, FUTURES, CRYPTO];
 pub(crate) const OPEN_PRESETS: &str = "Open preset layouts popover";
 const START_FROM_SCRATCH: &str = "Start from scratch";
 const ADD_CHART: &str = "Add chart";
@@ -218,6 +223,8 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                     .any(|(_, s)| s.backend == n.backend)
                 || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
+                || (CLASSES.contains(&n.name.as_str())
+                    && nodes.iter().any(named("textbox", SEARCH)))
         }
         // `Add symbol` as a menu entry alone: a watchlist widget's button of that name adds to its list.
         "menuitem" => n.name == UNLINK || n.name == ADD_WATCHLIST || n.name == ADD_SYMBOL,
@@ -285,7 +292,31 @@ fn searched(sym: &str) -> &str {
     }
 }
 
+/// The search class button that lists `sym`: a future's `/ROOT`, a pair's `BASE/QUOTE:VENUE`, else an equity.
+fn class_of(sym: &str) -> &'static str {
+    match sym.find('/') {
+        Some(0) => FUTURES,
+        Some(_) => CRYPTO,
+        None => EQUITIES,
+    }
+}
+
 impl Page<'_> {
+    /// With the search typed, presses `sym`'s class button, then waits for exactly one row named `searched`: a miss
+    /// when none or several list, as a ticker can name an ETF and a pair.
+    async fn lone_row(&self, sym: &str, searched: &str) -> Result<Node, Miss> {
+        let class = class_of(sym);
+        let (button, ns) = self
+            .wait_for(class, named("button", class), Duration::from_secs(3))
+            .await?;
+        self.press(&button, &ns).await?;
+        let one = |ns: &[Node]| ns.iter().filter(|n| row_of(searched)(n)).count() == 1;
+        let ns = self.until(ROW, one, Duration::from_secs(3)).await?;
+        (ns.into_iter())
+            .find(|n| row_of(searched)(n))
+            .ok_or(Miss::NotThere(ROW))
+    }
+
     async fn call(&self, m: Method, params: Value) -> Result<Value, Miss> {
         Ok(self.cdp.call(m, params, Some(self.session)).await?)
     }
@@ -772,8 +803,7 @@ impl Page<'_> {
                 .await?;
             self.key(Key::SelectAll).await?;
             self.type_text(&typed).await?;
-            self.wait_for(ROW, row_of(searched), Duration::from_secs(3))
-                .await?;
+            self.lone_row(sym, searched).await?;
             if !visible() {
                 return Err(Miss::NotThere(VISIBLE));
             }
@@ -813,9 +843,7 @@ impl Page<'_> {
                     .await?;
                 self.key(Key::SelectAll).await?;
                 self.type_text(&typed).await?;
-                let (row, _) = self
-                    .wait_for(ROW, row_of(searched), Duration::from_secs(3))
-                    .await?;
+                let row = self.lone_row(sym, searched).await?;
                 if !visible() {
                     return Err(Miss::NotThere(VISIBLE));
                 }
@@ -1346,6 +1374,15 @@ pub(crate) mod tests {
         assert_eq!(check(&dialog), Err(Miss::Dialog));
     }
 
+    /// The search's class buttons, backend 42 to 46 in the order Legend lists them.
+    fn classes() -> Vec<Node> {
+        ["All", EQUITIES, FUTURES, CRYPTO, "Indexes"]
+            .iter()
+            .zip(42..)
+            .map(|(name, backend)| node("button", name, backend))
+            .collect()
+    }
+
     /// The chart; the search once the symbol button is pressed; the row once a character is typed, if `row`.
     fn search(row: bool) -> Look {
         listing(row.then_some("AAPL Apple"))
@@ -1359,6 +1396,7 @@ pub(crate) mod tests {
             let typed = sent.iter().any(|m| m["params"]["type"] == "keyDown");
             if pressed {
                 ns.push(node("textbox", SEARCH, 40));
+                ns.extend(classes());
             }
             if let (true, Some(row)) = (typed, row) {
                 ns.push(node("menuitem", row, 41));
@@ -1436,6 +1474,48 @@ pub(crate) mod tests {
         );
     }
 
+    /// The comparing chart whose search lists an ETF (backend 60) and a pair (61) under `BTC` until a class button
+    /// is pressed, then the pressed class's alone: Crypto the pair, Equities the ETF, Futures both.
+    fn btc_search() -> Look {
+        Look::of(|sent| {
+            let mut ns = comparing_chart(sent);
+            if !sent.iter().any(|m| m["params"]["type"] == "keyDown") {
+                return ns;
+            }
+            let class = (sent.iter().rev())
+                .filter(|m| m["method"] == "DOM.getBoxModel")
+                .find_map(|m| m["params"]["backendNodeId"].as_i64())
+                .filter(|b| (42..47).contains(b));
+            let etf = node("menuitem", "BTC Grayscale Bitcoin Mini Trust ETF", 60);
+            let pair = node("menuitem", "BTC Bitcoin", 61);
+            match class {
+                Some(45) => ns.push(pair),
+                Some(43) => ns.push(etf),
+                _ => ns.extend([etf, pair]),
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_picks_within_the_asked_class() {
+        let (cdp, log) = rig(btc_search()).await;
+        page(&cdp).compare("BTC/USD:CXBITS", || true).await.unwrap();
+        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(boxed[2..], [json!(45), json!(61)], "Crypto, then the pair");
+
+        let (cdp, log) = rig(btc_search()).await;
+        page(&cdp).compare("BTC", || true).await.unwrap();
+        let last = of(&log, "DOM.getBoxModel").last().unwrap()["backendNodeId"].clone();
+        assert_eq!(last, json!(60), "Equities, then the ETF");
+
+        let (cdp, _) = rig(btc_search()).await;
+        let r = page(&cdp).compare("/BTC", || true).await;
+        assert_eq!(r, Err(Miss::NotThere(ROW)), "two rows under Futures");
+    }
+
     #[test]
     fn the_comparison_controls_are_clickable_and_a_watchlists_add_symbol_is_not() {
         let ns = chart(UNLINKED, "SPY");
@@ -1444,6 +1524,21 @@ pub(crate) mod tests {
         assert!(clickable(&node("button", REMOVE_COMPARISON, 32), &ns));
         assert!(!clickable(&node("button", ADD_SYMBOL, 33), &ns));
         assert!(!clickable(&node("menuitem", "QQQ Invesco QQQ", 34), &ns));
+    }
+
+    #[test]
+    fn a_class_button_is_clickable_only_while_the_search_is_open() {
+        let mut ns = chart(UNLINKED, "SPY");
+        for c in [EQUITIES, FUTURES, CRYPTO] {
+            assert!(!clickable(&node("button", c, 43), &ns), "{c}");
+        }
+        ns.push(node("textbox", SEARCH, 40));
+        for c in [EQUITIES, FUTURES, CRYPTO] {
+            assert!(clickable(&node("button", c, 43), &ns), "{c}");
+        }
+        for c in ["All", "Indexes"] {
+            assert!(!clickable(&node("button", c, 42), &ns), "{c}");
+        }
     }
 
     /// The pressed count of mouse presses sent.
@@ -1457,19 +1552,7 @@ pub(crate) mod tests {
     /// pressed, the search once that is, and `row` once a character is typed.
     fn comparing(row: Option<&'static str>) -> Look {
         Look::of(move |sent| {
-            let mut ns = within(&["w"], chart(UNLINKED, "/MESH27"));
-            ns.push(within(&["w"], vec![node("button", COMPARISONS_MENU, 30)]).remove(0));
-            ns.push(within(&["wl"], vec![node("button", ADD_SYMBOL, 50)]).remove(0));
-            let pressed = sent
-                .iter()
-                .filter(|m| m["params"]["type"] == "mousePressed")
-                .count();
-            if pressed >= 1 {
-                ns.push(node("menuitem", ADD_SYMBOL, 31));
-            }
-            if pressed >= 2 {
-                ns.push(node("textbox", SEARCH, 40));
-            }
+            let mut ns = comparing_chart(sent);
             let typed = sent.iter().any(|m| m["params"]["type"] == "keyDown");
             if let (true, Some(row)) = (typed, row) {
                 ns.push(node("menuitem", row, 41));
@@ -1478,12 +1561,30 @@ pub(crate) mod tests {
         })
     }
 
+    /// [`comparing`] without a row.
+    fn comparing_chart(sent: &[Value]) -> Vec<Node> {
+        let mut ns = within(&["w"], chart(UNLINKED, "/MESH27"));
+        ns.push(within(&["w"], vec![node("button", COMPARISONS_MENU, 30)]).remove(0));
+        ns.push(within(&["wl"], vec![node("button", ADD_SYMBOL, 50)]).remove(0));
+        let pressed = (sent.iter())
+            .filter(|m| m["params"]["type"] == "mousePressed")
+            .count();
+        if pressed >= 1 {
+            ns.push(node("menuitem", ADD_SYMBOL, 31));
+        }
+        if pressed >= 2 {
+            ns.push(node("textbox", SEARCH, 40));
+            ns.extend(classes());
+        }
+        ns
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_comparison_is_added_through_the_menu_and_its_row_clicked_only_when_listed_and_visible()
      {
         let (cdp, log) = rig(comparing(Some("QQQ Invesco QQQ"))).await;
         page(&cdp).compare("QQQ", || true).await.unwrap();
-        assert_eq!(presses(&log), 3, "the menu, Add symbol, the row");
+        assert_eq!(presses(&log), 4, "the menu, Add symbol, the class, the row");
         let downs: String = (keys(&log).into_iter())
             .filter(|(t, _)| t == "keyDown")
             .map(|(_, k)| k)
@@ -1494,20 +1595,20 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             boxed,
-            [json!(30), json!(31), json!(41)],
+            [json!(30), json!(31), json!(43), json!(41)],
             "never the watchlist's"
         );
 
         let (cdp, log) = rig(comparing(None)).await;
         let r = page(&cdp).compare("QQQ", || true).await;
         assert_eq!(r, Err(Miss::NotThere(ROW)));
-        assert_eq!(presses(&log), 2);
+        assert_eq!(presses(&log), 3);
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
 
         let (cdp, log) = rig(comparing(Some("QQQ Invesco QQQ"))).await;
         let r = page(&cdp).compare("QQQ", || false).await;
         assert_eq!(r, Err(Miss::NotThere(VISIBLE)));
-        assert_eq!(presses(&log), 2, "the row not clicked");
+        assert_eq!(presses(&log), 3, "the row not clicked");
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
