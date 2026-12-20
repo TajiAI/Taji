@@ -111,6 +111,10 @@ pub enum FeedEvent {
     Lapsed(String),
     /// A daily bar was not bought, and why. The wire stays open.
     Refused(ReadError),
+    /// The provider refused the wire at its open, in its words, as a tick source's
+    /// `PlanRefused` refuses ticks: the relay is over, and each consumer learns the
+    /// refusal and moves to the next provider routing allows.
+    PlanRefused(String),
 }
 
 impl FeedEvent {
@@ -541,7 +545,9 @@ impl Fold {
         let (minute, confirmed) = match event {
             FeedEvent::Closed { bar, confirmed } => (*bar, Some(*confirmed)),
             FeedEvent::Forming(bar) => (*bar, None),
-            FeedEvent::Lapsed(_) | FeedEvent::Refused(_) => return Vec::new(),
+            FeedEvent::Lapsed(_) | FeedEvent::Refused(_) | FeedEvent::PlanRefused(_) => {
+                return Vec::new();
+            }
         };
         // A minute's close proves every bucket ending by its start finished,
         // a minute outside the session's included.
@@ -770,7 +776,7 @@ pub fn closing_session(
 /// would silently leave them waiting on a dead socket forever.
 ///
 /// # Errors
-/// The initial `subscribe_bars`; the provider announcing
+/// The initial `subscribe_bars`, in `refused`'s words; the provider announcing
 /// `StreamStatus::Disconnected`; the upstream broadcast closing.
 #[allow(clippy::too_many_arguments)]
 pub async fn bar_relay(
@@ -782,6 +788,7 @@ pub async fn bar_relay(
     delivered: &Delivered,
     now: impl Fn() -> i64,
     dial: impl Fn(bool) -> bool,
+    refused: impl FnOnce(BrokerageError) -> TradingError,
 ) -> Result<(), TradingError> {
     let (symbol, coin) = (item.key(), item.class() == Some(InstrumentClass::Crypto));
     // The status rail BEFORE the bars, so a Disconnected emitted during the
@@ -790,10 +797,7 @@ pub async fn bar_relay(
     let mut rx = client
         .subscribe_bars(&item, timeframe, None)
         .await
-        .map_err(|e| match e {
-            BrokerageError::NoContinuous(why) => TradingError::NoContinuous(why),
-            e => TradingError::Vendor(format!("subscribe_bars({timeframe}) for {symbol}: {e}")),
-        })?;
+        .map_err(refused)?;
     log::info!(
         "hub upstream subscribed: {symbol} {timeframe}, rail {}",
         if status_rx.is_some() {
@@ -914,6 +918,7 @@ pub async fn fold_relay(
             biased;
             event = minutes.recv() => match event {
                 Ok(FeedEvent::Lapsed(why)) => return Err(TradingError::Vendor(why)),
+                Ok(FeedEvent::PlanRefused(why)) => return Err(TradingError::PlanRefused(why)),
                 Ok(event) => fold.step(&event),
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     log::warn!("hub fold of {} lagged by {n} minutes", fold.symbol);

@@ -420,7 +420,7 @@ impl Marks {
                 // A close landing after the next minute formed (never held):
                 // the newer minute's price stands.
                 FeedEvent::Closed { .. } | FeedEvent::Forming(_) | FeedEvent::Refused(_) => {}
-                FeedEvent::Lapsed(_) => return false,
+                FeedEvent::Lapsed(_) | FeedEvent::PlanRefused(_) => return false,
             }
         }
         true
