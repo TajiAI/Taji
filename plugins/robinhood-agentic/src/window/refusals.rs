@@ -4,14 +4,17 @@
 //! task writes what blocks a steer, so a ready window streams the symbol it holds and refuses only asks for another.
 //! The ready tick writes the trades symbols Taji's watchlists have no room for or do not draw ([`Refusals::rows`]), each
 //! refused itself. A history read at another interval than 1m refuses every new live bars hold while it runs
-//! ([`Refusals::reading`]).
+//! ([`Refusals::reading`]). The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
+//! trades contract outside it, or in it but not drawn, a statistics ask on another underlying or an index, and one
+//! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
+use chrono::{Datelike, NaiveDate};
 use taji_plugin::vendor::brokerage::data_request::Interval;
-use taji_plugin::vendor::brokerage::{DataProduct, Get};
+use taji_plugin::vendor::brokerage::{DataProduct, Get, Instrument, Subject};
 use tokio::time::Instant;
 
 use super::stream::{spell, spell_row, windowed};
@@ -25,6 +28,37 @@ pub(crate) fn reading(interval: Interval) -> String {
         "Robinhood Legend's chart is reading {} history",
         interval.wire()
     )
+}
+
+/// A statistics ask on an index: Legend's chain search takes no index (RH5 T4, live).
+pub(crate) const EQUITY_ONLY: &str = "Robinhood Legend's chain takes equity underlyings";
+/// An option trades ask for a contract outside the chain's target.
+pub(crate) const NOT_SHOWING: &str = "Robinhood Legend's chain is not showing this contract";
+/// A contract in the chain's target whose `Trade` the page did not subscribe within 30 s: filtered or scrolled away.
+pub(crate) const UNDRAWN: &str = "Robinhood Legend's chain is not drawing this contract's row";
+
+/// Legend's option chain as Taji steers it: an equity underlying and the expiry it opens, `None` for its nearest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChainTarget {
+    pub(crate) underlying: String,
+    pub(crate) expiry: Option<NaiveDate>,
+}
+
+impl ChainTarget {
+    /// Whether the contract `spelled` as dxLink spells it (`.SPY261224C500`) is one of this target's.
+    pub(crate) fn has(&self, spelled: &str) -> bool {
+        let Some(rest) =
+            (spelled.strip_prefix('.')).and_then(|s| s.strip_prefix(&*self.underlying))
+        else {
+            return false;
+        };
+        let (date, right) = rest.split_at_checked(6).unwrap_or_default();
+        let dated = match self.expiry {
+            Some(e) => date == format!("{:02}{:02}{:02}", e.year() % 100, e.month(), e.day()),
+            None => date.len() == 6 && date.bytes().all(|b| b.is_ascii_digit()),
+        };
+        dated && right.starts_with(['C', 'P'])
+    }
 }
 
 /// Why one `(product, symbol)` entry refuses.
@@ -141,8 +175,17 @@ pub(crate) struct Refusals {
     chart: RwLock<Vec<(DataProduct, String, Cause)>>,
     rows: RwLock<HashMap<String, Cause>>,
     blocked: RwLock<Option<Blocked>>,
+    chain: RwLock<Chain>,
     /// The interval other than 1m the chart reads history at now.
     reading: RwLock<Option<Interval>>,
+}
+
+/// The chain's held target, whether the page shows it, and the contracts in it the page does not draw.
+#[derive(Default)]
+struct Chain {
+    target: Option<ChainTarget>,
+    shown: bool,
+    undrawn: BTreeSet<String>,
 }
 
 /// The window's refusals, which the source's `refuses` reads.
@@ -161,6 +204,21 @@ impl Refusals {
         rows.extend(refused);
     }
 
+    /// The chain's held target, whether the page shows it, and the contracts in it the page does not draw; apart from
+    /// [`Refusals::rows`] and [`Refusals::chart`], so neither clears it.
+    pub(crate) fn chain(
+        &self,
+        target: Option<ChainTarget>,
+        shown: bool,
+        undrawn: BTreeSet<String>,
+    ) {
+        *self.chain.write().unwrap_or_else(PoisonError::into_inner) = Chain {
+            target,
+            shown,
+            undrawn,
+        };
+    }
+
     /// The interval other than 1m the chart reads history at now, `None` once it reads none.
     pub(crate) fn reading(&self, interval: Option<Interval>) {
         *self.reading.write().unwrap_or_else(PoisonError::into_inner) = interval;
@@ -175,17 +233,24 @@ impl Refusals {
     }
 
     /// Why `ask` of `product` is refused: a read at another interval for a bars hold of a window symbol, else the first
-    /// of its window symbols holding a cause, a trades symbol as its watchlist row is spelled.
+    /// of its window symbols holding a cause, a trades symbol as its watchlist row is spelled, an option's as dxLink
+    /// spells it, and a statistics symbol the chain's underlying, an index's refused.
     pub(crate) fn refuses(&self, product: DataProduct, ask: &Get) -> Option<String> {
-        (ask.symbols.iter())
-            .filter_map(|item| match product {
-                DataProduct::Trades => spell_row(item).ok(),
-                _ => windowed(item).then(|| spell(item).ok()).flatten(),
-            })
-            .find_map(|symbol| {
-                self.mid_read(product)
-                    .or_else(|| self.why(product, &symbol))
-            })
+        ask.symbols.iter().find_map(|item| {
+            let symbol = match (product, item) {
+                (DataProduct::Trades, _) => spell_row(item).ok()?,
+                (DataProduct::Statistics, Subject::Instrument(Instrument::Index { .. })) => {
+                    return Some(EQUITY_ONLY.into());
+                }
+                (DataProduct::Statistics, Subject::Instrument(Instrument::Equity { .. })) => {
+                    spell(item).ok()?
+                }
+                (DataProduct::Statistics, _) => return None,
+                _ => windowed(item).then(|| spell(item).ok()).flatten()?,
+            };
+            self.mid_read(product)
+                .or_else(|| self.why(product, &symbol))
+        })
     }
 
     /// Why the chart cannot steer or reload now.
@@ -202,6 +267,10 @@ impl Refusals {
     /// Why `symbol`'s `product` is refused: its own cause, else a blocked steer to any steered symbol not held, else
     /// another symbol held for that product.
     pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
+        let option = product == DataProduct::Trades && symbol.starts_with('.');
+        if option || product == DataProduct::Statistics {
+            return self.chain_why(option, symbol);
+        }
         if product == DataProduct::Trades
             && !chart_steered(product, symbol)
             && let Some(cause) = self
@@ -227,10 +296,34 @@ impl Refusals {
             (*cause == Cause::Held && *p == product && !yields(*p, held, symbol)).then(|| {
                 // A pair as the person spells it, not the tap's `BTC/USD:CXBITS`.
                 let shown = held.split(':').next().unwrap_or(held);
-                format!("Robinhood Legend's chart is showing {shown} for another pane")
+                showing(CHART, shown)
             })
         })
     }
+
+    /// Why an option contract's trades (`option`) or an underlying's statistics are refused: a contract outside the
+    /// chain's target, or in it but not drawn; an underlying other than the target's; else a blocked steer while the
+    /// page does not show the target yet, or there is none.
+    fn chain_why(&self, option: bool, symbol: &str) -> Option<String> {
+        let chain = self.chain.read().unwrap_or_else(PoisonError::into_inner);
+        match &chain.target {
+            Some(t) if option && !t.has(symbol) => return Some(NOT_SHOWING.into()),
+            Some(t) if !option && t.underlying != symbol => {
+                return Some(showing(CHAIN, &t.underlying));
+            }
+            Some(_) if chain.undrawn.contains(symbol) => return Some(UNDRAWN.into()),
+            Some(_) if chain.shown => return None,
+            None if option => return Some(NOT_SHOWING.into()),
+            _ => {}
+        }
+        let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
+        blocked.map(|b| b.sentence(CHAIN, Instant::now()))
+    }
+}
+
+/// Legend's `widget` held on `shown` for another pane.
+fn showing(widget: &str, shown: &str) -> String {
+    format!("Robinhood Legend's {widget} is showing {shown} for another pane")
 }
 
 /// Why the window refuses `ask` of `product`, as [`REFUSALS`] says ([`Refusals::refuses`]).
@@ -396,6 +489,189 @@ mod tests {
             r.why(DataProduct::Bars, "/MES"),
             None,
             "the chart's hold stays"
+        );
+    }
+
+    fn dec24() -> Option<NaiveDate> {
+        NaiveDate::from_ymd_opt(2026, 12, 24)
+    }
+
+    fn spy(expiry: Option<NaiveDate>) -> Option<ChainTarget> {
+        Some(ChainTarget {
+            underlying: "SPY".into(),
+            expiry,
+        })
+    }
+
+    fn ask(product: DataProduct, symbol: &str) -> Get {
+        Get {
+            product,
+            provider: None,
+            class: None,
+            symbols: vec![symbol.parse().unwrap()],
+            timeframe: None,
+            adjustment: None,
+            session: None,
+            words: std::collections::BTreeMap::new(),
+            limit: None,
+            from: None,
+            to: 0,
+            at: None,
+        }
+    }
+
+    #[test]
+    fn an_index_statistics_ask_is_refused_for_the_chain_takes_equities() {
+        let r = Refusals::default();
+        r.chain(spy(dec24()), true, BTreeSet::new());
+        for index in ["index:$SPX", "index:$VIX"] {
+            assert_eq!(
+                r.refuses(
+                    DataProduct::Statistics,
+                    &ask(DataProduct::Statistics, index)
+                )
+                .as_deref(),
+                Some(EQUITY_ONLY),
+                "{index}"
+            );
+        }
+        r.chain(None, false, BTreeSet::new());
+        assert_eq!(
+            r.refuses(
+                DataProduct::Statistics,
+                &ask(DataProduct::Statistics, "index:$SPX")
+            )
+            .as_deref(),
+            Some(EQUITY_ONLY),
+            "with no target"
+        );
+        let pair = ask(DataProduct::Statistics, "crypto:BTC/USD");
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &pair),
+            None,
+            "not the chain's"
+        );
+    }
+
+    #[test]
+    fn a_statistics_ask_for_another_underlying_names_what_the_chain_shows() {
+        let r = Refusals::default();
+        r.chain(spy(dec24()), true, BTreeSet::new());
+        let qqq = ask(DataProduct::Statistics, "equity:QQQ");
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &qqq).as_deref(),
+            Some("Robinhood Legend's chain is showing SPY for another pane")
+        );
+        let spy_ask = ask(DataProduct::Statistics, "equity:SPY");
+        assert_eq!(r.refuses(DataProduct::Statistics, &spy_ask), None);
+        r.chain(spy(None), false, BTreeSet::new());
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &qqq).as_deref(),
+            Some("Robinhood Legend's chain is showing SPY for another pane"),
+            "a statistics target not yet shown is held too"
+        );
+        r.chain(None, false, BTreeSet::new());
+        assert_eq!(r.refuses(DataProduct::Statistics, &qqq), None, "none held");
+    }
+
+    #[test]
+    fn a_contract_outside_the_chains_target_is_refused_at_the_ask() {
+        let r = Refusals::default();
+        let trades =
+            |symbol: &str| r.refuses(DataProduct::Trades, &ask(DataProduct::Trades, symbol));
+        let call = "option:SPY261224C00500000";
+        assert_eq!(trades(call).as_deref(), Some(NOT_SHOWING), "no target");
+        r.chain(spy(dec24()), true, BTreeSet::new());
+        assert_eq!(trades(call), None);
+        assert_eq!(trades("option:SPY261224P00495500"), None, "a put of it");
+        for outside in [
+            "option:SPY261231C00500000",
+            "option:QQQ261224C00500000",
+            "option:SPYG261224C00050000",
+            "option:SPXW261224C05000000",
+        ] {
+            assert_eq!(trades(outside).as_deref(), Some(NOT_SHOWING), "{outside}");
+        }
+        r.chain(spy(None), true, BTreeSet::new());
+        assert_eq!(
+            trades("option:SPY261231C00500000"),
+            None,
+            "the nearest, whichever"
+        );
+        assert_eq!(
+            trades("option:QQQ261224C00500000").as_deref(),
+            Some(NOT_SHOWING)
+        );
+        assert_eq!(trades("equity:AAPL"), None, "a watchlist's");
+    }
+
+    #[test]
+    fn a_contract_in_the_target_the_chain_does_not_draw_is_refused_itself() {
+        let r = Refusals::default();
+        r.chain(
+            spy(dec24()),
+            true,
+            BTreeSet::from([".SPY261224C500".to_string()]),
+        );
+        assert_eq!(
+            r.why(DataProduct::Trades, ".SPY261224C500").as_deref(),
+            Some(UNDRAWN)
+        );
+        assert_eq!(r.why(DataProduct::Trades, ".SPY261224C505"), None);
+    }
+
+    #[test]
+    fn a_blocked_window_refuses_the_chains_asks_that_need_a_steer() {
+        let r = Refusals::default();
+        r.block(Some(Blocked::Hidden));
+        let hidden = Some("Robinhood Legend is hidden and cannot switch symbols");
+        let spy_stats = ask(DataProduct::Statistics, "equity:SPY");
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &spy_stats).as_deref(),
+            hidden,
+            "no target: it would steer"
+        );
+        r.chain(spy(dec24()), false, BTreeSet::new());
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &spy_stats).as_deref(),
+            hidden,
+            "its target not shown yet"
+        );
+        assert_eq!(
+            r.why(DataProduct::Trades, ".SPY261224C500").as_deref(),
+            hidden
+        );
+        r.chain(spy(dec24()), true, BTreeSet::new());
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &spy_stats),
+            None,
+            "shown"
+        );
+        assert_eq!(r.why(DataProduct::Trades, ".SPY261224C500"), None);
+        // A chain the widget does not show is the MCP's: never refused here.
+        let mut chain = ask(DataProduct::Chains, "equity:QQQ");
+        chain.words.insert("expiry".into(), "2026-12-24".into());
+        assert_eq!(r.refuses(DataProduct::Chains, &chain), None);
+    }
+
+    #[test]
+    fn an_option_entry_survives_a_ready_tick() {
+        let r = Refusals::default();
+        r.chain(
+            spy(dec24()),
+            true,
+            BTreeSet::from([".SPY261224C500".to_string()]),
+        );
+        r.rows([("AAPL".to_string(), Cause::NoRoom)]);
+        r.chart(vec![(DataProduct::Bars, "/MES".into(), Cause::Held)]);
+        r.rows([]);
+        assert_eq!(
+            r.why(DataProduct::Trades, ".SPY261224C500").as_deref(),
+            Some(UNDRAWN)
+        );
+        assert_eq!(
+            r.why(DataProduct::Trades, ".QQQ261224C500").as_deref(),
+            Some(NOT_SHOWING)
         );
     }
 

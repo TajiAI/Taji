@@ -18,7 +18,11 @@
 //! budget and gap, never a steer-back. A dialog still open a tick after one Escape shows the window once and
 //! waits for Reopen; a window moved off its parked place is parked again. Each ready tick also places the held trades
 //! and quote symbols on Taji's lists ([`Rows`]): what the page draws is served, what it cannot is refused, and the
-//! health note says why.
+//! health note says why. The option chain's target ([`ChainView`]) is the first live chain hold's underlying and expiry,
+//! else the first statistics hold's underlying on its nearest expiry, equities alone, kept while a hold needs it; it is
+//! steered on the chart's budget once the chart, its interval and asset insights asks are idle, and again after a
+//! reload, three misses in a row drift; an option trades contract in it the page does not draw for 30 s is refused,
+//! then lapsed.
 
 pub(crate) mod cdp;
 pub(crate) mod chart;
@@ -46,12 +50,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use serde_json::{Value, json};
 use taji_plugin::BoxFuture;
 use taji_plugin::launch::{Refused, Run, Sidecar, Stdin};
 use taji_plugin::vendor::brokerage::data_request::Interval;
-use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+use taji_plugin::vendor::brokerage::{DataProduct, Instrument, InstrumentClass, Subject};
 use taji_plugin::vendor::{DownState, Downed};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
@@ -69,7 +73,7 @@ use dxlink::Kind;
 use legend::{Miss, Page};
 use lists::{Applied, Lists};
 use live_set::{Item, LiveSet, Widget, Write};
-use refusals::{Blocked, Refusals};
+use refusals::{Blocked, ChainTarget, Refusals};
 use stream::{Control, WindowEnd, WindowStream, locked, series_key};
 use tap::{At, Out, Subscribed, Tap, at};
 
@@ -271,6 +275,8 @@ pub(crate) struct Shared {
     instrument_ids: Mutex<BTreeMap<String, String>>,
     /// The pair catalog, shared with Taji's lists.
     pairs: lists::Pairs,
+    /// What the live chain and statistics holds ask of the chain widget.
+    wants: Arc<Mutex<Wants>>,
 }
 
 /// An asset insights ask the ready loop steers for: the widget to `symbol` unless `prefix`'s body of `id` is fresh by
@@ -310,6 +316,7 @@ impl Shared {
             snapshots: Mutex::default(),
             instrument_ids: Mutex::default(),
             pairs: lists::Pairs::default(),
+            wants: Arc::default(),
         }
     }
 
@@ -1852,6 +1859,7 @@ async fn flow(
     let mut minute = false;
     // The interval Taji's chart shows: 1 minute as set, until a read at another sets it.
     let mut interval = Interval::OneMinute;
+    let mut view = ChainView::default();
     loop {
         tokio::select! {
             biased;
@@ -1948,6 +1956,18 @@ async fn flow(
                 shared.no_level_two.load(Ordering::SeqCst),
                 note,
             ));
+            let contracts = (stream.held(DataProduct::Trades).into_iter())
+                .filter(|(class, _)| *class == InstrumentClass::Option)
+                .map(|(_, spelled)| spelled)
+                .collect();
+            let lapse = view.tick(&shared.wants(), &contracts, &subs, now);
+            // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
+            shared.refusals.chain(
+                view.target.clone(),
+                view.shows(rows.reloaded),
+                view.undrawn.clone(),
+            );
+            stream.lapse_trades(&lapse);
         }
         let mut step = None;
         if let Some(stream) = &stream {
@@ -1998,12 +2018,18 @@ async fn flow(
                 step = None;
             }
         }
-        // The chart's steer first, then its interval; an asset insights ask waits for a tick with neither.
+        // The chart's steer first, then its interval, then an asset insights ask, then the chain's.
         let Some(step) = step else {
-            if !retimed(&mut interval).await?
-                && let Some(ask) = asked.take()
-            {
+            if retimed(&mut interval).await? {
+                continue;
+            }
+            if let Some(ask) = asked.take() {
                 snapshot(shared, life, &p, ask, &mut last).await?;
+            } else if blocked.is_none()
+                && let Some(target) = view.steer(rows.reloaded).cloned()
+                && let Ok(confirmed) = chain(shared, life, &p, &target, &mut last).await?
+            {
+                view.steered(confirmed, rows.reloaded)?;
             }
             continue;
         };
@@ -2123,17 +2149,200 @@ async fn snapshot(
     Ok(())
 }
 
-/// One option chain steer to `underlying`'s `expiry`, the page's other steers idle (`last` its last steer's time): after
-/// the steer gap, on a visible page, spent from the chart's budget; whether the tap confirmed it within [`CONFIRM`]
+/// What a live chain or statistics hold on an equity asks of the chain widget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Want {
+    Chain(String, NaiveDate),
+    Statistics(String),
+}
+
+/// The wants held, in the order held, each by its id.
+#[derive(Default)]
+struct Wants {
+    next: u64,
+    held: Vec<(u64, Want)>,
+}
+
+/// One hold's want, which leaves when dropped; none for an index's.
+pub(crate) struct ChainHold(Option<(Weak<Mutex<Wants>>, u64)>);
+
+impl Drop for ChainHold {
+    fn drop(&mut self) {
+        if let Some((wants, id)) = &self.0
+            && let Some(wants) = wants.upgrade()
+        {
+            locked(&wants).held.retain(|(held, _)| held != id);
+        }
+    }
+}
+
+// The source holds through these once its live chain and statistics take the window's rows.
+#[cfg_attr(not(test), allow(dead_code))]
+impl Shared {
+    /// `underlying`'s live chain on `expiry` wants the chain widget while the hold lives; an index's is the MCP's
+    /// alone, as Legend's chain search takes no index.
+    pub(crate) fn hold_chain(&self, underlying: &Subject, expiry: NaiveDate) -> ChainHold {
+        self.want(underlying, |u| Want::Chain(u, expiry))
+    }
+
+    /// `underlying`'s live statistics want the chain widget on it while the hold lives; none for an index.
+    pub(crate) fn hold_statistics(&self, underlying: &Subject) -> ChainHold {
+        self.want(underlying, Want::Statistics)
+    }
+
+    fn want(&self, underlying: &Subject, want: impl FnOnce(String) -> Want) -> ChainHold {
+        let Subject::Instrument(Instrument::Equity { .. }) = underlying else {
+            return ChainHold(None);
+        };
+        let Ok(symbol) = stream::spell(underlying) else {
+            return ChainHold(None);
+        };
+        let mut wants = locked(&self.wants);
+        wants.next += 1;
+        let id = wants.next;
+        wants.held.push((id, want(symbol)));
+        drop(wants);
+        let _ = self.orders.send(Control);
+        ChainHold(Some((Arc::downgrade(&self.wants), id)))
+    }
+}
+
+impl Shared {
+    /// The wants held now, the first held first.
+    fn wants(&self) -> Vec<Want> {
+        (locked(&self.wants).held.iter())
+            .map(|(_, want)| want.clone())
+            .collect()
+    }
+}
+
+/// The chain widget over one life (Decision 9): its target, whether the page showed it since its last reload, and the
+/// option trades contracts in it the page does not draw.
+#[derive(Default)]
+struct ChainView {
+    target: Option<ChainTarget>,
+    /// The reload the page last confirmed `target` after.
+    shown: Option<Option<u64>>,
+    /// Each held contract in a shown target with no `Trade` subscribed, since when (the life's ms).
+    unseen: BTreeMap<String, u64>,
+    /// Those unseen [`SEEN`], refused until the page subscribes them or they leave the target.
+    undrawn: BTreeSet<String>,
+    /// Steers of `target` the tap did not confirm, in a row.
+    misses: u32,
+}
+
+impl ChainView {
+    /// The target kept while a want needs it (a statistics target taking the expiry of a chain on its underlying),
+    /// else the first chain want's, else the first statistics want's underlying on its nearest expiry.
+    fn retarget(&mut self, wants: &[Want]) {
+        let chain = |u: &str| {
+            wants.iter().find_map(|w| match w {
+                Want::Chain(on, e) if u.is_empty() || on == u => Some(ChainTarget {
+                    underlying: on.clone(),
+                    expiry: Some(*e),
+                }),
+                _ => None,
+            })
+        };
+        let needs = |t: &ChainTarget| {
+            wants.iter().any(|w| match w {
+                Want::Chain(u, e) => *u == t.underlying && t.expiry == Some(*e),
+                Want::Statistics(u) => *u == t.underlying,
+            })
+        };
+        let next = match self.target.as_ref().filter(|t| needs(t)) {
+            Some(t) if t.expiry.is_none() => chain(&t.underlying).or_else(|| Some(t.clone())),
+            Some(t) => Some(t.clone()),
+            None => chain("").or_else(|| {
+                wants.iter().find_map(|w| match w {
+                    Want::Statistics(u) => Some(ChainTarget {
+                        underlying: u.clone(),
+                        expiry: None,
+                    }),
+                    Want::Chain(..) => None,
+                })
+            }),
+        };
+        if next != self.target {
+            *self = Self {
+                target: next,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// One ready tick over the wants, the held option trades contracts as dxLink spells them and the page's
+    /// subscriptions at `now` (the life's ms): the contracts to lapse, each in the shown target and unseen for
+    /// [`SEEN`], which join `undrawn`.
+    fn tick(
+        &mut self,
+        wants: &[Want],
+        held: &BTreeSet<String>,
+        subs: &Subscribed,
+        now: u64,
+    ) -> BTreeSet<String> {
+        self.retarget(wants);
+        let Some(target) = &self.target else {
+            return BTreeSet::new();
+        };
+        let drawn = |c: &String| subs.since.contains_key(&(Kind::Trade, c.clone()));
+        self.undrawn.retain(|c| !drawn(c));
+        if self.shown.is_none() {
+            self.unseen.clear();
+            return BTreeSet::new();
+        }
+        self.unseen.retain(|c, _| held.contains(c) && !drawn(c));
+        for c in held.iter().filter(|c| target.has(c) && !drawn(c)) {
+            if !self.undrawn.contains(c) {
+                self.unseen.entry(c.clone()).or_insert(now);
+            }
+        }
+        let seen = u64::try_from(SEEN.as_millis()).unwrap_or(u64::MAX);
+        let lapse: BTreeSet<String> = (self.unseen.iter())
+            .filter(|(_, since)| now.saturating_sub(**since) >= seen)
+            .map(|(c, _)| c.clone())
+            .collect();
+        self.unseen.retain(|c, _| !lapse.contains(c));
+        self.undrawn.extend(lapse.iter().cloned());
+        lapse
+    }
+
+    /// What to steer the chain to: its target, unless the page showed it since its reload `reloaded`.
+    fn steer(&self, reloaded: Option<u64>) -> Option<&ChainTarget> {
+        self.target.as_ref().filter(|_| !self.shows(reloaded))
+    }
+
+    /// Whether the page showed the target since its reload `reloaded`.
+    fn shows(&self, reloaded: Option<u64>) -> bool {
+        self.shown == Some(reloaded)
+    }
+
+    /// A steer's end since the reload `reloaded`: shown once confirmed; [`MISSES`] in a row is drift.
+    fn steered(&mut self, confirmed: bool, reloaded: Option<u64>) -> Result<(), Health> {
+        if confirmed {
+            (self.shown, self.misses) = (Some(reloaded), 0);
+            return Ok(());
+        }
+        self.misses += 1;
+        match &self.target {
+            Some(t) if self.misses >= MISSES => Err(Health::Drift(format!(
+                "Taji's option chain did not switch to {}",
+                t.underlying
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// One option chain steer to `target`, the page's other steers idle (`last` its last steer's time): after the steer gap,
+/// on a visible page, spent from the chart's budget; whether the tap confirmed it within [`CONFIRM`]
 /// ([`chain_confirmed`]), or the refusal naming the chain of what blocked it. Never a steer-back: the chain is Taji's
 /// alone.
-#[cfg_attr(not(test), allow(dead_code))]
 async fn chain(
     shared: &Shared,
     life: &Life,
     p: &Page<'_>,
-    underlying: &str,
-    expiry: NaiveDate,
+    target: &ChainTarget,
     last: &mut Option<Instant>,
 ) -> Result<Result<bool, String>, Health> {
     let blocked = |blocked: Blocked| {
@@ -2152,8 +2361,9 @@ async fn chain(
     }
     *last = Some(Instant::now());
     let since = life.now_ms();
+    let ChainTarget { underlying, expiry } = target;
     match p
-        .steer_chain(underlying, expiry, || life.visible_now())
+        .steer_chain(underlying, *expiry, || life.visible_now())
         .await
     {
         Ok(()) => {}
@@ -2161,14 +2371,14 @@ async fn chain(
         Err(Miss::Cdp(e)) => return Err(e.into()),
         Err(m) => {
             log::warn!(
-                "robinhood: the option chain did not switch to {underlying} {expiry}: {m:?}"
+                "robinhood: the option chain did not switch to {underlying} {expiry:?}: {m:?}"
             );
             return Ok(Ok(false));
         }
     }
     let end = Instant::now() + CONFIRM;
     loop {
-        if chain_confirmed(&locked(&life.tap).subscribed(), underlying, expiry, since) {
+        if chain_confirmed(&locked(&life.tap).subscribed(), target, since) {
             return Ok(Ok(true));
         }
         if Instant::now() >= end {
@@ -2178,32 +2388,17 @@ async fn chain(
     }
 }
 
-/// Whether the page shows `underlying`'s `expiry` in its chain as of `since` (the life's ms): a row of its `Underlying`
-/// received, and a `Quote` of one of the expiry's contracts (`.SPY261224C500`) subscribed or received since, as the
-/// page may keep an earlier view's subscriptions (E8).
-fn chain_confirmed(
-    subs: &tap::Subscribed,
-    underlying: &str,
-    expiry: NaiveDate,
-    since: u64,
-) -> bool {
-    let contracts = format!(
-        ".{underlying}{:02}{:02}{:02}",
-        expiry.year() % 100,
-        expiry.month(),
-        expiry.day()
-    );
+/// Whether the page shows `target` in its chain as of `since` (the life's ms): a row of its `Underlying` received, and
+/// a `Quote` of one of its contracts (`.SPY261224C500`) subscribed or received since, as the page may keep an earlier
+/// view's subscriptions (E8).
+fn chain_confirmed(subs: &tap::Subscribed, target: &ChainTarget, since: u64) -> bool {
     let fresh = |key: &(Kind, String)| {
         subs.since.get(key).is_some_and(|t| *t >= since)
             || subs.last_row.get(key).is_some_and(|t| *t >= since)
     };
     subs.last_row
-        .contains_key(&(Kind::Underlying, underlying.to_string()))
-        && (subs.since.keys()).any(|key| {
-            key.0 == Kind::Quote
-                && (key.1.strip_prefix(&contracts)).is_some_and(|r| r.starts_with(['C', 'P']))
-                && fresh(key)
-        })
+        .contains_key(&(Kind::Underlying, target.underlying.clone()))
+        && (subs.since.keys()).any(|key| key.0 == Kind::Quote && target.has(&key.1) && fresh(key))
 }
 
 /// Whether a chart button's `name` is a dated future (`/MESH27`), the front contract it shows for its root.
@@ -5716,10 +5911,17 @@ pub(crate) mod tests {
             session: "S1",
         };
         let mut last = None;
-        let spy = chain(&shared, &life, &p, "SPY", dec24(), &mut last).await;
+        let spy = chain(&shared, &life, &p, &spy_dec24(), &mut last).await;
         assert_eq!(spy, Ok(Ok(true)));
         let (spent, first) = (last.unwrap(), chain_presses(&log).len());
-        let qqq = chain(&shared, &life, &p, "QQQ", dec24(), &mut last).await;
+        let qqq = chain(
+            &shared,
+            &life,
+            &p,
+            &target("QQQ", Some(dec24())).unwrap(),
+            &mut last,
+        )
+        .await;
         assert_eq!(qqq, Ok(Ok(true)));
         let presses = chain_presses(&log);
         let ids: Vec<i64> = presses.iter().map(|(_, b)| *b).collect();
@@ -5751,7 +5953,7 @@ pub(crate) mod tests {
             session: "S1",
         };
         let started = Instant::now();
-        let r = chain(&shared, &life, &p, "SPY", dec24(), &mut None).await;
+        let r = chain(&shared, &life, &p, &spy_dec24(), &mut None).await;
         assert_eq!(r, Ok(Ok(false)));
         assert!(started.elapsed() >= CONFIRM);
         let ids: Vec<i64> = chain_presses(&log).iter().map(|(_, b)| *b).collect();
@@ -5771,7 +5973,7 @@ pub(crate) mod tests {
             cdp: &life.cdp,
             session: "S1",
         };
-        let refused = chain(&shared, &life, &p, "SPY", dec24(), &mut None).await;
+        let refused = chain(&shared, &life, &p, &spy_dec24(), &mut None).await;
         let refused = refused.unwrap().unwrap_err();
         assert!(
             refused.starts_with(
@@ -5788,7 +5990,7 @@ pub(crate) mod tests {
             cdp: &life.cdp,
             session: "S1",
         };
-        let hidden = chain(&shared, &life, &p, "SPY", dec24(), &mut None).await;
+        let hidden = chain(&shared, &life, &p, &spy_dec24(), &mut None).await;
         assert_eq!(
             hidden,
             Ok(Err(
@@ -5809,34 +6011,189 @@ pub(crate) mod tests {
         let call = key(Kind::Quote, ".SPY261224C500");
         assert!(chain_confirmed(
             &subs(&[(underlying.clone(), 5), (call.clone(), 10)]),
-            "SPY",
-            dec24(),
+            &spy_dec24(),
             10
         ));
         assert!(
-            !chain_confirmed(&subs(&[(call.clone(), 10)]), "SPY", dec24(), 10),
+            !chain_confirmed(&subs(&[(call.clone(), 10)]), &spy_dec24(), 10),
             "no Underlying row"
         );
         assert!(
             !chain_confirmed(
                 &subs(&[(underlying.clone(), 5), (call.clone(), 9)]),
-                "SPY",
-                dec24(),
+                &spy_dec24(),
                 10
             ),
             "an earlier view's"
         );
         for other in [".SPY261221C500", ".SPYG261224C50", ".QQQ261224C500"] {
             let rows = [(underlying.clone(), 5), (key(Kind::Quote, other), 10)];
-            assert!(
-                !chain_confirmed(&subs(&rows), "SPY", dec24(), 10),
-                "{other}"
-            );
+            assert!(!chain_confirmed(&subs(&rows), &spy_dec24(), 10), "{other}");
         }
         let greeks = key(Kind::Greeks, ".SPY261224C500");
         assert!(
-            !chain_confirmed(&subs(&[(underlying, 5), (greeks, 10)]), "SPY", dec24(), 10),
+            !chain_confirmed(
+                &subs(&[(underlying.clone(), 5), (greeks, 10)]),
+                &spy_dec24(),
+                10
+            ),
             "a quote's"
+        );
+        let nearest = target("SPY", None).unwrap();
+        let dec31 = key(Kind::Quote, ".SPY261231P480");
+        assert!(chain_confirmed(
+            &subs(&[(underlying.clone(), 5), (dec31, 10)]),
+            &nearest,
+            10
+        ));
+        let qqq = key(Kind::Quote, ".QQQ261224C500");
+        assert!(!chain_confirmed(
+            &subs(&[(underlying, 5), (qqq, 10)]),
+            &nearest,
+            10
+        ));
+    }
+
+    fn spy_dec24() -> ChainTarget {
+        target("SPY", Some(dec24())).unwrap()
+    }
+
+    fn target(underlying: &str, expiry: Option<NaiveDate>) -> Option<ChainTarget> {
+        Some(ChainTarget {
+            underlying: underlying.into(),
+            expiry,
+        })
+    }
+
+    #[test]
+    fn the_chains_target_is_the_first_chain_hold_else_a_statistics_holds_and_kept_while_held() {
+        let (spy, qqq) = (
+            Want::Chain("SPY".into(), dec24()),
+            Want::Chain("QQQ".into(), dec24()),
+        );
+        let qqq_stats = Want::Statistics("QQQ".into());
+        let mut view = ChainView::default();
+        view.retarget(std::slice::from_ref(&qqq_stats));
+        assert_eq!(view.target, target("QQQ", None), "its nearest expiry");
+        view.retarget(&[qqq_stats.clone(), spy.clone()]);
+        assert_eq!(
+            view.target,
+            target("QQQ", None),
+            "kept: a second chain is the MCP's"
+        );
+        view.retarget(&[qqq_stats.clone(), spy.clone(), qqq.clone()]);
+        assert_eq!(
+            view.target,
+            target("QQQ", Some(dec24())),
+            "a chain of its underlying"
+        );
+        view.retarget(&[spy.clone(), qqq_stats.clone()]);
+        assert_eq!(
+            view.target,
+            target("QQQ", Some(dec24())),
+            "kept for the statistics"
+        );
+        view.retarget(std::slice::from_ref(&spy));
+        assert_eq!(view.target, target("SPY", Some(dec24())));
+        let dec31 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        view.retarget(&[Want::Chain("SPY".into(), dec31), spy.clone()]);
+        assert_eq!(view.target, target("SPY", Some(dec24())), "kept");
+        view.retarget(&[]);
+        assert_eq!(view.target, None);
+    }
+
+    #[tokio::test]
+    async fn a_hold_on_an_index_never_targets_the_chain_and_each_leaves_when_dropped() {
+        let (shared, _dir) = window(&Arc::default());
+        let spx = shared.hold_chain(&"index:$SPX".parse().unwrap(), dec24());
+        let vix = shared.hold_statistics(&"index:$VIX".parse().unwrap());
+        assert!(shared.wants().is_empty());
+        let spy = shared.hold_statistics(&"equity:SPY".parse().unwrap());
+        let qqq = shared.hold_chain(&"equity:QQQ".parse().unwrap(), dec24());
+        assert_eq!(
+            shared.wants(),
+            [
+                Want::Statistics("SPY".into()),
+                Want::Chain("QQQ".into(), dec24())
+            ]
+        );
+        drop(spy);
+        assert_eq!(shared.wants(), [Want::Chain("QQQ".into(), dec24())]);
+        drop((qqq, spx, vix));
+        assert!(shared.wants().is_empty());
+    }
+
+    #[test]
+    fn a_contract_in_the_target_undrawn_30_s_is_refused_then_lapsed_once_until_drawn() {
+        let wants = [Want::Chain("SPY".into(), dec24())];
+        let (c500, c505) = (".SPY261224C500".to_string(), ".SPY261224C505".to_string());
+        let held = BTreeSet::from([c500.clone(), c505.clone()]);
+        let trade = |symbols: &[&String]| tap::Subscribed {
+            since: (symbols.iter())
+                .map(|s| ((Kind::Trade, (*s).clone()), 0))
+                .collect(),
+            last_row: std::collections::HashMap::new(),
+        };
+        let mut view = ChainView::default();
+        assert!(view.tick(&wants, &held, &trade(&[]), 0).is_empty());
+        assert!(
+            view.tick(&wants, &held, &trade(&[]), 60_000).is_empty(),
+            "not counted before the page shows the target"
+        );
+        assert!(view.steer(None).is_some());
+        view.steered(true, None).unwrap();
+        assert!(view.shows(None));
+        let some = trade(&[&c505]);
+        assert!(view.tick(&wants, &held, &some, 60_000).is_empty());
+        assert!(view.tick(&wants, &held, &some, 89_999).is_empty());
+        assert_eq!(
+            view.tick(&wants, &held, &some, 90_000),
+            BTreeSet::from([c500.clone()])
+        );
+        assert_eq!(view.undrawn, BTreeSet::from([c500.clone()]));
+        let lapsed = BTreeSet::from([c505.clone()]);
+        assert!(
+            view.tick(&wants, &lapsed, &some, 200_000).is_empty(),
+            "lapsed once"
+        );
+        assert_eq!(
+            view.undrawn,
+            BTreeSet::from([c500.clone()]),
+            "its re-ask stays refused"
+        );
+        view.tick(&wants, &lapsed, &trade(&[&c500, &c505]), 200_000);
+        assert!(view.undrawn.is_empty(), "drawn again");
+        view.tick(&wants, &held, &some, 300_000);
+        view.tick(&[], &held, &some, 400_000);
+        assert!(
+            view.undrawn.is_empty() && view.unseen.is_empty(),
+            "no target"
+        );
+    }
+
+    #[test]
+    fn a_reload_steers_the_chain_again_and_three_misses_of_one_target_are_drift() {
+        let wants = [Want::Chain("SPY".into(), dec24())];
+        let mut view = ChainView::default();
+        assert_eq!(view.steer(None), None, "no target yet");
+        view.retarget(&wants);
+        assert_eq!(view.steer(None), target("SPY", Some(dec24())).as_ref());
+        view.steered(true, Some(7)).unwrap();
+        assert_eq!(view.steer(Some(7)), None);
+        assert!(view.shows(Some(7)));
+        assert!(!view.shows(Some(9)));
+        assert_eq!(
+            view.steer(Some(9)),
+            target("SPY", Some(dec24())).as_ref(),
+            "reloaded"
+        );
+        view.steered(false, Some(9)).unwrap();
+        view.steered(false, Some(9)).unwrap();
+        assert_eq!(
+            view.steered(false, Some(9)),
+            Err(Health::Drift(
+                "Taji's option chain did not switch to SPY".into()
+            ))
         );
     }
 }
