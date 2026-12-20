@@ -34662,10 +34662,15 @@ mod tests {
         };
         let root = TradingRoot::boot(&config).await.expect("the sim arm");
         let model = TradingModel::boot(&root, ACCOUNT);
+        // The sim arm refuses an expired option on the wall clock (`arms.rs`), so the expiry is a month ahead of it.
+        let expiry = taji_types::clock::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date()
+            .saturating_add(jiff::Span::new().days(30));
         let leg = |strike: i64, side: Side| intent::Leg {
             instrument: Instrument::Option {
                 root: "SPY".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
+                expiry,
                 strike: d(strike, 0),
                 right: OptionRight::Call,
             },
