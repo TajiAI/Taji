@@ -164,6 +164,12 @@ impl TickTx {
         self.tx.receiver_count()
     }
 
+    /// Frames sent that a receiver has not yet taken, as `broadcast::Sender::len`.
+    #[must_use]
+    pub fn queued(&self) -> usize {
+        self.tx.len()
+    }
+
     /// A sender that keeps the channel open no longer than the strong ones.
     #[must_use]
     pub fn downgrade(&self) -> WeakTickTx {

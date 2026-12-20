@@ -2343,7 +2343,10 @@ pub fn held_bars(store: &Store, g: &Get, policy: &Policy, cut: bool) -> Result<A
 }
 
 /// [`held_bars`] at `now`, a tail's provider ceiling read under `grants`.
-pub(super) fn held_bars_at(
+///
+/// # Errors
+/// As [`Hub::fetch`].
+pub fn held_bars_at(
     store: &Store,
     g: &Get,
     policy: &Policy,

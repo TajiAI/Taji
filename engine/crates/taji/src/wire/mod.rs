@@ -3236,8 +3236,8 @@ pub fn serve(
     )
 }
 
-/// [`serve`] judging an act's `expires_at` against `clock`, which a test moves
-/// where the process-wide pin cannot be.
+/// [`serve`] judging an act's `expires_at`, and stamping the agent's first
+/// request, against `clock`, which a test moves where the process-wide pin cannot be.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_at(
     listener: TcpListener,
@@ -3388,6 +3388,7 @@ pub(crate) fn serve_at(
         port,
         state,
         carry,
+        reading: Arc::default(),
     });
     if let Some(control) = &wire.remote {
         control.resume(&wire);
@@ -3399,6 +3400,7 @@ pub(crate) fn serve_at(
             &served,
             &Door::Local,
             &AtomicBool::new(false),
+            &served.reading,
             thread,
         );
     });
@@ -3449,6 +3451,8 @@ pub struct Wire {
     port: u16,
     state: std::path::PathBuf,
     carry: carry::Carry,
+    /// The local door's connections read at once: each holds a clone.
+    reading: Arc<()>,
 }
 
 impl Wire {
@@ -3480,8 +3484,9 @@ impl Wire {
             },
             shut.clone(),
         );
-        let accepting =
-            std::thread::spawn(move || accept(&listener, &wire, &door, &shutting, thread));
+        let accepting = std::thread::spawn(move || {
+            accept(&listener, &wire, &door, &shutting, &Arc::default(), thread);
+        });
         // A socket outlives its token's check, so each is closed once its
         // token is no longer heard: lapsed, or revoked by a step-up.
         let (sweeping, shutting) = (Arc::clone(&open), shut.clone());
@@ -3749,16 +3754,16 @@ impl Door {
 }
 
 /// Every connection `listener` accepts, each on its own thread, through
-/// `door`, until `shut`; at most [`CONNECTIONS`] at once.
+/// `door`, until `shut`; at most [`CONNECTIONS`] at once, each holding a
+/// clone of `open`, dropped however its thread ends.
 fn accept(
     listener: &TcpListener,
     wire: &Arc<Wire>,
     door: &Door,
     shut: &AtomicBool,
+    open: &Arc<()>,
     spawn: impl Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
 ) {
-    // Each connection's thread holds a clone, dropped however the thread ends.
-    let open = Arc::new(());
     for stream in listener.incoming() {
         if shut.load(Ordering::SeqCst) {
             return;
@@ -3769,7 +3774,7 @@ fn accept(
             continue;
         };
         let remote = matches!(door, Door::Remote { .. });
-        if Arc::strong_count(&open) > CONNECTIONS
+        if Arc::strong_count(open) > CONNECTIONS
             || remote && stream.set_read_timeout(Some(REMOTE_READ)).is_err()
         {
             continue;
@@ -3863,6 +3868,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         port,
         state,
         carry,
+        reading: _,
     } = &**wire;
     let port = *port;
     let until = matches!(door, Door::Local).then(|| std::time::Instant::now() + LOCAL_READ);
@@ -4112,6 +4118,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
                         views,
                         plugins,
                         answer,
+                        Arc::default(),
                     ))
                 });
             }
@@ -4143,7 +4150,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
             let _ = finish(refused, "");
             return;
         }
-        agents.seen(changes);
+        agents.seen(changes, clock());
     }
     // A frame's verb, relayed by the window's host: never by hand, held to the pane rule below.
     let mut trades = false;

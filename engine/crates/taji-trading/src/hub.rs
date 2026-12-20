@@ -108,7 +108,7 @@ pub use plugin::{
     sampled, seat, seats,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};
+pub use read::{bars_answer, held_bars_at, native_answer, netted, priced_answer, read_over};
 pub use read::{class_of, held_bars, net_book_ts, read_net, reason, sole_body, sole_part, unit};
 pub(crate) use read::{facts, instrument};
 pub use stream::{
