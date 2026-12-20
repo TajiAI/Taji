@@ -174,10 +174,15 @@ mod tests {
                 },
             )
         };
+        // The sim arm refuses an expired option on the wall clock, so the expiry is a month ahead of it.
+        let expiry = taji_types::clock::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date()
+            .saturating_add(jiff::Span::new().days(30));
         let option = order(
             Instrument::Option {
                 root: "SPY".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
+                expiry,
                 strike: Decimal::new(500, 0),
                 right: OptionRight::Call,
             },
