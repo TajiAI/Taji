@@ -2352,6 +2352,11 @@ pub(crate) mod tests {
                 of(15, "textbox", "Search symbols"),
                 of(16, "menuitem", row),
             ]);
+            nodes.extend(
+                (17..)
+                    .zip(["Equities", "Futures", "Crypto"])
+                    .map(|(i, c)| node(i, c)),
+            );
         }
         if dialog {
             nodes.push(json!({"nodeId": "12", "ignored": false, "backendDOMNodeId": 12,
@@ -3285,14 +3290,14 @@ pub(crate) mod tests {
         poll(&chrome, 6).await;
         assert_eq!(
             clicks(&chrome),
-            3,
-            "Comparisons Menu, Add symbol, the search row"
+            4,
+            "Comparisons Menu, Add symbol, the class, the search row"
         );
         md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
         poll(&chrome, 7).await;
         poll(&chrome, 8).await;
         assert!(shared.ready(), "{:?}", shared.down());
-        assert_eq!(clicks(&chrome), 3, "confirmed: compared once");
+        assert_eq!(clicks(&chrome), 4, "confirmed: compared once");
         let why = |symbol: &str| shared.refusals.why(DataProduct::Bars, symbol);
         assert_eq!(why("/MES"), None);
         assert_eq!(why("BTC/USD:CXBITS"), None);
@@ -3330,7 +3335,7 @@ pub(crate) mod tests {
             poll(&chrome, n).await;
             n += 1;
         }
-        assert_eq!(clicks(&chrome), 9, "three tries of three clicks");
+        assert_eq!(clicks(&chrome), 12, "three tries of four clicks");
         assert_eq!(
             reason(&shared).as_deref(),
             Some("Robinhood Legend changed: Taji's chart did not compare BTC/USD:CXBITS")
