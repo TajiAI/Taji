@@ -22,6 +22,13 @@ export type FlowStep = {
 export type FlowAt = { step: string; word: string | null; say: string | null; detail: string | null; until_utc: number | null };
 /** What a done flow's plan holds per class (`Grants::words`); a class it says nothing of is `null`. */
 export type Can = Record<string, "realtime" | "delayed" | "history" | "refused" | null>;
+/** What a plan holds per class in the user's words, said in this order: what it serves, then what it delays, then what it lacks. */
+export const CAN_LINES: [Can[string], string][] = [
+  ["realtime", "Real-time"],
+  ["history", "History"],
+  ["delayed", "Delayed"],
+  ["refused", "Not on your plan"],
+];
 /** A state in the user's words, the same on every surface. */
 export const STATE_LABEL: Record<Hand["state"], string> = {
   working: "Working",

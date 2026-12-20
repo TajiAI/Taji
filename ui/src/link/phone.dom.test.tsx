@@ -125,6 +125,15 @@ test("a typed-key form on a phone is drawn by the page, posts once, and closes w
   expect(document.activeElement).toBe(opener);
 });
 
+test("a form the page draws lays the sheet's scrim over the page, so the page's targets beside the sheet take no tap", async () => {
+  await mount();
+  await act(async () => openLink("alpaca-paper"));
+  await until(() => find("link.sheet.close") !== null);
+  expect(document.querySelector(".sheet-scrim")).not.toBeNull();
+  await act(async () => find("link.sheet.close")!.click());
+  await until(() => find("link.sheet") === null);
+});
+
 const FOUND = (form: string) => find("link.sheet")?.getAttribute("data-form") === form;
 
 test("a form whose sign-in returns to the device's browser, and the pairing form, say to finish there and post nothing", async () => {
