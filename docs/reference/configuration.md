@@ -519,7 +519,7 @@ The state dir holds:
 - `plugins.json` (the installed plugins' records), `plugins/<id>/` (an installed plugin's package and a process plugin's home), `sources/` (each source's records), `python/` (locked Python environments)
 - `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`
 - `desks/<slug>/`: `desk.json`, `layout.json`, `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
-- `electron/`, the window's profile
+- `electron/`, the window's profile; `electron/starting/`, the profile of the page a packaged Taji opened the normal way shows while its kernel boots, its newest step read off `taji.log`
 - `remote.json` (the paired phones' passkeys), `tailscale/` (the node session), `install-id`, `loopback-cert.pem` and `loopback-key.pem` (the sign-in callback's certificate), `taji.log.1` (the last run's log), `window.log`, `vault.create.lock`
 - `reports/<id>/`: a problem report's `report.json`, and `sent.json` once it is sent
 - `adapters/` (the agent adapters Taji installed), `codex/`, `grok/` and `antigravity/` (the homes those agents run in, their session transcripts with them), `agent-login.command` or `agent-login.cmd` (the script that opens an agent's own sign-in)
