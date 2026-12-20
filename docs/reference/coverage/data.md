@@ -106,15 +106,15 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## equity screener fields
 
-| Field | alpaca | massive | ibkr | schwab | yahoo |
-|---|---|---|---|---|---|
-| name | — | — | — | filled | filled |
-| last | filled | filled | — | filled | filled |
-| change | filled | filled | — | — | filled |
-| change_pct | filled | filled | — | filled | filled |
-| volume | filled | filled | — | filled | filled |
-| list | filled | filled | filled | filled | filled |
-| trade_count | filled | — | — | — | — |
+| Field | alpaca | robinhood-agentic | massive | ibkr | schwab | yahoo |
+|---|---|---|---|---|---|---|
+| name | — | filled | — | — | filled | filled |
+| last | filled | filled | filled | — | filled | filled |
+| change | filled | filled | filled | — | — | filled |
+| change_pct | filled | filled | filled | — | filled | filled |
+| volume | filled | filled | filled | — | filled | filled |
+| list | filled | — | filled | filled | filled | filled |
+| trade_count | filled | — | — | — | — | — |
 
 ## equity fundamentals fields
 

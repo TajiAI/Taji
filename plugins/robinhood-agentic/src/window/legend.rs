@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
+use chrono::{Datelike, Month, NaiveDate, Weekday};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
@@ -16,9 +17,11 @@ use super::cdp::{Cdp, CdpError, Method};
 use super::lists::NAMES;
 
 /// A watchlist widget's list chooser lists each list as a `menuitemradio`; the chain's strikes are `radio`s in a
-/// `radiogroup`, its IV toggle a `menuitemcheckbox`; the asset insights widget is told by its `tab`s.
+/// `radiogroup`, its IV toggle a `menuitemcheckbox`, an open expiry's row cells `gridcell`s; the asset insights widget
+/// is told by its `tab`s.
 const ROLES: &[&str] = &[
     "button",
+    "gridcell",
     "tab",
     "menuitem",
     "menuitemradio",
@@ -83,6 +86,9 @@ const ALL: &str = "All";
 const DONE: &str = "Done";
 const CHAIN: &str = "an option chain widget";
 const CHAIN_LINK: &str = "the option chain's link button";
+const CHAIN_SYMBOL: &str = "the option chain's symbol button";
+const CHAIN_ON: &str = "the option chain on the asked underlying";
+const EXPIRY: &str = "the asked expiry's accordion";
 const ONE_CHART: &str = "exactly one chart symbol button";
 const LAYOUT_TAB: &str = "Taji's layout's tab";
 /// The field a layout tab turns into when double-clicked; Escape does not close it.
@@ -248,31 +254,79 @@ fn is_link(n: &Node) -> bool {
     n.role == "button" && LINKS.contains(&n.name.as_str())
 }
 
-/// Whether `name` reads as a chain's expiry accordion: `<n>D <Ddd> <Mmm> <d>`, then `, <yyyy>`, IV or earnings text.
-fn expiry(name: &str) -> bool {
-    const DAYS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    const MONTHS: &[&str] = &[
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let Some((n, rest)) = name.split_once("D ") else {
-        return false;
-    };
+/// The date a chain's expiry accordion named `name` reads, `<n>D <Ddd> <Mmm> <d>`, then `, <yyyy>`, IV or earnings
+/// text: its weekday, month and day, and its year where shown.
+fn expiry_reads(name: &str) -> Option<(Weekday, Month, u32, Option<i32>)> {
+    let (n, rest) = name.split_once("D ")?;
     let mut w = rest.splitn(4, ' ');
-    let (Some(day), Some(month), Some(date)) = (w.next(), w.next(), w.next()) else {
-        return false;
+    let (day, month, date) = (w.next()?, w.next()?, w.next()?);
+    let (date, year) = match date.strip_suffix(',') {
+        Some(date) => (
+            date,
+            w.next().and_then(|r| r.split(' ').next()?.parse().ok()),
+        ),
+        None => (date, None),
     };
-    let date = date.strip_suffix(',').unwrap_or(date);
-    !n.is_empty()
+    let named = |s: &str| s.len() == 3 && s.starts_with(|c: char| c.is_ascii_uppercase());
+    let shaped = !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())
-        && DAYS.contains(&day)
-        && MONTHS.contains(&month)
+        && named(day)
+        && named(month)
         && (1..=2).contains(&date.len())
-        && date.bytes().all(|b| b.is_ascii_digit())
+        && date.bytes().all(|b| b.is_ascii_digit());
+    if !shaped {
+        return None;
+    }
+    Some((
+        day.parse().ok()?,
+        month.parse().ok()?,
+        date.parse().ok()?,
+        year,
+    ))
+}
+
+/// Whether `name` reads as a chain's expiry accordion.
+fn expiry(name: &str) -> bool {
+    expiry_reads(name).is_some()
+}
+
+/// Whether the expiry accordion named `name` is `date`'s.
+fn expiry_on(name: &str, date: NaiveDate) -> bool {
+    expiry_reads(name).is_some_and(|(day, month, d, year)| {
+        day == date.weekday()
+            && month.number_from_month() == date.month()
+            && d == date.day()
+            && year.is_none_or(|y| y == date.year())
+    })
 }
 
 /// Whether `n` is inside the one chain widget.
 fn in_chain(n: &Node, nodes: &[Node]) -> bool {
     chain_scope(nodes).is_some_and(|scope| n.path.starts_with(scope))
+}
+
+/// The chain's own symbol button.
+fn chain_symbol(nodes: &[Node]) -> Option<&Node> {
+    symbol_in(nodes, chain_scope(nodes)?)
+}
+
+/// The open expiry's accordion: the one whose next named node in the chain is a row's `gridcell`, as a collapsed
+/// one's is the next accordion; no node tells it expanded.
+fn open_expiry(nodes: &[Node]) -> Option<&Node> {
+    let scope = chain_scope(nodes)?;
+    let named: Vec<&Node> = (nodes.iter())
+        .filter(|n| n.path.starts_with(scope) && !n.name.is_empty())
+        .collect();
+    (named.windows(2))
+        .find(|w| w[0].role == "button" && expiry(&w[0].name) && w[1].role == "gridcell")
+        .map(|w| w[0])
+}
+
+/// The chain's accordion for `date`.
+fn expiry_button(nodes: &[Node], date: NaiveDate) -> Option<&Node> {
+    let scope = chain_scope(nodes)?;
+    (nodes.iter())
+        .find(|n| n.role == "button" && n.path.starts_with(scope) && expiry_on(&n.name, date))
 }
 
 /// The one link button inside `scope`.
@@ -290,16 +344,19 @@ fn snapshot_link(nodes: &[Node]) -> Option<&Node> {
     link_in(nodes, snapshot_scope(nodes)?)
 }
 
-/// The asset insights widget's own symbol button: the ticker-named button right after its link button. Its name is
-/// no mark, as a watchlist's row or the chain's symbol can read the same.
-fn snapshot_symbol(nodes: &[Node]) -> Option<&Node> {
-    let scope = snapshot_scope(nodes)?;
+/// A widget's own symbol button inside `scope`: the ticker-named button right after its link button. Its name is no
+/// mark, as a watchlist's row or another widget's symbol can read the same.
+fn symbol_in<'n>(nodes: &'n [Node], scope: &[String]) -> Option<&'n Node> {
     let b: Vec<&Node> = (nodes.iter())
         .filter(|n| n.role == "button" && n.path.starts_with(scope))
         .collect();
     (b.windows(2))
         .find(|w| is_link(w[0]) && ticker(&w[1].name))
         .map(|w| w[1])
+}
+
+fn snapshot_symbol(nodes: &[Node]) -> Option<&Node> {
+    symbol_in(nodes, snapshot_scope(nodes)?)
 }
 
 /// The chart's link button.
@@ -378,7 +435,8 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                 || ((n.name == FILTER
                     || n.name == SETTINGS
                     || expiry(&n.name)
-                    || chain_link(nodes).is_some_and(|l| l.backend == n.backend))
+                    || (chain_link(nodes).into_iter().chain(chain_symbol(nodes)))
+                        .any(|c| c.backend == n.backend))
                     && in_chain(n, nodes))
                 || (n.name == DONE && strikes_open(nodes))
                 || (CLASSES.contains(&n.name.as_str())
@@ -1119,6 +1177,46 @@ impl Page<'_> {
         let row = self.searched_row(sym, &typed, visible).await?;
         // A search row for `sym` alone, which no closed name can list.
         self.or_escape(self.click(&row, true)).await
+    }
+
+    /// Switches the one option chain to `underlying`'s `expiry`: unlinked first; unless its own symbol button shows
+    /// `underlying`, that button, its search and `underlying`'s row, done once the button reads it; then the open
+    /// expiry closed unless it is `expiry`'s, as an open one hides the others (RH5 X1), and `expiry`'s opened once
+    /// `visible()` holds. Otherwise Escape after a search and a miss. The caller confirms the switch through the tap.
+    pub(crate) async fn steer_chain(
+        &self,
+        underlying: &str,
+        expiry: NaiveDate,
+        visible: impl Fn() -> bool,
+    ) -> Result<(), Miss> {
+        let typed = typed(underlying)?;
+        let ns = self.nodes().await?;
+        let mut ns = self.chain_unlinked(ns).await?;
+        if ns.iter().any(is_dialog) {
+            return Err(Miss::Dialog);
+        }
+        let button = chain_symbol(&ns).ok_or(Miss::NotThere(CHAIN_SYMBOL))?;
+        if !shows(&button.name, underlying) {
+            self.press(button, &ns).await?;
+            let row = self.searched_row(underlying, &typed, &visible).await?;
+            // A search row for `underlying` alone, which no closed name can list.
+            self.or_escape(self.click(&row, true)).await?;
+            let on = |ns: &[Node]| chain_symbol(ns).is_some_and(|b| shows(&b.name, underlying));
+            ns = self.until(CHAIN_ON, on, Duration::from_secs(5)).await?;
+        }
+        if let Some(open) = open_expiry(&ns) {
+            if expiry_on(&open.name, expiry) {
+                return Ok(());
+            }
+            self.press(open, &ns).await?;
+        }
+        let shown = |ns: &[Node]| open_expiry(ns).is_none() && expiry_button(ns, expiry).is_some();
+        let ns = self.until(EXPIRY, shown, Duration::from_secs(3)).await?;
+        if !visible() {
+            return Err(Miss::NotThere(VISIBLE));
+        }
+        let target = expiry_button(&ns, expiry).ok_or(Miss::NotThere(EXPIRY))?;
+        self.press(target, &ns).await
     }
 
     /// With a search just opened: `typed` put in over its last query, then `sym`'s one row ([`Page::lone_row`]) once
@@ -2402,8 +2500,8 @@ pub(crate) mod tests {
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
-    /// The chain's own controls are clickable only inside its subtree; a cell, `Trade`, `Delete widget` and the days
-    /// group's `All` never are.
+    /// The chain's own controls, its symbol button among them, are clickable only inside its subtree; a cell, `Trade`,
+    /// `Delete widget` and the days group's `All` never are.
     #[test]
     fn only_the_chains_own_controls_are_clickable() {
         let mut ns = chained(
@@ -2415,11 +2513,11 @@ pub(crate) mod tests {
         ns.push(node("menuitemcheckbox", SHOW_IV, 70));
         ns.push(node("menuitem", "Delete widget", 71));
         let at = |b: i64| ns.iter().find(|n| n.backend == b).unwrap();
-        for b in [40, 42, 43, 44, 63, 64, 70] {
+        for b in [40, 41, 42, 43, 44, 63, 64, 70] {
             assert!(clickable(at(b), &ns), "{}", at(b).name);
         }
-        // The watchlist's link and Settings, a Bid cell, Trade, the days' All, Delete widget, the chain's symbol.
-        for b in [50, 51, 45, 46, 61, 71, 41] {
+        // The watchlist's link and Settings, a Bid cell, Trade, the days' All, Delete widget.
+        for b in [50, 51, 45, 46, 61, 71] {
             assert!(!clickable(at(b), &ns), "{}", at(b).name);
         }
         // An expiry-shaped name outside the chain; Done with no filter open.
@@ -2454,9 +2552,219 @@ pub(crate) mod tests {
             "Bid 1.23",
             "3D",
             "AD Mon Dec 1",
+            "3D Mon Dex 21",
         ] {
             assert!(!expiry(name), "{name}");
         }
+    }
+
+    #[test]
+    fn an_expiry_matches_a_date_by_its_weekday_month_day_and_any_year_shown() {
+        let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert!(expiry_on("6D Thu Dec 24 31.0% (±5.20)", date(2026, 12, 24)));
+        assert!(expiry_on("26D Fri Jan 15, 2027", date(2027, 1, 15)));
+        assert!(expiry_on(
+            "26D Fri Jan 15, 2027 30.2% (±7.10)",
+            date(2027, 1, 15)
+        ));
+        assert!(expiry_on(
+            "26D Fri Jan 15, 2027 Earnings Jan 15",
+            date(2027, 1, 15)
+        ));
+        assert!(expiry_on(
+            "6D Thu Dec 24 Earnings Dec 24",
+            date(2026, 12, 24)
+        ));
+        assert!(!expiry_on("26D Fri Jan 15, 2027", date(2027, 1, 14)));
+        assert!(
+            !expiry_on("6D Thu Dec 24", date(2026, 12, 23)),
+            "another day"
+        );
+        assert!(
+            !expiry_on("6D Fri Dec 24", date(2026, 12, 24)),
+            "another weekday"
+        );
+        assert!(
+            !expiry_on("390D Fri Jan 15, 2028", date(2027, 1, 15)),
+            "another year"
+        );
+    }
+
+    /// The chain's expiries: Mon Dec 21, Thu Dec 24 (its IV shown) and Fri Jan 15, 2027.
+    const EXPIRIES: [(&str, i64); 3] = [
+        ("3D Mon Dec 21", 44),
+        ("6D Thu Dec 24 31.0% (±5.20)", 48),
+        ("26D Fri Jan 15, 2027", 49),
+    ];
+
+    /// Taji's page with its unlinked chain on `symbol`: with the expiry `open` (by backend), the expiries up to it, then
+    /// its row's price cells (`gridcell`s 45 and 47) around its Bid and Ask buttons (46, 53), pushing the later expiries
+    /// out of the list; else every expiry. The search, its classes (92 to 96) and, once `typed`, its row (98) when
+    /// `search`. A watchlist row and the chart read like a chain's symbol.
+    fn chain_view(symbol: &str, open: Option<i64>, search: bool, typed: &str) -> Vec<Node> {
+        let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+        ns.extend(within(
+            &["root", "watchlist"],
+            vec![
+                node("button", "Green", 50),
+                node("button", SETTINGS, 51),
+                node("button", "QQQ", 52),
+            ],
+        ));
+        ns.extend(within(
+            &["root", "chain", "top", "head"],
+            vec![node("button", UNLINKED, 40), node("button", symbol, 41)],
+        ));
+        ns.extend(within(
+            &["root", "chain", "top", "head", "bar"],
+            vec![node("button", SETTINGS, 42), node("button", FILTER, 43)],
+        ));
+        let shown = match EXPIRIES.iter().position(|(_, b)| Some(*b) == open) {
+            Some(i) => &EXPIRIES[..=i],
+            None => &EXPIRIES[..],
+        };
+        let mut body: Vec<Node> = (shown.iter())
+            .map(|(name, b)| node("button", name, *b))
+            .collect();
+        if open.is_some() {
+            body.extend([
+                node("gridcell", "$9.99", 45),
+                node("button", "$1.23", 46),
+                node("button", "$1.25", 53),
+                node("gridcell", "+$0.05", 47),
+            ]);
+        }
+        ns.extend(within(&["root", "chain", "body"], body));
+        if search {
+            ns.push(node("textbox", SEARCH, 90));
+            ns.extend((classes().iter()).map(|c| node("button", &c.name, c.backend + 50)));
+            if !typed.is_empty() {
+                let row = format!("{} Example", typed.to_ascii_uppercase());
+                ns.push(node("menuitem", &row, 98));
+            }
+        }
+        ns
+    }
+
+    /// [`chain_view`] by what was sent, from the chain on `symbol` with `open` open: its symbol button's press opens
+    /// the search, the row's click puts the chain on what was typed with every expiry closed, Escape closes the
+    /// search, an expiry's press opens it or closes it if open.
+    pub(crate) fn chain_steer(symbol: &'static str, open: Option<i64>) -> Look {
+        Look::of(move |sent| {
+            let (mut symbol, mut open) = (symbol.to_string(), open);
+            let (mut search, mut typed) = (false, String::new());
+            for m in sent {
+                let p = &m["params"];
+                match (m["method"].as_str(), p["type"].as_str(), p["key"].as_str()) {
+                    (Some("DOM.getBoxModel"), ..) => match p["backendNodeId"].as_i64() {
+                        Some(41) => (search, typed) = (true, String::new()),
+                        Some(98) => {
+                            (symbol, open, search) = (typed.to_ascii_uppercase(), None, false)
+                        }
+                        Some(b) if EXPIRIES.iter().any(|(_, e)| *e == b) => {
+                            open = (open != Some(b)).then_some(b);
+                        }
+                        _ => {}
+                    },
+                    (_, Some("rawKeyDown"), Some("Escape")) => search = false,
+                    (_, Some("keyDown"), Some(key)) => typed.push_str(key),
+                    _ => {}
+                }
+            }
+            chain_view(&symbol, open, search, &typed)
+        })
+    }
+
+    fn dec24() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 24).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_steer_takes_its_own_symbol_button_the_class_and_the_row_then_opens_the_expiry()
+    {
+        let (cdp, log) = rig(chain_steer("AAPL", None)).await;
+        page(&cdp)
+            .steer_chain("SPY", dec24(), || true)
+            .await
+            .unwrap();
+        // Its symbol (never the chart's 11), Equities, the row, Dec 24.
+        assert_eq!(pressed(&log), [41, 93, 98, 48]);
+        let downs: String = (keys(&log).into_iter())
+            .filter(|(t, _)| t == "keyDown")
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(downs, "spy", "no Enter, no Escape");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_open_expiry_is_closed_before_another_opens_and_left_when_asked() {
+        let (cdp, log) = rig(chain_steer("SPY", Some(44))).await;
+        page(&cdp)
+            .steer_chain("SPY", dec24(), || true)
+            .await
+            .unwrap();
+        assert_eq!(pressed(&log), [44, 48], "Dec 21 closed, Dec 24 opened");
+
+        let (cdp, log) = rig(chain_steer("SPY", Some(48))).await;
+        page(&cdp)
+            .steer_chain("SPY", dec24(), || true)
+            .await
+            .unwrap();
+        assert!(pressed(&log).is_empty(), "already showing");
+
+        let (cdp, log) = rig(chain_steer("SPY", None)).await;
+        let jan15 = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        page(&cdp).steer_chain("SPY", jan15, || true).await.unwrap();
+        assert_eq!(pressed(&log), [49]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_steer_misses_on_a_hidden_page_or_an_expiry_not_listed() {
+        let (cdp, log) = rig(chain_steer("AAPL", None)).await;
+        assert_eq!(
+            page(&cdp).steer_chain("SPY", dec24(), || false).await,
+            Err(Miss::NotThere(VISIBLE))
+        );
+        assert_eq!(pressed(&log), [41, 93]);
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
+
+        let (cdp, log) = rig(chain_steer("SPY", Some(44))).await;
+        assert_eq!(
+            page(&cdp).steer_chain("SPY", dec24(), || false).await,
+            Err(Miss::NotThere(VISIBLE))
+        );
+        assert_eq!(pressed(&log), [44], "closed, the asked one not opened");
+
+        let (cdp, log) = rig(chain_steer("SPY", None)).await;
+        let dec25 = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        assert_eq!(
+            page(&cdp).steer_chain("SPY", dec25, || true).await,
+            Err(Miss::NotThere(EXPIRY))
+        );
+        assert!(pressed(&log).is_empty());
+    }
+
+    /// Under an open expiry the chain's symbol button and its expiry are clickable; its row's cells, the Bid and Ask
+    /// buttons named by price among them, and a watchlist row of the same name are not.
+    #[test]
+    fn a_steered_chains_symbol_and_expiry_are_clickable_and_its_rows_are_not() {
+        let ns = chain_view("SPY", Some(48), false, "");
+        let at = |b: i64| ns.iter().find(|n| n.backend == b).unwrap();
+        assert_eq!(open_expiry(&ns).map(|n| n.backend), Some(48));
+        for b in [41, 48] {
+            assert!(clickable(at(b), &ns), "{}", at(b).name);
+        }
+        // The price cells, the Bid and Ask buttons, the watchlist's QQQ.
+        for b in [45, 47, 46, 53, 52] {
+            assert!(!clickable(at(b), &ns), "{}", at(b).name);
+        }
+        assert_eq!(chain_symbol(&ns).map(|n| n.backend), Some(41));
+        assert!(open_expiry(&chain_view("SPY", None, false, "")).is_none());
+        // Dec 21 above the open Dec 24 is collapsed: the next accordion follows it.
+        assert_eq!(
+            open_expiry(&chain_view("SPY", Some(44), false, "")).map(|n| n.backend),
+            Some(44)
+        );
     }
 
     /// Legend's layout tabs: the one in front named `Untitled layout 2` (and its variant holding its Delete layout

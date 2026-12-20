@@ -56,7 +56,12 @@ impl Cause {
     }
 }
 
-/// Why the ready window cannot steer its chart to a new symbol.
+/// Taji's widgets on Legend's one steer budget, as a refusal names them.
+pub(crate) const CHART: &str = "chart";
+pub(crate) const CHAIN: &str = "chain";
+pub(crate) const SNAPSHOT: &str = "asset insights widget";
+
+/// Why the ready window cannot steer a widget to a new symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Blocked {
     Hidden,
@@ -81,8 +86,8 @@ impl Cap {
 }
 
 impl Blocked {
-    /// Its refusal, read `now`.
-    pub(crate) fn sentence(self, now: Instant) -> String {
+    /// Its refusal of a steer of Legend's `widget`, read `now`.
+    pub(crate) fn sentence(self, widget: &str, now: Instant) -> String {
         match self {
             Blocked::Hidden => "Robinhood Legend is hidden and cannot switch symbols".into(),
             Blocked::Capped { cap, until } => {
@@ -92,7 +97,7 @@ impl Blocked {
                     Cap::Day => "24 hours",
                 };
                 format!(
-                    "Robinhood Legend switched symbols {steers} times in {span}, Taji's cap; it can switch again in {}",
+                    "Robinhood Legend switched symbols {steers} times in {span}, Taji's cap; its {widget} can switch again in {}",
                     wait(until.saturating_duration_since(now))
                 )
             }
@@ -183,10 +188,10 @@ impl Refusals {
             })
     }
 
-    /// Why a steer is blocked now.
+    /// Why the chart cannot steer or reload now.
     pub(crate) fn blocked(&self) -> Option<String> {
         let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
-        blocked.map(|blocked| blocked.sentence(Instant::now()))
+        blocked.map(|blocked| blocked.sentence(CHART, Instant::now()))
     }
 
     /// What blocks a steer now, `None` once nothing does.
@@ -216,7 +221,7 @@ impl Refusals {
         }
         let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
         if let Some(blocked) = blocked {
-            return Some(blocked.sentence(Instant::now()));
+            return Some(blocked.sentence(CHART, Instant::now()));
         }
         chart.iter().find_map(|(p, held, cause)| {
             (*cause == Cause::Held && *p == product && !yields(*p, held, symbol)).then(|| {
@@ -405,7 +410,7 @@ mod tests {
         assert_eq!(
             r.why(DataProduct::Bars, "/MES").as_deref(),
             Some(
-                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; it can switch again in 40 s"
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; its chart can switch again in 40 s"
             )
         );
         r.block(Some(Blocked::Capped {
@@ -415,7 +420,7 @@ mod tests {
         assert_eq!(
             r.why(DataProduct::Bars, "/MES").as_deref(),
             Some(
-                "Robinhood Legend switched symbols 1000 times in 24 hours, Taji's cap; it can switch again in 3 h 5 min"
+                "Robinhood Legend switched symbols 1000 times in 24 hours, Taji's cap; its chart can switch again in 3 h 5 min"
             )
         );
     }

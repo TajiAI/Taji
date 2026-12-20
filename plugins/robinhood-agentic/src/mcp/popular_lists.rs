@@ -214,10 +214,11 @@ mod tests {
             [(1, "SYNA"), (2, "SYNB")]
         );
         assert_eq!(rows[0].knowable_utc, reference::knowable(None, None, 99));
-        crate::source::tests::holds(
+        crate::source::tests::holds_but(
             taji_plugin::vendor::brokerage::InstrumentClass::Equity,
             taji_plugin::vendor::brokerage::DataProduct::Screener,
             &rows,
+            crate::source::tests::SCAN,
         );
         assert!(check(&wrap(json!({"watchlists": []}))).is_err());
         assert!(super::rows(&lists(), 1).is_empty());
