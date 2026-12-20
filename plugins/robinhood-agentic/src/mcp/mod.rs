@@ -126,6 +126,7 @@ pub mod history;
 pub mod market;
 pub mod political_trades;
 pub mod poll;
+pub mod popular_lists;
 pub mod session;
 pub mod venue_reads;
 

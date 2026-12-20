@@ -437,6 +437,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     words: WORDS,
     market_wide: MARKET_WIDE,
     kinds: KINDS,
+    named_lists: mcp::popular_lists::NAMED_LISTS,
     details_from: DETAILS_FROM,
     // The window's prints outside the regular session are its `TradeETH` rows, overnight too.
     sessions: &[
@@ -557,7 +558,11 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         DataProduct::Search => plugin::Rows::Search(search_rows(raw, seen, crate::provider())),
         DataProduct::Fundamentals => plugin::Rows::Fundamentals(fundamentals_rows(raw, seen)),
         DataProduct::Earnings => plugin::Rows::Earnings(earnings_rows(raw, seen)),
-        DataProduct::Screener => plugin::Rows::Screener(screener_rows(raw, seen)),
+        DataProduct::Screener => {
+            let mut rows = screener_rows(raw, seen);
+            rows.extend(mcp::popular_lists::rows(raw, seen));
+            plugin::Rows::Screener(rows)
+        }
         DataProduct::PoliticalTrades => {
             plugin::Rows::PoliticalTrades(mcp::political_trades::rows(raw, seen))
         }
@@ -1065,7 +1070,7 @@ fn front_rows(raw: &Value, seen: i64) -> Vec<reference::instrument::Row> {
 }
 
 /// [`Raw::format`]s [`parse`] reads: every product [`raw_read`] keeps.
-const FORMATS: [&str; 7] = [
+const FORMATS: [&str; 8] = [
     market::CHAINS_FORMAT,
     market::SCREENER_FORMAT,
     market::SEARCH_FORMAT,
@@ -1073,6 +1078,7 @@ const FORMATS: [&str; 7] = [
     market::EARNINGS_FORMAT,
     market::INSTRUMENT_FORMAT,
     mcp::political_trades::FORMAT,
+    mcp::popular_lists::FORMAT,
 ];
 
 /// The products [`read`] leaves, answered raw where the store keeps them
@@ -1149,7 +1155,10 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
                     other.word()
                 ))),
             },
-            (Screener, Equity) => mcp::market::scans_raw(session, word("scan")).await,
+            (Screener, Equity) => match mcp::popular_lists::slug_of(word("list")) {
+                Some(slug) => mcp::popular_lists::raw(session, slug).await,
+                None => mcp::market::scans_raw(session, word("scan")).await,
+            },
             (PoliticalTrades, Equity) => {
                 let call = mcp::calls::PoliticianTrades::new(None, Some(symbol))
                     .map(DataCall::PoliticianTrades);
@@ -1229,6 +1238,10 @@ fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value
                 .iter()
                 .try_for_each(mcp::political_trades::check)
                 .map_err(words)?;
+            Vec::new()
+        }
+        mcp::popular_lists::FORMAT => {
+            mcp::popular_lists::check(frames.last().ok_or("no answer")?).map_err(words)?;
             Vec::new()
         }
         market::SEARCH_FORMAT => market::decode_search(&first(&frames)?, at_utc).map_err(words)?,
@@ -2392,6 +2405,51 @@ pub(crate) mod tests {
             (json!("quarterly"), json!(4))
         );
         assert_eq!(body["vendor"].as_array().map(Vec::len), Some(2));
+    }
+
+    /// A popular list's two frames parse to a body that keeps both, which the
+    /// typed rows read as the list's ranked equities.
+    #[test]
+    fn popular_lists_parse_keeps_both_frames_and_ranks_the_items() {
+        let wrap = |data: Value| json!({"result": {"structuredContent": {"data": data}}});
+        let pages: Vec<Bytes> = [
+            wrap(json!({"lists": [{"id": "id-1", "display_name": "Synthetic Movers"}]})),
+            wrap(json!({"items": [
+                {"object_type": "instrument", "symbol": "SYNA"},
+                {"object_type": "instrument", "symbol": "SYNB"}]})),
+        ]
+        .iter()
+        .map(|frame| Bytes::from(serde_json::to_vec(frame).unwrap()))
+        .collect();
+        let ask = Unit {
+            product: DataProduct::Screener,
+            class: InstrumentClass::Equity,
+            asked: None,
+            from: None,
+            to: None,
+            limit: None,
+            words: [(
+                "list".to_string(),
+                "robinhood-agentic:synthetic-movers".to_string(),
+            )]
+            .into(),
+            refresh: false,
+        };
+        let body = parse(mcp::popular_lists::FORMAT, &pages, &ask, SEEN).unwrap();
+        assert_eq!(body["vendor"].as_array().map(Vec::len), Some(2));
+        let plugin::Rows::Screener(rows) =
+            typed_rows(DataProduct::Screener, &body["vendor"][1], SEEN)
+        else {
+            panic!("screener rows")
+        };
+        assert_eq!(
+            rows.iter().map(|r| r.symbol.as_str()).collect::<Vec<_>>(),
+            ["SYNA", "SYNB"]
+        );
+        assert_eq!(
+            mcp::popular_lists::slug_of(ask.words.get("list").map(String::as_str)),
+            Some("synthetic-movers")
+        );
     }
 
     /// The rest of what it reads, through the decoders each read runs, off frames
