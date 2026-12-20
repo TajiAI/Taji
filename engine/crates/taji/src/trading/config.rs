@@ -177,7 +177,11 @@ mod tests {
         let option = order(
             Instrument::Option {
                 root: "SPY".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
+                expiry: taji_types::clock::now()
+                    .in_tz("America/New_York")
+                    .expect("New York")
+                    .date()
+                    .saturating_add(jiff::Span::new().years(1)),
                 strike: Decimal::new(500, 0),
                 right: OptionRight::Call,
             },
