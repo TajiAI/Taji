@@ -62,7 +62,7 @@ import { COMPUTED, figureReads, fitOfValue, numberedDrawings, numberedProfile, p
 import { applyBar, bandIds, boxMethod, BRICKED, brickKey, byBinding, priceLike, styleWords, toMarks, toSeries, unblended, unitFormat, valueColour, volume, withValues, type BoxMethod, type HLine, type Indicator, type ValuesRead } from "./marks";
 import { axisTick, fmtPrice, groupText, grouped, legWords, orderTick, orderedItem, precision, spell, spreadOf, units, type KernelInstrument, specOf } from "@taji/kit/chart/instrument";
 import { asking, atOrAfter, carryOf, covers, echoOf, heldAt, indexOf, keyedIndex, keyedOf, rangePost, timeAt, type Keyed, type RangeAsk } from "./frame";
-import { AUTO_REST_MS, autoStep, burst, commitBurst, DETENT_HOLD, detent, holdAtEdge, holdsOld, holdsTimeframe, landOn, lives, pushed, rungRatio, seriesOf, sessionSwitch, warmRungs, type Switch } from "./autozoom";
+import { AUTO_REST_MS, autoStep, burst, commitBurst, DETENT_HOLD, detent, holdAtEdge, holdsOld, landOn, lives, pushed, rungRatio, seriesOf, sessionSwitch, warmRungs, type Switch } from "./autozoom";
 import AutoGate, { type Gate, GATE_HOLD_MS, haptic } from "./AutoGate";
 import { DEFAULT_SPACING, rangeFrame, TimeScale } from "./timescale";
 import { minMax, shownSpan, widened } from "./minmax";
@@ -1522,12 +1522,12 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const burstRest = useRef<(spacing: number, at: number) => void>(() => {});
   burstRest.current = (spacing, at) => {
     // A push that rests short of the switch springs back to the edge and switches nothing; with no rung past it, nothing holds.
-    const { rest, switches } = nearSwitch(spacing) ? commitBurst(burstBegan.current, spacing, look.auto_min_px, look.auto_max_px) : { rest: spacing, switches: true };
+    const rest = nearSwitch(spacing) ? commitBurst(burstBegan.current, spacing, look.auto_min_px, look.auto_max_px) : spacing;
     if (rest !== spacing) {
       time.zoom(rest / time.spacing, at);
       cameraMove(true, true);
     }
-    if (switches) autoZoom.current(at, rest);
+    autoZoom.current(at, rest);
     gateRest();
   };
   const [wheelBurst] = useState(() => burst(AUTO_REST_MS, (spacing, at) => burstRest.current(spacing, at)));
@@ -1657,8 +1657,8 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     if (!act) return;
     const before = time.spacing;
     let zoom = "pan" in act ? 1 : act.zoom;
-    // ⌥ zooms on this timeframe up to the scale's own clamps: no detent, no burst, no switch.
-    if (e.altKey && !("pan" in act)) {
+    // A bare zoom stays on this timeframe up to the scale's own clamps: no detent, no burst, no switch. ⌥ zooms across timeframes.
+    if (!e.altKey && !("pan" in act)) {
       wheelBurst.cancel();
       time.zoom(zoom, act.at);
       cameraMove(true, true);
@@ -1686,7 +1686,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     // A switch in flight takes each step's anchor at once; else the switch waits for the burst's rest.
     if (switched.current) return autoZoom.current(act.at);
     wheelBurst.step(before, zoom, time.spacing, act.at);
-    gateAt(holdsTimeframe(burstBegan.current, look.auto_min_px, look.auto_max_px) ? null : nearSwitch(wheelBurst.spacing ?? time.spacing));
+    gateAt(nearSwitch(wheelBurst.spacing ?? time.spacing));
   };
   useEffect(() => {
     const box = overlay.current;

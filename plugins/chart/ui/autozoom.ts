@@ -113,21 +113,16 @@ export function restAt(spacing: number, min: number, max: number): number {
   return spacing < min ? min : spacing > max ? max : spacing;
 }
 
-/** Whether a burst that began at `began` px holds its timeframe: it began strictly outside the band, where a ⌥ zoom can leave the bar. */
-export const holdsTimeframe = (began: number, min: number, max: number) => began < min || began > max;
-
 /**
- * A wheel burst's end, which `began` at a bar width and rests at `spacing`: where it leaves the bar and whether its
- * switch fires. A burst that `holdsTimeframe` is not sprung back; one that began at the edge pushes as `restAt`.
+ * Where a ⌥ wheel burst, which `began` at a bar width and rests at `spacing`, leaves the bar, its switch then taken from
+ * there. One that began strictly outside the band, where a bare zoom leaves the bar, is not sprung back; one that began
+ * inside pushes as `restAt`.
  */
-export function commitBurst(began: number, spacing: number, min: number, max: number): { rest: number; switches: boolean } {
-  if (holdsTimeframe(began, min, max)) return { rest: spacing, switches: false };
-  return { rest: restAt(spacing, min, max), switches: true };
-}
+export const commitBurst = (began: number, spacing: number, min: number, max: number): number => (began < min || began > max ? spacing : restAt(spacing, min, max));
 
-/** The line under the gate: the bypass and the toggle, their keys as this platform prints them. */
+/** The line under the gate, which only a ⌥ zoom opens: the bare wheel's bypass and the toggle, its key as this platform prints it. */
 export const gateHint = (onMac = mac()) =>
-  `${keyLabel("scrollZoom", onMac)} to zoom without switching · ${keyLabel("autoTimeframe", onMac)} or open chart settings to turn off auto timeframe`;
+  `Scroll alone to zoom without switching · ${keyLabel("autoTimeframe", onMac)} or open chart settings to turn off auto timeframe`;
 
 /** A wheel burst is over, and its switch fires, once no wheel event has come for this long. */
 export const AUTO_REST_MS = 120;

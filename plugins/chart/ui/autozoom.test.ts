@@ -1,5 +1,5 @@
 import { expect, jest, test } from "bun:test";
-import { autoStep, burst, DETENT_HOLD, detent, commitBurst, gateHint, holdAtEdge, holdsLanding, holdsOld, holdsTimeframe, landOn, landing, lives, PUSH, pushed, restAt, rungRatio, seriesOf, sessionSwitch, warmRungs } from "./autozoom";
+import { autoStep, burst, DETENT_HOLD, detent, commitBurst, gateHint, holdAtEdge, holdsLanding, holdsOld, landOn, landing, lives, PUSH, pushed, restAt, rungRatio, seriesOf, sessionSwitch, warmRungs } from "./autozoom";
 import { indexOf, timeAt } from "./frame";
 import type { Row } from "@taji/plugin";
 import { TimeScale } from "./timescale";
@@ -378,24 +378,22 @@ test("a push must carry the bar past the edge by PUSH to switch, else it springs
   expect(restAt(1.5, 1.5, 30)).toBe(1.5);
 });
 
-test("a plain burst begun outside the band holds its timeframe and is not sprung back; one begun at the edge pushes", () => {
-  // A ⌥ zoom left the bar at 1.0 px under a 1.5 floor.
-  expect(holdsTimeframe(1.0, 1.5, 30)).toBe(true);
-  expect(holdsTimeframe(35, 1.5, 30)).toBe(true);
-  expect(commitBurst(1.0, 0.9, 1.5, 30)).toEqual({ rest: 0.9, switches: false });
-  expect(commitBurst(1.0, 1.1, 1.5, 30)).toEqual({ rest: 1.1, switches: false });
-  expect(commitBurst(35, 40, 1.5, 30)).toEqual({ rest: 40, switches: false });
-  // Exactly the edge is inside: a push short of PUSH springs back, a full push switches.
-  expect(holdsTimeframe(1.5, 1.5, 30)).toBe(false);
-  expect(commitBurst(1.5, 1.5 * 0.8, 1.5, 30)).toEqual({ rest: 1.5, switches: true });
-  expect(commitBurst(1.5, 1.5 * 0.65, 1.5, 30)).toEqual({ rest: 1.5 * 0.65, switches: true });
-  expect(commitBurst(30, 30 / 0.65, 1.5, 30)).toEqual({ rest: 30 / 0.65, switches: true });
-  expect(commitBurst(6, 6, 1.5, 30)).toEqual({ rest: 6, switches: true });
+test("a ⌥ burst begun outside the band is not sprung back, so it switches from where it rests; one begun at the edge pushes", () => {
+  // A bare zoom left the bar at 1.0 px under a 1.5 floor.
+  expect(commitBurst(1.0, 0.9, 1.5, 30)).toBe(0.9);
+  expect(commitBurst(1.0, 1.1, 1.5, 30)).toBe(1.1);
+  expect(autoStep(commitBurst(1.0, 1.1, 1.5, 30), "1m", LADDER, 1.5, 30, () => 5)).toBe("5m");
+  expect(commitBurst(35, 40, 1.5, 30)).toBe(40);
+  // Exactly the edge is inside: a push short of PUSH springs back, a full push stays past it.
+  expect(commitBurst(1.5, 1.5 * 0.8, 1.5, 30)).toBe(1.5);
+  expect(commitBurst(1.5, 1.5 * 0.65, 1.5, 30)).toBe(1.5 * 0.65);
+  expect(commitBurst(30, 30 / 0.65, 1.5, 30)).toBe(30 / 0.65);
+  expect(commitBurst(6, 6, 1.5, 30)).toBe(6);
 });
 
 test("the hint under the gate prints its keys per platform", () => {
-  expect(gateHint(true)).toBe("⌥ Scroll to zoom without switching · ⌘ Double tap or open chart settings to turn off auto timeframe");
-  expect(gateHint(false)).toBe("Alt + Scroll to zoom without switching · Ctrl + Double tap or open chart settings to turn off auto timeframe");
+  expect(gateHint(true)).toBe("Scroll alone to zoom without switching · ⌘ Double tap or open chart settings to turn off auto timeframe");
+  expect(gateHint(false)).toBe("Scroll alone to zoom without switching · Ctrl + Double tap or open chart settings to turn off auto timeframe");
 });
 
 /** A history `n` half-hours long, as a future's ETH and RTH views are. */
