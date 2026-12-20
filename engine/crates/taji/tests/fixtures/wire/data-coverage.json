@@ -2144,7 +2144,9 @@
           "tradable",
           "shortable",
           "fractionable",
-          "halted"
+          "halted",
+          "marginable",
+          "listed_date"
         ],
         "news": [
           "summary",
@@ -2187,7 +2189,11 @@
           "class"
         ],
         "statistics": [
-          "iv"
+          "iv",
+          "fee_rate"
+        ],
+        "status": [
+          "is_short_restricted"
         ]
       },
       "grant": null,
@@ -2251,6 +2257,8 @@
           "news",
           "instrument",
           "details",
+          "status",
+          "statistics",
           "statistics"
         ],
         "live": [
@@ -2276,6 +2284,7 @@
       "with_option": {
         "news": "with Robinhood Legend on",
         "statistics": "with Robinhood Legend on",
+        "status": "with Robinhood Legend on",
         "trades": "with Robinhood Legend on"
       }
     },
@@ -2391,8 +2400,14 @@
           "vwap",
           "trade_count"
         ],
+        "details": [
+          "session_hours",
+          "session_time_zone"
+        ],
         "instrument": [
-          "class"
+          "class",
+          "kind",
+          "exchange"
         ]
       },
       "grant": null,
@@ -2432,7 +2447,8 @@
       "reads": {
         "history": [
           "bars",
-          "instrument"
+          "instrument",
+          "details"
         ],
         "live": [
           "bars",
@@ -2449,6 +2465,7 @@
       "with_option": {
         "bars": "with Robinhood Legend on",
         "depth": "with Robinhood Legend on",
+        "details": "with Robinhood Legend on",
         "instrument": "with Robinhood Legend on",
         "quotes": "with Robinhood Legend on",
         "trades": "with Robinhood Legend on"

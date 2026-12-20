@@ -718,6 +718,20 @@
         {
           "cost": "free",
           "from": null,
+          "history": "range",
+          "link": "robinhood-agentic"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "status",
+      "sources": []
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
           "history": "today",
           "link": "tradestation"
         },

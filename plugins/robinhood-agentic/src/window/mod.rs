@@ -24,6 +24,7 @@
 //! reload, three misses in a row drift; an option trades contract in it the page does not draw for 30 s is refused,
 //! then lapsed.
 
+pub(crate) mod bodies;
 pub(crate) mod cdp;
 pub(crate) mod chart;
 pub(crate) mod dxlink;
@@ -4697,7 +4698,13 @@ pub(crate) mod tests {
                 &"continuous:@MES".to_string()
             )]
         );
-        crate::source::tests::holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
+        // The page subscribes no dxLink spelling of `/MES` here (`bodies`' tests do).
+        crate::source::tests::holds_but(
+            InstrumentClass::Future,
+            DataProduct::Instrument,
+            &rows,
+            &["exchange"],
+        );
         assert!(read(&es).await.is_err(), "another future");
         shared.stop();
         assert!(read(&mes).await.is_err(), "the window off");

@@ -61021,7 +61021,8 @@
           "effect": "read",
           "only": {
             "kind": [
-              "ibkr"
+              "ibkr",
+              "robinhood-agentic"
             ],
             "period": [
               "ibkr"

@@ -38,6 +38,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | statistics | history | — | databento, alpaca, ibkr, massive, unusual-whales, tradestation, robinhood-agentic |
 | equity | imbalance | history | — | databento |
 | equity | imbalance | live | — | massive, ibkr |
+| equity | status | history | — | robinhood-agentic |
 | equity | status | now | — | ibkr |
 | equity | status | live | — | massive, ibkr, alpaca |
 | equity | instrument | history | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |

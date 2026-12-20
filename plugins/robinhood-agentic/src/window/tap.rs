@@ -1,6 +1,7 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
 //! their live rows, its `Quote`, `Trade` and `TradeETH` rows, its `Order` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
-//! the robinhood.com scripts the page loaded (Legend's build), and the newest body of each asset-insights read.
+//! the robinhood.com scripts the page loaded (Legend's build), and the newest body of each asset-insights or symbol-load
+//! read it keeps.
 //! No I/O and no clock: the caller passes the time.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -27,11 +28,16 @@ pub(crate) const FEED: &str = "/feed/instrument/";
 pub(crate) const EARNINGS: &str = "/marketdata/earnings/";
 /// A pair's market cap, 52-week range and description, by pair id.
 pub(crate) const FOREX: &str = "/marketdata/forex/fundamentals/";
-const BODIES: [(&str, &str); 3] = [
-    ("dora.robinhood.com", FEED),
-    ("api.robinhood.com", EARNINGS),
-    ("api.robinhood.com", FOREX),
-];
+/// Equities' instrument rows, by the `ids` the query lists.
+pub(crate) const INSTRUMENTS: &str = "/instruments/";
+/// An equity's borrow fee and inventory (`/instruments/<id>/shorting/`), by instrument id.
+pub(crate) const SHORTING: &str = "/shorting/";
+/// Equities' short-sale restriction, by the `ids` the query lists.
+pub(crate) const SSR: &str = "/marketdata/equities/ssr/v1/";
+/// Futures contracts' roll schedule, by the `productIds` the query lists.
+pub(crate) const ROLLS: &str = "/arsenal/v1/futures/atc_schedule";
+/// A futures contract's sessions on one date (`<prefix><contract id>/<date>`), by contract id.
+pub(crate) const SESSIONS: &str = "/arsenal/v1/futures/trading_sessions/";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Out {
@@ -166,6 +172,11 @@ impl Tap {
     pub(crate) fn loaded(&self, prefix: &str, id: &str) -> Option<(&str, u64)> {
         let (body, at) = self.bodies.get(prefix)?.get(id)?;
         Some((body, *at))
+    }
+
+    /// Every body kept under `prefix`, with when it was received.
+    pub(crate) fn kept(&self, prefix: &str) -> impl Iterator<Item = (&str, u64)> {
+        (self.bodies.get(prefix).into_iter().flatten()).map(|(_, (body, at))| (body.as_str(), *at))
     }
 
     /// When the last md frame was received.
@@ -465,18 +476,34 @@ pub(crate) fn attributes(symbol: &str) -> impl Iterator<Item = &str> {
 /// The `(prefix, id)` a body read from `url` is kept under; `None` for a url no prefix lists.
 fn body_key(url: &str) -> Option<(&'static str, String)> {
     let (host, path) = host_path(url)?;
-    let &(_, prefix) = BODIES
-        .iter()
-        .find(|(h, p)| *h == host && path.starts_with(p))?;
-    let id = if prefix == EARNINGS {
-        let query = url.split_once('?')?.1.split('#').next()?;
-        let instrument = query
-            .split('&')
-            .find_map(|kv| kv.strip_prefix("instrument="))?;
-        // The query names the instrument by its id or by its url.
-        instrument.trim_end_matches('/').rsplit('/').next()?
-    } else {
-        path[prefix.len()..].split('/').next()?
+    let query = url
+        .split_once('?')
+        .map_or("", |(_, q)| q.split('#').next().unwrap_or(q));
+    let param =
+        |name: &str| (query.split('&')).find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='));
+    let segment = |prefix: &str| path[prefix.len()..].split('/').next();
+    let (prefix, id) = match host {
+        "dora.robinhood.com" if path.starts_with(FEED) => (FEED, segment(FEED)?),
+        "api.robinhood.com" => match path {
+            // The query names the instrument by its id or by its url.
+            p if p.starts_with(EARNINGS) => (
+                EARNINGS,
+                param("instrument")?
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()?,
+            ),
+            p if p.starts_with(FOREX) => (FOREX, segment(FOREX)?),
+            INSTRUMENTS => (INSTRUMENTS, param("ids")?),
+            SSR => (SSR, param("ids")?),
+            p if p.trim_end_matches('/') == ROLLS => (ROLLS, param("productIds")?),
+            p if p.starts_with(SESSIONS) => (SESSIONS, segment(SESSIONS)?),
+            p if p.starts_with(INSTRUMENTS) && p.ends_with(SHORTING) => {
+                (SHORTING, segment(INSTRUMENTS)?)
+            }
+            _ => return None,
+        },
+        _ => return None,
     };
     (!id.is_empty()).then(|| (prefix, id.to_string()))
 }
@@ -1151,6 +1178,58 @@ mod tests {
         let url = format!("https://api.robinhood.com/marketdata/forex/fundamentals/{ID}/");
         answered(&mut tap, "X1", "Fetch", 200, &url);
         assert_eq!(finished(&mut tap, "X1"), wants("X1", FOREX, ID));
+    }
+
+    #[test]
+    fn symbol_load_bodies_are_keyed_by_their_query_or_path_id() {
+        let mut tap = Tap::default();
+        let api = "https://api.robinhood.com";
+        for (rid, url, prefix, key) in [
+            (
+                "I1",
+                format!("{api}/instruments/?ids={ID}"),
+                INSTRUMENTS,
+                ID,
+            ),
+            (
+                "S1",
+                format!("{api}/instruments/{ID}/shorting/"),
+                SHORTING,
+                ID,
+            ),
+            (
+                "R1",
+                format!("{api}/marketdata/equities/ssr/v1/?ids={ID}"),
+                SSR,
+                ID,
+            ),
+            (
+                "A1",
+                format!("{api}/arsenal/v1/futures/atc_schedule?productIds={ID}"),
+                ROLLS,
+                ID,
+            ),
+            (
+                "T1",
+                format!("{api}/arsenal/v1/futures/trading_sessions/{ID}/2026-12-21"),
+                SESSIONS,
+                ID,
+            ),
+        ] {
+            answered(&mut tap, rid, "Fetch", 200, &url);
+            assert_eq!(finished(&mut tap, rid), wants(rid, prefix, key), "{url}");
+        }
+        for (rid, url) in [
+            ("N1", format!("{api}/instruments/{ID}/")),
+            ("N2", format!("{api}/instruments/?symbol=AAPL")),
+            (
+                "N3",
+                format!("https://bonfire.robinhood.com/instruments/{ID}/shorting/"),
+            ),
+        ] {
+            answered(&mut tap, rid, "Fetch", 200, &url);
+            assert!(finished(&mut tap, rid).is_empty(), "{url}");
+        }
     }
 
     #[test]
