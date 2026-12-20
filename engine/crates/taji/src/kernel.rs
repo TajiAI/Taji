@@ -2908,6 +2908,7 @@ impl App {
                     existing: vault::session(),
                     password: password.map(Zeroizing::new),
                     device,
+                    dev: self.dev_unlock,
                 };
                 ("vault/mint", derive)
             }
@@ -21215,6 +21216,62 @@ mod vault_derive_tests {
             Some(crate::entitlements::link::AccountState::Connecting),
             "the opened vault boots the rows"
         );
+    }
+
+    /// A mint under `TAJI_DEV_UNLOCK` needs no device from then on: the next
+    /// boot opens the vault with every device call failing.
+    #[test]
+    fn a_dev_mint_opens_at_the_next_boot_with_no_device() {
+        use crate::entitlements::device;
+        let sealed = Sealed::fresh();
+        let dir = sealed.dir.path();
+        let fake = std::sync::Arc::new(device::Fake {
+            proved: Err(device::DeviceError::Unavailable),
+            derived: Err(device::DeviceError::Unavailable),
+            proves: 0.into(),
+        });
+        device::set_fake(Some(std::sync::Arc::clone(&fake)));
+        let mut minting = rig();
+        minting.app.dev_unlock = true;
+        let reply = minting.app.vault_derive(LinkVerb::Mint {
+            password: Some(PASSWORD.into()),
+            device: false,
+        });
+        assert_eq!(settle(&mut minting, reply).0, 200);
+        vault::lock_session();
+
+        let mut booted = rig();
+        booted.app.dev_unlock = true;
+        booted.app.dev_unlock_at_boot();
+        taji_types::testing::until("the unlock landed", || {
+            let _ = booted.app.pass(&booted.events);
+            booted.app.vaulting.in_flight().is_none()
+        });
+        device::set_fake(None);
+        assert_eq!(vault::state_at(dir), VaultState::Unlocked);
+        assert_eq!(fake.proves.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A mint without `TAJI_DEV_UNLOCK` keeps nothing: a boot under it opens
+    /// nothing, the vault left to the device or the password.
+    #[test]
+    fn a_mint_without_dev_keeps_nothing() {
+        let sealed = Sealed::fresh();
+        let dir = sealed.dir.path();
+        let mut minting = rig();
+        let reply = minting.app.vault_derive(LinkVerb::Mint {
+            password: Some(PASSWORD.into()),
+            device: false,
+        });
+        assert_eq!(settle(&mut minting, reply).0, 200);
+        vault::lock_session();
+        assert!(!vault::dev_unlock_kept(dir));
+
+        let mut booted = rig();
+        booted.app.dev_unlock = true;
+        booted.app.dev_unlock_at_boot();
+        assert!(booted.app.vaulting.in_flight().is_none(), "no unlock began");
+        assert_eq!(vault::state_at(dir), VaultState::Locked);
     }
 
     /// A lock posted while the device asks wins: answered at once, and the

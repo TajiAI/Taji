@@ -99,7 +99,7 @@ TAJI_HEADLESS=1 taji
 
 ### `TAJI_DEV_UNLOCK`
 
-`1`, with `TAJI_STATE_DIR` set, keeps the vault's device secret in `<state dir>/secrets/dev-unlock` at the next Touch ID or Windows Hello unlock, and opens the vault from it at every later boot, headless or windowed, and at every later device unlock, with no prompt. A new device slot or a forgotten vault removes the file, and a secret the slot refuses is removed and the next unlock asks the device. The file opens the vault to anything that reads the state dir, so never set it on the state that holds real money's links. A live link still asks you at the device.
+`1`, with `TAJI_STATE_DIR` set, keeps the vault's device secret in `<state dir>/secrets/dev-unlock` at the next Touch ID or Windows Hello unlock, and opens the vault from it at every later boot, headless or windowed, and at every later device unlock, with no prompt. A vault sealed while it is set gets a software device slot in place of Touch ID or Windows Hello, its secret written to the file at once, so that state never asks the device: a live link on it is refused `no_device` until you enroll a device, which replaces the slot. A new device slot or a forgotten vault removes the file, and a secret the slot refuses is removed and the next unlock asks the device. The file opens the vault to anything that reads the state dir, so never set it on the state that holds real money's links. A live link still asks you at the device.
 
 Default: unset. Any value but `1` is unset; set without `TAJI_STATE_DIR`, it is ignored with a warning, so your own state never keeps the file.
 
