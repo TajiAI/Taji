@@ -30,6 +30,7 @@ pub const EXCLUDED: &[(&str, Why)] = &[
     ("agent/delete", Why::Agent),
     ("agent/pin", Why::Agent),
     ("agent/move", Why::Agent),
+    ("agent/sign_in", Why::Agent),
     (
         "/read/agent/wakes",
         Why::Elsewhere("taji --lib wire::wakes"),

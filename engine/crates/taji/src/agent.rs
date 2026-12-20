@@ -1962,14 +1962,20 @@ impl Agent {
     /// its page read, that page opened again; while its page is unread,
     /// nothing more. 200 `SignIn`, framed `changed agent/adapters`.
     pub fn sign_in(&self, body: SignInAsk) -> Reply {
-        let Some(agent) = (ADAPTERS.iter()).find(|agent| agent.id == body.agent && agent.browser_login)
+        let Some(agent) =
+            (ADAPTERS.iter()).find(|agent| agent.id == body.agent && agent.browser_login)
         else {
             return Reply::refusal(
                 Code::BadAsk,
                 "agent is one whose sign-in opens in the browser",
             );
         };
-        let run = self.sign_ins.lock().expect("sign-ins lock").get(agent.id).cloned();
+        let run = self
+            .sign_ins
+            .lock()
+            .expect("sign-ins lock")
+            .get(agent.id)
+            .cloned();
         match run {
             Some(SignIn {
                 state: SignInState::Opening,
@@ -5401,8 +5407,14 @@ fn run_sign_in(
         .stderr(std::process::Stdio::piped());
     let (mut child, group) = lead(&mut command)?;
     let streams: [Option<Box<dyn Read + Send>>; 2] = [
-        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
-        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
+        child
+            .stdout
+            .take()
+            .map(|out| Box::new(out) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|err| Box::new(err) as Box<dyn Read + Send>),
     ];
     let opening = SignIn {
         state: SignInState::Opening,
@@ -5415,7 +5427,10 @@ fn run_sign_in(
         .map(|stream| {
             let (runs, changes, last) = (runs.clone(), changes.clone(), last.clone());
             std::thread::spawn(move || {
-                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                for line in std::io::BufReader::new(stream)
+                    .lines()
+                    .map_while(Result::ok)
+                {
                     let opened = sign_in_url(&line).filter(|_| {
                         runs.lock().expect("sign-ins lock")[agent].state == SignInState::Opening
                     });
@@ -10316,7 +10331,9 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             runs.lock().unwrap()["codex"],
             SignIn {
                 state: SignInState::Landed,
-                url: Some("https://auth.openai.com/oauth/authorize?response_type=code&state=s".into()),
+                url: Some(
+                    "https://auth.openai.com/oauth/authorize?response_type=code&state=s".into()
+                ),
                 why: None,
             }
         );
@@ -10350,16 +10367,26 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
         let state = tempfile::tempdir().unwrap();
         let codex = codex_native(&CODEX.home(state.path())).unwrap();
         std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
-        std::fs::write(&codex, format!("#!/bin/sh\n[ \"$1\" = login ] || exit 2\n{CODEX_LOGIN}\n")).unwrap();
-        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        std::fs::write(
+            &codex,
+            format!("#!/bin/sh\n[ \"$1\" = login ] || exit 2\n{CODEX_LOGIN}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
         let changes = Stamper::booted();
         let mut heard = changes.subscribe();
         let agent = Agent::new(state.path().to_path_buf(), 0).changes(changes);
-        let offers = |agent: &Agent| -> Value { serde_json::from_slice(&agent.adapters().body).unwrap() };
+        let offers =
+            |agent: &Agent| -> Value { serde_json::from_slice(&agent.adapters().body).unwrap() };
         assert_eq!(offers(&agent)[1]["sign_in"], Value::Null);
-        let refused = agent.sign_in(SignInAsk { agent: "claude".into() });
+        let refused = agent.sign_in(SignInAsk {
+            agent: "claude".into(),
+        });
         assert_eq!(refused.status, 400);
-        let reply = agent.sign_in(SignInAsk { agent: "codex".into() });
+        let reply = agent.sign_in(SignInAsk {
+            agent: "codex".into(),
+        });
         assert_eq!(reply.status, 200);
         while offers(&agent)[1]["sign_in"]["state"] != "landed" {
             heard.blocking_recv().unwrap();

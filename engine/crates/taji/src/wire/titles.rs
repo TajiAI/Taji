@@ -284,7 +284,10 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("POST /verb/agent/pin", "Pin an agent chat"),
     ("POST /verb/agent/prompt", "Send an agent prompt"),
     ("POST /verb/agent/rename", "Rename an agent chat"),
-    ("POST /verb/agent/sign_in", "Sign in to an agent in the browser"),
+    (
+        "POST /verb/agent/sign_in",
+        "Sign in to an agent in the browser",
+    ),
     ("POST /verb/agent/start", "Start an agent chat"),
     ("POST /verb/agent/stop", "Stop an agent chat"),
     ("POST /verb/agent/unqueue", "Remove a queued agent message"),
