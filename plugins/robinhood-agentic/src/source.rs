@@ -133,8 +133,8 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
 /// hold each to its decoder ([`taji_plugin::vendor::assert_fills`]). Each field
 /// is one a tool's `outputSchema` states (`mcp::market`'s module doc) or a Legend window body does
 /// (`window::snapshot`). Its bars fill
-/// none (no vwap or count), the window's candles do; nor does a scan: its columns are the user's own, so
-/// every `screener` figure stays null.
+/// none (no vwap or count), the window's candles do; a scan fills the figures `screener` names that its columns, which are the
+/// user's own, include under the default display names.
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Crypto,
@@ -224,6 +224,11 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "popularity",
             "reactions",
         ],
+    ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Screener,
+        &["name", "last", "change", "change_pct", "volume"],
     ),
     // Only `income` rows state a period's end and fiscal year; `analyst` and `float` are one snapshot each.
     (
@@ -2840,7 +2845,21 @@ pub(crate) mod tests {
             {"ticker": "A"}, {"instrument_id": "x"}, {"ticker": "B"}]}}));
         let rows = screener_rows(&scan, SEEN);
         assert_eq!(rows.iter().map(|r| r.rank).collect::<Vec<_>>(), [1, 2]);
+        assert!(rows.iter().all(|r| r.last.is_none() && r.volume.is_none()));
+        let scan = wrap(json!({"result": {"results": [{
+            "ticker": "A", "instrument_id": "i-1", "instrument_type": "EQUITY",
+            "columns": {"Symbol": "A", "Name": "A Corp", "Last": "10.50", "Net change": "-0.25",
+                "% Change": "-0.0233", "Volume": "1.0186e+08"}}]}}));
+        let rows = screener_rows(&scan, SEEN);
         holds(InstrumentClass::Equity, DataProduct::Screener, &rows);
+        assert_eq!(
+            (rows[0].name.as_deref(), rows[0].last, rows[0].change),
+            (Some("A Corp"), Some(d("10.50")), Some(d("-0.25")))
+        );
+        assert_eq!(
+            (rows[0].change_pct, rows[0].volume),
+            (Some(d("-2.33")), Some(d("101860000")))
+        );
         let book = wrap(
             json!({"books": [{"symbol": "A", "updated_at": "2026-01-02T15:00:00Z",
             "bids": [{"price": "2", "quantity": 1}, {"quantity": 1}, {"price": "1", "quantity": 1}]}]}),
@@ -3031,7 +3050,9 @@ pub(crate) mod tests {
 
         let [annual, quarterly] = financials();
         let analyst = json!({"results": [{"symbol": "AAPL", "ratings": {
-            "mean_price_target": "300.50", "updated_at": "2026-11-01T00:00:00Z"}}]});
+            "mean_price_target": "300.50", "high_price_target": "350.00",
+            "low_price_target": "250.00", "num_buy_ratings": 30, "num_hold_ratings": 8,
+            "num_sell_ratings": 2, "updated_at": "2026-11-01T00:00:00Z"}}]});
         let float = json!({"results": [{"symbol": "AAPL", "float": "1000000000.000000"}]});
         let rows: Vec<_> = [&annual, &quarterly, &analyst, &float]
             .into_iter()
@@ -3041,7 +3062,22 @@ pub(crate) mod tests {
         assert!(
             kinds.contains(&FundamentalKind::Analyst) && kinds.contains(&FundamentalKind::Float)
         );
-        assert!(rows.iter().any(|r| r.line == Some(Line::TargetPrice)));
+        let analysts: Vec<_> = rows
+            .iter()
+            .filter(|r| r.kind == Some(FundamentalKind::Analyst))
+            .map(|r| (r.line, r.value))
+            .collect();
+        assert_eq!(
+            analysts,
+            [
+                (Some(Line::TargetPrice), Some(d("300.50"))),
+                (Some(Line::TargetHigh), Some(d("350.00"))),
+                (Some(Line::TargetLow), Some(d("250.00"))),
+                (Some(Line::AnalystBuy), Some(d("30"))),
+                (Some(Line::AnalystHold), Some(d("8"))),
+                (Some(Line::AnalystSell), Some(d("2"))),
+            ]
+        );
         holds(equity, DataProduct::Fundamentals, &rows);
 
         let found = search_rows(

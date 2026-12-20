@@ -2155,6 +2155,13 @@
           "last",
           "volume"
         ],
+        "screener": [
+          "name",
+          "last",
+          "change",
+          "change_pct",
+          "volume"
+        ],
         "search": [
           "provider",
           "name",

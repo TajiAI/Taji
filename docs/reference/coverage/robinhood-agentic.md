@@ -179,6 +179,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity instrument: class, tradable, shortable, fractionable, halted
 - equity news: summary, url, author, source, image_url, category, kind, popularity, reactions
 - equity quotes: bid, ask, last, volume
+- equity screener: name, last, change, change_pct, volume
 - equity search: provider, name, class
 - index quotes: last
 - index search: provider, name, class
