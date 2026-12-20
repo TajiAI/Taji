@@ -1,6 +1,6 @@
 //! A live option chain: one expiry's contracts listed by [`AgenticChain`],
 //! narrowed to the ask's `right` and strikes, held in the poll's option
-//! rotation behind the held quote contracts ([`RhPoller::subscribe_chain`]) and,
+//! rotation beside the held quote contracts ([`RhPoller::subscribe_chain`]) and,
 //! with the Legend window seated, in its stream ([`WindowStream::hold_chain`]).
 //! A contract in the window's view pushes its quote, prints, greeks and open
 //! interest and leaves the rotation; the rest are polled (Decision 8). Each
@@ -71,16 +71,11 @@ pub(super) async fn chain_live(
             ),
         };
     }
-    let pushed = window.map(|w| {
-        let contracts: Vec<Subject> = (ids.iter())
-            .filter_map(|(occ, _)| Some(Subject::Instrument(Instrument::of_symbol(occ)?)))
-            .collect();
-        w.hold_chain(&contracts)
-    });
+    let pushed = window.map(|w| pushed_by_line(w, &ids));
     let polled = (poller.subscribe_chain(&ids).into_iter().enumerate())
         .map(|(i, rx)| (i, rows(rx).map(Update::Polled).boxed()));
     // A window's receiver ends with its stream, which leaves the poll's rows; only the poll's end ends the chain.
-    let pushed = (pushed.into_iter().flatten().enumerate()).map(|(i, rx)| {
+    let pushed = (pushed.into_iter().flatten()).map(|(i, rx)| {
         let rows = rows(rx).map(Update::Pushed);
         (i, rows.chain(futures_util::stream::pending()).boxed())
     });
@@ -90,6 +85,20 @@ pub(super) async fn chain_live(
     })
     .await
     .unwrap_or_else(|| TickEvent::Lapsed("the robinhood-agentic poll ended".into()))
+}
+
+/// The window's receiver of each contract of `ids` an instrument spells, beside its line's index.
+fn pushed_by_line(
+    window: &WindowStream,
+    ids: &[(String, String)],
+) -> Vec<(usize, broadcast::Receiver<Pushed>)> {
+    let (lines, contracts): (Vec<usize>, Vec<Subject>) = (ids.iter().enumerate())
+        .filter_map(|(i, (occ, _))| Some((i, Subject::Instrument(Instrument::of_symbol(occ)?))))
+        .unzip();
+    lines
+        .into_iter()
+        .zip(window.hold_chain(&contracts))
+        .collect()
 }
 
 /// One contract of a live chain: its listing and the row last sent.
@@ -561,6 +570,36 @@ mod tests {
             matches!(&frame, TickEvent::Shut(row) if *row == format!("{occ} Some(1.25)")),
             "{frame:?}"
         );
+    }
+
+    /// A contract no instrument spells holds no window receiver, and the next contract's rows reach its own line.
+    #[test]
+    fn a_window_receiver_pairs_with_its_own_contract() {
+        let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::window::stream::tests::shared(&launch, dir.path());
+        let window = WindowStream::window(shared.end());
+        let ids: Vec<(String, String)> = [
+            "ZZA261224C00010000",
+            "ZZA261332C00012500",
+            "ZZA261224C00015000",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, occ)| (occ.to_string(), format!("id-{i}")))
+        .collect();
+        let mut pushed = pushed_by_line(&window, &ids);
+        assert_eq!(
+            pushed.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            [0, 2],
+            "the month-13 contract holds none"
+        );
+        let spelled =
+            crate::window::stream::spell(&"option:ZZA261224C00015000".parse().unwrap()).unwrap();
+        window.deliver_ticks(vec![json!({"eventType": "Quote", "eventSymbol": spelled,
+            "bidPrice": 1.25, "askPrice": 1.35, "bidTime": 1_800_000_000_000_i64})]);
+        assert!(pushed[0].1.try_recv().is_err());
+        assert!(matches!(pushed[1].1.try_recv(), Ok(Pushed::Quote(_))));
     }
 
     /// Routing passes over a live chain with no expiry, and takes one with.

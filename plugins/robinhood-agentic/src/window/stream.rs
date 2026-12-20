@@ -628,8 +628,11 @@ impl WindowStream {
     }
 
     /// The symbols, as the page spells them, whose `Order` rows the page subscribes now: an equity's book is the
-    /// window's while it is among them, the poll's otherwise.
+    /// window's while it is among them, which the poll's book call leaves out, the poll's otherwise.
     pub(crate) fn serve_books(&self, spelled: BTreeSet<String>) {
+        if let Some(poll) = locked(&self.0.poll).upgrade() {
+            poll.serving_books(spelled.clone());
+        }
         *locked(&self.0.ordered) = spelled;
     }
 

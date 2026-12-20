@@ -1346,11 +1346,11 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     Ok(body)
 }
 
-/// An equity's `iv` statistics by day off the Legend window's daily chart ([`bars::daily_iv`]), each row
-/// `{symbol, stat, price, ts_utc}`: the days in the ask's range, or the newest alone for an ask that states no start.
-/// Refused, naming why, where the window cannot answer.
+/// Why an equity's `fee_rate` ask with an end is refused.
+const FEE_NOW: &str = "Robinhood states an equity's borrow fee as it stands now";
+
 /// An equity's statistics off Legend, `kind` `iv` or `fee_rate` or both: its daily implied volatility over the span,
-/// and, on a read of now (no `to`), the borrow fee as the loaded body states it now; either alone when the other is
+/// and the borrow fee as the loaded body states it now, refused on a read with a `to`; either alone when the other is
 /// refused.
 async fn equity_statistics(
     rh: &RobinhoodAgentic,
@@ -1371,8 +1371,11 @@ async fn equity_statistics(
     if wants_iv {
         answers.push(implied_volatility(rh, ask, now).await);
     }
-    if wants_fee && ask.to.is_none() {
-        answers.push(fee_rate(rh, ask, now));
+    if wants_fee {
+        answers.push(match ask.to {
+            None => fee_rate(rh, ask, now),
+            Some(_) => Err(VendorError::NoSource(FEE_NOW.into())),
+        });
     }
     let (rows, refused): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
     match refused.into_iter().next() {
@@ -1386,6 +1389,9 @@ async fn equity_statistics(
     }
 }
 
+/// An equity's `iv` statistics by day off the Legend window's daily chart ([`bars::daily_iv`]), each row
+/// `{symbol, stat, price, ts_utc}`: the days in the ask's range, or the newest alone for an ask that states no start.
+/// Refused, naming why, where the window cannot answer.
 pub(crate) async fn implied_volatility(
     rh: &RobinhoodAgentic,
     ask: &Unit,
@@ -2978,11 +2984,14 @@ pub(crate) mod tests {
     }
 
     /// An equity's book hold on Robinhood with its window seated: the window's frames, scoped to one venue, while
-    /// the page subscribes its `Order` rows, the poll's unscoped otherwise, and the window's again, with no lapse.
+    /// the page subscribes its `Order` rows, the poll asking no book of it, the poll's unscoped otherwise, and the
+    /// window's again, with no lapse.
     #[tokio::test(start_paused = true)]
     async fn an_equity_book_is_the_windows_while_subscribed_and_the_polls_otherwise() {
-        let (poll, _fake) = crate::mcp::poll::tests::poller(|_| Ok(Vec::new()), true);
+        use crate::mcp::poll::tests::book_calls;
+        let (poll, fake) = crate::mcp::poll::tests::poller(|_| Ok(Vec::new()), true);
         let (shared, window, _dir) = seated_window();
+        window.rotates(&poll);
         let rh = RobinhoodAgentic {
             polled: Some(poll),
             window: Some(shared),
@@ -3014,6 +3023,7 @@ pub(crate) mod tests {
             std::slice::from_ref(&xnas),
             "the window's alone"
         );
+        assert_eq!(book_calls(&fake).len(), 1, "the subscribe's check alone");
 
         window.serve_books(Default::default());
         window.deliver_book(&ntv("AAPL", 101.0));
@@ -3024,8 +3034,10 @@ pub(crate) mod tests {
         );
 
         window.serve_books(["AAPL".to_string()].into());
+        let asked = book_calls(&fake).len();
         window.deliver_book(&ntv("AAPL", 102.0));
         assert_eq!(scopes(3).await, [xnas], "the window's again");
+        assert_eq!(book_calls(&fake).len(), asked, "no book asked of the poll");
     }
 
     /// A hub ask for an option's trades routes to the window while it is ready, 70 contracts a class, and is the
@@ -3172,6 +3184,26 @@ pub(crate) mod tests {
         let refused = equity_statistics(&RobinhoodAgentic::default(), &ask, 0).await;
         assert!(
             matches!(&refused, Err(VendorError::NoSource(why)) if why.contains("iv and fee_rate, not hv")),
+            "{refused:?}"
+        );
+    }
+
+    /// A `fee_rate` ask with an end is refused, not answered with no rows the hub would store as covered.
+    #[tokio::test]
+    async fn a_fee_rate_ask_with_an_end_is_refused() {
+        let ask = Unit {
+            product: DataProduct::Statistics,
+            class: InstrumentClass::Equity,
+            asked: Some(Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()),
+            from: None,
+            to: Some(1_800_000_000),
+            limit: None,
+            words: [("kind".to_string(), "fee_rate".to_string())].into(),
+            refresh: false,
+        };
+        let refused = equity_statistics(&RobinhoodAgentic::default(), &ask, 0).await;
+        assert!(
+            matches!(&refused, Err(VendorError::NoSource(why)) if why == FEE_NOW),
             "{refused:?}"
         );
     }
