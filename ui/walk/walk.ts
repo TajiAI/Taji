@@ -2559,6 +2559,8 @@ async function sliceConnections(browser: Browser) {
     is(`c3 ${pick.label} reads Not linked`, "Not linked", (await own.locator('[data-eid="prov.page.status"]').textContent())?.trim());
     is(`c3 ${pick.label}'s page has its Link`, true, (await own.locator('[data-eid="prov.page.link"] button').count()) > 0);
   }
+  // Linked, its Coverage sits behind the closed disclosure.
+  if (pick.linked) await own.locator('[data-eid="prov.page.more.show"]').click();
   is(`c3 ${pick.label}'s page has its Coverage`, true, await own.locator('[data-eid="prov.page.classes"]').isVisible());
   await shoot(page, "connections-provider");
   await page.locator('[data-eid="prov.page.back"]').click();

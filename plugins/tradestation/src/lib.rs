@@ -149,11 +149,8 @@ pub(crate) fn test_login(access: &str) -> taji_plugin::vendor::brokerage::egress
 /// first token fetch fails on its transport.
 #[cfg(test)]
 pub(crate) fn unreachable_signin() -> auth::TokenStore {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = closed.local_addr().unwrap();
-    drop(closed);
     auth::TokenStore::new(test_login("tok"), reqwest::Client::new())
-        .with_signin_base(format!("http://{addr}"))
+        .with_signin_base(taji_brokerage::egress::harness::REFUSED)
         .with_retry_budget(std::time::Duration::ZERO)
 }
 

@@ -27,7 +27,7 @@ Schema type `Manifest`.
 | `desk_records` | bool | `false` | the kernel keeps a folder for each desk at `<state>/plugins/<id>/data/desks/<desk id>/`, made at seat and when a desk is made or restored, removed when a desk is deleted and with the plugin's home at its uninstall; a desk snapshot does not carry it |
 | `notices` | bool | `false` | an event row it adds may be shown as a notice in Taji's window under its `id`, at most one every 30 s |
 | `taji` | string | see below | the semver range of the contract's version (`">=0.4, <0.5"`); required of a process plugin and of one with `[ui]`; parsed and unused in a compiled-in plugin without `[ui]` |
-| `kernel`, `grants`, `process`, `sidecars`, `link`, `sources`, `sign_in`, `orders`, `products`, `ui`, `mark`, `card` | tables | none | each below |
+| `kernel`, `grants`, `process`, `sidecars`, `link`, `sources`, `sign_in`, `orders`, `products`, `ui`, `mark`, `card`, `details` | tables | none | each below |
 
 ```toml
 id = "acme"
@@ -71,6 +71,28 @@ value = "Free paper trading, stocks to crypto"
 cost = "Free"
 needs = "Email signup"
 feed = "Real-time"
+```
+
+## `[details]`
+
+Schema types `Details` and `Shot`. What the plugin's detail view on the Plugins sheet says and shows of it; served as its `GET /read/plugins` row's `details`, and its `text` as an offer's `details_text` before it is installed. Text alone, never markup.
+
+| Key | Type | Required, default | Rule |
+|---|---|---|---|
+| `text` | string | required | its description, 1 to 2,000 characters of plain text; a blank line splits two paragraphs |
+| `shots` | list of tables | `[]` | its screenshots, at most 6, each served at `GET /plugin/<id>/shot/<n>`, `<n>` its place from 0 |
+| `shots[].file` | string | required | `ui/<name>.png`, `<name>` of `[a-z0-9_-]`, at most 1 MiB: a larger or missing file is not served |
+| `shots[].caption` | string | required | what it shows, 1 to 120 characters; the image's alternative text too |
+
+A plugin compiled into Taji has no package directory, so its `shots` are not served.
+
+```toml
+[details]
+text = """
+Acme's levels on your chart.
+
+Each level is a price where Acme expects the market to turn."""
+shots = [{ file = "ui/shot-levels.png", caption = "Levels on SPX" }]
 ```
 
 ## `[[kernel.verbs]]`

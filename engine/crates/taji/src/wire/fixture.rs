@@ -453,6 +453,10 @@ fn shapes() -> BTreeMap<&'static str, Value> {
     let shapes = BTreeMap::from([
         ("root", root.root(Some(&Tree::new(id).with_meta(meta(id))))),
         (
+            "plugins",
+            super::to_wire(crate::install::listing(&plugins, &installed)),
+        ),
+        (
             "catalog",
             super::to_wire(crate::catalog::CatalogRows {
                 rows: crate::catalog::Parts {
@@ -2085,8 +2089,9 @@ fn wire_ts() -> PathBuf {
     Path::new(env!("TAJI_CHECKOUT")).join("packages/wire/wire.ts")
 }
 
-/// The mock's plugin rows: by id, each in-tree manifest's card, mark, products
-/// and layers as `GET /read/plugins` lists them, less `readiness`, which is the links'.
+/// The mock's plugin rows: by id, each in-tree manifest's card, details, mark,
+/// products and layers as `GET /read/plugins` lists them (its package served),
+/// less `readiness`, which is the links'.
 fn plugin_rows() -> (String, Value) {
     let world = crate::plugin::readiness::World::default();
     let plugins = Path::new(env!("TAJI_CHECKOUT")).join("plugins");
@@ -2110,6 +2115,7 @@ fn plugin_rows() -> (String, Value) {
             "name": m.name,
             "version": m.version,
             "card": m.card.as_ref().map(crate::plugin::PluginCard::from),
+            "details": crate::plugin::details_row(&m, true),
             "mark": crate::plugin::mark_row(&m),
             "products": crate::plugin::products(&m),
             "layers": layers,

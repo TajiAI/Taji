@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::json;
-use taji_brokerage::egress::harness::{Sent, Upstream, fixed, golden};
+use taji_brokerage::egress::harness::{REFUSED, Sent, Upstream, fixed, golden};
 use taji_brokerage::egress::{Egress, Frame, Grant, Keep, Login, Sealed, SendError, Socket, Ws};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -293,11 +293,8 @@ async fn a_marker_where_nothing_is_replaced_is_refused() {
 
 #[tokio::test]
 async fn a_wire_error_names_no_url() {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let port = closed.local_addr().expect("a bound address").port();
-    drop(closed);
     let (_, login) = fixed("massive", &["key"], &[("key", "k-TEST")]);
-    let rb = reqwest::Client::new().get(format!("http://127.0.0.1:{port}/v3/quote?apiKey=k-TEST"));
+    let rb = reqwest::Client::new().get(format!("{}/v3/quote?apiKey=k-TEST", REFUSED));
     match login.send(rb).await {
         Err(e @ SendError::Wire(_)) => {
             let shown = format!("{e} {e:?}");

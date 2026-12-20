@@ -7502,7 +7502,9 @@ async fn the_closer_ends_with_its_last_wire() {
     tokio::time::sleep(Duration::from_secs(3 * 86_400)).await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
-        std::thread::sleep(Duration::from_millis(5));
+        until("the store's blocking reads land", || {
+            hub.store.blocking_reads() == 0
+        });
     }
 
     assert_eq!(vendor.calls().len(), 1, "{:?}", vendor.calls());
@@ -15314,17 +15316,15 @@ async fn the_bars_dial_gates_on_the_streams_class() {
 }
 
 /// A stream's dial on a Gateway that is not there latches it, and the next
-/// dial answers the latch without dialling. The port is a loopback one just
-/// closed, never a Gateway's.
+/// dial answers the latch without dialling. The port is loopback 1, never an
+/// ephemeral port, so no test's listener holds it, and never a Gateway's.
 #[tokio::test]
 async fn a_gateway_not_there_latches_the_stream_dial() {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let gateway = taji_ibkr::Gateway {
         host: "127.0.0.1".into(),
-        port: closed.local_addr().expect("bound").port(),
+        port: 1,
         client_id: 12345,
     };
-    drop(closed);
     let hub = Hub::new(Vec::new(), tokio::runtime::Handle::current());
     let down = taji_ibkr::source::Down::default();
     let dial =

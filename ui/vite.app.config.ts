@@ -8,16 +8,24 @@ import plugins from "./plugins.vite.ts";
 import { declaredMark } from "./src/art/providers";
 import { gamut } from "./vite.config.ts";
 
-/** The kernel's `GET /plugin/<id>/mark`: the file an in-tree plugin's manifest declares in `[mark]`, else a 404. */
+/**
+ * The kernel's `GET /plugin/<id>/mark` and `GET /plugin/<id>/shot/<n>`: the file an in-tree plugin's manifest declares
+ * in `[mark]`, or as its `n`th `[details]` shot, else a 404.
+ */
 function marks(): Plugin {
   const serve: Connect.NextHandleFunction = (req, res, next) => {
-    const id = /^\/plugin\/([a-z0-9_-]+)\/mark$/.exec((req.url ?? "").split("?")[0]!)?.[1];
-    if (!id) return next();
+    const [, id, asked] = /^\/plugin\/([a-z0-9_-]+)\/(mark|shot\/\d+)$/.exec((req.url ?? "").split("?")[0]!) ?? [];
+    if (!id || !asked) return next();
     const dir = fileURLToPath(new URL(`../plugins/${id}/`, import.meta.url));
-    const mark = existsSync(`${dir}taji-plugin.toml`) ? declaredMark(readFileSync(`${dir}taji-plugin.toml`, "utf8")) : null;
-    if (!mark) return void ((res.statusCode = 404), res.end());
-    res.setHeader("Content-Type", mark.file.endsWith(".svg") ? "image/svg+xml" : "image/png");
-    res.end(readFileSync(`${dir}${mark.file}`));
+    const toml = existsSync(`${dir}taji-plugin.toml`) ? readFileSync(`${dir}taji-plugin.toml`, "utf8") : "";
+    const shots = /^shots = \[(.*)\]$/m.exec(toml)?.[1] ?? "";
+    const file =
+      asked === "mark"
+        ? declaredMark(toml)?.file
+        : [...shots.matchAll(/\bfile = "(ui\/[a-z0-9_-]+\.png)"/g)][Number(asked.slice("shot/".length))]?.[1];
+    if (!file) return void ((res.statusCode = 404), res.end());
+    res.setHeader("Content-Type", file.endsWith(".svg") ? "image/svg+xml" : "image/png");
+    res.end(readFileSync(`${dir}${file}`));
   };
   return { name: "marks", configureServer: (server) => void server.middlewares.use(serve), configurePreviewServer: (server) => void server.middlewares.use(serve) };
 }

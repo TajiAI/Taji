@@ -70,13 +70,9 @@ export function autoStep(spacing: number, timeframe: string, ladder: string[], m
 
 /** A band edge's detent: the band's last 15% toward it, in log spacing. */
 const DETENT_ZONE = 0.15;
-/** The share of a wheel step's zoom the detent holds back at its edge, so pushing on still crosses. */
-export const DETENT_HOLD = 0.75;
-
 /**
  * How deep a bar `spacing` px wide sits in the detent of the band `[min, max]`'s nearer edge: 0 outside it and past
- * the edge (the zoom runs free there, and the switch waits for rest), up to 1 at the edge. A wheel step toward the
- * edge is damped by it, its factor `factor ** (1 - DETENT_HOLD * depth)`; the gate's thumb stretches with it.
+ * the edge, up to 1 at the edge. It only shows: the gate's thumb stretches with it, and the zoom runs free.
  */
 export function detent(spacing: number, min: number, max: number): number {
   if (!(spacing >= min && spacing <= max)) return 0;
@@ -84,50 +80,9 @@ export function detent(spacing: number, min: number, max: number): number {
   return Math.max(0, 1 - into / (DETENT_ZONE * Math.log(max / min)));
 }
 
-/**
- * A wheel step's zoom `factor` on a bar `spacing` px wide, held so a burst that began outside the detents (`free`
- * false) lands on a band edge of `[min, max]` and never crosses it: the switch is one burst's reach, the next burst's
- * crossing. `autoStep` is strict, so the edge itself switches nothing. A burst that began in a detent or past it is free.
- */
-export function holdAtEdge(spacing: number, factor: number, min: number, max: number, free: boolean): number {
-  if (free) return factor;
-  let held = Math.min(Math.max(spacing * factor, min), max) / spacing;
-  // The division can round the product a hair past the edge.
-  while (spacing * held < min) held *= 1 + Number.EPSILON;
-  while (spacing * held > max) held *= 1 - Number.EPSILON;
-  return held;
-}
-
-/** How far past a band edge a wheel or pinch burst must push to switch: the floor times it, the ceiling over it. */
-export const PUSH = 0.7;
-
-/** Whether a bar `spacing` px wide has been pushed past the band `[min, max]`'s edge far enough for a burst to switch. */
-export const pushed = (spacing: number, min: number, max: number) => spacing < min * PUSH || spacing > max / PUSH;
-
-/**
- * Where a burst that rests at `spacing` leaves the bar: a push that stopped short of `PUSH` springs back to its edge,
- * switching nothing; a bar inside the band, or pushed through, stays.
- */
-export function restAt(spacing: number, min: number, max: number): number {
-  if (pushed(spacing, min, max)) return spacing;
-  return spacing < min ? min : spacing > max ? max : spacing;
-}
-
-/** Whether a burst that began at `began` px holds its timeframe: it began strictly outside the band, where a ⌥ zoom can leave the bar. */
-export const holdsTimeframe = (began: number, min: number, max: number) => began < min || began > max;
-
-/**
- * A wheel burst's end, which `began` at a bar width and rests at `spacing`: where it leaves the bar and whether its
- * switch fires. A burst that `holdsTimeframe` is not sprung back; one that began at the edge pushes as `restAt`.
- */
-export function commitBurst(began: number, spacing: number, min: number, max: number): { rest: number; switches: boolean } {
-  if (holdsTimeframe(began, min, max)) return { rest: spacing, switches: false };
-  return { rest: restAt(spacing, min, max), switches: true };
-}
-
-/** The line under the gate: the bypass and the toggle, their keys as this platform prints them. */
+/** The line under the gate: the ⌥ zoom that opens it, the bare wheel's bypass and the toggle, their keys as this platform prints them. */
 export const gateHint = (onMac = mac()) =>
-  `${keyLabel("scrollZoom", onMac)} to zoom without switching · ${keyLabel("autoTimeframe", onMac)} or open chart settings to turn off auto timeframe`;
+  `${keyLabel("scrollZoom", onMac)} switches timeframes, scroll alone stays · ${keyLabel("autoTimeframe", onMac)} or open chart settings to turn off auto timeframe`;
 
 /** A wheel burst is over, and its switch fires, once no wheel event has come for this long. */
 export const AUTO_REST_MS = 120;

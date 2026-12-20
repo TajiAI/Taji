@@ -135,7 +135,7 @@ export const SHORTCUTS = {
   maximizeDouble: { keys: "Double click", label: "Maximize the pane", group: "Layout", via: "gesture" },
   collapseDouble: { keys: "⌘ Double click", label: "Collapse or restore the pane", group: "Layout", via: "gesture" },
   autoTimeframe: { keys: "⌘ Double tap", label: "Auto timeframe", group: "Chart", via: "gesture" },
-  scrollZoom: { keys: "⌥ Scroll", label: "Zoom without switching timeframe", group: "Chart", via: "gesture" },
+  scrollZoom: { keys: "⌥ Scroll", label: "Zoom across timeframes (auto timeframe)", group: "Chart", via: "gesture" },
 } as const satisfies Record<string, Shortcut>;
 
 export type ShortcutId = keyof typeof SHORTCUTS;

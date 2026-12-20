@@ -12,7 +12,8 @@ import panels from "../../../engine/crates/taji/tests/fixtures/wire/data-panels.
 import type { LinkNode } from "@taji/plugin";
 import type { ChannelRow } from "./Channels";
 import type { RemoteNode } from "./Remote";
-import { pageProps } from "./testPage";
+import { massiveLinked, massiveTiers, pageProps } from "./testPage";
+import type { CoverageNode } from "./model";
 import type { Flow, FlowsNode, Hand } from "../link/flows";
 import { named } from "@taji/kit/link/forms";
 
@@ -144,13 +145,13 @@ test("a refused link/forms read says why in each class panel, never an empty fra
 });
 
 /** A provider's page over `link`, whose `forms` and plugin rows are the fixtures'. */
-function pageOf(provider: string, link: object) {
+function pageOf(provider: string, link: object, node?: CoverageNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   client.setQueryData(["read", "link/forms"], forms);
   client.setQueryData(["read", "plugins"], root.plugins);
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <ProviderPage {...pageProps(provider, link)} onBack={() => {}} />
+      <ProviderPage {...pageProps(provider, link, node)} onBack={() => {}} />
     </QueryClientProvider>,
   );
 }
@@ -314,12 +315,10 @@ test("Unlink is inside Connection", () => {
   expect(connection.slice(0, connection.indexOf("</section>"))).toContain('data-eid="prov.page.unlink"');
 });
 
-test("an object tier draws the per-class table, one row per class", () => {
-  const markup = pageOf("massive", { ...linked, data: { ...linked.data, massive: { tier: { equity: "realtime", option: "refused", index: null }, live: true } } });
-  expect(markup).toContain('data-eid="prov.page.plan"');
-  expect(markup).toContain("realtime");
-  expect(markup).toContain("refused");
-  expect(markup).toContain("unknown");
+test("an object tier's per-class table sits behind the linked page's closed disclosure, after the Connection group", () => {
+  const markup = pageOf("massive", massiveTiers, massiveLinked);
+  expect(markup).toContain('data-eid="prov.page.more"');
+  expect(markup).not.toContain('data-eid="prov.page.plan"');
   expect(markup).not.toContain("Check again");
 });
 
@@ -386,11 +385,14 @@ test("with nothing linked every brokerage and data row with a form says Link, on
   expect(fresh).not.toContain(`aria-label="Link ${named("yahoo")}"`);
 });
 
-test("an unlinked provider row is one line: its cost the one chip, what linking needs and the feed in the sub line, all of it the row's tip", () => {
+test("an unlinked provider row is one line: its cost the one chip, what linking needs and the feed in the sub line, all of it the row's tip while cut", () => {
   const row = rowOf(board(), "ibkr");
   expect([...row.matchAll(/class="acc-chip">([^<]*)</g)].map((one) => one[1])).toEqual(["Funded IBKR Pro account"]);
   expect(row).toMatch(/class="cx-sub"[^>]*>Global stocks, options, futures · IB Gateway · Your data plan</);
   expect(row).toContain('data-tip="Funded IBKR Pro account · Global stocks, options, futures · IB Gateway · Your data plan"');
+  // The tip shows only while the row's words are cut: the open names them.
+  const what = row.match(/class="cx-what" id="([^"]+)"/)![1];
+  expect(row).toContain(`data-tip-cut="${what}"`);
   const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
   expect(css).toContain(".connections .cx-line{flex-wrap:nowrap}");
   expect(css).toContain(".connections .cx-chips{flex-wrap:nowrap;");
@@ -446,6 +448,18 @@ test("a coverage row carrying unseated draws Not running with its reason as the 
   const row = rowOf(shown({ "data/coverage": { data: withUnseated }, "data/coverage/equity": { data: equity } }, true, false), "databento");
   expect(row).toContain("Not running");
   expect(row).toContain("mark failed");
+  expect(row).toContain(unseated);
+  expect(row).not.toContain('data-eid="prov.databento.link"');
+});
+
+test("a provider whose plugin is turned off draws Off, no failure, the kernel's words its sub and no Link", () => {
+  const unseated = "databento is not running: disabled";
+  const data = coverage.data.map((row) => (row.provider === "databento" ? { ...row, linked: false, unseated } : row));
+  const plugins = (root.plugins as { id: string }[]).map((row) => (row.id === "databento" ? { ...row, enabled: false, reason: "disabled" } : row));
+  const row = rowOf(shown({ plugins: { data: plugins }, "data/coverage": { data: { ...coverage, data } }, "data/coverage/equity": { data: equity } }, true, false), "databento");
+  expect(row).toContain("Off");
+  expect(row).not.toContain("Not running");
+  expect(row).not.toContain("mark failed");
   expect(row).toContain(unseated);
   expect(row).not.toContain('data-eid="prov.databento.link"');
 });
