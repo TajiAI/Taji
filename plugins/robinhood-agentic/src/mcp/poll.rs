@@ -1506,21 +1506,21 @@ pub(crate) mod tests {
         bounds: Option<Bounds>,
         regular: bool,
     ) -> (Arc<RhPoller>, Arc<Fake>) {
-        let (poller, fake, _) = hours(answer, quote_answer, bounds, bounds.is_some(), regular);
+        let (poller, fake, ..) = hours(answer, quote_answer, bounds, bounds.is_some(), regular);
         (poller, fake)
     }
 
     /// `$SPX` resolves to `SPX_ID`, every other index is refused; an index
     /// call answers each id at 5000 stamped now. The minutes' bounds, then
     /// each flag its session open: the 24/5 day (quotes, books), the regular;
-    /// the 24/5 day's is returned to move.
-    fn hours(
+    /// each is returned to move.
+    pub(crate) fn hours(
         answer: impl FnMut(usize) -> Result<Vec<RawSeries>, BrokerageError> + Send + 'static,
         quote_answer: impl FnMut(usize) -> Vec<Value> + Send + 'static,
         bounds: Option<Bounds>,
         h24: bool,
         regular: bool,
-    ) -> (Arc<RhPoller>, Arc<Fake>, Arc<AtomicBool>) {
+    ) -> (Arc<RhPoller>, Arc<Fake>, Arc<AtomicBool>, Arc<AtomicBool>) {
         let fake = Arc::new(Fake {
             calls: Mutex::default(),
             answer: Mutex::new(Box::new(answer)),
@@ -1688,6 +1688,7 @@ pub(crate) mod tests {
         let h24 = Arc::new(AtomicBool::new(h24));
         let h24_flag = h24.clone();
         let regular = Arc::new(AtomicBool::new(regular));
+        let regular_flag = regular.clone();
         let poller = RhPoller::new(
             bars,
             quotes,
@@ -1703,7 +1704,7 @@ pub(crate) mod tests {
             Arc::new(move || h24.load(Ordering::Relaxed)),
             Arc::new(move || regular.load(Ordering::Relaxed)),
         );
-        (poller, fake, h24_flag)
+        (poller, fake, h24_flag, regular_flag)
     }
 
     const SPX_ID: &str = "00000000-0000-4000-8000-00000000000a";
@@ -1941,7 +1942,7 @@ pub(crate) mod tests {
     /// pass after it.
     #[tokio::test(start_paused = true)]
     async fn the_quote_window_changes_once_per_edge_and_rows_resume_when_it_opens() {
-        let (poller, _fake, h24) = hours(
+        let (poller, _fake, h24, _) = hours(
             |_| Ok(Vec::new()),
             |n| vec![quote(&format!("2026-09-15T14:00:{:02}Z", n % 60))],
             None,
@@ -1975,7 +1976,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn overnight_on_a_weekday_minutes_ask_24_5_beside_quotes_and_nothing_on_a_weekend() {
         for (bounds, h24) in [(Some(Bounds::Hours24x5), true), (None, false)] {
-            let (poller, fake, _) = hours(|_| Ok(Vec::new()), |_| Vec::new(), bounds, h24, false);
+            let (poller, fake, ..) = hours(|_| Ok(Vec::new()), |_| Vec::new(), bounds, h24, false);
             let _bars = poller
                 .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
                 .await

@@ -58,7 +58,7 @@ mod live_chain;
 /// is folded off its polled quotes; a live option chain is one expiry's contracts in the option quote poll
 /// (`live_chain`). A point quote is the hub's quote (`Hub::quote_on`, [`quote`]); a point book here is the
 /// `get/depth` ask.
-const READS: &[(InstrumentClass, DataProduct, Span)] = &[
+pub(crate) const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Bars, Span::History),
     (InstrumentClass::Equity, DataProduct::Bars, Span::Live),
     (

@@ -49,6 +49,9 @@ pub struct Held {
     pub option_down: Vec<Down>,
     /// The hub's [`Ties`].
     pub ties: &'static Ties,
+    /// Each provider judged by what it declares alone, as a coverage page judges it: no `Facts::refuses`, which may
+    /// read what a provider holds now.
+    pub declared: bool,
 }
 
 impl Held {
@@ -280,6 +283,7 @@ impl Hub {
                 .filter(|down| down.products.is_some())
                 .collect(),
             ties: self.ties,
+            declared: false,
         }
     }
 
@@ -1061,7 +1065,8 @@ fn why_not_live(
             return Some(format!("streams {cap} symbols at once, {in_use} in use"));
         }
     }
-    super::plugin::facts(p).and_then(|facts| (facts.refuses)(product, g))
+    (super::plugin::facts(p).filter(|_| !held.declared))
+        .and_then(|facts| (facts.refuses)(product, g))
 }
 
 /// `p`'s place within `span`, its plan's ([`grants::rank`]) first in bars and

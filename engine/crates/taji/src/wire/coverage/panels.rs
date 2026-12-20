@@ -1149,6 +1149,7 @@ pub(super) fn order(
         down: Vec::new(),
         option_down: Vec::new(),
         ties: ties::build(),
+        declared: true,
     };
     source::order(g, span, class, &Policy::default(), &held)
 }
@@ -1952,6 +1953,17 @@ mod tests {
             .expect("the search/equity row");
         let default = equity.split(" | ").nth(2).expect("the Default cell");
         assert!(default.contains("listings"), "{equity}");
+    }
+
+    /// The probe judges what a provider declares, not what its window refuses now: Robinhood, which holds no chart in
+    /// this process, is listed for a future's book.
+    #[test]
+    fn a_provider_is_judged_on_what_it_declares_not_on_its_refusals_now() {
+        crate::wire::fixture::composed();
+        let rh = taji_robinhood::provider();
+        let now = taji_types::clock::now().as_second();
+        let (classes, _) = served(rh, DataProduct::Depth, &[Future], &[rh], &covered(), now);
+        assert_eq!(classes, [Future]);
     }
 
     /// A live crypto book asked `by_order` passes Coinbase and Kraken, ranked first, for
