@@ -11151,10 +11151,12 @@ impl TradingModel {
     /// no order.
     fn order(&self, id: &str) -> Option<Order> {
         if let Ok(id) = Uuid::parse_str(id) {
+            // Read before the view: a reprice's answer is written after the
+            // refold that holds it, so the view read next is no older. A guard
+            // in the call's arguments would live across `ours`, whose second
+            // read waits behind any queued writer: a deadlock.
+            let answer = self.read_state().answers.get(&id).cloned();
             if let Some(view) = self.root.read_model().order(&self.account, id) {
-                // A guard in the call's arguments would live across `ours`,
-                // whose second read waits behind any queued writer: a deadlock.
-                let answer = self.read_state().answers.get(&id).cloned();
                 let mut order = order_node(id, &view, answer, self.holds_exits(id), self.ours(id));
                 order.draft_rev = draft_rev(&self.sent, id);
                 unheld(&mut order.held, &self.lost_legs(id, &view));
@@ -11381,9 +11383,18 @@ impl TradingModel {
     /// ([`crate::exits::Exits::on_book`]), each plan whose entry died without
     /// a fill, and each unarmed plan whose position moved.
     async fn settle(&self) {
+        self.refold().await;
+        self.land().await;
+    }
+
+    async fn refold(&self) {
         if let Err(err) = self.root.read_model().refresh_all().await {
             log::warn!("the read model did not refold for {}: {err}", self.account);
         }
+    }
+
+    /// [`Self::settle`] past its refold.
+    async fn land(&self) {
         self.land_pending();
         self.mark_fills();
         self.root.exits().on_book(&self.account);
@@ -12371,6 +12382,9 @@ impl TradingModel {
         answer: RepriceAnswer,
         px: Decimal,
     ) -> Result<RepriceAnswer, TradingError> {
+        // The receipt is written after the refold that holds the venue's answer
+        // and before the landing, whose word for a fallback's cancel wins.
+        self.refold().await;
         self.write().answers.insert(id, answer.word(px));
         if matches!(answer, RepriceAnswer::Unresolved { .. }) {
             self.mark_unconfirmed(id, UNCONFIRMED_ASK);
@@ -12383,7 +12397,7 @@ impl TradingModel {
             // order still rests.
             self.clear_pending(id);
         }
-        self.settle().await;
+        self.land().await;
         self.changed(&format!("orders/{id}"));
         Ok(answer)
     }
@@ -22351,6 +22365,47 @@ mod tests {
             Some("REPRICED 198.00")
         );
         assert_eq!(model.order_row(id).map(|r| r.price), Some(d(19800, 2)));
+    }
+
+    /// A replace's receipt was written before the refold that moves the row,
+    /// so a read between them said REPRICED beside the old price. Held at
+    /// that refold, the row says neither or both.
+    #[tokio::test(start_paused = true)]
+    async fn a_reprice_receipt_is_never_read_beside_the_old_price() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
+        let read = || {
+            let Some(Order::Placed(row)) = model.order(&id.to_string()) else {
+                panic!("{id} is a placed order")
+            };
+            (row.answer, row.price_now)
+        };
+        let held = async {
+            until_async("the PATCH reached the venue", || {
+                !gate.patches.lock().unwrap().is_empty()
+            })
+            .await;
+            let refolds = model.root.read_model().hold_refolds().await;
+            gate.open.add_permits(1);
+            // On the paused clock this ends once every task is parked: the
+            // reprice waits on the held refold.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let (answer, price) = read();
+            assert!(
+                answer.as_deref() != Some("REPRICED 199.00") || price == Some(d(19900, 2)),
+                "{answer:?} beside {price:?}"
+            );
+            drop(refolds);
+        };
+        let (answer, ()) = tokio::join!(
+            model.reprice(id, None, d(19900, 2), false, Actor::Human),
+            held
+        );
+        assert!(matches!(answer, Ok(RepriceAnswer::Replaced)), "{answer:?}");
+        assert_eq!(
+            read(),
+            (Some("REPRICED 199.00".to_string()), Some(d(19900, 2)))
+        );
     }
 
     /// A filled 6E bracket over the gated double, its gate open, on IB's
