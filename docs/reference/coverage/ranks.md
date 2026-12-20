@@ -82,11 +82,11 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | future | quotes | now | — | tradestation, massive, schwab, ibkr, yahoo |
 | future | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, yahoo |
 | future | depth | history | — | databento |
-| future | depth | live | — | tradestation, ibkr |
+| future | depth | live | — | tradestation, ibkr, robinhood-agentic |
 | future | screener | history | — | massive |
 | future | search | history | — | robinhood-agentic, massive, tradovate, ibkr, yahoo |
 | future | statistics | history | — | databento, ibkr, massive, tradestation, yahoo |
-| future | statistics | live | — |  |
+| future | statistics | live | — | robinhood-agentic |
 | future | status | now | — | massive |
 | future | instrument | history | — | tradestation, robinhood-agentic, massive, schwab, tradovate, ibkr, yahoo |
 | future | details.identity | history | — | tradestation, tradovate, ibkr, massive, yahoo, listings |
@@ -102,7 +102,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | option | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | option | bars | live | — | massive, tradestation, robinhood-agentic, ibkr |
 | option | trades | history | — | massive, ibkr, alpaca, databento |
-| option | trades | live | — | massive, alpaca |
+| option | trades | live | — | massive, robinhood-agentic, alpaca |
 | option | quotes | history | — | massive, ibkr, databento |
 | option | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
 | option | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca |
@@ -111,7 +111,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | option | chains | live | — | tradestation, robinhood-agentic, ibkr |
 | option | search | history | — | massive, ibkr |
 | option | statistics | history | — | databento, massive, yahoo |
-| option | statistics | live | — |  |
+| option | statistics | live | — | robinhood-agentic |
 | option | instrument | history | — | tradestation, massive, ibkr, alpaca |
 | option | details.identity | history | — | tradestation, ibkr, massive, listings |
 | option | details.profile | history | — | listings |

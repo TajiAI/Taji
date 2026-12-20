@@ -29,8 +29,8 @@ use crate::window::stream::{Pushed, WindowStream};
 /// Why a live chain is not served: it is one expiry.
 pub(super) const NO_EXPIRY: &str = "a live chain takes expiry";
 
-/// `ask`'s chain onto `tx` until it ends, and the event that ends it: `Refused`
-/// for no expiry or none of its contracts inside the ask, else `Lapsed`.
+/// `ask`'s chain onto `tx` until it ends, `Shut` at each edge out of the regular session, and the event that ends it:
+/// `Refused` for no expiry or none of its contracts inside the ask, else `Lapsed`.
 pub(super) async fn chain_live(
     session: &McpSession,
     (poller, window): (&Arc<RhPoller>, Option<&WindowStream>),
@@ -80,11 +80,28 @@ pub(super) async fn chain_live(
         (i, rows.chain(futures_util::stream::pending()).boxed())
     });
     let held = held.into_iter().map(Line::new).collect();
-    ticks::chain_relay(cx, tx, held, polled.chain(pushed), |line, update, now| {
+    let relay = ticks::chain_relay(cx, tx, held, polled.chain(pushed), |line, update, now| {
         Ok(fold(&underlying, line, update, now))
-    })
-    .await
-    .unwrap_or_else(|| TickEvent::Lapsed("the robinhood-agentic poll ended".into()))
+    });
+    tokio::select! {
+        end = relay => end.unwrap_or_else(|| TickEvent::Lapsed("the robinhood-agentic poll ended".into())),
+        never = shut_at_edges(poller, ask, tx) => match never {},
+    }
+}
+
+/// `Shut` onto `tx` at each edge out of the poll's window for `ask` ([`super::shut_in`]), where its rows stop.
+async fn shut_at_edges(poller: &RhPoller, ask: &TickAsk, tx: &TickTx) -> std::convert::Infallible {
+    let shut = |windows| super::shut_in(ask.class, ask.product, windows);
+    let mut windows = poller.windows();
+    let mut was = shut(*windows.borrow_and_update());
+    while windows.changed().await.is_ok() {
+        let now = shut(*windows.borrow_and_update());
+        if let (None, Some(why)) = (&was, &now) {
+            let _ = tx.send(TickEvent::Shut(why.clone()));
+        }
+        was = now;
+    }
+    std::future::pending().await
 }
 
 /// The window's receiver of each contract of `ids` an instrument spells, beside its line's index.
@@ -220,7 +237,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::mcp::poll::tests::{answer_options, option_quote_calls, poller};
+    use crate::mcp::poll::tests::{answer_options, hours, option_quote_calls, poller};
     use crate::mcp::session::tests::session_primed;
     use crate::source::{FACTS, RobinhoodAgentic};
 
@@ -490,15 +507,8 @@ mod tests {
         assert_eq!(sizes(row), (Some(12), Some(7)));
     }
 
-    /// With the window seated, a contract's `Quote` row goes out as its chain row though the poll answers none.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_contract_in_view_pushes_its_chain_row() {
-        let expiry = taji_plugin::clock::now()
-            .in_tz("America/New_York")
-            .unwrap()
-            .date()
-            .checked_add(jiff::Span::new().days(7))
-            .unwrap();
+    /// A venue listing ZZA's one call, the 10 strike, on `expiry`.
+    async fn one_call(expiry: jiff::civil::Date) -> MockServer {
         let date = expiry.to_string();
         let server = MockServer::start().await;
         mount(
@@ -523,6 +533,65 @@ mod tests {
             json!({"instruments": []}),
         )
         .await;
+        server
+    }
+
+    /// A held chain is `Shut` once when the regular session closes and the poll's option rows stop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_live_chain_shuts_at_the_session_edge() {
+        let expiry = taji_plugin::clock::now()
+            .in_tz("America/New_York")
+            .unwrap()
+            .date()
+            .checked_add(jiff::Span::new().days(7))
+            .unwrap();
+        let server = one_call(expiry).await;
+        let (poll, fake, _, regular) = hours(|_| Ok(Vec::new()), |_| Vec::new(), None, true, true);
+        answer_options(&fake, vec![quote("call-10", "1.20")]);
+        let rh = RobinhoodAgentic {
+            held: Some(Arc::new(session_primed(
+                server.uri(),
+                Duration::from_secs(5),
+            ))),
+            polled: Some(poll),
+            ..RobinhoodAgentic::default()
+        };
+        let host: Arc<dyn Host> = Arc::new(Rows(Arc::new(Gate::new(8))));
+        let cx = Cx::hub(
+            Arc::downgrade(&host),
+            tokio::runtime::Handle::current(),
+            FACTS.id,
+        );
+        let (tx, mut rx) = tick_channel(64);
+        let _held = rh.open_ticks(&cx, &chain_ask(expiry), tx).expect("opened");
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("a row within a pass")
+            .expect("open");
+        regular.store(false, std::sync::atomic::Ordering::Relaxed);
+        let shut = "robinhood-agentic: option quotes publish 09:30 to 16:00 ET on trading days";
+        let edge = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match rx.recv().await.expect("open") {
+                    TickEvent::Shut(why) if why == shut => return,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(edge.is_ok(), "no Shut at the session's close");
+    }
+
+    /// With the window seated, a contract's `Quote` row goes out as its chain row though the poll answers none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contract_in_view_pushes_its_chain_row() {
+        let expiry = taji_plugin::clock::now()
+            .in_tz("America/New_York")
+            .unwrap()
+            .date()
+            .checked_add(jiff::Span::new().days(7))
+            .unwrap();
+        let server = one_call(expiry).await;
         let (poll, _fake) = poller(|_| Ok(Vec::new()), true);
         let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
         let dir = tempfile::tempdir().unwrap();

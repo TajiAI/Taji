@@ -516,6 +516,7 @@
       "ahead": [],
       "classes": [
         "equity",
+        "future",
         "crypto"
       ],
       "panel": "dom",
@@ -531,6 +532,7 @@
         "equity",
         "index",
         "future",
+        "option",
         "crypto"
       ],
       "panel": "dom",

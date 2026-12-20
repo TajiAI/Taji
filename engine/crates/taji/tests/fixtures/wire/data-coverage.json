@@ -2223,16 +2223,25 @@
         "as_of": "2026-10-31",
         "history": [
           "bars",
-          "screener",
-          "fundamentals",
           "earnings",
+          "screener",
+          "filings",
+          "filing_sections",
+          "political_trades",
+          "fundamentals",
           "search",
+          "news",
           "instrument",
-          "news"
+          "details",
+          "status",
+          "statistics"
         ],
         "live": [
           "bars",
-          "quotes"
+          "quotes",
+          "trades",
+          "depth",
+          "statistics"
         ],
         "more": [
           "bars session=extended",
@@ -2341,7 +2350,9 @@
           "search"
         ],
         "live": [
-          "quotes"
+          "quotes",
+          "bars",
+          "trades"
         ],
         "more": [],
         "note": null,
@@ -2447,14 +2458,17 @@
       "offered_data": {
         "as_of": "2026-10-31",
         "history": [
+          "bars",
           "instrument",
-          "bars"
+          "search",
+          "details"
         ],
         "live": [
           "bars",
           "quotes",
           "trades",
-          "depth"
+          "depth",
+          "statistics"
         ],
         "more": [],
         "note": null,
@@ -2563,8 +2577,11 @@
           "chains"
         ],
         "live": [
+          "quotes",
+          "trades",
           "bars",
-          "quotes"
+          "chains",
+          "statistics"
         ],
         "more": [
           "bars session=24h"
@@ -2680,14 +2697,15 @@
       "offered_data": {
         "as_of": "2026-10-31",
         "history": [
+          "bars",
           "search",
           "instrument",
-          "statistics",
-          "bars"
+          "details",
+          "statistics"
         ],
         "live": [
-          "bars",
           "quotes",
+          "bars",
           "trades",
           "depth"
         ],
