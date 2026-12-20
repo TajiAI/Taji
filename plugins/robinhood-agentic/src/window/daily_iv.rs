@@ -11,7 +11,6 @@ use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use tokio::time::{Instant, sleep};
 
 use super::deep_history::{intervals, reloads, rig_on, until_reloads};
-use super::stream::INTERVAL_WAIT;
 use super::tests::{clicks, md_add, md_row_iv};
 use crate::source::implied_volatility;
 use taji_plugin::vendor::Unit;
@@ -80,7 +79,7 @@ async fn daily_iv_is_read_off_the_daily_candles() {
         ],
         "the NaN day has no row"
     );
-    assert_eq!(intervals(r.legend), [Interval::OneMinute, Interval::Daily]);
+    assert_eq!(intervals(r.legend), [Interval::Daily]);
     assert_eq!((reloads(&r.chrome), clicks(&r.chrome)), (2, 0));
     assert_eq!(
         read(implied_volatility(&r.rh, &ask("SPY", Some(86_400 * 2)), 0).await),
@@ -95,26 +94,35 @@ async fn daily_iv_is_read_off_the_daily_candles() {
     );
 }
 
-/// The chart takes one equity at D: another is passed over at once while the first is carried, naming the cap, and
-/// spends no write or reload.
+/// The chart takes one equity at D: another asked while the first is read is passed over at once, naming the cap, and
+/// spends no write or reload; once the first is answered, the next is needed at once.
 #[tokio::test(start_paused = true)]
-async fn daily_iv_of_a_second_equity_is_passed_over() {
+async fn daily_iv_of_a_second_equity_waits_for_the_first_read() {
     let r = rig_on("SPY").await;
-    let first = ask("SPY", Some(0));
-    let (_, ()) = tokio::join!(implied_volatility(&r.rh, &first, 0), async {
+    let (first, next) = (ask("SPY", Some(0)), ask("QQQ", Some(0)));
+    let (_, refused) = tokio::join!(implied_volatility(&r.rh, &first, 0), async {
         until_reloads(&r.chrome, 2).await;
+        let at = Instant::now();
+        let refused = match implied_volatility(&r.rh, &next, 0).await {
+            Err(VendorError::NoSource(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(at.elapsed(), Duration::ZERO);
         serve(&r.chrome);
+        refused
     });
-    let at = Instant::now();
-    let refused = match implied_volatility(&r.rh, &ask("QQQ", Some(0)), 0).await {
-        Err(VendorError::NoSource(why)) => why,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(at.elapsed(), Duration::ZERO);
     assert_eq!(
         refused,
         "Robinhood Legend's charts carry 1 equities at most"
     );
-    sleep(INTERVAL_WAIT).await;
     assert_eq!(reloads(&r.chrome), 2);
+    let (_, ()) = tokio::join!(implied_volatility(&r.rh, &next, 0), async {
+        sleep(Duration::from_secs(1)).await;
+        let implied = r.stream.chart_holds().implied;
+        assert_eq!(
+            implied,
+            ["QQQ".to_string()].into(),
+            "SPY's need ended at its answer"
+        );
+    });
 }

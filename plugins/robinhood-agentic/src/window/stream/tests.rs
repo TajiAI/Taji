@@ -776,6 +776,39 @@ fn a_deep_series_answers_a_range_once_its_snapshot_is_whole() {
     );
 }
 
+/// An answered need is kept [`HISTORY_KEPT`] only where a live 1m hold may follow, a future's or a pair's: an
+/// equity's daily implied volatility read takes none, so the next equity's need finds room at once.
+#[tokio::test(start_paused = true)]
+async fn an_answered_need_is_kept_only_for_a_following_live_hold() {
+    let (stream, _, _) = window();
+    let row = |symbol: &str| {
+        let mut row = candle(86_400_000, 0x04 | 0x08, 1.0);
+        row["eventSymbol"] = symbol.into();
+        row
+    };
+    stream.load(&[row("SPY{=d,a=m}"), row("BTC/USD:CXBITS{=m,a=m}")]);
+    let by = Instant::now() + HISTORY_WAIT;
+    for (item, symbol, interval) in [
+        ("equity:SPY", "SPY", Interval::Daily),
+        ("crypto:BTC/USD", "BTC/USD:CXBITS", Interval::OneMinute),
+    ] {
+        assert!(stream.need(symbol, interval, by, 1));
+        let item = subject(item);
+        let answer = stream.history_by(&item, interval, (None, None), by).await;
+        assert!(answer.is_some(), "{item}");
+    }
+    assert!(
+        stream.need("QQQ", Interval::Daily, by, 1),
+        "SPY's read left no need"
+    );
+    tokio::time::sleep(HISTORY_WAIT).await;
+    assert!(
+        !stream.need("ETH/USD:CXBITS", Interval::OneMinute, by, 1),
+        "BTC's need kept for its live hold"
+    );
+    assert!(stream.chart_holds().bars.contains("BTC/USD:CXBITS"));
+}
+
 /// The series keeps the newest [`DEEP_ROWS`] minutes.
 #[test]
 fn a_deep_series_keeps_the_newest_rows_only() {

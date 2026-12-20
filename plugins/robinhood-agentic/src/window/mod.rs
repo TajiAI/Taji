@@ -1,7 +1,7 @@
 //! The Robinhood plugin's Legend window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
-//! on, brings Taji's Legend layout and its first 1m chart to the front, adds the layout's two watchlist widgets after the
+//! on, brings Taji's Legend layout and its first chart to the front, adds the layout's two watchlist widgets after the
 //! chart, each on one of Taji's lists, then its option chain (unlinked, strikes All, IV shown), its asset insights
 //! widget (unlinked), the futures list's watchlist widget ([`list_rows`]) and its further charts up to
 //! [`charts::CHARTS`] (each unlinked) unless the layout lists each, else
@@ -9,7 +9,8 @@
 //! health note, depth off the window), steers each chart's main and comparisons as [`charts::Charts`] chooses off what
 //! the seated stream holds, and hands the page's live rows to that stream. A history read at another interval than 1m
 //! takes a chart no live hold rides ([`charts::Charts::wanted`]), which is set through the MCP, reloaded once and read
-//! back ([`retime`]); a miss is drift. A chart's interval stays until a 1m hold needs it. Every state but ready sets `down`, which the
+//! back ([`retime`]); a miss is drift. Each chart's interval is read back at ready ([`listed_intervals`]), never assumed,
+//! and stays until a 1m hold needs it, which sets it the same way. Every state but ready sets `down`, which the
 //! option's state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
@@ -466,7 +467,8 @@ impl Shared {
     }
 
     /// Down as starting at once, then [`run`] through `spawn`, `moved` told each later change of `down` and `ready`
-    /// each change of [`Shared::ready`], before the stream lapses; nothing while a task runs.
+    /// each change of [`Shared::ready`], before the stream lapses; nothing while a task runs. `ready` is told under the
+    /// task's lock, so it must not call back into the window.
     pub(crate) fn start(
         self: &Arc<Self>,
         spawn: impl FnOnce(BoxFuture<'static, ()>) -> AbortHandle,
@@ -496,13 +498,13 @@ impl Shared {
         *locked(&self.shown) = None;
         *locked(&self.note) = None;
         self.refusals.block(None);
-        drop(task);
         if was {
             self.told_ready(false);
         }
         if let Some(stream) = self.stream() {
             stream.lapse();
         }
+        drop(task);
         log::info!("robinhood: window off");
     }
 
@@ -559,7 +561,8 @@ impl Shared {
         Ok(())
     }
 
-    /// `health` as the window's, "moved" told when it changed; nothing once stopped.
+    /// `health` as the window's, "moved" told when it changed; nothing once stopped. Ready and the stream are told
+    /// under the task's lock, so a stop racing this is told after it.
     fn set(&self, health: Health) {
         let task = locked(&self.task);
         if task.is_none() {
@@ -573,7 +576,7 @@ impl Shared {
             *last = Some((health.clone(), Instant::now()));
             log::info!("robinhood: window {}", health.name());
         }
-        drop((last, task));
+        drop(last);
         let ready = health == Health::Ready;
         if !ready {
             self.refusals.block(None);
@@ -581,14 +584,16 @@ impl Shared {
         if was != ready {
             self.told_ready(ready);
         }
-        if changed && let Some(moved) = locked(&self.moved).clone() {
-            moved();
-        }
         if let Some(stream) = self.stream() {
             match health {
                 Health::Ready => stream.up(),
                 _ => stream.lapse(),
             }
+        }
+        // Moved's hook may read the window's state, which takes the task's lock.
+        drop(task);
+        if changed && let Some(moved) = locked(&self.moved).clone() {
+            moved();
         }
     }
 
@@ -1184,26 +1189,23 @@ async fn retime(
     Err(Health::Drift(format!("Taji's chart did not follow {iv}")))
 }
 
-/// Each of Taji's charts not in `set` set to 1 minute and put there: their ids read off the layouts, which list a
-/// chart just added a little later. Whether `set` holds `charts`.
-async fn one_minute(
+/// The interval each of Taji's first `built` charts shows, read back by its listed id: a page showing a chart writes
+/// its own interval back over a write it did not reload for, so what `get_legend_charts` lists is what the page shows.
+/// `None` for a chart not listed (one just added is listed a little later) or not read, which a retime sets before a
+/// live hold or a read relies on it.
+async fn listed_intervals(
     mcp: &dyn LegendMcp,
     taji: &str,
-    set: &mut BTreeSet<String>,
-    charts: usize,
-) -> bool {
-    for chart in charts_of(mcp, taji).await {
-        if set.contains(&chart) {
-            continue;
-        }
-        match mcp.interval(&chart, Interval::OneMinute).await {
-            Ok(()) => {
-                set.insert(chart);
-            }
-            Err(e) => log::info!("robinhood: Taji's chart was not set to 1 minute yet: {e:?}"),
-        }
+    built: usize,
+) -> [Option<Interval>; CHARTS] {
+    let mut intervals = [None; CHARTS];
+    for (i, chart) in (charts_of(mcp, taji).await.iter().take(built.min(CHARTS))).enumerate() {
+        intervals[i] = (mcp.chart_interval(chart).await)
+            .inspect_err(|e| log::warn!("robinhood: Taji's chart's interval was not read: {e:?}"))
+            .ok()
+            .flatten();
     }
-    set.len() >= charts
+    intervals
 }
 
 /// Until Reopen, or the next of [`WAITS`]; steering stopped or a dialog left open waits for Reopen alone, and a
@@ -1919,6 +1921,11 @@ async fn flow(
         }
     }
     let built = legend::symbol_buttons(&p.nodes().await?).len();
+    let Some(mcp) = locked(&shared.legend).upgrade() else {
+        return Err(Health::Starting);
+    };
+    let mut intervals = listed_intervals(&*mcp, &taji, built).await;
+    drop(mcp);
     rows.loaded(mounted, life.t0);
     // Dropped with this flow, so an ask it never answered is refused.
     let (ask, mut asks) = mpsc::unbounded_channel();
@@ -1937,10 +1944,6 @@ async fn flow(
     let mut reloaded: Option<u64> = None;
     // Escape was sent for a dialog last tick.
     let mut escaped = false;
-    // Taji's charts set to 1 minute this run, and whether every chart built is.
-    let (mut minutes, mut minute) = (BTreeSet::new(), false);
-    // The interval each chart shows: 1 minute as set, until a read at another sets it.
-    let mut intervals = [Interval::OneMinute; CHARTS];
     let mut view = ChainView::default();
     loop {
         tokio::select! {
@@ -1981,10 +1984,6 @@ async fn flow(
                 rows.reloaded();
                 continue;
             }
-        }
-        let mcp = locked(&shared.legend).upgrade();
-        if !minute && let Some(mcp) = mcp {
-            minute = one_minute(&*mcp, &taji, &mut minutes, built).await;
         }
         if !life.parked(&ids).await? {
             log::info!("robinhood: the window moved; parking it again");
@@ -2100,7 +2099,7 @@ async fn flow(
             let reading = stream.as_ref().and_then(|s| s.reading());
             let due = (0..built.min(CHARTS)).find_map(|i| {
                 let (want, main) = (charts.wanted(i, reading)?, charts.main(i)?);
-                (want != intervals[i]).then(|| (i, main.to_string(), want))
+                (Some(want) != intervals[i]).then(|| (i, main.to_string(), want))
             });
             let mcp = locked(&shared.legend).upgrade();
             if let (Some((i, main, want)), Some(mcp), None) = (due, mcp, blocked) {
@@ -2112,7 +2111,7 @@ async fn flow(
                 };
                 // A retime reloads the page.
                 retime(&*mcp, &page, (&taji, i), &main, want).await?;
-                intervals[i] = want;
+                intervals[i] = Some(want);
                 rows.reloaded();
                 continue;
             }
@@ -2907,13 +2906,18 @@ async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<
     Ok(id)
 }
 
-/// Whether the tap saw a deep add of `want` since steering began: on `interval`, or on another period; `None` before.
-fn added(life: &Life, want: &str, interval: Interval) -> Option<bool> {
-    locked(&life.steering)
+/// Whether the tap saw a deep add of `want` since steering began: drift on another period than the chart's `interval`,
+/// any where it is not known; `None` before.
+fn added(life: &Life, want: &str, interval: Option<Interval>) -> Option<Result<(), Health>> {
+    let steering = locked(&life.steering);
+    let (_, period) = steering
         .iter()
         .flatten()
-        .find(|(symbol, _)| symbol == want)
-        .map(|(_, period)| series_key(interval).strip_prefix('=') == Some(period.as_str()))
+        .find(|(symbol, _)| symbol == want)?;
+    Some(match interval {
+        Some(i) if series_key(i).strip_prefix('=') != Some(period.as_str()) => Err(off_interval(i)),
+        _ => Ok(()),
+    })
 }
 
 /// The drift of a deep add on another period than the chart's `interval`.
@@ -2925,13 +2929,13 @@ fn off_interval(interval: Interval) -> Health {
 }
 
 /// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, or no confirmation,
-/// is a miss; a deep add of `want` on another period than the chart's `interval` is drift.
+/// is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
 async fn steer(
     life: &Life,
     p: &Page<'_>,
     chart: usize,
     want: &str,
-    interval: Interval,
+    interval: Option<Interval>,
 ) -> Result<bool, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let steered = async {
@@ -2942,10 +2946,8 @@ async fn steer(
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            match added(life, want, interval) {
-                Some(true) => return Ok(true),
-                Some(false) => return Err(off_interval(interval)),
-                None => {}
+            if let Some(added) = added(life, want, interval) {
+                return added.map(|()| true);
             }
             let nodes = p.nodes().await?;
             if legend::symbol_button(&nodes, chart).is_ok_and(|(_, b)| legend::shows(&b.name, want))
@@ -2965,13 +2967,13 @@ async fn steer(
 }
 
 /// `symbol` added to chart `chart`'s comparisons: whether the tap saw its add at the chart's `interval` within 6 s.
-/// A control or row not there, or no add, is a miss; an add on another period is drift.
+/// A control or row not there, or no add, is a miss; an add on another period than a known `interval` is drift.
 async fn compare(
     life: &Life,
     p: &Page<'_>,
     chart: usize,
     symbol: &str,
-    interval: Interval,
+    interval: Option<Interval>,
 ) -> Result<bool, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let compared = async {
@@ -2983,8 +2985,7 @@ async fn compare(
         let end = Instant::now() + CONFIRM;
         loop {
             match added(life, symbol, interval) {
-                Some(true) => return Ok(true),
-                Some(false) => return Err(off_interval(interval)),
+                Some(added) => return added.map(|()| true),
                 None if Instant::now() >= end => return Ok(false),
                 None => sleep(Duration::from_millis(500)).await,
             }
@@ -3627,12 +3628,14 @@ pub(crate) mod tests {
         json!({"windowId": 7, "bounds": {"left": left, "top": top, "width": width, "height": height}})
     }
 
-    /// Legend's MCP, faked: the layouts it lists (`None`: the read refused), each chart's interval it set, and
-    /// whether `get_legend_charts` lists the last set (else 1 minute).
+    /// Legend's MCP, faked: the layouts it lists (`None`: the read refused), each chart's interval it set, the
+    /// interval each chart shows before any write (1 minute where none is named), and whether `get_legend_charts`
+    /// lists a chart's last set (else what it shows).
     #[derive(Default)]
     pub(crate) struct Legend {
         layouts: Mutex<Option<Vec<Layout>>>,
         pub(crate) set: Mutex<Vec<(String, Interval)>>,
+        pub(crate) shown: Mutex<BTreeMap<String, Interval>>,
         pub(crate) stale: AtomicBool,
     }
 
@@ -3653,12 +3656,16 @@ pub(crate) mod tests {
 
         fn chart_interval<'a>(
             &'a self,
-            _: &'a str,
+            chart: &'a str,
         ) -> BoxFuture<'a, Result<Option<Interval>, McpError>> {
-            let last = (self.set.lock().unwrap().last()).map(|(_, interval)| *interval);
+            let shown =
+                (self.shown.lock().unwrap().get(chart).copied()).unwrap_or(Interval::OneMinute);
+            let last = (self.set.lock().unwrap().iter().rev())
+                .find(|(set, _)| set == chart)
+                .map(|(_, interval)| *interval);
             let listed = match self.stale.load(Ordering::SeqCst) {
-                true => Interval::OneMinute,
-                false => last.unwrap_or(Interval::OneMinute),
+                true => shown,
+                false => last.unwrap_or(shown),
             };
             Box::pin(async move { Ok(Some(listed)) })
         }
@@ -3721,6 +3728,26 @@ pub(crate) mod tests {
             },
             |_| {},
         );
+    }
+
+    /// Ready is told under the task's lock, so a stop racing a ready is told after it: the plan is never left seated
+    /// ready on a stopped window.
+    #[tokio::test]
+    async fn ready_is_told_under_the_tasks_lock() {
+        let (shared, _dir) = window(&Arc::default());
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (weak, seen) = (Arc::downgrade(&shared), told.clone());
+        shared.start(
+            |_| tokio::spawn(std::future::pending::<()>()).abort_handle(),
+            || {},
+            move |ready| {
+                let locked = weak.upgrade().unwrap().task.try_lock().is_err();
+                seen.lock().unwrap().push((ready, locked));
+            },
+        );
+        shared.set(Health::Ready);
+        shared.stop();
+        assert_eq!(*told.lock().unwrap(), [(true, true), (false, true)]);
     }
 
     #[test]
@@ -4506,7 +4533,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_accounts_layout_named_taji_is_adopted_and_its_charts_set_to_1_minute_once() {
+    async fn the_accounts_layout_named_taji_is_adopted_and_its_charts_intervals_read_not_written() {
         let chrome = Chrome::at(LAYOUT);
         *chrome.symbol.lock().unwrap() = "AAPL".into();
         let (shared, dir) = rig(&chrome);
@@ -4515,11 +4542,8 @@ pub(crate) mod tests {
         assert!(shared.ready(), "{:?}", shared.down());
         let root = dir.path().join("robinhood-window");
         assert_eq!(stored_layout(&root).as_deref(), Some(LAYOUT_ID), "kept");
-        let minute =
-            ["chart-1", "chart-2", "chart-3"].map(|c| (c.to_string(), Interval::OneMinute));
-        assert_eq!(*legend.set.lock().unwrap(), minute);
         poll(&chrome, 5).await;
-        assert_eq!(*legend.set.lock().unwrap(), minute, "once a run");
+        assert_eq!(*legend.set.lock().unwrap(), [], "no interval written");
         assert!(
             chrome.of("Input.dispatchMouseEvent").is_empty(),
             "no interval menu, no rename"
@@ -5756,18 +5780,27 @@ pub(crate) mod tests {
         assert!(decode_layouts(&frame(json!([{"name": TAJI}]))).is_err());
     }
 
+    /// Each chart's interval is read back by its listed id at life start: one not listed, or on no hub interval, is
+    /// none; nothing is written.
     #[tokio::test]
-    async fn the_session_reads_the_layouts_and_sets_a_chart_to_1_minute() {
+    async fn the_session_reads_each_charts_interval_back() {
         use wiremock::matchers::{body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         for (tool, data) in [
             (
                 "get_legend_layouts",
-                json!({"layouts": [{"layout_id": LAYOUT_ID, "name": TAJI,
-                "widgets": [{"widget_id": "chart-1", "widget_type": "CHART"}]}]}),
+                json!({"layouts": [{"layout_id": LAYOUT_ID, "name": TAJI, "widgets": [
+                    {"widget_id": "chart-1", "widget_type": "CHART"},
+                    {"widget_id": "chart-2", "widget_type": "CHART"},
+                    {"widget_id": "chart-3", "widget_type": "CHART"}]}]}),
             ),
-            ("set_legend_chart_settings", json!({})),
+            (
+                "get_legend_charts",
+                json!({"charts": [
+                    {"chart_id": "chart-1", "interval": {"amount": 1, "unit": "hour"}},
+                    {"chart_id": "chart-2", "interval": {"amount": 3, "unit": "minute"}}]}),
+            ),
         ] {
             Mock::given(method("POST"))
                 .and(path("/mcp/trading"))
@@ -5781,28 +5814,27 @@ pub(crate) mod tests {
                 .await;
         }
         let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
-        assert!(one_minute(&s, LAYOUT_ID, &mut BTreeSet::new(), 1).await);
-        let sent: Vec<Value> = (server.received_requests().await.unwrap().iter())
+        assert_eq!(
+            listed_intervals(&s, LAYOUT_ID, 3).await,
+            [Some(Interval::Hour), None, None]
+        );
+        let sent: Vec<String> = (server.received_requests().await.unwrap().iter())
             .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
             .filter(|b| b["method"] == "tools/call")
-            .map(|b| b["params"].clone())
+            .filter_map(|b| b["params"]["name"].as_str().map(str::to_string))
             .collect();
         assert_eq!(
             sent,
             [
-                json!({"name": "get_legend_layouts", "arguments": {}}),
-                json!({"name": "set_legend_chart_settings", "arguments":
-                    {"chart_id": "chart-1", "interval": {"amount": 1, "unit": "minute"}}}),
+                "get_legend_layouts",
+                "get_legend_charts",
+                "get_legend_charts",
+                "get_legend_charts"
             ]
         );
-        assert!(
-            !one_minute(
-                &s,
-                "1a2b3c4d-0000-4000-8000-000000000001",
-                &mut BTreeSet::new(),
-                1
-            )
-            .await,
+        assert_eq!(
+            listed_intervals(&s, "1a2b3c4d-0000-4000-8000-000000000001", 3).await,
+            [None; CHARTS],
             "not listed"
         );
     }

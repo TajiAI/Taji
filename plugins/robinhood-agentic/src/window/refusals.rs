@@ -7,8 +7,9 @@
 //! ([`Refusals::future_rows`]): refused with its row's cause, or while the window is hidden and no row carries its
 //! root. The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
 //! trades or statistics contract outside it, or in it but not drawn, a statistics ask on another underlying, and one
-//! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any. A future's statistics
-//! are chart 1's main's, which they never steer: another future is refused ([`Refusals::summary_why`]).
+//! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any. A future's statistics,
+//! which never steer, and a dated future's book, which no row carries, are chart 1's main's: another future is
+//! refused ([`Refusals::main_why`]).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, PoisonError, RwLock};
@@ -37,7 +38,7 @@ pub(crate) fn reading(interval: Interval) -> String {
 pub(crate) const EQUITY_ONLY: &str = "Robinhood Legend's chain takes equity underlyings";
 /// An option trades ask for a contract outside the chain's target.
 pub(crate) const NOT_SHOWING: &str = "Robinhood Legend's chain is not showing this contract";
-/// A future's statistics ask while chart 1's main is no symbol: its summary rides that main, which it never steers.
+/// A future's statistics or a dated future's book asked while chart 1's main is no symbol: each rides that main alone.
 pub(crate) const NOT_CHARTED: &str = "Robinhood Legend's chart is not showing this future";
 /// A contract in the chain's target whose `Trade` the page did not subscribe within 30 s: filtered or scrolled away.
 pub(crate) const UNDRAWN: &str = "Robinhood Legend's chain is not drawing this contract's row";
@@ -276,8 +277,8 @@ impl Refusals {
 
     /// Why `ask` of `product` is refused: the first of its window symbols holding a cause, a trades symbol as its
     /// watchlist row is spelled, an option's as dxLink spells it, a dated future's quotes or trades as
-    /// [`Refusals::future_why`] says, a future's statistics as [`Refusals::summary_why`] says, and an equity's
-    /// statistics symbol the chain's underlying.
+    /// [`Refusals::future_why`] says, a future's statistics and a dated future's book as [`Refusals::main_why`] says,
+    /// and an equity's statistics symbol the chain's underlying.
     pub(crate) fn refuses(&self, product: DataProduct, ask: &Get) -> Option<String> {
         ask.symbols.iter().find_map(|item| {
             let symbol = match (product, item) {
@@ -286,10 +287,13 @@ impl Refusals {
                     Subject::Instrument(Instrument::Future { .. }),
                 ) => return self.future_why(product, &format!("/{}", item.key())),
                 (DataProduct::Statistics, Subject::Instrument(Instrument::Future { .. })) => {
-                    return self.summary_why(&format!("/{}", item.key()));
+                    return self.main_why(DataProduct::Quotes, &format!("/{}", item.key()));
                 }
                 (DataProduct::Statistics, Subject::Continuous { .. }) => {
-                    return self.summary_why(&spell(item).ok()?);
+                    return self.main_why(DataProduct::Quotes, &spell(item).ok()?);
+                }
+                (DataProduct::Depth, Subject::Instrument(Instrument::Future { .. })) => {
+                    return self.main_why(DataProduct::Depth, &format!("/{}", item.key()));
                 }
                 (DataProduct::Trades, _) => spell_row(item).ok()?,
                 (
@@ -349,14 +353,15 @@ impl Refusals {
         })
     }
 
-    /// Why a future's (`/MESH27`, or a continuous `/MES`) statistics are refused: they ride chart 1's main, its root
-    /// or the front contract its button shows, and steer none, so any other future is refused naming the main, and
-    /// every future while chart 1 holds no main.
-    fn summary_why(&self, symbol: &str) -> Option<String> {
+    /// Why a future (`/MESH27`, or a continuous `/MES`) is refused what rides chart 1's main alone, held for `product`:
+    /// its statistics (held as its quotes), which steer none, and a dated contract's book, which no list row carries.
+    /// The main's root or the front contract its button shows is served; any other future is refused naming the main,
+    /// and every future while chart 1 holds no main.
+    fn main_why(&self, product: DataProduct, symbol: &str) -> Option<String> {
         let chart = self.chart.read().unwrap_or_else(PoisonError::into_inner);
         let mut held =
             (chart.iter()).filter(|(p, _, cause)| *p != DataProduct::Bars && *cause == Cause::Held);
-        if (held.clone()).any(|(p, s, _)| *p == DataProduct::Quotes && s == symbol) {
+        if (held.clone()).any(|(p, s, _)| *p == product && s == symbol) {
             return None;
         }
         // Chart 1's main is its first held entry.
@@ -646,6 +651,36 @@ mod tests {
         r.chart(vec![(DataProduct::Depth, "AAPL".into(), Cause::Held)]);
         assert_eq!(
             stats("future:MESH27").as_deref(),
+            Some("Robinhood Legend's chart is showing AAPL for another pane")
+        );
+    }
+
+    /// A dated future's book is chart 1's alone, the one Level 2 is on: its front contract while its main is that root,
+    /// any other dated contract refused naming the main, and every one while chart 1 holds none, as no list row
+    /// carries a book.
+    #[test]
+    fn a_dated_futures_book_is_chart_1s_front_contract_alone() {
+        let r = Refusals::default();
+        let depth = |item: &str| r.refuses(DataProduct::Depth, &ask(DataProduct::Depth, item));
+        assert_eq!(depth("future:MESH27").as_deref(), Some(NOT_CHARTED));
+        r.chart(vec![
+            (DataProduct::Quotes, "/MES".into(), Cause::Held),
+            (DataProduct::Quotes, "/MESH27".into(), Cause::Held),
+            (DataProduct::Depth, "/MES".into(), Cause::Held),
+            (DataProduct::Depth, "/MESH27".into(), Cause::Held),
+        ]);
+        r.future_rows(BTreeSet::from(["/MNQ".to_string()]), []);
+        assert_eq!(depth("future:MESH27"), None, "the front contract");
+        let other = Some("Robinhood Legend's chart is showing /MES for another pane");
+        assert_eq!(depth("future:MESM27").as_deref(), other, "a back month");
+        assert_eq!(
+            depth("future:MNQH27").as_deref(),
+            other,
+            "a root a futures row carries"
+        );
+        r.chart(vec![(DataProduct::Depth, "AAPL".into(), Cause::Held)]);
+        assert_eq!(
+            depth("future:MESH27").as_deref(),
             Some("Robinhood Legend's chart is showing AAPL for another pane")
         );
     }
