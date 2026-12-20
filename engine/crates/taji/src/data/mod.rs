@@ -1553,11 +1553,14 @@ impl Sub {
                     Some(Ok((held, _))) => {
                         // The vendor moved its last bar on: from the fold's
                         // last on as live bars, any older one new to the held
-                        // history (a filled gap) merged in.
+                        // history (a filled gap) or changed (a repair) merged in.
                         let since = self.fold.last.map_or(i64::MIN, |last| last.time);
                         let older: Vec<OHLCV> = (bars.iter())
                             .filter(|bar| bar.time < since)
-                            .filter(|bar| held.binary_search_by_key(&bar.time, |b| b.time).is_err())
+                            .filter(|bar| {
+                                !(held.binary_search_by_key(&bar.time, |b| b.time))
+                                    .is_ok_and(|at| held[at] == **bar)
+                            })
                             .copied()
                             .collect();
                         let now = now_secs();
@@ -1794,10 +1797,10 @@ impl PrevRead {
 /// The minutes of a key's display bars being built ([`Fold::over`], [`step`]).
 #[derive(Debug)]
 pub struct Fold {
-    /// Each bucket's minutes: a minute's close may land after the next
-    /// bucket's first forming frame, and a fill's
-    /// in an older bucket, each re-folding its bucket. Kept [`KEPT_S`], a
-    /// weekly or monthly fold's its period.
+    /// Each bucket's minutes, every one since the load: a minute's close may
+    /// land after the next bucket's first forming frame, and a fill's in any
+    /// older bucket, each replacing its own minute there and re-folding the
+    /// bucket whole.
     buckets: BTreeMap<i64, BTreeMap<i64, OHLCV>>,
     /// The bar today's minutes are laid onto: the history's last, else a
     /// vendor's forming day ([`Fold::rebase`]).
@@ -1825,11 +1828,9 @@ pub struct Fold {
     session: EquitySession,
     /// The newest daily bucket sent final at its session's end.
     ended: i64,
+    /// The daily buckets a vendor's day sent final: no fill re-folds them.
+    given: BTreeSet<i64>,
 }
-
-/// How long past the newest minute it folded a [`Fold`] keeps a bucket's
-/// minutes: a fill reaches back no further than an outage, a night at most.
-const KEPT_S: i64 = 86_400;
 
 impl Fold {
     /// An empty fold of `session`'s minutes.
@@ -1846,6 +1847,7 @@ impl Fold {
             seeded: 0,
             session,
             ended: 0,
+            given: BTreeSet::new(),
         }
     }
 
@@ -1936,6 +1938,7 @@ impl Fold {
         self.seeded = bar_start(day.as_of, Timeframe::OneMinute);
         if now >= session_end(item, bucket) {
             self.ended = self.ended.max(bucket);
+            self.given.insert(bucket);
             return Some((base, true));
         }
         let bar = match self.buckets.get(&bucket) {
@@ -1974,8 +1977,8 @@ impl Fold {
             minutes
         } else {
             let start = bar_start(bucket, tf);
-            period = (self.buckets.iter())
-                .filter(|(at, _)| bar_start(**at, tf) == start)
+            period = (self.buckets.range(start..))
+                .take_while(|(at, _)| bar_start(**at, tf) == start)
                 .flat_map(|(_, minutes)| minutes.iter().map(|(&time, &minute)| (time, minute)))
                 .collect::<BTreeMap<_, _>>();
             &period
@@ -1988,13 +1991,7 @@ impl Fold {
                 vwap: None,
                 ..first
             },
-            |mut bar, minute| {
-                bar.high = bar.high.max(minute.high);
-                bar.low = bar.low.min(minute.low);
-                bar.close = minute.close;
-                bar.volume += minute.volume;
-                bar
-            },
+            merged,
         );
         if tf.is_intraday() {
             // A fill's first minutes alone would undercount the history's bar.
@@ -2063,6 +2060,15 @@ impl Fold {
     }
 }
 
+/// `bar` with `minute` folded on after it.
+fn merged(mut bar: OHLCV, minute: &OHLCV) -> OHLCV {
+    bar.high = bar.high.max(minute.high);
+    bar.low = bar.low.min(minute.low);
+    bar.close = minute.close;
+    bar.volume += minute.volume;
+    bar
+}
+
 /// The start of `symbol`'s `tf` bar `time` falls in, an intraday one counted
 /// from the open of `session` ([`hub::bar_start`]); a series has no session.
 pub(crate) fn chart_bar_start(
@@ -2116,9 +2122,10 @@ fn bucket(tf: Timeframe, time: i64, item: &Subject, session: EquitySession) -> O
 ///
 /// An intraday bar is final when a closed minute ends its bucket or the
 /// session that cuts it short, or once a later bucket began; a daily one
-/// never is, the vendor's day being its final bar ([`Fold::rebase`]), and no
-/// minute folds into one past its [`hub::session_end`]; a weekly or monthly
-/// bar never is, the next period's first bar closing it in the engine. A
+/// only past its [`hub::session_end`], where a late or filled minute re-folds
+/// a day the minutes built, never a vendor's day ([`Fold::rebase`]); a weekly
+/// or monthly bar never is, the next period's first bar closing it in the
+/// engine. A
 /// closed minute of an older bucket, late or a fill's, re-folds that bucket;
 /// a forming one there is no news, nor intraday any before the history's last
 /// bar.
@@ -2159,7 +2166,10 @@ fn step(
         if fold.held.is_some_and(|(held, _)| at < held) && fold.whole.contains(&at) {
             continue;
         }
-        if tf == Timeframe::Daily && now >= session_end(item, at) {
+        // Past its session a day's bar is final: a fill re-folds one the
+        // minutes built, never a vendor's day.
+        let past = tf == Timeframe::Daily && now >= session_end(item, at);
+        if past && (!closed || !fold.buckets.contains_key(&at) || fold.given.contains(&at)) {
             continue;
         }
         let older = fold
@@ -2182,20 +2192,8 @@ fn step(
             .insert(minute.time, minute);
         out.extend(
             fold.bar(tf, at, &fold.buckets[&at])
-                .map(|bar| (bar, older || closed && ends)),
+                .map(|bar| (bar, older || past || closed && ends)),
         );
-    }
-    if let Some((&bucket, minutes)) = fold.buckets.last_key_value()
-        && let Some((&newest, _)) = minutes.last_key_value()
-    {
-        // A weekly or monthly bar keeps its whole period's days.
-        let period = (!tf.is_intraday() && tf != Timeframe::Daily).then(|| bar_start(bucket, tf));
-        fold.buckets.retain(|&at, minutes| match period {
-            Some(start) => bar_start(at, tf) == start,
-            None => minutes
-                .last_key_value()
-                .is_some_and(|(&last, _)| last >= newest - KEPT_S),
-        });
     }
     if let Some(&(bar, _)) = out.iter().rev().find(|(_, closed)| *closed)
         && fold.last.is_none_or(|last| last.time <= bar.time)
@@ -3894,6 +3892,199 @@ pub(crate) mod static_pipeline_tests {
         (fold, open, today)
     }
 
+    /// `rows` folded in time order as the bar stamped `time`.
+    fn folded(time: i64, rows: &[OHLCV]) -> OHLCV {
+        let mut rows = rows.to_vec();
+        rows.sort_by_key(|row| row.time);
+        let first = OHLCV { time, ..rows[0] };
+        rows[1..].iter().fold(first, merged)
+    }
+
+    /// A fill minute into a 5m bucket of an earlier day re-folds it with the
+    /// minutes it already counted, wherever in the bucket it lands.
+    #[test]
+    fn a_fill_a_day_later_re_folds_its_whole_bucket() {
+        let tf = Timeframe::FiveMinute;
+        let at = RTH_OPEN;
+        let next_day = RTH_OPEN + 86_400 + 1_800; // Friday 10:00 ET
+        let event = |(t, close): (i64, f64)| FeedEvent::closed(minute(t, close, close));
+        let live = [(at, 10.0), (at + 240, 14.0)];
+        let fills = [(at + 60, 11.0), (at + 180, 16.0), (at + 120, 9.0)];
+        let mut fold = on(EquitySession::Regular);
+        fold_step(tf, &mut fold, live.map(event).into(), "equity:AAPL", ANY);
+        fold_step(
+            tf,
+            &mut fold,
+            vec![event((next_day, 1.0))],
+            "equity:AAPL",
+            ANY,
+        );
+        let mut filled = None;
+        for fill in fills {
+            filled = fold_step(tf, &mut fold, vec![event(fill)], "equity:AAPL", ANY).pop();
+        }
+        let rows: Vec<OHLCV> = (live.into_iter().chain(fills))
+            .map(|(t, close)| minute(t, close, close))
+            .collect();
+        assert_eq!(filled, Some(folded(at, &rows)));
+    }
+
+    /// A minute a fill re-sends replaces the one its bucket counted, a day
+    /// later too: the first, a middle one and the last, as sent or corrected.
+    #[test]
+    fn a_re_sent_minute_replaces_its_own_in_the_bucket() {
+        let tf = Timeframe::FiveMinute;
+        let at = RTH_OPEN;
+        let next_day = RTH_OPEN + 86_400 + 1_800; // Friday 10:00 ET
+        let mut rows: Vec<OHLCV> = (0..5)
+            .map(|m| minute(at + m * 60, 10.0 + m as f64, 100.0))
+            .collect();
+        let mut fold = on(EquitySession::Regular);
+        let live = rows.iter().copied().map(FeedEvent::closed).collect();
+        fold_step(tf, &mut fold, live, "equity:AAPL", ANY);
+        fold_step(tf, &mut fold, closed(&[next_day]), "equity:AAPL", ANY);
+        let re_sent = [
+            rows[0],
+            rows[2],
+            rows[4],
+            minute(at, 9.0, 70.0),
+            minute(at + 120, 20.0, 130.0),
+            minute(at + 240, 8.0, 90.0),
+        ];
+        for row in re_sent {
+            rows[((row.time - at) / 60) as usize] = row;
+            let out = step(
+                tf,
+                &mut fold,
+                vec![FeedEvent::closed(row)],
+                &crate::it("equity:AAPL"),
+                ANY,
+            );
+            assert_eq!(out, [(folded(at, &rows), true)], "re-sent {row:?}");
+        }
+    }
+
+    /// A fill minute into a day the minutes built days ago re-folds it with
+    /// the minutes it already counted, final.
+    #[test]
+    fn a_daily_fill_days_later_re_folds_its_whole_day() {
+        let aapl = crate::it("equity:AAPL");
+        let (mut fold, open, today) = seeded_day();
+        let monday = open + 4 * 86_400;
+        let _ = step(
+            Timeframe::Daily,
+            &mut fold,
+            closed(&[monday]),
+            &aapl,
+            monday + 60,
+        );
+        let fill = minute(open + 120, 3.0, 5.0);
+        let out = step(
+            Timeframe::Daily,
+            &mut fold,
+            vec![FeedEvent::closed(fill)],
+            &aapl,
+            monday + 120,
+        );
+        let rows = [minute(open, 1.0, 10.0), minute(open + 60, 2.0, 20.0), fill];
+        assert_eq!(out, [(folded(today + 14_400, &rows), true)]);
+    }
+
+    /// A fill minute into a week or month before the one forming re-folds it
+    /// with every day of it the minutes built, final.
+    #[test]
+    fn a_weekly_or_monthly_fill_re_folds_its_whole_period() {
+        let aapl = crate::it("equity:AAPL");
+        let day = |days: i64, close: f64| minute(RTH_OPEN + days * 86_400, close, close);
+        for tf in [Timeframe::Weekly, Timeframe::Monthly] {
+            let mut fold = on(EquitySession::Regular);
+            // Monday 09-21, Wednesday 09-23, then Thursday 10-01.
+            let live = [day(-3, 7.0), day(-1, 4.0), day(7, 1.0)];
+            for row in live {
+                let _ = step(tf, &mut fold, vec![FeedEvent::closed(row)], &aapl, row.time);
+            }
+            let fill = day(-2, 9.0);
+            let out = step(
+                tf,
+                &mut fold,
+                vec![FeedEvent::closed(fill)],
+                &aapl,
+                live[2].time,
+            );
+            let period = bar_start(RTH_OPEN, tf);
+            assert_eq!(
+                out,
+                [(folded(period, &[live[0], live[1], fill]), true)],
+                "{tf:?}"
+            );
+        }
+    }
+
+    /// A week or month a fill builds day by day folds the days it has, and
+    /// again, in their order, as a missing day lands.
+    #[test]
+    fn a_partial_week_or_month_re_folds_as_a_missing_day_lands() {
+        let aapl = crate::it("equity:AAPL");
+        let day = |days: i64, close: f64| minute(RTH_OPEN + days * 86_400, close, close);
+        for tf in [Timeframe::Weekly, Timeframe::Monthly] {
+            let mut fold = on(EquitySession::Regular);
+            let now = day(7, 1.0).time;
+            let _ = step(
+                tf,
+                &mut fold,
+                vec![FeedEvent::closed(day(7, 1.0))],
+                &aapl,
+                now,
+            );
+            let period = bar_start(RTH_OPEN, tf);
+            // Monday 09-21, Wednesday 09-23, then the Tuesday between.
+            let fills = [day(-3, 7.0), day(-1, 4.0), day(-2, 9.0)];
+            for (n, fill) in fills.into_iter().enumerate() {
+                let out = step(tf, &mut fold, vec![FeedEvent::closed(fill)], &aapl, now);
+                assert_eq!(
+                    out,
+                    [(folded(period, &fills[..=n]), true)],
+                    "{tf:?} after {fill:?}"
+                );
+            }
+        }
+    }
+
+    /// A fill minute landing after the session's end re-folds a day the
+    /// minutes built, final; a vendor's day sent final stays as given.
+    #[test]
+    fn a_daily_fill_after_the_close_re_folds_a_minute_built_day() {
+        let aapl = crate::it("equity:AAPL");
+        let (mut fold, open, today) = seeded_day();
+        let close = open + 390 * 60;
+        let out = step(
+            Timeframe::Daily,
+            &mut fold,
+            closed_at(&[(open + 120, 5.0)]),
+            &aapl,
+            close + 600,
+        );
+        let said: Vec<_> = (out.iter())
+            .map(|(bar, closed)| (bar.time, bar.close, bar.volume, *closed))
+            .collect();
+        assert_eq!(said, [(today + 14_400, d(3.0), d(35.0), true)]);
+        let day = Day {
+            bar: minute(today, 4.0, 2_000.0),
+            provider: taji_alpaca::provider(),
+            as_of: close - 1,
+        };
+        fold.rebase(&day, &aapl, close + 600)
+            .expect("the vendor's day");
+        let out = step(
+            Timeframe::Daily,
+            &mut fold,
+            closed_at(&[(open + 180, 5.0)]),
+            &aapl,
+            close + 660,
+        );
+        assert!(out.is_empty(), "{out:?}");
+    }
+
     /// A vendor's day, stamped midnight, becomes today's bar at the series'
     /// stamp; only the minutes after its `as_of` minute add to it (SPY read
     /// the RTH minutes' sum, ~0.79 of the day, 2026-10-30).
@@ -4048,8 +4239,8 @@ pub(crate) mod static_pipeline_tests {
     }
 
     /// A future's daily bar is final at its Globex session's 17:00 ET end,
-    /// where a read knows it too; 16:59's close, landing after, folds into it
-    /// no more.
+    /// where a read knows it too; 16:59's close, landing after, folds into
+    /// the minutes' day final.
     #[test]
     fn a_futures_daily_is_final_at_the_globex_end() {
         let es = crate::it("future:ESZ26");
@@ -4058,10 +4249,14 @@ pub(crate) mod static_pipeline_tests {
         let key = SubscriptionKey::new(es.clone(), Timeframe::Daily);
         let (mut fold, _) = Fold::over(&key, &[], vec![minute(ten, 1.0, 1.0)], ten + 60);
         let late = vec![FeedEvent::closed(minute(end - 60, 9.0, 9.0))];
-        assert_eq!(step(Timeframe::Daily, &mut fold, late, &es, end + 1), []);
+        let out = step(Timeframe::Daily, &mut fold, late, &es, end + 1);
+        let said: Vec<_> = (out.iter())
+            .map(|(bar, closed)| (bar.time, bar.close, *closed))
+            .collect();
+        assert_eq!(said, [(tuesday, d(9.0), true)]);
         assert_eq!(fold.close(&es, end - 1), None);
         let (bar, closed) = fold.close(&es, end).expect("Tuesday's bar");
-        assert_eq!((bar.time, bar.close, closed), (tuesday, d(1.0), true));
+        assert_eq!((bar.time, bar.close, closed), (tuesday, d(9.0), true));
         let shown = |now| forming(&es, Timeframe::Daily, EquitySession::Regular, tuesday, now);
         assert!(shown(end - 1));
         assert!(!shown(end));
@@ -4575,9 +4770,7 @@ pub(crate) mod static_pipeline_tests {
             self.warmed(symbol, 0)
         }
 
-        /// [`Self::socket`], its first paint over `warm` sessions. One
-        /// starting within a day of the rig's clock has its reach's overlap
-        /// held past that clock: `hub::serve` caps a piece at the real clock.
+        /// [`Self::socket`], its first paint over `warm` sessions.
         fn warmed(&self, symbol: &str, warm: u32) -> Socket {
             let (sink, rx) = tokio::sync::mpsc::unbounded_channel();
             let key = SubscriptionKey::new(crate::it(symbol), Timeframe::OneMinute)
@@ -4670,7 +4863,8 @@ pub(crate) mod static_pipeline_tests {
     /// bars are in the chart's.
     #[test]
     fn a_redials_lost_minutes_show_as_a_gap_until_filled() {
-        let rig = Rig::new();
+        // TradeStation's bars reach the hub's now: Alpaca's stop 960 s short of the fill.
+        let rig = Rig::on(Tape::default(), None, taji_tradestation::provider());
         // The hub's clock moves with real time from each pin, and the stream's
         // span opens at its second, rounded up to the minute: pinned a minute
         // early, a slow setup still opens it at T0, where the first close is
@@ -5499,6 +5693,66 @@ pub(crate) mod static_pipeline_tests {
                 "the 24h view's own day"
             );
         });
+    }
+
+    /// A re-read history whose older bar the vendor corrected sends that bar
+    /// again, not only a bar new to the held history.
+    #[test]
+    fn a_re_read_history_re_sends_a_corrected_bar() {
+        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::Daily);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let hold = Arc::new(Hold);
+        let mut sub = Sub {
+            seat: 0,
+            listeners: vec![Listener {
+                request_id: 1,
+                hold: Arc::downgrade(&hold),
+                sink: Sink::Socket(tx),
+            }],
+            history: None,
+            liveness: None,
+            feed: None,
+            fold: Fold::new(key.session),
+            gaps: Vec::new(),
+            segments: Vec::new(),
+            partial: false,
+            prev_close: None,
+            asks: tokio::sync::mpsc::unbounded_channel().0,
+            scrolls: 0,
+            tasks: Vec::new(),
+            idle: None,
+            heard_at: 0,
+            day: None,
+            key,
+        };
+        let (main, _) = mpsc::channel();
+        let sender = MessageSender::new(main, None);
+        let plane: Arc<dyn HistoryPlane> = Arc::new(Closes(Vec::new()));
+        let loaded = tokio::sync::mpsc::unbounded_channel().0;
+        let days = |second: f64| {
+            let day = at("2026-10-14T04:00:00Z");
+            vec![
+                minute(day, 1.0, 1.0),
+                minute(day + 86_400, second, 1.0),
+                minute(day + 2 * 86_400, 3.0, 1.0),
+            ]
+        };
+        let history = |bars| SeriesEvent::History {
+            bars,
+            minutes: Vec::new(),
+            gaps: Vec::new(),
+            segments: Vec::new(),
+        };
+        let provider = (Some(taji_alpaca::provider()), None);
+        for second in [2.0, 2.5] {
+            sub.heard(&sender, history(days(second)), provider, (&plane, &loaded));
+        }
+        let mut heard = Vec::new();
+        while let Ok(message) = rx.try_recv() {
+            heard.push(message);
+        }
+        let corrected = days(2.5)[1];
+        assert_eq!(bars_of(&heard).get(&corrected.time), Some(&corrected));
     }
 }
 

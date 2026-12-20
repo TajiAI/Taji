@@ -1,7 +1,7 @@
 // The legend's status, the pill: the market's session (a sun while
 // open, a sunrise in pre-market, a moon in post-market, overnight or closed) off its hours (sessions.ts),
 // then a chip for a feed that is not real-time (`D` delayed, `!` stale or
-// down), Taji's simulated bars in the same chip shape; in words, a delayed feed's delay and, in session, a feed that streams nothing. A click opens its card:
+// down) or bars with a gap (`!`), Taji's simulated bars in the same chip shape; in words, a delayed feed's delay and, in session, a feed that streams nothing. A click opens its card:
 // each chip's title and words, the feed and when it last ticked.
 import { Popover } from "@base-ui/react/popover";
 import { Sun } from "lucide-react";
@@ -89,6 +89,8 @@ export function statusOf(o: {
   /** The bars' `segments` (who supplied each stretch) and `gaps` (spans no source vouches for), `at` stamping a time;
    *  given only where the rate-limit card, which draws them, renders nothing (Legend.tsx). */
   spans?: { segments: Segment[]; gaps: [number, number][]; at: (t: number) => string };
+  /** The bars' `gaps`, given always: while any lasts the pill shows a problem chip. */
+  gaps?: [number, number][];
   /** Each down provider: its name, the kernel's reason, who acts (`state`), and its Reopen, null where it has none. */
   down?: { name: string; reason: string; state: DownProvider["state"]; reopen: (() => void) | null }[];
 }): Section[] {
@@ -114,6 +116,7 @@ export function statusOf(o: {
   }
   if (o.quoteDelay)
     sections.push({ chip: "delay", title: "Quote is delayed", lines: [lateLine(o.quoteDelay), `To get real-time data for ${o.symbol}, link a real-time source in Connections.`] });
+  if (o.gaps?.length) sections.push({ chip: "problem", title: "Bars missing", lines: [`This chart has ${count(o.gaps.length, "gap")} no source has filled yet.`] });
   if (!o.liveness && !o.error) return [...sections, ...down];
   const from = o.feed ?? "the feed";
   // A feed that is not live names its provider and why, in the kernel's words.
@@ -244,7 +247,8 @@ export function useMarket(cls: Cls, symbol = ""): { market: ReturnType<typeof ma
 
 /** The pill and its card; the liveness word stays for a reader, and is drawn when `shown`. */
 export default function Status({ sections, words, shown = false }: { sections: Section[]; words: string; shown?: boolean }) {
-  const chips = sections.flatMap((one) => (one.chip ? [one.chip] : []));
+  // A stale feed and a gap share the problem chip: drawn once.
+  const chips = [...new Set(sections.flatMap((one) => (one.chip ? [one.chip] : [])))];
   const titles = sections.map((one) => one.title).join(" · ");
   if (chips.length === 0) return null;
   // Drawn words lead the name, so a voice user says what they see (WCAG 2.5.3).

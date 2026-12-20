@@ -75,7 +75,7 @@ An entry that cannot apply does nothing and shows as an error on its row in the 
 | Chart | `invertScale` | ⌥ I | Invert scale | yes |
 | Chart | `starIndicator` | ⇧ ↵ | Add to or remove from favorites | no: Its list owns its keys |
 | Chart | `autoTimeframe` | ⌘ Double tap | Auto timeframe | no: A pointer gesture |
-| Chart | `scrollZoom` | ⌥ Scroll | Zoom without switching timeframe | no: A pointer gesture |
+| Chart | `scrollZoom` | ⌥ Scroll | Zoom across timeframes (auto timeframe) | no: A pointer gesture |
 | Drawing | `trendTool` | ⌥ T | Trendline | yes |
 | Drawing | `fibTool` | ⌥ F | Fib retracement | yes |
 | Drawing | `rectTool` | ⌥ ⇧ R | Rectangle | yes |
