@@ -160,8 +160,6 @@ impl Tap {
     }
 
     /// The newest body kept under `prefix` and `id`, with when it was received.
-    // The snapshot asks are its first reader outside the tests.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn loaded(&self, prefix: &str, id: &str) -> Option<(&str, u64)> {
         let (body, at) = self.bodies.get(prefix)?.get(id)?;
         Some((body, *at))
