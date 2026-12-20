@@ -89,7 +89,7 @@ const CHAIN_LINK: &str = "the option chain's link button";
 const CHAIN_SYMBOL: &str = "the option chain's symbol button";
 const CHAIN_ON: &str = "the option chain on the asked underlying";
 const EXPIRY: &str = "the asked expiry's accordion";
-const ONE_CHART: &str = "exactly one chart symbol button";
+const A_CHART: &str = "Taji's chart's symbol button";
 const LAYOUT_TAB: &str = "Taji's layout's tab";
 /// The field a layout tab turns into when double-clicked; Escape does not close it.
 const LAYOUT_NAME: &str = "Layout name input field";
@@ -362,9 +362,22 @@ fn snapshot_symbol(nodes: &[Node]) -> Option<&Node> {
     symbol_in(nodes, snapshot_scope(nodes)?)
 }
 
-/// The chart's link button.
-fn chart_link(nodes: &[Node]) -> Option<&Node> {
-    symbol_button(nodes).ok().map(|(link, _)| link)
+/// Chart `chart`'s link button, in tree order.
+fn chart_link(nodes: &[Node], chart: usize) -> Option<&Node> {
+    symbol_button(nodes, chart).ok().map(|(link, _)| link)
+}
+
+/// The containers of chart `chart`'s widget: the widest holding its link button and no other.
+fn chart_widget(nodes: &[Node], chart: usize) -> Option<&[String]> {
+    let (link, _) = symbol_button(nodes, chart).ok()?;
+    (0..=link.path.len())
+        .map(|len| &link.path[..len])
+        .find(|scope| {
+            (nodes.iter())
+                .filter(|n| is_link(n) && n.path.starts_with(scope))
+                .count()
+                == 1
+        })
 }
 
 /// Whether the one chain widget shows a link colour other than unlinked.
@@ -383,9 +396,9 @@ pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
 }
 
 /// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a button outside
-/// the one chart named for another list on the account (`lists`), never a ticker (a row), a link colour or a control
+/// every chart named for another list on the account (`lists`), never a ticker (a row), a link colour or a control
 /// Taji presses; the first of those so named, or, for Taji's other list, one of exactly two, the other its own
-/// widget's. `None` unless the tree holds exactly one chart and one such name.
+/// widget's. `None` unless the tree holds a chart and one such name.
 pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Option<&'n Node> {
     let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
     let links: Vec<&Node> = (b.iter().copied())
@@ -394,10 +407,14 @@ pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Opt
     let intervals: Vec<&Node> = (b.iter().copied())
         .filter(|n| n.name == SELECT_INTERVAL)
         .collect();
-    let (link, _) = symbol_button(nodes).ok()?;
-    let chart = chart_scope(link, &links, &intervals)?;
+    let charts: Vec<&[String]> = (symbol_buttons(nodes).into_iter())
+        .filter_map(|(link, _)| chart_scope(link, &links, &intervals))
+        .collect();
+    if charts.is_empty() {
+        return None;
+    }
     let outside: Vec<&Node> = (b.into_iter())
-        .filter(|n| !n.path.starts_with(chart))
+        .filter(|n| !charts.iter().any(|chart| n.path.starts_with(chart)))
         .collect();
     let named = |name: &str| outside.iter().filter(|n| n.name == name).count();
     let mut choosers = (outside.iter().copied()).filter(|n| {
@@ -429,7 +446,7 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                 || symbol_buttons(nodes)
                     .iter()
                     .any(|(_, s)| s.backend == n.backend)
-                || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
+                || (symbol_buttons(nodes).iter()).any(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
                 || (snapshot_link(nodes)
                     .into_iter()
@@ -469,17 +486,20 @@ fn strikes_open(nodes: &[Node]) -> bool {
     nodes.iter().any(named("radiogroup", STRIKES))
 }
 
-/// The chart's link and symbol buttons, unless the tree holds no chart or more than one.
-pub(crate) fn symbol_button(nodes: &[Node]) -> Result<(&Node, &Node), Miss> {
-    match symbol_buttons(nodes)[..] {
-        [one] => Ok(one),
-        _ => Err(Miss::NotThere(ONE_CHART)),
-    }
+/// Chart `chart`'s link and symbol buttons, the charts in tree order, unless the tree holds no such chart.
+pub(crate) fn symbol_button(nodes: &[Node], chart: usize) -> Result<(&Node, &Node), Miss> {
+    (symbol_buttons(nodes).get(chart).copied()).ok_or(Miss::NotThere(A_CHART))
 }
 
-/// The third check before a steer: one chart, unlinked, and no dialog.
-pub(crate) fn check(nodes: &[Node]) -> Result<(), Miss> {
-    let (link, _) = symbol_button(nodes)?;
+/// Whether every chart the tree holds is unlinked, and it holds one.
+pub(crate) fn unlinked(nodes: &[Node]) -> bool {
+    let charts = symbol_buttons(nodes);
+    !charts.is_empty() && charts.iter().all(|(link, _)| link.name == UNLINKED)
+}
+
+/// The third check before a steer of chart `chart`: there, unlinked, and no dialog.
+pub(crate) fn check(nodes: &[Node], chart: usize) -> Result<(), Miss> {
+    let (link, _) = symbol_button(nodes, chart)?;
     if link.name != UNLINKED {
         return Err(Miss::NotThere("an unlinked chart"));
     }
@@ -893,11 +913,18 @@ impl Page<'_> {
         .await
     }
 
-    /// The tree once Taji's one chart is unlinked: a new chart can come up in a link colour (R14 n15).
+    /// The tree once each of Taji's charts is unlinked: a new chart can come up in a link colour (R14 n15; RH4 X7
+    /// (a): an added one joins `Green`).
     pub(crate) async fn unlinked(&self) -> Result<Vec<Node>, Miss> {
-        let ns = self.nodes().await?;
-        self.unlink(ns, chart_link, ONE_CHART, "an unlinked chart")
-            .await
+        let mut ns = self.nodes().await?;
+        if symbol_buttons(&ns).is_empty() {
+            return Err(Miss::NotThere(A_CHART));
+        }
+        for chart in 0..symbol_buttons(&ns).len() {
+            let link = |ns: &[Node]| chart_link(ns, chart).cloned();
+            ns = self.unlink(ns, &link, A_CHART, "an unlinked chart").await?;
+        }
+        Ok(ns)
     }
 
     /// The tree once the widget whose link button `link` finds is unlinked, `ns` the tree now (`what` the miss when
@@ -906,7 +933,7 @@ impl Page<'_> {
     async fn unlink(
         &self,
         ns: Vec<Node>,
-        link: fn(&[Node]) -> Option<&Node>,
+        link: &(dyn Fn(&[Node]) -> Option<Node> + Sync),
         what: &'static str,
         done: &'static str,
     ) -> Result<Vec<Node>, Miss> {
@@ -914,7 +941,6 @@ impl Page<'_> {
         if l.name == UNLINKED {
             return Ok(ns);
         }
-        let l = l.clone();
         let unlink =
             |n: &Node| n.name == UNLINK && matches!(n.role.as_str(), "button" | "menuitem");
         let (item, ns) = self
@@ -967,7 +993,17 @@ impl Page<'_> {
         self.press(&scratch, &ns).await
     }
 
-    /// Adds a chart to the layout in front, done once it draws; the caller sets its interval through the MCP.
+    /// Adds a chart to a layout holding widgets through Add Widgets (RH4 X7 (a)), done once one more chart draws; the
+    /// caller unlinks it and sets its interval through the MCP. Escape and a miss otherwise.
+    pub(crate) async fn add_another_chart(&self) -> Result<(), Miss> {
+        let before = symbol_buttons(&self.add_widget(ADD_CHART).await?).len();
+        let more = |ns: &[Node]| symbol_buttons(ns).len() > before;
+        self.or_escape(self.until(ADD_CHART, more, Duration::from_secs(10)))
+            .await
+            .map(drop)
+    }
+
+    /// Adds a chart to the empty layout in front, done once it draws; the caller sets its interval through the MCP.
     pub(crate) async fn add_chart(&self) -> Result<(), Miss> {
         let (add, ns) = self
             .wait_for(
@@ -1108,14 +1144,24 @@ impl Page<'_> {
 
     /// The tree once the one chain widget is unlinked, `ns` the tree now: a new chain joins a link group (RH5 X1).
     pub(crate) async fn chain_unlinked(&self, ns: Vec<Node>) -> Result<Vec<Node>, Miss> {
-        self.unlink(ns, chain_link, CHAIN_LINK, "an unlinked chain")
-            .await
+        self.unlink(
+            ns,
+            &|ns| chain_link(ns).cloned(),
+            CHAIN_LINK,
+            "an unlinked chain",
+        )
+        .await
     }
 
     /// The tree once the one asset insights widget is unlinked, `ns` the tree now.
     pub(crate) async fn snapshot_unlinked(&self, ns: Vec<Node>) -> Result<Vec<Node>, Miss> {
-        self.unlink(ns, snapshot_link, SNAPSHOT_LINK, SNAPSHOT_UNLINKED)
-            .await
+        self.unlink(
+            ns,
+            &|ns| snapshot_link(ns).cloned(),
+            SNAPSHOT_LINK,
+            SNAPSHOT_UNLINKED,
+        )
+        .await
     }
 
     /// Adds Taji's asset insights widget through Add Widgets, done once one shows ([`snapshot_scope`]); then unlinked,
@@ -1149,13 +1195,18 @@ impl Page<'_> {
             .map(drop)
     }
 
-    /// Switches the one unlinked chart to `sym`, up to Enter: pressed only once Legend lists the symbol's row and
+    /// Switches the unlinked chart `chart` to `sym`, up to Enter: pressed only once Legend lists the symbol's row and
     /// `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
-    pub(crate) async fn steer(&self, sym: &str, visible: impl Fn() -> bool) -> Result<(), Miss> {
+    pub(crate) async fn steer(
+        &self,
+        chart: usize,
+        sym: &str,
+        visible: impl Fn() -> bool,
+    ) -> Result<(), Miss> {
         let typed = typed(sym)?;
         let ns = self.unlinked().await?;
-        check(&ns)?;
-        let (_, button) = symbol_button(&ns)?;
+        check(&ns, chart)?;
+        let (_, button) = symbol_button(&ns, chart)?;
         self.press(button, &ns).await?;
         self.searched_row(sym, &typed, visible).await?;
         self.key(Key::Enter).await
@@ -1171,7 +1222,13 @@ impl Page<'_> {
     ) -> Result<(), Miss> {
         let typed = typed(sym)?;
         let ns = self.nodes().await?;
-        let ns = (self.unlink(ns, snapshot_link, SNAPSHOT_LINK, SNAPSHOT_UNLINKED)).await?;
+        let ns = (self.unlink(
+            ns,
+            &|ns| snapshot_link(ns).cloned(),
+            SNAPSHOT_LINK,
+            SNAPSHOT_UNLINKED,
+        ))
+        .await?;
         if ns.iter().any(is_dialog) {
             return Err(Miss::Dialog);
         }
@@ -1245,15 +1302,21 @@ impl Page<'_> {
         .await
     }
 
-    /// Adds `sym` to the one unlinked chart's comparisons: `Comparisons Menu`, `Add symbol`, `sym` typed into the
-    /// search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The caller
-    /// confirms the add through the tap.
-    pub(crate) async fn compare(&self, sym: &str, visible: impl Fn() -> bool) -> Result<(), Miss> {
+    /// Adds `sym` to the unlinked chart `chart`'s comparisons: its own `Comparisons Menu`, `Add symbol`, `sym` typed
+    /// into the search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The
+    /// caller confirms the add through the tap.
+    pub(crate) async fn compare(
+        &self,
+        chart: usize,
+        sym: &str,
+        visible: impl Fn() -> bool,
+    ) -> Result<(), Miss> {
         let typed = typed(sym)?;
         let ns = self.unlinked().await?;
-        check(&ns)?;
+        check(&ns, chart)?;
+        let widget = chart_widget(&ns, chart).ok_or(Miss::NotThere(A_CHART))?;
         let menu = (ns.iter())
-            .find(|n| named("button", COMPARISONS_MENU)(n))
+            .find(|n| named("button", COMPARISONS_MENU)(n) && n.path.starts_with(widget))
             .ok_or(Miss::NotThere(COMPARISONS_MENU))?;
         let (add, ns) = self
             .press_to(
@@ -1270,12 +1333,12 @@ impl Page<'_> {
         self.or_escape(self.click(&row, true)).await
     }
 
-    /// Removes `sym` from the chart's comparisons: its entry hovered, then its `Remove Comparison` pressed; done once
-    /// the entry is gone. The page sends no unsubscribe, so its rows stream on until a reload (E8).
-    pub(crate) async fn uncompare(&self, sym: &str) -> Result<(), Miss> {
+    /// Removes `sym` from chart `chart`'s comparisons: its entry hovered, then its `Remove Comparison` pressed; done
+    /// once the entry is gone. The page sends no unsubscribe, so its rows stream on until a reload (E8).
+    pub(crate) async fn uncompare(&self, chart: usize, sym: &str) -> Result<(), Miss> {
         let ns = self.nodes().await?;
-        check(&ns)?;
-        let (entry, widget) = compared(&ns, sym).ok_or(Miss::NotThere(COMPARED))?;
+        check(&ns, chart)?;
+        let (entry, widget) = compared(&ns, chart, sym).ok_or(Miss::NotThere(COMPARED))?;
         let (entry, widget) = (entry.clone(), widget.to_vec());
         let (x, y) = self.aim(&entry).await?;
         self.call(
@@ -1294,7 +1357,7 @@ impl Page<'_> {
         self.press(remove, &ns).await?;
         self.until(
             "the comparison removed",
-            |ns| compared(ns, sym).is_none(),
+            |ns| compared(ns, chart, sym).is_none(),
             Duration::from_secs(3),
         )
         .await
@@ -1313,21 +1376,16 @@ fn row_of(searched: &str) -> impl Fn(&Node) -> bool + '_ {
     move |n| n.role == "menuitem" && names(n, searched)
 }
 
-/// `sym`'s comparison entry on the one chart: a button in the chart's widget (the widest container holding its link
-/// button and no other), not its symbol button, named as Legend searches `sym` ([`names`]); with that widget.
-fn compared<'n>(nodes: &'n [Node], sym: &str) -> Option<(&'n Node, &'n [String])> {
-    let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
-    let (link, symbol) = symbol_button(nodes).ok()?;
-    let widget = (0..=link.path.len())
-        .map(|len| &link.path[..len])
-        .find(|scope| {
-            (b.iter())
-                .filter(|n| LINKS.contains(&n.name.as_str()) && n.path.starts_with(scope))
-                .count()
-                == 1
-        })?;
-    let entry = (b.iter().copied()).find(|n| {
-        n.backend != symbol.backend && n.path.starts_with(widget) && names(n, searched(sym))
+/// `sym`'s comparison entry on chart `chart`: a button in the chart's widget ([`chart_widget`]), not its symbol
+/// button, named as Legend searches `sym` ([`names`]); with that widget.
+fn compared<'n>(nodes: &'n [Node], chart: usize, sym: &str) -> Option<(&'n Node, &'n [String])> {
+    let (_, symbol) = symbol_button(nodes, chart).ok()?;
+    let widget = chart_widget(nodes, chart)?;
+    let entry = (nodes.iter()).find(|n| {
+        n.role == "button"
+            && n.backend != symbol.backend
+            && n.path.starts_with(widget)
+            && names(n, searched(sym))
     })?;
     Some((entry, widget))
 }
@@ -1797,27 +1855,45 @@ pub(crate) mod tests {
         ns.extend(chart("Orange", "SPY"));
         assert!(!clickable(&ns[0], &ns));
         assert!(!clickable(&ns[2], &ns));
-        let (link, sym) = symbol_button(&ns).unwrap();
+        let (link, sym) = symbol_button(&ns, 0).unwrap();
         assert_eq!((link.backend, sym.backend), (LINK, SYMBOL));
         assert!(clickable(sym, &ns));
         assert!(clickable(link, &ns));
         ns.extend([node("button", "Blue", 20), node("button", "QQQ", 21)]);
         assert!(!clickable(&ns[3], &ns));
         let lower = chart(UNLINKED, "spy");
-        assert!(symbol_button(&lower).is_err());
+        assert!(symbol_button(&lower, 0).is_err());
     }
 
     #[test]
-    fn two_symbol_buttons_or_a_linked_one_fail_the_check() {
-        assert_eq!(check(&chart(UNLINKED, "SPY")), Ok(()));
-        let mut two = chart(UNLINKED, "SPY");
-        two.extend([node("button", UNLINKED, 20), node("button", "QQQ", 21)]);
-        assert!(check(&two).is_err());
-        assert!(check(&[]).is_err());
-        assert!(check(&chart("Blue", "SPY")).is_err());
+    fn a_chart_not_there_or_linked_fails_the_check() {
+        assert_eq!(check(&chart(UNLINKED, "SPY"), 0), Ok(()));
+        let mut two = within(&["root", "1"], chart(UNLINKED, "SPY"));
+        two.extend(within(
+            &["root", "2"],
+            vec![
+                node("button", "Green", 20),
+                node("button", "QQQ", 21),
+                node("button", SELECT_INTERVAL, 22),
+            ],
+        ));
+        assert_eq!(check(&two, 0), Ok(()));
+        assert!(check(&two, 1).is_err(), "linked");
+        assert!(check(&two, 2).is_err(), "no third");
+        assert!(!unlinked(&two));
+        assert_eq!(symbol_button(&two, 1).map(|(_, s)| s.backend), Ok(21));
+        let flat: Vec<Node> = (two.into_iter())
+            .map(|n| Node {
+                path: Vec::new(),
+                ..n
+            })
+            .collect();
+        assert!(check(&flat, 0).is_err(), "no tree to scope two by");
+        assert!(check(&[], 0).is_err());
+        assert!(check(&chart("Blue", "SPY"), 0).is_err());
         let mut dialog = chart(UNLINKED, "SPY");
         dialog.push(node("alertdialog", "", 30));
-        assert_eq!(check(&dialog), Err(Miss::Dialog));
+        assert_eq!(check(&dialog, 0), Err(Miss::Dialog));
     }
 
     /// The search's class buttons, backend 42 to 46 in the order Legend lists them.
@@ -1879,17 +1955,17 @@ pub(crate) mod tests {
         };
 
         let (cdp, log) = rig(search(false)).await;
-        let r = page(&cdp).steer("AAPL", || true).await;
+        let r = page(&cdp).steer(0, "AAPL", || true).await;
         assert_eq!(r, Err(Miss::NotThere("the symbol's row")));
         assert_eq!(keys(&log), then("Escape"));
 
         let (cdp, log) = rig(search(true)).await;
-        let r = page(&cdp).steer("AAPL", || false).await;
+        let r = page(&cdp).steer(0, "AAPL", || false).await;
         assert_eq!(r, Err(Miss::NotThere("a visible page")));
         assert_eq!(keys(&log), then("Escape"));
 
         let (cdp, log) = rig(search(true)).await;
-        page(&cdp).steer("AAPL", || true).await.unwrap();
+        page(&cdp).steer(0, "AAPL", || true).await.unwrap();
         assert_eq!(keys(&log), then("Enter"));
         let enter = of(&log, "Input.dispatchKeyEvent")[typed.len()].clone();
         assert_eq!(enter["text"], "\r");
@@ -1902,7 +1978,7 @@ pub(crate) mod tests {
             ("/MES", "/mes", "/MES Micro E-mini S&P 500"),
         ] {
             let (cdp, log) = rig(listing(Some(row))).await;
-            page(&cdp).steer(want, || true).await.unwrap();
+            page(&cdp).steer(0, want, || true).await.unwrap();
             let downs: String = keys(&log)
                 .into_iter()
                 .filter(|(t, _)| t == "keyDown")
@@ -1914,7 +1990,7 @@ pub(crate) mod tests {
         }
         let (cdp, _) = rig(listing(Some("BTCUSD Bitcoin USD"))).await;
         assert_eq!(
-            page(&cdp).steer("BTC/USD:CXBITS", || true).await,
+            page(&cdp).steer(0, "BTC/USD:CXBITS", || true).await,
             Err(Miss::NotThere(ROW)),
             "only the base's own row"
         );
@@ -1946,19 +2022,22 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_search_picks_within_the_asked_class() {
         let (cdp, log) = rig(btc_search()).await;
-        page(&cdp).compare("BTC/USD:CXBITS", || true).await.unwrap();
+        page(&cdp)
+            .compare(0, "BTC/USD:CXBITS", || true)
+            .await
+            .unwrap();
         let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
             .map(|p| p["backendNodeId"].clone())
             .collect();
         assert_eq!(boxed[2..], [json!(45), json!(61)], "Crypto, then the pair");
 
         let (cdp, log) = rig(btc_search()).await;
-        page(&cdp).compare("BTC", || true).await.unwrap();
+        page(&cdp).compare(0, "BTC", || true).await.unwrap();
         let last = of(&log, "DOM.getBoxModel").last().unwrap()["backendNodeId"].clone();
         assert_eq!(last, json!(60), "Equities, then the ETF");
 
         let (cdp, _) = rig(btc_search()).await;
-        let r = page(&cdp).compare("/BTC", || true).await;
+        let r = page(&cdp).compare(0, "/BTC", || true).await;
         assert_eq!(r, Err(Miss::NotThere(ROW)), "two rows under Futures");
     }
 
@@ -2029,7 +2108,7 @@ pub(crate) mod tests {
     async fn a_comparison_is_added_through_the_menu_and_its_row_clicked_only_when_listed_and_visible()
      {
         let (cdp, log) = rig(comparing(Some("QQQ Invesco QQQ"))).await;
-        page(&cdp).compare("QQQ", || true).await.unwrap();
+        page(&cdp).compare(0, "QQQ", || true).await.unwrap();
         assert_eq!(presses(&log), 4, "the menu, Add symbol, the class, the row");
         let downs: String = (keys(&log).into_iter())
             .filter(|(t, _)| t == "keyDown")
@@ -2046,13 +2125,13 @@ pub(crate) mod tests {
         );
 
         let (cdp, log) = rig(comparing(None)).await;
-        let r = page(&cdp).compare("QQQ", || true).await;
+        let r = page(&cdp).compare(0, "QQQ", || true).await;
         assert_eq!(r, Err(Miss::NotThere(ROW)));
         assert_eq!(presses(&log), 3);
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
 
         let (cdp, log) = rig(comparing(Some("QQQ Invesco QQQ"))).await;
-        let r = page(&cdp).compare("QQQ", || false).await;
+        let r = page(&cdp).compare(0, "QQQ", || false).await;
         assert_eq!(r, Err(Miss::NotThere(VISIBLE)));
         assert_eq!(presses(&log), 3, "the row not clicked");
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
@@ -2100,17 +2179,17 @@ pub(crate) mod tests {
             ],
         ));
         ns.extend(within(&["w", "cmp", "q"], vec![node("button", "QQQ", 30)]));
-        let (entry, widget) = compared(&ns, "QQQ").unwrap();
+        let (entry, widget) = compared(&ns, 0, "QQQ").unwrap();
         assert_eq!(entry.backend, 30);
         assert!(remover(&ns, entry, widget).is_none());
-        let (btc, _) = compared(&ns, "BTC/USD:CXBITS").unwrap();
+        let (btc, _) = compared(&ns, 0, "BTC/USD:CXBITS").unwrap();
         assert_eq!(remover(&ns, btc, widget).map(|r| r.backend), Some(41));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_comparison_is_removed_by_hovering_its_entry_then_pressing_its_own_remove() {
         let (cdp, log) = rig(compared_page()).await;
-        page(&cdp).uncompare("QQQ").await.unwrap();
+        page(&cdp).uncompare(0, "QQQ").await.unwrap();
         assert_eq!(presses(&log), 1);
         let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
             .map(|p| p["backendNodeId"].clone())
@@ -2123,7 +2202,7 @@ pub(crate) mod tests {
 
         let (cdp, log) = rig(compared_page()).await;
         assert_eq!(
-            page(&cdp).uncompare("ETH/USD:CXBITS").await,
+            page(&cdp).uncompare(0, "ETH/USD:CXBITS").await,
             Err(Miss::NotThere(COMPARED))
         );
         assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
@@ -2148,7 +2227,7 @@ pub(crate) mod tests {
         }))
         .await;
         let ns = page(&cdp).unlinked().await.unwrap();
-        assert_eq!(check(&ns), Ok(()));
+        assert_eq!(check(&ns, 0), Ok(()));
         assert_eq!(of(&log, "Input.dispatchMouseEvent").len(), 6);
     }
 
@@ -2219,8 +2298,8 @@ pub(crate) mod tests {
             .map(|(l, s)| (l.backend, s.backend))
             .collect();
         assert_eq!(pairs, [(LINK, SYMBOL)]);
-        assert_eq!(symbol_button(&ns).unwrap().1.name, "SPY");
-        assert_eq!(check(&ns), Ok(()));
+        assert_eq!(symbol_button(&ns, 0).unwrap().1.name, "SPY");
+        assert_eq!(check(&ns, 0), Ok(()));
         for row in [31, 33, 41] {
             let row = ns.iter().find(|n| n.backend == row).unwrap();
             assert!(!clickable(row, &ns), "{}", row.name);
@@ -2234,7 +2313,7 @@ pub(crate) mod tests {
                 ..n
             })
             .collect();
-        assert!(symbol_button(&flat).is_err());
+        assert!(symbol_button(&flat, 0).is_err());
     }
 
     /// Taji's chart and two watchlist widgets, A's chooser reading `a` and B's `b`, B's first row `row`.
@@ -2954,7 +3033,7 @@ pub(crate) mod tests {
         );
         assert_eq!(snapshot_symbol(&ns).map(|n| n.backend), Some(81));
         assert_eq!(snapshot_link(&ns).map(|n| n.backend), Some(80));
-        assert_eq!(symbol_button(&ns).map(|(_, s)| s.backend), Ok(SYMBOL));
+        assert_eq!(symbol_button(&ns, 0).map(|(_, s)| s.backend), Ok(SYMBOL));
         assert_eq!(
             chain_scope(&ns),
             Some(&["root".to_string(), "chain".to_string()][..])

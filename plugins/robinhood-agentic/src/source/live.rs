@@ -153,7 +153,11 @@ pub(crate) mod tests {
                 .class_capacity
                 .iter()
                 .find(|row| row.0 == InstrumentClass::Future),
-            Some(&(InstrumentClass::Future, DataProduct::Bars, 5))
+            Some(&(
+                InstrumentClass::Future,
+                DataProduct::Bars,
+                5 * crate::window::charts::CHARTS
+            ))
         );
     }
 

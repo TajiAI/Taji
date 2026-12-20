@@ -12,6 +12,7 @@ use crate::mcp::calls::{
 };
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
+use crate::window::charts::CHARTS;
 use crate::window::stream::WindowStream;
 use crate::window::{Shared, snapshot, tap};
 use bytes::Bytes;
@@ -580,11 +581,11 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (DataProduct::Trades, WINDOW_TRADES),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
-    // The window's chart: one main and comparisons (`Chart`'s caps), one main for ticks and books; the poller's own
-    // limits for the rest.
+    // The window's charts: each one main and comparisons (`Chart`'s caps), chart 1's main for ticks and books; the
+    // poller's own limits for the rest.
     class_capacity: &[
-        (InstrumentClass::Future, DataProduct::Bars, 5),
-        (InstrumentClass::Crypto, DataProduct::Bars, 4),
+        (InstrumentClass::Future, DataProduct::Bars, 5 * CHARTS),
+        (InstrumentClass::Crypto, DataProduct::Bars, 4 * CHARTS),
         (InstrumentClass::Future, DataProduct::Quotes, 1),
         (InstrumentClass::Future, DataProduct::Trades, 1),
         (InstrumentClass::Future, DataProduct::Depth, 1),
@@ -2805,9 +2806,13 @@ pub(crate) mod tests {
             .await)
             .unwrap();
         let until = Instant::now() + Duration::from_secs(3_600);
-        let others = ["/ES", "/NQ", "/CL", "/GC"];
-        for other in others {
-            assert!(window.need(other, until, 5), "{other} fits under 5");
+        let capacity = 5 * CHARTS;
+        let others: Vec<String> = (1..capacity).map(|i| format!("/F{i}")).collect();
+        for other in &others {
+            assert!(
+                window.need(other, Interval::OneMinute, until, capacity),
+                "{other} fits under {capacity}"
+            );
         }
         let asked = Instant::now();
         let refused = refusal().await;
@@ -2816,11 +2821,8 @@ pub(crate) mod tests {
             "{refused:?}"
         );
         assert_eq!(asked.elapsed(), Duration::ZERO, "past capacity, at once");
-        let held: std::collections::BTreeSet<String> = ["/MNQ"]
-            .into_iter()
-            .chain(others)
-            .map(String::from)
-            .collect();
+        let held: std::collections::BTreeSet<String> =
+            std::iter::once("/MNQ".to_string()).chain(others).collect();
         assert_eq!(window.chart_holds().bars, held);
     }
 

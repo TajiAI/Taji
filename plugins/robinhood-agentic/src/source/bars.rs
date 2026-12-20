@@ -139,10 +139,10 @@ impl HistoricalData for WindowBars {
     }
 }
 
-/// The bars of a future or a pair the window's chart carries at `interval` in `[from, to)`, as its deep series holds
-/// them: at once where carried, else a bars need of the chart's under `class_capacity` and a read at that interval
-/// ([`WindowStream::read`](crate::window::stream::WindowStream::read), which passes it over while the chart cannot
-/// take it), awaited for at most [`HISTORY_WAIT`] at 1m and [`INTERVAL_WAIT`] at another, and refused then with the
+/// The bars of a future or a pair a window's chart carries at `interval` in `[from, to)`, as its deep series holds
+/// them: at once where carried, else a bars need of a chart's under `class_capacity` and a read at that interval
+/// ([`WindowStream::read`](crate::window::stream::WindowStream::read), which passes it over while no chart can take
+/// it), awaited for at most [`HISTORY_WAIT`] at 1m and [`INTERVAL_WAIT`] at another, and refused then with the
 /// chart's cause; refused at once with its down sentence while the window is not ready. Each refusal is
 /// [`BrokerageError::Unsupported`], the hub's no source (`RobinhoodAgentic::error`). None while the window has no
 /// stream or for a symbol it cannot chart.
@@ -192,9 +192,9 @@ async fn carried_bars(
     let capacity = (FACTS.class_capacity.iter())
         .find(|&&(c, product, _)| c == class && product == DataProduct::Bars)
         .map_or(usize::MAX, |&(_, _, n)| n);
-    if !carried && !window.need(&symbol, by, capacity) {
+    if !carried && !window.need(&symbol, interval, by, capacity) {
         return Some(Err(refused(format!(
-            "Robinhood Legend's chart carries {capacity} {} at most",
+            "Robinhood Legend's charts carry {capacity} {} at most",
             if class == InstrumentClass::Future {
                 "futures"
             } else {

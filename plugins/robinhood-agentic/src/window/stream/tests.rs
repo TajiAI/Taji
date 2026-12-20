@@ -43,7 +43,6 @@ pub(crate) fn end() -> WindowEnd {
     WindowEnd {
         orders: mpsc::unbounded_channel().0,
         down: Arc::default(),
-        refusals: Box::leak(Box::default()),
     }
 }
 
@@ -58,7 +57,6 @@ fn window() -> (
     let end = WindowEnd {
         orders,
         down: down.clone(),
-        refusals: Box::leak(Box::default()),
     };
     (WindowStream::window(end), rx, down)
 }
