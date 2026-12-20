@@ -154,7 +154,7 @@ function heldDocument(): void {
 export async function step(page: Page, ms = STEP_MS): Promise<void> {
   if (!held.has(page)) return void (await new Promise((done) => setTimeout(done, ms)));
   for (let left = ms, next = await settle(page); left > 0; next = await settle(page)) {
-    const by = Math.min(left, FRAME_MS, Math.max(1, next));
+    const by = Math.min(left, Math.max(1, next));
     await page.clock.runFor(by);
     left -= by;
   }
