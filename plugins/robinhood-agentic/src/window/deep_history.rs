@@ -343,7 +343,7 @@ async fn a_read_back_miss_is_drift_never_a_retry() {
     });
     assert_eq!(
         refusal(answer),
-        "Robinhood Legend changed: Taji's chart did not follow 1h"
+        "Robinhood Legend changed: Taji's chart 1 did not follow 1h: Legend lists it on 1m"
     );
     assert!(at.elapsed() < INTERVAL_WAIT, "at the drift, not the bound");
     sleep(Duration::from_secs(120)).await;
@@ -355,7 +355,8 @@ async fn a_read_back_miss_is_drift_never_a_retry() {
     let r = rig().await;
     let refused = refusal(asked(&r.rh, MES, "4h").await);
     assert_eq!(
-        refused, "Robinhood Legend changed: Taji's chart did not follow 4h",
+        refused,
+        "Robinhood Legend changed: Taji's chart 1 did not follow 4h: the page loaded no /MES at 4h",
         "no Candle at 4h subscribed"
     );
 }

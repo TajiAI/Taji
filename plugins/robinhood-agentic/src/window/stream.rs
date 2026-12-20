@@ -378,6 +378,9 @@ struct Inner {
     needs: Mutex<HashMap<(String, Interval), Instant>>,
     /// Told when a deep snapshot ends.
     loaded: Notify,
+    /// Lapsed and not up since: held across each delivery and the lapse, so a frame the pump read as ready before a
+    /// lapse reaches no hold taken after it.
+    lapsed: Mutex<bool>,
 }
 
 /// A stated row's symbol as the page spells it, its kind, and a `Series` row's expiration.
@@ -553,6 +556,7 @@ impl WindowStream {
             free: Mutex::new(true),
             needs: Mutex::default(),
             loaded: Notify::new(),
+            lapsed: Mutex::default(),
         })
     }
 
@@ -712,6 +716,10 @@ impl WindowStream {
     /// `Quote` row puts it. An option's `Quote`, `Trade`, `Greeks` and `Summary` rows also go to its live chains, and
     /// statistics rows to their statistics holds.
     pub(crate) fn deliver_ticks(&self, rows: Vec<Value>) {
+        let lapsed = locked(&self.0.lapsed);
+        if *lapsed {
+            return;
+        }
         let now = Instant::now();
         let mut pushed = locked(&self.0.pushed);
         for row in &rows {
@@ -881,6 +889,10 @@ impl WindowStream {
     /// One frame's `Order` rows folded into each book of a [`SOURCES`] source, held or not, as a quiet book sends
     /// no rows a later hold could wait on; a book the frame changed goes out whole to its holds.
     pub(crate) fn deliver_book(&self, rows: &[Value]) {
+        let lapsed = locked(&self.0.lapsed);
+        if *lapsed {
+            return;
+        }
         let mut frames: Vec<((String, String), Vec<OrderRow>)> = Vec::new();
         for (symbol, order) in rows.iter().filter_map(dxlink::order) {
             if !SOURCES.contains(&order.source.as_str()) {
@@ -1168,6 +1180,10 @@ impl WindowStream {
     /// The window's live 1m `Candle` rows to their bars consumers: a row as its forming bar unless older than the
     /// newest sent, a newer minute's first after the last row held closed. Another interval's rows are history's.
     pub(crate) fn deliver(&self, rows: Vec<Value>) {
+        let lapsed = locked(&self.0.lapsed);
+        if *lapsed {
+            return;
+        }
         let mut subs = locked(&self.0.subs);
         for row in rows {
             let Some((symbol, LIVE, Some(bar))) = series_of(&row) else {
@@ -1198,6 +1214,7 @@ impl WindowStream {
 
     /// The window is up.
     pub(crate) fn up(&self) {
+        *locked(&self.0.lapsed) = false;
         let _ = self.0.status.send(StreamStatus::Connected);
     }
 
@@ -1215,9 +1232,11 @@ impl WindowStream {
     }
 
     /// Every bars subscription, trades hold, future quote hold, statistics hold and depth hold drops and no row's
-    /// quote or book is served, but the stream is not ended: a closed window comes back, and a later subscription
-    /// opens.
+    /// quote or book is served, nor any frame until [`Self::up`], but the stream is not ended: a closed window comes
+    /// back, and a later subscription opens.
     pub(crate) fn lapse(&self) {
+        let mut lapsed = locked(&self.0.lapsed);
+        *lapsed = true;
         locked(&self.0.subs).clear();
         locked(&self.0.pushed).clear();
         self.serve(BTreeSet::new());

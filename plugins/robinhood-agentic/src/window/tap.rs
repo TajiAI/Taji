@@ -55,12 +55,14 @@ pub(crate) enum Out {
     Deep(Vec<Value>),
     /// Deep series at a hub interval the page no longer holds, by bare symbol.
     Gone(Vec<(String, Interval)>),
-    /// A finished read of a kept body: the caller fetches it and hands it to [`Tap::body`] under `prefix` and `key`.
+    /// A finished read of a kept body: the caller fetches it and hands it to [`Tap::body`] under `prefix`, `key` and
+    /// `answer`, its response's arrival order.
     WantBody {
         request_id: String,
         session: Option<String>,
         prefix: &'static str,
         key: String,
+        answer: u64,
     },
 }
 
@@ -91,10 +93,12 @@ pub(crate) struct Tap {
     heard: Option<u64>,
     /// `host/path` of each robinhood.com script requested.
     scripts: BTreeSet<String>,
-    /// `requestId` -> `(prefix, id)` of each kept read answered and not yet finished.
-    finishing: HashMap<String, (&'static str, String)>,
-    /// Each prefix's newest body by id, with when it was received.
-    bodies: HashMap<&'static str, HashMap<String, (String, u64)>>,
+    /// `requestId` -> `(prefix, id, answer)` of each kept read answered and not yet finished.
+    finishing: HashMap<String, (&'static str, String, u64)>,
+    /// Kept reads answered so far: each one's arrival order.
+    answers: u64,
+    /// Each prefix's newest body by id, with when it was received and its response's arrival order.
+    bodies: HashMap<&'static str, HashMap<String, (String, u64, u64)>>,
 }
 
 impl Tap {
@@ -143,17 +147,21 @@ impl Tap {
             "Network.responseReceived"
                 if p["type"] != "Preflight" && p["response"]["status"] == 200 =>
             {
-                if let Some(key) = body_key(p["response"]["url"].as_str().unwrap_or_default()) {
-                    self.finishing.insert(rid.to_string(), key);
+                if let Some((prefix, key)) =
+                    body_key(p["response"]["url"].as_str().unwrap_or_default())
+                {
+                    self.answers += 1;
+                    (self.finishing).insert(rid.to_string(), (prefix, key, self.answers));
                 }
             }
             "Network.loadingFinished" => {
-                if let Some((prefix, key)) = self.finishing.remove(rid) {
+                if let Some((prefix, key, answer)) = self.finishing.remove(rid) {
                     return vec![Out::WantBody {
                         request_id: rid.to_string(),
                         session: ev.session.clone(),
                         prefix,
                         key,
+                        answer,
                     }];
                 }
             }
@@ -165,20 +173,32 @@ impl Tap {
         Vec::new()
     }
 
-    /// Keeps `body` as the newest under `prefix` and `key`.
-    pub(crate) fn body(&mut self, prefix: &'static str, key: String, body: String, now_ms: u64) {
-        (self.bodies.entry(prefix).or_default()).insert(key, (body, now_ms));
+    /// Keeps `body`, of the response that arrived `answer`th, under `prefix` and `key` unless a later response's is
+    /// kept: parallel reads' fetches end in any order.
+    pub(crate) fn body(
+        &mut self,
+        prefix: &'static str,
+        key: String,
+        answer: u64,
+        body: String,
+        now_ms: u64,
+    ) {
+        let kept = self.bodies.entry(prefix).or_default();
+        if kept.get(&key).is_none_or(|(_, _, held)| *held <= answer) {
+            kept.insert(key, (body, now_ms, answer));
+        }
     }
 
     /// The newest body kept under `prefix` and `id`, with when it was received.
     pub(crate) fn loaded(&self, prefix: &str, id: &str) -> Option<(&str, u64)> {
-        let (body, at) = self.bodies.get(prefix)?.get(id)?;
+        let (body, at, _) = self.bodies.get(prefix)?.get(id)?;
         Some((body, *at))
     }
 
     /// Every body kept under `prefix`, with when it was received.
     pub(crate) fn kept(&self, prefix: &str) -> impl Iterator<Item = (&str, u64)> {
-        (self.bodies.get(prefix).into_iter().flatten()).map(|(_, (body, at))| (body.as_str(), *at))
+        (self.bodies.get(prefix).into_iter().flatten())
+            .map(|(_, (body, at, _))| (body.as_str(), *at))
     }
 
     /// When the last md frame was received.
@@ -1166,12 +1186,14 @@ mod tests {
         tap.event(&ev("Network.loadingFinished", json!({"requestId": rid})), 0)
     }
 
-    fn wants(rid: &str, prefix: &'static str, key: &str) -> Vec<Out> {
+    /// The body of the read answered last.
+    fn wants(tap: &Tap, rid: &str, prefix: &'static str, key: &str) -> Vec<Out> {
         vec![Out::WantBody {
             request_id: rid.into(),
             session: Some("S1".into()),
             prefix,
             key: key.into(),
+            answer: tap.answers,
         }]
     }
 
@@ -1188,7 +1210,7 @@ mod tests {
             answered(&mut tap, "F1", "Fetch", 200, &url).is_empty(),
             "not before it finishes"
         );
-        assert_eq!(finished(&mut tap, "F1"), wants("F1", FEED, ID));
+        assert_eq!(finished(&mut tap, "F1"), wants(&tap, "F1", FEED, ID));
         assert!(finished(&mut tap, "F1").is_empty(), "asked once");
 
         answered(&mut tap, "F2", "Fetch", 200, &url);
@@ -1227,11 +1249,11 @@ mod tests {
             ),
         ] {
             answered(&mut tap, rid, "Fetch", 200, &url);
-            assert_eq!(finished(&mut tap, rid), wants(rid, EARNINGS, ID));
+            assert_eq!(finished(&mut tap, rid), wants(&tap, rid, EARNINGS, ID));
         }
         let url = format!("https://api.robinhood.com/marketdata/forex/fundamentals/{ID}/");
         answered(&mut tap, "X1", "Fetch", 200, &url);
-        assert_eq!(finished(&mut tap, "X1"), wants("X1", FOREX, ID));
+        assert_eq!(finished(&mut tap, "X1"), wants(&tap, "X1", FOREX, ID));
     }
 
     #[test]
@@ -1271,7 +1293,11 @@ mod tests {
             ),
         ] {
             answered(&mut tap, rid, "Fetch", 200, &url);
-            assert_eq!(finished(&mut tap, rid), wants(rid, prefix, key), "{url}");
+            assert_eq!(
+                finished(&mut tap, rid),
+                wants(&tap, rid, prefix, key),
+                "{url}"
+            );
         }
         for (rid, url) in [
             ("N1", format!("{api}/instruments/{ID}/")),
@@ -1299,7 +1325,11 @@ mod tests {
         ] {
             let url = format!("{api}?content_types={kinds}&query={query}");
             answered(&mut tap, rid, "Fetch", 200, &url);
-            assert_eq!(finished(&mut tap, rid), wants(rid, SEARCH, key), "{url}");
+            assert_eq!(
+                finished(&mut tap, rid),
+                wants(&tap, rid, SEARCH, key),
+                "{url}"
+            );
         }
         for (rid, url) in [
             (
@@ -1357,12 +1387,34 @@ mod tests {
     fn the_newest_body_per_key_is_loaded() {
         let mut tap = Tap::default();
         assert_eq!(tap.loaded(FEED, ID), None);
-        tap.body(FEED, ID.into(), "{\"n\":1}".into(), 10);
-        tap.body(EARNINGS, ID.into(), "{\"e\":1}".into(), 11);
-        tap.body(FEED, ID.into(), "{\"n\":2}".into(), 20);
+        tap.body(FEED, ID.into(), 1, "{\"n\":1}".into(), 10);
+        tap.body(EARNINGS, ID.into(), 2, "{\"e\":1}".into(), 11);
+        tap.body(FEED, ID.into(), 3, "{\"n\":2}".into(), 20);
         assert_eq!(tap.loaded(FEED, ID), Some(("{\"n\":2}", 20)));
         assert_eq!(tap.loaded(EARNINGS, ID), Some(("{\"e\":1}", 11)));
         assert_eq!(tap.loaded(FOREX, ID), None);
         assert_eq!(tap.loaded(FEED, "other"), None);
+    }
+
+    /// Two reads of one key fetched in parallel: the later response's body is kept whichever fetch ends last.
+    #[test]
+    fn an_older_responses_body_never_replaces_a_newer_ones() {
+        let mut tap = Tap::default();
+        let url = format!("https://dora.robinhood.com/feed/instrument/{ID}/");
+        answered(&mut tap, "F1", "Fetch", 200, &url);
+        answered(&mut tap, "F2", "Fetch", 200, &url);
+        let mut wanted = finished(&mut tap, "F1");
+        wanted.extend(finished(&mut tap, "F2"));
+        for want in wanted.into_iter().rev() {
+            let Out::WantBody {
+                request_id, answer, ..
+            } = &want
+            else {
+                panic!("{want:?}")
+            };
+            let body = format!("{{\"r\":\"{request_id}\"}}");
+            tap.body(FEED, ID.into(), *answer, body, 30);
+        }
+        assert_eq!(tap.loaded(FEED, ID), Some(("{\"r\":\"F2\"}", 30)));
     }
 }

@@ -179,6 +179,14 @@ impl Health {
         }
     }
 
+    /// Its name for the log, a drift's with its cause.
+    fn logged(&self) -> String {
+        match self {
+            Health::Drift(why) => format!("drift: {why}"),
+            other => other.name().into(),
+        }
+    }
+
     fn down(&self) -> Option<String> {
         Some(match self {
             Health::Starting => "Robinhood's window is starting".into(),
@@ -591,7 +599,7 @@ impl Shared {
         let changed = last.as_ref().is_none_or(|(was, _)| *was != health);
         if changed {
             *last = Some((health.clone(), Instant::now()));
-            log::info!("robinhood: window {}", health.name());
+            log::info!("robinhood: window {}", health.logged());
         }
         drop(last);
         let ready = health == Health::Ready;
@@ -1179,9 +1187,10 @@ async fn retime(
     main: &str,
     interval: Interval,
 ) -> Result<(), Health> {
-    let iv = interval.wire();
-    let chart = (charts_of(mcp, taji).await.into_iter().nth(chart))
-        .ok_or_else(|| Health::Drift(format!("Taji's chart was not listed to set it to {iv}")))?;
+    let (iv, n) = (interval.wire(), chart + 1);
+    let chart = (charts_of(mcp, taji).await.into_iter().nth(chart)).ok_or_else(|| {
+        Health::Drift(format!("Taji's chart {n} was not listed to set it to {iv}"))
+    })?;
     loop {
         match mcp.interval(&chart, interval).await {
             Ok(()) => break,
@@ -1189,7 +1198,7 @@ async fn retime(
             Err(Lane::Paused(until)) => tokio::time::sleep_until(until).await,
             Err(Lane::Mcp(e)) => {
                 return Err(Health::Drift(format!(
-                    "Taji's chart was not set to {iv}: {e}"
+                    "Taji's chart {n} was not set to {iv}: {e}"
                 )));
             }
         }
@@ -1203,11 +1212,20 @@ async fn retime(
         .inspect_err(|e| log::warn!("robinhood: Taji's chart's interval was not read: {e:?}"))
         .ok()
         .flatten();
-    if listed == Some(interval) && page.candles(main, interval) {
-        log::info!("robinhood: Taji's chart is on {iv}");
+    let missed = if listed != Some(interval) {
+        match listed {
+            Some(listed) => format!("Legend lists it on {}", listed.wire()),
+            None => "Legend lists no interval for it".into(),
+        }
+    } else if !page.candles(main, interval) {
+        format!("the page loaded no {main} at {iv}")
+    } else {
+        log::info!("robinhood: Taji's chart {n} is on {iv}");
         return Ok(());
-    }
-    Err(Health::Drift(format!("Taji's chart did not follow {iv}")))
+    };
+    Err(Health::Drift(format!(
+        "Taji's chart {n} did not follow {iv}: {missed}"
+    )))
 }
 
 /// The interval each of Taji's first `built` charts shows, read back by its listed id: a page showing a chart writes
@@ -1241,7 +1259,7 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
     *tries += 1;
     log::info!(
         "robinhood: window {}; retry in {} s",
-        health.name(),
+        health.logged(),
         wait.as_secs()
     );
     tokio::select! {
@@ -1728,6 +1746,7 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                     session,
                     prefix,
                     key,
+                    answer,
                 } => {
                     let life = life.clone();
                     tokio::spawn(async move {
@@ -1739,7 +1758,13 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                             Ok(body) if body["base64Encoded"] != true => {
                                 if let Some(text) = body["body"].as_str() {
                                     let now = life.now_ms();
-                                    locked(&life.tap).body(prefix, key, text.to_string(), now);
+                                    locked(&life.tap).body(
+                                        prefix,
+                                        key,
+                                        answer,
+                                        text.to_string(),
+                                        now,
+                                    );
                                 }
                             }
                             Ok(_) => log::info!("robinhood: a {prefix} body came base64-encoded"),
@@ -2212,13 +2237,14 @@ async fn flow(
         } else {
             misses = (Some(step.clone()), 1);
         }
-        let (_, step) = step;
+        let (on, step) = step;
         if misses.1 >= MISSES {
+            let n = on + 1;
             return Err(Health::Drift(match step {
-                Steer::Main(want) => format!("Taji's chart did not switch to {want}"),
-                Steer::Compare(symbol) => format!("Taji's chart did not compare {symbol}"),
+                Steer::Main(want) => format!("Taji's chart {n} did not switch to {want}"),
+                Steer::Compare(symbol) => format!("Taji's chart {n} did not compare {symbol}"),
                 Steer::Uncompare(symbol) => {
-                    format!("Taji's chart did not remove its comparison {symbol}")
+                    format!("Taji's chart {n} did not remove its comparison {symbol}")
                 }
             }));
         }
@@ -2894,7 +2920,13 @@ async fn repick(
         }
         let names = listed.into_iter().map(|l| l.name).collect::<Vec<_>>();
         match p.repick(lists::NAMES[slot], &names).await {
-            Ok(()) => shown[slot] = true,
+            Ok(()) => {
+                log::info!(
+                    "robinhood: {} was picked again in its widget",
+                    lists::NAMES[slot]
+                );
+                shown[slot] = true;
+            }
             Err(Miss::Cdp(e)) => return Err(e.into()),
             Err(m) => log::warn!(
                 "robinhood: {} was not picked again in its widget: {m:?}",
@@ -2952,26 +2984,37 @@ async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<
     Ok(id)
 }
 
-/// Whether the tap saw a deep add of `want` since steering began: drift on another period than the chart's `interval`,
-/// any where it is not known; `None` before.
-fn added(life: &Life, want: &str, interval: Option<Interval>) -> Option<Result<(), Health>> {
+/// Whether the tap saw a deep add of `want` since chart `chart`'s steering began: drift on another period than its
+/// `interval`, any where it is not known; `None` before.
+fn added(
+    life: &Life,
+    chart: usize,
+    want: &str,
+    interval: Option<Interval>,
+) -> Option<Result<(), Health>> {
     let steering = locked(&life.steering);
     let (_, period) = steering
         .iter()
         .flatten()
         .find(|(symbol, _)| symbol == want)?;
     Some(match interval {
-        Some(i) if series_key(i).strip_prefix('=') != Some(period.as_str()) => Err(off_interval(i)),
+        Some(i) if series_key(i).strip_prefix('=') != Some(period.as_str()) => {
+            Err(off_interval(chart, want, i))
+        }
         _ => Ok(()),
     })
 }
 
-/// The drift of a deep add on another period than the chart's `interval`.
-fn off_interval(interval: Interval) -> Health {
-    Health::Drift(match interval {
-        Interval::OneMinute => "Taji's chart is not on 1 minute".into(),
-        other => format!("Taji's chart is not on {}", other.wire()),
-    })
+/// The drift of chart `chart`'s deep add of `symbol` on another period than its `interval`.
+fn off_interval(chart: usize, symbol: &str, interval: Interval) -> Health {
+    let on = match interval {
+        Interval::OneMinute => "1 minute",
+        other => other.wire(),
+    };
+    Health::Drift(format!(
+        "Taji's chart {} is not on {on}: the page added {symbol} at another",
+        chart + 1
+    ))
 }
 
 /// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, or no confirmation,
@@ -2992,7 +3035,7 @@ async fn steer(
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            if let Some(added) = added(life, want, interval) {
+            if let Some(added) = added(life, chart, want, interval) {
                 return added.map(|()| true);
             }
             let nodes = p.nodes().await?;
@@ -3030,7 +3073,7 @@ async fn compare(
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            match added(life, symbol, interval) {
+            match added(life, chart, symbol, interval) {
                 Some(added) => return added.map(|()| true),
                 None if Instant::now() >= end => return Ok(false),
                 None => sleep(Duration::from_millis(500)).await,
@@ -3954,6 +3997,35 @@ pub(crate) mod tests {
         shared.down().map(|down| down.reason)
     }
 
+    /// Every info line the process logged since its first call, every test's: the first call takes the log.
+    fn logged() -> Vec<String> {
+        struct Lines(Mutex<Vec<String>>);
+        impl log::Log for Lines {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                locked(&self.0).push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        static LINES: Lines = Lines(Mutex::new(Vec::new()));
+        if log::set_logger(&LINES).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+        locked(&LINES.0).clone()
+    }
+
+    #[tokio::test]
+    async fn the_drift_line_names_its_cause() {
+        logged();
+        let (shared, _dir) = rig(&Chrome::at(LAYOUT));
+        let why = "Taji's chart 2 did not switch to AAPL";
+        shared.set(Health::Drift(why.into()));
+        let line = format!("robinhood: window drift: {why}");
+        assert!(logged().contains(&line), "{line}");
+    }
+
     fn aapl() -> Subject {
         "equity:AAPL".parse().unwrap()
     }
@@ -4535,8 +4607,39 @@ pub(crate) mod tests {
         assert_eq!(clicks(&chrome), 12, "three tries of four clicks");
         assert_eq!(
             reason(&shared).as_deref(),
-            Some("Robinhood Legend changed: Taji's chart did not compare BTC/USD:CXBITS")
+            Some("Robinhood Legend changed: Taji's chart 1 did not compare BTC/USD:CXBITS")
         );
+    }
+
+    /// RH8 C1: the ready tick clears a contract's out-of-view refusal once its `Quote` rows put it in the chain's view.
+    #[tokio::test(start_paused = true)]
+    async fn the_ready_tick_clears_a_contracts_unviewed_refusal_once_it_comes_into_view() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let _spy = shared.hold_statistics(&"equity:SPY".parse().unwrap());
+        let call = ".SPY261224C500";
+        shared.refusals.unviewed(call.into());
+        // The page draws no chain, so each tick's chain steer misses and the third is drift: one tick apart.
+        sleep(Duration::from_secs(1)).await;
+        let why = || shared.why(DataProduct::Statistics, call);
+        assert_eq!(why().as_deref(), Some(refusals::UNVIEWED), "out of view");
+
+        md_open(&chrome);
+        let row =
+            json!({"eventType": "Quote", "eventSymbol": call, "bidPrice": 1.3, "askPrice": 1.5});
+        let frame = json!({"type": "FEED_DATA", "channel": 3, "data": [row]});
+        let got =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": frame.to_string()}});
+        event(&chrome, "Network.webSocketFrameReceived", got);
+        sleep(READY_TICK).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(why(), None, "in view");
     }
 
     /// A Level 2 reload with the day's steers spent waits out the cap, and the starting window says when it resumes.
@@ -5759,6 +5862,7 @@ pub(crate) mod tests {
             Some("Robinhood Legend shows no watchlist on Taji 2, so its symbols poll")
         );
 
+        logged();
         let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
         let p = legend::tests::page(&cdp);
         let shown = |ns: &[legend::Node]| lists::NAMES.map(|l| legend::shows_list(ns, l));
@@ -5777,6 +5881,8 @@ pub(crate) mod tests {
             "B's chooser, then Taji 2"
         );
         assert!(legend::tests::keys(&log).is_empty());
+        let line = "robinhood: Taji 2 was picked again in its widget".to_string();
+        assert!(logged().contains(&line), "{line}");
         assert_eq!(shown(&p.nodes().await.unwrap()), [true, true]);
         rows.loaded([true, true], Instant::now());
         assert_eq!(rows.note(false, rows.now_ms()), None);
@@ -6076,6 +6182,7 @@ pub(crate) mod tests {
                             locked(&life.tap).body(
                                 tap::FEED,
                                 insight_id(symbol),
+                                0,
                                 feed(symbol),
                                 now,
                             );
@@ -6123,7 +6230,13 @@ pub(crate) mod tests {
             .1
             .upgrade()
             .unwrap();
-        locked(&life.tap).body(tap::FEED, insight_id("AAPL"), feed("AAPL"), life.now_ms());
+        locked(&life.tap).body(
+            tap::FEED,
+            insight_id("AAPL"),
+            0,
+            feed("AAPL"),
+            life.now_ms(),
+        );
         let asked = Instant::now();
         assert_eq!(ask(&shared, "AAPL").await.unwrap(), Ok(feed("AAPL")));
         assert_eq!(asked.elapsed(), Duration::ZERO);

@@ -546,7 +546,7 @@ mod tests {
                     .upgrade()
                     .unwrap();
                 let now = life.now_ms();
-                locked(&life.tap).body(prefix, key.into(), body.to_string(), now);
+                locked(&life.tap).body(prefix, key.into(), 0, body.to_string(), now);
             }
 
             async fn read(

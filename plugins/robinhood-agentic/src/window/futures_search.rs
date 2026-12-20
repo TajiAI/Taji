@@ -130,7 +130,7 @@ fn loads(chrome: &Arc<Chrome>, shared: &Arc<Shared>) {
                 for k in from + 1..=typed.len() {
                     let now = life.now_ms();
                     let query = typed[..k].to_string();
-                    locked(&life.tap).body(tap::SEARCH, query.clone(), answer(&query), now);
+                    locked(&life.tap).body(tap::SEARCH, query.clone(), 0, answer(&query), now);
                 }
                 done = (n, typed.len());
             }

@@ -140,6 +140,34 @@ async fn a_window_lapse_closes_bars_names_why_and_takes_a_new_subscription() {
     );
 }
 
+/// A frame the pump read as ready but delivers after the lapse goes to no hold taken since, until the window is up.
+#[tokio::test]
+async fn a_frame_after_a_lapse_goes_nowhere_until_the_window_is_up() {
+    let (stream, _orders, _) = window();
+    stream.lapse();
+    let mut rx = window_bars(&stream, "equity:AAPL").await;
+    let mut quotes = (stream.hold_ticks(&subject("future:MESH27"), DataProduct::Quotes)).unwrap();
+    let mut depth = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+    let frame = || {
+        stream.deliver(vec![candle(60_000, 0, 1.0)]);
+        stream.deliver_ticks(vec![book("/MESH27", 6000.0, 6000.25, 1_800_000_000_000)]);
+        stream.deliver_book(&snapshot("AAPL", "NTV"));
+    };
+    frame();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    assert!(drained(&mut quotes).is_empty());
+    assert!(frames(&mut depth).is_empty());
+
+    stream.up();
+    frame();
+    assert_eq!(bar(&mut rx).await.bar.time, 60);
+    assert_eq!(drained(&mut quotes).len(), 1);
+    assert_eq!(frames(&mut depth).len(), 1);
+}
+
 /// The bars symbols the chart holds.
 fn bars(stream: &WindowStream) -> Vec<String> {
     stream.chart_holds().bars.into_iter().collect()
@@ -1079,6 +1107,7 @@ fn a_new_hold_replays_nothing_stale() {
         "lapsed"
     );
 
+    stream.up();
     stream.deliver_ticks(vec![
         contract_summary("/MESH27", true),
         contract_summary("/MNQH27", true),
