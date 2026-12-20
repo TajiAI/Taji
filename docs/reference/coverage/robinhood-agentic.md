@@ -126,7 +126,7 @@ Adapter: built · paper credential record: no · live: yes
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
-| statistics | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
+| statistics | sent / sent / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | status | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | sent / — / — | — / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
@@ -185,7 +185,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity quotes: bid, ask, last, volume
 - equity screener: name, last, change, change_pct, volume
 - equity search: provider, name, class
-- equity statistics: iv, fee_rate
+- equity statistics: iv, fee_rate, call_volume, put_volume, expiry_iv, open, high, low
 - equity status: is_short_restricted
 - index quotes: last
 - index search: provider, name, class

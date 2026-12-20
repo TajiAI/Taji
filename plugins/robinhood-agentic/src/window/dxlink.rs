@@ -401,7 +401,6 @@ pub struct Stats {
 
 /// An `Underlying` row's symbol and figures; `None` for another kind or a row with none.
 #[must_use]
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn underlying(row: &Value) -> Option<(&str, Stats)> {
     let (Kind::Underlying, symbol) = keyed(row)? else {
         return None;
@@ -507,7 +506,6 @@ pub struct Expiry {
 
 /// A `Series` row's underlying and expiry; `None` for another kind or a row with no expiration or IV.
 #[must_use]
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn series(row: &Value) -> Option<(&str, Expiry)> {
     let (Kind::Series, symbol) = keyed(row)? else {
         return None;

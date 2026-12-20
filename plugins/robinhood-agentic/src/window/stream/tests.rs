@@ -827,3 +827,80 @@ async fn an_hours_deep_rows_are_their_own_series_and_never_live() {
     assert_eq!(times(Interval::OneMinute), None);
     assert_eq!(times(Interval::Hour), Some(vec![3_600, 7_200]), "kept");
 }
+
+/// An underlying's `Underlying`, `Series` and `Summary` rows, synthetic, and its `optstat` row.
+fn statistics_rows(symbol: &str) -> Vec<Value> {
+    vec![
+        json!({"callVolume": 1000.0, "putVolume": 900.0, "volatility": 0.22, "time": 1_800_000_000_000_i64, "eventSymbol": symbol, "eventType": "Underlying"}),
+        json!({"expiration": 20_450, "volatility": 0.27, "eventSymbol": symbol, "eventType": "Series"}),
+        json!({"dayClosePrice": 101.0, "dayHighPrice": 102.0, "dayLowPrice": 99.0, "dayOpenPrice": 100.0, "prevDayClosePrice": 98.0, "prevDayVolume": 30.0, "openInterest": "NaN", "eventSymbol": symbol, "eventType": "Summary"}),
+        json!({"eventSymbol": format!("{symbol}{{type=optstat}}"), "eventType": "Configuration", "attachment": {"iv": 0.2, "hv": 0.18, "ivPercentile": 40.0, "52wIVHigh": 0.5, "52wIVLow": 0.1, "callVolume": 1000.0, "putVolume": 900.0, "putCallRatio": 0.9, "vwap": 100.5}}),
+    ]
+}
+
+/// An underlying's live statistics: `iv`, `call_volume` and `put_volume` off `Underlying` at its time, `expiry_iv` off
+/// `Series` on its expiration's UTC midnight, the day's `open`, `high` and `low` off `Summary`; the `optstat` words
+/// (unmeasured) and a `close` (`Summary` names no final close) stay empty, as does an option's `Summary`.
+#[test]
+fn an_underlyings_live_statistics_are_its_measured_words_alone() {
+    const NOW: i64 = 1_800_000_001_000_000_000;
+    let rows: Vec<_> = (statistics_rows("SPY").iter())
+        .chain([
+            &json!({"dayOpenPrice": 1.0, "eventSymbol": ".SPY261224C500", "eventType": "Summary"}),
+        ])
+        .flat_map(|row| live_statistics(row, "SPY", NOW))
+        .collect();
+    let stated: Vec<_> = (rows.iter())
+        .map(|r| {
+            (
+                r.stat.unwrap().word(),
+                r.price.unwrap(),
+                r.ts_event,
+                r.ts_ref,
+            )
+        })
+        .collect();
+    let (at, d) = (1_800_000_000_000_000_000, |s: &str| {
+        s.parse::<Decimal>().unwrap()
+    });
+    let expiry = Some(20_450 * 86_400 * 1_000_000_000);
+    assert_eq!(
+        stated,
+        [
+            ("iv", d("0.22"), at, None),
+            ("call_volume", d("1000"), at, None),
+            ("put_volume", d("900"), at, None),
+            ("expiry_iv", d("0.27"), NOW, expiry),
+            ("open", d("100"), NOW, None),
+            ("high", d("102"), NOW, None),
+            ("low", d("99"), NOW, None),
+        ]
+    );
+    assert!(rows.iter().all(|r| r.symbol == "SPY" && r.ts_init == NOW));
+    crate::source::tests::holds_but(
+        InstrumentClass::Equity,
+        DataProduct::Statistics,
+        &rows,
+        &["fee_rate"],
+    );
+}
+
+/// A statistics hold takes its underlying's rows alone, each frame a batch; an index is refused, and a lapse ends it.
+#[tokio::test]
+async fn a_statistics_hold_takes_its_underlyings_rows_alone_until_a_lapse() {
+    let (stream, _, _) = window();
+    assert!(stream.hold_statistics(&subject("index:$SPX")).is_err());
+    let mut spy = stream.hold_statistics(&subject("equity:SPY")).unwrap();
+    stream.deliver_ticks(statistics_rows("QQQ"));
+    assert!(drained(&mut spy).is_empty(), "another underlying's");
+    stream.deliver_ticks(statistics_rows("SPY"));
+    let rows: usize = (drained(&mut spy).iter())
+        .map(|event| match event {
+            TickEvent::Batch(batch) => batch.num_rows(),
+            other => panic!("{other:?}"),
+        })
+        .sum();
+    assert_eq!(rows, 7);
+    stream.lapse();
+    assert_eq!(spy.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+}

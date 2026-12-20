@@ -30795,13 +30795,14 @@
               "providers": [
                 "alpaca",
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Alpaca, Interactive Brokers +1"
+          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Alpaca, Interactive Brokers +2"
         },
         {
           "class": "index",
