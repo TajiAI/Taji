@@ -49,6 +49,7 @@ export interface paths {
     "/plugin/{id}/layer/{name}": {};
     "/plugin/{id}/mark": {};
     "/plugin/{id}/shader/{word}": {};
+    "/plugin/{id}/shot/{n}": {};
     "/plugin/{id}/ui/{file}": {};
     "/read/agent": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentSetup"] } } } } };
     "/read/agent/adapters": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentOffers"] } } } } };
@@ -8341,6 +8342,11 @@ export interface components {
              * characters dropped and 200 characters at most; `null` without one.
              */
             description: (string | null);
+            /**
+             * Its manifest's `[details]` text, plain text, paragraphs split on blank
+             * lines; `null` without one. Its screenshots are served once installed.
+             */
+            details_text: (string | null);
             /** `hex(sha256(<lines as a JSON array> + "\n" + <the artifact's sha256>))`, the consent `plugins/install` takes. */
             digest: string;
             /** The plugin's id, which `plugins/install` takes. */
@@ -9687,6 +9693,8 @@ export interface components {
             data_budget: string;
             /** Whether its manifest keeps records for each Desk (`desk_records`); `false` where no manifest is read. */
             desk_records: boolean;
+            /** Its manifest's `[details]`; `null` without one. */
+            details: (components["schemas"]["PluginDetails"] | null);
             /** Read per request. */
             enabled: boolean;
             /** Each key it adds to a core node, so a key read there names its plugin; none on a refused plugin. */
@@ -9798,6 +9806,16 @@ export interface components {
             digest: string;
             /** One sentence per grant, as an install's consent shows them. */
             lines: string[];
+        };
+        /**
+         * What a plugin's detail view says and shows of it, as its manifest's
+         * `[details]` says.
+         */
+        PluginDetails: {
+            /** Its screenshots; none on a plugin that is not seated or has no package directory. */
+            shots: components["schemas"]["PluginShot"][];
+            /** Its description in plain text, never markup, paragraphs split on blank lines. */
+            text: string;
         };
         /** One finding of a checker. */
         PluginDiagnostic: {
@@ -10172,6 +10190,13 @@ export interface components {
             /** The version, as `GET /read/plugins/<id>/versions` lists it. */
             version: number;
         };
+        /** One screenshot of a plugin. */
+        PluginShot: {
+            /** What it shows. */
+            caption: string;
+            /** Its `GET /plugin/<id>/shot/<n>` path, a PNG: no token. */
+            src: string;
+        };
         /** A helper a plugin declares as a `[[sidecars]]` row. */
         PluginSidecar: {
             /** Whether it runs in the sandbox: a process plugin's always does; a plugin compiled into this build runs its own outside it, as you. */
@@ -10198,9 +10223,9 @@ export interface components {
         /** How a plugin came to be seated. */
         PluginSource: ("build" | "dev" | "installed" | "written");
         /**
-         * A row of `GET /`'s `plugins`: its plugin row less each pane kind's
-         * `props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an
-         * index the agent can read whole.
+         * A row of `GET /`'s `plugins`: its plugin row less its `details` and each
+         * pane kind's `props`, the JSON Schemas `GET /read/plugins` serves, so the
+         * root stays an index the agent can read whole.
          */
         PluginSummary: {
             /** Its manifest's `[card]`; `null` without one. */
@@ -11857,7 +11882,7 @@ export interface components {
             desks: components["schemas"]["Desks"];
             /** What is linked. */
             link: components["schemas"]["Link"];
-            /** As `GET /read/plugins` reads it, less each pane kind's `props`. */
+            /** As `GET /read/plugins` reads it, less its `details` and each pane kind's `props`. */
             plugins: components["schemas"]["PluginSummary"][];
             /**
              * One node per bound account keyed by handle (`taji_sim` among them), each

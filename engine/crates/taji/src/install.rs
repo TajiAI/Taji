@@ -261,6 +261,9 @@ pub struct Offer {
     /// Its manifest's `about`, the one line a card shows under its name, control
     /// characters dropped and 200 characters at most; `null` without one.
     pub description: Option<String>,
+    /// Its manifest's `[details]` text, plain text, paragraphs split on blank
+    /// lines; `null` without one. Its screenshots are served once installed.
+    pub details_text: Option<String>,
     /// The version its index entry offers.
     pub version: String,
     /// The publisher its index entry names.
@@ -478,6 +481,7 @@ pub fn lines(m: &Manifest, publisher: &str, texts: &BTreeMap<String, String>) ->
         terms: _,
         mark: _,
         card: _,
+        details: _,
         claims: _,
         skill,
         desk_records,
@@ -2121,6 +2125,7 @@ impl Installed {
                 Ok(Offer {
                     id: e.id.clone(),
                     description: m.about.as_deref().map(said),
+                    details_text: m.details.as_ref().map(|d| d.text.clone()),
                     name: m.name,
                     version: e.version.clone(),
                     publisher: e.publisher.clone(),
@@ -2557,6 +2562,7 @@ impl Installed {
                     kind: PluginKind::Data,
                     mark: None,
                     card: None,
+                    details: None,
                     source: origin.source,
                     publisher: origin.publisher,
                     sandbox: None,
@@ -3228,12 +3234,87 @@ scopes = ["local"]
         assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
     }
 
+    /// A bundled package turned off reads as itself: its row keeps its mark,
+    /// still served, and lists the layers and panes its manifest declares,
+    /// at once and after a launch leaves it out; nothing of it is seated.
+    #[test]
+    fn heavy_a_bundled_package_turned_off_keeps_its_mark_and_lists_what_it_declares() {
+        let mut rig = Rig::new();
+        let bundled = rig.root.path().join("bundled");
+        let dir = bundled.join("tiny");
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        let declared = r#"
+[[products]]
+name = "levels"
+description = "Levels."
+shape = "values"
+columns = [{ name = "ts_utc", type = "int" }, { name = "net", type = "float" }]
+
+[[ui.layers]]
+id = "tiny.walls"
+label = "Walls"
+product = "tiny.levels"
+renderer = "taji.levels"
+
+[[ui.panes]]
+kind = "tiny.board"
+label = "Board"
+"#;
+        let manifest = format!(
+            "mark = {{ file = \"ui/mark.svg\" }}\n{}",
+            tiny("0.1.0", declared)
+        );
+        std::fs::write(dir.join(MANIFEST), manifest).unwrap();
+        std::fs::write(dir.join("ui/mark.svg"), "<svg/>").unwrap();
+        std::fs::write(dir.join("ui/index.js"), "").unwrap();
+        taji_plugin::script::write_script(&dir.join("bin"), &program("tiny"));
+        rig.reboot_bundled(&bundled);
+        let labels = |rows: &Value| -> Vec<Value> {
+            let rows = rows.as_array().into_iter().flatten();
+            rows.map(|row| row["label"].clone()).collect()
+        };
+        let face = |rig: &Rig| {
+            let row = rig.row("tiny").unwrap();
+            (
+                row["enabled"].clone(),
+                row["mark"]["src"].clone(),
+                labels(&row["layers"]),
+                labels(&row["ui"]["panes"]),
+                rig.registry.mark("tiny").map(|(bytes, _)| bytes.to_vec()),
+            )
+        };
+        let read = |on: bool| {
+            (
+                json!(on),
+                json!("/plugin/tiny/mark"),
+                vec![json!("Walls")],
+                vec![json!("Board")],
+                Some(b"<svg/>".to_vec()),
+            )
+        };
+        assert_eq!(face(&rig), read(true));
+
+        rig.life("disable", "tiny").unwrap();
+        assert_eq!(face(&rig), read(false), "taken off");
+        let row = rig.row("tiny").unwrap();
+        assert_eq!(
+            (&row["verbs"], &row["nodes"], &row["products"]),
+            (&json!([]), &json!([]), &json!([])),
+            "it serves nothing"
+        );
+        assert!(!rig.registry.pane_kind("tiny.board"), "no pane of it opens");
+
+        rig.reboot_bundled(&bundled);
+        assert_eq!(face(&rig), read(false), "left out by a launch");
+        assert!(!rig.registry.pane_kind("tiny.board"));
+    }
+
     /// A compiled-in plugin's switch is recorded and read by the next launch
     /// alone: off, it runs on, its row's `relaunch` false, until a launch
     /// leaves it out; on, it stays out, `relaunch` true, until the next.
     #[test]
     fn a_compiled_in_plugin_switches_at_the_next_launch() {
-        const SHIPPED: &str = "id = \"shipped\"\nname = \"Shipped\"\nversion = \"0.1.0\"\n\n[[kernel.verbs]]\nroute = \"shipped/say\"\ndescription = \"Says.\"\nschema = { type = \"object\" }\nscopes = [\"local\"]\n";
+        const SHIPPED: &str = "id = \"shipped\"\nname = \"Shipped\"\nversion = \"0.1.0\"\nmark = { file = \"ui/mark.svg\" }\n\n[card]\nvalue = \"Says.\"\n\n[[kernel.verbs]]\nroute = \"shipped/say\"\ndescription = \"Says.\"\nschema = { type = \"object\" }\nscopes = [\"local\"]\n";
         let add = |registry: &mut Registry, wake: &crate::data::Wake| {
             registry.add(crate::plugin::tests::of(SHIPPED), wake, None);
         };
@@ -3263,6 +3344,18 @@ scopes = ["local"]
         assert_eq!(state(&row), (json!(false), json!("disabled"), Value::Null));
         assert_eq!(row["source"], json!("build"));
         assert!(rig.call("shipped/say").is_none(), "left out");
+        assert_eq!(
+            (&row["mark"]["src"], &row["card"]["value"]),
+            (&json!("/plugin/shipped/mark"), &json!("Says.")),
+            "off, its card reads as its own"
+        );
+        assert_eq!(
+            rig.registry
+                .mark("shipped")
+                .map(|(bytes, _)| bytes.to_vec()),
+            Some(b"ui/mark.svg".to_vec()),
+            "and its mark is served"
+        );
 
         let row = rig.life("enable", "shipped").unwrap();
         assert_eq!(state(&row), (json!(false), json!("disabled"), json!(true)));
@@ -4960,11 +5053,11 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         let record = json!({"tiny": {"version": "0.1.0", "publisher": "Acme", "sha256": "00", "lines": [], "enabled": true}});
         std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
         rig.installed = Rig::open(&rig.rt, &rig.registry, rig.host(unsandboxed()));
-        // Its switch is a shipped plugin's (`a_compiled_in_plugin_switches_at_the_next_launch`).
-        let refused = [("uninstall", "tiny")]
+        // It has no card, so no switch (a carded one's: `a_compiled_in_plugin_switches_at_the_next_launch`).
+        for (verb, id) in ["enable", "disable", "uninstall"]
             .into_iter()
-            .chain(["enable", "disable", "uninstall"].map(|verb| (verb, "nobody")));
-        for (verb, id) in refused {
+            .flat_map(|verb| [(verb, "tiny"), (verb, "nobody")])
+        {
             assert_eq!(
                 error(rig.life(verb, id)),
                 (409, "not_installed".into()),
@@ -4972,6 +5065,26 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             );
         }
         assert_eq!(rig.row("tiny").unwrap()["source"], json!("build"));
+        assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(true));
+    }
+
+    /// An off record under a compiled-in id with no card, which no switch
+    /// wrote, leaves nothing out.
+    #[test]
+    fn an_off_record_of_a_compiled_in_plugin_with_no_card_leaves_it_in() {
+        let add = |registry: &mut Registry, wake: &crate::data::Wake| {
+            let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
+            registry.add(crate::plugin::tests::of(held), wake, None);
+        };
+        let mut rig = Rig::with(add);
+        let record = json!({ "tiny": Record::off() });
+        std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
+        rig.reboot_with(add);
+        let row = rig.row("tiny").unwrap();
+        assert_eq!(
+            (&row["enabled"], &row["reason"]),
+            (&json!(true), &Value::Null)
+        );
     }
 
     #[test]

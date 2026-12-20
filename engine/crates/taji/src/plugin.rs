@@ -59,9 +59,9 @@ pub(crate) mod records;
 mod said;
 pub mod shader;
 pub use listing::{
-    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginField, PluginKind, PluginLayer,
-    PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginSidecar, PluginSource, PluginUi,
-    PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
+    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginDetails, PluginField, PluginKind,
+    PluginLayer, PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginShot, PluginSidecar,
+    PluginSource, PluginUi, PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
 };
 
 /// The `reason` of a plugin you turned off.
@@ -166,8 +166,8 @@ struct Added {
     ui: Option<PluginUi>,
     /// Put by [`Registry::seat`], so `seat` may replace it and `unseat` remove it.
     seated: bool,
-    /// Its package directory, kept for a manifest with `[ui]`: what
-    /// `GET /plugin/<id>/…` serves ([`Registry::ui`]).
+    /// Its package directory, kept for a manifest with `[ui]` or `[details]`:
+    /// what `GET /plugin/<id>/…` serves ([`Registry::ui`], [`Registry::shot`]).
     code: Option<PathBuf>,
     /// The bytes of its manifest's `mark` file: `GET /plugin/<id>/mark`.
     mark: Option<Cow<'static, [u8]>>,
@@ -175,6 +175,15 @@ struct Added {
     launcher: Option<Arc<taji_host::sidecar::Sidecars>>,
     /// Its pulled nodes' reads, kept until it says they moved.
     pulled: Arc<Mutex<Pulled>>,
+}
+
+/// A switchable plugin out of the registry ([`Tables::left`]): its manifest,
+/// the bytes of its `mark` file and its row's `ui` key, so its row and
+/// `GET /plugin/<id>/mark` read as its own while nothing of it is seated.
+struct Left {
+    manifest: Manifest,
+    mark: Option<Cow<'static, [u8]>>,
+    ui: Option<PluginUi>,
 }
 
 /// How many pulled reads a plugin's cache holds, the oldest dropped first.
@@ -303,7 +312,7 @@ struct Tables {
     /// Each switchable plugin out of the registry, by its id: left out by
     /// this launch, or a bundled one taken off since ([`Registry::take_off`]);
     /// a row `reason: "disabled"`.
-    left: BTreeMap<String, Manifest>,
+    left: BTreeMap<String, Left>,
     /// Every process plugin's process by its plugin's id, stopped at quit.
     processes: BTreeMap<String, taji_host::Process>,
     /// Each held `[process] start = "boot"` process's seat by its plugin's
@@ -1095,6 +1104,22 @@ pub(crate) fn mark_row(m: &Manifest) -> Option<PluginMark> {
     })
 }
 
+/// `GET /read/plugins` row's `details` key: its `[details]` text and, where
+/// `served` (a seated plugin with a package directory), each shot's
+/// `GET /plugin/<id>/shot/<n>` path; `null` without the table.
+pub(crate) fn details_row(m: &Manifest, served: bool) -> Option<PluginDetails> {
+    m.details.as_ref().map(|details| PluginDetails {
+        text: details.text.clone(),
+        shots: (details.shots.iter().enumerate())
+            .filter(|_| served)
+            .map(|(n, shot)| PluginShot {
+                src: format!("/plugin/{}/shot/{n}", m.id),
+                caption: shot.caption.clone(),
+            })
+            .collect(),
+    })
+}
+
 /// A `[ui]` manifest held to its package directory `code` (`None`, a
 /// compiled-in plugin, whose window half the window compiles in and whose
 /// `[ui]` holds pane kinds alone), and the `GET /read/plugins` row's `ui` key
@@ -1223,7 +1248,10 @@ fn register(
     entry: Entry<'_>,
 ) -> Result<Option<taji_host::Process>, String> {
     let ui = framed(&manifest, code)?;
-    let code = manifest.ui.as_ref().and(code).map(Path::to_path_buf);
+    let code = (manifest.ui.is_some() || manifest.details.is_some())
+        .then_some(code)
+        .flatten()
+        .map(Path::to_path_buf);
     let (native, boot_vendors, seat_vendors, process, state_dir) = match entry {
         Entry::Boot(native, vendors, state_dir) => (native, Some(vendors), None, None, state_dir),
         Entry::Seat(process, vendors) => (None, None, Some(vendors), process, None),
@@ -1592,8 +1620,9 @@ impl Registry {
     /// with the manifest, are boot errors (a panic naming it), since a route
     /// two plugins hold would answer for one of them by luck. `native` is
     /// the door its `build` is handed ([`taji_plugin::Build::native`]):
-    /// a compiled-in plugin's, withheld (`None`) from any other. One
-    /// `plugins.json` records turned off is left out, unbuilt.
+    /// a compiled-in plugin's, withheld (`None`) from any other. One with a
+    /// `[card]` that `plugins.json` records turned off is left out, its
+    /// build read for its mark alone.
     pub fn add(
         &mut self,
         plugin: Arc<dyn Plugin>,
@@ -1601,10 +1630,15 @@ impl Registry {
         native: Option<&Arc<crate::native::Native>>,
     ) {
         let manifest = plugin.manifest();
-        if manifest.id != crate::sessions::ID {
+        // The window offers a switch on a card alone: without one, an off record names nothing to leave out.
+        if manifest.id != crate::sessions::ID && manifest.card.is_some() {
             self.switchable.insert(manifest.id.clone(), None);
             if self.off.contains(&manifest.id) {
-                self.leave_out(manifest);
+                // Its build is where a compiled-in plugin hands its mark; nothing of it is registered.
+                let mut build = Build::new(Post::new(|_| {}));
+                plugin.build(&mut build);
+                let (mark, ui) = (build.mark, None);
+                self.leave_out(Left { manifest, mark, ui });
                 return;
             }
         }
@@ -1782,9 +1816,9 @@ impl Registry {
         let charts = self.seated_serves_charts(id, off);
         let process = {
             let mut t = write(&self.tables);
-            let (i, manifest) = (t.added())
+            let (i, manifest, mark, ui) = (t.added())
                 .find(|(_, p)| (off || p.seated) && p.manifest.id == id)
-                .map(|(i, p)| (i, p.manifest.clone()))?;
+                .map(|(i, p)| (i, p.manifest.clone(), p.mark.clone(), p.ui.clone()))?;
             let out: Vec<String> = manifest.sources.iter().map(|s| s.id.clone()).collect();
             let had_sign_in = manifest.sign_in.is_some();
             if !out.is_empty() {
@@ -1803,7 +1837,7 @@ impl Registry {
             // Read again from its file at its next seat: an uninstall removes it.
             t.records.remove(id);
             if off {
-                t.left.insert(id.to_string(), manifest);
+                (t.left).insert(id.to_string(), Left { manifest, mark, ui });
             }
             t.vacate(i)
         };
@@ -1946,12 +1980,12 @@ impl Registry {
             .push((manifest, reason, source));
     }
 
-    /// `manifest`'s plugin, which `plugins.json` records turned off, left
-    /// out: a row `enabled: false`, `reason: "disabled"`, registering
-    /// nothing, its sources unseated on every hub as [`Self::refuse`]'s are.
-    fn leave_out(&mut self, manifest: Manifest) {
-        log::info!("plugin {}: turned off, left out", manifest.id);
-        for decl in &manifest.sources {
+    /// `left`'s plugin, which `plugins.json` records turned off, left out: a
+    /// row `enabled: false`, `reason: "disabled"`, registering nothing, its
+    /// sources unseated on every hub as [`Self::refuse`]'s are.
+    fn leave_out(&mut self, left: Left) {
+        log::info!("plugin {}: turned off, left out", left.manifest.id);
+        for decl in &left.manifest.sources {
             if let Some(p) = ProviderId::from_wire(&decl.id) {
                 self.vendors.refuse(p, DISABLED.into());
             }
@@ -1959,7 +1993,7 @@ impl Registry {
         (self.tables.get_mut())
             .unwrap_or_else(PoisonError::into_inner)
             .left
-            .insert(manifest.id.clone(), manifest);
+            .insert(left.manifest.id.clone(), left);
     }
 
     /// Whether `id` names a plugin shipped with this build that
@@ -2112,7 +2146,21 @@ impl Registry {
             if shadowed.is_none() && !crate::install::widened(&m) {
                 self.switchable.insert(m.id.clone(), Some(code.clone()));
                 if self.off.contains(&m.id) {
-                    self.leave_out(m);
+                    let mark = taji_host::mark(code, &m).map(|bytes| bytes.map(Cow::Owned));
+                    let ui = framed(&m, Some(code));
+                    let (mark, ui) = match (mark, ui) {
+                        (Ok(mark), Ok(ui)) => (mark, ui),
+                        // Its switch turned on reads the package again and refuses it there.
+                        (Err(why), _) | (_, Err(why)) => {
+                            log::warn!("plugin {}: left out, lists no mark or panes: {why}", m.id);
+                            (None, None)
+                        }
+                    };
+                    self.leave_out(Left {
+                        manifest: m,
+                        mark,
+                        ui,
+                    });
                     continue;
                 }
             }
@@ -2943,7 +2991,8 @@ impl Registry {
     pub fn ui(&self, id: &str) -> Option<(PathBuf, Manifest)> {
         let (plugin, code, manifest) = {
             let t = read(&self.tables);
-            let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+            let (_, p) =
+                (t.added()).find(|(_, p)| p.manifest.id == id && p.manifest.ui.is_some())?;
             (p.plugin.clone(), p.code.clone()?, p.manifest.clone())
         };
         self.enabled(&*plugin, &manifest).ok()?;
@@ -2951,12 +3000,28 @@ impl Registry {
     }
 
     /// `id`'s declared mark: its file's bytes, and the decl. Any seated
-    /// plugin's, enabled or not.
+    /// plugin's, enabled or not, or a switchable one's left out.
     #[must_use]
     pub fn mark(&self, id: &str) -> Option<(Cow<'static, [u8]>, MarkDecl)> {
         let t = read(&self.tables);
+        let (mark, m) = match t.added().find(|(_, p)| p.manifest.id == id) {
+            Some((_, p)) => (&p.mark, &p.manifest),
+            None => t.left.get(id).map(|l| (&l.mark, &l.manifest))?,
+        };
+        Some((mark.clone()?, m.mark.clone()?))
+    }
+
+    /// The file of `id`'s `n`th declared shot, at most
+    /// [`taji_plugin::SHOT_BYTES`]: read off its package at each ask, never
+    /// held. Any seated plugin's, enabled or not.
+    #[must_use]
+    pub fn shot(&self, id: &str, n: usize) -> Option<PathBuf> {
+        let t = read(&self.tables);
         let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
-        Some((p.mark.clone()?, p.manifest.mark.clone()?))
+        let path = (p.code.as_ref()?).join(&p.manifest.details.as_ref()?.shots.get(n)?.file);
+        let small = std::fs::metadata(&path)
+            .is_ok_and(|file| file.is_file() && file.len() <= taji_plugin::SHOT_BYTES);
+        small.then_some(path)
     }
 
     /// Whether `kind`, `<plugin id>.<word>`, is a `[[ui.panes]]` row of the
@@ -3001,6 +3066,7 @@ impl Registry {
                     kind: p.kind,
                     mark: p.mark_row.clone(),
                     card: m.card.as_ref().map(PluginCard::from),
+                    details: details_row(m, p.code.is_some()),
                     source: p.row.source,
                     publisher: p.row.publisher.clone(),
                     sandbox: p.row.sandbox.clone(),
@@ -3067,30 +3133,28 @@ impl Registry {
                     PluginSource::Build,
                     Some(&b.consent),
                     listing::sidecars(&b.manifest),
+                    None,
                 )
             });
         // A refused or left plugin runs nothing, so it lists no helper.
         let refused = (t.refused.iter())
-            .map(|(m, reason, source)| (m, reason.clone(), *source, None, Vec::new()));
-        let left = (t.left.values()).map(|m| {
-            (
-                m,
-                DISABLED.to_string(),
-                PluginSource::Build,
-                None,
-                Vec::new(),
-            )
+            .map(|(m, reason, source)| (m, reason.clone(), *source, None, Vec::new(), None));
+        // A left plugin lists what its manifest declares, as declared: none of it is seated.
+        let left = (t.left.values()).map(|l| {
+            let (m, source) = (&l.manifest, PluginSource::Build);
+            (m, DISABLED.to_string(), source, None, Vec::new(), Some(l))
         });
         let refused: Vec<Listed> = (waiting.chain(refused).chain(left))
-            .map(|(m, reason, source, consent, sidecars)| Listed {
+            .map(|(m, reason, source, consent, sidecars, left)| Listed {
                 id: m.id.clone(),
                 name: m.name.clone(),
                 version: m.version.clone(),
                 free: m.free,
                 terms: m.terms.clone(),
                 kind: PluginKind::Data,
-                mark: None,
+                mark: left.and_then(|_| mark_row(m)),
                 card: m.card.as_ref().map(PluginCard::from),
+                details: details_row(m, false),
                 source,
                 publisher: None,
                 sandbox: None,
@@ -3116,9 +3180,12 @@ impl Registry {
                 skill: Vec::new(),
                 indicators: Vec::new(),
                 products: Vec::new(),
-                layers: Vec::new(),
-                panes: Vec::new(),
-                ui: None,
+                layers: left.map_or_else(Vec::new, |_| layers_of(m, world)),
+                panes: left.map_or_else(Vec::new, |l| compiled_panes(m, l.ui.as_ref())),
+                ui: left.and_then(|l| l.ui.clone()).map(|ui| PluginUi {
+                    panes: panes_of(m, ui.panes, world),
+                    ..ui
+                }),
             })
             .collect();
         drop(t);

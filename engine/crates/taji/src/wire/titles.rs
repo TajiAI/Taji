@@ -53,6 +53,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("GET /plugin/{id}/frame", "Get a plugin's window frame"),
     ("GET /plugin/{id}/layer/{name}", "Get a plugin chart layer"),
     ("GET /plugin/{id}/mark", "Get a plugin's mark image"),
+    ("GET /plugin/{id}/shot/{n}", "Get a plugin's screenshot"),
     (
         "GET /plugin/{id}/shader/{word}",
         "Get a plugin shader module",
