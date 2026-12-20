@@ -2824,7 +2824,7 @@ fn live(product: DataProduct, query: &str, hub: &dyn HistoryPlane) -> Reply {
     }
     frames.truncate(limit);
     let scope = (product == DataProduct::Depth)
-        .then(|| agreed_scope(&ask.symbols, feed.provider(), &frames))
+        .then(|| agreed_scope(&ask.symbols, |_| Some(feed.provider()), &frames))
         .flatten();
     if let Some(fold) = fold {
         frames = match frames
@@ -3688,12 +3688,12 @@ fn fold_item(
     Ok((part, Some(rows.slice(0, rows.num_rows().min(limit)))))
 }
 
-/// The `scope` a live depth read states: each asked symbol's, read off its
-/// frames (the first symbol row's batch metadata) else its provider's, and
+/// The `scope` a live depth read or stream states: each of `symbols`', read off
+/// its frames (the first symbol row's batch metadata) else its provider's, and
 /// only when every symbol's is stated and they agree.
-fn agreed_scope(
+pub(super) fn agreed_scope(
     symbols: &[Subject],
-    provider: ProviderId,
+    provider_of: impl Fn(&Subject) -> Option<ProviderId>,
     frames: &[RecordBatch],
 ) -> Option<String> {
     let mut stated: BTreeMap<String, String> = BTreeMap::new();
@@ -3712,7 +3712,7 @@ fn agreed_scope(
     }
     let mut scopes = symbols.iter().map(|item| {
         stated.remove(&item.key()).or_else(|| {
-            let scope = taji_trading::hub::book_scope(provider, item.class()?)?;
+            let scope = taji_trading::hub::book_scope(provider_of(item)?, item.class()?)?;
             Some(json!(scope).to_string())
         })
     });
@@ -10660,8 +10660,6 @@ pub(super) mod tests {
         assert_eq!(read(AT + 60), [AT - 120, AT - 60]);
     }
 
-    /// `store_only` on a product no written plugin serves is the product's
-    /// own words' refusal, as before written plugins kept served rows: no
     /// A live depth read states a scope only when every symbol's frames agree.
     #[test]
     fn a_live_depth_read_states_the_scope_its_frames_agree_on() {
@@ -10691,6 +10689,7 @@ pub(super) mod tests {
         let a = r#"{"levels":10,"venues":["XNAS"]}"#;
         let b = r#"{"levels":null,"venues":["XNAS"]}"#;
         let agree = [frame("AAA", Some(a)), frame("BBB", Some(a))];
+        let provider = |_: &Subject| Some(provider);
         assert_eq!(agreed_scope(&items, provider, &agree).as_deref(), Some(a));
         let differ = [frame("AAA", Some(a)), frame("BBB", Some(b))];
         assert_eq!(agreed_scope(&items, provider, &differ), None);
@@ -10698,6 +10697,8 @@ pub(super) mod tests {
         assert_eq!(agreed_scope(&items, provider, &one_silent), None);
     }
 
+    /// `store_only` on a product no written plugin serves is the product's
+    /// own words' refusal, as before written plugins kept served rows: no
     /// 409 telling the caller to read it once.
     #[test]
     fn store_only_on_a_product_no_written_plugin_serves_is_its_own_words() {

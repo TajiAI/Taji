@@ -303,13 +303,14 @@ pub fn schema(product: DataProduct) -> Option<SchemaRef> {
 }
 
 /// One live chain line of `provider` as its frame on the chains schema,
-/// snapshot at `ts` (UTC seconds), its IV and greeks
-/// [`super::options::model_places`]d.
+/// snapshot at `ts` (UTC seconds), [`taji_brokerage::option_model::complete_spotless`]d,
+/// its IV and greeks [`super::options::model_places`]d.
 pub(super) fn chain_frame(
     provider: ProviderId,
     mut row: taji_brokerage::chain::ChainRow,
     ts: i64,
 ) -> Option<TickEvent> {
+    taji_brokerage::option_model::complete_spotless(&mut row);
     super::options::model_places(&mut row);
     let meta = taji_brokerage::read::ChainMeta {
         underlying: row.underlying.clone(),
@@ -1770,6 +1771,39 @@ mod tests {
     use crate::hub::tests::FakeStream;
     use taji_brokerage::reference::option_flow;
     use taji_plugin::vendor::ticks::trade_tick;
+
+    /// A live chain line gets the get's spotless fill: the kernel's
+    /// `breakeven` off its mid and a stated `be_iv`'s short complement.
+    #[test]
+    fn a_live_chain_frame_carries_breakeven_and_the_short_chance() {
+        let mut row =
+            taji_brokerage::chain::ChainRow::listing("SPY", "SPY261120C00500000").unwrap();
+        row.mid = Some(Decimal::new(540, 2));
+        row.probability = Some(taji_brokerage::chain::Probability {
+            itm: None,
+            otm: None,
+            be: None,
+            itm_iv: None,
+            otm_iv: None,
+            be_iv: Some(Decimal::new(35, 2)),
+            be_short_iv: None,
+        });
+        let Some(TickEvent::Batch(batch)) = chain_frame(taji_alpaca::provider(), row, 1) else {
+            panic!("a chain frame");
+        };
+        let at = |name: &str| {
+            let column = batch.column_by_name(name).expect(name);
+            taji_brokerage::read::dec_at(
+                column
+                    .as_any()
+                    .downcast_ref::<arrow::array::Decimal128Array>()
+                    .expect(name),
+                0,
+            )
+        };
+        assert_eq!(at("breakeven"), Some(Decimal::new(50540, 2)));
+        assert_eq!(at("p_be_short_iv"), Some(Decimal::new(65, 2)));
+    }
 
     #[test]
     fn a_replay_window_keeps_its_own_unit() {

@@ -1945,6 +1945,13 @@ export interface components {
             /** The legs' sum; `null` where any leg's is: a partial sum would understate. */
             unrealized: (string | null);
         };
+        /** What a depth book covers, each `null` where the source does not say. */
+        BookScope: {
+            /** The levels a side holds. */
+            levels: (number | null);
+            /** The venues the book joins, by MIC. */
+            venues: (string[] | null);
+        };
         /** Each figure the sum over the rows that state it, `null` where none does. */
         BookTotals: {
             /** How many rows the stage has. */
@@ -8282,6 +8289,8 @@ export interface components {
             load?: boolean;
             /** A view stream's rows: first every row, then only those a mark or an account change touched, the latest per row id. Else absent. */
             rows?: components["schemas"]["ViewRow"][];
+            /** A depth stream's live rows: what the book covers, `get/depth`'s `scope` metadata, where every symbol in the frame states one and they agree. Else absent. */
+            scope?: components["schemas"]["BookScope"];
             /** This socket's count of the frames it sent before this one: `hello` 0, then one more a frame. */
             seq: number;
             /** `rows`. */
