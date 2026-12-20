@@ -4,7 +4,9 @@
 //! on, brings Taji's Legend layout and its one 1m chart to the front, adds the layout's two watchlist widgets after the
 //! chart, each on one of Taji's lists, puts Level 2 on that chart through the MCP and reloads once (twice at most, then
 //! a health note, depth off the window), steers that chart's main and comparisons as [`chart::Chart`] chooses off
-//! what the seated stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`,
+//! what the seated stream holds, and hands the page's live rows to that stream. A history read at another interval
+//! than the chart's ([`stream::WindowStream::wanted`]) sets it through the MCP, reloads once and reads it back
+//! ([`retime`]); a miss is drift. The interval stays until a 1m hold needs the chart. Every state but ready sets `down`,
 //! which the option's state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
@@ -27,6 +29,8 @@ pub(crate) mod stream;
 pub(crate) mod tap;
 
 #[cfg(test)]
+mod deep_history;
+#[cfg(test)]
 mod live_tests;
 #[cfg(test)]
 mod ready_tests;
@@ -41,6 +45,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use taji_plugin::BoxFuture;
 use taji_plugin::launch::{Refused, Run, Sidecar, Stdin};
+use taji_plugin::vendor::brokerage::data_request::Interval;
 use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::{DownState, Downed};
 use tokio::sync::{Notify, mpsc, watch};
@@ -60,7 +65,7 @@ use legend::{Miss, Page};
 use lists::{Applied, Lists};
 use live_set::{Item, LiveSet, Widget, Write};
 use refusals::{Blocked, Refusals};
-use stream::{Control, WindowEnd, WindowStream, locked};
+use stream::{Control, WindowEnd, WindowStream, locked, series_key};
 use tap::{At, Out, Subscribed, Tap, at};
 
 const LEGEND: &str = "https://robinhood.com/legend";
@@ -79,6 +84,8 @@ const MISSES: u32 = 3;
 const LEVEL_TWO_CONFIRM: Duration = Duration::from_secs(30);
 /// A busy lane, a chart not listed yet or an `Order` not yet subscribed is looked at again after this.
 const LEVEL_TWO_POLL: Duration = Duration::from_secs(1);
+/// A chart interval's write and reload read back within this, its main's `Candle` at it subscribed (spec Safety).
+const INTERVAL_CONFIRM: Duration = Duration::from_secs(10);
 /// Legend's built-in order-book indicator.
 const LEVEL_TWO: &str = "Level 2";
 const NO_LEVEL_TWO: &str = "Legend's chart has no Level 2";
@@ -287,6 +294,7 @@ impl Shared {
         WindowEnd {
             orders: self.orders.clone(),
             down: self.down.clone(),
+            refusals: self.refusals,
         }
     }
 
@@ -422,6 +430,11 @@ impl Shared {
     /// Why the chart refuses `symbol`'s `product`, as the window's tap spells it.
     pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
         self.refusals.why(product, symbol)
+    }
+
+    /// Why the chart cannot steer or reload now: hidden, or at a steer cap.
+    pub(crate) fn blocked(&self) -> Option<String> {
+        self.refusals.blocked()
     }
 
     /// Whether the window streams: running and not down.
@@ -678,8 +691,17 @@ fn decode_layouts(frame: &Value) -> Result<Vec<Layout>, McpError> {
 trait LegendMcp: Send + Sync {
     /// The account's layouts, on the data budget.
     fn layouts(&self) -> BoxFuture<'_, Result<Vec<Layout>, McpError>>;
-    /// The chart `chart` set to 1 minute through the lane, which never waits.
-    fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>>;
+    /// The chart `chart` set to `interval` through the lane, which never waits.
+    fn interval<'a>(
+        &'a self,
+        chart: &'a str,
+        interval: Interval,
+    ) -> BoxFuture<'a, Result<(), Lane>>;
+    /// The interval `get_legend_charts` lists the chart `chart` on, on the data budget; `None` for none it reads.
+    fn chart_interval<'a>(
+        &'a self,
+        chart: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Interval>, McpError>>;
     /// Whether `get_legend_indicators` lists [`LEVEL_TWO`] on the chart `chart`, on the data budget.
     fn level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<bool, McpError>>;
     /// [`LEVEL_TWO`] added to the chart `chart` through the lane, which never waits.
@@ -691,17 +713,25 @@ impl LegendMcp for McpSession {
         Box::pin(async move { decode_layouts(&self.read(DataCall::LegendLayouts).await?) })
     }
 
-    fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
+    fn interval<'a>(
+        &'a self,
+        chart: &'a str,
+        interval: Interval,
+    ) -> BoxFuture<'a, Result<(), Lane>> {
         Box::pin(async move {
-            let mut minute =
+            let mut set =
                 LegendChartSettings::new(chart).map_err(|e| Lane::Mcp(McpError::Shape(e)))?;
-            minute.interval = Some(LegendInterval {
-                amount: 1,
-                unit: "minute".into(),
-            });
-            let call = AgentCall::LegendChartSettings(minute);
+            set.interval = Some(legend_interval(interval));
+            let call = AgentCall::LegendChartSettings(set);
             self.background(call).await.map(drop)
         })
+    }
+
+    fn chart_interval<'a>(
+        &'a self,
+        chart: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Interval>, McpError>> {
+        Box::pin(async move { listed_interval(&self.read(DataCall::LegendCharts).await?, chart) })
     }
 
     fn level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<bool, McpError>> {
@@ -719,6 +749,41 @@ impl LegendMcp for McpSession {
                 .map(drop)
         })
     }
+}
+
+/// `interval` as Legend's `{amount, unit}` (RH7 X1).
+fn legend_interval(interval: Interval) -> LegendInterval {
+    let (amount, unit) = match interval {
+        Interval::OneSecond => (1, "second"),
+        Interval::OneMinute => (1, "minute"),
+        Interval::FiveMinute => (5, "minute"),
+        Interval::HalfHour => (30, "minute"),
+        Interval::Hour => (1, "hour"),
+        Interval::FourHour => (4, "hour"),
+        Interval::Daily => (1, "day"),
+    };
+    LegendInterval {
+        amount,
+        unit: unit.into(),
+    }
+}
+
+/// The hub interval `get_legend_charts` lists the chart `chart` on: `charts[]`, each a `chart_id` and its `interval`
+/// `{amount, unit}`; `None` for a chart not listed or an interval no hub one is.
+fn listed_interval(frame: &Value, chart: &str) -> Result<Option<Interval>, McpError> {
+    let data = data_of("get_legend_charts", frame)?;
+    let charts = (data.get("charts").and_then(Value::as_array))
+        .ok_or_else(|| McpError::Shape("get_legend_charts: no charts".into()))?;
+    let Some(listed) = (charts.iter())
+        .find(|c| c.get("chart_id").and_then(Value::as_str) == Some(chart))
+        .map(|c| &c["interval"])
+    else {
+        return Ok(None);
+    };
+    Ok(Interval::ALL.into_iter().find(|i| {
+        let LegendInterval { amount, unit } = legend_interval(*i);
+        listed["amount"].as_u64() == Some(u64::from(amount)) && listed["unit"] == unit.as_str()
+    }))
 }
 
 /// Whether `get_legend_indicators` lists [`LEVEL_TWO`] on the chart `chart`: `charts[]`, each a `chart_id` and its
@@ -751,11 +816,14 @@ async fn chart_of(mcp: &dyn LegendMcp, taji: &str) -> Option<String> {
     }
 }
 
-/// What [`level_two`] does to the page: reload it, and read whether it subscribes an `Order` row.
+/// What [`level_two`] and [`retime`] do to the page: reload it, and read whether it subscribes an `Order` row or a
+/// symbol's `Candle` at an interval.
 trait Reloads {
     /// The page reloaded, one steer spent.
     async fn reload(&self) -> Result<(), Health>;
     fn orders(&self) -> bool;
+    /// Whether the page subscribes `symbol`'s `Candle` at `interval`, `symbol` as the window's tap spells it.
+    fn candles(&self, symbol: &str, interval: Interval) -> bool;
 }
 
 /// Level 2 on Taji's chart: none added when listed; else added (a busy or paused lane waited out), the page reloaded,
@@ -867,6 +935,65 @@ impl Reloads for Reload<'_> {
     fn orders(&self) -> bool {
         (locked(&self.life.tap).subscribed().since.keys()).any(|(kind, _)| *kind == Kind::Order)
     }
+
+    fn candles(&self, symbol: &str, interval: Interval) -> bool {
+        (locked(&self.life.tap).subscribed().since.keys())
+            .any(|(kind, s)| *kind == Kind::Candle && candle_of(s, symbol, interval))
+    }
+}
+
+/// Whether a `Candle` subscription's symbol (`/MES:XCME{=h,tho=false}`) is `symbol`'s, as the window's tap spells it,
+/// at `interval`.
+fn candle_of(subscribed: &str, symbol: &str, interval: Interval) -> bool {
+    let bare = subscribed
+        .split_once('{')
+        .map_or(subscribed, |(bare, _)| bare);
+    let bare = match bare.split_once(':') {
+        Some((root, _)) if root.starts_with('/') => root,
+        _ => bare,
+    };
+    bare == symbol && stream::interval_of(subscribed) == Some(interval)
+}
+
+/// Taji's chart on `interval` with `main` its main (spec Safety; RH7 X1): set through the MCP (a busy or paused lane
+/// waited out), the page reloaded once, one steer spent, then read back by `get_legend_charts` and the page's
+/// `Candle` subscription of `main` at it within [`INTERVAL_CONFIRM`]. A miss is drift, never tried again here.
+async fn retime(
+    mcp: &dyn LegendMcp,
+    page: &impl Reloads,
+    taji: &str,
+    main: &str,
+    interval: Interval,
+) -> Result<(), Health> {
+    let iv = interval.wire();
+    let chart = (chart_of(mcp, taji).await)
+        .ok_or_else(|| Health::Drift(format!("Taji's chart was not listed to set it to {iv}")))?;
+    loop {
+        match mcp.interval(&chart, interval).await {
+            Ok(()) => break,
+            Err(Lane::Busy) => sleep(LEVEL_TWO_POLL).await,
+            Err(Lane::Paused(until)) => tokio::time::sleep_until(until).await,
+            Err(Lane::Mcp(e)) => {
+                return Err(Health::Drift(format!(
+                    "Taji's chart was not set to {iv}: {e}"
+                )));
+            }
+        }
+    }
+    page.reload().await?;
+    let by = Instant::now() + INTERVAL_CONFIRM;
+    while !page.candles(main, interval) && Instant::now() < by {
+        sleep(Duration::from_millis(500)).await;
+    }
+    let listed = (mcp.chart_interval(&chart).await)
+        .inspect_err(|e| log::warn!("robinhood: Taji's chart's interval was not read: {e:?}"))
+        .ok()
+        .flatten();
+    if listed == Some(interval) && page.candles(main, interval) {
+        log::info!("robinhood: Taji's chart is on {iv}");
+        return Ok(());
+    }
+    Err(Health::Drift(format!("Taji's chart did not follow {iv}")))
 }
 
 /// Taji's chart set to 1 minute: its id read off the layouts, which list a chart just added a little later. Whether
@@ -875,7 +1002,7 @@ async fn one_minute(mcp: &dyn LegendMcp, taji: &str) -> bool {
     let Some(chart) = chart_of(mcp, taji).await else {
         return false;
     };
-    match mcp.one_minute(&chart).await {
+    match mcp.interval(&chart, Interval::OneMinute).await {
         Ok(()) => true,
         Err(e) => {
             log::info!("robinhood: Taji's chart was not set to 1 minute yet: {e:?}");
@@ -1529,6 +1656,8 @@ async fn flow(
     let mut escaped = false;
     // Taji's chart was set to 1 minute this run.
     let mut minute = false;
+    // The interval Taji's chart shows: 1 minute as set, until a read at another sets it.
+    let mut interval = Interval::OneMinute;
     loop {
         let _ = timeout(READY_TICK, orders.recv()).await;
         while orders.try_recv().is_ok() {}
@@ -1628,7 +1757,29 @@ async fn flow(
         };
         shared.refusals.chart(chart.refused());
         *locked(&shared.shown) = chart.main().map(str::to_string).zip(button);
+        let mut retimed = async |interval: &mut Interval| -> Result<(), Health> {
+            let (Some(want), Some(main)) = (stream.wanted(), chart.main()) else {
+                return Ok(());
+            };
+            let Some(mcp) = locked(&shared.legend).upgrade() else {
+                return Ok(());
+            };
+            if want == *interval || blocked.is_some() {
+                return Ok(());
+            }
+            let page = Reload {
+                shared,
+                life,
+                ids: &ids,
+                p: &p,
+            };
+            retime(&*mcp, &page, &taji, main, want).await?;
+            *interval = want;
+            rows.reloaded();
+            Ok(())
+        };
         let Some(step) = step else {
+            retimed(&mut interval).await?;
             continue;
         };
         if let Steer::Main(want) = &step {
@@ -1636,6 +1787,7 @@ async fn flow(
             let button = &legend::symbol_button(&nodes)?.1.name;
             if legend::shows(button, want) {
                 confirmed = Some(want.clone());
+                retimed(&mut interval).await?;
                 continue;
             }
         }
@@ -1661,9 +1813,9 @@ async fn flow(
                         if confirmed.as_ref() == Some(want) {
                             shared.steer_back()?;
                         }
-                        steer(life, &p, want).await
+                        steer(life, &p, want, interval).await
                     }
-                    Steer::Compare(symbol) => compare(life, &p, symbol).await,
+                    Steer::Compare(symbol) => compare(life, &p, symbol, interval).await,
                     Steer::Uncompare(symbol) => uncompare(&p, symbol).await,
                 }
             }
@@ -1950,18 +2102,26 @@ async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<
     Ok(id)
 }
 
-/// Whether the tap saw a deep add of `want` since steering began: on 1 minute, or on another period; `None` before.
-fn added(life: &Life, want: &str) -> Option<bool> {
+/// Whether the tap saw a deep add of `want` since steering began: on `interval`, or on another period; `None` before.
+fn added(life: &Life, want: &str, interval: Interval) -> Option<bool> {
     locked(&life.steering)
         .iter()
         .flatten()
         .find(|(symbol, _)| symbol == want)
-        .map(|(_, period)| period == "m")
+        .map(|(_, period)| series_key(interval).strip_prefix('=') == Some(period.as_str()))
+}
+
+/// The drift of a deep add on another period than the chart's `interval`.
+fn off_interval(interval: Interval) -> Health {
+    Health::Drift(match interval {
+        Interval::OneMinute => "Taji's chart is not on 1 minute".into(),
+        other => format!("Taji's chart is not on {}", other.wire()),
+    })
 }
 
 /// One steer to `want`: whether Legend confirmed it within 6 s. No row listed, or no confirmation, is a miss; a
-/// deep add of `want` on another period is drift.
-async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
+/// deep add of `want` on another period than the chart's `interval` is drift.
+async fn steer(life: &Life, p: &Page<'_>, want: &str, interval: Interval) -> Result<bool, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let steered = async {
         match p.steer(want, || life.visible_now()).await {
@@ -1971,9 +2131,9 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            match added(life, want) {
+            match added(life, want, interval) {
                 Some(true) => return Ok(true),
-                Some(false) => return Err(Health::Drift("Taji's chart is not on 1 minute".into())),
+                Some(false) => return Err(off_interval(interval)),
                 None => {}
             }
             let nodes = p.nodes().await?;
@@ -1992,9 +2152,14 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
     r
 }
 
-/// `symbol` added to the chart's comparisons: whether the tap saw its 1m add within 6 s. A control or row not
-/// there, or no add, is a miss; an add on another period is drift.
-async fn compare(life: &Life, p: &Page<'_>, symbol: &str) -> Result<bool, Health> {
+/// `symbol` added to the chart's comparisons: whether the tap saw its add at the chart's `interval` within 6 s. A
+/// control or row not there, or no add, is a miss; an add on another period is drift.
+async fn compare(
+    life: &Life,
+    p: &Page<'_>,
+    symbol: &str,
+    interval: Interval,
+) -> Result<bool, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let compared = async {
         match p.compare(symbol, || life.visible_now()).await {
@@ -2004,9 +2169,9 @@ async fn compare(life: &Life, p: &Page<'_>, symbol: &str) -> Result<bool, Health
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            match added(life, symbol) {
+            match added(life, symbol, interval) {
                 Some(true) => return Ok(true),
-                Some(false) => return Err(Health::Drift("Taji's chart is not on 1 minute".into())),
+                Some(false) => return Err(off_interval(interval)),
                 None if Instant::now() >= end => return Ok(false),
                 None => sleep(Duration::from_millis(500)).await,
             }
@@ -2401,7 +2566,7 @@ pub(crate) mod tests {
         /// The chart's symbol button on the fake Legend page; none, no chart.
         pub(crate) symbol: Arc<Mutex<String>>,
         /// The search row its comparisons menu lists, open at once; none, no menu.
-        row: Arc<Mutex<Option<String>>>,
+        pub(crate) row: Arc<Mutex<Option<String>>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
         /// A dialog on the page: whether it survives Escape.
@@ -2574,7 +2739,7 @@ pub(crate) mod tests {
         }
 
         /// The `(params, sessionId)` of each `method` sent.
-        fn of(&self, method: &str) -> Vec<(Value, Value)> {
+        pub(crate) fn of(&self, method: &str) -> Vec<(Value, Value)> {
             (self.sent.lock().unwrap().iter())
                 .filter(|m| m["method"] == method)
                 .map(|m| (m["params"].clone(), m["sessionId"].clone()))
@@ -2596,11 +2761,13 @@ pub(crate) mod tests {
         json!({"windowId": 7, "bounds": {"left": left, "top": top, "width": width, "height": height}})
     }
 
-    /// Legend's MCP, faked: the layouts it lists (`None`: the read refused) and each chart it set to 1 minute.
+    /// Legend's MCP, faked: the layouts it lists (`None`: the read refused), each chart's interval it set, and
+    /// whether `get_legend_charts` lists the last set (else 1 minute).
     #[derive(Default)]
-    struct Legend {
+    pub(crate) struct Legend {
         layouts: Mutex<Option<Vec<Layout>>>,
-        minutes: Mutex<Vec<String>>,
+        pub(crate) set: Mutex<Vec<(String, Interval)>>,
+        pub(crate) stale: AtomicBool,
     }
 
     impl LegendMcp for Legend {
@@ -2609,9 +2776,25 @@ pub(crate) mod tests {
             Box::pin(async move { listed.ok_or_else(|| McpError::Shape("refused".into())) })
         }
 
-        fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
-            self.minutes.lock().unwrap().push(chart.to_string());
+        fn interval<'a>(
+            &'a self,
+            chart: &'a str,
+            interval: Interval,
+        ) -> BoxFuture<'a, Result<(), Lane>> {
+            self.set.lock().unwrap().push((chart.to_string(), interval));
             Box::pin(async { Ok(()) })
+        }
+
+        fn chart_interval<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Interval>, McpError>> {
+            let last = (self.set.lock().unwrap().last()).map(|(_, interval)| *interval);
+            let listed = match self.stale.load(Ordering::SeqCst) {
+                true => Interval::OneMinute,
+                false => last.unwrap_or(Interval::OneMinute),
+            };
+            Box::pin(async move { Ok(Some(listed)) })
         }
 
         fn level_two<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<bool, McpError>> {
@@ -2624,7 +2807,7 @@ pub(crate) mod tests {
     }
 
     /// Taji's layout as the MCP lists it, named `name`, its one chart `chart-1`.
-    fn tajis(name: &str) -> Layout {
+    pub(super) fn tajis(name: &str) -> Layout {
         Layout {
             id: LAYOUT_ID.into(),
             name: name.into(),
@@ -2633,7 +2816,7 @@ pub(crate) mod tests {
     }
 
     /// `shared`'s Legend MCP a fake listing `layouts`, for the test's life.
-    fn faked(shared: &Shared, layouts: Option<Vec<Layout>>) -> &'static Legend {
+    pub(super) fn faked(shared: &Shared, layouts: Option<Vec<Layout>>) -> &'static Legend {
         let legend: &'static Arc<Legend> = Box::leak(Box::new(Arc::new(Legend {
             layouts: Mutex::new(layouts),
             ..Legend::default()
@@ -2657,7 +2840,7 @@ pub(crate) mod tests {
     }
 
     /// `shared` started on the test's runtime, each "moved" counted in `moved`.
-    fn start(shared: &Arc<Shared>, moved: &Arc<AtomicUsize>) {
+    pub(crate) fn start(shared: &Arc<Shared>, moved: &Arc<AtomicUsize>) {
         let moved = moved.clone();
         shared.start(
             |task| tokio::spawn(task).abort_handle(),
@@ -2783,7 +2966,7 @@ pub(crate) mod tests {
     }
 
     /// One poll of Legend's groups, the page's sign of being visible, then 5.1 s.
-    async fn poll(chrome: &Chrome, n: usize) {
+    pub(crate) async fn poll(chrome: &Chrome, n: usize) {
         let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
             "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
         event(chrome, "Network.requestWillBeSent", poll);
@@ -2798,7 +2981,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn clicks(chrome: &Chrome) -> usize {
+    pub(crate) fn clicks(chrome: &Chrome) -> usize {
         (chrome.of("Input.dispatchMouseEvent").iter())
             .filter(|(p, _)| p["type"] == "mousePressed")
             .count()
@@ -3460,9 +3643,10 @@ pub(crate) mod tests {
         assert!(shared.ready(), "{:?}", shared.down());
         let root = dir.path().join("robinhood-window");
         assert_eq!(stored_layout(&root).as_deref(), Some(LAYOUT_ID), "kept");
-        assert_eq!(*legend.minutes.lock().unwrap(), ["chart-1"]);
+        let minute = [("chart-1".to_string(), Interval::OneMinute)];
+        assert_eq!(*legend.set.lock().unwrap(), minute);
         poll(&chrome, 5).await;
-        assert_eq!(*legend.minutes.lock().unwrap(), ["chart-1"], "once a run");
+        assert_eq!(*legend.set.lock().unwrap(), minute, "once a run");
         assert!(
             chrome.of("Input.dispatchMouseEvent").is_empty(),
             "no interval menu, no rename"
@@ -3586,7 +3770,7 @@ pub(crate) mod tests {
     }
 
     /// The page's deep add of `symbol`'s candle, as a comparison's pick sends.
-    fn md_add(chrome: &Chrome, symbol: &str) {
+    pub(crate) fn md_add(chrome: &Chrome, symbol: &str) {
         let add = json!({"type": "FEED_SUBSCRIPTION", "channel": 2,
             "add": [{"type": "Candle", "symbol": symbol, "fromTime": 10_000_000_000_i64}]});
         let sent =
@@ -3595,7 +3779,7 @@ pub(crate) mod tests {
     }
 
     /// One md frame of `symbol`'s candle at `time_ms`.
-    fn md_row(chrome: &Chrome, symbol: &str, time_ms: i64, flags: u64) {
+    pub(crate) fn md_row(chrome: &Chrome, symbol: &str, time_ms: i64, flags: u64) {
         let row = json!({"eventType": "Candle", "eventSymbol": symbol, "eventFlags": flags, "time": time_ms,
             "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 100.0});
         let frame = json!({"type": "FEED_DATA", "channel": 2, "data": [row]});
@@ -3865,7 +4049,7 @@ pub(crate) mod tests {
     }
 
     /// Legend's md socket opened.
-    fn md_open(chrome: &Chrome) {
+    pub(crate) fn md_open(chrome: &Chrome) {
         event(
             chrome,
             "Network.webSocketCreated",

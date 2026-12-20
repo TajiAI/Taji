@@ -43,6 +43,7 @@ pub(crate) fn end() -> WindowEnd {
     WindowEnd {
         orders: mpsc::unbounded_channel().0,
         down: Arc::default(),
+        refusals: Box::leak(Box::default()),
     }
 }
 
@@ -57,6 +58,7 @@ fn window() -> (
     let end = WindowEnd {
         orders,
         down: down.clone(),
+        refusals: Box::leak(Box::default()),
     };
     (WindowStream::window(end), rx, down)
 }
@@ -638,16 +640,20 @@ fn a_deep_series_answers_a_range_once_its_snapshot_is_whole() {
         deep_row(sym, 60_000, 0x04, 1.0),
         deep_row(sym, 120_000, 0, 2.0),
     ]);
-    assert_eq!(stream.history(&pair, None, None), None, "half a snapshot");
+    assert_eq!(
+        stream.history(&pair, Interval::OneMinute, None, None),
+        None,
+        "half a snapshot"
+    );
 
     stream.load(&[deep_row(sym, 180_000, 0x08, 3.0)]);
     let at = |n: i64, v: i64| (n, Decimal::from(v));
     assert_eq!(
-        closes(stream.history(&pair, None, None)),
+        closes(stream.history(&pair, Interval::OneMinute, None, None)),
         [at(60, 1), at(120, 2), at(180, 3)]
     );
     assert_eq!(
-        closes(stream.history(&pair, Some(120), Some(180))),
+        closes(stream.history(&pair, Interval::OneMinute, Some(120), Some(180))),
         [at(120, 2)],
         "from is in, to is out"
     );
@@ -658,32 +664,39 @@ fn a_deep_series_answers_a_range_once_its_snapshot_is_whole() {
     ]);
     stream.extend(&[deep_row("ETH/USD:CXBITS", 60_000, 0, 9.0)]);
     assert_eq!(
-        closes(stream.history(&pair, Some(180), None)),
+        closes(stream.history(&pair, Interval::OneMinute, Some(180), None)),
         [at(180, 4), at(240, 5)]
     );
-    assert_eq!(stream.history(&subject("crypto:ETH/USD"), None, None), None);
+    assert_eq!(
+        stream.history(&subject("crypto:ETH/USD"), Interval::OneMinute, None, None),
+        None
+    );
 
     stream.load(&[deep_row(sym, 300_000, 0x04, 6.0)]);
     assert_eq!(
-        stream.history(&pair, None, None),
+        stream.history(&pair, Interval::OneMinute, None, None),
         None,
         "a reload voids the series"
     );
     stream.load(&[deep_row(sym, 360_000, 0x08, 7.0)]);
     assert_eq!(
-        closes(stream.history(&pair, None, None)),
+        closes(stream.history(&pair, Interval::OneMinute, None, None)),
         [at(300, 6), at(360, 7)]
     );
 
-    stream.forget(&[sym.to_string()]);
+    stream.forget(&[(sym.to_string(), Interval::OneMinute)]);
     assert_eq!(
-        stream.history(&pair, None, None),
+        stream.history(&pair, Interval::OneMinute, None, None),
         None,
         "the page dropped it"
     );
     stream.load(&[deep_row(sym, 60_000, 0x04 | 0x08, 1.0)]);
     stream.lapse();
-    assert_eq!(stream.history(&pair, None, None), None, "a lapse");
+    assert_eq!(
+        stream.history(&pair, Interval::OneMinute, None, None),
+        None,
+        "a lapse"
+    );
 }
 
 /// The series keeps the newest [`DEEP_ROWS`] minutes.
@@ -700,7 +713,40 @@ fn a_deep_series_keeps_the_newest_rows_only() {
         .collect();
     stream.load(&rows);
     stream.load(&[deep_row(sym, (DEEP_ROWS as i64 + 3) * 60_000, 0x08, 1.0)]);
-    let kept = stream.history(&pair, None, None).unwrap();
+    let kept = stream
+        .history(&pair, Interval::OneMinute, None, None)
+        .unwrap();
     assert_eq!(kept.len(), DEEP_ROWS);
     assert_eq!(kept[0].time, 4 * 60);
+}
+
+/// Each interval's deep series is its own: an hour's rows answer the hour alone, survive the 1m series' end, and never
+/// reach a live 1m hold.
+#[tokio::test]
+async fn an_hours_deep_rows_are_their_own_series_and_never_live() {
+    let (stream, _, _) = window();
+    let pair = subject("crypto:BTC/USD");
+    let row = |key: &str, time_ms: i64, flags: u64| {
+        let mut row = candle(time_ms, flags, 1.0);
+        row["eventSymbol"] = format!("BTC/USD:CXBITS{{{key},a=m}}").into();
+        row
+    };
+    let mut live = window_bars(&stream, "crypto:BTC/USD").await;
+    stream.load(&[
+        row("=h", 3_600_000, 0x04 | 0x08),
+        row("=m", 60_000, 0x04 | 0x08),
+    ]);
+    stream.extend(&[row("=h", 7_200_000, 0)]);
+    stream.deliver(vec![row("=h", 7_200_000, 0)]);
+    assert!(live.try_recv().is_err(), "an hour's row is history's alone");
+    let times = |interval| {
+        (stream.history(&pair, interval, None, None))
+            .map(|bars| bars.iter().map(|b| b.time).collect::<Vec<_>>())
+    };
+    assert_eq!(times(Interval::Hour), Some(vec![3_600, 7_200]));
+    assert_eq!(times(Interval::OneMinute), Some(vec![60]));
+    assert_eq!(times(Interval::FiveMinute), None);
+    stream.forget(&[("BTC/USD:CXBITS".into(), Interval::OneMinute)]);
+    assert_eq!(times(Interval::OneMinute), None);
+    assert_eq!(times(Interval::Hour), Some(vec![3_600, 7_200]), "kept");
 }

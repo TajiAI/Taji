@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use taji_plugin::BoxFuture;
+use taji_plugin::vendor::brokerage::data_request::Interval;
 
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::{DataProduct, Get, Subject};
@@ -505,8 +506,15 @@ impl LegendMcp for Indicators {
         })
     }
 
-    fn one_minute<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
+    fn interval<'a>(&'a self, _: &'a str, _: Interval) -> BoxFuture<'a, Result<(), Lane>> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn chart_interval<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Interval>, McpError>> {
+        Box::pin(async { Ok(Some(Interval::OneMinute)) })
     }
 
     fn level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<bool, McpError>> {
@@ -556,6 +564,10 @@ impl Reloads for Shown<'_> {
 
     fn orders(&self) -> bool {
         *self.orders.lock().unwrap()
+    }
+
+    fn candles(&self, _: &str, _: Interval) -> bool {
+        false
     }
 }
 

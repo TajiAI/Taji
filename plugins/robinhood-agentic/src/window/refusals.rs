@@ -3,16 +3,29 @@
 //! writes what the chart holds per product ([`Refusals::chart`]); an entry leaves when its cause clears. The window
 //! task writes what blocks a steer, so a ready window streams the symbol it holds and refuses only asks for another.
 //! The ready tick writes the trades symbols Taji's watchlists have no room for or do not draw ([`Refusals::rows`]), each
-//! refused itself.
+//! refused itself. A history read at another interval than 1m refuses every new live bars hold while it runs
+//! ([`Refusals::reading`]).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
+use taji_plugin::vendor::brokerage::data_request::Interval;
 use taji_plugin::vendor::brokerage::{DataProduct, Get};
 use tokio::time::Instant;
 
 use super::stream::{spell, spell_row, windowed};
+
+/// A history ask at another interval than 1m, refused while a live hold rides the chart.
+pub(crate) const LIVE_HELD: &str = "Robinhood Legend's chart holds live 1m bars";
+
+/// A bars ask refused while the chart reads history at `interval`.
+pub(crate) fn reading(interval: Interval) -> String {
+    format!(
+        "Robinhood Legend's chart is reading {} history",
+        interval.wire()
+    )
+}
 
 /// Why one `(product, symbol)` entry refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +136,8 @@ pub(crate) struct Refusals {
     chart: RwLock<Vec<(DataProduct, String, Cause)>>,
     rows: RwLock<HashMap<String, Cause>>,
     blocked: RwLock<Option<Blocked>>,
+    /// The interval other than 1m the chart reads history at now.
+    reading: RwLock<Option<Interval>>,
 }
 
 /// The window's refusals, which the source's `refuses` reads.
@@ -139,6 +154,39 @@ impl Refusals {
         let mut rows = self.rows.write().unwrap_or_else(PoisonError::into_inner);
         rows.clear();
         rows.extend(refused);
+    }
+
+    /// The interval other than 1m the chart reads history at now, `None` once it reads none.
+    pub(crate) fn reading(&self, interval: Option<Interval>) {
+        *self.reading.write().unwrap_or_else(PoisonError::into_inner) = interval;
+    }
+
+    /// Why a new live hold of `product` is refused while the chart reads history at another interval.
+    pub(crate) fn mid_read(&self, product: DataProduct) -> Option<String> {
+        let reading = *self.reading.read().unwrap_or_else(PoisonError::into_inner);
+        reading
+            .filter(|_| product == DataProduct::Bars)
+            .map(self::reading)
+    }
+
+    /// Why `ask` of `product` is refused: a read at another interval for a bars hold of a window symbol, else the first
+    /// of its window symbols holding a cause, a trades symbol as its watchlist row is spelled.
+    pub(crate) fn refuses(&self, product: DataProduct, ask: &Get) -> Option<String> {
+        (ask.symbols.iter())
+            .filter_map(|item| match product {
+                DataProduct::Trades => spell_row(item).ok(),
+                _ => windowed(item).then(|| spell(item).ok()).flatten(),
+            })
+            .find_map(|symbol| {
+                self.mid_read(product)
+                    .or_else(|| self.why(product, &symbol))
+            })
+    }
+
+    /// Why a steer is blocked now.
+    pub(crate) fn blocked(&self) -> Option<String> {
+        let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
+        blocked.map(|blocked| blocked.sentence(Instant::now()))
     }
 
     /// What blocks a steer now, `None` once nothing does.
@@ -180,15 +228,9 @@ impl Refusals {
     }
 }
 
-/// Why the window refuses `ask` of `product`: the first of its window symbols [`REFUSALS`] holds a cause for, a trades
-/// symbol as its watchlist row is spelled.
+/// Why the window refuses `ask` of `product`, as [`REFUSALS`] says ([`Refusals::refuses`]).
 pub(crate) fn refuses(product: DataProduct, ask: &Get) -> Option<String> {
-    (ask.symbols.iter())
-        .filter_map(|item| match product {
-            DataProduct::Trades => spell_row(item).ok(),
-            _ => windowed(item).then(|| spell(item).ok()).flatten(),
-        })
-        .find_map(|symbol| REFUSALS.why(product, &symbol))
+    REFUSALS.refuses(product, ask)
 }
 
 #[cfg(test)]

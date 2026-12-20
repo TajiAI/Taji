@@ -483,6 +483,7 @@ fn examples() -> Vec<(&'static str, Value)> {
         DataCall::CreditCardAccount,
         DataCall::CreditTransactions(transactions()),
         DataCall::LegendLayouts,
+        DataCall::LegendCharts,
         DataCall::LegendIndicators,
     ];
 
@@ -793,7 +794,6 @@ const LEGEND_TOOLS: &[&str] = &[
     "create_legend_custom_indicator",
     "delete_legend_drawing",
     "get_legend_chart_values",
-    "get_legend_charts",
     "get_legend_custom_indicators",
     "get_legend_drawings",
     "get_legend_indicator_catalog",

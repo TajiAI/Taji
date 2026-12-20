@@ -12,7 +12,7 @@ use crate::mcp::calls::{
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
 use crate::window::Shared;
-use crate::window::stream::{HISTORY_WAIT, WindowStream};
+use crate::window::stream::{HISTORY_WAIT, INTERVAL_WAIT, WindowStream};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::EquitySession;
@@ -38,7 +38,7 @@ use taji_plugin::vendor::{
 };
 
 mod chain;
-mod live;
+pub(crate) mod live;
 
 /// Every product `read` answers, each off the tool's `inputSchema` and decoded
 /// against its frame.
@@ -398,8 +398,28 @@ static CAP: ProviderCap = ProviderCap {
     rate_per_min: 960,
     // 5m and 30m for the classes its adapter serves at 1m, its bars taken as
     // given where a probe disagreed with the 1m fold; equity 1h on extended
-    // and 24h.
+    // and 24h; a future's and a pair's at each, the window's chart set to it (RH7 X1, T2).
     native: &[
+        (
+            InstrumentClass::Future,
+            &EquitySession::ALL,
+            &[
+                Interval::FiveMinute,
+                Interval::HalfHour,
+                Interval::Hour,
+                Interval::FourHour,
+            ],
+        ),
+        (
+            InstrumentClass::Crypto,
+            &EquitySession::ALL,
+            &[
+                Interval::FiveMinute,
+                Interval::HalfHour,
+                Interval::Hour,
+                Interval::FourHour,
+            ],
+        ),
         (
             InstrumentClass::Equity,
             &EquitySession::ALL,
@@ -666,7 +686,7 @@ pub struct RobinhoodAgentic {
     #[cfg(any(test, feature = "test-endpoint"))]
     polled: Option<Arc<RhPoller>>,
     /// The Legend window, which its option `window` runs; none under tests that seat no plugin.
-    window: Option<Arc<Shared>>,
+    pub(crate) window: Option<Arc<Shared>>,
     /// The accessions a filings read listed, which a sections read looks up.
     filings: mcp::filings::Known,
 }
@@ -1188,34 +1208,56 @@ pub async fn raw_read(
     Some(raw(rh, cx, ask).await)
 }
 
-/// The 1m bars of a future or a pair the window's chart carries, clipped to `ask`'s range, as its deep series
-/// holds them: at once where carried, else a bars need of the chart's under `class_capacity`, awaited for at most
-/// [`HISTORY_WAIT`] and refused then with the chart's cause; refused at once with its down sentence while the window
-/// is not ready. None with no window or for a symbol it cannot chart.
+/// The bars of a future or a pair the window's chart carries at the ask's interval, clipped to `ask`'s range, as its
+/// deep series holds them: at once where carried, else a bars need of the chart's under `class_capacity` and a read
+/// at its interval ([`WindowStream::read`], which passes it over while the chart cannot take that interval), awaited
+/// for at most [`HISTORY_WAIT`] at 1m and [`INTERVAL_WAIT`] at another, and refused then with the chart's cause;
+/// refused at once with its down sentence while the window is not ready. None with no window or for a symbol it
+/// cannot chart.
 async fn carried_bars(
     rh: &RobinhoodAgentic,
     ask: &Unit,
 ) -> Option<Result<Vec<OHLCV>, VendorError>> {
     (ask.product == DataProduct::Bars
-        && matches!(ask.class, InstrumentClass::Future | InstrumentClass::Crypto)
-        && ask.words.get("timeframe").map(String::as_str) == Some("1m"))
+        && matches!(ask.class, InstrumentClass::Future | InstrumentClass::Crypto))
     .then_some(())?;
+    let interval = Interval::from_wire(ask.words.get("timeframe")?)?;
     let shared = rh.window.as_ref()?;
     let window = window_stream(rh)?;
     let item = ask.asked.as_ref()?;
     let symbol = crate::window::stream::spell(item).ok()?;
-    let carried = window.history(item, ask.from, ask.to).is_some();
+    let carried = window.history(item, interval, ask.from, ask.to).is_some();
     if !carried && !shared.ready() {
         let down = shared.down().map(|down| down.reason);
         return Some(Err(VendorError::NoSource(
             down.unwrap_or_else(|| "Robinhood Legend is off".into()),
         )));
     }
+    let _reading = match carried {
+        true => None,
+        false => match window.read(interval) {
+            Ok(reading) => Some(reading),
+            Err(why) => return Some(Err(VendorError::NoSource(why))),
+        },
+    };
+    // A carried symbol's own refusal is none, but a capped or hidden window makes no interval reload either.
     let refused = |otherwise: String| {
-        VendorError::NoSource(shared.why(DataProduct::Bars, &symbol).unwrap_or(otherwise))
+        VendorError::NoSource(
+            (shared.why(DataProduct::Bars, &symbol))
+                .or_else(|| {
+                    (interval != Interval::OneMinute)
+                        .then(|| shared.blocked())
+                        .flatten()
+                })
+                .unwrap_or(otherwise),
+        )
     };
     let shown = symbol.split(':').next().unwrap_or(&symbol);
-    let by = tokio::time::Instant::now() + HISTORY_WAIT;
+    let wait = match interval {
+        Interval::OneMinute => HISTORY_WAIT,
+        _ => INTERVAL_WAIT,
+    };
+    let by = tokio::time::Instant::now() + wait;
     let capacity = (FACTS.class_capacity.iter())
         .find(|&&(class, product, _)| class == ask.class && product == DataProduct::Bars)
         .map_or(usize::MAX, |&(_, _, n)| n);
@@ -1231,11 +1273,15 @@ async fn carried_bars(
     }
     Some(
         window
-            .history_by(item, ask.from, ask.to, by)
+            .history_by(item, interval, (ask.from, ask.to), by)
             .await
             .ok_or_else(|| {
                 refused(window.ended(item).unwrap_or_else(|| {
-                    format!("Robinhood Legend's chart did not load {shown}'s history in 15 s")
+                    format!(
+                        "Robinhood Legend's chart did not load {shown}'s {} history in {} s",
+                        interval.wire(),
+                        wait.as_secs()
+                    )
                 }))
             }),
     )
@@ -2327,7 +2373,7 @@ pub(crate) mod tests {
     }
 
     /// A pair's or a future's 1m bars ask is the window's deep series, clipped to its range; one it carries no whole
-    /// series of is refused once its wait ends; another interval or an equity's passes on.
+    /// series of is refused once its wait ends, as is one at another interval; an equity's passes on.
     #[tokio::test(start_paused = true)]
     async fn carried_one_minute_bars_are_answered_from_the_window() {
         let (shared, window, _dir) = seated_window();
@@ -2397,8 +2443,11 @@ pub(crate) mod tests {
         assert_eq!(body["rows"].as_array().unwrap().len(), 1, "the ask's limit");
 
         assert!(
-            raw_read(&rh, &cx, &pair("5m", None, None)).await.is_none(),
-            "another interval"
+            matches!(
+                raw_read(&rh, &cx, &pair("5m", None, None)).await,
+                Some(Err(VendorError::NoSource(_)))
+            ),
+            "another interval is the window's too, none carried"
         );
         let equity = ask(InstrumentClass::Equity, "equity:AAPL", "1m", None, None);
         assert!(

@@ -19,11 +19,13 @@
 //! its symbol alone; a continuous holds its front contract's book. A lapse ends them. An equity's book is served
 //! while the page subscribes its `Order` rows ([`WindowStream::serve_books`]), the poll's otherwise.
 //!
-//! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each 1m series the page carries, held or
-//! not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
+//! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each series the page carries at a hub
+//! interval, held or not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
 //! [`WindowStream::history`] answers a range of once the snapshot is whole. A history ask the store cannot answer yet
 //! is a bars need ([`WindowStream::need`]) the chart carries like a bars hold, kept [`HISTORY_KEPT`] past its answer
-//! so the live stream that follows finds it carried.
+//! so the live stream that follows finds it carried, and a read at its interval ([`WindowStream::read`]): the chart
+//! has one interval, so a read at another than 1m is refused while a live hold rides the chart, and while it runs
+//! every read at another interval and every new live hold is.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
@@ -46,16 +48,21 @@ use tokio::time::Instant;
 
 use super::chart::ChartHolds;
 use super::dxlink::{self, Book, OrderRow, Print, book};
+use super::refusals::{self, Refusals};
 use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
 const DEPTH: usize = 1024;
 
-/// The 1m rows kept of one carried series: a reload's deep snapshot is about 8,000.
+/// The rows kept of one carried series: a reload's deep snapshot is about 8,000.
 pub(crate) const DEEP_ROWS: usize = 8_000;
 
-/// How long a history ask awaits the store.
+/// How long a 1m history ask awaits the store.
 pub(crate) const HISTORY_WAIT: Duration = Duration::from_secs(15);
+
+/// How long a history ask at another interval awaits the store: its write, a reload (about 4 s) and the first row
+/// (2.1-5.6 s after it, RH7 X1).
+pub(crate) const INTERVAL_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a history need stays held after its answer.
 pub(crate) const HISTORY_KEPT: Duration = Duration::from_secs(60);
@@ -78,7 +85,7 @@ struct Held {
     last: Option<OHLCV>,
 }
 
-/// One carried symbol's 1m bars by start.
+/// One carried series' bars by start.
 #[derive(Default)]
 struct Series {
     bars: BTreeMap<i64, OHLCV>,
@@ -193,10 +200,12 @@ fn spell_book(item: &Subject) -> Result<(String, &'static str, bool), BrokerageE
     }
 }
 
-/// The window task's end of the stream: where a new symbol wakes it, and why the window is down while it is.
+/// The window task's end of the stream: where a new symbol wakes it, why the window is down while it is, and where a
+/// read at another interval refuses new live holds.
 pub(crate) struct WindowEnd {
     pub orders: mpsc::UnboundedSender<Control>,
     pub down: Arc<Mutex<Option<String>>>,
+    pub refusals: &'static Refusals,
 }
 
 struct Inner {
@@ -216,8 +225,10 @@ struct Inner {
     books: Mutex<HashMap<(String, String), book::Book>>,
     /// The symbols, as the page spells them, whose `Order` rows the page subscribes.
     ordered: Mutex<BTreeSet<String>>,
-    /// Each carried symbol's deep 1m series, as the window's tap spells it.
-    deep: Mutex<HashMap<String, Series>>,
+    /// Each carried deep series, by its symbol as the window's tap spells it and its interval.
+    deep: Mutex<HashMap<(String, Interval), Series>>,
+    /// The interval the history reads in flight are at, and how many.
+    reading: Mutex<Option<(Interval, usize)>>,
     /// Each history ask's bars need, as the window's tap spells it, held until the instant.
     needs: Mutex<HashMap<String, Instant>>,
     /// Told when a deep snapshot ends.
@@ -246,6 +257,34 @@ pub(crate) fn series_key(interval: Interval) -> &'static str {
         Interval::Hour => "=h",
         Interval::FourHour => "=4h",
         Interval::Daily => "=d",
+    }
+}
+
+/// The hub interval of a candle symbol's series key (`/MES:XCME{=h,tho=false}`); `None` for another.
+pub(crate) fn interval_of(symbol: &str) -> Option<Interval> {
+    let key = super::tap::attributes(symbol).find(|a| a.starts_with('='))?;
+    Interval::ALL.into_iter().find(|i| series_key(*i) == key)
+}
+
+/// A row's series: its symbol as the window's tap spells it, and its interval.
+fn series_of(row: &Value) -> Option<(&str, Interval, Option<OHLCV>)> {
+    let (symbol, bar) = dxlink::candle(row)?;
+    Some((symbol, interval_of(row["eventSymbol"].as_str()?)?, bar))
+}
+
+/// One history read in flight; it ends when dropped.
+pub(crate) struct Reading<'a>(&'a WindowStream);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let mut reading = locked(&self.0.0.reading);
+        if let Some((_, n)) = reading.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                *reading = None;
+                self.0.0.end.refusals.reading(None);
+            }
+        }
     }
 }
 
@@ -337,6 +376,7 @@ impl WindowStream {
             books: Mutex::default(),
             ordered: Mutex::default(),
             deep: Mutex::default(),
+            reading: Mutex::default(),
             needs: Mutex::default(),
             loaded: Notify::new(),
         })
@@ -592,10 +632,10 @@ impl WindowStream {
         let mut deep = locked(&self.0.deep);
         let mut ended = false;
         for row in rows {
-            let Some((symbol, bar)) = dxlink::candle(row) else {
+            let Some((symbol, interval, bar)) = series_of(row) else {
                 continue;
             };
-            let series = deep.entry(symbol.to_string()).or_default();
+            let series = deep.entry((symbol.to_string(), interval)).or_default();
             let flags = dxlink::Flags::of(row);
             if flags.begins() {
                 *series = Series::default();
@@ -614,34 +654,37 @@ impl WindowStream {
         }
     }
 
-    /// A frame's live 1m rows into the series whose snapshot came: a row revises its minute or opens the next.
+    /// A frame's live rows into the series whose snapshot came: a row revises its bar or opens the next.
     pub(crate) fn extend(&self, rows: &[Value]) {
         let mut deep = locked(&self.0.deep);
         for row in rows {
-            if let Some((symbol, Some(bar))) = dxlink::candle(row)
-                && let Some(series) = deep.get_mut(symbol)
+            if let Some((symbol, interval, Some(bar))) = series_of(row)
+                && let Some(series) = deep.get_mut(&(symbol.to_string(), interval))
             {
                 series.put(bar);
             }
         }
     }
 
-    /// The series the page no longer holds, by symbol, forgotten.
-    pub(crate) fn forget(&self, symbols: &[String]) {
-        locked(&self.0.deep).retain(|symbol, _| !symbols.contains(symbol));
+    /// The series the page no longer holds, by symbol and interval, forgotten.
+    pub(crate) fn forget(&self, series: &[(String, Interval)]) {
+        locked(&self.0.deep).retain(|key, _| !series.contains(key));
     }
 
-    /// `item`'s carried 1m bars with `from <= time < to` in UTC seconds, oldest first; `None` where the window
-    /// carries no whole series of it.
+    /// `item`'s carried bars at `interval` with `from <= time < to` in UTC seconds, oldest first; `None` where the
+    /// window carries no whole series of it.
     pub(crate) fn history(
         &self,
         item: &Subject,
+        interval: Interval,
         from: Option<i64>,
         to: Option<i64>,
     ) -> Option<Vec<OHLCV>> {
         let symbol = spell(item).ok()?;
         let deep = locked(&self.0.deep);
-        let series = deep.get(&symbol).filter(|series| series.whole)?;
+        let series = deep
+            .get(&(symbol, interval))
+            .filter(|series| series.whole)?;
         let range = (from.unwrap_or(i64::MIN))..(to.unwrap_or(i64::MAX));
         Some(series.bars.range(range).map(|(_, bar)| *bar).collect())
     }
@@ -672,13 +715,13 @@ impl WindowStream {
         true
     }
 
-    /// `item`'s carried 1m bars as [`WindowStream::history`] answers them, awaited until `by`, its need then kept
-    /// [`HISTORY_KEPT`]; `None` once `by` passes first.
+    /// `item`'s carried bars at `interval` as [`WindowStream::history`] answers them, awaited until `by`, its need
+    /// then kept [`HISTORY_KEPT`]; `None` once `by` passes first or the window goes down.
     pub(crate) async fn history_by(
         &self,
         item: &Subject,
-        from: Option<i64>,
-        to: Option<i64>,
+        interval: Interval,
+        (from, to): (Option<i64>, Option<i64>),
         by: Instant,
     ) -> Option<Vec<OHLCV>> {
         loop {
@@ -686,22 +729,58 @@ impl WindowStream {
             tokio::pin!(loaded);
             // Enabled before the read, so a snapshot ending between the two still wakes it.
             loaded.as_mut().enable();
-            if let Some(bars) = self.history(item, from, to) {
+            if let Some(bars) = self.history(item, interval, from, to) {
                 if let Ok(symbol) = spell(item) {
                     self.need(&symbol, Instant::now() + HISTORY_KEPT, usize::MAX);
                 }
                 return Some(bars);
             }
+            if self.ended(item).is_some() {
+                return None;
+            }
             tokio::time::timeout_at(by, loaded).await.ok()?;
         }
     }
 
+    /// A history read at `interval` begun, the window woken; refused with its sentence at another than 1m while a
+    /// live hold rides the chart, and at any while a read at another runs.
+    pub(crate) fn read(&self, interval: Interval) -> Result<Reading<'_>, String> {
+        if interval != LIVE && self.live_held() {
+            return Err(refusals::LIVE_HELD.into());
+        }
+        let mut reading = locked(&self.0.reading);
+        match reading.as_mut() {
+            Some((at, n)) if *at == interval => *n += 1,
+            Some((at, _)) => return Err(refusals::reading(*at)),
+            None => *reading = Some((interval, 1)),
+        }
+        drop(reading);
+        if interval != LIVE {
+            self.0.end.refusals.reading(Some(interval));
+        }
+        let _ = self.0.end.orders.send(Control);
+        Ok(Reading(self))
+    }
+
+    /// The interval the chart must show: the reads' in flight, else 1m while a live hold rides it; `None` leaves it.
+    pub(crate) fn wanted(&self) -> Option<Interval> {
+        if let Some((interval, _)) = *locked(&self.0.reading) {
+            return Some(interval);
+        }
+        self.live_held().then_some(LIVE)
+    }
+
+    /// Whether a consumer holds live bars.
+    fn live_held(&self) -> bool {
+        (locked(&self.0.subs).values()).any(|h| h.tx.receiver_count() > 0)
+    }
+
     /// The window's live 1m `Candle` rows to their bars consumers: a row as its forming bar unless older than the
-    /// newest sent, a newer minute's first after the last row held closed.
+    /// newest sent, a newer minute's first after the last row held closed. Another interval's rows are history's.
     pub(crate) fn deliver(&self, rows: Vec<Value>) {
         let mut subs = locked(&self.0.subs);
         for row in rows {
-            let Some((symbol, Some(bar))) = dxlink::candle(&row) else {
+            let Some((symbol, LIVE, Some(bar))) = series_of(&row) else {
                 continue;
             };
             let Some(held) = subs.get_mut(symbol) else {
@@ -757,6 +836,8 @@ impl WindowStream {
         locked(&self.0.depth).clear();
         locked(&self.0.books).clear();
         locked(&self.0.deep).clear();
+        // A read awaiting the store ends now, naming why.
+        self.0.loaded.notify_waiters();
         let _ = self.0.status.send(StreamStatus::Disconnected);
     }
 

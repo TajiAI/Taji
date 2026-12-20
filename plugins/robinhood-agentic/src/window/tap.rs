@@ -7,8 +7,11 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
+use taji_plugin::vendor::brokerage::data_request::Interval;
+
 use super::cdp::{Event, host_path};
 use super::dxlink::{self, Flags, Frame, Kind};
+use super::stream::interval_of;
 
 /// The `fromTime` of Legend's deep `Candle` add; any other is its windowed load.
 const DEEP: i64 = 10_000_000_000;
@@ -20,7 +23,7 @@ const VISIBLE_UNDER_MS: u64 = 5_600;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Out {
-    /// One frame's live `=m` rows.
+    /// One frame's live rows of the deep series at a hub interval.
     Bars(Vec<Value>),
     /// One frame's `Quote`, `Trade` and `TradeETH` rows.
     Ticks(Vec<Value>),
@@ -28,10 +31,10 @@ pub(crate) enum Out {
     Book(Vec<Value>),
     /// A deep `Candle` add: the bare symbol and its period.
     Added { symbol: String, period: String },
-    /// One frame's deep `=m` snapshot rows, each begin, bar and end marker, as the page sent them.
+    /// One frame's deep snapshot rows at a hub interval, each begin, bar and end marker, as the page sent them.
     Deep(Vec<Value>),
-    /// Deep `=m` series the page no longer holds, by bare symbol.
-    Gone(Vec<String>),
+    /// Deep series at a hub interval the page no longer holds, by bare symbol.
+    Gone(Vec<(String, Interval)>),
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -130,20 +133,26 @@ impl Tap {
         }
     }
 
-    /// Forgets each deep series `gone` names; the bare symbols of the `=m` ones no channel holds now.
-    fn drop_deep(&mut self, gone: impl Fn(&(String, u64, String)) -> bool) -> Option<Vec<String>> {
+    /// Forgets each deep series `gone` names; the bare symbols of those at a hub interval no channel holds now.
+    fn drop_deep(
+        &mut self,
+        gone: impl Fn(&(String, u64, String)) -> bool,
+    ) -> Option<Vec<(String, Interval)>> {
         let mut dropped: Vec<String> = Vec::new();
         self.deep.retain(|key, _| {
             let go = gone(key);
-            if go && attributes(&key.2).any(|a| a == "=m") {
+            if go && interval_of(&key.2).is_some() {
                 dropped.push(key.2.clone());
             }
             !go
         });
         let held = &self.deep;
-        let mut bare: Vec<String> = (dropped.iter())
+        let mut bare: Vec<(String, Interval)> = (dropped.iter())
             .filter(|symbol| !held.keys().any(|(_, _, s)| s == *symbol))
-            .map(|symbol| keyed(symbol.split_once('{').map_or(symbol, |(b, _)| b)).to_string())
+            .filter_map(|symbol| {
+                let bare = keyed(symbol.split_once('{').map_or(symbol, |(b, _)| b));
+                Some((bare.to_string(), interval_of(symbol)?))
+            })
             .collect();
         bare.dedup();
         (!bare.is_empty()).then_some(bare)
@@ -321,12 +330,12 @@ impl Tap {
             if flags.begins() {
                 *phase = Phase::Snapshot;
             }
-            let minute = attributes(symbol).any(|a| a == "=m");
+            let carried = interval_of(symbol).is_some();
             let snapshot = *phase == Phase::Snapshot;
             if snapshot && flags.ends() {
                 *phase = Phase::Live;
             }
-            if minute {
+            if carried {
                 let rekeyed = match symbol.split_once('{') {
                     Some((bare, rest)) if keyed(bare) != bare => {
                         Some(format!("{}{{{rest}", keyed(bare)))
@@ -384,7 +393,7 @@ fn candles(list: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// A candle symbol's attributes, between `{` and `}`.
-fn attributes(symbol: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn attributes(symbol: &str) -> impl Iterator<Item = &str> {
     symbol
         .split_once('{')
         .and_then(|(_, rest)| rest.split_once('}'))
@@ -667,12 +676,8 @@ mod tests {
         use taji_plugin::vendor::brokerage::{BarEvent, Subject};
         use taji_plugin::vendor::types::Timeframe;
 
-        let (orders, _orders) = tokio::sync::mpsc::unbounded_channel();
         let stream =
-            crate::window::stream::WindowStream::window(crate::window::stream::WindowEnd {
-                orders,
-                down: std::sync::Arc::default(),
-            });
+            crate::window::stream::WindowStream::window(crate::window::stream::tests::end());
         let mes: Subject = "continuous:@MES".parse().unwrap();
         let mut rx = stream
             .subscribe_bars(&mes, Timeframe::OneMinute, None)
@@ -693,8 +698,9 @@ mod tests {
         }
     }
 
+    /// A deep series at a hub interval is carried like a 1m one; one at no hub interval is not.
     #[test]
-    fn a_five_minute_deep_row_is_never_live() {
+    fn a_five_minute_deep_series_is_carried_and_a_two_minute_one_is_not() {
         let five = "AAPL{=5m,tho=false,a=m}";
         let mut tap = opened();
         assert_eq!(
@@ -704,8 +710,22 @@ mod tests {
                 period: "5m".into()
             }]
         );
-        received(&mut tap, vec![candle(five, 0, BEGIN | END)]);
-        assert!(received(&mut tap, vec![candle(five, 300_000, 0)]).is_empty());
+        assert_eq!(
+            deep(&received(&mut tap, vec![candle(five, 0, BEGIN | END)])),
+            [0]
+        );
+        assert_eq!(
+            bars(&received(&mut tap, vec![candle(five, 300_000, 0)])),
+            [300_000]
+        );
+        assert_eq!(
+            sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH})),
+            vec![Out::Gone(vec![("AAPL".into(), Interval::FiveMinute)])]
+        );
+
+        let two = "AAPL{=2m,tho=false,a=m}";
+        sent(&mut tap, add(two, DEEP));
+        assert!(received(&mut tap, vec![candle(two, 0, BEGIN | END)]).is_empty());
     }
 
     #[test]
@@ -743,7 +763,7 @@ mod tests {
         let mut tap = live(AAPL_M);
         assert_eq!(
             sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH})),
-            vec![Out::Gone(vec!["AAPL".into()])]
+            vec![Out::Gone(vec![("AAPL".into(), Interval::OneMinute)])]
         );
         assert!(gone(&mut tap), "a cancel");
 
@@ -843,7 +863,10 @@ mod tests {
             &ev("Network.webSocketClosed", json!({"requestId": SOCKET})),
             0,
         );
-        assert_eq!(out, vec![Out::Gone(vec!["AAPL".into()])]);
+        assert_eq!(
+            out,
+            vec![Out::Gone(vec![("AAPL".into(), Interval::OneMinute)])]
+        );
         assert!(received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty());
         tap.event(
             &ev(

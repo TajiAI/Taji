@@ -59,7 +59,7 @@ impl LiveStream for Live {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -230,7 +230,7 @@ mod tests {
 
     /// A Robinhood whose window runs over `chrome` and whose ticks take `poll`, in a hub with its live stream, seated
     /// and the window on and ready; the window's directory lives as long as the test.
-    async fn ready(
+    pub(crate) async fn ready(
         chrome: &std::sync::Arc<crate::window::tests::Chrome>,
         poll: std::sync::Arc<crate::mcp::poll::RhPoller>,
     ) -> (
@@ -250,10 +250,9 @@ mod tests {
             polled: Some(poll.clone()),
             ..RobinhoodAgentic::default()
         });
-        let live = std::sync::Arc::new(Live {
-            poll,
-            window: std::sync::Arc::new(WindowStream::window(shared.end())),
-        });
+        let window = std::sync::Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&window);
+        let live = std::sync::Arc::new(Live { poll, window });
         let hub = hub_of(source.clone(), live);
         let cx = taji_trading::hub::fake::cx(&hub, crate::provider());
         let _ = source.seat(&cx);
