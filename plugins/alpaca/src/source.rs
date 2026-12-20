@@ -994,6 +994,10 @@ pub(crate) fn news_rows(raw: &Value, _first_seen: i64) -> Vec<reference::news::R
                 source: read::text(&row["source"]),
                 image_url: largest_image(&row["images"]),
                 provider: None,
+                category: None,
+                kind: None,
+                popularity: None,
+                reactions: None,
             })
         })
         .collect()
