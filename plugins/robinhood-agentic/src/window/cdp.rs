@@ -99,8 +99,6 @@ const BODY_ALLOW: &[(&str, &str)] = &[
     ("api.robinhood.com", "/options/chains/"),
     ("api.robinhood.com", "/arsenal/v1/futures/"),
     ("api.robinhood.com", "/markets/"),
-    ("api.robinhood.com", "/hippo/bw/groups"),
-    ("api.robinhood.com", "/hippo/bw/widgets/charts/comparisons"),
     ("bonfire.robinhood.com", "/search/"),
     ("dora.robinhood.com", "/feed/instrument/"),
 ];
@@ -124,7 +122,22 @@ fn body_allowed(url: &str) -> bool {
     })
 }
 
-/// The url as plugin code may see it: its query and fragment cut unless a body read of it is allowed.
+/// The groups poll, whose path alone the tap times (whether the page is visible).
+const POLL: (&str, &str) = ("api.robinhood.com", "/hippo/bw/groups");
+
+/// A request's url as plugin code may see it, or `None`: whole when a body read of it is allowed, else its path
+/// alone for the groups poll or a robinhood.com `.js` script (Legend's build); any other path can name an account.
+fn requested(url: &str, script: bool) -> Option<&str> {
+    if body_allowed(url) {
+        return Some(url);
+    }
+    let (host, path) = host_path(url)?;
+    let robinhood = host == "robinhood.com" || host.ends_with(".robinhood.com");
+    let bundle = script && robinhood && path.ends_with(".js");
+    ((host == POLL.0 && path.starts_with(POLL.1)) || bundle).then(|| visible(url))
+}
+
+/// The url with its query and fragment cut unless a body read of it is allowed.
 fn visible(url: &str) -> &str {
     if body_allowed(url) {
         return url;
@@ -180,7 +193,6 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
             "targetInfo": {
                 "targetId": p["targetInfo"]["targetId"],
                 "type": p["targetInfo"]["type"],
-                "url": p["targetInfo"]["url"].as_str().map(visible),
             },
         }),
         "Target.targetCreated" => {
@@ -234,11 +246,15 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
                     s.requests.remove(&old);
                 }
             }
-            json!({"requestId": p["requestId"], "request": {"url": visible(url), "method": p["request"]["method"]}, "type": p["type"]})
+            let mut request = json!({"method": p["request"]["method"]});
+            if let Some(url) = requested(url, p["type"] == "Script") {
+                request["url"] = url.into();
+            }
+            json!({"requestId": p["requestId"], "request": request, "type": p["type"]})
         }
         "Network.responseReceived" => {
             let mut response = pick(&p["response"], &["status", "mimeType"]);
-            // A URL outside the body allowlist is not passed on: its path can name an account.
+            // Only a body read's url: no other response's url is read, and its path can name an account.
             if let Some(url) = p["response"]["url"].as_str().filter(|u| body_allowed(u)) {
                 response["url"] = url.into();
             }
@@ -861,6 +877,60 @@ mod tests {
     }
 
     #[test]
+    fn only_the_paths_the_tap_reads_leave() {
+        let mut s = State::default();
+        let mut url = |method: &str, params: Value| {
+            let ev = Event {
+                method: method.into(),
+                params,
+                session: None,
+            };
+            let seen = reduce(&mut s, ev).unwrap().params;
+            seen.pointer("/request/url")
+                .or(seen.pointer("/targetInfo/url"))
+                .cloned()
+        };
+        let sent = |url: &str, kind: &str| json!({"requestId": "r", "type": kind, "request": {"url": url, "method": "GET"}});
+        let account = "https://api.robinhood.com/accounts/100000001/positions/";
+        assert_eq!(url("Network.requestWillBeSent", sent(account, "XHR")), None);
+        assert_eq!(
+            url("Network.requestWillBeSent", sent(account, "Script")),
+            None,
+            "not a .js bundle"
+        );
+        assert_eq!(
+            url(
+                "Network.requestWillBeSent",
+                sent("https://robinhood.com/legend/layout/100000001", "Document")
+            ),
+            None
+        );
+        assert_eq!(
+            url(
+                "Network.requestWillBeSent",
+                sent("https://api.robinhood.com/hippo/bw/groups/?x=1", "XHR")
+            ),
+            Some(json!("https://api.robinhood.com/hippo/bw/groups/"))
+        );
+        assert_eq!(
+            url(
+                "Network.requestWillBeSent",
+                sent("https://cdn.robinhood.com/legend/main.js?v=1", "Script")
+            ),
+            Some(json!("https://cdn.robinhood.com/legend/main.js"))
+        );
+        let attached = json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page",
+            "url": "https://robinhood.com/legend/layout/100000001"}});
+        assert_eq!(url("Target.attachedToTarget", attached), None);
+        for path in ["/hippo/bw/groups/", "/hippo/bw/widgets/charts/comparisons/"] {
+            assert!(
+                !body_allowed(&format!("https://api.robinhood.com{path}")),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn unallowed_requests_are_not_kept() {
         let mut s = State::default();
         for i in 0..10_000 {
@@ -929,12 +999,6 @@ mod tests {
         let mut s = State::default();
         let seen = reduce(
             &mut s,
-            will_be_sent("a", "https://robinhood.com/login?code=SECRET#frag"),
-        )
-        .unwrap();
-        assert_eq!(seen.params["request"]["url"], "https://robinhood.com/login");
-        let seen = reduce(
-            &mut s,
             will_be_sent("b", "https://api.robinhood.com/marketdata/q/?ids=1"),
         )
         .unwrap();
@@ -972,15 +1036,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(seen.params["response"].get("url"), None, "an account path");
-        let att = Event {
-            method: "Target.attachedToTarget".into(),
-            params: json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page", "url": "https://robinhood.com/x?a=SECRET#h"}}),
-            session: None,
-        };
-        assert_eq!(
-            reduce(&mut s, att).unwrap().params["targetInfo"]["url"],
-            "https://robinhood.com/x"
-        );
     }
 
     #[tokio::test]
