@@ -3846,7 +3846,7 @@ mod tests {
     #[tokio::test]
     async fn unserved_bars_the_store_lacks_are_not_served() {
         let hub = super::super::tests::hub_over_many(vec![(
-            taji_robinhood::provider(),
+            taji_databento::provider(),
             super::super::tests::FakeStream::new(),
         )]);
         let ask = Unit {
@@ -3855,10 +3855,10 @@ mod tests {
             words: BTreeMap::from([("timeframe".into(), "1m".into())]),
             ..ask(DataProduct::Bars, Some(0), Some(3_600))
         };
-        for named in [None, Some(taji_robinhood::provider())] {
+        for named in [None, Some(taji_databento::provider())] {
             let refused = super::super::tests::wire_bars(&*hub, &ask, named).await;
             assert!(
-                matches!(&refused, Err(ReadError::NotServed { skipped, .. }) if skipped.iter().map(|s| s.provider).eq([taji_robinhood::provider()])),
+                matches!(&refused, Err(ReadError::NotServed { skipped, .. }) if skipped.iter().map(|s| s.provider).eq([taji_databento::provider()])),
                 "{named:?}: {refused:?}"
             );
         }

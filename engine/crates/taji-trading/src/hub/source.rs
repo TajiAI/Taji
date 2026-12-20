@@ -1464,7 +1464,7 @@ mod tests {
     /// A class a provider does not serve stops at the table: the ask never
     /// reaches that venue, and `serving` names who does. Crypto is Alpaca's
     /// (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's (`BTCUSD`),
-    /// Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
+    /// Robinhood's (the Legend window's 1m), Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
     /// `plugins/tradestation/README.md`).
     #[test]
     fn a_class_a_provider_does_not_serve_is_refused() {
@@ -1485,6 +1485,7 @@ mod tests {
         let listed = [
             taji_alpaca::provider(),
             taji_tradestation::provider(),
+            taji_robinhood::provider(),
             taji_massive::provider(),
             taji_ibkr::provider(),
             taji_yahoo::provider(),

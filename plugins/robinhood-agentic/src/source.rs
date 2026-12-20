@@ -80,6 +80,12 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Trades, Span::Live),
     (InstrumentClass::Index, DataProduct::Trades, Span::Live),
     (InstrumentClass::Crypto, DataProduct::Trades, Span::Live),
+    (InstrumentClass::Future, DataProduct::Quotes, Span::Live),
+    (InstrumentClass::Future, DataProduct::Trades, Span::Live),
+    (InstrumentClass::Future, DataProduct::Depth, Span::Live),
+    (InstrumentClass::Crypto, DataProduct::Depth, Span::Live),
+    (InstrumentClass::Future, DataProduct::Bars, Span::History),
+    (InstrumentClass::Crypto, DataProduct::Bars, Span::History),
     (
         InstrumentClass::Future,
         DataProduct::Instrument,
@@ -291,12 +297,14 @@ const BOOK_LAG_SECS: i64 = 60;
 /// Robinhood agentic's bars row.
 static CAP: ProviderCap = ProviderCap {
     // `get_equity_historicals`, `get_index_historicals` on a `$` index and
-    // `get_option_historicals` on an OCC contract; the last two unmeasured. The window's crypto and future bars are
-    // live alone, its `READS` rows.
+    // `get_option_historicals` on an OCC contract; the last two unmeasured. A future's and a pair's are the window's
+    // deep 1m series.
     classes: &[
         InstrumentClass::Equity,
         InstrumentClass::Index,
         InstrumentClass::Option,
+        InstrumentClass::Future,
+        InstrumentClass::Crypto,
     ],
     // `minute` measured on an option contract and an equity; an index takes it
     // per `get_index_historicals`' schema, unmeasured.
@@ -326,6 +334,17 @@ static CAP: ProviderCap = ProviderCap {
             InstrumentClass::Index,
             Interval::Daily,
             Depth::Since(946_857_600),
+        ),
+        // 8,000 rows a symbol (`WindowStream`'s store), about 5.5 days of a future's session.
+        (
+            InstrumentClass::Future,
+            Interval::OneMinute,
+            Depth::Rolling(5),
+        ),
+        (
+            InstrumentClass::Crypto,
+            Interval::OneMinute,
+            Depth::Rolling(5),
         ),
     ],
     // The wire bakes `"split"` into every call — the basis is not a
@@ -380,6 +399,10 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
         (InstrumentClass::Equity, DataProduct::Trades),
         (InstrumentClass::Index, DataProduct::Trades),
         (InstrumentClass::Crypto, DataProduct::Trades),
+        (InstrumentClass::Future, DataProduct::Quotes),
+        (InstrumentClass::Future, DataProduct::Trades),
+        (InstrumentClass::Future, DataProduct::Depth),
+        (InstrumentClass::Crypto, DataProduct::Depth),
     ],
 };
 
@@ -451,10 +474,15 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (DataProduct::Trades, WINDOW_TRADES),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
-    // The window's chart holds one future's or one pair's bars; the poller's own limits for the rest.
+    // The window's chart: one main and comparisons (`Chart`'s caps), one main for ticks and books; the poller's own
+    // limits for the rest.
     class_capacity: &[
-        (InstrumentClass::Future, DataProduct::Bars, 1),
-        (InstrumentClass::Crypto, DataProduct::Bars, 1),
+        (InstrumentClass::Future, DataProduct::Bars, 5),
+        (InstrumentClass::Crypto, DataProduct::Bars, 4),
+        (InstrumentClass::Future, DataProduct::Quotes, 1),
+        (InstrumentClass::Future, DataProduct::Trades, 1),
+        (InstrumentClass::Future, DataProduct::Depth, 1),
+        (InstrumentClass::Crypto, DataProduct::Depth, 1),
         (InstrumentClass::Option, DataProduct::Quotes, 20),
         (InstrumentClass::Index, DataProduct::Quotes, 10),
         (InstrumentClass::Index, DataProduct::Bars, 10),
@@ -486,13 +514,29 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     // `get_equity_price_book` is "a real-time Level 2 order book showing bid/ask price levels and
     // resting size on each side, for up to 4 stocks": no level count, no venue
     // (robinhood.com/us/en/support/articles/trading-with-your-agent/, fetched 2026-12-01).
-    book: &[(
-        InstrumentClass::Equity,
-        plugin::BookScope {
-            levels: None,
-            venues: None,
-        },
-    )],
+    book: &[
+        (
+            InstrumentClass::Equity,
+            plugin::BookScope {
+                levels: None,
+                venues: None,
+            },
+        ),
+        (
+            InstrumentClass::Future,
+            plugin::BookScope {
+                levels: None,
+                venues: None,
+            },
+        ),
+        (
+            InstrumentClass::Crypto,
+            plugin::BookScope {
+                levels: None,
+                venues: None,
+            },
+        ),
+    ],
     refuses: crate::window::refusals::refuses,
     ..plugin::Facts::NONE
 };
@@ -1750,17 +1794,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_equity_depth_states_no_scope() {
+    fn the_depth_of_every_class_states_no_scope() {
         use taji_plugin::vendor::BookScope;
+        let none = BookScope {
+            levels: None,
+            venues: None,
+        };
         assert_eq!(
             FACTS.book,
-            &[(
-                InstrumentClass::Equity,
-                BookScope {
-                    levels: None,
-                    venues: None
-                }
-            )]
+            &[
+                (InstrumentClass::Equity, none),
+                (InstrumentClass::Future, none),
+                (InstrumentClass::Crypto, none),
+            ]
         );
     }
 
@@ -2349,6 +2395,11 @@ pub(crate) mod tests {
             .subscribe_bars(&mnq, Timeframe::OneMinute, None)
             .await)
             .unwrap();
+        let until = Instant::now() + Duration::from_secs(3_600);
+        let others = ["/ES", "/NQ", "/CL", "/GC"];
+        for other in others {
+            assert!(window.need(other, until, 5), "{other} fits under 5");
+        }
         let asked = Instant::now();
         let refused = raw_read(&rh, &cx, &mes_1m()).await.expect("the window's");
         assert!(
@@ -2356,7 +2407,12 @@ pub(crate) mod tests {
             "{refused:?}"
         );
         assert_eq!(asked.elapsed(), Duration::ZERO, "past capacity, at once");
-        assert_eq!(window.chart_holds().bars, ["/MNQ".to_string()].into());
+        let held: std::collections::BTreeSet<String> = ["/MNQ"]
+            .into_iter()
+            .chain(others)
+            .map(String::from)
+            .collect();
+        assert_eq!(window.chart_holds().bars, held);
     }
 
     /// A window not ready refuses an uncarried `/MES` 1m history ask at once with its down sentence, needing nothing;
