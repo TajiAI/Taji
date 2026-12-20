@@ -101,6 +101,15 @@ pub struct ChainRow {
     /// The last trade's price per share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<Decimal>,
+    /// Contracts at the best bid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bid_size: Option<u64>,
+    /// Contracts at the best ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_size: Option<u64>,
+    /// Contracts in the last trade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_size: Option<u64>,
     /// Contracts traded, as the vendor states it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<u64>,
@@ -138,7 +147,11 @@ pub struct ChainRow {
     /// The underlying's one-standard-deviation move to expiry, as a fraction of its price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub std_dev: Option<Decimal>,
-    /// The vendor's, off its streams only, else Taji's model.
+    /// The underlying's price at expiry where a position opened at the mid breaks even: the
+    /// vendor's where it states one, else Taji's (`computed`), strike ± `mid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakeven: Option<Decimal>,
+    /// The vendor's where it states them, else Taji's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probability: Option<Probability>,
     /// The figures Taji computed from an option model where the vendor
@@ -164,6 +177,8 @@ pub struct Probability {
     pub otm_iv: Option<Decimal>,
     /// Chance of finishing past breakeven at expiry, off implied volatility.
     pub be_iv: Option<Decimal>,
+    /// Chance a short position profits at expiry, off implied volatility: `1 - be_iv`.
+    pub be_short_iv: Option<Decimal>,
 }
 
 /// The optional columns a provider fills of a `chains` row: the contract's
@@ -186,6 +201,9 @@ pub const CHAIN_FILLS: &[&str] = &[
     "last",
     "volume",
     "open_interest",
+    "bid_size",
+    "ask_size",
+    "last_size",
     "iv",
     "delta",
     "gamma",
@@ -194,12 +212,14 @@ pub const CHAIN_FILLS: &[&str] = &[
     "rho",
     "theo",
     "std_dev",
+    "breakeven",
     "p_itm",
     "p_otm",
     "p_be",
     "p_itm_iv",
     "p_otm_iv",
     "p_be_iv",
+    "p_be_short_iv",
 ];
 
 impl crate::read::Filled for ChainRow {
@@ -224,6 +244,9 @@ impl crate::read::Filled for ChainRow {
             ("last", self.last.is_some()),
             ("volume", self.volume.is_some()),
             ("open_interest", self.open_interest.is_some()),
+            ("bid_size", self.bid_size.is_some()),
+            ("ask_size", self.ask_size.is_some()),
+            ("last_size", self.last_size.is_some()),
             ("iv", self.iv.is_some()),
             ("delta", self.delta.is_some()),
             ("gamma", self.gamma.is_some()),
@@ -232,12 +255,14 @@ impl crate::read::Filled for ChainRow {
             ("rho", self.rho.is_some()),
             ("theo", self.theo.is_some()),
             ("std_dev", self.std_dev.is_some()),
+            ("breakeven", self.breakeven.is_some()),
             ("p_itm", stated(|p| p.itm)),
             ("p_otm", stated(|p| p.otm)),
             ("p_be", stated(|p| p.be)),
             ("p_itm_iv", stated(|p| p.itm_iv)),
             ("p_otm_iv", stated(|p| p.otm_iv)),
             ("p_be_iv", stated(|p| p.be_iv)),
+            ("p_be_short_iv", stated(|p| p.be_short_iv)),
         ]
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
@@ -301,6 +326,9 @@ impl ChainRow {
             ask: None,
             mid: None,
             last: None,
+            bid_size: None,
+            ask_size: None,
+            last_size: None,
             volume: None,
             open_interest: None,
             iv: None,
@@ -313,9 +341,24 @@ impl ChainRow {
             rho: None,
             theo: None,
             std_dev: None,
+            breakeven: None,
             probability: None,
             computed: Vec::new(),
         }
+    }
+
+    /// Taji's `breakeven`: the strike plus (a call) or less (a put) the `mid`, the price
+    /// a position is opened at; absent without one.
+    #[must_use]
+    pub fn model_breakeven(&self) -> Option<Decimal> {
+        let call = self.right == OptionRight::Call;
+        self.mid.map(|mid| {
+            if call {
+                self.strike + mid
+            } else {
+                self.strike - mid
+            }
+        })
     }
 
     /// `mid` off both sides, the one place it is derived; a side absent or not
@@ -445,7 +488,6 @@ pub fn with_atm(
 pub struct RowFigures {
     pub intrinsic: Option<Decimal>,
     pub time_value: Option<Decimal>,
-    pub breakeven: Option<Decimal>,
     pub to_breakeven_pct: Option<Decimal>,
     pub distance: Option<Decimal>,
     pub distance_pct: Option<Decimal>,
@@ -466,7 +508,7 @@ pub fn figures(row: &ChainRow, spot: Option<Decimal>, dte: Option<u32>) -> RowFi
     let s = spot.filter(|s| *s > Decimal::ZERO);
     let call = row.right == OptionRight::Call;
     let intrinsic = s.map(|s| (if call { s - k } else { k - s }).max(Decimal::ZERO));
-    let breakeven = row.theo.map(|th| if call { k + th } else { k - th });
+    let breakeven = row.breakeven.or_else(|| row.model_breakeven());
     let yield_pct = |side: Option<Decimal>| Some(side? / s? * hundred);
     let annual = |y: Option<Decimal>| {
         let dte = dte.filter(|d| *d > 0)?;
@@ -476,10 +518,9 @@ pub fn figures(row: &ChainRow, spot: Option<Decimal>, dte: Option<u32>) -> RowFi
     RowFigures {
         intrinsic,
         time_value: row
-            .theo
+            .mid
             .zip(intrinsic)
-            .map(|(th, i)| (th - i).max(Decimal::ZERO)),
-        breakeven,
+            .map(|(mid, i)| (mid - i).max(Decimal::ZERO)),
         to_breakeven_pct: breakeven.zip(s).map(|(b, s)| (b - s) / s * hundred),
         distance: s.map(|s| (k - s).abs()),
         distance_pct: s.map(|s| (k - s).abs() / s * hundred),
@@ -584,9 +625,8 @@ mod tests {
         let spot = d(100, 0);
         let call = figures(&quoted("SPY261016C00098000"), spot, Some(30));
         assert_eq!(call.intrinsic, d(2, 0));
-        assert_eq!(call.time_value, d(30, 2));
-        assert_eq!(call.breakeven, d(10030, 2));
-        assert_eq!(call.to_breakeven_pct, d(30, 2));
+        assert_eq!(call.time_value, d(20, 2));
+        assert_eq!(call.to_breakeven_pct, d(20, 2));
         assert_eq!((call.distance, call.distance_pct), (d(2, 0), d(2, 0)));
         // 0.40 / 2.20 * 100
         assert_eq!(
@@ -605,9 +645,8 @@ mod tests {
         assert_eq!(call.iv_spread, d(6, 2));
         let put = figures(&quoted("SPY261016P00098000"), spot, Some(30));
         assert_eq!(put.intrinsic, d(0, 0));
-        assert_eq!(put.time_value, d(230, 2));
-        assert_eq!(put.breakeven, d(9570, 2));
-        assert_eq!(put.to_breakeven_pct, d(-430, 2));
+        assert_eq!(put.time_value, d(220, 2));
+        assert_eq!(put.to_breakeven_pct, d(-420, 2));
     }
 
     #[test]
@@ -618,7 +657,7 @@ mod tests {
         assert_eq!(bare.intrinsic, None);
         assert_eq!(bare.distance_pct, None);
         assert_eq!(bare.bid_yield_pct, None);
-        assert_eq!(bare.breakeven, Some(Decimal::new(10030, 2)));
+        assert_eq!(bare.to_breakeven_pct, None);
         assert_eq!(bare.spread_pct, figures(&row, spot, None).spread_pct);
         assert_eq!(figures(&row, Some(Decimal::ZERO), Some(30)).intrinsic, None);
         for dte in [None, Some(0)] {
@@ -626,17 +665,14 @@ mod tests {
             assert_eq!((f.bid_yield_ann_pct, f.ask_yield_ann_pct), (None, None));
             assert!(f.bid_yield_pct.is_some());
         }
-        let mut no_theo = row.clone();
-        no_theo.theo = None;
-        let f = figures(&no_theo, spot, Some(30));
-        assert_eq!(
-            (f.time_value, f.breakeven, f.to_breakeven_pct),
-            (None, None, None)
-        );
-        no_theo.bid = None;
-        assert_eq!(figures(&no_theo, spot, Some(30)).spread_pct, None);
-        no_theo.ask_iv = None;
-        assert_eq!(figures(&no_theo, spot, Some(30)).iv_spread, None);
+        let mut no_mid = row.clone();
+        no_mid.mid = None;
+        let f = figures(&no_mid, spot, Some(30));
+        assert_eq!((f.time_value, f.to_breakeven_pct), (None, None));
+        no_mid.bid = None;
+        assert_eq!(figures(&no_mid, spot, Some(30)).spread_pct, None);
+        no_mid.ask_iv = None;
+        assert_eq!(figures(&no_mid, spot, Some(30)).iv_spread, None);
     }
 
     #[test]

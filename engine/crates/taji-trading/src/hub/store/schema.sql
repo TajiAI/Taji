@@ -142,6 +142,9 @@ CREATE TABLE IF NOT EXISTS chains(
     spot DECIMAL(18,9),
     volume DECIMAL(18,6),
     open_interest DECIMAL(18,6),
+    bid_size DECIMAL(18,6),
+    ask_size DECIMAL(18,6),
+    last_size DECIMAL(18,6),
     iv DECIMAL(18,9),
     bid_iv DECIMAL(18,9),
     ask_iv DECIMAL(18,9),
@@ -152,12 +155,14 @@ CREATE TABLE IF NOT EXISTS chains(
     rho DECIMAL(18,9),
     theo DECIMAL(18,9),
     std_dev DECIMAL(18,9),
+    breakeven DECIMAL(18,9),
     p_itm DECIMAL(18,9),
     p_otm DECIMAL(18,9),
     p_be DECIMAL(18,9),
     p_itm_iv DECIMAL(18,9),
     p_otm_iv DECIMAL(18,9),
     p_be_iv DECIMAL(18,9),
+    p_be_short_iv DECIMAL(18,9),
     computed VARCHAR[] NOT NULL
 );
 

@@ -2539,6 +2539,8 @@ export interface components {
             ask?: (string | null);
             /** σ solved from the ask, as `bid_iv` is from the bid. */
             ask_iv?: (string | null);
+            /** Contracts at the best ask. */
+            ask_size?: (number | null);
             /** The best bid per share. */
             bid?: (string | null);
             /**
@@ -2546,6 +2548,13 @@ export interface components {
              * vendor states them.
              */
             bid_iv?: (string | null);
+            /** Contracts at the best bid. */
+            bid_size?: (number | null);
+            /**
+             * The underlying's price at expiry where a position opened at the mid breaks even: the
+             * vendor's where it states one, else Taji's (`computed`), strike ± `mid`.
+             */
+            breakeven?: (string | null);
             /**
              * The figures Taji computed from an option model where the vendor
              * stated none; empty, every present figure is the vendor's. Not stored.
@@ -2564,13 +2573,15 @@ export interface components {
             iv?: (string | null);
             /** The last trade's price per share. */
             last?: (string | null);
+            /** Contracts in the last trade. */
+            last_size?: (number | null);
             /** The last print's vendor time where the vendor dates only that. */
             last_ts?: (string | null);
             /** `(bid + ask) / 2`, absent unless both sides are above zero. */
             mid?: (string | null);
             /** Contracts open, as the vendor states it. */
             open_interest?: (number | null);
-            /** The vendor's, off its streams only, else Taji's model. */
+            /** The vendor's where it states them, else Taji's model. */
             probability?: (components["schemas"]["Probability"] | null);
             /** Per share, per 1.00 point of the rate in Taji's model. */
             rho?: (string | null);
@@ -10882,6 +10893,8 @@ export interface components {
             be: (string | null);
             /** Chance of finishing past breakeven at expiry, off implied volatility. */
             be_iv: (string | null);
+            /** Chance a short position profits at expiry, off implied volatility: `1 - be_iv`. */
+            be_short_iv: (string | null);
             /** Chance of finishing in the money at expiry, off historical volatility. */
             itm: (string | null);
             /** Chance of finishing in the money at expiry, off implied volatility. */

@@ -25,7 +25,7 @@ pub type StampedRow = (i64, i64, ChainLine);
 /// A `chains` decimal column's store width.
 pub(super) fn width(column: &str) -> (u8, i8) {
     match column {
-        "volume" | "open_interest" => super::db::COUNT,
+        "volume" | "open_interest" | "bid_size" | "ask_size" | "last_size" => super::db::COUNT,
         _ => super::db::PRICE,
     }
 }
@@ -154,6 +154,7 @@ fn modelled(row: &mut StampedRow) {
     line.row.delta = line.row.delta.or(c.delta);
     line.row.theo = line.row.theo.or(c.theo);
     line.row.std_dev = line.row.std_dev.or(c.std_dev);
+    line.row.breakeven = line.row.breakeven.or(c.breakeven);
 }
 
 /// `rows` after `keep`: a row with no spread leaves when `spread` is set; a

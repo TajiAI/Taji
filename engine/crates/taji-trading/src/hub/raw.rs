@@ -1079,8 +1079,8 @@ mod tests {
             let c = duckdb::Connection::open(root.join(store::db::FILE)).expect("the file");
             c.execute_batch(include_str!("store/schema.sql"))
                 .expect("the schema");
-            c.execute_batch("DROP TABLE assets; INSERT INTO meta VALUES (15)")
-                .expect("schema 15, no assets");
+            c.execute_batch("DROP TABLE assets; INSERT INTO meta VALUES (16)")
+                .expect("schema 16, no assets");
         }
         let store = Store::new(root);
         let hub = seated(&server.uri(), tokio::runtime::Handle::current(), store);
