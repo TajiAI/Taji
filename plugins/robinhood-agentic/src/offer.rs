@@ -1,5 +1,5 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, Chains, Depth, Earnings, Fundamentals, Instrument, Quotes, Screener, Search,
+    Bars, Chains, Depth, Earnings, Fundamentals, Instrument, Quotes, Screener, Search, Statistics,
 };
 use taji_plugin::vendor::brokerage::{
     InstrumentClass, OrderCoverage, OrderWord, SessionSet, TifWord, Tri,
@@ -46,8 +46,12 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
         // `search` takes `asset_type: market_index | currency_pair`, each read
         // 2026-09-28.
         InstrumentClass::Index => (vec![Bars, Search], vec![Quotes], Some(DOC)),
-        // The BTC-USD pair's `instrument`, read 2026-09-28.
-        InstrumentClass::Crypto => (vec![Search, Instrument], vec![Quotes], Some(DOC)),
+        // The BTC-USD pair's `instrument`, read 2026-09-28; its `statistics` open off `get_crypto_quotes`.
+        InstrumentClass::Crypto => (
+            vec![Search, Instrument, Statistics],
+            vec![Quotes],
+            Some(DOC),
+        ),
         // No tool in `tools/list` names a future; its live bars, and the front contract a continuous trades as, are
         // the Legend window's.
         InstrumentClass::Future => (vec![Instrument], Vec::new(), None),
@@ -95,8 +99,9 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
     })
 }
 
-/// Polled twice a second (the plugin's `mcp::poll`, `plugins/robinhood-agentic/README.md` § As a hub history provider),
-/// the vendor's own caps per call (`plugins/robinhood-agentic/README.md` § As a hub history provider). The poll asks
+/// A quote is asked every 1.5 s, the poll rotating 20 a call over at most 60 held a class (the plugin's `mcp::poll`);
+/// 1m bars are polled twice a second, the vendor's own cap per call (`plugins/robinhood-agentic/README.md` § As a hub
+/// history provider). The poll asks
 /// `bounds: extended`, whose minutes run 04:00 ET into the post-market, and an equity's minutes
 /// `24_5` overnight (`plugins/robinhood-agentic/README.md` § As a hub history provider;
 /// the plugin's `mcp::poll::live_bounds`); an equity's quotes and book over the 24/5 day
@@ -104,10 +109,10 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
 /// are asked once a second, in the regular session alone.
 const FRESH: Fresh = Fresh {
     how: Arrival::Poll,
-    every_s: Some(0.5),
+    every_s: Some(1.5),
     at_once: &[
         (Bars, crate::mcp::MAX_SYMBOLS_PER_CALL),
-        (Quotes, crate::mcp::MAX_SYMBOLS_PER_QUOTE),
+        (Quotes, crate::mcp::MAX_QUOTE_HOLDS),
     ],
     hours: &[
         (

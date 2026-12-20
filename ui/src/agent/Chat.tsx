@@ -28,6 +28,8 @@ export type Agent = {
   why: string | null;
   /** The last Desk's agent, a hand-off's included. */
   last: boolean;
+  /** Its sign-in in the browser once a start was refused for want of one. */
+  sign_in?: components["schemas"]["SignIn"] | null;
 };
 
 /** A thing of the desk `@` offers: its tree path, read at Send unless it brings its own `text` (a pane head's Ask). */
@@ -271,7 +273,7 @@ export function Chat({
     const { status, body } = reply;
     const started = body as Partial<Started> | null;
     const session = started?.session;
-    setPhase(status === 200 && session ? live({ ...started, agent, session }) : { at: "failed", agent, why: said(body, status) });
+    setPhase(status === 200 && session ? live({ ...started, agent, session }) : { at: "failed", agent, why: said(body, status), code: (body as { error?: string } | null)?.error ?? null });
   };
 
   // Another desk shown, or the conversation back from its OS window (which may have opened another chat): the desk's

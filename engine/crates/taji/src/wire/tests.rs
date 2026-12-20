@@ -4136,6 +4136,7 @@ const THROUGH: &str = "Selected price isn't valid for this order type";
 /// RKLB's book at bid 12.50, ask 12.60.
 fn rklb_book() -> taji_brokerage::QuoteTick {
     taji_brokerage::QuoteTick {
+        volume: None,
         symbol: "RKLB".into(),
         class: taji_brokerage::InstrumentClass::Equity,
         provider: taji_tradestation::provider(),
@@ -12083,6 +12084,12 @@ impl TestApp {
                     LinkVerb::DataReopen { provider } => super::to_wire(link::DataReopened {
                         reopened: provider.wire().to_string(),
                     }),
+                    LinkVerb::DataSignOut { provider, option } => {
+                        super::to_wire(link::DataSignedOut {
+                            provider: provider.wire().to_string(),
+                            option,
+                        })
+                    }
                     LinkVerb::DataBudget { usd } => {
                         crate::data::budget::set_device_at(self.dir.path(), usd)
                             .map_err(|_| link_word(Code::DataBudget))?;

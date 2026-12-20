@@ -27,11 +27,14 @@ methods! {
     TargetCreateTarget => "Target.createTarget",
     TargetAttachToTarget => "Target.attachToTarget",
     TargetSetAutoAttach => "Target.setAutoAttach",
+    TargetSetDiscoverTargets => "Target.setDiscoverTargets",
     // This and `Browser.close` are on the closed list, refusal rules and all, though no M1 flow sends them.
     #[allow(dead_code)]
     TargetCloseTarget => "Target.closeTarget",
     TargetGetTargetInfo => "Target.getTargetInfo",
     NetworkEnable => "Network.enable",
+    // On the closed list, refusal rules and all, though no flow reads a body.
+    #[allow(dead_code)]
     NetworkGetResponseBody => "Network.getResponseBody",
     PageNavigate => "Page.navigate",
     PageReload => "Page.reload",
@@ -39,15 +42,19 @@ methods! {
     PageGetLayoutMetrics => "Page.getLayoutMetrics",
     InputDispatchKeyEvent => "Input.dispatchKeyEvent",
     InputDispatchMouseEvent => "Input.dispatchMouseEvent",
+    InputInsertText => "Input.insertText",
     BrowserGetWindowForTarget => "Browser.getWindowForTarget",
     BrowserGetWindowBounds => "Browser.getWindowBounds",
     BrowserSetWindowBounds => "Browser.setWindowBounds",
+    BrowserGetVersion => "Browser.getVersion",
     #[allow(dead_code)]
     BrowserClose => "Browser.close",
     AccessibilityGetFullAxTree => "Accessibility.getFullAXTree",
     DomGetBoxModel => "DOM.getBoxModel",
     DomGetNodeForLocation => "DOM.getNodeForLocation",
     DomDescribeNode => "DOM.describeNode",
+    /// The helper's, not Chrome's: it opens the target's URL in the person's Chrome and closes the target.
+    TajiHandOver => "Taji.handOver",
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,6 +77,8 @@ struct State {
     next: u64,
     waiting: HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>,
     targets: HashSet<String>,
+    /// `page` targets learned from `targetCreated`, until destroyed.
+    pages: HashSet<String>,
     sessions: HashSet<String>,
     windows: HashSet<i64>,
     sent: BTreeMap<&'static str, u64>,
@@ -92,7 +101,6 @@ const BODY_ALLOW: &[(&str, &str)] = &[
     ("api.robinhood.com", "/options/chains/"),
     ("api.robinhood.com", "/arsenal/v1/futures/"),
     ("api.robinhood.com", "/markets/"),
-    ("api.robinhood.com", "/hippo/bw/layouts"),
     ("api.robinhood.com", "/hippo/bw/groups"),
     ("api.robinhood.com", "/hippo/bw/widgets/charts/comparisons"),
     ("bonfire.robinhood.com", "/search/"),
@@ -150,6 +158,11 @@ fn key_ok(params: &Value) -> bool {
     modifiers == 0 && (single || matches!(key, "Enter" | "Escape" | "Backspace"))
 }
 
+/// Text put in a field with no key event, so no hotkey: letters, digits and spaces, at most 32.
+pub(super) fn text_ok(text: &str) -> bool {
+    (1..=32).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ')
+}
+
 fn pick(v: &Value, keys: &[&str]) -> Value {
     Value::Object(
         keys.iter()
@@ -172,8 +185,22 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
                 "url": p["targetInfo"]["url"].as_str().map(visible),
             },
         }),
+        "Target.targetCreated" => {
+            let (id, kind) = (&p["targetInfo"]["targetId"], &p["targetInfo"]["type"]);
+            if kind == "page"
+                && let Some(id) = id.as_str()
+            {
+                s.pages.insert(id.to_string());
+            }
+            json!({"targetInfo": {"targetId": id, "type": kind}})
+        }
         "Target.detachedFromTarget" => pick(p, &["sessionId"]),
-        "Target.targetDestroyed" => pick(p, &["targetId"]),
+        "Target.targetDestroyed" => {
+            if let Some(id) = p["targetId"].as_str() {
+                s.pages.remove(id);
+            }
+            pick(p, &["targetId"])
+        }
         "Inspector.targetCrashed" if ev.session.is_some() => json!({}),
         "Network.webSocketCreated" => {
             let url = p["url"].as_str()?;
@@ -316,6 +343,21 @@ impl Cdp {
             if m == Method::TargetSetAutoAttach && session.is_none() {
                 return refuse("browser-level auto-attach would attach to every tab");
             }
+            if m == Method::TargetSetDiscoverTargets
+                && (session.is_some() || params != json!({"discover": true}))
+            {
+                return refuse("only browser-level discovery, unfiltered");
+            }
+            if m == Method::BrowserGetVersion && (session.is_some() || params != json!({})) {
+                return refuse("only browser-level, with no params");
+            }
+            if m == Method::TajiHandOver
+                && !params["targetId"]
+                    .as_str()
+                    .is_some_and(|t| s.pages.contains(t) && !s.targets.contains(t))
+            {
+                return refuse("target not a page this client saw open and did not create");
+            }
             if matches!(
                 m,
                 Method::TargetAttachToTarget
@@ -342,6 +384,9 @@ impl Cdp {
             }
             if m == Method::InputDispatchKeyEvent && !key_ok(&params) {
                 return refuse("key not on the allowed list");
+            }
+            if m == Method::InputInsertText && !params["text"].as_str().is_some_and(text_ok) {
+                return refuse("text not letters, digits and spaces");
             }
             if m == Method::NetworkGetResponseBody
                 && !params["requestId"]
@@ -517,6 +562,20 @@ mod tests {
         ] {
             refused(cdp.call(m, json!({"windowId": 7}), None).await);
         }
+        for p in [
+            json!({"discover": false}),
+            json!({"discover": true, "filter": []}),
+        ] {
+            refused(cdp.call(Method::TargetSetDiscoverTargets, p, None).await);
+        }
+        refused(
+            cdp.call(Method::TajiHandOver, json!({"targetId": "user-tab"}), None)
+                .await,
+        );
+        refused(
+            cdp.call(Method::BrowserGetVersion, json!({"x": 1}), None)
+                .await,
+        );
         refused(
             cdp.call(Method::PageNavigate, json!({}), Some("nope"))
                 .await,
@@ -569,6 +628,66 @@ mod tests {
         };
         let (b, _) = tokio::join!(bounds, answer);
         b.unwrap();
+    }
+
+    #[tokio::test]
+    async fn target_created_reduces_to_id_and_type() {
+        let (cdp, mut ev, mut peer) = rig();
+        with_session(&cdp, &mut peer).await;
+        for (id, kind) in [("T1", "page"), ("T2", "page"), ("W1", "worker")] {
+            send(&peer, json!({"method": "Target.targetCreated", "params": {"targetInfo": {
+                "targetId": id, "type": kind, "url": "https://example.com/?secret=1", "title": "secret",
+                "openerId": "T1", "browserContextId": "C"}}}))
+            .await;
+            assert_eq!(
+                ev.recv().await.unwrap().params,
+                json!({"targetInfo": {"targetId": id, "type": kind}})
+            );
+        }
+        for id in ["T1", "W1", "T9"] {
+            let r = cdp
+                .call(Method::TajiHandOver, json!({"targetId": id}), None)
+                .await;
+            assert!(matches!(r, Err(CdpError::Refused(_))), "{id}: {r:?}");
+        }
+        assert!(peer.rx.try_recv().is_err());
+        let call = cdp.call(Method::TajiHandOver, json!({"targetId": "T2"}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({"opened": true})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
+        send(
+            &peer,
+            json!({"method": "Target.targetDestroyed", "params": {"targetId": "T2"}}),
+        )
+        .await;
+        ev.recv().await.unwrap();
+        let again = cdp
+            .call(Method::TajiHandOver, json!({"targetId": "T2"}), None)
+            .await;
+        assert!(matches!(again, Err(CdpError::Refused(_))), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn browser_get_version_is_browser_level_only() {
+        let (cdp, _ev, mut peer) = rig();
+        with_session(&cdp, &mut peer).await;
+        let refused = cdp
+            .call(Method::BrowserGetVersion, json!({}), Some("S1"))
+            .await;
+        assert!(matches!(refused, Err(CdpError::Refused(_))), "{refused:?}");
+        assert!(peer.rx.try_recv().is_err());
+        let call = cdp.call(Method::BrowserGetVersion, json!({}), None);
+        let answer = async {
+            let m = peer.read().await;
+            assert!(m.get("sessionId").is_none());
+            peer.reply(&m["id"], json!({"product": "Chrome/131"})).await;
+        };
+        assert_eq!(
+            tokio::join!(call, answer).0.unwrap()["product"],
+            "Chrome/131"
+        );
     }
 
     #[tokio::test]
@@ -841,7 +960,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn urls_and_keys_are_checked() {
+    async fn urls_keys_and_text_are_checked() {
         let (cdp, _ev, mut peer) = rig();
         let refused =
             |r: Result<Value, CdpError>| assert!(matches!(r, Err(CdpError::Refused(_))), "{r:?}");
@@ -906,7 +1025,25 @@ mod tests {
             )
             .await,
         );
+        for text in [
+            json!("Taji\n"),
+            json!("a+b"),
+            json!(""),
+            json!("x".repeat(33)),
+            json!(1),
+        ] {
+            refused(
+                cdp.call(Method::InputInsertText, json!({"text": text}), None)
+                    .await,
+            );
+        }
         assert!(peer.rx.try_recv().is_err());
+        let call = cdp.call(Method::InputInsertText, json!({"text": "Taji 2"}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
         let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
         for p in [
             json!({"key": "a"}),

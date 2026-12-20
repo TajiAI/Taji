@@ -44,8 +44,8 @@ mod live;
 /// Index and option bars are the hub's history on a `$` or OCC symbol
 /// (`RhAgenticBars`). Live equity and option 1m bars, equity, crypto, option
 /// and index quotes, and the equity book are polled
-/// (`crate::mcp::poll`); an index's live 1m bar is folded off its
-/// polled quotes. A point quote or book here is the
+/// (`crate::mcp::poll`), an equity's quotes off the Legend window's rows while it serves them; an index's live 1m bar
+/// is folded off its polled quotes. A point quote or book here is the
 /// `get/<product>` ask, never the hub's quote (`Hub::quote_on`).
 const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Bars, Span::History),
@@ -72,9 +72,13 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Search, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::Live),
-    // The Legend window's, with its option on: a future's instrument is the front contract its chart shows.
+    // The Legend window's, with its option on: a future's instrument is the front contract its chart shows; prints are
+    // the rows of Taji's watchlists.
     (InstrumentClass::Future, DataProduct::Bars, Span::Live),
     (InstrumentClass::Crypto, DataProduct::Bars, Span::Live),
+    (InstrumentClass::Equity, DataProduct::Trades, Span::Live),
+    (InstrumentClass::Index, DataProduct::Trades, Span::Live),
+    (InstrumentClass::Crypto, DataProduct::Trades, Span::Live),
     (
         InstrumentClass::Future,
         DataProduct::Instrument,
@@ -103,6 +107,11 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     ),
     (InstrumentClass::Equity, DataProduct::Details, Span::History),
     (InstrumentClass::Crypto, DataProduct::Details, Span::History),
+    (
+        InstrumentClass::Crypto,
+        DataProduct::Statistics,
+        Span::History,
+    ),
 ];
 
 /// The optional columns its decoders fill, per class and product; the tests
@@ -121,17 +130,21 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Bars,
         &["vwap", "trade_count"],
     ),
+    // `volume` is the Legend window's, while it serves the symbol.
     (
         InstrumentClass::Equity,
         DataProduct::Quotes,
-        &["bid", "ask", "last"],
+        &["bid", "ask", "last", "volume"],
     ),
-    // `mark_price` and `open_price` are dropped; a side of zero is no side.
+    // A side of zero is no side; `open_price` is the pair's `statistics`, and `mark_price` is dropped: the mid is
+    // the kernel's, off the bid and ask.
     (
         InstrumentClass::Crypto,
         DataProduct::Quotes,
         &["bid", "ask"],
     ),
+    // `get_crypto_quotes` states no high, low or volume.
+    (InstrumentClass::Crypto, DataProduct::Statistics, &["open"]),
     (
         InstrumentClass::Option,
         DataProduct::Quotes,
@@ -363,8 +376,14 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
         (InstrumentClass::Future, DataProduct::Bars),
         (InstrumentClass::Future, DataProduct::Instrument),
         (InstrumentClass::Crypto, DataProduct::Bars),
+        (InstrumentClass::Equity, DataProduct::Trades),
+        (InstrumentClass::Index, DataProduct::Trades),
+        (InstrumentClass::Crypto, DataProduct::Trades),
     ],
 };
+
+/// Trades holds a class: the rows Taji's two watchlists draw, a third each class's (E19).
+const WINDOW_TRADES: usize = 20;
 
 /// The window's products, `Realtime` while it is ready, else `Refused`, which routing passes over unasked. Each class
 /// names all it governs, since a seat replaces a class's grant whole; the class's other products keep its default.
@@ -397,35 +416,38 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     market_wide: MARKET_WIDE,
     kinds: KINDS,
     details_from: DETAILS_FROM,
+    // The window's prints outside the regular session are its `TradeETH` rows, overnight too.
     sessions: &[
         (
             InstrumentClass::Equity,
             taji_plugin::vendor::brokerage::EquitySession::Extended,
-            &[DataProduct::Bars],
+            &[DataProduct::Bars, DataProduct::Trades],
         ),
         (
             InstrumentClass::Equity,
             taji_plugin::vendor::brokerage::EquitySession::H24,
-            &[DataProduct::Bars],
+            &[DataProduct::Bars, DataProduct::Trades],
         ),
         (
             InstrumentClass::Equity,
             taji_plugin::vendor::brokerage::EquitySession::Pre,
-            &[DataProduct::Bars],
+            &[DataProduct::Bars, DataProduct::Trades],
         ),
         (
             InstrumentClass::Equity,
             taji_plugin::vendor::brokerage::EquitySession::Post,
-            &[DataProduct::Bars],
+            &[DataProduct::Bars, DataProduct::Trades],
         ),
     ],
-    inputs: reference_rows::frames,
+    inputs,
     formats: &FORMATS,
     // Its reads go to the one host its orders do.
     permits: 20,
     capacity: &[
         (DataProduct::Bars, crate::mcp::MAX_SYMBOLS_PER_CALL),
-        (DataProduct::Quotes, crate::mcp::MAX_SYMBOLS_PER_QUOTE),
+        (DataProduct::Quotes, crate::mcp::MAX_QUOTE_HOLDS),
+        // ⌊66 rows ÷ 3⌋ on Taji's layout (E19).
+        (DataProduct::Trades, WINDOW_TRADES),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
     // The window's chart holds one future's or one pair's bars; the poller's own limits for the rest.
@@ -448,6 +470,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         DataProduct::Screener,
         DataProduct::Ipos,
         DataProduct::Depth,
+        DataProduct::Statistics,
     ],
     // Its book, off a poll.
     polled: &[DataProduct::Depth],
@@ -473,6 +496,31 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     ..plugin::Facts::NONE
 };
 
+/// What [`typed_rows`] reads of a `product` body: a `statistics` body's own rows, named as Taji names the pair
+/// (the venue answers `BTCUSD`), else the tool frames it carries.
+fn inputs(product: DataProduct, body: &Value) -> Vec<Value> {
+    match product {
+        DataProduct::Statistics => vec![body.clone()],
+        _ => reference_rows::frames(product, body),
+    }
+}
+
+/// A `statistics` body's rows ([`read`]'s), each `{symbol, stat, price, ts_utc}`.
+fn statistics_rows(raw: &Value, seen: i64) -> Vec<reference::statistics::Row> {
+    (raw["rows"].as_array().into_iter().flatten())
+        .filter_map(|row| {
+            Some(reference::statistics::Row {
+                symbol: row["symbol"].as_str()?.to_string(),
+                ts_event: row["ts_utc"].as_i64()?.saturating_mul(1_000_000_000),
+                ts_init: seen.saturating_mul(1_000_000_000),
+                stat: Some(reference::Stat::of_word(row["stat"].as_str()?)?),
+                price: px::from_json(&row["price"]),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// `raw`'s typed rows of `product`.
 fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
     use reference_rows::{
@@ -489,6 +537,7 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         DataProduct::Earnings => plugin::Rows::Earnings(earnings_rows(raw, seen)),
         DataProduct::Screener => plugin::Rows::Screener(screener_rows(raw, seen)),
         DataProduct::Depth => plugin::Rows::Depth(depth_rows(raw, seen)),
+        DataProduct::Statistics => plugin::Rows::Statistics(statistics_rows(raw, seen)),
         _ => plugin::Rows::None,
     }
 }
@@ -639,9 +688,13 @@ impl Source for RobinhoodAgentic {
             }
         });
         *seated = Some((Arc::downgrade(&poll), Arc::downgrade(&session)));
+        if let Some(window) = &self.window {
+            window.mcp(&session);
+        }
         let live: Arc<dyn LiveStream> = match &self.window {
             Some(shared) => {
                 let window = Arc::new(WindowStream::window(shared.end()));
+                window.rotates(&poll);
                 shared.seat(&window);
                 Arc::new(live::Live { poll, window })
             }
@@ -685,7 +738,23 @@ impl Source for RobinhoodAgentic {
 
     fn option_state(&self, key: &str) -> Option<plugin::OptionState> {
         let window = self.window.as_ref().filter(|_| key == "window")?;
-        window.down().map(plugin::OptionState::Down)
+        (window.down().map(plugin::OptionState::Down))
+            .or_else(|| window.note().map(plugin::OptionState::Note))
+    }
+
+    fn option_signed_in(&self, key: &str) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| key == "window" && window.signed_in())
+    }
+
+    async fn option_sign_out(&self, key: &str) -> Result<(), VendorError> {
+        let (Some(window), "window") = (&self.window, key) else {
+            return Err(VendorError::NoSource(
+                "robinhood-agentic does not sign out".into(),
+            ));
+        };
+        window.sign_out().await.map_err(VendorError::Vendor)
     }
 
     /// The seated session's budgets, under its login's label: none while
@@ -844,12 +913,13 @@ fn poller(session: Arc<McpSession>) -> Arc<RhPoller> {
 }
 
 /// One product off the linked grant, as `{rows}`, that [`raw_read`] keeps no
-/// answer of: the book (read through) and a symbol's earnings over a span, whose
-/// `reach_utc` a replay does not carry. What it has no tool for —
+/// answer of: the book (read through), a symbol's earnings over a span, whose
+/// `reach_utc` a replay does not carry, and a pair's statistics as they stand
+/// ([`crypto_statistics`]). What it has no tool for —
 /// historical quotes (`quotes` with a `from`) among them — passes to the next
 /// provider.
 pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
-    use DataProduct::{Depth, Earnings, Quotes};
+    use DataProduct::{Depth, Earnings, Quotes, Statistics};
     use InstrumentClass::{Crypto, Equity, Index, Option as Opt};
 
     let now = taji_plugin::clock::now().as_second();
@@ -857,7 +927,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     match (ask.product, ask.class) {
         (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
         (Quotes, Equity | Opt | Index | Crypto) if ask.from.is_none() => {}
-        (Depth | Earnings, Equity) => {}
+        (Depth | Earnings, Equity) | (Statistics, Crypto) => {}
         _ => return Err(VendorError::NoSource(ask.product.wire().to_string())),
     }
     if ask.product == Depth && ask.to.is_some_and(|to| to < now - BOOK_LAG_SECS) {
@@ -876,6 +946,16 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
                 let call = DataCall::EarningsResults(One::earnings_results(symbol));
                 framed(session, Ok(call), |f| {
                     earnings::decode_earnings(f).map(|answer| earnings_json(&answer))
+                })
+                .await
+            }
+            (Statistics, Crypto) => {
+                let key = ask.asked.as_ref().map(Subject::key).unwrap_or_default();
+                let call = mcp::calls::CryptoQuotes::new(std::slice::from_ref(symbol))
+                    .map(DataCall::CryptoQuotes);
+                framed(session, call, |f| {
+                    market::decode_crypto_quotes(f, symbol)
+                        .map(|rows| crypto_statistics(&rows, &key))
                 })
                 .await
             }
@@ -901,6 +981,18 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     }
     body["vendor"] = frames.into();
     Ok(body)
+}
+
+/// A pair's `statistics` rows off its decoded `get_crypto_quotes` rows, named `key`: its `open`, where stated. The
+/// tool states no high, low or volume.
+fn crypto_statistics(quotes: &[Value], key: &str) -> Vec<Value> {
+    (quotes.iter())
+        .filter(|quote| !quote["open"].is_null())
+        .map(|quote| {
+            json!({"symbol": key, "stat": reference::Stat::Open.word(), "price": quote["open"],
+                "ts_utc": quote["ts_utc"]})
+        })
+        .collect()
 }
 
 /// The `instrument` row of the continuous future the window's chart holds: it trades as the dated contract the chart's
@@ -1284,11 +1376,51 @@ fn shut(rh: &RobinhoodAgentic, ask: &TickAsk) -> Option<String> {
     shut_in(ask.class, ask.product, windows)
 }
 
+/// The seated window stream, while the window option has run.
+fn window_stream(rh: &RobinhoodAgentic) -> Option<Arc<WindowStream>> {
+    rh.window.as_ref()?.stream()
+}
+
+/// An equity's, an index's or a pair's prints off the Legend window's rows, each once and in order; the window's
+/// lapse ends the hold, which the plan passes to others while it is not ready.
+fn open_trades(
+    rh: &RobinhoodAgentic,
+    cx: &Cx,
+    ask: &TickAsk,
+    tx: TickTx,
+) -> Result<tokio::task::AbortHandle, VendorError> {
+    let window = window_stream(rh).ok_or_else(|| {
+        VendorError::NoSource("Robinhood serves trades with Robinhood Legend on".into())
+    })?;
+    let mut rx = (window.hold_ticks(&ask.asked, DataProduct::Trades))
+        .map_err(|e| VendorError::NoSource(e.to_string()))?;
+    let item = ask.asked.clone();
+    Ok(cx.spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    if tx.send(event).is_err() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+        let why = (window.ended(&item))
+            .unwrap_or_else(|| "Robinhood Legend stopped drawing this symbol's row".into());
+        let _ = tx.send(TickEvent::Lapsed(why));
+    }))
+}
+
 /// Equity, crypto, option and index quotes off the hub's one poll, each a
 /// [`point_row`] pair sent when a vendor time moved, and an equity's book, each
 /// a `depth_rows`-shaped frame when its `updated_at` moved; `Shut` at each
 /// edge out of its window ([`shut_in`]); a refused login at subscribe is
-/// `PlanRefused`, any other refusal or the poll's end the one `Lapsed`.
+/// `PlanRefused`, any other refusal or the poll's end the one `Lapsed`. An
+/// equity's, an index's or a pair's quotes are the Legend window's rows while
+/// it serves the symbol ([`WindowStream::serve`]) and the poll's otherwise,
+/// one hold across each switch. Trades are the window's ([`open_trades`]).
 fn open_ticks(
     rh: &RobinhoodAgentic,
     cx: &Cx,
@@ -1296,6 +1428,10 @@ fn open_ticks(
     tx: TickTx,
 ) -> Result<tokio::task::AbortHandle, VendorError> {
     let product = match (ask.class, ask.product) {
+        (
+            InstrumentClass::Equity | InstrumentClass::Index | InstrumentClass::Crypto,
+            DataProduct::Trades,
+        ) => return open_trades(rh, cx, ask, tx),
         (
             InstrumentClass::Equity
             | InstrumentClass::Crypto
@@ -1309,7 +1445,15 @@ fn open_ticks(
     let spelled = spell(&ask.asked)
         .ok_or_else(|| VendorError::NoSource(format!("robinhood quotes no {}", ask.asked)))?;
     let (poller, symbol, class) = (rh.poll()?, ask.asked.key(), ask.class);
+    let windowed = (product == DataProduct::Quotes)
+        .then(|| window_stream(rh))
+        .flatten()
+        .and_then(|w| Some((w.hold_ticks(&ask.asked, DataProduct::Quotes).ok()?, w)));
+    let item = ask.asked.clone();
     Ok(cx.spawn(async move {
+        let (mut pushed, window) = windowed.unzip();
+        let served =
+            |window: &Option<Arc<WindowStream>>| window.as_ref().is_some_and(|w| w.serves(&item));
         let held = match (product, class) {
             (DataProduct::Depth, _) => poller.subscribe_depth(&spelled).await,
             (_, InstrumentClass::Crypto) => poller.subscribe_crypto_quotes(&spelled).await,
@@ -1331,6 +1475,24 @@ fn open_ticks(
                 loop {
                     let row = tokio::select! {
                         row = rows.recv() => row,
+                        event = async {
+                            match pushed.as_mut() {
+                                Some(rx) => rx.recv().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            match event {
+                                Ok(event) => {
+                                    if tx.send(event).is_err() {
+                                        return;
+                                    }
+                                }
+                                // The window's stream was replaced: the poll alone, its rotation asking every symbol.
+                                Err(broadcast::error::RecvError::Closed) => pushed = None,
+                                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            }
+                            continue;
+                        }
                         Ok(()) = windows.changed() => {
                             let now = shut_in(class, product, *windows.borrow_and_update());
                             if let (None, Some(why)) = (&was, &now)
@@ -1355,6 +1517,8 @@ fn open_ticks(
                                 return;
                             }
                         }
+                        // The window's rows serve it: the poll asks it no more, but a row in flight is late.
+                        Ok(_) if served(&window) => {}
                         Ok(row) => {
                             let of = (symbol.as_str(), class, crate::provider());
                             let pair = point_row(of, &row, ticks::now_ns());
@@ -1506,11 +1670,6 @@ pub(crate) mod tests {
         .expect("a row");
         let agentic = crate::provider();
         let pair = quote_row(("ZZA", InstrumentClass::Equity, agentic), &equity, 7);
-        holds(
-            InstrumentClass::Equity,
-            DataProduct::Quotes,
-            std::slice::from_ref(&pair),
-        );
         let (book, trade) = (pair.0.expect("a book"), pair.1.expect("a trade"));
         assert_eq!(
             (book.ts_init, book.provider, book.delayed, trade.delayed),
@@ -1549,6 +1708,40 @@ pub(crate) mod tests {
         assert_eq!(trade, None);
         let book = book.expect("a book");
         assert_eq!(book.ts_event, Some(1_789_480_801_000_000_000));
+    }
+
+    /// A pair's `statistics` is its `open_price`, named as Taji names the pair, stamped `updated_at`; a pair the tool
+    /// states no open for has no row.
+    #[test]
+    fn a_pairs_statistics_is_its_open_off_get_crypto_quotes() {
+        let frame = json!({"result": {"structuredContent": {"data": {"results": [{
+            "symbol": "BTCUSD", "id": "x", "bid_price": "100000", "bid_time": "2026-09-15T14:00:01Z",
+            "ask_price": "100100", "ask_time": "2026-09-15T14:00:00Z", "mark_price": "100050",
+            "open_price": "84000", "updated_at": "2026-09-15T14:00:01Z"}]}}}});
+        let quotes = market::decode_crypto_quotes(&frame, "BTC-USD").expect("a row");
+        let body = json!({"rows": crypto_statistics(&quotes, "BTC/USD"), "vendor": [frame]});
+        let raws = inputs(DataProduct::Statistics, &body);
+        let plugin::Rows::Statistics(rows) = typed_rows(DataProduct::Statistics, &raws[0], SEEN)
+        else {
+            panic!("statistics rows");
+        };
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.symbol.as_str(), r.stat, r.price, r.ts_event))
+                .collect::<Vec<_>>(),
+            [(
+                "BTC/USD",
+                Some(reference::Stat::Open),
+                Some(84000.into()),
+                1_789_480_801_000_000_000
+            )]
+        );
+        assert_eq!(rows[0].ts_init, SEEN * 1_000_000_000);
+        holds(InstrumentClass::Crypto, DataProduct::Statistics, &rows);
+
+        let mut unopened = quotes;
+        unopened[0]["open"] = Value::Null;
+        assert!(crypto_statistics(&unopened, "BTC/USD").is_empty());
     }
 
     /// A SPY row shaped as the vendor's at 2026-10-29 22:17Z, its figures made up: the
@@ -1604,6 +1797,199 @@ pub(crate) mod tests {
                     Some(1_793_303_999_000_000_000)
                 )
             );
+        }
+    }
+
+    /// A quote hold on Robinhood with its window seated: the poll's rows until the window serves the symbol, then
+    /// the window's rows and no poll call for it, then the poll's again, with no lapse.
+    #[tokio::test(start_paused = true)]
+    async fn a_served_quote_is_the_windows_unpolled_and_returns_to_the_poll() {
+        use crate::mcp::poll::tests::{quote_calls, quote_of, quoting};
+        use taji_plugin::vendor::brokerage::QuoteTick;
+
+        let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::window::stream::tests::shared(&launch, dir.path());
+        let (poll, fake) = quoting(
+            |_| Ok(Vec::new()),
+            |n| {
+                vec![quote_of(
+                    "AAPL",
+                    &format!("2026-09-15T14:{:02}:{:02}Z", n / 60, n % 60),
+                )]
+            },
+            true,
+        );
+        let window = Arc::new(WindowStream::window(shared.end()));
+        window.rotates(&poll);
+        shared.seat(&window);
+        let rh = RobinhoodAgentic {
+            polled: Some(poll),
+            window: Some(shared),
+            ..RobinhoodAgentic::default()
+        };
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        let aapl: Subject = "equity:AAPL".parse().unwrap();
+        let ask = TickAsk {
+            class: InstrumentClass::Equity,
+            product: DataProduct::Quotes,
+            asked: aapl.clone(),
+            from: None,
+            expiry: None,
+            right: None,
+            strike_min: None,
+            strike_max: None,
+            words: std::collections::BTreeMap::new(),
+            session: EquitySession::Regular,
+        };
+        let (tx, mut rx) = plugin::tick_channel(256);
+        let _held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
+        let mut quotes = async |secs| {
+            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+            let mut bids = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    TickEvent::Quote(QuoteTick { bid_price, .. }) => bids.push(bid_price),
+                    TickEvent::Trade(_) => {}
+                    other => panic!("no lapse or shut: {other:?}"),
+                }
+            }
+            bids
+        };
+        let poll_bid = Some(Decimal::new(999, 1));
+        let window_bid = Some(Decimal::new(1901, 1));
+        let polled = quotes(2).await;
+        assert!(
+            !polled.is_empty() && polled.iter().all(|b| *b == poll_bid),
+            "{polled:?}"
+        );
+
+        let row = |bid: f64| json!({"askPrice": bid + 0.1, "askTime": 1_800_000_000_000_i64, "bidPrice": bid, "bidTime": 1_800_000_000_000_i64, "eventSymbol": "AAPL", "eventType": "Quote"});
+        window.serve(["AAPL".to_string()].into());
+        let asked = quote_calls(&fake).len();
+        window.deliver_ticks(vec![row(190.1)]);
+        assert_eq!(quotes(3).await, [window_bid], "the window's alone");
+        assert!(
+            quote_calls(&fake)[asked..]
+                .iter()
+                .all(|call| !call.contains(&"AAPL".to_string())),
+            "the poll asks no served symbol"
+        );
+
+        window.serve(Default::default());
+        window.deliver_ticks(vec![row(190.2)]);
+        let back = quotes(2).await;
+        assert!(
+            !back.is_empty() && back.iter().all(|b| *b == poll_bid),
+            "{back:?}"
+        );
+    }
+
+    /// A trades hold is the window's prints; with no window it is no source, and the window's lapse ends it.
+    #[tokio::test]
+    async fn a_trades_hold_is_the_windows_prints_and_lapses_with_it() {
+        let ask = TickAsk {
+            class: InstrumentClass::Index,
+            product: DataProduct::Trades,
+            asked: "index:$SPX".parse().unwrap(),
+            from: None,
+            expiry: None,
+            right: None,
+            strike_min: None,
+            strike_max: None,
+            words: std::collections::BTreeMap::new(),
+            session: EquitySession::Regular,
+        };
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        let (tx, _rx) = plugin::tick_channel(16);
+        assert!(matches!(
+            open_ticks(&RobinhoodAgentic::default(), &cx, &ask, tx),
+            Err(VendorError::NoSource(_))
+        ));
+
+        let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::window::stream::tests::shared(&launch, dir.path());
+        let window = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&window);
+        let rh = RobinhoodAgentic::with_window(shared);
+        let (tx, mut rx) = plugin::tick_channel(16);
+        let _held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
+        window.deliver_ticks(vec![json!({"dayVolume": "NaN", "price": 6800.5, "time": 1_800_000_000_000_i64, "eventSymbol": "SPX", "eventType": "Trade"})]);
+        let wait = std::time::Duration::from_secs(5);
+        match tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            TickEvent::Trade(t) => assert_eq!(
+                (t.symbol.as_str(), t.price, t.class),
+                ("$SPX", Decimal::new(68005, 1), InstrumentClass::Index)
+            ),
+            other => panic!("{other:?}"),
+        }
+        window.lapse();
+        assert!(matches!(
+            tokio::time::timeout(wait, rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            TickEvent::Lapsed(_)
+        ));
+    }
+
+    /// An equity quote off the window's rows, beside the poll's, fills what [`FACTS`] declares; a print fills no
+    /// optional trades column. Neither states sizes, though the page's row does, so a symbol moving between them
+    /// never flips one to null.
+    #[test]
+    fn the_windows_quotes_and_prints_fill_what_facts_declares() {
+        let window = WindowStream::window(crate::window::stream::tests::end());
+        let aapl: Subject = "equity:AAPL".parse().unwrap();
+        let mut quotes = window.hold_ticks(&aapl, DataProduct::Quotes).unwrap();
+        let mut tape = window.hold_ticks(&aapl, DataProduct::Trades).unwrap();
+        window.serve(["AAPL".to_string()].into());
+        window.deliver_ticks(vec![
+            json!({"askPrice": 190.2, "askSize": 300.0, "askTime": 1_800_000_000_000_i64, "bidPrice": 190.1, "bidSize": 200.0, "bidTime": 1_800_000_000_000_i64, "eventSymbol": "AAPL", "eventType": "Quote"}),
+            json!({"dayVolume": 1000.0, "price": 190.15, "time": 1_800_000_000_100_i64, "eventSymbol": "AAPL", "eventType": "Trade"}),
+        ]);
+        let mut pair: plugin::Pair = (None, None);
+        while let Ok(event) = quotes.try_recv() {
+            match event {
+                TickEvent::Quote(q) => pair.0 = Some(q),
+                TickEvent::Trade(t) => pair.1 = Some(t),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(pair.0.as_ref().and_then(|q| q.volume), Some(1000.into()));
+        let polled = market::equity_quote_row(&json!({
+            "symbol": "AAPL", "last_trade_price": "190", "venue_last_trade_time": "2026-09-15T14:00:00Z",
+            "bid_price": "189.9", "venue_bid_time": "2026-09-15T14:00:01Z",
+            "ask_price": "190.1", "venue_ask_time": "2026-09-15T14:00:00Z",
+        }))
+        .expect("a row");
+        let polled = quote_row(
+            ("AAPL", InstrumentClass::Equity, crate::provider()),
+            &polled,
+            7,
+        );
+        for (book, _) in [&polled, &pair] {
+            let book = book.as_ref().expect("a book");
+            assert_eq!((book.bid_size, book.ask_size), (None, None));
+        }
+        holds(
+            InstrumentClass::Equity,
+            DataProduct::Quotes,
+            &[polled, pair],
+        );
+        let TickEvent::Trade(print) = tape.try_recv().unwrap() else {
+            panic!("a print");
+        };
+        for class in [
+            InstrumentClass::Equity,
+            InstrumentClass::Index,
+            InstrumentClass::Crypto,
+        ] {
+            holds(class, DataProduct::Trades, std::slice::from_ref(&print));
         }
     }
 

@@ -30,6 +30,7 @@ pub const EXCLUDED: &[(&str, Why)] = &[
     ("agent/delete", Why::Agent),
     ("agent/pin", Why::Agent),
     ("agent/move", Why::Agent),
+    ("agent/sign_in", Why::Agent),
     (
         "/read/agent/wakes",
         Why::Elsewhere("taji --lib wire::wakes"),
@@ -69,6 +70,13 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "link/data/reopen",
         Why::Elsewhere(
             "taji --lib kernel::lazy_root_tests::reopen_reopens_the_named_providers_source",
+        ),
+    ),
+    // No source this kernel reads keeps a sign-in.
+    (
+        "link/data/sign_out",
+        Why::Elsewhere(
+            "taji --lib kernel::lazy_root_tests::sign_out_turns_the_option_off_then_signs_out",
         ),
     ),
     (

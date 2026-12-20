@@ -7719,6 +7719,7 @@ pub(super) mod tests {
 
     fn quote_tick(ts_init: i64) -> taji_brokerage::QuoteTick {
         taji_brokerage::QuoteTick {
+            volume: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
             provider: taji_tradestation::provider(),

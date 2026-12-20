@@ -429,6 +429,18 @@
       "classes": [
         "equity",
         "index",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "robinhood-agentic",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity",
+        "index",
         "future",
         "option",
         "future_option",

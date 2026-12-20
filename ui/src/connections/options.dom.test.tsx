@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { act } from "react";
 import { answered, press, registerDom, until } from "@taji/kit/test/dom";
 import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
@@ -64,4 +65,39 @@ test("a note state shows as is, with no Reopen", async () => {
   await mount({ state: "Chrome is open" });
   expect(find("prov.page.opt.legend.state")!.textContent).toBe("Chrome is open");
   expect(find("prov.page.opt.legend.reopen")).toBeNull();
+});
+
+test("a signed-in option shows Sign out and posts link/data/sign_out", async () => {
+  await mount({ signed_in: true });
+  const button = find("prov.page.opt.legend.sign_out")!;
+  expect(button.textContent).toBe("Sign out of Robinhood Legend");
+  await press(button);
+  await until(() => posts.length > 0);
+  expect(posts.filter(([url]) => url.endsWith("/link/data/sign_out")).map(([, body]) => body)).toEqual([{ provider: "edgar", option: "legend" }]);
+});
+
+test("Sign out is busy and unpressable while the call runs, and posts once", async () => {
+  await mount({ signed_in: true });
+  let finish = () => {};
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    posts.push([String(input), JSON.parse(String(init?.body))]);
+    await new Promise<void>((done) => (finish = done));
+    return Response.json({});
+  }) as typeof fetch;
+  const button = find("prov.page.opt.legend.sign_out") as HTMLButtonElement;
+  await press(button);
+  await press(button);
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toBe("Signing out…");
+  expect(posts.filter(([url]) => url.endsWith("/link/data/sign_out"))).toHaveLength(1);
+  await act(async () => finish());
+  globalThis.fetch = real;
+  await until(() => !button.disabled);
+  expect(button.textContent).toBe("Sign out of Robinhood Legend");
+});
+
+test("an option not signed in shows no Sign out", async () => {
+  await mount({ signed_in: false });
+  expect(find("prov.page.opt.legend.sign_out")).toBeNull();
 });

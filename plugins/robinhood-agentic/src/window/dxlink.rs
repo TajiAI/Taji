@@ -1,10 +1,11 @@
 //! dxLink's server frames as Legend's page receives them on its md socket, which the window's tap reads: a frame,
-//! a row's kind and symbol, its flags, and a candle's bar.
+//! a row's kind and symbol, its flags, a candle's bar, a `Quote` row's book and a `Trade` or `TradeETH` row's print.
 //!
 //! The protocol is dxFeed's; every row here is one the web app received in the 2026-11-04 HAR, `Greeks`, `Summary`,
 //! `Configuration`, `Underlying` and `Series` in the 2026-12-03 one. Data is `FULL` (an object per row, keyed by
 //! field). A number the vendor has none for is the string `"NaN"`, read as absent.
 
+use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::types::{OHLCV, px};
 
@@ -171,6 +172,66 @@ pub fn candle(row: &Value) -> Option<(&str, Option<OHLCV>)> {
         symbol,
         (!Flags::of(row).sentinel()).then(|| bar(row)).flatten(),
     ))
+}
+
+/// A `Quote` row's book: each side `None` where `NaN`, absent or zero, and the later of its sides' times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Book {
+    pub bid: Option<Decimal>,
+    pub ask: Option<Decimal>,
+    /// UTC ms; `None` where both times are 0 or absent.
+    pub at_ms: Option<i64>,
+}
+
+/// A `Quote` row's symbol and book; `None` for another kind or a row with neither side.
+#[must_use]
+pub fn quote(row: &Value) -> Option<(&str, Book)> {
+    let (Kind::Quote, symbol) = keyed(row)? else {
+        return None;
+    };
+    let side =
+        |key: &str| px::from_json(&row[key]).filter(|p| p.is_sign_positive() && !p.is_zero());
+    let at = |key: &str| row[key].as_i64().filter(|ms| *ms > 0);
+    let book = Book {
+        bid: side("bidPrice"),
+        ask: side("askPrice"),
+        at_ms: at("bidTime").max(at("askTime")),
+    };
+    (book.bid.is_some() || book.ask.is_some()).then_some((symbol, book))
+}
+
+/// A `Trade` or `TradeETH` row's print: no size, which Legend does not ask for (n22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Print {
+    pub price: Decimal,
+    /// UTC ms; `None` where 0 or absent.
+    pub at_ms: Option<i64>,
+    /// [`day_volume`]: a `Trade` row's alone.
+    pub day_volume: Option<Decimal>,
+}
+
+/// A `Trade` or `TradeETH` row's symbol and print; `None` for another kind or a row with no price.
+#[must_use]
+pub fn print(row: &Value) -> Option<(&str, Print)> {
+    let (Kind::Trade | Kind::TradeEth, symbol) = keyed(row)? else {
+        return None;
+    };
+    let print = Print {
+        price: px::from_json(&row["price"]).filter(|p| p.is_sign_positive())?,
+        at_ms: row["time"].as_i64().filter(|ms| *ms > 0),
+        day_volume: day_volume(row),
+    };
+    Some((symbol, print))
+}
+
+/// The day's volume so far off a `Trade` row's `dayVolume`, the vendor's own tally; `None` where it is `NaN`, absent
+/// or negative, and off a `TradeETH` row, whose `dayVolume` counts the extended hours alone.
+#[must_use]
+pub fn day_volume(row: &Value) -> Option<Decimal> {
+    let (Kind::Trade, _) = keyed(row)? else {
+        return None;
+    };
+    px::from_json(&row["dayVolume"]).filter(|volume| !volume.is_sign_negative())
 }
 
 /// A candle's bar. A mark candle's or an index's volume is `NaN`, read as 0

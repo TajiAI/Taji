@@ -57,7 +57,7 @@ pub(crate) fn throwaway_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -
 
 /// No console window for a child on Windows, the flag `subcommands::up`
 /// gives the kernel itself; nothing elsewhere. `wire::agents` gives it
-/// `taji-register`, [`crate::agent`] every child it starts but the sign-in.
+/// `taji-register`, [`crate::agent`] every child it starts but a terminal sign-in.
 pub fn no_window(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(

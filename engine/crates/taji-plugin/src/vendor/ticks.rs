@@ -130,6 +130,7 @@ pub fn quote_tick(
         .iter()
         .any(Option::is_some)
         .then(|| QuoteTick {
+            volume: None,
             symbol: symbol.to_string(),
             class,
             provider,

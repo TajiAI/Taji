@@ -15,7 +15,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | equity | bars | live | — | databento, massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca |
 | equity | trades | history | — | massive, ibkr, alpaca, databento |
-| equity | trades | live | — | massive, tradestation, ibkr, alpaca, yahoo |
+| equity | trades | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, yahoo |
 | equity | quotes | history | — | massive, ibkr, alpaca, databento |
 | equity | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
 | equity | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca, yahoo |
@@ -52,7 +52,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | index | bars | history | 4h | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
 | index | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, databento |
 | index | bars | live | — | massive, tradestation, robinhood-agentic, ibkr |
-| index | trades | live | — | yahoo |
+| index | trades | live | — | robinhood-agentic, yahoo |
 | index | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, yahoo |
 | index | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, yahoo |
 | index | screener | history | — | massive, ibkr |
@@ -122,7 +122,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | crypto | bars | history | D | tradestation, massive, ibkr, alpaca, yahoo |
 | crypto | bars | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca |
 | crypto | trades | history | — | massive, ibkr, coinbase, kraken, alpaca |
-| crypto | trades | live | — | massive, ibkr, coinbase, kraken, bitstamp, alpaca, yahoo |
+| crypto | trades | live | — | massive, robinhood-agentic, ibkr, coinbase, kraken, bitstamp, alpaca, yahoo |
 | crypto | quotes | history | — | ibkr, alpaca |
 | crypto | quotes | now | — | tradestation, robinhood-agentic, massive, ibkr, alpaca, yahoo |
 | crypto | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, yahoo |
@@ -130,6 +130,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | crypto | depth | live | — | ibkr, coinbase, kraken, bitstamp, alpaca |
 | crypto | screener | history | — | massive, alpaca |
 | crypto | search | history | — | tradestation, robinhood-agentic, massive, ibkr, yahoo |
+| crypto | statistics | history | — | robinhood-agentic |
 | crypto | instrument | history | — | robinhood-agentic, massive, ibkr, alpaca, tradestation, yahoo |
 | crypto | details.identity | history | — | alpaca, robinhood-agentic, ibkr, massive, tradestation, yahoo, listings |
 | crypto | details.profile | history | — | yahoo, listings |

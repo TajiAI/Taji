@@ -1352,6 +1352,7 @@ mod tests {
     /// The standing quote at second `s`, received half a second before it.
     fn quote(provider: ProviderId, s: i64) -> (i64, String) {
         let tick = QuoteTick {
+            volume: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider,
@@ -1625,6 +1626,7 @@ mod tests {
         let ns = |s: i64, off: i64| s * 1_000_000_000 - off;
         let quote = |s: i64| {
             let tick = QuoteTick {
+                volume: None,
                 symbol: "SPY".into(),
                 class: InstrumentClass::Equity,
                 provider: alpaca,

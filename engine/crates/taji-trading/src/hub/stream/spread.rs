@@ -133,6 +133,7 @@ impl Composed {
         };
         self.said = None;
         Some(TickEvent::Quote(QuoteTick {
+            volume: None,
             symbol: self.symbol.clone(),
             class: InstrumentClass::Option,
             provider: self.provider,

@@ -10745,6 +10745,21 @@ const asking = (frames: [string, unknown][], tree: Tree = {}) => ({
   agent: frames,
 });
 
+const CODEX_SIGN_IN = "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app&state=s";
+/** Codex picked, its start refused for want of a sign-in that opens in the browser, `agent/adapters` holding the run at `run`. */
+const signInScene = (id: string, title: string, run: { state: string; url: string | null; why: string | null }) => ({
+  id,
+  title,
+  url: "?view=desk",
+  get tree() { return { ...axisScene(TICKER), "agent/adapters": AGENTS.map((one) => (one.id === "codex" ? { ...one, last: true, sign_in: run } : { ...one, last: false })) }; },
+  book: PAPER,
+  settings: { "taji.agent": "float", "taji.agent.adapter": "codex" },
+  answers: {
+    "agent/start": { status: 401, body: { error: "login", reason: "Sign in to Codex in your browser from the Agent panel, then start again." } },
+    "agent/sign_in": { status: 200, body: { ...run, state: run.state === "asked" ? "opening" : run.state } },
+  },
+});
+
 SCENES.push(
   {
     id: "agent-picker",
@@ -10780,6 +10795,12 @@ SCENES.push(
     settings: { "taji.agent": "float", "taji.agent.adapter": "claude" },
     answers: { "agent/start": { status: 401, body: { error: "login", reason: "Sign in to Claude Code in the Terminal window that opened, then start again." } } },
   },
+  signInScene("agent-sign-in", "Codex needs its sign-in: Sign in to Codex, its own page in the browser, Open sign-in page", { state: "asked", url: null, why: null }),
+  signInScene("agent-sign-in-open", "Codex's sign-in running, its page open in the browser: Finish signing in, Open again", { state: "open", url: CODEX_SIGN_IN, why: null }),
+  signInScene("agent-signed-in", "Codex's sign-in landed: Signed in to Codex, Codex is connected, Start Codex", { state: "landed", url: CODEX_SIGN_IN, why: null }),
+  (({ tree, answers }) => phoneAgent("phone-agent-sign-in", "The orb tapped with Codex not signed in: Sign in to Codex in the sheet, Open sign-in page", { tree, answers, settings: { "taji.agent": "", "taji.agent.adapter": "codex" } }))(
+    signInScene("", "", { state: "asked", url: null, why: null }),
+  ),
   {
     id: "agent-mode",
     title: "A chat started in Auto, the mode picker open by the composer: Claude Code's Manual, Accept edits, Plan and Auto",

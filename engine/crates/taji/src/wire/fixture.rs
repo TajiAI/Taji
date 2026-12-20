@@ -223,7 +223,7 @@ fn link(state: &Path) -> (Value, Value) {
         |_| false,
         |_| false,
         |p, grants| taji_trading::hub::link_tier(plugins.vendors(), None, p, grants),
-        |p| crate::entitlements::link::options_at(state, p, |_| None),
+        |p| crate::entitlements::link::options_at(state, p, None),
     );
     // The app decorates the link in flight and the last one's outcome onto the
     // node it serves (`App::wire_root`); no fixture run has either, so both
@@ -1855,6 +1855,7 @@ fn read_examples() -> Vec<(&'static str, &'static str, Value)> {
         side: None,
     };
     let quote = |symbol: &str, provider, last: i64, ts_init: i64| QuoteTick {
+        volume: None,
         symbol: symbol.into(),
         class: Equity,
         provider,
