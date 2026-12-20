@@ -7172,6 +7172,16 @@ mod tests {
         row.ask = Some("2.051234567".parse().expect("9 dp"));
         row.volume = Some(12);
         row.open_interest = Some(3_400);
+        (row.bid_size, row.ask_size, row.last_size) = (Some(7), Some(0), Some(2));
+        row.probability = Some(taji_brokerage::chain::Probability {
+            itm: None,
+            otm: None,
+            be: None,
+            itm_iv: None,
+            otm_iv: None,
+            be_iv: Some(d("0.4")),
+            be_short_iv: Some(d("0.6")),
+        });
         row.iv = Some(d("0.183412345"));
         row.bid_iv = Some(d("0.18"));
         row.ask_iv = Some(d("0.19"));
@@ -7180,6 +7190,7 @@ mod tests {
         row.theta = Some(d("-123.456789012"));
         row.vega = Some(d("0.2"));
         row.rho = Some(d("0.034"));
+        row.breakeven = Some(d("472.351234567"));
         row.ts = Some(chain.ts);
         let want = chain.rows[0].clone();
         store.put_chain(&chain, &spy()).expect("held");

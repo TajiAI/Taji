@@ -17,9 +17,11 @@ pub const DERIVED: &[(DataProduct, &str, &[&str])] = &[
     (DataProduct::Chains, "rho", &["iv"]),
     (DataProduct::Chains, "theo", &["iv"]),
     (DataProduct::Chains, "std_dev", &["iv"]),
+    (DataProduct::Chains, "breakeven", &["bid", "ask"]),
     (DataProduct::Chains, "p_itm_iv", &["iv"]),
     (DataProduct::Chains, "p_otm_iv", &["iv"]),
     (DataProduct::Chains, "p_be_iv", &["iv", "bid", "ask"]),
+    (DataProduct::Chains, "p_be_short_iv", &["iv", "bid", "ask"]),
     (
         DataProduct::Statistics,
         "put_call_volume",

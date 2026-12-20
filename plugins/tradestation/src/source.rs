@@ -2481,6 +2481,7 @@ fn probability(frame: &Value) -> Option<Probability> {
         itm_iv: px::from_json(&frame["ProbabilityITM_IV"]),
         otm_iv: px::from_json(&frame["ProbabilityOTM_IV"]),
         be_iv: px::from_json(&frame["ProbabilityBE_IV"]),
+        be_short_iv: None,
     };
     [p.itm, p.otm, p.be, p.itm_iv, p.otm_iv, p.be_iv]
         .iter()

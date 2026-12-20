@@ -53733,6 +53733,24 @@
           "watch": false
         },
         {
+          "name": "bid_size",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "ask_size",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "last_size",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
           "name": "iv",
           "nullable": true,
           "type": "Decimal128(38, 10)",
@@ -53793,6 +53811,12 @@
           "watch": false
         },
         {
+          "name": "breakeven",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
           "name": "p_itm",
           "nullable": true,
           "type": "Decimal128(38, 10)",
@@ -53829,6 +53853,12 @@
           "watch": false
         },
         {
+          "name": "p_be_short_iv",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
           "name": "computed",
           "nullable": false,
           "type": "List(Utf8)",
@@ -53842,12 +53872,6 @@
         },
         {
           "name": "time_value",
-          "nullable": true,
-          "type": "Decimal128(38, 10)",
-          "watch": false
-        },
-        {
-          "name": "breakeven",
           "nullable": true,
           "type": "Decimal128(38, 10)",
           "watch": false

@@ -30,7 +30,7 @@ export type Preview = {
 export type Figure = string | null;
 
 /** A contract's vendor probabilities in/out of the money and of breakeven, off historical volatility and (`_iv`) implied. */
-export type Probability = { itm: Figure; otm: Figure; be: Figure; itm_iv: Figure; otm_iv: Figure; be_iv: Figure };
+export type Probability = { itm: Figure; otm: Figure; be: Figure; itm_iv: Figure; otm_iv: Figure; be_iv: Figure; be_short_iv: Figure };
 
 /** A preview's `greeks`, per share, off `provider` but the fields a leg's `computed` names (Taji's model); a figure neither gives is `null`. */
 export type Greeks = {

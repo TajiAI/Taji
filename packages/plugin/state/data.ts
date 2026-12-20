@@ -103,6 +103,9 @@ export type ChainRow = {
   spot?: string;
   volume?: number;
   open_interest?: number;
+  bid_size?: number;
+  ask_size?: number;
+  last_size?: number;
   iv?: string;
   bid_iv?: string;
   ask_iv?: string;
@@ -113,16 +116,19 @@ export type ChainRow = {
   rho?: string;
   theo?: string;
   std_dev?: string;
+  /** The vendor's where it states one, else strike ± `mid` (named in `computed`). */
+  breakeven?: string;
   p_itm?: string;
   p_otm?: string;
   p_be?: string;
   p_itm_iv?: string;
   p_otm_iv?: string;
   p_be_iv?: string;
+  /** The chance a short position profits, `1 - p_be_iv`. */
+  p_be_short_iv?: string;
   /** The kernel's figures off the row and the snapshot's spot (percents already ×100), absent where an input is. */
   intrinsic?: string;
   time_value?: string;
-  breakeven?: string;
   to_breakeven_pct?: string;
   distance?: string;
   distance_pct?: string;
@@ -146,8 +152,8 @@ export const CHAIN_WORDS = ["dte_from", "dte_to", "expiry", "root", "expiry_from
 /** What `get/chains` takes beyond `symbols`. */
 export type ChainQuery = Partial<Record<(typeof CHAIN_WORDS)[number], string | number>>;
 
-const DECIMALS = ["multiplier", "bid", "ask", "mid", "last", "spot", "iv", "bid_iv", "ask_iv", "delta", "gamma", "theta", "vega", "rho", "theo", "std_dev", "p_itm", "p_otm", "p_be", "p_itm_iv", "p_otm_iv", "p_be_iv", "intrinsic", "time_value", "breakeven", "to_breakeven_pct", "distance", "distance_pct", "spread_pct", "bid_yield_pct", "ask_yield_pct", "bid_yield_ann_pct", "ask_yield_ann_pct", "iv_spread"] as const;
-const SIZES = ["volume", "open_interest"] as const;
+const DECIMALS = ["multiplier", "bid", "ask", "mid", "last", "spot", "iv", "bid_iv", "ask_iv", "delta", "gamma", "theta", "vega", "rho", "theo", "std_dev", "breakeven", "p_itm", "p_otm", "p_be", "p_itm_iv", "p_otm_iv", "p_be_iv", "p_be_short_iv", "intrinsic", "time_value", "to_breakeven_pct", "distance", "distance_pct", "spread_pct", "bid_yield_pct", "ask_yield_pct", "bid_yield_ann_pct", "ask_yield_ann_pct", "iv_spread"] as const;
+const SIZES = ["volume", "open_interest", "bid_size", "ask_size", "last_size"] as const;
 
 /** `row` without its absent fields. */
 const present = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined)) as ChainRow;

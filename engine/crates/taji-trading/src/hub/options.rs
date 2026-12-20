@@ -248,6 +248,7 @@ mod tests {
         (greeked.theta, greeked.vega, greeked.rho) = (d(-1200), d(3100), d(1400));
         let mut full = greeked.clone();
         (full.theo, full.std_dev) = (d(105_000), d(120_000));
+        full.breakeven = Some(Decimal::new(26_050, 2));
         full.probability = Some(taji_brokerage::chain::Probability {
             itm: d(5000),
             otm: d(5000),
@@ -255,6 +256,7 @@ mod tests {
             itm_iv: d(5000),
             otm_iv: d(5000),
             be_iv: d(4000),
+            be_short_iv: d(6000),
         });
         let bare = ChainRow::listing("AAPL", "AAPL261120P00250000").unwrap();
         let mut body = serde_json::json!({
@@ -263,7 +265,10 @@ mod tests {
         });
         complete_chain(&mut body, "2026-10-10T15:00:00Z".parse().unwrap());
         let rows: Vec<ChainRow> = serde_json::from_value(body["rows"].clone()).unwrap();
-        assert_eq!(rows[0].computed, ["theo", "std_dev", "probability"]);
+        assert_eq!(
+            rows[0].computed,
+            ["theo", "std_dev", "probability", "breakeven"]
+        );
         assert_eq!(
             (rows[0].iv, rows[0].delta, rows[0].gamma),
             (greeked.iv, greeked.delta, greeked.gamma)
@@ -275,6 +280,7 @@ mod tests {
         assert!(rows[0].theo.is_some() && rows[0].std_dev.is_some());
         let p = rows[0].probability.clone().unwrap();
         assert!(p.itm.is_none() && p.itm_iv.is_some() && p.be_iv.is_some());
+        assert!(p.be_short_iv.is_some());
         assert_eq!(rows[1], full);
         assert!(rows[2].computed.is_empty());
         assert_eq!(rows[2].theo, None);

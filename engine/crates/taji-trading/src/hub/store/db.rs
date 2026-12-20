@@ -41,13 +41,13 @@ const SCHEMA_SQL: &str = include_str!("schema.sql");
 /// table or column, so a file of an older layout is deleted and rebuilt from
 /// the log, and one of a newer layout is refused.
 /// A new table is not: `schema.sql` runs on every open and creates it.
-pub(super) const SCHEMA: i64 = 15;
+pub(super) const SCHEMA: i64 = 16;
 
 /// A price's, an IV's or a greek's column, `DECIMAL(18,9)`: an `i64` in
 /// DuckDB, a 1e-9 price grid exact.
 pub(in crate::hub) const PRICE: (u8, i8) = (18, 9);
-/// A whole count's column (`trade_count`, a chain's `volume` and
-/// `open_interest`), `DECIMAL(18,6)`.
+/// A whole count's column (`trade_count`, a chain's `volume`,
+/// `open_interest` and sizes), `DECIMAL(18,6)`.
 pub(super) const COUNT: (u8, i8) = (18, 6);
 
 /// `value` at [`PRICE`]'s places, half to even: how a model output or a
