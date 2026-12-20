@@ -141,6 +141,14 @@ pub(super) fn fold(
             let at = |ms: Option<i64>| ms.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
             match pushed {
                 Pushed::Quote(book) => {
+                    // The window's quote states no size (`bid_size` and `ask_size` are the MCP's): a side that
+                    // moved no longer has the size the poll stated for it.
+                    if book.bid != row.bid {
+                        row.bid_size = None;
+                    }
+                    if book.ask != row.ask {
+                        row.ask_size = None;
+                    }
                     (row.bid, row.ask) = (book.bid, book.ask);
                     row.ts = at(book.at_ms).or_else(|| jiff::Timestamp::from_second(now).ok());
                     line.pushed = row.ts.max(line.pushed);
@@ -426,6 +434,50 @@ mod tests {
         assert!(fold(polled(T + 1, "1.10")).is_none(), "older than the push");
         let row = fold(polled(T + 4, "1.15")).expect("newer than the push");
         assert_eq!((row.bid, row.delta), (d("1.15"), d("0.50")));
+    }
+
+    /// The window's quote states no size: a side it moves loses the size the poll stated, a side it leaves keeps
+    /// it, and the next poll row states both again.
+    #[test]
+    fn a_moved_side_clears_the_size_the_poll_stated() {
+        use crate::window::dxlink::Book;
+
+        const T: i64 = 1_800_000_000;
+        let listing = json!({
+            "instrument_id": "call-10", "chain_symbol": "ZZA", "expiration_date": "2026-12-24",
+            "strike": "10.0000", "type": "call", "tradability": "tradable", "multiplier": "100",
+        });
+        let d = |s: &str| Some(s.parse::<rust_decimal::Decimal>().unwrap());
+        let mut line = Line::new(listing);
+        let mut polled = quote("call-10", "1.20");
+        polled["bid_size"] = 12.into();
+        polled["ask_size"] = 7.into();
+        let sizes = |row: ChainRow| (row.bid_size, row.ask_size);
+        let row =
+            fold("ZZA", &mut line, Update::Polled(polled.clone()), T).expect("the poll's row");
+        assert_eq!(sizes(row), (Some(12), Some(7)));
+        let mut push = |bid: &str, ask: &str| {
+            let book = Book {
+                bid: d(bid),
+                ask: d(ask),
+                at_ms: Some(T * 1_000),
+            };
+            fold("ZZA", &mut line, Update::Pushed(Pushed::Quote(book)), T).expect("a pushed row")
+        };
+        assert_eq!(
+            sizes(push("1.20", "1.30")),
+            (Some(12), Some(7)),
+            "nothing moved"
+        );
+        assert_eq!(
+            sizes(push("1.25", "1.30")),
+            (None, Some(7)),
+            "the bid moved"
+        );
+        assert_eq!(sizes(push("1.25", "1.35")), (None, None), "the ask moved");
+        polled["ts_utc"] = (T + 5).into();
+        let row = fold("ZZA", &mut line, Update::Polled(polled), T + 5).expect("a later poll row");
+        assert_eq!(sizes(row), (Some(12), Some(7)));
     }
 
     /// With the window seated, a contract's `Quote` row goes out as its chain row though the poll answers none.

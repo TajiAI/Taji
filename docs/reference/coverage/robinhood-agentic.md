@@ -194,7 +194,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - future instrument: class, kind, exchange
 - future search: provider, name, class, kind, exchange, expiry_date
 - future statistics: open, high, low, open_interest
-- option chains: tradable, multiplier, ticks, bid, ask, last, volume, open_interest, iv, delta, gamma, theta, vega, rho
+- option chains: tradable, multiplier, ticks, settlement, bid, ask, last, volume, open_interest, bid_size, ask_size, iv, delta, gamma, theta, vega, rho
 - option quotes: bid, ask, bid_size, ask_size
 - option statistics: open, high, low, open_interest
 - crypto bars: vwap, trade_count

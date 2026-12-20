@@ -237,11 +237,14 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "tradable",
             "multiplier",
             "ticks",
+            "settlement",
             "bid",
             "ask",
             "last",
             "volume",
             "open_interest",
+            "bid_size",
+            "ask_size",
             "iv",
             "delta",
             "gamma",
@@ -3973,6 +3976,7 @@ pub(crate) mod tests {
         .unwrap();
         let listed = decode_option_chains(&json!({"chains": [{"id": "c-1", "symbol": "SPY",
             "expiration_dates": ["2026-12-18"], "trade_value_multiplier": "100.0000",
+            "settle_on_open": false,
             "min_ticks": {"above_tick": "0.10", "below_tick": "0.05", "cutoff_price": "3.00"}}]}))
         .unwrap();
         let chain = join_chain(join_listing(contracts, &listed), &quotes, SEEN);

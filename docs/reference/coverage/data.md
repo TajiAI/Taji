@@ -589,7 +589,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | tradable | filled | — | filled | — | — | — | — |
 | multiplier | filled | — | filled | filled | filled | filled | — |
 | ticks | filled | — | filled | — | — | — | — |
-| settlement | — | — | — | — | — | filled | — |
+| settlement | — | — | filled | — | — | filled | — |
 | style | filled | — | — | filled | — | — | — |
 | expiry_type | — | filled | — | — | — | filled | — |
 | bid | filled | filled | filled | filled | filled | filled | filled |
@@ -597,6 +597,8 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | last | filled | filled | filled | filled | filled | filled | filled |
 | volume | filled | filled | filled | filled | filled | filled | filled |
 | open_interest | filled | filled | filled | filled | — | filled | filled |
+| bid_size | — | — | filled | — | — | — | — |
+| ask_size | — | — | filled | — | — | — | — |
 | iv | filled | filled | filled | filled | filled | filled | filled |
 | delta | filled | filled | filled | filled | filled | filled | — |
 | gamma | filled | filled | filled | filled | filled | filled | — |
